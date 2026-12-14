@@ -1,8 +1,10 @@
-"""Tests for PR 2a: agent MCP skill tools (`list_skills`, `save_skill`, `attach_skill`, `detach_skill`)
-and connector-style owner approval on attach."""
+"""Tests for PR 2a: owner-only agent MCP skill tools (`list_skills`, `save_skill`,
+`attach_skill`, `detach_skill`) and `read_skill` flag-off behavior."""
 
 from __future__ import annotations
 
+import secrets
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
 
@@ -11,12 +13,14 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.addressing import (
-    AddressingPolicy,
-    AddressingRule,
     owner_and_owner_agents_policy,
     owner_only_policy,
 )
-from switch_core.bridges.agent import agent_change_requests
+from switch_core.bridges.agent.operations.agent_management import (
+    WORKSPACE_NOT_ENABLED_MESSAGE,
+    disable_agent_management,
+    enable_agent_management,
+)
 from switch_core.bridges.agent.operations.callctx import (
     CallContext,
     CallerSession,
@@ -30,17 +34,20 @@ from switch_core.bridges.agent.operations.skills import (
     read_skill,
     save_skill,
 )
-from switch_core.clients.actor import SystemActor
-from switch_core.clients.agent_admin import AgentRequests
 from switch_core.db.audit import AuditAction
 from switch_core.db.models import (
     AgentDefinition,
+    AgentSessionActivityItem,
     AuditEvent,
+    Client,
+    Message,
     Room,
     Skill,
+    User,
     require_tenant_id,
 )
 from switch_core.db.stores.agent_store import AgentStore
+from switch_core.db.stores.message_store import MessageStore
 from switch_core.db.stores.room_store import RoomStore
 from switch_core.db.stores.skill_store import SkillStore
 from switch_core.skill_limits import (
@@ -71,31 +78,6 @@ class _RecordingNotifier:
         self.nudged.append(dict(revisions))
 
 
-class _FakeAdmin(SystemActor):
-    def __init__(self, notices: list[dict[str, Any]]) -> None:
-        self._notices = notices
-
-    async def send_admin(
-        self,
-        room_id: str,
-        text: str,
-        *,
-        message_type: Any = None,
-        thread_root_id: str | None = None,
-        extra_content: dict[str, Any] | None = None,
-    ) -> str:
-        eid = f"ev-{len(self._notices) + 1}"
-        self._notices.append(
-            {
-                "event_id": eid,
-                "room_id": room_id,
-                "body": text,
-                "extra": extra_content,
-            }
-        )
-        return eid
-
-
 class _FakeProtocol:
     def __init__(
         self,
@@ -107,113 +89,197 @@ class _FakeProtocol:
         self.config = SimpleNamespace(feature_flags={"skills": skills_on})
         self.agent_store = AgentStore()
         self.room_store = RoomStore()
-        self.agent_requests = AgentRequests(session_factory)
-        self.posted_notices: list[dict[str, Any]] = []
-        fake_admin = _FakeAdmin(self.posted_notices)
-        self.client_lifecycle = SimpleNamespace(
-            get_by_type=lambda kind, _tid: [fake_admin] if kind == "admin" else []
+
+
+async def _add_member_client(session: AsyncSession, user: User) -> str:
+    mxid = f"@member-{user.name}-{secrets.token_hex(3)}:test"
+    session.add(
+        Client(
+            type="member",
+            transport_user_id=mxid,
+            display_name=user.name,
+            user_id=user.id,
         )
+    )
+    await session.flush()
+    return mxid
 
 
-async def test_private_agent_save_attach_detach_runnable_scripts_and_audit(
+async def _add_room_message(session: AsyncSession, room_id: str, sender: str) -> str:
+    event_id = f"$evt-{secrets.token_hex(6)}"
+    await MessageStore().create(
+        session,
+        Message(
+            room_id=room_id,
+            transport_event_id=event_id,
+            sender_id=sender,
+            event_type="m.room.message",
+            msgtype="m.text",
+            body="manage skills",
+            content={"msgtype": "m.text", "body": "manage skills"},
+        ),
+        [],
+    )
+    return event_id
+
+
+async def _add_turn_under_way(
+    session: AsyncSession,
+    *,
+    agent_id: str,
+    session_id: str,
+    room_id: str,
+    message_id: str,
+) -> None:
+    session.add(
+        AgentSessionActivityItem(
+            tenant_id=require_tenant_id(),
+            agent_id=agent_id,
+            session_id=session_id,
+            turn_id="turn-1",
+            item_id="turn",
+            kind="turn",
+            revision=1,
+            status="running",
+            title="",
+            text="",
+            room_id=room_id,
+            message_id=message_id,
+            delivery=None,
+            occurred_at=datetime.now(UTC),
+        )
+    )
+    await session.flush()
+
+
+def _caller_session(session_id: str, room_id: str) -> CallerSession:
+    return CallerSession(
+        id=session_id,
+        host_id="host-1",
+        epoch="e1",
+        room_id=room_id,
+        placed_by_controller=False,
+    )
+
+
+async def _seed_owner_agents(
+    session_factory: async_sessionmaker[AsyncSession],
+    *,
+    owner_name: str,
+) -> tuple[User, Any, Any]:
+    async with session_factory() as session:
+        owner = await add_user(session, name=owner_name)
+        mgr = await add_agent(
+            session,
+            name=f"{owner_name}-mgr",
+            owner_id=owner.id,
+            display_name="Manager Bot",
+        )
+        mgr.addressing_policy = owner_only_policy([]).model_dump()
+        mgr.can_manage_agents = True
+        peer = await add_agent(session, name=f"{owner_name}-peer", owner_id=owner.id)
+        peer.addressing_policy = owner_only_policy([]).model_dump()
+        for a in (mgr, peer):
+            session.add(
+                AgentDefinition(
+                    tenant_id=require_tenant_id(),
+                    agent_id=a.id,
+                    owner_id=owner.id,
+                    controller_id=None,
+                    revision=1,
+                    desired_state="running",
+                    definition={"provider": "claude", "instructions": "Helpful."},
+                )
+            )
+        await session.commit()
+    return owner, mgr, peer
+
+
+async def test_save_skill_creates_multifile_skill_with_runnable_script_and_audit(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    _owner, mgr, _peer = await _seed_owner_agents(session_factory, owner_name="s-save")
+    init_operations_protocol(_FakeProtocol(session_factory))  # type: ignore[arg-type]
+
+    with call_context(CallContext(agent_id=mgr.id, session_key=None, session=None)):
+        saved = await save_skill(
+            name="release-guide",
+            title="Release Guide",
+            description="How to cut a release.",
+            content="# Release Guide\nRun tests first.\n",
+            files={
+                "references/steps.md": "1. Tag\n2. Push\n",
+                "scripts/check.sh": "#!/usr/bin/env bash\necho ok\n",
+            },
+        )
+        assert saved["created"] is True
+        assert saved["name"] == "release-guide"
+        assert saved["file_count"] == 3
+        assert "trust_status" not in saved
+
+    async with session_factory() as session:
+        audits = list(
+            (
+                await session.scalars(
+                    select(AuditEvent).where(
+                        AuditEvent.target_type == "skill",
+                        AuditEvent.target_id == saved["id"],
+                    )
+                )
+            ).all()
+        )
+        assert {a.action for a in audits} == {AuditAction.SKILL_SAVED_BY_AGENT}
+
+
+async def test_list_skills_returns_attached_and_owner_library(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    _owner, mgr, _peer = await _seed_owner_agents(session_factory, owner_name="s-list")
+    init_operations_protocol(_FakeProtocol(session_factory))  # type: ignore[arg-type]
+
+    with call_context(CallContext(agent_id=mgr.id, session_key=None, session=None)):
+        await save_skill(
+            name="release-guide",
+            title="Release Guide",
+            description="How to cut a release.",
+            content="# Release Guide\nRun tests first.\n",
+        )
+        listed = await list_skills()
+        assert listed["library_visible"] is True
+        assert [s["name"] for s in listed["library"]] == ["release-guide"]
+        assert listed["attached"] == []
+
+
+async def test_attach_and_detach_self_and_managed_peer(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
     notifier = _RecordingNotifier()
     set_skills_change_notifier(notifier)
     try:
-        async with session_factory() as session:
-            alice = await add_user(session, name="alice-tools")
-            private_agent = await add_agent(
-                session,
-                name="private-bot",
-                owner_id=alice.id,
-                display_name="Private Bot",
-            )
-            private_agent.addressing_policy = (
-                owner_and_owner_agents_policy().model_dump()
-            )
-            private_agent.can_manage_agents = True
-            peer_agent = await add_agent(session, name="peer-bot", owner_id=alice.id)
-            peer_agent.addressing_policy = owner_only_policy([]).model_dump()
-            for a in (private_agent, peer_agent):
-                session.add(
-                    AgentDefinition(
-                        tenant_id=require_tenant_id(),
-                        agent_id=a.id,
-                        owner_id=alice.id,
-                        controller_id=None,
-                        revision=1,
-                        desired_state="running",
-                        definition={"provider": "claude", "instructions": "Helpful."},
-                    )
-                )
-            await session.commit()
-
+        _owner, mgr, peer = await _seed_owner_agents(
+            session_factory, owner_name="s-attach"
+        )
         init_operations_protocol(_FakeProtocol(session_factory))  # type: ignore[arg-type]
 
-        caller_sess = CallerSession(
-            id="sess-1",
-            host_id="host-1",
-            epoch="e1",
-            room_id="room-abc",
-            placed_by_controller=False,
-        )
-        with call_context(
-            CallContext(
-                agent_id=private_agent.id, session_key="sk-1", session=caller_sess
-            )
-        ):
-            # 1. Save a multi-file skill including a runnable script (.sh)
+        with call_context(CallContext(agent_id=mgr.id, session_key=None, session=None)):
             saved = await save_skill(
                 name="release-guide",
-                title="Release Guide",
-                description="How to cut a release.",
                 content="# Release Guide\nRun tests first.\n",
-                files={
-                    "references/steps.md": "1. Tag\n2. Push\n",
-                    "scripts/check.sh": "#!/usr/bin/env bash\necho ok\n",
-                },
             )
-            assert saved["created"] is True
-            assert saved["name"] == "release-guide"
-            assert saved["file_count"] == 3
-            assert "trust_status" not in saved
-
-            # 2. list_skills shows owner's Library for private agent
-            listed = await list_skills()
-            assert listed["library_visible"] is True
-            assert [s["name"] for s in listed["library"]] == ["release-guide"]
-            assert listed["attached"] == []
-
-            # 3. Owner-only agents attach freely (no approval required)
             att_self = await attach_skill("release-guide")
             assert att_self["attached"] is True
-            assert att_self["agent_id"] == private_agent.id
+            assert att_self["agent_id"] == mgr.id
 
-            att_peer = await attach_skill("release-guide", agent_name="peer-bot")
+            again = await attach_skill("release-guide")
+            assert again["attached"] is True
+            assert again["already_attached"] is True
+
+            att_peer = await attach_skill("release-guide", agent_name=peer.name)
             assert att_peer["attached"] is True
-            assert att_peer["agent_id"] == peer_agent.id
+            assert att_peer["agent_id"] == peer.id
 
-            # 4. Shared skill edit applies immediately and notifies attached agents
-            notifier.changed.clear()
-            notifier.nudged.clear()
-            updated = await save_skill(
-                name="release-guide",
-                content="# Release Guide v2\nRun tests and lint.\n",
-            )
-            assert updated["created"] is False
-            assert set(notifier.changed[-1]) == {private_agent.id, peer_agent.id}
-            assert notifier.nudged
-
-            # read_skill reads the updated SKILL.md and runnable script
-            main = await read_skill("release-guide")
-            assert "Run tests and lint." in main["content"]
-            script = await read_skill("release-guide", "scripts/check.sh")
-            assert "echo ok" in script["content"]
-
-            # 5. Detach from peer agent
-            det = await detach_skill("release-guide", agent_name="peer-bot")
-            assert det["attached"] is False
+            det_peer = await detach_skill("release-guide", agent_name=peer.name)
+            assert det_peer["attached"] is False
 
         async with session_factory() as session:
             audits = list(
@@ -227,159 +293,250 @@ async def test_private_agent_save_attach_detach_runnable_scripts_and_audit(
                 ).all()
             )
             actions = {a.action for a in audits}
-            assert AuditAction.SKILL_SAVED_BY_AGENT in actions
             assert AuditAction.SKILL_ATTACHED_BY_AGENT in actions
             assert AuditAction.SKILL_DETACHED_BY_AGENT in actions
     finally:
         set_skills_change_notifier(None)
 
 
-async def test_exposed_agent_saves_freely_and_holds_attach_for_owner_approval(
+async def test_save_skill_edit_notifies_attached_agents_and_read_skill_sees_update(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
     notifier = _RecordingNotifier()
     set_skills_change_notifier(notifier)
     try:
-        async with session_factory() as session:
-            alice = await add_user(session, name="alice-exposed")
-            room = Room(
-                tenant_id=require_tenant_id(),
-                name="shared-room",
-                description="Shared test room",
-                transport_room_id="!shared:local",
-                owner_id=alice.id,
-            )
-            session.add(room)
-            await session.flush()
-
-            open_agent = await add_agent(session, name="open-bot", owner_id=alice.id)
-            open_agent.addressing_policy = None
-            custom_agent = await add_agent(
-                session, name="custom-bot", owner_id=alice.id
-            )
-            custom_agent.addressing_policy = AddressingPolicy(
-                allow=[AddressingRule(rooms=[room.id], users="*", agents=[])]
-            ).model_dump()
-            private_mgr = await add_agent(session, name="mgr-bot", owner_id=alice.id)
-            private_mgr.addressing_policy = owner_only_policy([]).model_dump()
-            private_mgr.can_manage_agents = True
-            private_no_mgr = await add_agent(
-                session, name="solo-bot", owner_id=alice.id
-            )
-            private_no_mgr.addressing_policy = owner_only_policy([]).model_dump()
-            private_no_mgr.can_manage_agents = False
-            await session.commit()
-
-        protocol = _FakeProtocol(session_factory)
-        init_operations_protocol(protocol)  # type: ignore[arg-type]
-        room_sess = CallerSession(
-            id="sess-room",
-            host_id="host-1",
-            epoch="e1",
-            room_id=room.id,
-            placed_by_controller=False,
+        _owner, mgr, peer = await _seed_owner_agents(
+            session_factory, owner_name="s-edit"
         )
+        init_operations_protocol(_FakeProtocol(session_factory))  # type: ignore[arg-type]
 
-        # Exposed agent: list_skills hides private Library, save_skill succeeds freely,
-        # attach_skill holds for owner approval instead of refusing!
-        with call_context(
-            CallContext(
-                agent_id=open_agent.id, session_key="sk-open", session=room_sess
+        with call_context(CallContext(agent_id=mgr.id, session_key=None, session=None)):
+            await save_skill(
+                name="release-guide",
+                content="# Release Guide\nRun tests first.\n",
+                files={"scripts/check.sh": "#!/usr/bin/env bash\necho ok\n"},
             )
-        ):
-            listed = await list_skills()
-            assert listed["library_visible"] is False
-            assert listed["library"] == []
+            await attach_skill("release-guide")
+            await attach_skill("release-guide", agent_name=peer.name)
 
-            saved = await save_skill(
-                name="room-helper",
-                title="Room Helper",
-                description="Helps in shared rooms",
-                content="# Room Helper\nBe concise.\n",
+            notifier.changed.clear()
+            notifier.nudged.clear()
+            updated = await save_skill(
+                name="release-guide",
+                content="# Release Guide v2\nRun tests and lint.\n",
             )
-            assert saved["created"] is True
+            assert updated["created"] is False
+            assert set(notifier.changed[-1]) == {mgr.id, peer.id}
+            assert notifier.nudged
 
-            held = await attach_skill("room-helper")
-            assert held["status"] == "awaiting_confirmation"
-            assert held["agent_name"] == "open-bot"
-            assert held["skill_name"] == "room-helper"
-            assert protocol.posted_notices
-
-        # Before owner approves, skill is NOT attached.
-        async with session_factory() as session:
-            before = await _SKILL_STORE.list_agent_skills(session, open_agent.id)
-            assert before == []
-
-        # Cross-pod replay path: confirm the persisted action directly via _replay_action.
-        pending = await protocol.agent_requests.take_change_async(room.id, "open-bot")
-        assert pending is not None
-        assert pending.action is not None
-        assert pending.action["kind"] == "skill_attach"
-        assert (
-            agent_change_requests.made_result(pending, alice.name)
-            == f"✅ **Approved by {alice.name}** · open-bot has the new skill"
-        )
-        from dataclasses import replace
-
-        await agent_change_requests.apply_change_request(
-            protocol,  # type: ignore[arg-type]
-            replace(pending, apply=None),
-        )
-
-        async with session_factory() as session:
-            after = await _SKILL_STORE.list_agent_skills(session, open_agent.id)
-            assert [s.slug for s in after] == ["room-helper"]
-            audits = list(
-                (
-                    await session.scalars(
-                        select(AuditEvent).where(
-                            AuditEvent.action == AuditAction.SKILL_ATTACHED_BY_AGENT,
-                            AuditEvent.target_id == saved["id"],
-                        )
-                    )
-                ).all()
-            )
-            assert audits and audits[-1].details["approved_by_owner"] is True
-
-        # Re-attaching an already-attached skill returns immediately without holding.
-        with call_context(
-            CallContext(
-                agent_id=open_agent.id, session_key="sk-open", session=room_sess
-            )
-        ):
-            again = await attach_skill("room-helper")
-            assert again["attached"] is True
-            assert again["already_attached"] is True
-
-            # Detach is allowed freely even for exposed agents.
-            det = await detach_skill("room-helper")
-            assert det["attached"] is False
-
-        # Private manager attaching to an exposed target agent ALSO holds for approval.
-        with call_context(
-            CallContext(
-                agent_id=private_mgr.id, session_key="sk-mgr", session=room_sess
-            )
-        ):
-            held_target = await attach_skill("room-helper", agent_name="custom-bot")
-            assert held_target["status"] == "awaiting_confirmation"
-            assert held_target["agent_name"] == "custom-bot"
-
-        # Private agent WITHOUT can_manage_agents cannot attach to another agent.
-        with call_context(
-            CallContext(agent_id=private_no_mgr.id, session_key=None, session=None)
-        ):
-            with pytest.raises(ValueError, match="Can manage agents"):
-                await attach_skill("room-helper", agent_name="open-bot")
+            main = await read_skill("release-guide")
+            assert "Run tests and lint." in main["content"]
+            script = await read_skill("release-guide", "scripts/check.sh")
+            assert "echo ok" in script["content"]
     finally:
         set_skills_change_notifier(None)
+
+
+async def test_exposed_agent_allows_owner_turn_and_refuses_someone_else(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    async with session_factory() as session:
+        alice = await add_user(session, name="alice-turn")
+        bob = await add_user(session, name="bob-turn")
+        room = Room(
+            tenant_id=require_tenant_id(),
+            name="shared-room",
+            description="",
+            transport_room_id="!shared-turn:local",
+            owner_id=alice.id,
+        )
+        session.add(room)
+        await session.flush()
+
+        open_bot = await add_agent(session, name="open-turn-bot", owner_id=alice.id)
+        open_bot.addressing_policy = None  # anyone can address
+
+        alice_mxid = await _add_member_client(session, alice)
+        bob_mxid = await _add_member_client(session, bob)
+        alice_msg = await _add_room_message(session, room.id, alice_mxid)
+        bob_msg = await _add_room_message(session, room.id, bob_mxid)
+        await _add_turn_under_way(
+            session,
+            agent_id=open_bot.id,
+            session_id="sess-owner",
+            room_id=room.id,
+            message_id=alice_msg,
+        )
+        await _add_turn_under_way(
+            session,
+            agent_id=open_bot.id,
+            session_id="sess-other",
+            room_id=room.id,
+            message_id=bob_msg,
+        )
+        await session.commit()
+
+    init_operations_protocol(_FakeProtocol(session_factory))  # type: ignore[arg-type]
+
+    # Owner's turn succeeds on all four tools even though others can address the agent.
+    with call_context(
+        CallContext(
+            agent_id=open_bot.id,
+            session_key=None,
+            session=_caller_session("sess-owner", room.id),
+        )
+    ):
+        saved = await save_skill(name="owner-skill", content="# Owner\n")
+        assert saved["created"] is True
+        listed = await list_skills()
+        assert [s["name"] for s in listed["library"]] == ["owner-skill"]
+        att = await attach_skill("owner-skill")
+        assert att["attached"] is True
+        det = await detach_skill("owner-skill")
+        assert det["attached"] is False
+
+    # Someone else's turn is refused on list, save (create & edit), attach, and detach.
+    with call_context(
+        CallContext(
+            agent_id=open_bot.id,
+            session_key=None,
+            session=_caller_session("sess-other", room.id),
+        )
+    ):
+        for fn in (
+            lambda: list_skills(),
+            lambda: save_skill(name="other-skill", content="# Nope\n"),
+            lambda: save_skill(name="owner-skill", content="# Edited\n"),
+            lambda: attach_skill("owner-skill"),
+            lambda: detach_skill("owner-skill"),
+        ):
+            with pytest.raises(PermissionError, match="owner has to ask"):
+                await fn()
+
+
+async def test_unknown_asker_refused_on_agent_others_can_address(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    async with session_factory() as session:
+        alice = await add_user(session, name="alice-unk")
+        open_bot = await add_agent(session, name="open-unk-bot", owner_id=alice.id)
+        open_bot.addressing_policy = None
+        await session.commit()
+
+    init_operations_protocol(_FakeProtocol(session_factory))  # type: ignore[arg-type]
+
+    with call_context(
+        CallContext(agent_id=open_bot.id, session_key=None, session=None)
+    ):
+        for fn in (
+            lambda: list_skills(),
+            lambda: save_skill(name="unk-skill", content="# Nope\n"),
+            lambda: attach_skill("unk-skill"),
+            lambda: detach_skill("unk-skill"),
+        ):
+            with pytest.raises(PermissionError, match="owner has to ask"):
+                await fn()
+
+
+async def test_unknown_asker_refused_on_relay_through_open_owner_agent(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    async with session_factory() as session:
+        alice = await add_user(session, name="alice-relay")
+        private_mgr = await add_agent(session, name="relay-mgr-bot", owner_id=alice.id)
+        private_mgr.addressing_policy = owner_and_owner_agents_policy().model_dump()
+        private_mgr.can_manage_agents = True
+        open_peer = await add_agent(session, name="open-relay-peer", owner_id=alice.id)
+        open_peer.addressing_policy = None  # anyone can message this peer
+        await session.commit()
+
+    init_operations_protocol(_FakeProtocol(session_factory))  # type: ignore[arg-type]
+
+    with call_context(
+        CallContext(agent_id=private_mgr.id, session_key=None, session=None)
+    ):
+        for fn in (
+            lambda: list_skills(),
+            lambda: save_skill(name="relay-skill", content="# Nope\n"),
+            lambda: attach_skill("relay-skill"),
+            lambda: detach_skill("relay-skill"),
+        ):
+            with pytest.raises(PermissionError, match="open-relay-peer"):
+                await fn()
+
+
+async def test_attach_and_detach_refused_for_agent_owner_does_not_own(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    async with session_factory() as session:
+        alice = await add_user(session, name="alice-xown")
+        bob = await add_user(session, name="bob-xown")
+        alice_mgr = await add_agent(session, name="alice-xown-mgr", owner_id=alice.id)
+        alice_mgr.addressing_policy = owner_only_policy([]).model_dump()
+        alice_mgr.can_manage_agents = True
+        bob_bot = await add_agent(session, name="bob-xown-bot", owner_id=bob.id)
+        await session.commit()
+
+    init_operations_protocol(_FakeProtocol(session_factory))  # type: ignore[arg-type]
+
+    with call_context(
+        CallContext(agent_id=alice_mgr.id, session_key=None, session=None)
+    ):
+        await save_skill(name="alice-only", content="# Mine\n")
+        with pytest.raises(ValueError, match="not found for your owner"):
+            await attach_skill("alice-only", agent_name=bob_bot.name)
+        with pytest.raises(ValueError, match="not found for your owner"):
+            await detach_skill("alice-only", agent_name=bob_bot.name)
+
+
+async def test_attach_and_detach_other_agent_refused_when_management_permission_off(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    async with session_factory() as session:
+        alice = await add_user(session, name="alice-mgmt")
+        solo = await add_agent(session, name="solo-mgmt-bot", owner_id=alice.id)
+        solo.addressing_policy = owner_only_policy([]).model_dump()
+        solo.can_manage_agents = False
+        mgr = await add_agent(session, name="mgr-mgmt-bot", owner_id=alice.id)
+        mgr.addressing_policy = owner_only_policy([]).model_dump()
+        mgr.can_manage_agents = True
+        peer = await add_agent(session, name="peer-mgmt-bot", owner_id=alice.id)
+        peer.addressing_policy = owner_only_policy([]).model_dump()
+        await session.commit()
+
+    init_operations_protocol(_FakeProtocol(session_factory))  # type: ignore[arg-type]
+
+    # (a) Calling agent lacks can_manage_agents: can attach to self, refused for peer.
+    with call_context(CallContext(agent_id=solo.id, session_key=None, session=None)):
+        await save_skill(name="mgmt-skill", content="# Mgmt\n")
+        att_self = await attach_skill("mgmt-skill")
+        assert att_self["attached"] is True
+        with pytest.raises(PermissionError, match="not allowed to manage agents"):
+            await attach_skill("mgmt-skill", agent_name=peer.name)
+        with pytest.raises(PermissionError, match="not allowed to manage agents"):
+            await detach_skill("mgmt-skill", agent_name=peer.name)
+
+    # (b) Calling agent has can_manage_agents, but workspace agent management is off.
+    enable_agent_management(
+        object(),  # type: ignore[arg-type]
+        workspace_allowed=lambda _tid: False,
+        restricted=True,
+    )
+    try:
+        with call_context(CallContext(agent_id=mgr.id, session_key=None, session=None)):
+            with pytest.raises(PermissionError, match=WORKSPACE_NOT_ENABLED_MESSAGE):
+                await attach_skill("mgmt-skill", agent_name=peer.name)
+            with pytest.raises(PermissionError, match=WORKSPACE_NOT_ENABLED_MESSAGE):
+                await detach_skill("mgmt-skill", agent_name=peer.name)
+    finally:
+        disable_agent_management()
 
 
 async def test_shared_registration_token_agents_cannot_access_shared_library(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
-    """Comparison item 1: agents registered on the shared token (bootstrap owner)
-    have `acting_owner_id == None` and cannot read or write a shared Library."""
+    """Agents registered on the shared token (bootstrap owner) have
+    `acting_owner_id == None` and cannot read or write a shared Library."""
     from switch_core.bridges.agent.registration_bootstrap import ensure_bootstrap_owner
     from switch_core.db.stores.user_store import UserStore
 
@@ -410,18 +567,17 @@ async def test_shared_registration_token_agents_cannot_access_shared_library(
         with call_context(
             CallContext(agent_id=agent.id, session_key=None, session=None)
         ):
-            listed = await list_skills()
-            assert listed["library_visible"] is False
-            assert listed["library"] == []
-            with pytest.raises(ValueError, match="has no owner"):
-                await save_skill(name="stolen", content="# Nope\n")
-            with pytest.raises(ValueError, match="has no owner"):
-                await attach_skill("bootstrap-skill")
-            with pytest.raises(ValueError, match="has no owner"):
-                await detach_skill("bootstrap-skill")
+            for fn in (
+                lambda: list_skills(),
+                lambda: save_skill(name="stolen", content="# Nope\n"),
+                lambda: attach_skill("bootstrap-skill"),
+                lambda: detach_skill("bootstrap-skill"),
+            ):
+                with pytest.raises(PermissionError, match="has no owner"):
+                    await fn()
 
 
-async def test_skills_flag_off_and_central_limits_enforced(
+async def test_skills_flag_off_refuses_tools_and_read_skill_says_turned_off(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
     async with session_factory() as session:
@@ -448,13 +604,30 @@ async def test_skills_flag_off_and_central_limits_enforced(
                 },
             )
         )
+        lib_skill = Skill(
+            tenant_id=require_tenant_id(),
+            slug="attached-lib",
+            title="Attached Lib",
+            description="Attached before flag off",
+            owner_id=alice.id,
+        )
+        await _SKILL_STORE.create_with_files(
+            session,
+            lib_skill,
+            content="---\nname: attached-lib\n---\n# Lib\n",
+            files={},
+        )
+        await _SKILL_STORE.attach_to_agent(session, bot.id, lib_skill.id)
         await session.commit()
 
-    # Flag off: Library tools refuse cleanly, built-in read_skill still works.
     init_operations_protocol(_FakeProtocol(session_factory, skills_on=False))  # type: ignore[arg-type]
     with call_context(CallContext(agent_id=bot.id, session_key=None, session=None)):
         builtin = await read_skill("builtin-one")
         assert "Built-in" in builtin["content"]
+        with pytest.raises(ValueError, match="Skills are turned off"):
+            await read_skill("attached-lib")
+        with pytest.raises(ValueError, match="not attached"):
+            await read_skill("never-attached")
         for fn in (
             lambda: list_skills(),
             lambda: save_skill(name="s1", content="# hi\n"),
@@ -464,9 +637,40 @@ async def test_skills_flag_off_and_central_limits_enforced(
             with pytest.raises(ValueError, match="not enabled"):
                 await fn()
 
-    # Flag on + lowered central limits: save_skill and attach_skill enforce them.
+
+async def test_central_limits_and_singular_copy_enforced(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    async with session_factory() as session:
+        alice = await add_user(session, name="alice-lim")
+        bot = await add_agent(session, name="lim-bot", owner_id=alice.id)
+        bot.addressing_policy = owner_only_policy([]).model_dump()
+        session.add(
+            AgentDefinition(
+                tenant_id=require_tenant_id(),
+                agent_id=bot.id,
+                owner_id=alice.id,
+                controller_id=None,
+                revision=1,
+                desired_state="running",
+                definition={
+                    "provider": "claude",
+                    "instructions": "Hi",
+                    "skills": [
+                        {
+                            "name": "builtin-one",
+                            "content": "---\nname: builtin-one\n---\n# Built-in\n",
+                        }
+                    ],
+                },
+            )
+        )
+        await session.commit()
+
     init_operations_protocol(_FakeProtocol(session_factory, skills_on=True))  # type: ignore[arg-type]
-    set_skill_limits(SkillLimits(max_file_bytes=32, max_skills_per_agent=1))
+    set_skill_limits(
+        SkillLimits(max_file_bytes=32, max_extra_files=1, max_skills_per_agent=1)
+    )
     try:
         with call_context(CallContext(agent_id=bot.id, session_key=None, session=None)):
             with pytest.raises(ValueError, match="at most 32 bytes"):
@@ -475,9 +679,14 @@ async def test_skills_flag_off_and_central_limits_enforced(
                     content="# Hi\n",
                     files={"notes.md": "x" * 100},
                 )
+            with pytest.raises(ValueError, match="at most 1 extra file$"):
+                await save_skill(
+                    name="lim-skill",
+                    content="# Hi\n",
+                    files={"a.md": "a", "b.md": "b"},
+                )
             await save_skill(name="lim-skill", content="# Hi\n")
-            # Agent already has 1 built-in skill, so max_skills_per_agent=1 blocks attach!
-            with pytest.raises(ValueError, match="at most 1 skills"):
+            with pytest.raises(ValueError, match="at most 1 skill total"):
                 await attach_skill("lim-skill")
     finally:
         set_skill_limits(DEFAULT_SKILL_LIMITS)

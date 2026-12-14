@@ -11,14 +11,19 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from switch_core.agent_exposure import others_can_address
-from switch_core.bridges.agent.agent_change_requests import hold_skill_attach
-from switch_core.bridges.agent.operations.agent_management import acting_owner_id
+from switch_core.bridges.agent.operations.agent_management import (
+    acting_owner_id,
+    management_permission,
+)
 from switch_core.bridges.agent.operations.context import (
     get_agent_id,
     get_protocol,
-    require_connected_room,
 )
-from switch_core.bridges.agent.operations.registry import operation
+from switch_core.bridges.agent.operations.registry import gated_operation, operation
+from switch_core.bridges.agent.operations.turn_asker import (
+    open_agent_it_answers,
+    turn_asker,
+)
 from switch_core.db.audit import AuditAction, record_audit_event
 from switch_core.db.models import Agent, AgentDefinition, Skill, User, require_tenant_id
 from switch_core.db.session_scope import tenant_session
@@ -42,10 +47,14 @@ from switch_core.skill_validation import (
 )
 from switch_core.skills_service import (
     attach_skill_to_agent_checked,
-    check_attach_skill_to_agent,
     notify_agent_skills_changed,
     nudge_after_commit,
 )
+
+#: Registry group for the Library skill tools (`list_skills`, `save_skill`,
+#: `attach_skill`, `detach_skill`). Enabled only when the `skills` feature flag
+#: is on; `read_skill` stays always registered for built-in template skills.
+SKILL_LIBRARY_OPERATIONS = "skills"
 
 _SKILL_STORE = SkillStore()
 _AGENT_STORE = AgentStore()
@@ -63,9 +72,7 @@ def _is_unique_violation(exc: IntegrityError) -> bool:
     if orig is None:
         return False
     sqlstate = getattr(orig, "sqlstate", None) or getattr(orig, "pgcode", None)
-    if sqlstate == "23505":
-        return True
-    return "unique" in str(orig).lower()
+    return sqlstate == "23505"
 
 
 async def _load_caller_agent(session: AsyncSession, agent_id: str) -> Agent:
@@ -75,17 +82,59 @@ async def _load_caller_agent(session: AsyncSession, agent_id: str) -> Agent:
     return agent
 
 
-async def _require_acting_owner(
-    session: AsyncSession, agent: Agent, action: str
-) -> str:
-    """Resolve who `agent` acts for via `acting_owner_id`, refusing shared-token
-    or ownerless agents."""
+async def _require_owner_turn(
+    protocol: Any, session: AsyncSession, agent: Agent, action: str
+) -> tuple[str, User]:
+    """Ensure `agent` has an acting owner and that this turn was asked by that owner.
+
+    Uses the shared `turn_asker` check together with its `"unknown"` fallback:
+    when Switch cannot tell who asked, the call is allowed only for an agent
+    that nobody other than its owner and their agents can address, where none
+    of those agents takes requests from anyone else either.
+    """
     owner_id = await acting_owner_id(session, agent)
-    if owner_id is None:
-        raise ValueError(
-            f"Agent {agent.name!r} has no owner, so it cannot {action} skills."
+    owner = await session.get(User, owner_id) if owner_id is not None else None
+    if owner is None:
+        raise PermissionError(
+            f"Agent {agent.name} has no owner, so it cannot {action} skills."
         )
-    return owner_id
+    asker = await turn_asker(session, agent, owner.id)
+    if asker == "someone else":
+        raise PermissionError(
+            f"Only {owner.name}, who owns {agent.name}, can have it {action} "
+            "skills, and this request isn't only theirs: someone else's message "
+            "is part of it. The agent's owner has to ask."
+        )
+    if asker == "unknown" and await others_can_address(session, agent):
+        raise PermissionError(
+            f"Agent {agent.name} takes requests from people other than its "
+            "owner, and Switch couldn't confirm this request is its owner's, "
+            f"so it cannot {action} skills. The agent's owner has to ask in a "
+            "new message, or make the agent answer only them."
+        )
+    relay = (
+        await open_agent_it_answers(
+            protocol.agent_store, session, agent, owner_id=owner.id
+        )
+        if asker == "unknown"
+        else None
+    )
+    if relay is not None:
+        raise PermissionError(
+            f"Agent {agent.name} takes requests from its owner's other agents, "
+            f"and one of them, {relay}, takes requests from other people, so "
+            f"it cannot {action} skills when the requester can't be confirmed. "
+            f"The agent's owner has to ask directly, or make {relay} answer "
+            "only its owner (or its owner and their agents)."
+        )
+    return owner.id, owner
+
+
+async def _require_management_permission() -> None:
+    """Require `can_manage_agents` and workspace-level agent management permission."""
+    permission = await management_permission()
+    if isinstance(permission, str):
+        raise PermissionError(permission)
 
 
 async def _resolve_target_agent(
@@ -94,7 +143,11 @@ async def _resolve_target_agent(
     owner_id: str,
     target_agent_name: str | None,
 ) -> Agent:
-    """Resolve the target agent for attach/detach; targeting another agent needs can_manage_agents."""
+    """Resolve the target agent for attach/detach.
+
+    Targeting another agent requires both `can_manage_agents` and
+    `management_permission()`, and the target must belong to the same owner.
+    """
     if (
         target_agent_name is None
         or not target_agent_name.strip()
@@ -102,11 +155,7 @@ async def _resolve_target_agent(
     ):
         return caller
     wanted = target_agent_name.strip()
-    if not caller.can_manage_agents:
-        raise ValueError(
-            f"Agent {caller.name!r} cannot change skills on another agent ({wanted!r}) "
-            "because 'Can manage agents' is not enabled for it."
-        )
+    await _require_management_permission()
     tenant_id = require_tenant_id()
     matches = list(
         (
@@ -166,6 +215,7 @@ async def read_skill(name: str, path: str | None = None) -> dict[str, Any]:
     )
     agent_id = get_agent_id()
     protocol = get_protocol()
+    flag_on = skills_enabled(protocol.config.feature_flags)
 
     async with tenant_session(protocol.session_factory, require_tenant_id()) as session:
         def_row = (
@@ -187,7 +237,7 @@ async def read_skill(name: str, path: str | None = None) -> dict[str, Any]:
             (await _SKILL_STORE.list_bundles_for_agents(session, [agent_id])).get(
                 agent_id, []
             )
-            if skills_enabled(protocol.config.feature_flags)
+            if flag_on
             else []
         )
         wire_attached: list[dict[str, Any]] = []
@@ -241,25 +291,27 @@ async def read_skill(name: str, path: str | None = None) -> dict[str, Any]:
                 "content": extra_files[target_path],
             }
 
+        if not flag_on:
+            attached_lib = await _SKILL_STORE.list_agent_skills(session, agent_id)
+            if any(s.slug == slug for s in attached_lib):
+                raise ValueError(
+                    f"Skill {slug!r} cannot be read because Skills are turned off on this Switch server."
+                )
+
     raise ValueError(f"Skill {slug!r} is not attached to this agent")
 
 
-@operation
+@gated_operation(SKILL_LIBRARY_OPERATIONS)
 async def list_skills() -> dict[str, Any]:
-    """List skills attached to this agent and, when private to your owner, your owner's Library.
+    """List skills attached to this agent and every skill in your owner's Library.
 
-    Always returns `attached`: every skill currently attached to this agent
-    (both built-in skills and Library skills), with each skill's short `name`,
-    `description`, `source` (`"built_in"` or `"library"`), and companion `files`.
-
-    When only your owner (and your owner's own agents) can address you, this
-    also returns `library`: every skill in your owner's Switch Library so you
-    can see what already exists before calling `save_skill` or `attach_skill`.
-    When other people can address you (or the agent has no owner), `library` is
-    empty and `library_visible` is `false`.
+    Owner-only: only your owner may ask you to list skills. Returns `attached`
+    (both built-in skills and Library skills currently attached to this agent)
+    and `library` (every skill in your owner's Switch Library so you can see
+    what already exists before calling `save_skill` or `attach_skill`).
 
     Returns:
-        `{attached: [...], library: [...], library_visible: bool}`.
+        `{attached: [...], library: [...], library_visible: true}`.
 
     """
     agent_id = get_agent_id()
@@ -269,6 +321,7 @@ async def list_skills() -> dict[str, Any]:
 
     async with tenant_session(protocol.session_factory, tenant_id) as session:
         agent = await _load_caller_agent(session, agent_id)
+        owner_id, _owner = await _require_owner_turn(protocol, session, agent, "list")
         def_row = (
             await session.execute(
                 select(AgentDefinition).where(
@@ -328,36 +381,30 @@ async def list_skills() -> dict[str, Any]:
                 }
             )
 
-        owner_id = await acting_owner_id(session, agent)
-        library_visible = owner_id is not None and not await others_can_address(
-            session, agent
+        owner_skills = await _SKILL_STORE.list_for_user(session, owner_id)
+        file_counts = await _SKILL_STORE.file_counts(
+            session, [s.id for s in owner_skills]
         )
-        library: list[dict[str, Any]] = []
-        if library_visible and owner_id is not None:
-            owner_skills = await _SKILL_STORE.list_for_user(session, owner_id)
-            file_counts = await _SKILL_STORE.file_counts(
-                session, [s.id for s in owner_skills]
-            )
-            for s in owner_skills:
-                library.append(
-                    {
-                        "id": s.id,
-                        "name": s.slug,
-                        "title": s.title,
-                        "description": s.description,
-                        "attached": s.id in attached_library_ids,
-                        "file_count": file_counts.get(s.id, 1),
-                    }
-                )
+        library = [
+            {
+                "id": s.id,
+                "name": s.slug,
+                "title": s.title,
+                "description": s.description,
+                "attached": s.id in attached_library_ids,
+                "file_count": file_counts.get(s.id, 1),
+            }
+            for s in owner_skills
+        ]
 
         return {
             "attached": attached,
             "library": library,
-            "library_visible": library_visible,
+            "library_visible": True,
         }
 
 
-@operation
+@gated_operation(SKILL_LIBRARY_OPERATIONS)
 async def save_skill(
     name: str,
     content: str,
@@ -367,8 +414,9 @@ async def save_skill(
 ) -> dict[str, Any]:
     """Create or update a skill in your owner's Switch Library.
 
-    Never deletes skills. Every save runs through allowlist, path, frontmatter,
-    and size validation using the server's configured skill limits.
+    Owner-only: only your owner may ask you to save or edit a skill. Never
+    deletes skills. Every save runs through allowlist, path, frontmatter, and
+    size validation using the server's configured skill limits.
 
     Use `name` as a lowercase slug (`a-z`, `0-9`, `-`, `_`, max 64 chars, e.g.
     `release-checklist`). `content` is the `SKILL.md` markdown body; Switch
@@ -403,7 +451,7 @@ async def save_skill(
 
     async with tenant_session(protocol.session_factory, tenant_id) as session:
         agent = await _load_caller_agent(session, agent_id)
-        owner_id = await _require_acting_owner(session, agent, "save")
+        owner_id, _owner = await _require_owner_turn(protocol, session, agent, "save")
         agent_name = agent.display_name or agent.name
 
         existing = await _SKILL_STORE.get_by_owner_slug(session, owner_id, slug)
@@ -412,11 +460,8 @@ async def save_skill(
             attached_now = await _SKILL_STORE.list_skill_agents(session, existing.id)
             existing_attached_ids = [a.id for a in attached_now]
             other_agents = [a for a in attached_now if a.id != agent_id]
-            if other_agents and not agent.can_manage_agents:
-                raise ValueError(
-                    f"Skill {slug!r} is attached to another agent; "
-                    f"agent {agent.name!r} needs 'Can manage agents' to overwrite it."
-                )
+            if other_agents:
+                await _require_management_permission()
         existing_bundle = (
             await _SKILL_STORE.get_bundle(session, existing.id)
             if existing is not None
@@ -539,18 +584,14 @@ async def save_skill(
         }
 
 
-@operation
+@gated_operation(SKILL_LIBRARY_OPERATIONS)
 async def attach_skill(name: str, agent_name: str | None = None) -> dict[str, Any]:
     """Attach a skill from your owner's Library to yourself or another managed agent.
 
-    When only your owner (and your owner's own agents) can address both you and
-    the target agent, the skill attaches immediately. When anyone other than
-    your owner can address either you or the target agent, Switch posts an
-    approval notice in the connected room and waits for your owner to press
-    Approve or send `!agent-change <agent_name> confirm` within ten minutes.
-
-    To attach a skill to another of your owner's agents, this agent must have
-    'Can manage agents' enabled. Changes reach the agent from its next message.
+    Owner-only: only your owner may ask you to attach a skill. Attaching to
+    yourself is allowed for any of your owner's agents. Attaching to another
+    of your owner's agents requires 'Can manage agents' and workspace agent
+    management permission. Changes reach the agent from its next message.
 
     Args:
         name: Short name (slug) of a skill in your owner's Library.
@@ -558,9 +599,8 @@ async def attach_skill(name: str, agent_name: str | None = None) -> dict[str, An
             Omit to attach the skill to yourself.
 
     Returns:
-        `{skill_id, name, agent_id, agent_name, attached: true}` when applied
-        immediately, or `{status: "awaiting_confirmation", ...}` when waiting
-        for your owner's approval in the room.
+        `{skill_id, name, agent_id, agent_name, attached: true}` (plus
+        `already_attached: true` if it was already attached).
 
     """
     slug = validate_skill_name(name)
@@ -571,21 +611,23 @@ async def attach_skill(name: str, agent_name: str | None = None) -> dict[str, An
 
     async with tenant_session(protocol.session_factory, tenant_id) as session:
         caller = await _load_caller_agent(session, caller_id)
-        owner_id = await _require_acting_owner(session, caller, "attach")
+        owner_id, _owner = await _require_owner_turn(
+            protocol, session, caller, "attach"
+        )
         target = await _resolve_target_agent(session, caller, owner_id, agent_name)
 
         skill = await _SKILL_STORE.get_by_owner_slug(session, owner_id, slug)
         if skill is None:
             raise ValueError(f"Skill {slug!r} not found in your owner's Library.")
 
-        would_add = await check_attach_skill_to_agent(
+        added = await attach_skill_to_agent_checked(
             session,
             target.id,
             skill,
             store=_SKILL_STORE,
             definition_store=_DEFINITION_STORE,
         )
-        if not would_add:
+        if not added:
             return {
                 "skill_id": skill.id,
                 "name": skill.slug,
@@ -595,122 +637,43 @@ async def attach_skill(name: str, agent_name: str | None = None) -> dict[str, An
                 "already_attached": True,
             }
 
-        needs_approval = await others_can_address(session, caller) or (
-            target.id != caller.id and await others_can_address(session, target)
+        revisions = await _bump_and_nudge(session, [target.id])
+        await record_audit_event(
+            session,
+            tenant_id=tenant_id,
+            actor_user_id=None,
+            action=AuditAction.SKILL_ATTACHED_BY_AGENT,
+            target_type="skill",
+            target_id=skill.id,
+            details={
+                "actor_agent_id": caller.id,
+                "actor_agent_name": caller.display_name or caller.name,
+                "target_agent_id": target.id,
+                "target_agent_name": target.name,
+                "slug": slug,
+            },
         )
-        if not needs_approval:
-            added = await attach_skill_to_agent_checked(
-                session,
-                target.id,
-                skill,
-                store=_SKILL_STORE,
-                definition_store=_DEFINITION_STORE,
-            )
-            if added:
-                revisions = await _bump_and_nudge(session, [target.id])
-                await record_audit_event(
-                    session,
-                    tenant_id=tenant_id,
-                    actor_user_id=None,
-                    action=AuditAction.SKILL_ATTACHED_BY_AGENT,
-                    target_type="skill",
-                    target_id=skill.id,
-                    details={
-                        "actor_agent_id": caller.id,
-                        "actor_agent_name": caller.display_name or caller.name,
-                        "target_agent_id": target.id,
-                        "target_agent_name": target.name,
-                        "slug": slug,
-                        "approved_by_owner": False,
-                    },
-                )
-                await session.commit()
-                if revisions:
-                    nudge_after_commit(revisions)
-
-            return {
-                "skill_id": skill.id,
-                "name": skill.slug,
-                "agent_id": target.id,
-                "agent_name": target.name,
-                "attached": True,
-            }
-
-        owner = await session.get(User, owner_id)
-        if owner is None:
-            raise ValueError(
-                f"Agent {caller.name!r}'s owner no longer exists, so it cannot attach skills."
-            )
-        target_id = target.id
-        target_name = target.name
-        skill_id = skill.id
-        skill_slug = skill.slug
-        skill_title = skill.title
-        skill_description = skill.description
-        caller_display = caller.display_name or caller.name
-
-    async def apply() -> None:
-        revisions: dict[str, int] = {}
-        async with tenant_session(protocol.session_factory, tenant_id) as session:
-            row = await session.get(Agent, target_id)
-            if row is None or row.owner_id != owner_id:
-                raise ValueError(f"Agent not found: {target_id}")
-            current_skill = await _SKILL_STORE.get(session, skill_id)
-            if current_skill is None or current_skill.owner_id != owner_id:
-                raise ValueError(
-                    f"Skill {skill_slug!r} no longer exists in your Library."
-                )
-            added = await attach_skill_to_agent_checked(
-                session,
-                row.id,
-                current_skill,
-                store=_SKILL_STORE,
-                definition_store=_DEFINITION_STORE,
-            )
-            if added:
-                revisions = await _bump_and_nudge(session, [row.id])
-                await record_audit_event(
-                    session,
-                    tenant_id=tenant_id,
-                    actor_user_id=owner_id,
-                    action=AuditAction.SKILL_ATTACHED_BY_AGENT,
-                    target_type="skill",
-                    target_id=current_skill.id,
-                    details={
-                        "actor_agent_id": caller_id,
-                        "actor_agent_name": caller_display,
-                        "target_agent_id": row.id,
-                        "target_agent_name": target_name,
-                        "slug": current_skill.slug,
-                        "approved_by_owner": True,
-                    },
-                )
-                await session.commit()
+        await session.commit()
         if revisions:
-            nudge_after_commit(revisions, tenant_id=tenant_id)
+            nudge_after_commit(revisions)
 
-    held = await hold_skill_attach(
-        protocol,
-        room_id=await require_connected_room(),
-        caller_id=caller_id,
-        owner=owner,
-        agent=target,
-        skill_id=skill_id,
-        skill_slug=skill_slug,
-        skill_title=skill_title,
-        skill_description=skill_description,
-        apply=apply,
-    )
-    return {**held, "skill_id": skill_id, "skill_name": skill_slug}
+        return {
+            "skill_id": skill.id,
+            "name": skill.slug,
+            "agent_id": target.id,
+            "agent_name": target.name,
+            "attached": True,
+        }
 
 
-@operation
+@gated_operation(SKILL_LIBRARY_OPERATIONS)
 async def detach_skill(name: str, agent_name: str | None = None) -> dict[str, Any]:
     """Detach a Library skill from yourself or another managed agent.
 
-    The skill stays in your owner's Library. Detaching from another agent
-    requires 'Can manage agents'. Changes reach the agent from its next
-    message.
+    Owner-only: only your owner may ask you to detach a skill. The skill stays
+    in your owner's Library. Detaching from another agent requires 'Can manage
+    agents' and workspace agent management permission. Changes reach the agent
+    from its next message.
 
     Args:
         name: Short name (slug) of the skill to detach.
@@ -729,7 +692,9 @@ async def detach_skill(name: str, agent_name: str | None = None) -> dict[str, An
 
     async with tenant_session(protocol.session_factory, tenant_id) as session:
         caller = await _load_caller_agent(session, caller_id)
-        owner_id = await _require_acting_owner(session, caller, "detach")
+        owner_id, _owner = await _require_owner_turn(
+            protocol, session, caller, "detach"
+        )
         target = await _resolve_target_agent(session, caller, owner_id, agent_name)
 
         skill = await _SKILL_STORE.get_by_owner_slug(session, owner_id, slug)

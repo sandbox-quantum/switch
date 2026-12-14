@@ -1,7 +1,7 @@
 """Shared Library skill attachment rules and controller change notifications.
 
-Used by gateway routes, agent MCP skill tools, and template runs so every path
-enforces the same built-in name clash check, 16-skill cap, revision bump, and
+Used by gateway routes and agent MCP skill tools so every path enforces the
+same built-in name clash check, per-agent skill cap, revision bump, and
 controller nudge behaviour.
 """
 
@@ -102,8 +102,9 @@ async def check_attach_skill_to_agent(
     max_skills = get_skill_limits().max_skills_per_agent
     combined_names = system_names | {s.slug for s in existing} | {skill.slug}
     if len(combined_names) > max_skills:
+        noun = "skill" if max_skills == 1 else "skills"
         raise SkillAttachLimitError(
-            f"An agent can have at most {max_skills} skills total "
+            f"An agent can have at most {max_skills} {noun} total "
             "(including built-in template skills)"
         )
     return True

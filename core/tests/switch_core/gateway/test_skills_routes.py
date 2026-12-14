@@ -622,7 +622,7 @@ class TestSkillsCRUDAndAttachments:
                 CallContext(agent_id=agent.id, session_key=None, session=None)
             ):
                 assert "# Built-in" in (await read_skill("builtin-guide"))["content"]
-                with pytest.raises(ValueError, match="not attached"):
+                with pytest.raises(ValueError, match="Skills are turned off"):
                     await read_skill("release-checklist")
 
     async def test_binary_file_rejected_and_concurrent_blob_delete_preserved(

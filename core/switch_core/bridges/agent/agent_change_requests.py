@@ -305,54 +305,6 @@ async def apply_change_request(protocol: AgentCore, request: ChangeRequest) -> N
         if warning:
             logger.warning("Granting %s to agent %s: %s", service, agent_id, warning)
         return
-    if kind == "skill_attach":
-        from switch_core.db.session_scope import tenant_session
-        from switch_core.db.stores.skill_store import SkillStore
-        from switch_core.feature_flags import skills_enabled
-        from switch_core.skills_service import (
-            attach_skill_to_agent_checked,
-            notify_agent_skills_changed,
-            nudge_after_commit,
-        )
-
-        if not skills_enabled(protocol.config.feature_flags):
-            raise ValueError("Skills are not enabled on this Switch server.")
-        agent_id = str(action["agent_id"])
-        skill_id = str(action["skill_id"])
-        store = SkillStore()
-        revisions: dict[str, int] = {}
-        async with tenant_session(protocol.session_factory, tenant_id) as session:
-            row = await session.get(Agent, agent_id)
-            if row is None or row.owner_id != request.owner_id:
-                raise ValueError(f"Agent not found: {agent_id}")
-            skill = await store.get(session, skill_id)
-            if skill is None or skill.owner_id != request.owner_id:
-                raise ValueError("Skill no longer exists in your Library.")
-            added = await attach_skill_to_agent_checked(
-                session, row.id, skill, store=store
-            )
-            if added:
-                revisions = await notify_agent_skills_changed(session, [row.id])
-                await record_audit_event(
-                    session,
-                    tenant_id=tenant_id,
-                    actor_user_id=request.owner_id,
-                    action=AuditAction.SKILL_ATTACHED_BY_AGENT,
-                    target_type="skill",
-                    target_id=skill.id,
-                    details={
-                        "actor_agent_id": request.requested_by_id,
-                        "actor_agent_name": request.requested_by,
-                        "target_agent_id": row.id,
-                        "target_agent_name": row.name,
-                        "slug": skill.slug,
-                        "approved_by_owner": True,
-                    },
-                )
-                await session.commit()
-        if revisions:
-            nudge_after_commit(revisions, tenant_id=tenant_id)
-        return
     if kind == "addressing_rule":
         await add_addressing_rule(
             protocol,
@@ -849,8 +801,6 @@ def made_result(request: ChangeRequest, approver: str) -> str:
         made = "was created"
     elif kind == "service_grant":
         made = "was given access"
-    elif kind == "skill_attach":
-        made = "has the new skill"
     elif kind == "addressing_rule":
         made = "has the new rule"
     elif kind == "room_settings":
@@ -1188,61 +1138,6 @@ async def hold_service_grant(
     )
 
 
-async def hold_skill_attach(
-    protocol: AgentCore,
-    *,
-    room_id: str,
-    caller_id: str,
-    owner: User,
-    agent: Agent,
-    skill_id: str,
-    skill_slug: str,
-    skill_title: str,
-    skill_description: str,
-    apply: Callable[[], Awaitable[None]],
-) -> dict[str, Any]:
-    """Hold, for its owner to confirm in `room_id`, attaching a Library skill to
-    `agent` when the calling or target agent can be addressed by others."""
-    caller, transport_room_id = await _caller_and_room(protocol, caller_id, room_id)
-    summary = [
-        f"attach skill {_shown(skill_slug)} ({_shown(skill_title)}) "
-        f"from {owner.name}'s Library"
-    ]
-    if skill_description:
-        summary.append(f"when to use: {_shown(skill_description)}")
-    return await _hold(
-        protocol,
-        room_id=room_id,
-        transport_room_id=transport_room_id,
-        confirming=("skill",),
-        request=ChangeRequest(
-            requested_by_id=caller.id,
-            requested_by=caller.name,
-            requested_by_label=agent_label_with_identifier(
-                caller.display_name, caller.name
-            ),
-            owner_id=owner.id,
-            owner_name=owner.name,
-            agent_name=agent.name,
-            agent_id=agent.id,
-            asks_to=(
-                f"attach a skill to **{agent_label_with_identifier(agent.display_name, agent.name)}**"
-            ),
-            fields=("skill",),
-            summary=tuple(summary),
-            before={},
-            apply=apply,
-            action={
-                "kind": "skill_attach",
-                "tenant_id": require_tenant_id(),
-                "agent_id": agent.id,
-                "skill_id": skill_id,
-                "skill_slug": skill_slug,
-            },
-        ),
-    )
-
-
 async def hold_addressing_rule(
     protocol: AgentCore,
     *,
@@ -1524,17 +1419,6 @@ async def reopen_refusal(protocol: AgentCore, request: ChangeRequest) -> str | N
                 f"{_code(request.agent_name)}'s settings in this room have changed "
                 "since it was asked for, so it would not do what you were shown"
             )
-        return None
-    if kind == "skill_attach":
-        from switch_core.db.stores.skill_store import SkillStore
-        from switch_core.feature_flags import skills_enabled
-
-        if not skills_enabled(protocol.config.feature_flags):
-            return "skills are turned off on this server"
-        async with protocol.session_factory() as session:
-            skill = await SkillStore().get(session, str(action["skill_id"]))
-        if skill is None or skill.owner_id != request.owner_id:
-            return f"skill {_code(action.get('skill_slug', ''))} no longer exists in {request.owner_name}'s Library"
         return None
     if kind != "agent_change":
         return None
