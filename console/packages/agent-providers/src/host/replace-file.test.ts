@@ -48,3 +48,24 @@ it.skipIf(process.platform === 'win32')(
     await expect(lstat(tree)).rejects.toThrow();
   }
 );
+
+it.skipIf(process.platform === 'win32')(
+  'removes a link planted at the tree, never what it points at, and leaves nothing beside it',
+  async () => {
+    const root = await mkdtemp(join(tmpdir(), 'replace-file-'));
+    roots.push(root);
+    await mkdir(join(root, 'elsewhere'));
+    await writeFile(join(root, 'elsewhere', 'keep.txt'), 'theirs');
+    await symlink(join(root, 'elsewhere'), join(root, 'skills'));
+    const platform = process.platform;
+    Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
+    try {
+      await removeTree(join(root, 'skills'));
+      await removeTree(join(root, 'missing'));
+    } finally {
+      Object.defineProperty(process, 'platform', { value: platform, configurable: true });
+    }
+    expect(await readdir(root)).toEqual(['elsewhere']);
+    expect(await readFile(join(root, 'elsewhere', 'keep.txt'), 'utf8')).toBe('theirs');
+  }
+);

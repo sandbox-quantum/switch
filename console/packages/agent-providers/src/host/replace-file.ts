@@ -56,8 +56,20 @@ export async function writeFileReplacing(
  * followed.
  */
 export async function removeTree(path: string): Promise<void> {
-  if (process.platform === 'win32') await makeWritable(path);
-  await rm(path, { recursive: true, force: true });
+  // Moved to a name nobody knows first, so a link swapped in while the files
+  // are made writable can't be at a place this walk reaches. A link at `path`
+  // itself moves as a link.
+  // Where it can't be moved (Windows refuses while a file in it is open),
+  // it is removed where it is.
+  let doomed = `${path}.${randomUUID()}.removing`;
+  try {
+    await rename(path, doomed);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
+    doomed = path;
+  }
+  if (process.platform === 'win32') await makeWritable(doomed);
+  await rm(doomed, { recursive: true, force: true });
 }
 
 async function makeWritable(path: string): Promise<void> {

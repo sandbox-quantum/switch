@@ -1,5 +1,4 @@
-import { isAbsolute } from 'node:path';
-import { execProvider, findOnPath } from './provider-process';
+import { commandOnPath, execProvider } from './provider-process';
 
 const answers = new Map<string, Promise<boolean>>();
 
@@ -7,9 +6,9 @@ const answers = new Map<string, Promise<boolean>>();
  * Whether `binaryPath`'s help (`args`, e.g. `['--help']`) names `flag`, asked
  * once per binary and arguments for as long as the process runs. For an
  * option an older CLI would refuse to start with: Switch passes it only when
- * the installed CLI has it. A bare name is looked up on the session's PATH
- * first, and the answer kept for the file it finds, since another session's
- * PATH can find another. No answer (the CLI is missing, slow or fails) counts
+ * the installed CLI has it. The binary is looked up first, as the launch
+ * looks it up (`commandOnPath`), and the answer kept for the file it finds,
+ * since another session's PATH can find another. No answer (the CLI is missing, slow or fails) counts
  * as no.
  */
 export async function cliHasFlag(
@@ -18,7 +17,7 @@ export async function cliHasFlag(
   flag: string,
   env: Record<string, string>
 ): Promise<boolean> {
-  const binary = isAbsolute(binaryPath) ? binaryPath : await findOnPath(binaryPath, env.PATH);
+  const binary = await commandOnPath(binaryPath, env);
   if (!binary) return false;
   const key = JSON.stringify([binary, args, flag]);
   let answer = answers.get(key);

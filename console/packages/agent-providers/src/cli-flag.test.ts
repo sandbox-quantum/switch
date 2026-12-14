@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, it } from 'vitest';
 import { cliHasFlag } from './cli-flag';
+import { commandOnPath } from './provider-process';
 
 const roots: string[] = [];
 afterEach(async () => {
@@ -51,3 +52,13 @@ it.skipIf(process.platform === 'win32')(
     ).toBe(true);
   }
 );
+
+it('finds a CLI on Windows the way its launch does, through Path and PATHEXT', async () => {
+  const found = await commandOnPath(
+    'agy',
+    { Path: 'C:\\tools', PATHEXT: '.EXE;.CMD' },
+    'win32',
+    (path) => path === 'C:\\tools\\agy.CMD'
+  );
+  expect(found).toBe('C:\\tools\\agy.CMD');
+});
