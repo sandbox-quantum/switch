@@ -204,6 +204,23 @@ export function vibeEnvironment(env: Record<string, string>): Record<string, str
   };
 }
 
+/**
+ * `VIBE_SKILL_PATHS` with the session's skills folder added: Vibe reads any
+ * setting from a `VIBE_` variable, `skill_paths` as a JSON list of folders
+ * of skills, and adds it to the person's own list. A list the machine
+ * already names is kept.
+ */
+function vibeSkillPaths(configured: string | undefined, skillsDir: string): string {
+  let paths: unknown = [];
+  try {
+    paths = configured ? JSON.parse(configured) : [];
+  } catch {
+    paths = [];
+  }
+  const kept = Array.isArray(paths) ? paths.filter((path) => typeof path === 'string') : [];
+  return JSON.stringify([...kept, skillsDir]);
+}
+
 /** Mistral Vibe's `vibe-acp`. */
 export const mistralVibeAcp: AcpProviderHooks = {
   provider: 'mistral-vibe',
@@ -216,7 +233,15 @@ export const mistralVibeAcp: AcpProviderHooks = {
     approvals: true,
     userInput: true,
   },
-  launch: ({ binaryPath, env }) => ({ command: binaryPath, args: [], env: vibeEnvironment(env) }),
+  launch: ({ binaryPath, env, skillsDir }) => ({
+    command: binaryPath,
+    args: [],
+    env: {
+      ...vibeEnvironment(env),
+      ...(skillsDir ? { VIBE_SKILL_PATHS: vibeSkillPaths(env.VIBE_SKILL_PATHS, skillsDir) } : {}),
+    },
+  }),
+  nativeSkillsDir: true,
   loginCommand: MISTRAL_VIBE_LOGIN,
   terminalLogin: true,
   // Vibe's `enable_update_checks` and `enable_auto_update`, through its

@@ -74,6 +74,14 @@ export function skillFolders(
           { dir: agents, hidden: false },
         ],
       };
+    case 'mistral-vibe':
+      return {
+        repo: repo('.vibe', '.agents'),
+        home: [
+          { dir: join(env.VIBE_HOME || join(home, '.vibe'), 'skills'), hidden: false },
+          { dir: agents, hidden: false },
+        ],
+      };
     case 'pi':
       return {
         repo: repo('.pi', '.agents'),
