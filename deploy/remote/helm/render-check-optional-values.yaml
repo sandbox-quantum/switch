@@ -39,3 +39,6 @@ decision:
   modelServer:
     hfTokenSecret:
       name: render-check-hf-token
+# The Signal daemon, so its image is checked pinned too.
+signal:
+  enabled: true

@@ -27,6 +27,7 @@ DIGESTS = {
     "gateway": "sha256:" + "b" * 64,
     "switch-decision": "sha256:" + "e" * 64,
     "switch-decision-strands": "sha256:" + "9" * 64,
+    "switch-signal-cli": "sha256:" + "5" * 64,
     "switch-hosted-controller": "sha256:" + "f" * 64,
 }
 SWITCH_IMAGES = (
@@ -34,6 +35,7 @@ SWITCH_IMAGES = (
     "gateway",
     "switch-decision",
     "switch-decision-strands",
+    "switch-signal-cli",
 )
 
 
@@ -132,6 +134,10 @@ def test_pins_every_first_party_image_in_the_real_values_file() -> None:
     assert model_server["llamacpp"]["image"].startswith(
         "ghcr.io/ggml-org/llama.cpp:server-cuda@sha256:"
     )
+    assert (
+        pinned["signal"]["image"]
+        == f"switch-signal-cli:1.2.3@{DIGESTS['switch-signal-cli']}"
+    )
 
 
 def test_changes_only_the_pinned_lines() -> None:
@@ -143,7 +149,7 @@ def test_changes_only_the_pinned_lines() -> None:
         for a, b in zip(original.splitlines(), pinned.splitlines(), strict=True)
         if a != b
     ]
-    assert len(changed) == 5  # the registry, then one image line per image
+    assert len(changed) == 6  # the registry, then one image line per image
     # Pull policy is left to the chart, which derives it from the digest.
     assert yaml.safe_load(pinned)["switchCore"]["imagePullPolicy"] == ""
 
@@ -262,6 +268,10 @@ def test_the_strands_model_server_is_built_for_amd64_only() -> None:
     }
     assert matrix["decision/model-servers/strands/Dockerfile"] == ("linux/amd64", True)
     assert matrix["decision/Dockerfile"] == ("linux/amd64,linux/arm64", False)
+    assert matrix["deploy/shared_resources/signal-cli/Dockerfile"] == (
+        "linux/amd64",
+        False,
+    )
 
 
 def test_verify_accepts_a_fully_pinned_render() -> None:
@@ -317,7 +327,15 @@ def test_verify_accepts_a_render_without_an_optional_image_but_covered_does_not(
         _render(_pinned("switch-decision"), _pinned("switch-decision-strands")),
         "ghcr.io/acme",
     )
-    pin_chart_images.covered("switch", "\n".join([*refs, *with_model_server]))
+    with pytest.raises(pin_chart_images.PinError, match="switch-signal-cli"):
+        pin_chart_images.covered("switch", "\n".join([*refs, *with_model_server]))
+
+    with_signal = pin_chart_images.verify(
+        "switch", _render(_pinned("switch-signal-cli")), "ghcr.io/acme"
+    )
+    pin_chart_images.covered(
+        "switch", "\n".join([*refs, *with_model_server, *with_signal])
+    )
 
 
 def test_record_lists_every_image_and_chart() -> None:

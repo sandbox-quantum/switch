@@ -1,8 +1,8 @@
 name: switch release
 
 # Builds and publishes the Switch core stack — the switch-core, gateway,
-# switch-decision, switch-decision-strands and switch-hosted-controller
-# container images, the switch and
+# switch-decision, switch-decision-strands, switch-signal-cli and
+# switch-hosted-controller container images, the switch and
 # switch-hosted-controller Helm charts, and the standalone Docker Compose file
 # (as an OCI artifact) — so adopters can deploy without building from source.
 # See RELEASING.md for the full procedure.
@@ -310,7 +310,8 @@ jobs:
           # CUDA model server.
           platforms: ${{ matrix.platforms }}
           push: ${{ needs.prep.outputs.push == 'true' }}
-          # Read by Dockerfile.switch only; the other images ignore them.
+          # Read by Dockerfile.switch, and by the signal-cli image for its
+          # labels; the other images ignore them.
           build-args: |
             SWITCH_GIT_COMMIT=${{ github.sha }}
             SWITCH_GIT_REPOSITORY_URL=${{ github.server_url }}/${{ github.repository }}

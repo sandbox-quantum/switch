@@ -10,9 +10,10 @@ it, and what runs is reproducible from that one pin.
 
 Two charts are published:
 
-* `switch` (deploy/remote/helm/switch): switch-core, gateway and the
+* `switch` (deploy/remote/helm/switch): switch-core, gateway, the
   optional decision service (switch-decision), with its Strands Decider model
-  server (switch-decision-strands).
+  server (switch-decision-strands), and the optional Signal daemon
+  (switch-signal-cli).
 * `switch-hosted-controller` (deploy/hosted/chart): the controller that runs
   Switch Cloud machines, and its one image.
 
@@ -171,6 +172,17 @@ IMAGES: dict[str, Image] = {
         True,
         platforms="linux/amd64",
         large=True,
+    ),
+    # signal-cli behind its token proxy, for the official Signal app; the
+    # chart runs it with signal.enabled. signal-cli's native build is x86_64
+    # only, so amd64 alone.
+    "switch-signal-cli": Image(
+        "switch",
+        "signal",
+        "deploy/shared_resources/signal-cli/Dockerfile",
+        "deploy/shared_resources/signal-cli",
+        True,
+        platforms="linux/amd64",
     ),
     "switch-hosted-controller": Image(
         "switch-hosted-controller",
