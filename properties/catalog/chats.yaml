@@ -8,15 +8,16 @@ properties:
     formality: semi-formal
     levels: [code, system]
     owner: platform
-    status: proposed
-    gaps:
-      system: no lane reads chats through the routes as people come and go
+    status: checked
     notes: >
       `chats/service.py`. The code-level machine (`chats_machine.py`) checks
       `require_member` on every read step and `reads_room` for every person and
       chat after every step, against workspace role, membership and whether
       the chat is archived. `readable_rooms` does not check the workspace role
-      itself; its callers do first.
+      itself; its callers do first. At the system level,
+      `src/fast/chat-membership.ts` (`chatMembershipReadAuthority`) drives
+      chat list/message reads through the gateway routes across join, removal,
+      re-add, and workspace removal.
   - id: chats.owned-sync-reversible
     title: Owned-room sync takes back only what it gave
     statement: >

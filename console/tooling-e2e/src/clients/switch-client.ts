@@ -2048,6 +2048,36 @@ export class SwitchClient {
     return envelope.chat.roomId;
   }
 
+  /** `GET /gateway/chats` — chats the signed-in person is a member of. */
+  async listChats(): Promise<{ roomId: string; name: string }[]> {
+    const body = await this.gateway<{ chats: { roomId: string; name: string }[] }>('GET', '/chats');
+    return body.chats;
+  }
+
+  /** `GET /gateway/chats/{room_id}/messages` — messages of a chat the signed-in person is a member of. */
+  async chatMessages(roomId: string): Promise<{ body: string | null }[]> {
+    const body = await this.gateway<{ messages: { body: string | null }[] }>(
+      'GET',
+      `/chats/${encodeURIComponent(roomId)}/messages`
+    );
+    return body.messages;
+  }
+
+  /** `POST /gateway/chats/{room_id}/members` — admit a workspace member to a chat. */
+  async addChatMember(roomId: string, userId: string): Promise<void> {
+    await this.gateway<unknown>('POST', `/chats/${encodeURIComponent(roomId)}/members`, {
+      userId,
+    });
+  }
+
+  /** `DELETE /gateway/chats/{room_id}/members/{member_user_id}` — remove a member from a chat. */
+  async removeChatMember(roomId: string, userId: string): Promise<void> {
+    await this.gateway<unknown>(
+      'DELETE',
+      `/chats/${encodeURIComponent(roomId)}/members/${encodeURIComponent(userId)}`
+    );
+  }
+
   /** `POST /gateway/chats/{room_id}/messages` — post into a chat as the signed-in person. */
   async sendChatMessage(roomId: string, body: string): Promise<void> {
     await this.gateway<unknown>('POST', `/chats/${encodeURIComponent(roomId)}/messages`, {
@@ -2479,6 +2509,16 @@ export class SwitchClient {
       body: args,
     });
     return body.result;
+  }
+
+  /** `GET /agents/{agent_id}/service-grants` — the service grants held by an agent. */
+  async agentServiceGrants(agent: RegisteredAgent): Promise<unknown[]> {
+    const body = await this.request<{ grants: unknown[] }>(
+      'GET',
+      `/agents/${encodeURIComponent(agent.id)}/service-grants`,
+      { token: agent.apiKey }
+    );
+    return body.grants;
   }
 
   /**
