@@ -3821,8 +3821,11 @@ class CollaborationCore:
         chat with no room yet gets none from a command, since only a message
         makes the buddy room (`_buddy_dm_room`), and Start is only ever the
         hello. A command is answered every time, since it was run on purpose,
-        as far as the adapter's daily cap and `may_greet` allow
-        (`_lobby_notice_allowed_today`).
+        as far as `may_greet` allows (`_lobby_notice_allowed_today`). Where
+        the adapter caps a day's notices (`lobby_notices_per_day`), a sender
+        is answered at most once in its `lobby_notice_every_seconds` as well
+        (`_lobby_notice_due`), so one stranger typing commands cannot spend
+        the day's cap for everyone else.
 
         That holds for a command on an agent change (`CONFIRM_COMMAND`) too,
         typed or pressed on its notice: the notice is posted in the agent's
@@ -3837,7 +3840,12 @@ class CollaborationCore:
             or cmd.command == "start"
             or not await self._owns_room(cmd.sender_id, rooms[0])
         ):
-            if await self._lobby_notice_allowed_today(cmd.sender_id):
+            answered = (
+                await self._lobby_notice_allowed_today(cmd.sender_id)
+                if self._adapter.lobby_notices_per_day is None
+                else await self._lobby_notice_due(cmd.sender_id)
+            )
+            if answered:
                 await self._adapter.admin_message(
                     cmd.channel_id,
                     self._adapter.lobby_notice(cmd.command),
