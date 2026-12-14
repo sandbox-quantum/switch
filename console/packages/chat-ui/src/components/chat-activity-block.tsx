@@ -102,8 +102,23 @@ export function turnEndLabel(label: string, reason: string | null): ReactNode {
   return (
     <>
       {label}
-      <span className="text-foreground-passive"> — {reason}</span>
+      <span className="text-foreground-passive"> — {withInlineCode(reason)}</span>
     </>
+  );
+}
+
+/** Text with its `code` spans (a command, say) set as code rather than shown with backticks. */
+export function withInlineCode(text: string): ReactNode {
+  const parts = text.split(/`([^`\n]+)`/);
+  if (parts.length === 1) return text;
+  return parts.map((part, index) =>
+    index % 2 === 1 ? (
+      <code key={index} className="bg-muted rounded px-1 font-mono text-[0.9em]">
+        {part}
+      </code>
+    ) : (
+      part
+    )
   );
 }
 
@@ -191,7 +206,7 @@ export function TurnEndRow({
         <WorkLogDetails>
           {split.details !== reason && (
             <p className="text-sm break-words whitespace-pre-wrap text-foreground-muted select-text">
-              {split.headline}
+              {withInlineCode(split.headline)}
             </p>
           )}
           {split.details &&
@@ -203,14 +218,14 @@ export function TurnEndRow({
                   key={index}
                   className="border-l-2 border-border pl-2 text-xs break-words whitespace-pre-wrap text-foreground-muted select-text"
                 >
-                  {part.text}
+                  {withInlineCode(part.text)}
                 </blockquote>
               ) : (
                 <p
                   key={index}
                   className="text-xs break-words whitespace-pre-wrap text-foreground-muted select-text"
                 >
-                  {part.text}
+                  {withInlineCode(part.text)}
                 </p>
               )
             )}

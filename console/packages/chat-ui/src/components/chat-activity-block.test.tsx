@@ -4,7 +4,12 @@ import type { ChatActivityItem } from '../contracts/activity';
 import { groupTurns, type TurnActivity } from '../model/activity-join';
 import type { AgentActivity } from '../stores/chat-activity-store';
 import { withChatHost } from '../testing';
-import { ChatActivityBlock, detailParts, splitEndReason } from './chat-activity-block';
+import {
+  ChatActivityBlock,
+  detailParts,
+  splitEndReason,
+  withInlineCode,
+} from './chat-activity-block';
 
 const at = (second: number) => new Date(Date.UTC(2026, 0, 1, 0, 0, second)).toISOString();
 const NOW = Date.parse(at(30));
@@ -222,5 +227,13 @@ describe('a failed turn’s reason', () => {
       headline: 'Tool runner crashed',
       details: '> Tool runner crashed',
     });
+  });
+});
+
+describe('withInlineCode', () => {
+  it('sets backticked spans as code', () => {
+    const { container } = render(<p>{withInlineCode('Use `!reset` to start again.')}</p>);
+    expect(container.querySelector('code')?.textContent).toBe('!reset');
+    expect(container.textContent).toBe('Use !reset to start again.');
   });
 });
