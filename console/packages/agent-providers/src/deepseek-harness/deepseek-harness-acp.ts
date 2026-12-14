@@ -694,6 +694,7 @@ export const deepseekHarnessAcp: AcpProviderHooks = {
   },
   launch: dshLaunch,
   nativeSkillsDir: true,
+  nativeSkillsLiveChecked: true,
   // `customSkillDirs` is known for the versions Switch verifies its gate with;
   // any other version gets the list, full access included.
   nativeSkillsDirUsable: async (env, binaryPath) => {

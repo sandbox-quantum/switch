@@ -65,6 +65,7 @@ export const copilotAcp: AcpProviderHooks = {
       : env,
   }),
   nativeSkillsDir: true,
+  nativeSkillsLiveChecked: true,
   // COPILOT_SKILLS_DIRS is split at commas, so a folder with one in its path
   // would be misread, and a Copilot older than 1.0.107 (the first release
   // whose changelog names the variable) may ignore it: the context lists the

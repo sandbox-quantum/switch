@@ -619,7 +619,7 @@ describe('the skills of the agent’s service grants', () => {
       expect(NATIVE_SKILLS_DIR).toContain('pi');
       expect(
         NATIVE_SKILLS_DIR.filter((id) => providerRuntime(id).nativeSkillsLiveChecked).sort()
-      ).toEqual(['antigravity', 'pi']);
+      ).toEqual(['antigravity', 'copilot', 'deepseek-harness', 'pi']);
       for (const provider of NATIVE_SKILLS_DIR) {
         const native = await prepareSharedConfig(
           root,
