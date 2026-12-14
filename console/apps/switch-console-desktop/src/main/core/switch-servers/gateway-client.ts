@@ -2836,17 +2836,11 @@ export async function checkSignalDaemon(
   server: SwitchServer,
   daemon: OwnDaemon
 ): Promise<SignalDaemonChecked> {
-  try {
-    const res = await gatewayFetch(server, '/collaborations/setup/signal/check', {
-      authenticated: true,
-      method: 'POST',
-      body: { daemon_url: daemon.daemonUrl, daemon_secret: daemon.daemonSecret },
-    });
-    return signalDaemonCheckedFromJson(await res.json());
-  } catch (error) {
-    if (error instanceof GatewayError && error.detail) throw new Error(error.detail);
-    throw error;
-  }
+  const res = await ownAppCheck(server, '/collaborations/setup/signal/check', {
+    daemon_url: daemon.daemonUrl,
+    daemon_secret: daemon.daemonSecret,
+  });
+  return signalDaemonCheckedFromJson(await res.json());
 }
 
 /**
@@ -3020,7 +3014,7 @@ export async function checkSlackTokens(
 async function ownAppCheck(
   server: SwitchServer,
   path: string,
-  body: Record<string, string>
+  body: Record<string, string | null>
 ): Promise<Response> {
   try {
     return await gatewayFetch(server, path, { authenticated: true, method: 'POST', body });

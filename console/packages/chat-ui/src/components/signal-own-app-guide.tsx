@@ -6,6 +6,7 @@ import type {
   OwnDaemon,
   SignalDaemonChecked,
 } from '../contracts/switch-servers';
+import { linkedAccountName } from '../model/device-link';
 import { Button } from '../primitives/button';
 import { Field, FieldLabel } from '../primitives/field';
 import { Input } from '../primitives/input';
@@ -44,10 +45,6 @@ type Check =
 function text(config: SignalOwnAppGuideProps['config'], key: string): string {
   const value = config[key];
   return typeof value === 'string' ? value.trim() : '';
-}
-
-function accountName(account: LinkedAccount): string {
-  return account.number ?? account.aci;
 }
 
 /**
@@ -205,14 +202,14 @@ export function SignalOwnAppGuide({
                   <RadioChoice
                     key={each.aci}
                     value={each.aci}
-                    label={accountName(each)}
+                    label={linkedAccountName(each, host.platformLabel('signal'))}
                     hint={each.number === null ? 'An account with no number' : 'On the daemon'}
                   />
                 ))}
                 <RadioChoice
                   value={LINK_NEW}
                   label="Link a new phone"
-                  hint="Scan a code with the phone that holds your team’s Signal number."
+                  hint="Scan a code with the phone that holds your team’s Switch account."
                 />
               </RadioGroup>
               {choice === LINK_NEW && checked !== null && (

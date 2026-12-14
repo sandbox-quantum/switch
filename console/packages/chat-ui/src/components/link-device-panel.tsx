@@ -7,7 +7,13 @@ import type {
   DeviceLinkStarted,
   OwnDaemon,
 } from '../contracts/switch-servers';
-import { countdown, deviceLinkCopy, secondsUntil, svgImageSource } from '../model/device-link';
+import {
+  countdown,
+  deviceLinkCopy,
+  linkedAccountName,
+  secondsUntil,
+  svgImageSource,
+} from '../model/device-link';
 import { Button } from '../primitives/button';
 
 /** How often to ask whether the phone has scanned the code, or sent its confirmation. */
@@ -330,7 +336,7 @@ export function LinkDevicePanel({
         <CircleCheck className="size-4 shrink-0 text-foreground-success" />
         {account === null
           ? `Linked. Reading the account…`
-          : `Linked ${account.number ?? account.aci}.`}
+          : `Linked ${linkedAccountName(account, label)}.`}
       </p>
     );
   }
@@ -359,7 +365,7 @@ export function LinkDevicePanel({
           role="note"
           className="rounded-md border border-border bg-background-1 px-3 py-2 text-xs text-foreground"
         >
-          Until the code arrives, Switch drops every message sent to this number. Messages sent
+          Until the code arrives, Switch drops every message sent to this account. Messages sent
           before you confirm are not delivered later.
         </p>
         <p className="flex items-center gap-2 text-xs text-foreground-muted">

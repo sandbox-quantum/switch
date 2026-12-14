@@ -132,9 +132,9 @@ async function messagingAppTypes() {
 }
 
 const LINK_CALLS: Pick<DeviceLinkHost, "beginLink" | "readLink" | "cancelLink"> = {
-  beginLink: beginMessagingAppLink,
-  readLink: fetchMessagingAppLink,
-  cancelLink: cancelMessagingAppLink,
+  beginLink: (platform, ownDaemon) => beginMessagingAppLink(platform, ownDaemon),
+  readLink: (platform, linkId) => fetchMessagingAppLink(platform, linkId),
+  cancelLink: (platform, linkId) => cancelMessagingAppLink(platform, linkId),
 };
 
 function WebConfirmButton(props: { onClick: () => void; disabled: boolean; children: ReactNode }) {
@@ -271,7 +271,7 @@ function ConnectApp({
             platformLabel,
             describeError,
             ...LINK_CALLS,
-            checkDaemon: checkSignalDaemon,
+            checkDaemon: (daemon) => checkSignalDaemon(daemon),
             docsUrl: docsUrl("signal"),
             openExternal,
           }}

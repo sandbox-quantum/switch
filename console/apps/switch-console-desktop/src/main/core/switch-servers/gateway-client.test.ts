@@ -81,6 +81,10 @@ const {
   addBridgeTeam,
   beginChatClaim,
   beginMessagingAppInstall,
+  beginMessagingAppLink,
+  cancelMessagingAppLink,
+  checkSignalDaemon,
+  fetchMessagingAppLink,
   deleteMessagingAppInstall,
   disconnectChat,
   fetchConnectedChats,
@@ -3925,36 +3929,43 @@ describe("installing the deployment's own messaging app", () => {
     vi.unstubAllGlobals();
   });
 
-  it('lists the platforms the deployment has an app for, of both kinds', async () => {
+  it('lists the platforms the deployment has an app for, of every kind', async () => {
     fetchMock.mockResolvedValue(
       jsonResponse({
         platforms: ['slack'],
         claimable: [{ platform: 'telegram', connected: true, can_add_chat: true }],
+        linkable: ['signal'],
       }) as never
     );
 
     await expect(fetchMessagingApps(SERVER)).resolves.toEqual({
       installable: ['slack'],
       claimable: [{ platform: 'telegram', connected: true, canAddChat: true }],
+      linkable: ['signal'],
     });
     expect((fetchMock.mock.calls[0] as unknown as [string])[0]).toBe(
       'https://switch.example.com/gateway/messaging-apps'
     );
   });
 
-  it('reads a server from before claim-based apps as offering none', async () => {
+  it('reads a server from before claim-based and linked apps as offering none', async () => {
     fetchMock.mockResolvedValue(jsonResponse({ platforms: ['slack'] }) as never);
 
     await expect(fetchMessagingApps(SERVER)).resolves.toEqual({
       installable: ['slack'],
       claimable: [],
+      linkable: [],
     });
   });
 
   it('reads a server without the route as having no app to install', async () => {
     fetchMock.mockResolvedValue(errorResponse(404, '{"detail":"Not Found"}') as never);
 
-    await expect(fetchMessagingApps(SERVER)).resolves.toEqual({ installable: [], claimable: [] });
+    await expect(fetchMessagingApps(SERVER)).resolves.toEqual({
+      installable: [],
+      claimable: [],
+      linkable: [],
+    });
   });
 
   it('raises on any other failure', async () => {
@@ -3999,6 +4010,163 @@ describe("installing the deployment's own messaging app", () => {
     const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
     expect(url).toBe('https://switch.example.com/gateway/messaging-apps/telegram/claim');
     expect(init.method).toBe('POST');
+  });
+
+  it('starts a link against the server’s own app with an empty body', async () => {
+    fetchMock.mockResolvedValue(
+      jsonResponse({
+        id: 'l-1',
+        status: 'waiting_for_scan',
+        qr_svg: '<svg/>',
+        expires_at: '2026-12-14T12:01:30Z',
+      }) as never
+    );
+
+    await expect(beginMessagingAppLink(SERVER, 'signal', null)).resolves.toEqual({
+      kind: 'started',
+      link: { id: 'l-1', qrSvg: '<svg/>', expiresAt: '2026-12-14T12:01:30Z' },
+    });
+    const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toBe('https://switch.example.com/gateway/messaging-apps/signal/links');
+    expect(init.method).toBe('POST');
+    expect(JSON.parse(init.body as string)).toEqual({});
+  });
+
+  it('starts a link against the workspace’s own daemon, naming it', async () => {
+    fetchMock.mockResolvedValue(
+      jsonResponse({
+        id: 'l-2',
+        status: 'waiting_for_scan',
+        qr_svg: '<svg/>',
+        expires_at: '2026-12-14T12:01:30Z',
+      }) as never
+    );
+
+    await beginMessagingAppLink(SERVER, 'signal', {
+      daemonUrl: 'https://signal.example.com',
+      daemonSecret: 'not-a-real-secret',
+    });
+
+    const [, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    expect(JSON.parse(init.body as string)).toEqual({
+      own_daemon: { daemon_url: 'https://signal.example.com', daemon_secret: 'not-a-real-secret' },
+    });
+  });
+
+  it.each([
+    [
+      409,
+      { detail: 'Another link is waiting for its scan.', retry_after_seconds: 30 },
+      { kind: 'busy', message: 'Another link is waiting for its scan.', retryAfterSeconds: 30 },
+    ],
+    [
+      409,
+      {
+        detail: { message: 'The daemon is linking another workspace.', retry_after_seconds: 12.2 },
+      },
+      { kind: 'busy', message: 'The daemon is linking another workspace.', retryAfterSeconds: 13 },
+    ],
+    [
+      429,
+      { detail: 'Too many links this hour.' },
+      { kind: 'rate-limited', message: 'Too many links this hour.', retryAfterSeconds: null },
+    ],
+    [
+      502,
+      { detail: 'The Signal daemon could not be reached.' },
+      { kind: 'refused', message: 'The Signal daemon could not be reached.' },
+    ],
+  ])('reads a %i refusal to start a link as one to act on', async (status, body, expected) => {
+    fetchMock.mockResolvedValue(errorResponse(status, JSON.stringify(body)) as never);
+
+    await expect(beginMessagingAppLink(SERVER, 'signal', null)).resolves.toEqual(expected);
+  });
+
+  it('raises on any other refusal to start a link', async () => {
+    fetchMock.mockResolvedValue(errorResponse(403, '{"detail":"Forbidden"}') as never);
+
+    await expect(beginMessagingAppLink(SERVER, 'signal', null)).rejects.toMatchObject({
+      status: 403,
+    });
+  });
+
+  it('reads where a link has got to', async () => {
+    fetchMock.mockResolvedValue(
+      jsonResponse({
+        id: 'l-1',
+        status: 'linked',
+        expires_at: '2026-12-14T12:01:30Z',
+        error: null,
+        account: { number: '+15550100', aci: 'aci-1' },
+        bridge_id: 'b-sig',
+        confirmation: { code: '482913', confirmed: false },
+      }) as never
+    );
+
+    await expect(fetchMessagingAppLink(SERVER, 'signal', 'l-1')).resolves.toEqual({
+      id: 'l-1',
+      status: 'linked',
+      expiresAt: '2026-12-14T12:01:30Z',
+      error: null,
+      account: { number: '+15550100', aci: 'aci-1' },
+      bridgeId: 'b-sig',
+      confirmation: { code: '482913', confirmed: false },
+    });
+    expect((fetchMock.mock.calls[0] as unknown as [string])[0]).toBe(
+      'https://switch.example.com/gateway/messaging-apps/signal/links/l-1'
+    );
+  });
+
+  it('refuses a link state it does not know rather than guess at it', async () => {
+    fetchMock.mockResolvedValue(
+      jsonResponse({
+        id: 'l-1',
+        status: 'paused',
+        expires_at: '2026-12-14T12:01:30Z',
+        error: null,
+        account: null,
+        bridge_id: null,
+        confirmation: null,
+      }) as never
+    );
+
+    await expect(fetchMessagingAppLink(SERVER, 'signal', 'l-1')).rejects.toThrow();
+  });
+
+  it('cancels a link', async () => {
+    fetchMock.mockResolvedValue(new Response(null, { status: 204 }) as never);
+
+    await cancelMessagingAppLink(SERVER, 'signal', 'l-1');
+
+    const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toBe('https://switch.example.com/gateway/messaging-apps/signal/links/l-1');
+    expect(init.method).toBe('DELETE');
+  });
+
+  it('checks a workspace’s own Signal daemon', async () => {
+    fetchMock.mockResolvedValue(
+      jsonResponse({ version: '0.14.11', accounts: [{ number: null, aci: 'aci-1' }] }) as never
+    );
+
+    await expect(
+      checkSignalDaemon(SERVER, { daemonUrl: 'https://signal.example.com', daemonSecret: null })
+    ).resolves.toEqual({ version: '0.14.11', accounts: [{ number: null, aci: 'aci-1' }] });
+    const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toBe('https://switch.example.com/gateway/collaborations/setup/signal/check');
+    expect(JSON.parse(init.body as string)).toEqual({
+      daemon_url: 'https://signal.example.com',
+      daemon_secret: null,
+    });
+  });
+
+  it('raises the server’s sentence when it refuses the daemon', async () => {
+    fetchMock.mockResolvedValue(
+      errorResponse(422, '{"detail":"The daemon was started for one account (-a)."}') as never
+    );
+
+    await expect(
+      checkSignalDaemon(SERVER, { daemonUrl: 'https://signal.example.com', daemonSecret: 'x' })
+    ).rejects.toThrow('The daemon was started for one account (-a).');
   });
 
   it('raises when the server refuses the claim', async () => {

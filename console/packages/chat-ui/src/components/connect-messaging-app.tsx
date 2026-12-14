@@ -35,6 +35,7 @@ import {
   missingFieldsMessage,
   publicAddressMissing,
 } from '../model/connect-messaging-app';
+import { linkedAccountName } from '../model/device-link';
 import { Button } from '../primitives/button';
 import { Checkbox } from '../primitives/checkbox';
 import { DialogContentArea, DialogFooter, DialogHeader, DialogTitle } from '../primitives/dialog';
@@ -1061,7 +1062,10 @@ function LinkAppPanel({
   const label = host.platformLabel(platform);
   const done = (link: DeviceLink) => {
     if (link.bridgeId === null) return;
-    onConnected({ bridgeId: link.bridgeId, displayName: link.account?.number ?? label });
+    onConnected({
+      bridgeId: link.bridgeId,
+      displayName: link.account === null ? label : linkedAccountName(link.account, label),
+    });
   };
   return (
     <LinkDevicePanel
