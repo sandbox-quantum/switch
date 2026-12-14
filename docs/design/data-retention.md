@@ -148,6 +148,7 @@ What each platform reports:
 | Discord | a message deleted, one or in bulk | a message edit whose words changed | a channel deleted; a thread deleted, for a room bound to it | none (a thread archiving itself is not followed) |
 | Microsoft Teams | Graph `deleted`, or `updated` with `deletedDateTime`; Bot Framework `messageDelete` | Graph `updated` with `lastEditedDateTime`; Bot Framework `messageUpdate` (`editMessage`) | Bot Framework `conversationUpdate` `channelDeleted` | none |
 | Telegram | never reported to a bot | `edited_message`, `edited_channel_post` | never reported to a bot | none |
+| Signal | a delete for everyone (`remoteDelete`), or a group admin's delete | an edit (`editMessage`) | never reported | the account no longer in the group (removed, or it left) |
 
 Not followed:
 
@@ -166,6 +167,54 @@ Not followed:
   does not control.
 - **Session activity lines** may quote the message. They are pruned after 7
   days.
+
+### What the Signal daemon keeps
+
+Signal has no bot API, so a Signal connection runs through signal-cli, which
+holds the account as a linked device of the team's phone
+(`docs/messaging-platforms/signal.md`). For the official Signal app that
+daemon is the server's own, one for every workspace on the server. A
+connection on a workspace's own daemon keeps its data there, which Switch
+never deletes.
+
+On the daemon's volume (`/var/lib/signal-cli`), for each linked account:
+
+- **Its keys**: the account's root key, identity keys and sessions, in plain
+  files. That is why the volume needs an encrypted storage class and is never
+  backed up: a backup would be a second copy of every key.
+- **signal-cli's database**: the contacts and groups synced from the phone,
+  and message metadata, such as a short log of what the account sent (Switch's
+  own replies, which rooms hold anyway) and a cache of messages it could not
+  process yet.
+- **Downloaded attachments**, in one folder shared by every account. signal-cli
+  never deletes them, so the image deletes each an hour after download.
+
+The image keeps message bodies out of its logs: signal-cli runs with
+`--no-receive-stdout`, and its token proxy keeps no access log, since a
+request's address can name an account.
+
+What is deleted, for the official app:
+
+- **Disconnecting** deletes the account from the daemon: its keys, sessions
+  and database (`deleteLocalAccountData` with `ignoreRegistered`, without which
+  signal-cli shuts the account down and leaves its files). The phone keeps
+  listing Switch as a linked device until someone removes it there.
+- **Deleting a workspace** and **purging an organization** delete its
+  account the same way, as part of ending its messaging installs.
+- **Erasing a person** forgets them (`removeContact --forget`) on that
+  workspace's account only.
+- **The sweep** deletes accounts that a link started and nothing finished: the
+  phone scanned the code, but no connection was made, or the phone never
+  confirmed it within a day. It reads every workspace explicitly, since a
+  plain read would see none of them and take every account for unclaimed; it
+  refuses a pass that would delete more than a few; and it never touches an
+  account Switch didn't create.
+
+Switch's own database holds a connection's stream position and its
+confirmation code in the bridge's `adapter_state`, which goes with the
+connection, and each link in `messaging_link_flows`, whose link address is
+encrypted and cleared when the link ends. Link flows are deleted with their
+workspace.
 
 ### Leftover operational records
 
@@ -225,6 +274,7 @@ below, in the order it is likely to be needed.
 | Message content and attachments | `messages`, `message_attachments`, `media_blobs` | Anything people write. Sender ids. |
 | Switch accounts | `users`, `oidc_identities`, `identity_sessions`, `tenant_members` | Name, email, IdP subject, IdP session id |
 | Chat-platform identities | `external_users`, `external_user_claims` | Platform user id and username |
+| Signal accounts (official app) | the Signal daemon's volume, outside the database | The account's keys, the contacts and groups synced from its phone, message metadata, attachments for an hour |
 | Invitations | `invitations` | Invitee email |
 | Support requests | `support_requests` | Sender user id and when they wrote. The message itself is only e-mailed. |
 | Audit log | `audit_events` | Actor user id, target ids, details |
