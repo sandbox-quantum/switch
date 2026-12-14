@@ -47,4 +47,20 @@ describe("DisconnectAppDialog", () => {
 
     expect(document.body.textContent ?? "").toContain("access token is revoked");
   });
+
+  it("tells the admin to remove Switch from the phone's linked devices for Signal", () => {
+    render(
+      <DisconnectAppDialog
+        install={{ ...install, platform: "signal", name: "+15550100" }}
+        onClose={() => {}}
+        onDisconnected={() => {}}
+      />,
+    );
+
+    const text = document.body.textContent ?? "";
+    expect(text).toContain("Signal account");
+    expect(text).toContain("+15550100");
+    expect(text).toContain("remove ‘Switch’ under Settings → Linked devices on the phone");
+    expect(text).not.toContain("access token is revoked");
+  });
 });

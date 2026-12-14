@@ -57,6 +57,13 @@ export default function DeleteConnectionText({ bridge }: { bridge: BridgeDetail 
       <DialogContentText>
         Are you sure you want to delete &quot;{bridge.display_name}&quot; (
         {platformLabel(bridge.bridge_type)})? {rooms}
+        {bridge.bridge_type === "signal" && (
+          <>
+            {" "}
+            The account stays on your signal-cli daemon, still linked to the phone. To unlink it,
+            remove that device under Settings → Linked devices on the phone.
+          </>
+        )}
       </DialogContentText>
     );
   }
