@@ -117,7 +117,7 @@ function PreviewFileList({
             <Check className="size-3.5 shrink-0 text-emerald-600" />
             <span className="truncate">{f.path}</span>
             {(f.runnable || isExecutableSkillFile(f.path)) && (
-              <span className="shrink-0 rounded bg-amber-500/15 px-1.5 py-0.5 font-sans text-[10px] font-medium text-amber-800 dark:text-amber-200">
+              <span className="shrink-0 rounded bg-amber-500/15 px-1.5 py-0.5 font-sans text-[10px] font-medium text-amber-800 emdark:text-amber-200">
                 Runnable
               </span>
             )}
@@ -488,7 +488,7 @@ export function SkillImportDialog({
               />
 
               {importPreview.existingSkillId && (
-                <div className="rounded-md border border-blue-500/40 bg-blue-500/10 px-3 py-2 text-xs text-blue-950 dark:text-blue-100">
+                <div className="rounded-md border border-blue-500/40 bg-blue-500/10 px-3 py-2 text-xs text-blue-950 emdark:text-blue-100">
                   You already have a skill called{' '}
                   <span className="font-mono">{importPreview.slug}</span>, so this one will be{' '}
                   <span className="font-mono">{importPreview.suggestedSlug}</span>.{' '}
@@ -561,7 +561,7 @@ export function SkillImportDialog({
             </DialogHeader>
             <div className="flex min-h-0 flex-1 flex-col gap-4 px-6 pb-5">
               {reimportPreview.editedSinceImport && (
-                <div className="flex items-start gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-950 dark:text-amber-100">
+                <div className="flex items-start gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-950 emdark:text-amber-100">
                   <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
                   <span>
                     This skill was changed after it was imported. Those changes will be lost.

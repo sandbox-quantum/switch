@@ -318,7 +318,7 @@ export function SkillFilesEditor({
             isFull
               ? 'text-xs text-destructive'
               : isNearLimit
-                ? 'text-xs text-amber-700 dark:text-amber-300'
+                ? 'text-xs text-amber-700 emdark:text-amber-300'
                 : 'text-muted-foreground text-xs'
           }
         >
@@ -364,11 +364,11 @@ export function SkillFilesEditor({
       )}
 
       {addBanner && (
-        <div className="relative rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-950 dark:text-amber-100">
+        <div className="relative rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-950 emdark:text-amber-100">
           <button
             type="button"
             aria-label="Dismiss"
-            className="absolute top-2 right-2 text-amber-800 hover:text-amber-950 dark:text-amber-200"
+            className="absolute top-2 right-2 text-amber-800 hover:text-amber-950 emdark:text-amber-200 emdark:hover:text-amber-50"
             onClick={() => setAddBanner(null)}
           >
             <X className="size-3.5" />
@@ -466,7 +466,7 @@ export function SkillFilesEditor({
                         {row.path || '(unnamed file)'}
                       </span>
                       {!row.removed && isExecutableSkillFile(row.path) && (
-                        <span className="shrink-0 rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-800 dark:text-amber-200">
+                        <span className="shrink-0 rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-800 emdark:text-amber-200">
                           Runnable
                         </span>
                       )}

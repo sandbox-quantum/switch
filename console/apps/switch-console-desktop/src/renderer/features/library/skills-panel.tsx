@@ -1393,7 +1393,7 @@ function SkillEditor({
           {headerRight}
         </div>
         {deliveryWarning && (
-          <div className="rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-950 dark:text-amber-100">
+          <div className="rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-950 emdark:text-amber-100">
             {deliveryWarning}
           </div>
         )}
