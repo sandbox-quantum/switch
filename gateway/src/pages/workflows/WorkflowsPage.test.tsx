@@ -190,8 +190,11 @@ describe("WorkflowsPage (Spotlight Canvas)", () => {
     expect(screen.getByText("#incident-room")).toBeTruthy();
     expect(screen.getByText(/when 5xx error rate > 2% or 🚨/i)).toBeTruthy();
 
-    // Collapsed secondary room shows quiet count whisper.
-    expect(screen.getByText("2 agents · 1 skill")).toBeTruthy();
+    // Multi-room workflows start all collapsed showing clean @agent chips (no "0 skills" noise).
+    expect(screen.getByText("@triage-bot")).toBeTruthy();
+    expect(screen.getByText("@deploy-investigator")).toBeTruthy();
+    expect(screen.getByText("@postmortem-scribe")).toBeTruthy();
+    expect(screen.getByRole("button", { name: /Expand first/i })).toBeTruthy();
 
     // Toggle Live Compiled YAML preview.
     fireEvent.click(screen.getByRole("button", { name: /^YAML$/i }));
@@ -959,7 +962,8 @@ describe("WorkflowsPage (Spotlight Canvas)", () => {
 
     renderWorkflows("/workflows/wf-1");
 
-    // Clicking the Access row pill opens the exact same popover as the corner orb.
+    // Multi-room board starts collapsed; expand #alerts-triage first, then click its Access pill.
+    fireEvent.click(await screen.findByText("#alerts-triage"));
     const accessPill = await screen.findByRole("button", { name: /pagerduty: read/i });
     fireEvent.click(accessPill);
     expect(await screen.findByRole("dialog", { name: /PagerDuty access settings/i })).toBeTruthy();
@@ -1055,6 +1059,42 @@ describe("WorkflowsPage (Spotlight Canvas)", () => {
 
     await waitFor(() => {
       expect(deletedPermanently).toBe(true);
+    });
+  });
+
+  it("saves any live workflow as a reusable template from the actions menu", async () => {
+    const liveWf = makeDetail({ id: "wf-live-tpl", title: "Live TPM Digest", lifecycle: "live" });
+    let createdTemplateBody: unknown = null;
+
+    fetchMock.mockImplementation(async (input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = init?.method ?? "GET";
+      if (url === "/gateway/workflows/starters" && method === "GET") return jsonResponse(API_STARTERS);
+      if ((url === "/gateway/workflows?include_archived=true" || url === "/gateway/workflows") && method === "GET") {
+        return jsonResponse([makeSummary(liveWf)]);
+      }
+      if (url === "/gateway/workflows/wf-live-tpl" && method === "GET") return jsonResponse(liveWf);
+      if (url === "/gateway/templates" && method === "POST") {
+        createdTemplateBody = JSON.parse(String(init?.body ?? "{}"));
+        return jsonResponse({ id: "tpl-new", name: "Live TPM Digest" }, 201);
+      }
+      throw new Error(`Unexpected fetch: ${method} ${url}`);
+    });
+
+    renderWorkflows("/workflows/wf-live-tpl");
+
+    fireEvent.click(await screen.findByRole("button", { name: /Workflow actions/i }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: /Save as template/i }));
+
+    const dialog = await screen.findByRole("dialog", { name: /Save workflow as template/i });
+    fireEvent.click(within(dialog).getByRole("button", { name: /^Save template$/i }));
+
+    await waitFor(() => {
+      expect(createdTemplateBody).toMatchObject({
+        name: "Live TPM Digest",
+        kind: "group",
+        read_visibility: "public",
+      });
     });
   });
 });

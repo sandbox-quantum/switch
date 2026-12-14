@@ -194,7 +194,9 @@ export function WorkflowBoard({
   onRemoveHandoff,
   onAddRoom,
 }: WorkflowBoardProps) {
-  const [expandedKey, setExpandedKey] = useState<string>(spec.rooms[0]?.key ?? "");
+  const [expandedKey, setExpandedKey] = useState<string>(() =>
+    spec.rooms.length === 1 ? (spec.rooms[0]?.key ?? "") : "",
+  );
   const [editingAgent, setEditingAgent] = useState<{
     roomKey: string;
     index: number;
@@ -341,25 +343,63 @@ export function WorkflowBoard({
     setAddingSkillRoom(null);
   };
 
+  const hasMultipleRooms = spec.rooms.length > 1;
+  const anyRoomExpanded = hasMultipleRooms && spec.rooms.some((r) => expandedKey === r.key);
+
   return (
     <div ref={boardRef} style={{ display: "flex", flexDirection: "column", gap: 0 }}>
+      {hasMultipleRooms && (
+        <div
+          style={{
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: 8,
+            padding: "0 2px 8px",
+            fontSize: 12,
+            opacity: 0.72,
+          }}
+        >
+          <span>
+            <strong>{spec.rooms.length} rooms</strong> ·{" "}
+            {anyRoomExpanded ? "Click header to collapse" : "Click any room to inspect or edit"}
+          </span>
+          <button
+            type="button"
+            onClick={() =>
+              setExpandedKey(anyRoomExpanded ? "" : (spec.rooms[0]?.key ?? ""))
+            }
+            style={{ ...addPillStyle, padding: "2px 9px", fontSize: 11.5 }}
+          >
+            {anyRoomExpanded ? "Collapse all" : "Expand first"}
+          </button>
+        </div>
+      )}
       {spec.rooms.map((room, roomIndex) => {
         const isExpanded = spec.rooms.length === 1 || expandedKey === room.key;
         const outboundHandoff = spec.handoffs.find(
           (h) => h.from_room === room.key && h.to_room === spec.rooms[roomIndex + 1]?.key,
         );
-        const agentCount = room.agents.length;
-        const skillCount = room.skills.length;
+        const showWhenRow = room.triggers.length > 0;
+        const showSkillsRow = room.skills.length > 0 || addingSkillRoom === room.key;
+        const showAccessRow = room.connectors.length > 0 || addingConnectorRoom === room.key;
+        const visibleHeaderAgents = room.agents.slice(0, 2);
+        const extraHeaderAgents = Math.max(0, room.agents.length - visibleHeaderAgents.length);
+        const firstTrigger = room.triggers[0];
 
         return (
           <div key={room.key}>
             <section
               aria-label={`Room ${room.name}`}
               style={{
-                borderRadius: 16,
-                border: "1px solid var(--sw-border, rgba(27,24,23,0.1))",
+                borderRadius: 14,
+                border: isExpanded && hasMultipleRooms
+                  ? "1px solid var(--sw-primary, rgba(14,144,191,0.45))"
+                  : "1px solid var(--sw-border, rgba(27,24,23,0.1))",
                 background: "var(--sw-card, #ffffff)",
-                boxShadow: "0 6px 24px rgba(27, 24, 23, 0.045)",
+                boxShadow: isExpanded
+                  ? "0 6px 20px rgba(27, 24, 23, 0.055)"
+                  : "0 2px 8px rgba(27, 24, 23, 0.025)",
                 overflow: "visible",
               }}
             >
@@ -375,38 +415,70 @@ export function WorkflowBoard({
                   alignItems: "center",
                   justifyContent: "space-between",
                   gap: 12,
-                  padding: "14px 16px",
+                  padding: isExpanded ? "11px 15px" : "10px 14px",
                   cursor: spec.rooms.length > 1 ? "pointer" : "default",
                 }}
               >
                 <div style={{ minWidth: 0, flex: 1 }}>
-                  <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                  <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
                     {spec.rooms.length > 1 &&
-                      (isExpanded ? <ChevronDown size={15} /> : <ChevronRight size={15} />)}
-                    <span style={{ fontSize: 15, fontWeight: 600 }}>{room.name}</span>
+                      (isExpanded ? (
+                        <ChevronDown size={14} style={{ opacity: 0.6, flexShrink: 0 }} />
+                      ) : (
+                        <ChevronRight size={14} style={{ opacity: 0.6, flexShrink: 0 }} />
+                      ))}
+                    <span style={{ fontSize: 14, fontWeight: 600 }}>{room.name}</span>
                     {room.require_private && (
                       <Lock
-                        size={13}
+                        size={12}
                         aria-label="Private channel required"
-                        style={{ opacity: 0.65 }}
+                        style={{ opacity: 0.6, flexShrink: 0 }}
                       />
                     )}
-                    {!isExpanded && (
-                      <span style={{ fontSize: 12, opacity: 0.6, marginLeft: 4 }}>
-                        {agentCount} {agentCount === 1 ? "agent" : "agents"} · {skillCount}{" "}
-                        {skillCount === 1 ? "skill" : "skills"}
+                    {!isExpanded &&
+                      visibleHeaderAgents.map((agent) => (
+                        <span
+                          key={agent.name}
+                          style={{
+                            fontSize: 11,
+                            padding: "1px 7px",
+                            borderRadius: 999,
+                            background: "var(--sw-muted, #f6f4f0)",
+                            opacity: 0.85,
+                            whiteSpace: "nowrap",
+                          }}
+                        >
+                          @{agent.name}
+                        </span>
+                      ))}
+                    {!isExpanded && extraHeaderAgents > 0 && (
+                      <span style={{ fontSize: 11, opacity: 0.6 }}>+{extraHeaderAgents}</span>
+                    )}
+                    {!isExpanded && firstTrigger && (
+                      <span
+                        style={{
+                          fontSize: 11,
+                          padding: "1px 7px",
+                          borderRadius: 999,
+                          background: "var(--sw-muted, #f6f4f0)",
+                          opacity: 0.72,
+                          whiteSpace: "nowrap",
+                        }}
+                      >
+                        {triggerLabel(firstTrigger)}
                       </span>
                     )}
                   </div>
-                  {room.role && (
+                  {!isExpanded && room.role && (
                     <div
                       style={{
-                        fontSize: 12.5,
-                        opacity: 0.72,
+                        fontSize: 12,
+                        opacity: 0.68,
                         marginTop: 3,
+                        paddingLeft: spec.rooms.length > 1 ? 20 : 0,
                         overflow: "hidden",
                         textOverflow: "ellipsis",
-                        whiteSpace: isExpanded ? "normal" : "nowrap",
+                        whiteSpace: "nowrap",
                       }}
                     >
                       {room.role}
@@ -585,16 +657,12 @@ export function WorkflowBoard({
                     </div>
                   </div>
 
-                  {/* Row 2: When (Triggers) */}
-                  <div style={rowStyle}>
-                    <span style={rowLabelStyle}>When</span>
-                    <div style={rowValueStyle}>
-                      {room.triggers.length === 0 ? (
-                        <span style={{ fontSize: 12.5, opacity: 0.6 }}>
-                          When mentioned or handed off
-                        </span>
-                      ) : (
-                        room.triggers.map((trigger, idx) => (
+                  {/* Row 2: When (only shown when triggers exist) */}
+                  {showWhenRow && (
+                    <div style={rowStyle}>
+                      <span style={rowLabelStyle}>When</span>
+                      <div style={rowValueStyle}>
+                        {room.triggers.map((trigger, idx) => (
                           <span
                             key={`${trigger.kind}-${idx}`}
                             style={{ ...pillStyle, cursor: "default" }}
@@ -622,12 +690,13 @@ export function WorkflowBoard({
                               </button>
                             )}
                           </span>
-                        ))
-                      )}
+                        ))}
+                      </div>
                     </div>
-                  </div>
+                  )}
 
-                  {/* Row 3: Skills */}
+                  {/* Row 3: Skills (shown when skills exist or adding one) */}
+                  {showSkillsRow && (
                   <div style={rowStyle}>
                     <span style={rowLabelStyle}>Skills</span>
                     <div style={rowValueStyle}>
@@ -901,6 +970,7 @@ export function WorkflowBoard({
                       )}
                     </div>
                   </div>
+                  )}
 
                   {/* Row 4: Behavior */}
                   <div style={rowStyle}>
@@ -1019,7 +1089,8 @@ export function WorkflowBoard({
                     </div>
                   </div>
 
-                  {/* Row 5: Access */}
+                  {/* Row 5: Access (shown when connectors exist or adding one) */}
+                  {showAccessRow && (
                   <div style={rowStyle}>
                     <span style={rowLabelStyle}>Access</span>
                     <div style={rowValueStyle}>
@@ -1154,6 +1225,7 @@ export function WorkflowBoard({
                       )}
                     </div>
                   </div>
+                  )}
 
                   {/* Optional Row 6: Docs (shown only when present) */}
                   {room.docs.length > 0 && (
@@ -1221,28 +1293,60 @@ export function WorkflowBoard({
                       </div>
                     </div>
                   )}
-                  {onRemoveRoom && spec.rooms.length > 1 && (
+                  {/* Compact Footer Strip: quick + Skill / + Connector when empty, plus Remove room */}
+                  {((!showSkillsRow && onUpdateRoom) ||
+                    (!showAccessRow && onSetConnectorTier) ||
+                    (onRemoveRoom && spec.rooms.length > 1)) && (
                     <div
                       style={{
                         display: "flex",
-                        justifyContent: "flex-end",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                        gap: 8,
+                        flexWrap: "wrap",
                         paddingTop: 8,
                       }}
                     >
-                      <button
-                        type="button"
-                        onClick={() => onRemoveRoom(room.key)}
-                        style={{
-                          ...quietActionStyle,
-                          color: "var(--sw-destructive, #dc2626)",
-                          display: "inline-flex",
-                          alignItems: "center",
-                          gap: 4,
-                          fontSize: 11.5,
-                        }}
-                      >
-                        <Trash2 size={11} aria-hidden /> Remove room
-                      </button>
+                      <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                        {!showSkillsRow && onUpdateRoom && (
+                          <button
+                            type="button"
+                            onClick={() => setAddingSkillRoom(room.key)}
+                            style={addPillStyle}
+                          >
+                            <Plus size={11} aria-hidden /> Skill
+                          </button>
+                        )}
+                        {!showAccessRow && onSetConnectorTier && (
+                          <button
+                            type="button"
+                            onMouseDown={(e) => e.stopPropagation()}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setAddingConnectorRoom(room.key);
+                            }}
+                            style={addPillStyle}
+                          >
+                            <Plus size={11} aria-hidden /> Connector
+                          </button>
+                        )}
+                      </div>
+                      {onRemoveRoom && spec.rooms.length > 1 && (
+                        <button
+                          type="button"
+                          onClick={() => onRemoveRoom(room.key)}
+                          style={{
+                            ...quietActionStyle,
+                            color: "var(--sw-destructive, #dc2626)",
+                            display: "inline-flex",
+                            alignItems: "center",
+                            gap: 4,
+                            fontSize: 11.5,
+                          }}
+                        >
+                          <Trash2 size={11} aria-hidden /> Remove room
+                        </button>
+                      )}
                     </div>
                   )}
                 </div>

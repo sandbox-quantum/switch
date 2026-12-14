@@ -37,7 +37,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useNavigate, useParams } from "react-router";
 import BrandTile from "../../components/connectors/BrandTile";
-import { loadAgents } from "../../data/api";
+import { createTemplate, loadAgents } from "../../data/api";
 import { useTopBarSlot } from "../../layout/topBarSlot";
 import {
   WorkflowApiError,
@@ -142,6 +142,9 @@ export default function WorkflowsPage() {
   const [showYaml, setShowYaml] = useState(false);
   const [goLiveOpen, setGoLiveOpen] = useState(false);
   const [goLiveError, setGoLiveError] = useState<string | null>(null);
+  const [saveTemplateOpen, setSaveTemplateOpen] = useState(false);
+  const [saveTemplateName, setSaveTemplateName] = useState("");
+  const [saveTemplateError, setSaveTemplateError] = useState<string | null>(null);
 
   // Right-hand resizable Switch Buddy drawer state (open by default when entering a workflow)
   const [buddyOpen, setBuddyOpen] = useState(true);
@@ -646,6 +649,38 @@ export default function WorkflowsPage() {
       showToast({ message: `Imported "${created.title}"` });
     } catch (err) {
       setImportError(err instanceof Error ? err.message : "Could not import workflow YAML.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSaveAsTemplateSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!active || busy) return;
+    const name = saveTemplateName.trim();
+    if (!name) {
+      setSaveTemplateError("Template name is required.");
+      return;
+    }
+    setBusy(true);
+    setSaveTemplateError(null);
+    try {
+      await createTemplate({
+        name,
+        description: active.spec.description || `Workflow template for ${active.title}`,
+        kind: active.spec.rooms.length > 1 ? "group" : "room",
+        content: active.compiled_yaml,
+        use_case: null,
+        read_visibility: "public",
+        write_visibility: "private",
+      });
+      setSaveTemplateOpen(false);
+      await refreshList();
+      showToast({ message: `Saved "${name}" as a reusable template` });
+    } catch (err) {
+      setSaveTemplateError(
+        err instanceof Error ? err.message : "Could not save workflow as template.",
+      );
     } finally {
       setBusy(false);
     }
@@ -2094,6 +2129,20 @@ export default function WorkflowsPage() {
                 disabled={busy}
                 onClick={() => {
                   setActionsMenuOpen(false);
+                  setSaveTemplateName(active.title);
+                  setSaveTemplateError(null);
+                  setSaveTemplateOpen(true);
+                }}
+                style={menuItemStyle}
+              >
+                <Sparkles size={13} aria-hidden /> Save as template
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                disabled={busy}
+                onClick={() => {
+                  setActionsMenuOpen(false);
                   void startFromSpec(
                     {
                       ...active.spec,
@@ -3012,6 +3061,105 @@ export default function WorkflowsPage() {
           </button>
         )}
       </div>
+
+      {saveTemplateOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Save workflow as template"
+          style={{
+            position: "fixed",
+            inset: 0,
+            zIndex: 80,
+            background: "rgba(27, 24, 23, 0.42)",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            padding: 20,
+          }}
+          onClick={() => !busy && setSaveTemplateOpen(false)}
+        >
+          <form
+            onSubmit={handleSaveAsTemplateSubmit}
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              width: "100%",
+              maxWidth: 440,
+              borderRadius: 16,
+              border: "1px solid var(--sw-border)",
+              background: "var(--sw-card)",
+              padding: 20,
+              boxShadow: "0 24px 60px rgba(27, 24, 23, 0.24)",
+              display: "flex",
+              flexDirection: "column",
+              gap: 12,
+            }}
+          >
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+              <div>
+                <div style={{ fontSize: 15.5, fontWeight: 600 }}>Save as reusable template</div>
+                <div style={{ fontSize: 12, opacity: 0.68, marginTop: 2 }}>
+                  Appears in your Workflows starter grid and Templates library (secret-free).
+                </div>
+              </div>
+              <button
+                type="button"
+                aria-label="Close save template dialog"
+                onClick={() => setSaveTemplateOpen(false)}
+                style={{ border: "none", background: "transparent", cursor: "pointer", padding: 4 }}
+              >
+                <X size={16} />
+              </button>
+            </div>
+            <label style={{ display: "flex", flexDirection: "column", gap: 5, fontSize: 12.5 }}>
+              <span style={{ fontWeight: 500 }}>Template name</span>
+              <input
+                type="text"
+                autoFocus
+                value={saveTemplateName}
+                onChange={(e) => setSaveTemplateName(e.target.value)}
+                placeholder="e.g. Flint TPM Daily Digest"
+                style={{
+                  height: 36,
+                  borderRadius: 10,
+                  border: "1px solid var(--sw-border)",
+                  background: "var(--sw-muted)",
+                  color: "var(--sw-foreground)",
+                  padding: "0 11px",
+                  fontSize: 13,
+                }}
+              />
+            </label>
+            {saveTemplateError && (
+              <div
+                role="alert"
+                style={{
+                  padding: "8px 10px",
+                  borderRadius: 9,
+                  background: "var(--sw-destructive-muted)",
+                  color: "var(--sw-destructive)",
+                  fontSize: 12,
+                }}
+              >
+                {saveTemplateError}
+              </div>
+            )}
+            <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, marginTop: 4 }}>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => setSaveTemplateOpen(false)}
+                style={quietBtnStyle}
+              >
+                Cancel
+              </button>
+              <button type="submit" disabled={busy || !saveTemplateName.trim()} style={solidBtnStyle}>
+                {busy ? "Saving..." : "Save template"}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
 
       {goLiveOpen && (
         <GoLiveSheet
