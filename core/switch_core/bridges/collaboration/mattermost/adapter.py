@@ -4093,8 +4093,6 @@ class MattermostAdapter(PlatformAdapter):
 
         self._open_bot_socket(agent_name, bot_id, bot_driver, handle)
 
-        await self._bridge_channels_already_joined(agent_name, bot_id)
-
         logger.info("Created Mattermost bot identity: %s", agent_name)
 
     def _open_bot_socket(
