@@ -1,4 +1,4 @@
-import { Check, ChevronDown, ChevronRight, Compass, MessageSquarePlus, Users, X } from 'lucide-react';
+import { Check, ChevronDown, ChevronRight, Compass, MessageSquarePlus, Plus, Users, X } from 'lucide-react';
 import { type ReactNode, useEffect, useState } from 'react';
 import {
   type ConnectorCardView,
@@ -720,14 +720,13 @@ function ConnectorCard({
         ) : quick === 'connect' ? (
           <Button
             variant="outline"
-            size="sm"
+            size="icon"
             aria-label={`Connect ${card.name}`}
             title={`Connect ${card.name}`}
             disabled={card.busy}
             onClick={() => host.connect(card.slug)}
           >
-            {card.busy && <Spinner />}
-            Connect
+            {card.busy ? <Spinner /> : <Plus className="size-4" />}
           </Button>
         ) : quick === 'connected' ? (
           <span
