@@ -61,7 +61,7 @@ from switch_core.bridges.collaboration.zulip.adapter import (
     ZulipAdapter,
     ZulipConnectionConfig,
 )
-from switch_core.feature_flags import ADDITIONAL_MESSAGING_PLATFORMS
+from switch_core.feature_flags import ADDITIONAL_MESSAGING_PLATFORMS, SIGNAL_MESSAGING
 
 if TYPE_CHECKING:
     from switch_core.bridges.collaboration.lifecycle_service import (
@@ -104,7 +104,7 @@ PLATFORMS: tuple[PlatformRegistration, ...] = (
         "zulip", ZulipAdapter, ZulipConnectionConfig, ADDITIONAL_MESSAGING_PLATFORMS
     ),
     PlatformRegistration(
-        "signal", SignalAdapter, SignalConnectionConfig, ADDITIONAL_MESSAGING_PLATFORMS
+        "signal", SignalAdapter, SignalConnectionConfig, SIGNAL_MESSAGING
     ),
     PlatformRegistration(
         "matrix", MatrixAdapter, MatrixConnectionConfig, ADDITIONAL_MESSAGING_PLATFORMS
