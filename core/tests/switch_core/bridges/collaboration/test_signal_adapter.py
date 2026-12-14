@@ -1277,6 +1277,18 @@ class TestHealth:
             await b.adapter.attention() or ""
         )
 
+    async def test_the_account_answering_again_clears_link_again(
+        self, running: Open
+    ) -> None:
+        b = await running()
+        b.fake.answer("send", error=(-32602, "Specified account does not exist", None))
+        with pytest.raises(SignalDaemonError):
+            await b.adapter.send_message(ALICE, "helper", "hi")
+        assert await b.adapter.attention_action() == "link_again_own_daemon"
+        await b.adapter.send_message(ALICE, "helper", "hi")
+        assert await b.adapter.attention() is None
+        assert await b.adapter.attention_action() is None
+
     async def test_an_own_daemon_without_the_account_at_start_waits_for_it(
         self, running: Open, fake: FakeSignalCli
     ) -> None:
@@ -1318,7 +1330,7 @@ class TestHealth:
     ) -> None:
         del fake.accounts[ACCOUNT]
         b = await connect(fake, listening=False)
-        assert await b.adapter.attention_action() == "link_again"
+        assert await b.adapter.attention_action() == "link_again_own_daemon"
 
     async def test_the_phones_confirmation_is_not_a_reason_to_link_again(
         self, fake: FakeSignalCli

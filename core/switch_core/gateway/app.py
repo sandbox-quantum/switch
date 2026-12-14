@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 
 from fastapi import Depends, FastAPI
 from fastapi.exceptions import RequestValidationError
@@ -10,6 +10,7 @@ from starlette.middleware.sessions import SessionMiddleware
 from switch_core.box_cluster import require_box_cluster, set_box_cluster
 from switch_core.bridges.agent.protocol.agent_core import AgentCore
 from switch_core.bridges.agent.protocol.event_buffer import EventBuffer
+from switch_core.bridges.collaboration.device_links import DeviceLinks
 from switch_core.bridges.collaboration.install_service import (
     MessagingInstallService,
 )
@@ -178,6 +179,7 @@ def create_gateway_app(
     resource_service: ResourceService,
     protocol: AgentCore,
     install_service: MessagingInstallService | None,
+    device_links: Mapping[str, DeviceLinks],
     invite_mailer: InviteMailer | None,
     user_changes: LocalUserChanges,
     chat_service: ChatService,
@@ -209,6 +211,7 @@ def create_gateway_app(
         resource_service=resource_service,
         protocol=protocol,
         install_service=install_service,
+        device_links=device_links,
         invite_mailer=invite_mailer,
         user_changes=user_changes,
         config=config,

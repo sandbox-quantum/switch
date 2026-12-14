@@ -507,7 +507,7 @@ class SignalAdapter(PlatformAdapter):
         confirmation is overdue: that connection is started over, not linked
         again."""
         if "link_again" in self._attentions:
-            return "link_again"
+            return "link_again_own_daemon"
         if self._confirmation_overdue() is None and await self._server_lost_account():
             return "link_again"
         return None
@@ -1472,11 +1472,14 @@ class SignalAdapter(PlatformAdapter):
 
     async def _call(self, method: str, params: Mapping[str, object]) -> object:
         try:
-            return await self._account_session().call(method, params)
+            result = await self._account_session().call(method, params)
         except SignalDaemonError as exc:
             if exc.code == INVALID_PARAMS:
                 self._account_missing()
             raise
+        # The daemon answered for the account, so it has it again.
+        self._attentions.pop("link_again", None)
+        return result
 
     def _target(self, channel_id: str) -> dict[str, object]:
         group_id = _group_id(channel_id)

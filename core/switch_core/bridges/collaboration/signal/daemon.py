@@ -76,7 +76,9 @@ _ACCEPT_INVITE_PARAMS = frozenset({"groupId", "group-id"})
 
 _RPC_TIMEOUT = 30.0
 _START_LINK_TIMEOUT = 30.0
-_FINISH_LINK_TIMEOUT = 120.0
+#: How long `finishLink` waits for the phone before signal-cli gives up on
+#: the link it started.
+FINISH_LINK_TIMEOUT = 120.0
 
 #: The origins of the server's own daemons, as `for_server` registered them.
 _server_daemons: dict[str, tuple[str, int]] = {}
@@ -381,7 +383,7 @@ class SignalDaemon:
             "finishLink",
             {"deviceLinkUri": link_uri, "deviceName": device_name},
             account=None,
-            timeout=_FINISH_LINK_TIMEOUT,
+            timeout=FINISH_LINK_TIMEOUT,
         )
         if not isinstance(result, dict):
             raise SignalDaemonError(

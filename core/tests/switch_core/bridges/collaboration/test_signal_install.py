@@ -137,7 +137,7 @@ class TestDisconnecting:
         world = await make_world(rls_harness, fake)
         fake.next_link = (ACI_A, NUMBER_A)
         await world.links.start(
-            tenant_id=world.tenant_a, user_id=world.admin_a, own_daemon=None
+            tenant_id=world.tenant_a, user_id=world.admin_a, target=None
         )
         await world.settle()
         (install,) = await world.active_installs(world.tenant_a)
@@ -182,7 +182,6 @@ def _service(world: World) -> MessagingInstallService:
         public_origin=None,
         keyring=KEYRING,
     )
-    service.add_device_links("signal", world.links)
     return service
 
 

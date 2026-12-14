@@ -9,7 +9,13 @@ Two uses, one flow (`device_links.DeviceLinks`):
   `adapter_state["confirmation"]`), which `read` shows.
 - **Own mode.** Linked on the workspace's own daemon, the flow only records
   the account; the guided form then makes the connection with it the usual
-  way.
+  way. Linking an own connection again runs on the daemon it already uses,
+  read from the connection, and must link the account it uses; its bridge
+  then restarts to read the account afresh.
+
+Own links run on any server that offers Signal; official ones only where the
+server runs its own daemon. Nothing here deletes an account from a
+workspace's own daemon: that daemon and what is on it are the workspace's.
 
 How one link runs, and why in this order:
 
@@ -57,8 +63,10 @@ from switch_core.bridges.collaboration.device_links import (
     LinkRefused,
     LinkStarted,
     LinkStatus,
+    LinkTarget,
     LinkUnreachable,
     LinkView,
+    OwnConnection,
 )
 from switch_core.bridges.collaboration.lifecycle_service import (
     CollaborationBridgeLifecycleService,
@@ -66,10 +74,13 @@ from switch_core.bridges.collaboration.lifecycle_service import (
 from switch_core.bridges.collaboration.models import BridgeCredentialError
 from switch_core.bridges.collaboration.signal.adapter import CONFIRMATION_DEADLINE
 from switch_core.bridges.collaboration.signal.config import (
+    SignalConnectionConfig,
     check_own_daemon,
     clean_daemon_url,
+    find_account,
 )
 from switch_core.bridges.collaboration.signal.daemon import (
+    FINISH_LINK_TIMEOUT,
     IO_ERROR,
     SignalAccount,
     SignalDaemon,
@@ -95,6 +106,8 @@ from switch_core.db.stores.messaging_install_store import (
     MessagingInstallStore,
 )
 from switch_core.db.stores.messaging_link_flow_store import (
+    LINK_CANCELLED,
+    LINK_LINKED,
     LinkFlowPending,
     LinkMode,
     MessagingLinkFlowStore,
@@ -132,7 +145,21 @@ START_LEASE_TTL = timedelta(seconds=60)
 
 _ALREADY_EXISTS = "user already exists"
 
+#: How long after a link's code was made its daemon may still be waiting on
+#: the phone, and so still holds its lease: `finishLink` starts as the flow
+#: is recorded, and the lease goes once it returns.
+_FINISHING_FOR = timedelta(seconds=FINISH_LINK_TIMEOUT + 5)
+
 _Outcome = Literal["linked", "expired", "failed"]
+
+
+@dataclass(frozen=True)
+class _Relink:
+    """The own connection a link is linking again, and the account it uses
+    (a number or an ACI, as configured)."""
+
+    bridge_id: str
+    account: str
 
 
 @dataclass(frozen=True)
@@ -145,6 +172,7 @@ class _Link:
     daemon: SignalDaemon
     lease: str
     link_uri: str
+    relink: _Relink | None
 
 
 class _NotInstalled(Exception):
@@ -173,7 +201,7 @@ class SignalLinks:
     def __init__(
         self,
         *,
-        installer: SignalInstaller,
+        installer: SignalInstaller | None,
         session_factory: async_sessionmaker[AsyncSession],
         flows: MessagingLinkFlowStore,
         leases: MessagingLinkLeaseStore,
@@ -207,14 +235,18 @@ class SignalLinks:
     # ── Starting ─────────────────────────────────────────────────────────────
 
     async def start(
-        self, *, tenant_id: str, user_id: str, own_daemon: OwnDaemon | None
+        self, *, tenant_id: str, user_id: str, target: LinkTarget
     ) -> LinkStarted:
-        if own_daemon is None:
-            daemon = self._installer.daemon
+        own_daemon: OwnDaemon | None = None
+        relink: _Relink | None = None
+        if target is None:
+            daemon = self._official().daemon
             lease = SERVER_DAEMON
             mode: LinkMode = "official"
         else:
-            own_daemon, daemon, lease = await self._own_daemon(own_daemon)
+            if isinstance(target, OwnConnection):
+                target, relink = await self._own_connection(tenant_id, target)
+            own_daemon, daemon, lease = await self._own_daemon(target)
             mode = "own"
         flow_id = str(uuid.uuid4())
         try:
@@ -238,11 +270,51 @@ class SignalLinks:
             daemon=daemon,
             lease=lease,
             link_uri=started[1],
+            relink=relink,
         )
         task = asyncio.create_task(self._wait(link), name=f"signal-link-{flow_id}")
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
         return started[0]
+
+    def _official(self) -> SignalInstaller:
+        """The server's own app, which only a server running its own daemon
+        has."""
+        if self._installer is None:
+            raise LinkRefused(
+                "This server doesn't run a Signal daemon of its own, so it can't "
+                "link a phone to Switch's Signal app. Link the phone to your "
+                "team's own signal-cli daemon instead."
+            )
+        return self._installer
+
+    async def _own_connection(
+        self, tenant_id: str, target: OwnConnection
+    ) -> tuple[OwnDaemon, _Relink]:
+        """The daemon an own connection of this workspace uses, as stored on
+        it, and the account it is to link again."""
+        async with tenant_session(self._session_factory, tenant_id) as session:
+            bridge = await self._bridges.get(session, target.bridge_id)
+        if bridge is None:
+            raise LinkNotFound(
+                f"No messaging app {target.bridge_id} in this workspace."
+            )
+        if bridge.type != PLATFORM:
+            raise LinkRefused(
+                f"{bridge.display_name} isn't a Signal connection, so there is no "
+                "phone to link to it again."
+            )
+        config = SignalConnectionConfig.model_validate(bridge.connection_config or {})
+        if config.shared or config.daemon_url is None:
+            raise LinkRefused(
+                f"{bridge.display_name} uses this server's Signal app, not a "
+                "daemon of your own. Link it again without naming a connection, "
+                "and the phone is linked to the server's app."
+            )
+        return (
+            OwnDaemon(daemon_url=config.daemon_url, daemon_secret=config.daemon_secret),
+            _Relink(bridge_id=bridge.id, account=config.account),
+        )
 
     async def _own_daemon(self, own: OwnDaemon) -> tuple[OwnDaemon, SignalDaemon, str]:
         """The workspace's daemon as entered, trimmed, once it is checked as a
@@ -282,13 +354,7 @@ class SignalLinks:
                 ttl=START_LEASE_TTL,
             )
             if not taken:
-                held = await self._leases.held_for(session, lease)
-                raise LinkBusy(
-                    "The Signal daemon is linking another phone right now. Try "
-                    "again in a moment.",
-                    reason="daemon",
-                    retry_after_seconds=_seconds(held),
-                )
+                raise await self._daemon_busy(session, lease)
             await session.commit()
 
         try:
@@ -337,6 +403,42 @@ class SignalLinks:
                 expires_at=expires_at,
             ),
             link_uri,
+        )
+
+    async def _daemon_busy(self, session: AsyncSession, lease: str) -> LinkBusy:
+        """Why the daemon's lease could not be taken, and when it frees. A
+        lease this workspace's own last link holds is held until signal-cli
+        stops waiting on that code, cancelled or not, which is up to
+        `FINISH_LINK_TIMEOUT` after it was made."""
+        held = await self._leases.held_for(session, lease)
+        row = await self._leases.get(session, lease)
+        ours = None if row is None else await self._flows.get(session, row.flow_id)
+        if ours is None:
+            return LinkBusy(
+                "The Signal daemon is linking another phone right now. Try "
+                "again in a moment.",
+                reason="daemon",
+                retry_after_seconds=_seconds(held),
+            )
+        if ours.status == LINK_LINKED:
+            return LinkBusy(
+                "Switch is still finishing this workspace's last link on that "
+                "daemon. Try again in a moment.",
+                reason="daemon",
+                retry_after_seconds=_seconds(held),
+            )
+        frees = max(_seconds(held), _seconds_until(ours.created_at + _FINISHING_FOR))
+        which = (
+            "the code you cancelled"
+            if ours.status == LINK_CANCELLED
+            else "this workspace's last code"
+        )
+        return LinkBusy(
+            f"Signal is still waiting for a phone to scan {which}, and keeps "
+            "waiting for up to two minutes after a code is made. A new code "
+            "can be made as soon as it stops.",
+            reason="daemon",
+            retry_after_seconds=frees,
         )
 
     async def _refuse_over_cap(self, session: AsyncSession) -> None:
@@ -466,12 +568,21 @@ class SignalLinks:
             await self._end(link, "expired", error=None)
             return
         if _ALREADY_EXISTS in exc.message.lower():
-            error = (
-                "That Signal account is already connected to Switch on this server."
-                if link.mode == "official"
-                else "Your daemon already has that Signal account. Pick it from "
-                "the daemon's accounts instead of linking it again."
-            )
+            if link.mode == "official":
+                error = (
+                    "That Signal account is already connected to Switch on this server."
+                )
+            elif link.relink is not None:
+                error = (
+                    "Your daemon already has the Signal account that phone holds, "
+                    "so it doesn't need linking again. Restart this connection to "
+                    "pick it up."
+                )
+            else:
+                error = (
+                    "Your daemon already has that Signal account. Pick it from "
+                    "the daemon's accounts instead of linking it again."
+                )
         else:
             error = f"Signal refused the link: {exc.message}."
         await self._end(link, "failed", error=error)
@@ -514,12 +625,14 @@ class SignalLinks:
             )
             await session.commit()
 
-        if link.mode == "official":
-            try:
+        try:
+            if link.mode == "official":
                 await self._refuse_install(link, account)
-            except _NotInstalled as refused:
-                await self._refuse_linked(link, account, refused, linked=False)
-                return
+            elif link.relink is not None:
+                _refuse_other_account(link.relink, account)
+        except _NotInstalled as refused:
+            await self._refuse_linked(link, account, refused, linked=False)
+            return
 
         async with tenant_session(self._session_factory, link.tenant_id) as session:
             marked = await self._flows.mark_linked(session, link.id)
@@ -531,6 +644,18 @@ class SignalLinks:
                 link.id,
             )
             await self._discard(link, account)
+            return
+        if link.relink is not None:
+            try:
+                await self._relinked(link, link.relink.bridge_id)
+            except _NotInstalled as refused:
+                await self._refuse_linked(link, account, refused, linked=True)
+                return
+            logger.info(
+                "Linked own Signal connection %s of workspace %s again",
+                link.relink.bridge_id,
+                link.tenant_id,
+            )
             return
         if link.mode == "own":
             logger.info("Linked a phone to workspace %s's own daemon", link.tenant_id)
@@ -706,7 +831,7 @@ class SignalLinks:
             bridge = await self._lifecycle.register(
                 bridge_type=PLATFORM,
                 display_name=grant.workspace_name,
-                connection_config=self._installer.connection_config(grant),
+                connection_config=self._official().connection_config(grant),
                 channel_creation_enabled=False,
                 preconfigured=False,
             )
@@ -750,30 +875,38 @@ class SignalLinks:
         return bridge.id
 
     async def _discard(self, link: _Link, account: SignalAccount) -> None:
-        """Delete an account a link made and nothing is to use. Never one a
-        live install holds, in any workspace: on the server's daemon that is
-        another workspace's connection. A failure is left to the sweep on
-        the server's daemon, which finds the account on this flow."""
-        if link.mode == "official":
-            holder = await tenant_of_messaging_install(
-                self._session_factory, PLATFORM, account.aci
+        """Delete an account a link made on the server's daemon and nothing is
+        to use. Never one a live install holds, in any workspace: that is
+        another workspace's connection. Never one on a workspace's own
+        daemon, which is theirs to keep or remove. A failure is left to the
+        sweep, which finds the account on this flow."""
+        if link.mode == "own":
+            logger.warning(
+                "Left Signal account %s that link %s made on workspace %s's own "
+                "daemon: Switch deletes nothing there",
+                account.aci,
+                link.id,
+                link.tenant_id,
             )
-            if holder is not None:
-                logger.warning(
-                    "Left Signal account %s on the server's daemon: workspace %s "
-                    "holds it",
-                    account.aci,
-                    holder,
-                )
-                return
+            return
+        holder = await tenant_of_messaging_install(
+            self._session_factory, PLATFORM, account.aci
+        )
+        if holder is not None:
+            logger.warning(
+                "Left Signal account %s on the server's daemon: workspace %s holds it",
+                account.aci,
+                holder,
+            )
+            return
         try:
             await link.daemon.delete_local_account_data(account.aci)
         except (SignalDaemonError, httpx.HTTPError):
             logger.exception(
-                "Could not delete Signal account %s that link %s made%s",
+                "Could not delete Signal account %s that link %s made; the sweep "
+                "tries again",
                 account.aci,
                 link.id,
-                "; the sweep tries again" if link.mode == "official" else "",
             )
             return
         logger.info("Deleted Signal account %s that link %s made", account.aci, link.id)
@@ -818,6 +951,21 @@ class SignalLinks:
         if flow is None or flow.platform != PLATFORM:
             raise LinkNotFound(f"No Signal link {flow_id} in this workspace.")
         return flow
+
+
+def _refuse_other_account(relink: _Relink, account: SignalAccount) -> None:
+    """A connection linked again must get its own account back: another
+    would leave it pointing at an account its daemon still lacks."""
+    if find_account([account], relink.account) is not None:
+        return
+    linked = account.number or account.aci
+    raise _NotInstalled(
+        f"That phone linked Signal account {linked}, but this connection uses "
+        f"{relink.account}. Switch left {linked} on your daemon; remove it "
+        f"there if you don't need it, and link again from the phone that holds "
+        f"{relink.account}.",
+        discard=False,
+    )
 
 
 def _view(flow: MessagingLinkFlow, bridge: CollaborationBridge | None) -> LinkView:
