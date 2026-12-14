@@ -1170,8 +1170,12 @@ class CollaborationBridgeLifecycleService:
             display_name=f"bridge-{bridge_type}-{display_name}",
             localpart=_workspace_consumer_localpart(bridge_type, display_name),
         )
+        tenant_id = getattr(workspace_consumer_record, "tenant_id", None)
+        if not isinstance(tenant_id, str) or not tenant_id:
+            tenant_id = current_tenant_id()
 
         bridge = CollaborationBridge(
+            tenant_id=tenant_id,
             type=bridge_type,
             display_name=display_name,
             connection_config=connection_config,  # type: ignore[arg-type]
@@ -1180,7 +1184,10 @@ class CollaborationBridgeLifecycleService:
             channel_creation_enabled=channel_creation_enabled,
             preconfigured=preconfigured,
         )
-        async with self._session_factory() as session:
+        async with tenant_session(
+            self._session_factory,
+            tenant_id,  # type: ignore[arg-type]
+        ) as session:
             await self._bridge_store.create(session, bridge)
             await session.commit()
 
