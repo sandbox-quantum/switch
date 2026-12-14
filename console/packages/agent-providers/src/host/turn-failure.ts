@@ -146,7 +146,7 @@ const USAGE_LIMIT_TEXT = new RegExp(
 const OUT_OF_QUOTA = new RegExp(
   [
     // OpenAI's documented code and message; Codex's own wording of them.
-    /insufficient_quota|exceeded your current quota|quota exceeded/,
+    /insufficient_quota|exceeded your current quota|quota exceeded\. check your plan/,
     // Anthropic's documented billing_error type and spend-cap error code, and
     // Claude Code's "Credit balance is too low".
     /billing_error|enforced_spend_limit_reached|credit balance is too low/,
@@ -185,7 +185,7 @@ const TOO_LARGE = new RegExp(
     // large", "Prompt is too long" and "exceeds 30.000MB limit".
     /request_too_large|request too large|prompt is too long|exceeds [\d.]+ ?mb limit/,
     // OpenAI's documented code and message; Codex's "context window".
-    /context_length_exceeded|maximum context length|context window/,
+    /context_length_exceeded|maximum context length|out of room in the model's context window/,
   ]
     .map((each) => each.source)
     .join('|'),

@@ -250,8 +250,18 @@ describe('the errors other CLIs send', () => {
     );
   });
 
+  it('reads Google’s per-minute 429 as rate limiting, not as out of credit', () => {
+    expect(
+      explain(
+        '{"error":{"code":429,"message":"Quota exceeded for quota metric \'Generate Content API requests per minute\'.","status":"RESOURCE_EXHAUSTED"}}'
+      ).pattern
+    ).toBe('rate_limited');
+  });
+
   it('does not guess at wording no provider was seen to send', () => {
     expect(explain('The usage limit has been reached').pattern).toBeNull();
     expect(explain('dial tcp 192.0.2.10:443: connect: connection refused').pattern).toBeNull();
+    expect(explain('could not render the context window panel').pattern).toBeNull();
+    expect(explain('git push failed: token expired for remote origin').pattern).toBeNull();
   });
 });
