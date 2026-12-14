@@ -10,7 +10,7 @@ contracts:
       typescript: console/packages/shared/src/session-v1/session-v1.test.ts
   - id: addressing
     path: properties/contracts/addressing-vectors.json
-    description: Language-agnostic addressing reference oracle vectors (mentions, aliases, roles, policies, direct chats)
+    description: Language-agnostic addressing vectors (mention parsing and AddressingPolicy.allows evaluation)
     runners:
       python: core/tests/switch_core/properties/test_contracts.py
   - id: crypto

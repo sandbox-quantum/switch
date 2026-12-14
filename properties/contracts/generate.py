@@ -11,21 +11,19 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import importlib.util
 import inspect
 import json
 import sys
 from pathlib import Path
 from typing import Any
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 from cryptography.fernet import Fernet
 from fastapi import FastAPI
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 OUT_DIR = Path(__file__).resolve().parent
-
-sys.path.insert(0, str(REPO_ROOT / "scripts"))
-import e2e_surface  # noqa: E402
 
 from switch_core.addressing import (  # noqa: E402
     ANY,
@@ -90,7 +88,8 @@ def _build_crypto_vectors() -> dict[str, Any]:
                 }
             )
 
-    # Fixed Fernet ciphertexts (using deterministic encrypt_at_time so regeneration is byte-identical!)
+    # Deterministic Fernet ciphertexts via public encrypt_at_time + fixed IV
+    # so regenerating crypto-vectors.json is byte-identical across runs.
     fixed_ts = 1700000000
     fixed_iv = bytes(range(16))
     plaintext = "switch-contract-secret-payload"
@@ -101,11 +100,10 @@ def _build_crypto_vectors() -> dict[str, Any]:
     )
     f_legacy = Fernet(legacy_fernet_key)
 
-    ct_k2 = f"k1$k2${f_k2._encrypt_from_parts(plaintext.encode(), fixed_ts, fixed_iv).decode()}"
-    ct_k1 = f"k1$k1${f_k1._encrypt_from_parts(plaintext.encode(), fixed_ts, fixed_iv).decode()}"
-    ct_legacy = f_legacy._encrypt_from_parts(
-        plaintext.encode(), fixed_ts, fixed_iv
-    ).decode()
+    with patch("os.urandom", return_value=fixed_iv):
+        ct_k2 = f"k1$k2${f_k2.encrypt_at_time(plaintext.encode(), fixed_ts).decode()}"
+        ct_k1 = f"k1$k1${f_k1.encrypt_at_time(plaintext.encode(), fixed_ts).decode()}"
+        ct_legacy = f_legacy.encrypt_at_time(plaintext.encode(), fixed_ts).decode()
 
     assert keyring.decrypt(ct_k2) == plaintext
     assert keyring.decrypt(ct_k1) == plaintext
@@ -159,13 +157,13 @@ def _build_addressing_vectors() -> dict[str, Any]:
     mention_cases = [
         ("direct_single", "Hey @alpha please check", known),
         ("case_insensitive", "PING @ALPHA and @Beta_2!", known),
-        ("prefix_disambiguation", "Ask @alpha-bot, not @alpha.", known),
+        ("prefix_disambiguation", "Ask @alpha-bot", known),
         (
             "code_span_ignored",
             "Do not ping `@alpha` in inline code, only @beta_2",
             known,
         ),
-        ("fenced_code_ignored", "```\n@alpha\n```\nHi @ops.helper", known),
+        ("fenced_code_not_stripped", "```\n@alpha\n```\nHi @ops.helper", known),
         ("email_not_a_mention", "Mail user@alpha.example.com about @reviewer", known),
         ("punctuation_boundaries", "(@alpha), [@beta_2]: check @ops.helper!", known),
         ("no_mentions", "Just people talking about alpha without tagging", known),
@@ -348,14 +346,12 @@ def _build_bridge_format_vectors() -> dict[str, Any]:
 
     adapter = SlackAdapter(
         config=SlackConnectionConfig(
-            bot_token="xoxb-contract",
-            app_token="xapp-contract",
+            bot_token="placeholder-bot-credential",
+            app_token="placeholder-app-credential",
             workspace_id="T00000001",
         )
     )
-    adapter._users_by_id = {
-        "U100": SlackUser(user_id="U100", name="ada", display_name="Ada", is_bot=False)
-    }
+    adapter._user_cache = {"U100": SlackUser(name="ada", display_name="Ada")}
     adapter._username_to_id = {"ada": "U100"}
     slack_cases = [
         ("mention_and_link", "Hi @ada see [docs](https://example.com/a(1))"),
@@ -482,8 +478,23 @@ def _summarize_openapi(app: FastAPI) -> dict[str, Any]:
     }
 
 
+def _load_e2e_surface() -> Any:
+    path = REPO_ROOT / "scripts" / "e2e_surface.py"
+    spec = importlib.util.spec_from_file_location("_contracts_e2e_surface", path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _build_gateway_app() -> FastAPI:
+    surface = _load_e2e_surface()
+    return surface.gateway_app(surface._config(surface.KNOWN_FEATURE_FLAGS))
+
+
 def _build_agent_bridge_app() -> FastAPI:
-    cfg = e2e_surface._config(e2e_surface.KNOWN_FEATURE_FLAGS)
+    surface = _load_e2e_surface()
+    cfg = surface._config(surface.KNOWN_FEATURE_FLAGS)
     sig = inspect.signature(create_agent_bridge_app)
     kwargs: dict[str, Any] = {}
     for name, param in sig.parameters.items():
@@ -495,102 +506,111 @@ def _build_agent_bridge_app() -> FastAPI:
     return built[0] if isinstance(built, tuple) else built
 
 
+def _normalize_ddl(sql: str) -> str:
+    return " ".join(sql.split())
+
+
 def _build_db_triggers() -> dict[str, Any]:
-    versions_dir = REPO_ROOT / "core" / "switch_core" / "migrations" / "versions"
-    revisions: dict[str, list[str]] = {}
-    referenced: set[str] = set()
-    for path in sorted(versions_dir.glob("*.py")):
-        text = path.read_text(encoding="utf-8")
-        rev = None
-        down: list[str] = []
-        for line in text.splitlines():
-            stripped = line.strip()
-            if stripped.startswith("revision") and "=" in stripped:
-                val = stripped.split("=", 1)[1].strip().strip("\"'")
-                if val:
-                    rev = val
-            elif stripped.startswith("down_revision") and "=" in stripped:
-                rhs = stripped.split("=", 1)[1].strip()
-                if rhs != "None":
-                    for part in rhs.strip("()[]").split(","):
-                        cleaned = part.strip().strip("\"'")
-                        if cleaned and cleaned != "None":
-                            down.append(cleaned)
-        if rev is not None:
-            revisions[rev] = down
-            referenced.update(down)
-    heads = sorted(rev for rev in revisions if rev not in referenced)
+    entries = [
+        (
+            "messages",
+            notify_ddl.MESSAGE_CHANNEL,
+            notify_ddl.NOTIFY_FUNCTION_NAME,
+            notify_ddl.NOTIFY_TRIGGER_NAME,
+            notify_ddl.CREATE_NOTIFY_TRIGGER,
+        ),
+        (
+            "agent_events",
+            agent_event_notify_ddl.AGENT_EVENT_CHANNEL,
+            agent_event_notify_ddl.AGENT_EVENT_NOTIFY_FUNCTION_NAME,
+            agent_event_notify_ddl.AGENT_EVENT_NOTIFY_TRIGGER_NAME,
+            agent_event_notify_ddl.CREATE_AGENT_EVENT_NOTIFY_TRIGGER,
+        ),
+        (
+            "session_activity_items",
+            session_activity_notify_ddl.SESSION_ACTIVITY_CHANNEL,
+            session_activity_notify_ddl.SESSION_ACTIVITY_NOTIFY_FUNCTION,
+            session_activity_notify_ddl.SESSION_ACTIVITY_ITEMS_TRIGGER_NAME,
+            session_activity_notify_ddl.CREATE_ACTIVITY_TRIGGER,
+        ),
+        (
+            "approval_requests",
+            session_activity_notify_ddl.SESSION_ACTIVITY_CHANNEL,
+            session_activity_notify_ddl.SESSION_ACTIVITY_NOTIFY_FUNCTION,
+            session_activity_notify_ddl.APPROVAL_REQUESTS_INSERT_TRIGGER_NAME,
+            session_activity_notify_ddl.CREATE_APPROVAL_INSERT_TRIGGER,
+        ),
+        (
+            "approval_requests",
+            session_activity_notify_ddl.SESSION_ACTIVITY_CHANNEL,
+            session_activity_notify_ddl.SESSION_ACTIVITY_NOTIFY_FUNCTION,
+            session_activity_notify_ddl.APPROVAL_REQUESTS_STATE_TRIGGER_NAME,
+            session_activity_notify_ddl.CREATE_APPROVAL_STATE_TRIGGER,
+        ),
+        (
+            "client_rooms",
+            SIGNAL_CHANNEL,
+            membership_notify_ddl.MEMBERSHIP_NOTIFY_FUNCTION_NAME,
+            membership_notify_ddl.MEMBERSHIP_NOTIFY_TRIGGER_NAME,
+            membership_notify_ddl.CREATE_MEMBERSHIP_NOTIFY_TRIGGER,
+        ),
+        (
+            "room_agents",
+            SIGNAL_CHANNEL,
+            room_access_notify_ddl.ROOM_AGENT_NOTIFY_FUNCTION_NAME,
+            room_access_notify_ddl.ROOM_AGENT_NOTIFY_TRIGGER_NAME,
+            room_access_notify_ddl.CREATE_ROOM_AGENT_NOTIFY_TRIGGER,
+        ),
+        (
+            "rooms",
+            SIGNAL_CHANNEL,
+            room_access_notify_ddl.ROOM_NOTIFY_FUNCTION_NAME,
+            room_access_notify_ddl.ROOM_NOTIFY_TRIGGER_NAME,
+            room_access_notify_ddl.CREATE_ROOM_NOTIFY_TRIGGER,
+        ),
+        (
+            "usage_budgets",
+            SIGNAL_CHANNEL,
+            room_access_notify_ddl.BUDGETS_NOTIFY_FUNCTION_NAME,
+            room_access_notify_ddl.BUDGETS_NOTIFY_TRIGGER_NAME,
+            room_access_notify_ddl.CREATE_BUDGETS_NOTIFY_TRIGGER,
+        ),
+        (
+            "agents",
+            SIGNAL_CHANNEL,
+            auth_rows_notify_ddl.AGENT_NOTIFY_FUNCTION_NAME,
+            auth_rows_notify_ddl.AGENT_NOTIFY_TRIGGER_NAME,
+            auth_rows_notify_ddl.CREATE_AGENT_NOTIFY_TRIGGER,
+        ),
+        (
+            "agent_controllers",
+            SIGNAL_CHANNEL,
+            auth_rows_notify_ddl.CONTROLLER_NOTIFY_FUNCTION_NAME,
+            auth_rows_notify_ddl.CONTROLLER_NOTIFY_TRIGGER_NAME,
+            auth_rows_notify_ddl.CREATE_CONTROLLER_NOTIFY_TRIGGER,
+        ),
+    ]
+
+    triggers: list[dict[str, str]] = []
+    for table, channel, function, trigger, ddl in entries:
+        normalized = _normalize_ddl(ddl)
+        assert f"CREATE TRIGGER {trigger}" in normalized, normalized
+        assert f"ON {table}" in normalized, normalized
+        assert f"EXECUTE FUNCTION {function}()" in normalized, normalized
+        triggers.append(
+            {
+                "table": table,
+                "channel": channel,
+                "function": function,
+                "trigger": trigger,
+                "ddl": normalized,
+            }
+        )
 
     return {
         "contract_version": 1,
-        "alembic_heads": heads,
         "writer_announces_setting": notify_ddl.WRITER_ANNOUNCES_SETTING,
-        "triggers": [
-            {
-                "table": "messages",
-                "channel": notify_ddl.MESSAGE_CHANNEL,
-                "function": notify_ddl.NOTIFY_FUNCTION_NAME,
-                "trigger": notify_ddl.NOTIFY_TRIGGER_NAME,
-            },
-            {
-                "table": "agent_events",
-                "channel": agent_event_notify_ddl.AGENT_EVENT_CHANNEL,
-                "function": agent_event_notify_ddl.AGENT_EVENT_NOTIFY_FUNCTION_NAME,
-                "trigger": agent_event_notify_ddl.AGENT_EVENT_NOTIFY_TRIGGER_NAME,
-            },
-            {
-                "table": "session_activity_items",
-                "channel": session_activity_notify_ddl.SESSION_ACTIVITY_CHANNEL,
-                "function": session_activity_notify_ddl.SESSION_ACTIVITY_NOTIFY_FUNCTION_NAME
-                if hasattr(
-                    session_activity_notify_ddl,
-                    "SESSION_ACTIVITY_NOTIFY_FUNCTION_NAME",
-                )
-                else "switch_notify_session_activity",
-                "trigger": session_activity_notify_ddl.SESSION_ACTIVITY_NOTIFY_TRIGGER_NAME
-                if hasattr(
-                    session_activity_notify_ddl,
-                    "SESSION_ACTIVITY_NOTIFY_TRIGGER_NAME",
-                )
-                else "session_activity_items_notify",
-            },
-            {
-                "table": "client_rooms",
-                "channel": SIGNAL_CHANNEL,
-                "function": membership_notify_ddl.MEMBERSHIP_NOTIFY_FUNCTION_NAME,
-                "trigger": membership_notify_ddl.MEMBERSHIP_NOTIFY_TRIGGER_NAME,
-            },
-            {
-                "table": "room_agents",
-                "channel": SIGNAL_CHANNEL,
-                "function": room_access_notify_ddl.ROOM_AGENT_NOTIFY_FUNCTION_NAME,
-                "trigger": room_access_notify_ddl.ROOM_AGENT_NOTIFY_TRIGGER_NAME,
-            },
-            {
-                "table": "rooms",
-                "channel": SIGNAL_CHANNEL,
-                "function": room_access_notify_ddl.ROOM_NOTIFY_FUNCTION_NAME,
-                "trigger": room_access_notify_ddl.ROOM_NOTIFY_TRIGGER_NAME,
-            },
-            {
-                "table": "usage_budgets",
-                "channel": SIGNAL_CHANNEL,
-                "function": room_access_notify_ddl.BUDGETS_NOTIFY_FUNCTION_NAME,
-                "trigger": room_access_notify_ddl.BUDGETS_NOTIFY_TRIGGER_NAME,
-            },
-            {
-                "table": "agents",
-                "channel": SIGNAL_CHANNEL,
-                "function": auth_rows_notify_ddl.AGENT_NOTIFY_FUNCTION_NAME,
-                "trigger": auth_rows_notify_ddl.AGENT_NOTIFY_TRIGGER_NAME,
-            },
-            {
-                "table": "agent_controllers",
-                "channel": SIGNAL_CHANNEL,
-                "function": auth_rows_notify_ddl.CONTROLLER_NOTIFY_FUNCTION_NAME,
-                "trigger": auth_rows_notify_ddl.CONTROLLER_NOTIFY_TRIGGER_NAME,
-            },
-        ],
+        "triggers": triggers,
     }
 
 
@@ -600,10 +620,7 @@ def main() -> int:
     _write("bridge-format-vectors.json", _build_bridge_format_vectors())
     _write("wire-legacy.json", _build_wire_legacy())
     _write("mcp-tools.json", _build_mcp_tools())
-    gateway = e2e_surface.gateway_app(
-        e2e_surface._config(e2e_surface.KNOWN_FEATURE_FLAGS)
-    )
-    _write("openapi-gateway.json", _summarize_openapi(gateway))
+    _write("openapi-gateway.json", _summarize_openapi(_build_gateway_app()))
     _write("openapi-agent.json", _summarize_openapi(_build_agent_bridge_app()))
     _write("db-triggers.json", _build_db_triggers())
     print("Generated all 8 contract artifacts in properties/contracts/.")

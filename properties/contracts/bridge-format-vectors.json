@@ -3,7 +3,7 @@
   "slack_vectors": [
     {
       "expected_outbound": "Hi <@U100> see <https://example.com/a(1)|docs>",
-      "expected_roundtrip": "Hi @U100 see [docs](https://example.com/a(1))",
+      "expected_roundtrip": "Hi @ada see [docs](https://example.com/a(1))",
       "input": "Hi @ada see [docs](https://example.com/a(1))",
       "name": "mention_and_link"
     },

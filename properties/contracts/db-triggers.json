@@ -1,59 +1,79 @@
 {
-  "alembic_heads": [
-    "b61ac7cab64b"
-  ],
   "contract_version": 1,
   "triggers": [
     {
       "channel": "switch_message",
+      "ddl": "CREATE TRIGGER messages_notify AFTER INSERT ON messages FOR EACH ROW EXECUTE FUNCTION switch_notify_message()",
       "function": "switch_notify_message",
       "table": "messages",
       "trigger": "messages_notify"
     },
     {
       "channel": "switch_agent_event",
+      "ddl": "CREATE TRIGGER agent_events_notify AFTER INSERT ON agent_events FOR EACH ROW EXECUTE FUNCTION switch_notify_agent_event()",
       "function": "switch_notify_agent_event",
       "table": "agent_events",
       "trigger": "agent_events_notify"
     },
     {
       "channel": "switch_session_activity",
+      "ddl": "CREATE TRIGGER session_activity_items_notify AFTER INSERT OR UPDATE ON session_activity_items FOR EACH ROW EXECUTE FUNCTION switch_notify_session_activity()",
       "function": "switch_notify_session_activity",
       "table": "session_activity_items",
       "trigger": "session_activity_items_notify"
     },
     {
+      "channel": "switch_session_activity",
+      "ddl": "CREATE TRIGGER approval_requests_notify_insert AFTER INSERT ON approval_requests FOR EACH ROW EXECUTE FUNCTION switch_notify_session_activity()",
+      "function": "switch_notify_session_activity",
+      "table": "approval_requests",
+      "trigger": "approval_requests_notify_insert"
+    },
+    {
+      "channel": "switch_session_activity",
+      "ddl": "CREATE TRIGGER approval_requests_notify_state AFTER UPDATE OF state ON approval_requests FOR EACH ROW WHEN (OLD.state IS DISTINCT FROM NEW.state) EXECUTE FUNCTION switch_notify_session_activity()",
+      "function": "switch_notify_session_activity",
+      "table": "approval_requests",
+      "trigger": "approval_requests_notify_state"
+    },
+    {
       "channel": "switch_signal",
+      "ddl": "CREATE TRIGGER client_rooms_notify AFTER INSERT OR DELETE ON client_rooms FOR EACH ROW EXECUTE FUNCTION switch_notify_membership()",
       "function": "switch_notify_membership",
       "table": "client_rooms",
       "trigger": "client_rooms_notify"
     },
     {
       "channel": "switch_signal",
+      "ddl": "CREATE TRIGGER room_agents_notify_changed AFTER INSERT OR UPDATE OF room_id, agent_id OR DELETE ON room_agents FOR EACH ROW EXECUTE FUNCTION switch_notify_room_agent_changed()",
       "function": "switch_notify_room_agent_changed",
       "table": "room_agents",
       "trigger": "room_agents_notify_changed"
     },
     {
       "channel": "switch_signal",
+      "ddl": "CREATE TRIGGER rooms_notify_changed AFTER UPDATE OF matrix_room_id, name, description, bridge_id, archived_at, frozen_at OR DELETE ON rooms FOR EACH ROW EXECUTE FUNCTION switch_notify_room_changed()",
       "function": "switch_notify_room_changed",
       "table": "rooms",
       "trigger": "rooms_notify_changed"
     },
     {
       "channel": "switch_signal",
+      "ddl": "CREATE TRIGGER usage_budgets_notify_changed AFTER INSERT OR UPDATE OR DELETE ON usage_budgets FOR EACH ROW EXECUTE FUNCTION switch_notify_budgets_changed()",
       "function": "switch_notify_budgets_changed",
       "table": "usage_budgets",
       "trigger": "usage_budgets_notify_changed"
     },
     {
       "channel": "switch_signal",
+      "ddl": "CREATE TRIGGER agents_notify_changed AFTER UPDATE OR DELETE ON agents FOR EACH ROW EXECUTE FUNCTION switch_notify_agent_changed()",
       "function": "switch_notify_agent_changed",
       "table": "agents",
       "trigger": "agents_notify_changed"
     },
     {
       "channel": "switch_signal",
+      "ddl": "CREATE TRIGGER agent_controllers_notify_auth_changed AFTER UPDATE OF owner_id, revoked_at, api_key_id OR DELETE ON agent_controllers FOR EACH ROW EXECUTE FUNCTION switch_notify_controller_auth_changed()",
       "function": "switch_notify_controller_auth_changed",
       "table": "agent_controllers",
       "trigger": "agent_controllers_notify_auth_changed"

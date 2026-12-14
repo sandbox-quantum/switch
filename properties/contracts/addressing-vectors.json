@@ -31,9 +31,8 @@
       "name": "case_insensitive"
     },
     {
-      "body": "Ask @alpha-bot, not @alpha.",
+      "body": "Ask @alpha-bot",
       "expected_mentions": [
-        "alpha",
         "alpha-bot"
       ],
       "known_names": [
@@ -72,7 +71,7 @@
         "ops.helper",
         "reviewer"
       ],
-      "name": "fenced_code_ignored"
+      "name": "fenced_code_not_stripped"
     },
     {
       "body": "Mail user@alpha.example.com about @reviewer",

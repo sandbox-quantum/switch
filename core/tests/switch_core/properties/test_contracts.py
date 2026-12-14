@@ -3,7 +3,7 @@
 Every contract in `properties/contracts/manifest.yaml` is loaded from disk and
 verified against the live Python implementation. Any unintentional drift in
 wire shapes, crypto derivation, addressing, bridge formatting, MCP tools,
-HTTP OpenAPI routes, or database triggers fails here.
+HTTP OpenAPI routes, or `CREATE TRIGGER` DDL definitions fails here.
 """
 
 from __future__ import annotations
@@ -45,8 +45,15 @@ def _load_module(name: str, path: Path) -> Any:
     spec = importlib.util.spec_from_file_location(name, path)
     assert spec is not None and spec.loader is not None
     mod = importlib.util.module_from_spec(spec)
+    previous = sys.modules.get(name)
     sys.modules[name] = mod
-    spec.loader.exec_module(mod)
+    try:
+        spec.loader.exec_module(mod)
+    finally:
+        if previous is None:
+            sys.modules.pop(name, None)
+        else:
+            sys.modules[name] = previous
     return mod
 
 
@@ -110,14 +117,12 @@ def test_bridge_format_contract_vectors() -> None:
 
     adapter = SlackAdapter(
         config=SlackConnectionConfig(
-            bot_token="xoxb-contract",
-            app_token="xapp-contract",
+            bot_token="placeholder-bot-credential",
+            app_token="placeholder-app-credential",
             workspace_id="T00000001",
         )
     )
-    adapter._users_by_id = {
-        "U100": SlackUser(user_id="U100", name="ada", display_name="Ada", is_bot=False)
-    }
+    adapter._user_cache = {"U100": SlackUser(name="ada", display_name="Ada")}
     adapter._username_to_id = {"ada": "U100"}
     for vec in data["slack_vectors"]:
         outbound = adapter.translate_outbound(vec["input"])
@@ -178,13 +183,12 @@ def test_wire_legacy_contract_vectors() -> None:
 
 
 def test_mcp_tools_openapi_and_db_triggers_contracts() -> None:
-    gen = _load_module("contracts_generate", CONTRACTS_DIR / "generate.py")
+    gen = _load_module("_contracts_generate", CONTRACTS_DIR / "generate.py")
 
     assert gen._build_mcp_tools() == _load_json("mcp-tools.json")
-    gateway = gen.e2e_surface.gateway_app(
-        gen.e2e_surface._config(gen.e2e_surface.KNOWN_FEATURE_FLAGS)
+    assert gen._summarize_openapi(gen._build_gateway_app()) == _load_json(
+        "openapi-gateway.json"
     )
-    assert gen._summarize_openapi(gateway) == _load_json("openapi-gateway.json")
     assert gen._summarize_openapi(gen._build_agent_bridge_app()) == _load_json(
         "openapi-agent.json"
     )
