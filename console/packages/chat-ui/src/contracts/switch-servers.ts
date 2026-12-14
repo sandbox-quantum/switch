@@ -216,6 +216,17 @@ export type LinkedAccount = { number: string | null; aci: string };
 /** A workspace's own daemon, to link a phone against instead of the server's. */
 export type OwnDaemon = { daemonUrl: string; daemonSecret: string | null };
 
+/**
+ * Where a link runs: the server's own app; a workspace's own daemon, as
+ * entered; or the daemon an own connection already uses, to link its account
+ * again. The connection is named by id alone: the server reads the daemon's
+ * address and secret from it, so they never leave the server.
+ */
+export type DeviceLinkTarget =
+  | { kind: 'official' }
+  | { kind: 'own-daemon'; daemon: OwnDaemon }
+  | { kind: 'own-connection'; bridgeId: string };
+
 export type DeviceLinkStatus = 'waiting_for_scan' | 'linked' | 'failed' | 'expired' | 'cancelled';
 
 /** A link just started: the code to scan, and when it stops working. */
@@ -234,7 +245,8 @@ export type DeviceLinkStart =
 /**
  * Where a link has got to. Once linked, a link against the server's own app
  * names its new connection and, until the phone confirms it, the code the
- * phone sends; one against the workspace's own daemon names the account.
+ * phone sends; one against the workspace's own daemon names the account; one
+ * linking an own connection again names it once it has restarted.
  */
 export type DeviceLink = {
   id: string;

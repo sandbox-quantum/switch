@@ -216,7 +216,7 @@ export function SignalOwnAppGuide({
                 <LinkDevicePanel
                   host={host}
                   platform="signal"
-                  ownDaemon={checked.daemon}
+                  target={{ kind: 'own-daemon', daemon: checked.daemon }}
                   onShown={() => {}}
                   onBridge={null}
                   onLinked={(link) => {

@@ -1,7 +1,7 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { DeviceLink, DeviceLinkStart, OwnDaemon } from '../contracts/switch-servers';
+import type { DeviceLink, DeviceLinkStart, DeviceLinkTarget } from '../contracts/switch-servers';
 import { type DeviceLinkHost, LINK_POLL_INTERVAL_MS, LinkDevicePanel } from './link-device-panel';
 
 afterEach(cleanup);
@@ -45,13 +45,13 @@ function fakeHost(overrides: Partial<DeviceLinkHost> = {}): DeviceLinkHost {
 function show(
   host: DeviceLinkHost,
   {
-    ownDaemon = null,
+    target = { kind: 'official' },
     onBridge = vi.fn(),
     onLinked = vi.fn(),
     onDone = vi.fn(),
     onCancel = null,
   }: {
-    ownDaemon?: OwnDaemon | null;
+    target?: DeviceLinkTarget;
     onBridge?: ((bridgeId: string) => void) | null;
     onLinked?: (link: DeviceLink) => void;
     onDone?: ((link: DeviceLink) => void) | null;
@@ -65,7 +65,7 @@ function show(
       <LinkDevicePanel
         host={host}
         platform="signal"
-        ownDaemon={ownDaemon}
+        target={target}
         onShown={onShown}
         onBridge={onBridge}
         onLinked={onLinked}
@@ -99,7 +99,7 @@ describe('LinkDevicePanel', () => {
     await start();
 
     const qr = await screen.findByRole('img', { name: 'QR code that links Signal' });
-    expect(host.beginLink).toHaveBeenCalledWith('signal', null);
+    expect(host.beginLink).toHaveBeenCalledWith('signal', { kind: 'official' });
     expect(onShown).toHaveBeenCalledTimes(1);
     // Drawn through an image, so nothing in the markup runs.
     expect(qr.getAttribute('src')).toBe(`data:image/svg+xml;base64,${btoa(QR)}`);
@@ -218,7 +218,7 @@ describe('LinkDevicePanel', () => {
     await start();
 
     expect(screen.getByText('The Signal daemon is linking another workspace.')).toBeTruthy();
-    expect(screen.getByText(/try again in 0:4\d/)).toBeTruthy();
+    expect(screen.getByText(/You can get a new code in 0:4\d\./)).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Start' })).toHaveProperty('disabled', true);
     expect(onShown).not.toHaveBeenCalled();
   });
@@ -310,7 +310,10 @@ describe('LinkDevicePanel', () => {
   });
 
   it('hands back the account of a phone linked to the workspace’s own daemon, with no confirmation step', async () => {
-    const ownDaemon = { daemonUrl: 'https://signal.example.com', daemonSecret: null };
+    const target: DeviceLinkTarget = {
+      kind: 'own-daemon',
+      daemon: { daemonUrl: 'https://signal.example.com', daemonSecret: null },
+    };
     const host = fakeHost({
       readLink: vi.fn(async () =>
         link({ status: 'linked', account: { number: '+15550199', aci: 'aci-new' } })
@@ -318,16 +321,66 @@ describe('LinkDevicePanel', () => {
     });
     const onCancel = vi.fn();
     const onBridge = vi.fn();
-    const { onLinked } = show(host, { ownDaemon, onBridge, onDone: null, onCancel });
+    const { onLinked } = show(host, { target, onBridge, onDone: null, onCancel });
     await start();
 
     expect(await screen.findByText('Linked +15550199.')).toBeTruthy();
     expect(onBridge).not.toHaveBeenCalled();
-    expect(host.beginLink).toHaveBeenCalledWith('signal', ownDaemon);
+    expect(host.beginLink).toHaveBeenCalledWith('signal', target);
     expect(onLinked).toHaveBeenCalledWith(
       expect.objectContaining({ account: { number: '+15550199', aci: 'aci-new' } })
     );
     expect(screen.queryByText(/Note to Self/)).toBeNull();
+  });
+
+  it('links an own connection again by its id, and ends once it is back on its account', async () => {
+    const target: DeviceLinkTarget = { kind: 'own-connection', bridgeId: 'b-own' };
+    const readLink = vi
+      .fn<DeviceLinkHost['readLink']>()
+      .mockResolvedValueOnce(
+        link({ status: 'linked', account: { number: '+15550199', aci: 'aci-1' } })
+      )
+      .mockResolvedValue(
+        link({
+          status: 'linked',
+          account: { number: '+15550199', aci: 'aci-1' },
+          bridgeId: 'b-own',
+        })
+      );
+    const host = fakeHost({ readLink });
+    const onBridge = vi.fn();
+    const { onLinked, onDone } = show(host, { target, onBridge });
+    await start();
+
+    expect(host.beginLink).toHaveBeenCalledWith('signal', target);
+    expect(await screen.findByText(/Linked. Restarting the connection/)).toBeTruthy();
+    expect(onLinked).not.toHaveBeenCalled();
+
+    const done = await screen.findByRole(
+      'button',
+      { name: 'Done' },
+      { timeout: LINK_POLL_INTERVAL_MS + 2000 }
+    );
+    expect(screen.getByText('Linked +15550199 again.')).toBeTruthy();
+    expect(onLinked).toHaveBeenCalledTimes(1);
+    expect(onBridge).not.toHaveBeenCalled();
+    expect(screen.queryByText(/Note to Self/)).toBeNull();
+    expect(screen.queryByText(/confirm it from the phone/)).toBeNull();
+    fireEvent.click(done);
+    expect(onDone).toHaveBeenCalledWith(expect.objectContaining({ bridgeId: 'b-own' }));
+  }, 10_000);
+
+  it('says why an own connection was not linked again, in the server’s words', async () => {
+    const error =
+      'That phone linked Signal account +15550123, but this connection uses +15550199. Switch left +15550123 on your daemon.';
+    const host = fakeHost({
+      readLink: vi.fn(async () => link({ status: 'failed', error })),
+    });
+    show(host, { target: { kind: 'own-connection', bridgeId: 'b-own' } });
+    await start();
+
+    expect(await screen.findByText(error)).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeTruthy();
   });
 
   it('names an account created without a phone number by the start of its ACI', async () => {
@@ -339,7 +392,12 @@ describe('LinkDevicePanel', () => {
         })
       ),
     });
-    show(host, { ownDaemon: { daemonUrl: 'https://signal.example.com', daemonSecret: null } });
+    show(host, {
+      target: {
+        kind: 'own-daemon',
+        daemon: { daemonUrl: 'https://signal.example.com', daemonSecret: null },
+      },
+    });
     await start();
 
     expect(await screen.findByText('Linked Signal account 3f2a9c1e.')).toBeTruthy();

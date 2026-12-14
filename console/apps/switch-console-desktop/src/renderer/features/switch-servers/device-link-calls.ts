@@ -6,8 +6,8 @@ export function linkCalls(
   workspaceId: string
 ): Pick<DeviceLinkHost, 'beginLink' | 'readLink' | 'cancelLink'> {
   return {
-    beginLink: (platform, ownDaemon) =>
-      rpc.workspaces.beginMessagingAppLink({ workspaceId, platform, ownDaemon }),
+    beginLink: (platform, target) =>
+      rpc.workspaces.beginMessagingAppLink({ workspaceId, platform, target }),
     readLink: (platform, linkId) =>
       rpc.workspaces.readMessagingAppLink({ workspaceId, platform, linkId }),
     cancelLink: (platform, linkId) =>

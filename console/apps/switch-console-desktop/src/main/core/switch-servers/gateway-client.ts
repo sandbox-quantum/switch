@@ -38,6 +38,7 @@ import type {
 import type {
   DeviceLink,
   DeviceLinkStart,
+  DeviceLinkTarget,
   OwnDaemon,
   SignalDaemonChecked,
 } from '@switch-console/chat-ui/contracts/switch-servers';
@@ -2669,7 +2670,7 @@ type BridgeJson = {
   team_placement_supported?: boolean;
   // Absent on a server predating it, which offered nothing to do about an
   // attention from here.
-  attention_action?: 'link_again' | null;
+  attention_action?: 'link_again' | 'link_again_own_daemon' | null;
   channel_ids_refused?: string | null;
   // Both absent on a server predating them, which could make a private
   // channel on every platform but Teams; see `RemoteBridge.privateChannels`.
@@ -2683,6 +2684,11 @@ type BridgeJson = {
   // Absent on a server predating it; Console then spells commands itself.
   commands?: Record<string, string>;
 };
+
+/** The button the server offers for an attention, or none for one this build does not know. */
+function attentionAction(value: string | null | undefined): RemoteBridge['attentionAction'] {
+  return value === 'link_again' || value === 'link_again_own_daemon' ? value : null;
+}
 
 function mapBridge(b: BridgeJson): RemoteBridge {
   const channelCreationSupported = b.channel_creation_supported ?? true;
@@ -2701,7 +2707,7 @@ function mapBridge(b: BridgeJson): RemoteBridge {
     directorySearchSupported: b.directory_search_supported ?? true,
     directorySearchHint: b.directory_search_hint ?? DEFAULT_DIRECTORY_SEARCH_HINT,
     attention: b.attention ?? null,
-    attentionAction: b.attention_action === 'link_again' ? 'link_again' : null,
+    attentionAction: attentionAction(b.attention_action),
     teamPlacementSupported: b.team_placement_supported ?? false,
     channelIdsRefused: b.channel_ids_refused ?? null,
     privateChannels: b.private_channels_supported ?? null,
@@ -2768,9 +2774,9 @@ function linksPath(platform: string): string {
 }
 
 /**
- * Start linking a phone to `platform` (`POST /messaging-apps/{platform}/links`):
- * against the deployment's own daemon with no `ownDaemon`, or against the
- * workspace's own. The server waits for the daemon to make a code, so the
+ * Start linking a phone to `platform` (`POST /messaging-apps/{platform}/links`)
+ * on the daemon `target` names: the deployment's own, the workspace's own, or
+ * the one an own connection already uses. The server waits for the daemon to make a code, so the
  * call is given the long timeout. A refusal the person can act on — another
  * link under way, too many this hour, the daemon refusing or unreachable —
  * comes back as such; any other failure raises.
@@ -2778,14 +2784,14 @@ function linksPath(platform: string): string {
 export async function beginMessagingAppLink(
   server: SwitchServer,
   platform: string,
-  ownDaemon: OwnDaemon | null
+  target: DeviceLinkTarget
 ): Promise<DeviceLinkStart> {
   let res: Response;
   try {
     res = await gatewayFetch(server, linksPath(platform), {
       authenticated: true,
       method: 'POST',
-      body: deviceLinkBody(ownDaemon),
+      body: deviceLinkBody(target),
       long: true,
     });
   } catch (cause) {

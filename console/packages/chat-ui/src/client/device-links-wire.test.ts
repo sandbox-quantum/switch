@@ -8,12 +8,21 @@ import {
 
 describe('deviceLinkBody', () => {
   it('is empty for the server’s own app and names a workspace’s own daemon', () => {
-    expect(deviceLinkBody(null)).toEqual({});
-    expect(deviceLinkBody({ daemonUrl: 'https://signal.example.com', daemonSecret: null })).toEqual(
-      {
-        own_daemon: { daemon_url: 'https://signal.example.com', daemon_secret: null },
-      }
-    );
+    expect(deviceLinkBody({ kind: 'official' })).toEqual({});
+    expect(
+      deviceLinkBody({
+        kind: 'own-daemon',
+        daemon: { daemonUrl: 'https://signal.example.com', daemonSecret: null },
+      })
+    ).toEqual({
+      own_daemon: { daemon_url: 'https://signal.example.com', daemon_secret: null },
+    });
+  });
+
+  it('names an own connection linked again by its id alone, never its daemon', () => {
+    expect(deviceLinkBody({ kind: 'own-connection', bridgeId: 'b-own' })).toEqual({
+      own_bridge_id: 'b-own',
+    });
   });
 });
 

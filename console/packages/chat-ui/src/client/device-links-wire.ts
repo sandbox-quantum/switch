@@ -3,7 +3,7 @@ import type {
   DeviceLink,
   DeviceLinkStart,
   DeviceLinkStarted,
-  OwnDaemon,
+  DeviceLinkTarget,
   SignalDaemonChecked,
 } from '../contracts/switch-servers';
 
@@ -33,12 +33,24 @@ const linkJson = z.object({
 
 const checkedJson = z.object({ version: z.string(), accounts: z.array(accountJson) });
 
-/** The body that starts a link: none for the server's own app, the daemon for a workspace's own. */
-export function deviceLinkBody(ownDaemon: OwnDaemon | null): Record<string, unknown> {
-  if (ownDaemon === null) return {};
-  return {
-    own_daemon: { daemon_url: ownDaemon.daemonUrl, daemon_secret: ownDaemon.daemonSecret },
-  };
+/**
+ * The body that starts a link: none for the server's own app, the daemon for
+ * a workspace's own, and only the connection's id to link one again.
+ */
+export function deviceLinkBody(target: DeviceLinkTarget): Record<string, unknown> {
+  switch (target.kind) {
+    case 'official':
+      return {};
+    case 'own-daemon':
+      return {
+        own_daemon: {
+          daemon_url: target.daemon.daemonUrl,
+          daemon_secret: target.daemon.daemonSecret,
+        },
+      };
+    case 'own-connection':
+      return { own_bridge_id: target.bridgeId };
+  }
 }
 
 /** The 201 that starts a link. Throws on a body that is not one. */

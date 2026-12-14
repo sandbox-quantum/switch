@@ -695,12 +695,34 @@ describe('room creation', () => {
           status: 'active',
           attention: 'Something.',
         },
+        {
+          bridge_id: 'b4',
+          bridge_type: 'signal',
+          display_name: 'Own phone',
+          status: 'active',
+          attention: 'Link the phone to the daemon again.',
+          attention_action: 'link_again_own_daemon',
+        },
+        {
+          bridge_id: 'b5',
+          bridge_type: 'signal',
+          display_name: 'Newer server',
+          status: 'active',
+          attention: 'Something new.',
+          attention_action: 'something_this_build_does_not_know',
+        },
       ]) as never
     );
 
     const bridges = await fetchBridges(SERVER);
 
-    expect(bridges.map((b) => b.attentionAction)).toEqual(['link_again', null, null]);
+    expect(bridges.map((b) => b.attentionAction)).toEqual([
+      'link_again',
+      null,
+      null,
+      'link_again_own_daemon',
+      null,
+    ]);
   });
 
   it('carries why a Teams connection cannot make a channel yet, leaving the switch as set', async () => {
@@ -4058,7 +4080,7 @@ describe("installing the deployment's own messaging app", () => {
       }) as never
     );
 
-    await expect(beginMessagingAppLink(SERVER, 'signal', null)).resolves.toEqual({
+    await expect(beginMessagingAppLink(SERVER, 'signal', { kind: 'official' })).resolves.toEqual({
       kind: 'started',
       link: { id: 'l-1', qrSvg: '<svg/>', expiresAt: '2026-12-14T12:01:30Z' },
     });
@@ -4079,14 +4101,30 @@ describe("installing the deployment's own messaging app", () => {
     );
 
     await beginMessagingAppLink(SERVER, 'signal', {
-      daemonUrl: 'https://signal.example.com',
-      daemonSecret: 'not-a-real-secret',
+      kind: 'own-daemon',
+      daemon: { daemonUrl: 'https://signal.example.com', daemonSecret: 'not-a-real-secret' },
     });
 
     const [, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
     expect(JSON.parse(init.body as string)).toEqual({
       own_daemon: { daemon_url: 'https://signal.example.com', daemon_secret: 'not-a-real-secret' },
     });
+  });
+
+  it('links an own connection again by its id alone', async () => {
+    fetchMock.mockResolvedValue(
+      jsonResponse({
+        id: 'l-3',
+        status: 'waiting_for_scan',
+        qr_svg: '<svg/>',
+        expires_at: '2026-12-14T12:01:30Z',
+      }) as never
+    );
+
+    await beginMessagingAppLink(SERVER, 'signal', { kind: 'own-connection', bridgeId: 'b-own' });
+
+    const [, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    expect(JSON.parse(init.body as string)).toEqual({ own_bridge_id: 'b-own' });
   });
 
   it.each([
@@ -4115,13 +4153,17 @@ describe("installing the deployment's own messaging app", () => {
   ])('reads a %i refusal to start a link as one to act on', async (status, body, expected) => {
     fetchMock.mockResolvedValue(errorResponse(status, JSON.stringify(body)) as never);
 
-    await expect(beginMessagingAppLink(SERVER, 'signal', null)).resolves.toEqual(expected);
+    await expect(beginMessagingAppLink(SERVER, 'signal', { kind: 'official' })).resolves.toEqual(
+      expected
+    );
   });
 
   it('raises on any other refusal to start a link', async () => {
     fetchMock.mockResolvedValue(errorResponse(403, '{"detail":"Forbidden"}') as never);
 
-    await expect(beginMessagingAppLink(SERVER, 'signal', null)).rejects.toMatchObject({
+    await expect(
+      beginMessagingAppLink(SERVER, 'signal', { kind: 'official' })
+    ).rejects.toMatchObject({
       status: 403,
     });
   });

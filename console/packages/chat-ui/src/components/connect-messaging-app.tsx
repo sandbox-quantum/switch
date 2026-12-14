@@ -17,9 +17,9 @@ import type {
   ClaimablePlatform,
   DeviceLink,
   DeviceLinkStart,
+  DeviceLinkTarget,
   MessagingAppOffers,
   MessagingAppType,
-  OwnDaemon,
 } from '../contracts/switch-servers';
 import { cn } from '../model/cn';
 import {
@@ -164,8 +164,8 @@ export type ConnectMessagingAppHost = {
    */
   appInstalled: (bridgeId: string) => void;
   beginChatClaim: (platform: string) => Promise<ChatClaim>;
-  /** `POST /messaging-apps/{platform}/links`: the server's own app with null, or a workspace's own daemon. */
-  beginLink: (platform: string, ownDaemon: OwnDaemon | null) => Promise<DeviceLinkStart>;
+  /** `POST /messaging-apps/{platform}/links`, on the daemon `target` names. */
+  beginLink: (platform: string, target: DeviceLinkTarget) => Promise<DeviceLinkStart>;
   /** `GET /messaging-apps/{platform}/links/{id}`. */
   readLink: (platform: string, id: string) => Promise<DeviceLink>;
   /** `DELETE /messaging-apps/{platform}/links/{id}`. */
@@ -1041,6 +1041,8 @@ function ConnectChatPanel({
   );
 }
 
+const OFFICIAL: DeviceLinkTarget = { kind: 'official' };
+
 /**
  * Connects the server's own app for a platform that is linked as a device of
  * the team's phone (Signal): its row starts a link, and the code, the wait for
@@ -1071,7 +1073,7 @@ function LinkAppPanel({
     <LinkDevicePanel
       host={host}
       platform={platform}
-      ownDaemon={null}
+      target={OFFICIAL}
       onShown={onShown}
       onBridge={host.appInstalled}
       onLinked={() => {}}
