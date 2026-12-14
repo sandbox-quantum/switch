@@ -878,10 +878,27 @@ export async function runController(
         logins.forget(named.modelProvider);
         // Removed, no test prompt: the providers move off it at once. Still
         // there, it is tried for real, as a provider's recheck is.
-        const present = await logins.get(named.modelProvider).then(
-          (got) => !('problem' in got),
-          () => false
-        );
+        let present: boolean;
+        try {
+          present = !('problem' in (await logins.get(named.modelProvider)));
+        } catch (error) {
+          // Not known to be gone (Switch answers 404 for that): a check now
+          // would keep the login held as fresh. Each provider on it is asked
+          // about again at its next use, and the removal isn't said to be done.
+          for (const provider of users(named.modelProvider)) providers.markStale(provider);
+          log.warn('Could not fetch a box model login to recheck it', {
+            modelProvider: named.modelProvider,
+            error: errorMessage(error),
+          });
+          void providers
+            .refreshStale()
+            .catch((failure: unknown) => failed('Checking providers', failure))
+            .then(() => reconcileLocally());
+          return failedResult(
+            'switch_unreachable',
+            `The box couldn't fetch the ${id} login from Switch to check it again: ${errorMessage(error)}. The providers that use it are checked again when next used.`
+          );
+        }
         const statuses = await Promise.all(
           users(named.modelProvider).map((provider) =>
             providers.check(provider, { verify: present })

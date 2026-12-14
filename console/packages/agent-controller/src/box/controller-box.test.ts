@@ -628,6 +628,66 @@ describe('runController in box mode', () => {
     expect(await running).toBe('stopped');
   });
 
+  it('moves its providers off a removed box model login when asked to check it again', async () => {
+    const keys = generateSealingKeyPair();
+    await secrets.set(SEALING_KEY, JSON.stringify(keys));
+    core.featureFlags = { additional_agent_providers: true };
+    core.sealedLogins.set('model:anthropic', sealedAnthropicLogin(keys));
+    runtime.readiness = { status: 'unauthenticated', message: 'Not signed in.', models: [] };
+    core.setAssignment({ revision: 1, agents: [] });
+    running = runController(boxDeps({ checkGivenLogin: async () => 'ok' as const }), stop.signal);
+    await waitFor(
+      () => claudeReported()?.box_model_login === 'anthropic',
+      'Claude Code on the box model login'
+    );
+    // Removed: Switch answers 404 for it.
+    core.sealedLogins.delete('model:anthropic');
+    modelLoginOperation('op-removed', 'provider.recheck', { provider: 'model:anthropic' });
+    await waitFor(() => core.results.has('op-removed'), 'the recheck answered');
+    expect(core.results.get('op-removed')).toMatchObject({
+      outcome: 'succeeded',
+      output: { model_login: { provider: 'model:anthropic', used_by: [] } },
+    });
+    await waitFor(() => claudeReported()?.auth === 'missing', 'Claude Code off the login');
+    expect(claudeReported()).not.toHaveProperty('box_model_login');
+    stop.abort();
+    expect(await running).toBe('stopped');
+  });
+
+  it('fails the recheck of a removed box model login it cannot fetch, and moves off it once it can', async () => {
+    const keys = generateSealingKeyPair();
+    await secrets.set(SEALING_KEY, JSON.stringify(keys));
+    core.featureFlags = { additional_agent_providers: true };
+    core.sealedLogins.set('model:anthropic', sealedAnthropicLogin(keys));
+    runtime.readiness = { status: 'unauthenticated', message: 'Not signed in.', models: [] };
+    core.setAssignment({ revision: 1, agents: [] });
+    running = runController(boxDeps({ checkGivenLogin: async () => 'ok' as const }), stop.signal);
+    await waitFor(
+      () => claudeReported()?.box_model_login === 'anthropic',
+      'Claude Code on the box model login'
+    );
+    // Removed, and the box's fetch of it fails once.
+    core.sealedLogins.delete('model:anthropic');
+    core.scripted.push({
+      method: 'GET',
+      path: `/v1/management/controllers/${core.controllerId}/provider-credentials/${encodeURIComponent('model:anthropic')}`,
+      status: 503,
+      body: { detail: { code: 'unavailable', message: 'Try again.' } },
+    });
+    modelLoginOperation('op-unreached', 'provider.recheck', { provider: 'model:anthropic' });
+    await waitFor(() => core.results.has('op-unreached'), 'the recheck answered');
+    expect(core.results.get('op-unreached')).toMatchObject({
+      outcome: 'failed',
+      error: { code: 'switch_unreachable', message: expect.stringContaining('model:anthropic') },
+    });
+    // Its check isn't kept as fresh: the next one asks Switch again, finds it
+    // gone, and Claude Code moves off it without waiting out the check's TTL.
+    await waitFor(() => claudeReported()?.auth === 'missing', 'Claude Code off the login', 5_000);
+    expect(claudeReported()).not.toHaveProperty('box_model_login');
+    stop.abort();
+    expect(await running).toBe('stopped');
+  });
+
   it('refuses a browser sign-in for a provider the box does not carry', async () => {
     core.setAssignment({ revision: 1, agents: [] });
     // Pi offered (its server's flag on), but signed in on a box only with a key.

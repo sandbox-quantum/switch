@@ -670,6 +670,8 @@ export class ProviderStatuses {
     let problem: ProviderEntry['problem'] = null;
     // The sign-in check of a given login did not run: not cached (see below).
     let unchecked = false;
+    // The box's model logins could not be fetched: not cached either.
+    let boxUnreached = false;
     if (
       located &&
       readiness?.status !== 'authenticated' &&
@@ -681,7 +683,10 @@ export class ProviderStatuses {
       if (options.verify === true) this.forgetRefusedBoxLogins(provider);
       const base = status;
       const tried = new Set<string>();
-      let given = await this.givenOrBoxLogin(provider);
+      const unreached = () => {
+        boxUnreached = true;
+      };
+      let given = await this.givenOrBox(provider, unreached);
       for (;;) {
         ({ status, login, problem, unchecked } = await this.applyGiven(
           provider,
@@ -694,7 +699,7 @@ export class ProviderStatuses {
         if (!fromBox || !refusedBy(problem)) break;
         this.refusedBoxLogins.add(boxLoginKey(provider, fromBox.revision));
         tried.add(fromBox.revision);
-        const next = await this.givenOrBoxLogin(provider);
+        const next = await this.givenOrBox(provider, unreached);
         if (!next || !('login' in next) || tried.has(next.login.revision)) break;
         given = next;
       }
@@ -723,7 +728,9 @@ export class ProviderStatuses {
       login,
       problem,
       sequence,
-      unchecked,
+      // One that couldn't fetch the box's model logins is checked again
+      // before its next use too: the login it keeps may have been removed.
+      unchecked: unchecked || boxUnreached,
     });
     if (
       !previous ||
@@ -977,11 +984,12 @@ export class ProviderStatuses {
 
   /**
    * The provider's login, or else the box's model login it signs in with
-   * (`boxModelLogins`); null when Switch could not be asked, keeping what was held.
+   * (`boxModelLogins`); null when Switch could not be asked, keeping what was
+   * held, and `{ boxUnreached }` when that was the box's model logins.
    */
   private async givenOrBoxLogin(
     provider: Provider
-  ): Promise<{ login: GivenLogin } | { problem: LoginProblem } | null> {
+  ): Promise<{ login: GivenLogin } | { problem: LoginProblem } | { boxUnreached: true } | null> {
     const own = await this.fetchGiven(provider);
     const box = this.deps.boxModelLogins;
     if (!box || !own || !('problem' in own) || own.problem.code !== 'provider_login_missing')
@@ -1001,8 +1009,30 @@ export class ProviderStatuses {
         provider,
         error: errorMessage(error),
       });
+      return { boxUnreached: true };
+    }
+  }
+
+  /** The check `check` makes of `givenOrBoxLogin`, noting a box it could not ask. */
+  private async givenOrBox(
+    provider: Provider,
+    noteUnreached: () => void
+  ): Promise<{ login: GivenLogin } | { problem: LoginProblem } | null> {
+    const got = await this.givenOrBoxLogin(provider);
+    if (got && 'boxUnreached' in got) {
+      noteUnreached();
       return null;
     }
+    return got;
+  }
+
+  /**
+   * The provider's last check stands no longer: its next use, or the next
+   * sweep of expired checks (`refreshStale`, every status poll), checks it again.
+   */
+  markStale(provider: Provider): void {
+    const entry = this.entries.get(provider);
+    if (entry) entry.at = Math.min(entry.at, this.deps.now() - PROVIDER_TTL_MS);
   }
 
   /**
