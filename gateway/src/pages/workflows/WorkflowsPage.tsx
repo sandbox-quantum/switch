@@ -1028,6 +1028,15 @@ export default function WorkflowsPage() {
               </>
             )}
           </button>
+          {starters.some((s) => s.source === "template") && (
+            <button
+              type="button"
+              onClick={() => navigate("/templates")}
+              style={quietBtnStyle}
+            >
+              Manage templates ↗
+            </button>
+          )}
         </div>
 
         {error && (
@@ -1048,120 +1057,123 @@ export default function WorkflowsPage() {
         )}
 
         {(() => {
-          const builtinStarters = starters.filter((s) => s.source !== "template");
+          const builtinStarters = starters.filter(
+            (s) => s.source !== "template" && s.id !== "blank",
+          );
           const savedTemplateStarters = starters.filter((s) => s.source === "template");
-          const renderStarterCard = (starter: WorkflowStarter) => {
-            const roomCount = starter.spec.rooms.length;
-            const agentCount = starter.spec.rooms.reduce((sum, r) => sum + r.agents.length, 0);
-            const isSavedTemplate = starter.source === "template";
-            return (
-              <button
-                key={starter.id}
-                type="button"
-                disabled={busy}
-                onClick={() => startFromSpec(starter.spec, starter.templateId ?? starter.id)}
-                style={{
-                  textAlign: "left",
-                  padding: 18,
-                  borderRadius: 16,
-                  border: "1px solid var(--sw-border)",
-                  background: "var(--sw-card)",
-                  boxShadow: "0 6px 20px rgba(27, 24, 23, 0.04)",
-                  cursor: busy ? "wait" : "pointer",
-                  display: "flex",
-                  flexDirection: "column",
-                  gap: 10,
-                }}
-              >
-                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-                  <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                    {starter.logos.length > 0 ? (
-                      starter.logos.map((slug) => (
-                        <BrandTile key={slug} slug={slug} name={slug} size={28} />
-                      ))
-                    ) : (
-                      <div
-                        style={{
-                          width: 28,
-                          height: 28,
-                          borderRadius: 8,
-                          border: "1px dashed var(--sw-border)",
-                          display: "inline-flex",
-                          alignItems: "center",
-                          justifyContent: "center",
-                          opacity: 0.65,
-                        }}
-                      >
-                        <GitBranch size={14} />
-                      </div>
-                    )}
-                  </div>
-                  <span style={{ fontSize: 11.5, opacity: 0.62 }}>
-                    {isSavedTemplate ? "Template · " : ""}
-                    {roomCount} {roomCount === 1 ? "room" : "rooms"} · {agentCount}{" "}
-                    {agentCount === 1 ? "agent" : "agents"}
-                  </span>
-                </div>
-                <div style={{ fontSize: 15, fontWeight: 600 }}>{starter.title}</div>
-                <div style={{ fontSize: 12.5, lineHeight: 1.45, opacity: 0.72 }}>
-                  {starter.subtitle}
-                </div>
-              </button>
-            );
-          };
+          const blankStarter = starters.find((s) => s.id === "blank");
+          const unifiedStarters = [
+            ...savedTemplateStarters,
+            ...builtinStarters,
+            ...(blankStarter ? [blankStarter] : []),
+          ];
 
           return (
-            <>
-              <div
-                style={{
-                  display: "grid",
-                  gridTemplateColumns: "repeat(auto-fit, minmax(240px, 1fr))",
-                  gap: 16,
-                }}
-              >
-                {builtinStarters.map(renderStarterCard)}
-              </div>
-
-              {savedTemplateStarters.length > 0 && (
-                <div style={{ marginTop: 28 }}>
-                  <div
+            <div
+              style={{
+                display: "grid",
+                gridTemplateColumns: "repeat(auto-fill, minmax(240px, 1fr))",
+                gap: 16,
+              }}
+            >
+              {unifiedStarters.map((starter: WorkflowStarter) => {
+                const roomCount = starter.spec.rooms.length;
+                const agentCount = starter.spec.rooms.reduce((sum, r) => sum + r.agents.length, 0);
+                const isSavedTemplate = starter.source === "template";
+                return (
+                  <button
+                    key={starter.id}
+                    type="button"
+                    disabled={busy}
+                    onClick={() => startFromSpec(starter.spec, starter.templateId ?? starter.id)}
                     style={{
+                      textAlign: "left",
+                      padding: 18,
+                      borderRadius: 16,
+                      border: "1px solid var(--sw-border)",
+                      background: "var(--sw-card)",
+                      boxShadow: "0 6px 20px rgba(27, 24, 23, 0.04)",
+                      cursor: busy ? "wait" : "pointer",
                       display: "flex",
-                      alignItems: "center",
-                      justifyContent: "space-between",
-                      marginBottom: 10,
+                      flexDirection: "column",
+                      gap: 10,
+                      minWidth: 0,
                     }}
                   >
-                    <h2 style={{ fontSize: 14, fontWeight: 600, opacity: 0.68, margin: 0 }}>
-                      Saved templates
-                    </h2>
-                    <button
-                      type="button"
-                      onClick={() => navigate("/templates")}
+                    <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+                      <div style={{ display: "flex", alignItems: "center", gap: 6, minWidth: 0 }}>
+                        {starter.logos.length > 0 ? (
+                          starter.logos.map((slug) => (
+                            <BrandTile key={slug} slug={slug} name={slug} size={28} />
+                          ))
+                        ) : (
+                          <div
+                            style={{
+                              width: 28,
+                              height: 28,
+                              borderRadius: 8,
+                              border: "1px dashed var(--sw-border)",
+                              display: "inline-flex",
+                              alignItems: "center",
+                              justifyContent: "center",
+                              opacity: 0.65,
+                              flexShrink: 0,
+                            }}
+                          >
+                            <GitBranch size={14} />
+                          </div>
+                        )}
+                        {isSavedTemplate && (
+                          <span
+                            style={{
+                              fontSize: 10.5,
+                              fontWeight: 600,
+                              padding: "2px 7px",
+                              borderRadius: 999,
+                              background: "var(--sw-muted)",
+                              opacity: 0.8,
+                              whiteSpace: "nowrap",
+                            }}
+                          >
+                            Saved
+                          </span>
+                        )}
+                      </div>
+                      <span style={{ fontSize: 11.5, opacity: 0.62, whiteSpace: "nowrap" }}>
+                        {roomCount} {roomCount === 1 ? "room" : "rooms"} · {agentCount}{" "}
+                        {agentCount === 1 ? "agent" : "agents"}
+                      </span>
+                    </div>
+                    <div
                       style={{
-                        border: "none",
-                        background: "transparent",
-                        color: "var(--sw-foreground)",
-                        opacity: 0.62,
-                        fontSize: 12,
-                        cursor: "pointer",
+                        fontSize: 15,
+                        fontWeight: 600,
+                        overflow: "hidden",
+                        textOverflow: "ellipsis",
+                        whiteSpace: "nowrap",
+                      }}
+                      title={starter.title}
+                    >
+                      {starter.title}
+                    </div>
+                    <div
+                      title={starter.subtitle}
+                      style={{
+                        fontSize: 12.5,
+                        lineHeight: 1.45,
+                        opacity: 0.72,
+                        display: "-webkit-box",
+                        WebkitLineClamp: 2,
+                        WebkitBoxOrient: "vertical",
+                        overflow: "hidden",
                       }}
                     >
-                      Manage in Templates ↗
-                    </button>
-                  </div>
-                  <div
-                    style={{
-                      display: "grid",
-                      gridTemplateColumns: "repeat(auto-fit, minmax(240px, 1fr))",
-                      gap: 14,
-                    }}
-                  >
-                    {savedTemplateStarters.map(renderStarterCard)}
-                  </div>
-                </div>
-              )}
-            </>
+                      {starter.subtitle}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
           );
         })()}
 
@@ -2075,6 +2087,26 @@ export default function WorkflowsPage() {
                 }}
               >
                 <Undo2 size={13} aria-hidden /> Undo last edit
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                disabled={busy}
+                onClick={() => {
+                  setActionsMenuOpen(false);
+                  void startFromSpec(
+                    {
+                      ...active.spec,
+                      title: `${active.title} (Copy)`,
+                      buddy_room_id: null,
+                      rooms: active.spec.rooms.map((r) => ({ ...r, room_id: null })),
+                    },
+                    active.source_template_id ?? undefined,
+                  );
+                }}
+                style={menuItemStyle}
+              >
+                <Copy size={13} aria-hidden /> Duplicate to new draft
               </button>
               <button
                 type="button"

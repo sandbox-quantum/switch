@@ -822,9 +822,10 @@ describe("WorkflowsPage (Spotlight Canvas)", () => {
 
     renderWorkflows("/workflows");
 
-    // Saved Templates section shows up on /workflows.
-    expect(await screen.findByText("Saved templates")).toBeTruthy();
-    expect(screen.getByText("Team PR Template")).toBeTruthy();
+    // Saved templates appear directly inside the unified starter grid with a quiet Saved badge.
+    expect(await screen.findByText("Team PR Template")).toBeTruthy();
+    expect(screen.getByText("Saved")).toBeTruthy();
+    expect(screen.getByRole("button", { name: /Manage templates/i })).toBeTruthy();
 
     // Active tab shows Live workflow with clickable Slack room chip.
     expect(screen.getByText("Live PR Triage")).toBeTruthy();
