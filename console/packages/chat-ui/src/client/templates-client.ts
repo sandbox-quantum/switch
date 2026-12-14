@@ -68,6 +68,7 @@ export type TemplateAgentSkillPlan = {
 
 export type TemplatePreviewResult = {
   skillPlan: TemplateAgentSkillPlan[];
+  waitingForInputs?: boolean;
 };
 
 export type TemplateRunProblem = {
@@ -181,6 +182,7 @@ export function createTemplatesClient(deps: TemplatesClientDeps) {
         throw new Error(`Template preview failed: ${res.status} ${res.statusText}`);
       }
       const json = (await res.json()) as {
+        waiting_for_inputs?: boolean;
         skill_plan?: {
           agent_slot: string;
           agent_name: string;
@@ -193,6 +195,7 @@ export function createTemplatesClient(deps: TemplatesClientDeps) {
         }[];
       };
       return {
+        waitingForInputs: Boolean(json.waiting_for_inputs),
         skillPlan: (json.skill_plan ?? []).map((group) => ({
           agentSlot: group.agent_slot,
           agentName: group.agent_name,

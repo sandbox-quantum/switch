@@ -1063,11 +1063,14 @@ const TemplateUsePanel = observer(function TemplateUsePanel() {
     return out;
   }, [rawSkillPlan, slots, setups, values]);
 
+  const previewWaitingForInputs = Boolean(templateSkillsPreview.data?.waitingForInputs);
   if (templateSkillsSupported && params.templateId && loaded) {
     if (templateSkillsPreview.isLoading) {
       slotProblems.push('Checking template skills…');
     } else if (templateSkillsPreview.isError) {
       slotProblems.push('Could not check template skills.');
+    } else if (previewWaitingForInputs) {
+      slotProblems.push('Fill in the inputs to check skills.');
     }
   }
   for (const group of visibleSkillPlan) {
@@ -2367,6 +2370,13 @@ const TemplateUsePanel = observer(function TemplateUsePanel() {
                       />
                     ))}
                 </div>
+                {templateSkillsSupported &&
+                  previewWaitingForInputs &&
+                  !templateSkillsPreview.isError && (
+                    <Alert>
+                      <AlertDescription>Fill in the inputs to check skills.</AlertDescription>
+                    </Alert>
+                  )}
                 {templateSkillsSupported && templateSkillsPreview.isError && (
                   <Alert variant="destructive">
                     <AlertDescription className="flex items-center justify-between gap-3">

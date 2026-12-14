@@ -241,6 +241,26 @@ room:
     );
   });
 
+  it("shows waiting-for-inputs info with no Retry when preview needs required inputs", async () => {
+    vi.mocked(gatewayFetch.gatewayFetch).mockResolvedValueOnce(
+      new Response(JSON.stringify({ skill_plan: [], waiting_for_inputs: true }), { status: 200 })
+    );
+
+    render(
+      <MemoryRouter>
+        <TemplateRunDialog templateId="t1" templateName="Test" onClose={vi.fn()} />
+      </MemoryRouter>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("Fill in the inputs to check skills.")).toBeTruthy();
+    });
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    expect(
+      (screen.getByRole("button", { name: "Run template" }) as HTMLButtonElement).disabled
+    ).toBe(true);
+  });
+
   it("shows Trust refusal message for 422 responses", async () => {
     vi.mocked(gatewayFetch.gatewayFetch).mockImplementation(async (path) => {
       if (String(path).endsWith("/preview")) {

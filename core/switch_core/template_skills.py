@@ -25,10 +25,12 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
 import yaml
+from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.db.models import Skill
+from switch_core.db.models import agent_user_skills as agent_skills
 from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.skill_store import SkillStore
 from switch_core.official_templates import (
@@ -37,7 +39,6 @@ from switch_core.official_templates import (
     official_template,
     official_templates,
 )
-from switch_core.rooms_yaml import interpolate
 from switch_core.skill_validation import (
     MAX_SKILL_BYTES,
     MAX_SKILLS,
@@ -51,14 +52,12 @@ from switch_core.skill_validation import (
     validate_skill_total_bytes,
 )
 from switch_core.skills_service import (
-    SkillAttachConflictError,
     SkillAttachLimitError,
     attach_skill_to_agent_checked,
     notify_agent_skills_changed,
     nudge_after_commit,
 )
 from switch_core.system_skills import load_template_system_skills
-from switch_core.template_v2 import compile_v2, is_v2
 from switch_core.trust.client import Role
 from switch_core.trust.skills import SkillTrustBlockedError, check_skill_bundle_trust
 
@@ -180,7 +179,7 @@ class TemplateSkillConcurrentImportError(ValueError):
     """Raised when a concurrent run imports the same template skill simultaneously."""
 
 
-def _is_unique_violation(exc: IntegrityError) -> bool:
+def is_unique_violation(exc: IntegrityError) -> bool:
     orig = getattr(exc, "orig", None)
     return (
         getattr(orig, "sqlstate", None) == "23505"
@@ -382,103 +381,23 @@ def parse_template_skill_entries(
     return specs, None
 
 
-def _default_param_values(
-    parsed: dict[str, Any], inputs: dict[str, Any]
-) -> dict[str, Any]:
-    values: dict[str, Any] = {}
-    params = parsed.get("params")
-    if isinstance(params, dict):
-        for name, spec in params.items():
-            if not isinstance(spec, dict):
-                continue
-            default = spec.get("default")
-            if isinstance(default, list):
-                first = next(
-                    (
-                        x
-                        for x in default
-                        if isinstance(x, str) and not x.startswith("$")
-                    ),
-                    "",
-                )
-                values[str(name)] = first
-            elif default is not None:
-                values[str(name)] = default
-    for k, v in inputs.items():
-        if v is not None and v != "":
-            values[k] = v
-    return values
-
-
-def _extract_entries_from_v1_dict(
-    parsed: dict[str, Any],
-    values: dict[str, Any],
-    filled: dict[str, str],
-) -> list[tuple[str, str, list[TemplateSkillSpec]]]:
-    raw_entries: list[dict[str, Any]] = []
-    if isinstance(parsed.get("agent"), dict):
-        raw_entries.append(parsed["agent"])
-    agents = parsed.get("agents")
-    if isinstance(agents, list):
-        raw_entries.extend(e for e in agents if isinstance(e, dict))
-    elif isinstance(agents, dict):
-        for key, e in agents.items():
-            if isinstance(e, dict):
-                raw_entries.append({"name": str(key), **e})
-
-    result: list[tuple[str, str, list[TemplateSkillSpec]]] = []
-    for idx, entry in enumerate(raw_entries):
-        written = str(entry.get("name") or "")
-        resolved = str(interpolate(written, values)) if written else ""
-        slot = resolved or written or f"agent {idx + 1}"
-        if filled.get(written) or filled.get(resolved) or filled.get(slot):
-            continue
-        raw_skills = entry.get("skills")
-        if not raw_skills:
-            continue
-        specs, err = parse_template_skill_entries(raw_skills)
-        if err is not None:
-            raise ValueError(f"{slot}: {err}")
-        if not specs:
-            continue
-        raw_display = entry.get("display_name")
-        display = str(interpolate(str(raw_display), values)) if raw_display else ""
-        agent_name = display or resolved or written or slot
-        result.append((slot, agent_name, specs))
-    return result
-
-
 def extract_agent_skills_for_preview(
     document: str,
     *,
     inputs: dict[str, Any] | None = None,
     filled: dict[str, str] | None = None,
-) -> list[tuple[str, str, list[TemplateSkillSpec]]]:
-    """Extract `(planner_slot, agent_name, skill_specs)` honouring v2 `if:`, `params`, and `filled`.
+    builtins: dict[str, str] | None = None,
+) -> tuple[bool, list[tuple[str, str, list[TemplateSkillSpec]]]]:
+    """Return ``(waiting_for_inputs, [(planner_slot, agent_name, skill_specs), ...])``
+    delegating to the template planner so preview and run share one naming path."""
+    from switch_core.agent_templates import preview_agent_skills
 
-    Raises `ValueError` on invalid YAML or malformed `skills:` entries so preview
-    reports errors instead of silently showing no skills.
-    """
-    try:
-        parsed = yaml.safe_load(document)
-    except yaml.YAMLError as exc:
-        raise ValueError(f"Template YAML could not be parsed: {exc}") from exc
-    if not isinstance(parsed, dict):
-        raise ValueError("Template document must be a YAML mapping.")
-
-    values = _default_param_values(parsed, inputs or {})
-    filled_map = filled or {}
-
-    if is_v2(parsed):
-        compiled = compile_v2(document, inputs or {}, {})
-        v1_parsed = yaml.safe_load(compiled.document)
-        if not isinstance(v1_parsed, dict):
-            return []
-        resolved_filled = {compiled.names.get(k, k): v for k, v in filled_map.items()}
-        v1_values = _default_param_values(v1_parsed, compiled.inputs)
-        return _extract_entries_from_v1_dict(v1_parsed, v1_values, resolved_filled)
-
-    return _extract_entries_from_v1_dict(parsed, values, filled_map)
+    return preview_agent_skills(
+        document,
+        filled or {},
+        inputs or {},
+        builtins=builtins or {},
+    )
 
 
 def extract_agent_skills_from_yaml(
@@ -583,6 +502,41 @@ async def build_template_skill_plan(
                         existing_skill_id=by_template_key[spec.name].id,
                     )
                 )
+            elif template_id is None:
+                _, _, _, _, _, template_sha = _validate_inline_spec(spec)
+                same_import = next(
+                    (
+                        s
+                        for s in owner_skills
+                        if s.template_id is None
+                        and s.template_skill_key == spec.name
+                        and parse_template_sha(s.template_content_sha256)[1]
+                        == template_sha
+                    ),
+                    None,
+                )
+                if same_import is not None:
+                    rows.append(
+                        SkillPlanRow(
+                            slug=spec.name,
+                            status="reused",
+                            existing_skill_id=same_import.id,
+                        )
+                    )
+                elif spec.name in by_slug:
+                    suggested = suggest_clash_slug(
+                        spec.name, template_slug, taken_slugs
+                    )
+                    rows.append(
+                        SkillPlanRow(
+                            slug=spec.name,
+                            status="clash",
+                            suggested_slug=suggested,
+                            existing_skill_id=by_slug[spec.name].id,
+                        )
+                    )
+                else:
+                    rows.append(SkillPlanRow(slug=spec.name, status="new"))
             elif spec.name in by_slug:
                 suggested = suggest_clash_slug(spec.name, template_slug, taken_slugs)
                 rows.append(
@@ -691,8 +645,6 @@ async def validate_and_trust_template_skills(
         owner_skills = await _SKILL_STORE.list_for_user(session, owner_id)
     by_slug: dict[str, Skill] = {s.slug: s for s in owner_skills}
 
-    # Pass 1: validate all specs, duplicates, built-in clashes, 16-skill cap,
-    # missing named skills, cross-agent conflicts, and skill_resolutions BEFORE Trust.
     pending_inline: dict[str, tuple[str, str, str, dict[str, str], str, str]] = {}
     named_library_ids_by_slot: dict[str, list[str]] = {}
     inline_keys_by_slot: dict[str, list[str]] = {}
@@ -739,11 +691,6 @@ async def validate_and_trust_template_skills(
             valid_resolution_keys.add(f"{ap.slot}:{spec.name}")
 
         sys_names = {s["name"] for s in slot_sys if s.get("name")}
-        for key in slot_inline_keys:
-            if key in sys_names:
-                raise SkillAttachConflictError(
-                    f"Agent {ap.name!r} already has a built-in skill named '{key}'"
-                )
         total_skills = len(sys_names) + len(slot_named_lib) + len(slot_inline_keys)
         if total_skills > MAX_SKILLS:
             raise SkillAttachLimitError(
@@ -767,7 +714,6 @@ async def validate_and_trust_template_skills(
         if res_key not in valid_resolution_keys:
             raise ValueError(f"Unknown skill resolution key {res_key!r}.")
 
-    # Pass 2: run Switch Trust only after all local validation passes.
     validated_inline: dict[str, _ValidatedInlineSkill] = {}
     for slug, (
         title,
@@ -834,6 +780,7 @@ async def import_and_attach_template_skills(
     owner_id: str,
     prepared: PreparedTemplateSkills,
     created_agents: Sequence[dict[str, Any]],
+    created_skill_ids_out: list[str] | None = None,
 ) -> list[dict[str, str]]:
     """Import prepared inline skills and attach all Library skills to created agents."""
     if (
@@ -953,8 +900,6 @@ async def import_and_attach_template_skills(
                         session, skill_row, content=canonical, files=v.files
                     )
                     by_slug[final_slug] = bundle.skill
-                    if prepared.template_id:
-                        by_template_key[key] = bundle.skill
                     created_in_run_by_choice[(key, choice)] = bundle.skill
                     resolved_inline_by_slot_key[(slot, key)] = bundle.skill
                     imported_summary.append(
@@ -989,9 +934,15 @@ async def import_and_attach_template_skills(
 
             revisions = await notify_agent_skills_changed(session, attached_agent_ids)
             await session.commit()
+            if created_skill_ids_out is not None:
+                created_skill_ids_out.extend(
+                    item["id"]
+                    for item in imported_summary
+                    if item.get("status") == "created" and item.get("id")
+                )
             nudge_after_commit(revisions, tenant_id=tenant_id)
     except IntegrityError as exc:
-        if _is_unique_violation(exc):
+        if is_unique_violation(exc):
             raise TemplateSkillConcurrentImportError(
                 "Another run imported this template's skills at the same time. Try again."
             ) from exc
@@ -1006,14 +957,42 @@ async def undo_created_template_skills(
     tenant_id: str,
     created_skill_ids: Sequence[str],
 ) -> None:
-    """Best-effort delete of Library skills newly created during a run that was undone."""
+    """Best-effort delete of unused Library skills newly created during an undone run.
+
+    Must be called AFTER the run's created agents have been deleted so their
+    attachments are already gone. Any skill still attached to another agent
+    (for example from an overlapping run) is kept.
+    """
     if not created_skill_ids:
         return
     try:
         async with tenant_session(session_factory, tenant_id) as session:
+            notified_agents: list[str] = []
             for sid in created_skill_ids:
-                await _SKILL_STORE.delete(session, sid)
+                still_attached = (
+                    (
+                        await session.execute(
+                            select(agent_skills.c.agent_id).where(
+                                agent_skills.c.skill_id == sid,
+                                agent_skills.c.tenant_id == tenant_id,
+                            )
+                        )
+                    )
+                    .scalars()
+                    .all()
+                )
+                if still_attached:
+                    continue
+                affected = await _SKILL_STORE.delete(session, sid)
+                notified_agents.extend(affected)
+            revisions = (
+                await notify_agent_skills_changed(session, notified_agents)
+                if notified_agents
+                else {}
+            )
             await session.commit()
+            if revisions:
+                nudge_after_commit(revisions, tenant_id=tenant_id)
     except Exception:
         logger.exception(
             "Could not remove newly imported template skills %s during undo",

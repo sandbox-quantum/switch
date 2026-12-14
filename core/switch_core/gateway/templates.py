@@ -52,6 +52,7 @@ from switch_core.gateway.auth import (
 from switch_core.gateway.dependencies import (
     current_telemetry,
     get_config,
+    get_room_yaml_service,
     get_session,
     get_template_store,
     get_user_store,
@@ -75,6 +76,7 @@ from switch_core.official_templates import (
     official_templates,
     slug_of,
 )
+from switch_core.rooms_yaml import RoomReader, RoomYamlService
 from switch_core.telemetry import emit_safely
 from switch_core.telemetry.ages import age_days
 from switch_core.telemetry.snapshot import normalise_template_kind
@@ -86,6 +88,7 @@ from switch_core.template_skills import (
     build_template_skill_plan,
     extract_agent_skills_for_preview,
 )
+from switch_core.template_v2 import is_v2_text
 
 router = APIRouter()
 
@@ -612,6 +615,7 @@ class AgentSkillPlanResponse(BaseModel):
 
 class TemplatePreviewResponse(BaseModel):
     skill_plan: list[AgentSkillPlanResponse] = Field(default_factory=list)
+    waiting_for_inputs: bool = False
 
 
 @router.post("/templates/{template_id}/preview", response_model=TemplatePreviewResponse)
@@ -619,6 +623,7 @@ async def preview_template(
     template_id: str,
     session: Annotated[AsyncSession, Depends(get_session)],
     template_store: Annotated[TemplateStore, Depends(get_template_store)],
+    rooms_yaml: Annotated[RoomYamlService, Depends(get_room_yaml_service)],
     user: Annotated[User, Depends(get_current_user)],
     is_admin: Annotated[bool, Depends(get_tenant_is_admin)],
     body: TemplatePreviewRequest | None = None,
@@ -633,24 +638,50 @@ async def preview_template(
         )
     document = body.template if body is not None and body.template else template.content
     source = vouched_source(document, template)
-    effective_template_id = None if source is None else source.template_id
+    is_v2_doc = is_v2_text(document)
+    # v1 runs use /rooms/from-template (template_id=None), so preview matches that rule.
+    effective_template_id = (
+        None if (source is None or not is_v2_doc) else source.template_id
+    )
+    raw_inputs = dict(body.inputs) if body is not None and body.inputs else {}
+    filled = dict(body.filled) if body is not None and body.filled else {}
     try:
-        agent_skills = extract_agent_skills_for_preview(
+        resolved_inputs = (
+            await rooms_yaml.resolve_defaults(
+                document,
+                raw_inputs,
+                reader=RoomReader(caller_principal(user, is_admin)),
+            )
+            or {}
+            if is_v2_doc
+            else raw_inputs
+        )
+        builtins = await rooms_yaml.builtins_for(
+            user_id=user.id,
+            name=user.name,
+            email=user.email,
+            text=document,
+            inputs=resolved_inputs,
+        )
+        waiting_for_inputs, agent_skills = extract_agent_skills_for_preview(
             document,
-            inputs=body.inputs if body is not None else None,
-            filled=body.filled if body is not None else None,
+            inputs=resolved_inputs,
+            filled=filled,
+            builtins=builtins,
+        )
+        if waiting_for_inputs:
+            return TemplatePreviewResponse(skill_plan=[], waiting_for_inputs=True)
+        if not agent_skills:
+            return TemplatePreviewResponse(skill_plan=[], waiting_for_inputs=False)
+        plans = await build_template_skill_plan(
+            session,
+            owner_id=user.id,
+            template_id=effective_template_id,
+            template_slug=template.name,
+            agent_skills=agent_skills,
         )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-    if not agent_skills:
-        return TemplatePreviewResponse(skill_plan=[])
-    plans = await build_template_skill_plan(
-        session,
-        owner_id=user.id,
-        template_id=effective_template_id,
-        template_slug=template.name,
-        agent_skills=agent_skills,
-    )
     return TemplatePreviewResponse(
         skill_plan=[
             AgentSkillPlanResponse(
@@ -667,7 +698,8 @@ async def preview_template(
                 ],
             )
             for p in plans
-        ]
+        ],
+        waiting_for_inputs=False,
     )
 
 

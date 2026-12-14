@@ -37,6 +37,7 @@ from switch_core.bridges.agent.protocol.agent_management import (
     AgentManagementPort,
     AgentManagementRefused,
     CheckedPlacement,
+    ManagedAgentChanges,
     NewManagedAgent,
 )
 from switch_core.connections.broker import CheckedGrant, ServiceBroker, ServiceError
@@ -783,7 +784,11 @@ class TemplateAgents:
 
     @staticmethod
     def _spec(
-        plan: NewAgentPlan, machine: str, directory: str | None
+        plan: NewAgentPlan,
+        machine: str,
+        directory: str | None,
+        *,
+        start: bool = True,
     ) -> NewManagedAgent:
         return NewManagedAgent(
             name=plan.name,
@@ -799,7 +804,7 @@ class TemplateAgents:
             auto_mode=plan.auto_mode,
             auto_approve=plan.auto_approve,
             isolation=plan.isolation,
-            start=True,
+            start=start,
             skills=plan.skills,
             from_template=True,
         )
@@ -813,19 +818,26 @@ class TemplateAgents:
         after_create: Callable[[list[CreatedAgent]], Awaitable[None]] | None = None,
     ) -> list[CreatedAgent]:
         """Create the checked agents with their addressing and connections.
-        When one fails (or `after_create` fails), the ones already created are
-        deleted again and the failure is raised as `RunUndone`."""
+        When `after_create` is provided, agents are created stopped and started
+        only after `after_create` succeeds so no session runs before skills are
+        attached. On any failure or cancellation, created agents are undone."""
         if not checked:
             return []
         assert self._management is not None
         created: list[CreatedAgent] = []
+        defer_start = after_create is not None
         for agent in checked:
             plan = agent.plan
             try:
                 result = await self._management.create_agent(
                     tenant_id,
                     owner_id,
-                    self._spec(plan, agent.placement.machine_id, agent.directory),
+                    self._spec(
+                        plan,
+                        agent.placement.machine_id,
+                        agent.directory,
+                        start=not defer_start,
+                    ),
                     self._protocol,
                 )
                 created.append(
@@ -842,6 +854,9 @@ class TemplateAgents:
                     await self._protocol.room_service.add_agents_to_room(
                         room_id, agent_ids=[result["agent_id"]]
                     )
+            except asyncio.CancelledError:
+                await self.undone(created, "the run was cancelled")
+                raise
             except Exception as error:
                 raise await self.undone(
                     created, f"creating {plan.name} failed: {_reason(error)}"
@@ -849,6 +864,28 @@ class TemplateAgents:
         if after_create is not None:
             try:
                 await after_create(created)
+                for agent in created:
+                    await self._management.update_managed_agent(
+                        tenant_id,
+                        owner_id,
+                        agent.agent_id,
+                        ManagedAgentChanges(
+                            provider=None,
+                            model=None,
+                            advanced_config=None,
+                            instructions=None,
+                            auto_mode=None,
+                            auto_approve=None,
+                            directory=None,
+                            isolation=None,
+                            machine=None,
+                            desired_state="running",
+                        ),
+                        self._protocol,
+                    )
+            except asyncio.CancelledError:
+                await self.undone(created, "the run was cancelled")
+                raise
             except Exception as error:
                 raise await self.undone(
                     created, f"attaching skills failed: {_reason(error)}"
@@ -1004,7 +1041,7 @@ class TemplateAgents:
                 )
                 left_behind.append(agent.name)
         removed = [a.name for a in created if a.name not in left_behind]
-        message = f"Nothing was kept: {what}."
+        message = f"Nothing was kept: {what.rstrip('.')}."
         if removed:
             message += (
                 f" The agents this run had created ({', '.join(removed)}) were deleted."
@@ -1031,5 +1068,8 @@ def _bare(message: str, code: str) -> str:
 
 def _reason(error: Exception) -> str:
     if isinstance(error, ServiceError):
-        return error.message
-    return str(error) or type(error).__name__
+        return error.message.rstrip(".")
+    if isinstance(error, ValueError):
+        return (str(error) or type(error).__name__).rstrip(".")
+    logger.warning("Template run step failed: %s", error, exc_info=True)
+    return "an unexpected error occurred"

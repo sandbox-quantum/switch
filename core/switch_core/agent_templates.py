@@ -1050,3 +1050,75 @@ def plan_template(
         return TemplatePlan(new_agents, existing, None, {}, room_addressing)
     document, run_inputs = room_document(text, names, inputs)
     return TemplatePlan(new_agents, existing, document, run_inputs, room_addressing)
+
+
+def _any_agent_declares_skills(data: dict[str, Any]) -> bool:
+    if is_v2(data):
+        resources = data.get("resources")
+        if not isinstance(resources, dict):
+            return False
+        return any(
+            isinstance(spec, dict)
+            and spec.get("type") == "agent"
+            and bool(spec.get("skills"))
+            for spec in resources.values()
+        )
+    return any(bool(entry.get("skills")) for entry in _agents(data))
+
+
+def preview_agent_skills(
+    text: str,
+    filled: dict[str, str],
+    inputs: dict[str, Any],
+    *,
+    builtins: dict[str, str],
+) -> tuple[bool, list[tuple[str, str, list[Any]]]]:
+    """Return ``(waiting_for_inputs, [(slot, agent_name, skill_specs), ...])``
+    using the exact same v2 compilation, builtins, and slot naming as ``plan_template``.
+
+    Templates with no declared skills return ``(False, [])`` even when required
+    inputs are still empty. Templates with skills whose agent names or conditions
+    cannot be resolved until required inputs are filled return ``(True, [])``.
+    """
+    data = _load(text)
+    if not _any_agent_declares_skills(data):
+        return False, []
+
+    if is_v2(data):
+        try:
+            compiled = compile_v2(text, inputs, builtins)
+        except ValueError as exc:
+            if "has no name yet" in str(exc):
+                return True, []
+            raise
+        text, inputs = compiled.document, compiled.inputs
+        filled = {compiled.names.get(k, k): v for k, v in filled.items()}
+        data = _load(text)
+
+    values = {**builtins, **_known_values(data, inputs)}
+    values.pop(AGENTS_DIR[1:-1], None)
+
+    result: list[tuple[str, str, list[Any]]] = []
+    for index, entry in enumerate(_agents(data)):
+        written = _written_name(entry)
+        resolved = _resolved_name(entry, values)
+        slot = resolved or written or f"agent {index + 1}"
+        if filled.get(written) or filled.get(resolved) or filled.get(slot):
+            continue
+        raw_skills = entry.get("skills")
+        if not raw_skills:
+            continue
+        if PLACEHOLDER_RE.search(slot):
+            return True, []
+        specs, err = parse_template_skill_entries(raw_skills)
+        if err is not None:
+            raise ValueError(f"{slot}: {err}")
+        if not specs:
+            continue
+        raw_display = entry.get("display_name")
+        display = str(interpolate(str(raw_display), values)) if raw_display else ""
+        agent_name = display or resolved or written or slot
+        result.append((slot, agent_name, specs))
+
+    result.sort(key=lambda item: (item[0], item[1]))
+    return False, result

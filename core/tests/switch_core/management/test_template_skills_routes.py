@@ -24,9 +24,10 @@ from switch_core.db.stores.template_install_store import (
 from switch_core.gateway import dependencies as gw_deps
 from switch_core.gateway import rooms as gateway_rooms
 from switch_core.gateway.rooms import router as rooms_router
+from switch_core.gateway.templates import router as templates_router
 from switch_core.management.schemas import stored_definition
 from switch_core.management.template_updates import TemplateUpdates
-from switch_core.official_templates import OfficialTemplate
+from switch_core.official_templates import OfficialTemplate, official_templates
 from switch_core.skill_validation import (
     compute_skill_bundle_sha256,
     render_skill_markdown,
@@ -86,6 +87,7 @@ async def harness(
     monkeypatch.setattr(gateway_rooms, "LISTEN_TIMEOUT_SECONDS", 0.1)
     h = build_harness(session_factory)
     h.gateway_app.include_router(rooms_router, prefix="/rooms")
+    h.gateway_app.include_router(templates_router)
     h.gateway_app.dependency_overrides[gw_deps.get_room_yaml_service] = lambda: (
         _NoRooms()
     )
@@ -384,7 +386,7 @@ resources:
         id="official:cara-pack",
         name="cara-pack",
         description="Test pack",
-        kind="room",
+        kind="agent",
         content=v2_doc,
         use_case="engineering",
         run_blocked_reason=None,
@@ -504,3 +506,42 @@ resources:
         assert not parsed_def.get("skills"), (
             f"update_install must never write inline skills onto AgentDefinition.skills: {parsed_def}"
         )
+
+
+async def test_preview_route_official_required_inputs_200_and_duplicate_skill_422(
+    harness: Harness, http: httpx.AsyncClient
+) -> None:
+    owner = await add_member(harness.session_factory, "eve")
+
+    # 1. Official template with required inputs and no skills -> 200 empty (not 422)
+    off = next(t for t in official_templates() if "required: true" in t.content)
+    res_off = await http.post(
+        f"/gateway/templates/{off.id}/preview",
+        json={"inputs": {}},
+        cookies=cookies_for(owner),
+    )
+    assert res_off.status_code == 200, res_off.text
+    assert res_off.json()["skill_plan"] == []
+    assert res_off.json()["waiting_for_inputs"] is False
+
+    # 2. Duplicate skill name on one agent -> 422 (not 500)
+    dup_doc = """version: 2
+resources:
+  helper:
+    type: agent
+    name: dup-preview-bot
+    instructions: hi
+    skills:
+      - name: same-s
+        description: a
+        content: "# a\\n"
+      - name: same-s
+        description: b
+        content: "# b\\n"
+"""
+    res_dup = await http.post(
+        f"/gateway/templates/{off.id}/preview",
+        json={"template": dup_doc, "inputs": {}},
+        cookies=cookies_for(owner),
+    )
+    assert res_dup.status_code == 422, res_dup.text

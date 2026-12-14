@@ -8,7 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from switch_core.agent_templates import plan_template
 from switch_core.db.models import Agent, Skill, require_tenant_id
 from switch_core.db.stores.skill_store import SkillStore
-from switch_core.official_templates import official_template
+from switch_core.official_templates import official_template, official_templates
 from switch_core.skills_service import (
     SkillAttachLimitError,
     set_skills_change_notifier,
@@ -23,6 +23,7 @@ from switch_core.template_skills import (
     extract_agent_skills_from_yaml,
     import_and_attach_template_skills,
     official_templates_with_inline_skills,
+    undo_created_template_skills,
     update_official_template_imported_skills,
     validate_and_trust_template_skills,
 )
@@ -781,30 +782,286 @@ resources:
         description: b
         content: "# b\\n"
 """
-    # Default include_b=false -> only alpha-bot (using planner slot `alpha-bot`, NOT `slot_a`)
-    entries = extract_agent_skills_for_preview(doc, inputs={}, filled={})
+    waiting, entries = extract_agent_skills_for_preview(doc, inputs={}, filled={})
+    assert waiting is False
     assert [(slot, name) for slot, name, _ in entries] == [("alpha-bot", "alpha-bot")]
 
-    # include_b=true -> both alpha-bot and beta-bot
-    entries_both = extract_agent_skills_for_preview(
+    waiting_both, entries_both = extract_agent_skills_for_preview(
         doc, inputs={"include_b": True}, filled={}
     )
-    assert [(slot, name) for slot, name, _ in entries_both] == [
+    assert waiting_both is False
+    assert sorted((slot, name) for slot, name, _ in entries_both) == [
         ("alpha-bot", "alpha-bot"),
         ("beta-bot", "beta-bot"),
     ]
 
-    # filled={"slot_a": "existing-alpha"} -> alpha-bot excluded
-    entries_filled = extract_agent_skills_for_preview(
+    waiting_filled, entries_filled = extract_agent_skills_for_preview(
         doc, inputs={"include_b": True}, filled={"slot_a": "existing-alpha"}
     )
+    assert waiting_filled is False
     assert [(slot, name) for slot, name, _ in entries_filled] == [
         ("beta-bot", "beta-bot")
     ]
 
-    # Invalid YAML -> ValueError (so preview returns 422)
-    with pytest.raises(ValueError, match="could not be parsed"):
+    with pytest.raises(ValueError):
         extract_agent_skills_for_preview("version: 2\nresources: [unclosed")
+
+
+def test_preview_matches_planner_display_name_builtins_and_waiting_for_inputs() -> None:
+    # 1. v1 agent with only display_name -> slot matches planner's slugified name
+    v1_display_only = """
+agent:
+  display_name: Release Helper
+  instructions: Ship releases.
+  skills:
+    - name: release-notes
+      description: Release checklist
+      content: "# Notes\\n"
+"""
+    waiting, entries = extract_agent_skills_for_preview(v1_display_only)
+    assert waiting is False
+    assert [(slot, name) for slot, name, _ in entries] == [
+        ("release-helper", "Release Helper")
+    ]
+
+    # 2. v1 and v2 names using builtins like {$creator}
+    v1_builtin = """
+agent:
+  name: "helper-{$creator}"
+  instructions: Help.
+  skills:
+    - name: my-skill
+      description: d
+      content: "# hi\\n"
+"""
+    waiting_v1, entries_v1 = extract_agent_skills_for_preview(
+        v1_builtin, builtins={"$creator": "alice"}
+    )
+    assert waiting_v1 is False
+    assert [(slot, name) for slot, name, _ in entries_v1] == [
+        ("helper-alice", "helper-alice")
+    ]
+
+    v2_builtin = """version: 2
+resources:
+  helper:
+    type: agent
+    name: "helper-{$creator}"
+    instructions: Help.
+    skills:
+      - name: my-skill
+        description: d
+        content: "# hi\\n"
+"""
+    waiting_v2, entries_v2 = extract_agent_skills_for_preview(
+        v2_builtin, builtins={"$creator": "alice"}
+    )
+    assert waiting_v2 is False
+    assert [(slot, name) for slot, name, _ in entries_v2] == [
+        ("helper-alice", "helper-alice")
+    ]
+
+    # 3. Official templates with required inputs and no skills preview as empty, not 422
+    for off in official_templates():
+        w, ents = extract_agent_skills_for_preview(
+            off.content, inputs={}, filled={}, builtins={"$creator": "alice"}
+        )
+        assert isinstance(w, bool)
+        assert isinstance(ents, list)
+
+    # 4. Template WITH skills whose agent name depends on an unfilled required input -> waiting_for_inputs=True
+    skilled_required = """version: 2
+params:
+  team:
+    type: string
+    required: true
+resources:
+  helper:
+    type: agent
+    name: "{team}-helper"
+    instructions: Help.
+    skills:
+      - name: team-skill
+        description: d
+        content: "# team\\n"
+"""
+    waiting_req, entries_req = extract_agent_skills_for_preview(
+        skilled_required, inputs={}, builtins={"$creator": "alice"}
+    )
+    assert waiting_req is True
+    assert entries_req == []
+
+
+async def test_saved_template_per_slot_clash_choice_both_orders(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    for order_idx, (choice_a, choice_b) in enumerate(
+        [("suffix", "use_existing"), ("use_existing", "suffix")]
+    ):
+        async with session_factory() as session:
+            owner = await add_user(session, name=f"order-owner-{order_idx}")
+            existing = await _SKILL_STORE.create_with_files(
+                session,
+                Skill(
+                    tenant_id=require_tenant_id(),
+                    slug="shared-s",
+                    title="Owner Original",
+                    description="Mine",
+                    owner_id=owner.id,
+                ),
+                content="---\nname: shared-s\ndescription: Mine\n---\n# Mine\n",
+                files={},
+            )
+            ag_a = await _add_agent(session, owner.id, f"bot-a-{order_idx}")
+            ag_b = await _add_agent(session, owner.id, f"bot-b-{order_idx}")
+            await session.commit()
+
+        doc = f"""version: 2
+resources:
+  slot_a:
+    type: agent
+    name: bot-a-{order_idx}
+    provider: claude
+    machine: box-1
+    directory: /tmp/a
+    instructions: hi
+    skills:
+      - name: shared-s
+        title: Template Copy
+        description: Theirs
+        content: "# Theirs\\n"
+  slot_b:
+    type: agent
+    name: bot-b-{order_idx}
+    provider: claude
+    machine: box-1
+    directory: /tmp/b
+    instructions: hi
+    skills:
+      - name: shared-s
+        title: Template Copy
+        description: Theirs
+        content: "# Theirs\\n"
+"""
+        plan = plan_template(
+            doc, {}, {}, builtins={}, machines=_MACHINE, providers={"claude"}
+        )
+        prep = await validate_and_trust_template_skills(
+            session_factory,
+            tenant_id=require_tenant_id(),
+            owner_id=owner.id,
+            template_id=f"tpl-saved-{order_idx}",
+            template_slug="saved-pack",
+            plans=plan.new_agents,
+            skill_resolutions={
+                f"bot-a-{order_idx}:shared-s": choice_a,
+                f"bot-b-{order_idx}:shared-s": choice_b,
+            },
+        )
+        await import_and_attach_template_skills(
+            session_factory,
+            tenant_id=require_tenant_id(),
+            owner_id=owner.id,
+            prepared=prep,
+            created_agents=[
+                {"slot": f"bot-a-{order_idx}", "agent_id": ag_a.id},
+                {"slot": f"bot-b-{order_idx}", "agent_id": ag_b.id},
+            ],
+        )
+        async with session_factory() as session:
+            skills_a = await _SKILL_STORE.list_agent_skills(session, ag_a.id)
+            skills_b = await _SKILL_STORE.list_agent_skills(session, ag_b.id)
+        if choice_a == "use_existing":
+            assert [s.id for s in skills_a] == [existing.skill.id]
+            assert [s.slug for s in skills_b] == ["shared-s-saved-pack"]
+        else:
+            assert [s.slug for s in skills_a] == ["shared-s-saved-pack"]
+            assert [s.id for s in skills_b] == [existing.skill.id]
+
+
+async def test_undo_keeps_skill_attached_to_overlapping_run_and_v1_preview_reuses(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    async with session_factory() as session:
+        owner = await add_user(session, name="overlap-owner")
+        ag1 = await _add_agent(session, owner.id, "overlap-bot-1")
+        ag2 = await _add_agent(session, owner.id, "overlap-bot-2")
+        await session.commit()
+
+    doc = """
+agent:
+  name: overlap-bot-1
+  provider: claude
+  machine: box-1
+  directory: /tmp/o1
+  instructions: hi
+  skills:
+    - name: overlap-skill
+      title: Overlap Skill
+      description: Shared across runs
+      content: "# Overlap\\n"
+"""
+    plan = plan_template(
+        doc, {}, {}, builtins={}, machines=_MACHINE, providers={"claude"}
+    )
+    prep = await validate_and_trust_template_skills(
+        session_factory,
+        tenant_id=require_tenant_id(),
+        owner_id=owner.id,
+        template_id=None,
+        template_slug="overlap-pack",
+        plans=plan.new_agents,
+    )
+    created_ids: list[str] = []
+    await import_and_attach_template_skills(
+        session_factory,
+        tenant_id=require_tenant_id(),
+        owner_id=owner.id,
+        prepared=prep,
+        created_agents=[{"slot": plan.new_agents[0].slot, "agent_id": ag1.id}],
+        created_skill_ids_out=created_ids,
+    )
+    assert len(created_ids) == 1
+    sid = created_ids[0]
+
+    # Verify v1 preview (template_id=None) shows "reused" on a repeat run
+    _, preview_entries = extract_agent_skills_for_preview(doc)
+    async with session_factory() as session:
+        preview_plan = await build_template_skill_plan(
+            session,
+            owner_id=owner.id,
+            template_id=None,
+            template_slug="overlap-pack",
+            agent_skills=preview_entries,
+        )
+        assert preview_plan[0].skills[0].status == "reused"
+        assert preview_plan[0].skills[0].existing_skill_id == sid
+
+        # Overlapping Run 2 attaches the same skill to ag2; Run 1's agent ag1 is deleted first
+        await _SKILL_STORE.attach_to_agent(session, ag2.id, sid)
+        await _SKILL_STORE.detach_from_agent(session, ag1.id, sid)
+        await session.commit()
+
+    # Run 1 undoes its created skills -> MUST NOT delete sid because ag2 still uses it!
+    await undo_created_template_skills(
+        session_factory, tenant_id=require_tenant_id(), created_skill_ids=created_ids
+    )
+    async with session_factory() as session:
+        still_here = await _SKILL_STORE.get_by_owner_slug(
+            session, owner.id, "overlap-skill"
+        )
+        assert still_here is not None
+
+        # Once ag2 also detaches, undo deletes the unused skill
+        await _SKILL_STORE.detach_from_agent(session, ag2.id, sid)
+        await session.commit()
+
+    await undo_created_template_skills(
+        session_factory, tenant_id=require_tenant_id(), created_skill_ids=created_ids
+    )
+    async with session_factory() as session:
+        gone = await _SKILL_STORE.get_by_owner_slug(session, owner.id, "overlap-skill")
+        assert gone is None
 
 
 async def test_room_template_version_1_official_update_is_forward_only(

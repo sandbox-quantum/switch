@@ -3864,6 +3864,7 @@ export async function previewTemplateSkills(
     body: payload,
   });
   const json = (await res.json()) as {
+    waiting_for_inputs?: boolean;
     skill_plan?: {
       agent_slot: string;
       agent_name: string;
@@ -3876,6 +3877,7 @@ export async function previewTemplateSkills(
     }[];
   };
   return {
+    waitingForInputs: Boolean(json.waiting_for_inputs),
     skillPlan: (json.skill_plan ?? []).map((group) => ({
       agentSlot: group.agent_slot,
       agentName: group.agent_name,

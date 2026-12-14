@@ -2139,13 +2139,9 @@ async def _provision_as_agent(
             created_agents=[
                 {"slot": a.slot, "agent_id": a.agent_id} for a in created_list
             ],
+            created_skill_ids_out=created_skill_ids,
         )
         imported_skills.extend(imported)
-        created_skill_ids.extend(
-            item["id"]
-            for item in imported
-            if item.get("status") == "created" and item.get("id")
-        )
 
     if new_agents:
         if management_port() is not None:
@@ -2191,12 +2187,20 @@ async def _provision_as_agent(
     if yaml is None:
         if creator is None:
             raise ValueError("The template describes no agent and no room")
-        created = await creator.create(
-            tenant_id,
-            owner.id,
-            checked,
-            after_create=_attach_skills if prepared_skills is not None else None,
-        )
+        try:
+            created = await creator.create(
+                tenant_id,
+                owner.id,
+                checked,
+                after_create=_attach_skills if prepared_skills is not None else None,
+            )
+        except BaseException:
+            await undo_created_template_skills(
+                protocol.session_factory,
+                tenant_id=tenant_id,
+                created_skill_ids=created_skill_ids,
+            )
+            raise
         out: dict[str, Any] = {"created_agents": _created_view(created)}
         if imported_skills:
             out["imported_skills"] = imported_skills
@@ -2238,16 +2242,26 @@ async def _provision_as_agent(
         kickoffs=kickoffs,
         pending=pending_addressing(new_agents, owner.id, room_addressing),
     ) as origin:
-        created = (
-            []
-            if creator is None
-            else await creator.create(
-                tenant_id,
-                owner.id,
-                checked,
-                after_create=_attach_skills if prepared_skills is not None else None,
+        try:
+            created = (
+                []
+                if creator is None
+                else await creator.create(
+                    tenant_id,
+                    owner.id,
+                    checked,
+                    after_create=_attach_skills
+                    if prepared_skills is not None
+                    else None,
+                )
             )
-        )
+        except BaseException:
+            await undo_created_template_skills(
+                protocol.session_factory,
+                tenant_id=tenant_id,
+                created_skill_ids=created_skill_ids,
+            )
+            raise
         room_made = opening_rooms_as_made(creator, tenant_id, created, room_addressing)
         try:
             if isinstance(parsed.spec, GroupSpec):
@@ -2279,17 +2293,32 @@ async def _provision_as_agent(
                 await creator.open_to_rooms(
                     tenant_id, created, room_addressing, room_ids_of(result)
                 )
-        except Exception as error:
+        except asyncio.CancelledError:
+            if creator is not None and created:
+                await creator.undone(created, "the run was cancelled")
             await undo_created_template_skills(
                 protocol.session_factory,
                 tenant_id=tenant_id,
                 created_skill_ids=created_skill_ids,
             )
+            raise
+        except Exception as error:
             if creator is None or not created:
+                await undo_created_template_skills(
+                    protocol.session_factory,
+                    tenant_id=tenant_id,
+                    created_skill_ids=created_skill_ids,
+                )
                 raise
-            raise await creator.undone(
+            undone = await creator.undone(
                 created, f"the rooms could not be created: {error}"
-            ) from error
+            )
+            await undo_created_template_skills(
+                protocol.session_factory,
+                tenant_id=tenant_id,
+                created_skill_ids=created_skill_ids,
+            )
+            raise undone from error
     if new_agents:
         result["created_agents"] = _created_view(created)
     if imported_skills:

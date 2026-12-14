@@ -34,6 +34,7 @@ from switch_core.skills_service import (
     notify_agent_skills_changed,
     nudge_after_commit,
 )
+from switch_core.template_skills import is_unique_violation
 from switch_core.trust.skills import SkillTrustBlockedError, check_skill_bundle_trust
 
 _SKILL_STORE = SkillStore()
@@ -486,11 +487,7 @@ async def save_skill(
                     files=effective_files,
                 )
             except IntegrityError as exc:
-                orig = getattr(exc, "orig", None)
-                if (
-                    getattr(orig, "sqlstate", None) == "23505"
-                    or getattr(orig, "pgcode", None) == "23505"
-                ):
+                if is_unique_violation(exc):
                     raise ValueError(
                         f"Skill {slug!r} was created concurrently; try again."
                     ) from exc

@@ -116,6 +116,7 @@ export default function TemplateRunDialog({
   const [skillResolutions, setSkillResolutions] = useState<Record<string, string>>({});
   const [previewLoading, setPreviewLoading] = useState(true);
   const [previewError, setPreviewError] = useState<string | null>(null);
+  const [previewWaitingForInputs, setPreviewWaitingForInputs] = useState(false);
   const [previewAttempt, setPreviewAttempt] = useState(0);
   const bridges = useBridges();
   const messagingApps = (bridges.data ?? []).filter((b) => b.status === "active");
@@ -170,11 +171,13 @@ export default function TemplateRunDialog({
     let cancelled = false;
     setPreviewLoading(true);
     setPreviewError(null);
+    setPreviewWaitingForInputs(false);
     const previewInputs = buildNormalizedInputs(params, inputs);
     templatesClient
       .previewTemplate(templateId, { inputs: previewInputs })
       .then((preview) => {
         if (cancelled) return;
+        setPreviewWaitingForInputs(Boolean(preview.waitingForInputs));
         setSkillPlan(preview.skillPlan);
         setSkillResolutions((prev) => {
           const next: Record<string, string> = {};
@@ -334,6 +337,10 @@ export default function TemplateRunDialog({
                 ),
               )}
 
+              {previewWaitingForInputs && !previewError && (
+                <Alert severity="info">Fill in the inputs to check skills.</Alert>
+              )}
+
               {previewError && (
                 <Alert
                   severity="warning"
@@ -453,6 +460,7 @@ export default function TemplateRunDialog({
             running ||
             loading ||
             previewLoading ||
+            previewWaitingForInputs ||
             previewError !== null ||
             missingSkillReason !== null
           }

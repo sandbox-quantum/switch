@@ -965,8 +965,6 @@ async def run_template_with_agents(
     tenant_id = require_tenant_id()
     await session.commit()
     try:
-        # On /from-template, agents and skills come directly from the request body,
-        # so NEVER stamp imported skills with body.template_id or grant official exemption.
         prepared = await validate_and_trust_template_skills(
             protocol.session_factory,
             tenant_id=tenant_id,
@@ -1235,7 +1233,7 @@ async def _run_as_person(
     async def _attach_skills(created_list: list[CreatedAgent]) -> None:
         if prepared_skills is None:
             return
-        imported = await import_and_attach_template_skills(
+        await import_and_attach_template_skills(
             protocol.session_factory,
             tenant_id=tenant_id,
             owner_id=user.id,
@@ -1243,11 +1241,7 @@ async def _run_as_person(
             created_agents=[
                 {"slot": a.slot, "agent_id": a.agent_id} for a in created_list
             ],
-        )
-        created_skill_ids.extend(
-            item["id"]
-            for item in imported
-            if item.get("status") == "created" and item.get("id")
+            created_skill_ids_out=created_skill_ids,
         )
 
     try:
@@ -1271,12 +1265,20 @@ async def _run_as_person(
         checked = await creator.check(tenant_id, user.id, plans)
         if parsed is not None:
             await rooms_yaml.check_invites(parsed, user_id=user.id, agent_id=None)
-        created = await creator.create(
-            tenant_id,
-            user.id,
-            checked,
-            after_create=_attach_skills if prepared_skills is not None else None,
-        )
+        try:
+            created = await creator.create(
+                tenant_id,
+                user.id,
+                checked,
+                after_create=_attach_skills if prepared_skills is not None else None,
+            )
+        except BaseException:
+            await undo_created_template_skills(
+                protocol.session_factory,
+                tenant_id=tenant_id,
+                created_skill_ids=created_skill_ids,
+            )
+            raise
         room: ProvisionResult | GroupProvisionResult | None = None
         room_made = opening_rooms_as_made(creator, tenant_id, created, room_addressing)
         if parsed is not None:
@@ -1309,17 +1311,32 @@ async def _run_as_person(
                         room_addressing,
                         room_ids_of(room.model_dump()),
                     )
-            except Exception as error:
+            except asyncio.CancelledError:
+                if created:
+                    await creator.undone(created, "the run was cancelled")
                 await undo_created_template_skills(
                     protocol.session_factory,
                     tenant_id=tenant_id,
                     created_skill_ids=created_skill_ids,
                 )
+                raise
+            except Exception as error:
                 if not created:
+                    await undo_created_template_skills(
+                        protocol.session_factory,
+                        tenant_id=tenant_id,
+                        created_skill_ids=created_skill_ids,
+                    )
                     raise
-                raise await creator.undone(
+                undone = await creator.undone(
                     created, f"the rooms could not be created: {error}"
-                ) from error
+                )
+                await undo_created_template_skills(
+                    protocol.session_factory,
+                    tenant_id=tenant_id,
+                    created_skill_ids=created_skill_ids,
+                )
+                raise undone from error
     except (AgentsNotCreated, RunUndone) as error:
         return _refused_run(error)
     except ChannelInUse as e:
