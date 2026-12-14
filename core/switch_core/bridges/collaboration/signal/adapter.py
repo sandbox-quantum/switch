@@ -187,6 +187,10 @@ _LONG_TEXT = "text/x-signal-plain"
 
 _ASTERISK_OPERATOR = "∗"
 
+#: How long someone told that Switch can't relay what they sent (a call, a
+#: view-once message) goes untold of it again.
+_TELL_EVERY_SECONDS = 86_400.0
+
 #: Kept bounded: anyone may write to the number.
 _PEOPLE_KEPT = 10_000
 _REFS_KEPT = 512
@@ -294,7 +298,8 @@ class SignalAdapter(PlatformAdapter):
         self._further_refs: OrderedDict[str, list[str]] = OrderedDict()
         self._typing: dict[str, _Typing] = {}
         self._partial_told: dict[tuple[str, frozenset[str]], float] = {}
-        self._calls_told: dict[str, float] = {}
+        # When each linked member was last told each thing (`_tell_member`).
+        self._told_at: dict[tuple[str, str], float] = {}
         self._stale: dict[str, int] = {}
         self._last_event_id: str | None = self._stored_position()
         self._saved_event_id = self._last_event_id
@@ -972,7 +977,7 @@ class SignalAdapter(PlatformAdapter):
                 self._count_stale(channel_id)
             return
         if _expires(data):
-            await self._tell_disappearing(channel_id)
+            await self._tell_disappearing(channel_id, source)
         if data.get("isExpirationUpdate"):
             return
         reaction = data.get("reaction")
@@ -1000,7 +1005,8 @@ class SignalAdapter(PlatformAdapter):
         ):
             return
         if data.get("viewOnce"):
-            await self._reply_quietly(
+            await self._tell_member(
+                "view_once",
                 source,
                 "Switch doesn't relay view-once messages, so the agents didn't "
                 "see that one. Send it as an ordinary message instead.",
@@ -1187,22 +1193,46 @@ class SignalAdapter(PlatformAdapter):
         )
 
     async def _tell_caller(self, source: str) -> None:
-        now = time.monotonic()
-        if now - self._calls_told.get(source, -86_400.0) < 86_400.0:
-            return
-        self._calls_told[source] = now
-        await self._reply_quietly(
+        await self._tell_member(
+            "call",
             source,
             "Agents can't take calls on Signal. Send a message instead.",
             None,
         )
 
-    async def _tell_disappearing(self, channel_id: str) -> None:
+    async def _tell_member(
+        self, what: str, source: str, markdown: str, quoting: str | None
+    ) -> None:
+        """Tell `source`, in their direct chat, that Switch can't relay
+        `what` they sent: at most once a day for each `what`, and only to a
+        linked member, whom Switch already serves. Anyone else may be a
+        stranger, and Signal counts every message to a new contact against
+        the account, which on the official app is every workspace's: a
+        stranger hears only the core's lobby notice, under its cap."""
+        key = (what, source)
+        now = time.monotonic()
+        told = self._told_at.get(key)
+        if told is not None and now - told < _TELL_EVERY_SECONDS:
+            return
+        if not await self.is_linked_member(source):
+            return
+        self._told_at[key] = now
+        await self._reply_quietly(source, markdown, quoting)
+
+    async def _tell_disappearing(self, channel_id: str, source: str) -> None:
+        """Say once in a chat that disappearing messages don't disappear from
+        Switch: in a group with a room, or in a linked member's direct chat.
+        Never to a stranger (`_tell_member`)."""
         told = self.adapter_state.get("disappearing_told")
         told_list = (
             [c for c in told if isinstance(c, str)] if isinstance(told, list) else []
         )
-        if channel_id in told_list or not self._is_known_channel(channel_id):
+        if channel_id in told_list:
+            return
+        if _group_id(channel_id) is not None:
+            if not self._is_bridged(channel_id):
+                return
+        elif not await self.is_linked_member(source):
             return
         await self._reply_quietly(
             channel_id,

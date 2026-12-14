@@ -534,6 +534,66 @@ class TestInbound:
         assert sum("disappearing messages" in t for t in b.texts()) == 1
         assert b.adapter.adapter_state["disappearing_told"] == [ALICE]
 
+    async def test_strangers_and_contacts_are_told_nothing_switch_cant_carry(
+        self, running: Open, fake: FakeSignalCli
+    ) -> None:
+        """Every message to a new contact counts against the account with
+        Signal, so only the core's capped lobby notice ever answers someone
+        who isn't linked, the phone's own contacts included."""
+        fake.accounts[ACCOUNT].contacts = [{"number": None, "uuid": BOB}]
+        b = await running()
+        for person in (STRANGER, BOB):
+            for _ in range(2):
+                fake.deliver(ACCOUNT, fake.message(person, "x", viewOnce=True))
+                call = fake.message(person, None)
+                call["dataMessage"] = None
+                call["callMessage"] = {"offerMessage": {"id": 1}}
+                fake.deliver(ACCOUNT, call)
+                fake.deliver(ACCOUNT, fake.message(person, "hi", expiresInSeconds=3600))
+        fake.deliver(ACCOUNT, fake.message(ALICE, "last"))
+        await until(lambda: any(m.content == "last" for m in b.messages))
+        assert fake.sent("send") == []
+        assert "disappearing_told" not in b.adapter.adapter_state
+
+    async def test_a_linked_member_is_told_once_a_day(
+        self, running: Open, fake: FakeSignalCli
+    ) -> None:
+        b = await running()
+        for _ in range(3):
+            fake.deliver(ACCOUNT, fake.message(ALICE, "x", viewOnce=True))
+        fake.deliver(ACCOUNT, fake.message(ALICE, "last"))
+        await until(lambda: b.messages)
+        assert sum("view-once" in t for t in b.texts()) == 1
+
+        for key in b.adapter._told_at:
+            b.adapter._told_at[key] -= 86_400.0
+        fake.deliver(ACCOUNT, fake.message(ALICE, "x", viewOnce=True))
+        await until(lambda: sum("view-once" in t for t in b.texts()) == 2)
+
+    async def test_in_a_group_only_the_room_and_linked_members_are_told(
+        self, running: Open, fake: FakeSignalCli
+    ) -> None:
+        b = await running(bridged=(GROUP_CHANNEL,))
+        fake.group(ACCOUNT, GROUP, members=[ALICE, BOB])
+        for person in (BOB, ALICE, ALICE):
+            fake.deliver(
+                ACCOUNT, fake.message(person, "x", group_id=GROUP, viewOnce=True)
+            )
+        fake.deliver(
+            ACCOUNT,
+            fake.message(BOB, "hi", group_id=GROUP, expiresInSeconds=3600),
+        )
+        fake.deliver(ACCOUNT, fake.message(BOB, "last", group_id=GROUP))
+        await until(lambda: any(m.content == "last" for m in b.messages))
+        sends = fake.sent("send")
+        assert [s.get("recipient") for s in sends if "view-once" in s["message"]] == [
+            [ALICE]
+        ]
+        assert [s.get("groupId") for s in sends if "disappearing" in s["message"]] == [
+            GROUP
+        ]
+        assert len(sends) == 2
+
     async def test_files_are_fetched_later_and_only_by_a_strict_id(
         self, running: Open
     ) -> None:
