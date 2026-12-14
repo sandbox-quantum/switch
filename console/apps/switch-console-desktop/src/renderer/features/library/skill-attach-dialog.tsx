@@ -19,7 +19,12 @@ import { useCloseGuard } from '@renderer/lib/modal/use-close-guard';
 import { ModalLayout } from '@renderer/lib/ui/modal-layout';
 import type { LibrarySkillSummary } from '@shared/core/switch-servers/skills';
 import { agentSkillsKey, invalidateSkills, isSkillNotFound } from './skill-queries';
-import { agentsText, attachBlock, ownerAndUpdated } from './skill-sharing-model';
+import {
+  agentsText,
+  attachBlock,
+  ownerAndUpdated,
+  stoppedSharingText,
+} from './skill-sharing-model';
 
 /** `gone`: the skill stopped being shared while the dialog was open. */
 export type AttachSkillResult = 'attached' | 'gone';
@@ -59,7 +64,10 @@ export function AttachSkillModal({ serverId, workspaceId, skill, onSuccess, onCl
   // What each attempt came to: true once attached here, else why it failed.
   const [outcome, setOutcome] = useState<Readonly<Record<string, true | string>>>({});
   const [busy, setBusy] = useState(false);
-  useCloseGuard(busy);
+  // The agents that got the skill before it stopped being shared, once it has.
+  const [goneAfter, setGoneAfter] = useState<readonly string[] | null>(null);
+  // Only "Done" closes it then, so the page behind always learns the skill is gone.
+  useCloseGuard(busy || goneAfter !== null);
   const attachedAny = Object.values(outcome).some((each) => each === true);
   const failedAny = Object.values(outcome).some((each) => each !== true);
 
@@ -88,7 +96,14 @@ export function AttachSkillModal({ serverId, workspaceId, skill, onSuccess, onCl
     }
     await invalidateSkills(queryClient, workspaceId);
     if (gone) {
-      onSuccess('gone');
+      const got = agents.filter((agent) => next[agent.agentId] === true).map(managedAgentLabel);
+      if (got.length === 0) {
+        onSuccess('gone');
+        return;
+      }
+      // Those agents hold a copy now; say which rather than drop them silently.
+      setGoneAfter(got);
+      setBusy(false);
       return;
     }
     if (Object.values(next).every((each) => each === true)) {
@@ -105,7 +120,10 @@ export function AttachSkillModal({ serverId, workspaceId, skill, onSuccess, onCl
   return (
     <ModalLayout
       header={
-        <DialogHeader showCloseButton={!busy} className="flex-col items-start gap-1 text-left">
+        <DialogHeader
+          showCloseButton={!busy && goneAfter === null}
+          className="flex-col items-start gap-1 text-left"
+        >
           <DialogTitle>Attach &quot;{skill.title}&quot;</DialogTitle>
           <DialogDescription>
             By {ownerAndUpdated(skill, now)}
@@ -116,7 +134,11 @@ export function AttachSkillModal({ serverId, workspaceId, skill, onSuccess, onCl
       }
       footer={
         <DialogFooter>
-          {agents.length === 0 && !managed.isPending ? (
+          {goneAfter !== null ? (
+            <Button type="button" onClick={() => onSuccess('gone')}>
+              Done
+            </Button>
+          ) : agents.length === 0 && !managed.isPending ? (
             <Button type="button" variant="outline" onClick={onClose}>
               Close
             </Button>
@@ -151,7 +173,11 @@ export function AttachSkillModal({ serverId, workspaceId, skill, onSuccess, onCl
       }
     >
       <DialogContentArea className="max-h-[calc(100dvh-2rem-var(--modal-chrome,10rem))] gap-3 overflow-y-auto">
-        {managed.isError ? (
+        {goneAfter !== null ? (
+          <Alert>
+            <AlertDescription>{stoppedSharingText(goneAfter)}</AlertDescription>
+          </Alert>
+        ) : managed.isError ? (
           <Alert variant="destructive">
             <AlertDescription>
               {failureText(managed.error, 'Could not read your agents.')}

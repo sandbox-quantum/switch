@@ -508,7 +508,8 @@ function SkillCard({
           )}
         </p>
         <div className="mt-auto flex flex-col gap-1.5 border-t border-border pt-2.5 text-xs text-foreground-muted">
-          <span className="truncate">
+          {/* Wraps rather than cuts off: when it changed is what matters here. */}
+          <span>
             {mine ? (
               'Owned by you'
             ) : (
@@ -771,8 +772,8 @@ function SkillDetailView({
               {shared && (
                 <SkillCallout icon={Users}>
                   Everyone in the workspace can see this skill and attach it to their agents. Only
-                  you can change it. <strong>Changes you save reach their agents too</strong>,
-                  scripts included.
+                  you can change it. <strong>Changes you save reach their agents too</strong>
+                  {skill.hasScripts ? ', scripts included.' : '.'}
                 </SkillCallout>
               )}
             </>

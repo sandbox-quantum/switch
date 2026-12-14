@@ -5,6 +5,7 @@
  * can't be attached again.
  */
 import { DEFAULT_SKILL_LIMITS } from '@switch-console/chat-ui/model/skill-files';
+import { Dialog } from '@switch-console/chat-ui/primitives/dialog';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
@@ -47,8 +48,14 @@ vi.mock('@renderer/lib/layout/navigation-provider', () => ({
 vi.mock('@renderer/lib/modal/modal-provider', () => ({
   useShowModal: (id: string) => (args: unknown) => showModal(id, args),
 }));
+vi.mock('@renderer/lib/modal/use-close-guard', () => ({ useCloseGuard: () => {} }));
 vi.mock('@renderer/lib/hooks/use-toast', () => ({ toast: () => {} }));
+const managedAgents = vi.hoisted(() => ({ list: [] as unknown[] }));
+vi.mock('@renderer/features/managed-agents/use-managed-agents', () => ({
+  useManagedAgents: () => ({ data: managedAgents.list, isPending: false, isError: false }),
+}));
 
+import { AttachSkillModal } from '@renderer/features/library/skill-attach-dialog';
 import { SkillsPanel } from '@renderer/features/library/skills-panel';
 import { AgentSkillsTab } from '@renderer/features/managed-agents/agent-skills-tab';
 
@@ -170,7 +177,8 @@ describe('a shared skill', () => {
     await mount(page('sk-1'));
 
     expect(field('Short name').readOnly).toBe(true);
-    expect(container.textContent).toContain('Changes you save reach their agents too');
+    // It has no scripts, so the callout doesn't speak of any.
+    expect(container.textContent).toContain('Changes you save reach their agents too.');
     expect(container.textContent).toContain('3 agents of 2 people');
 
     await act(async () => button('Private')?.click());
@@ -259,6 +267,57 @@ describe('a shared skill', () => {
       name: 'Scout',
       section: 'skills',
     });
+  });
+});
+
+describe('attaching a shared skill to several agents', () => {
+  it('names the agents that got it when it stops being shared partway', async () => {
+    const agent = (agentId: string, name: string) => ({
+      agentId,
+      name,
+      displayName: null,
+      workspaceId: 'ws',
+      canEdit: true,
+      controllerSupportsSkills: true,
+    });
+    managedAgents.list = [agent('a1', 'Scout'), agent('a2', 'Triage')];
+    rpcMock.listAgentSkills.mockResolvedValue([]);
+    rpcMock.attachAgentSkill.mockResolvedValueOnce(undefined).mockRejectedValueOnce(
+      new RpcError({
+        __switchConsoleRpcError: true,
+        code: 'GatewayError',
+        message: 'Skill not found',
+        data: { status: 404, detail: 'Skill not found' },
+      })
+    );
+    const onSuccess = vi.fn();
+    const onClose = vi.fn();
+    await mount(
+      <Dialog open>
+        <AttachSkillModal
+          serverId="srv"
+          workspaceId="ws"
+          skill={theirs()}
+          onSuccess={onSuccess}
+          onClose={onClose}
+        />
+      </Dialog>
+    );
+
+    for (const box of container.querySelectorAll<HTMLElement>('[role="checkbox"]')) {
+      await act(async () => box.click());
+    }
+    await act(async () => button('Attach to 2 agents')?.click());
+
+    expect(container.textContent).toContain(
+      "Attached to Scout before the skill stopped being shared. It keeps a copy, which won't get updates."
+    );
+    // The page behind hears the skill is gone only once this has been read.
+    expect(onSuccess).not.toHaveBeenCalled();
+    expect(button('Cancel')).toBeUndefined();
+    await act(async () => button('Done')?.click());
+    expect(onSuccess).toHaveBeenCalledWith('gone');
+    expect(onClose).not.toHaveBeenCalled();
   });
 });
 

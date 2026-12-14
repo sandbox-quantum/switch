@@ -8,6 +8,7 @@ import {
   othersText,
   skillOwnerName,
   skillWhen,
+  stoppedSharingText,
 } from './skill-sharing-model';
 
 const NOW = new Date('2026-12-14T12:00:00Z');
@@ -116,5 +117,14 @@ describe('skill sharing words', () => {
     expect(
       attachBlock({ ...base, maxSkillsPerAgent: null, attached: [{ id: 's2', slug: 'a' }] })
     ).toBeNull();
+  });
+
+  it('names the agents that got a skill before it stopped being shared', () => {
+    expect(stoppedSharingText(['Scout'])).toBe(
+      "Attached to Scout before the skill stopped being shared. It keeps a copy, which won't get updates."
+    );
+    expect(stoppedSharingText(['Scout', 'Triage', 'Ops'])).toMatch(
+      /^Attached to Scout, Triage and Ops before .* They keep a copy/
+    );
   });
 });

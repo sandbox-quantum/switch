@@ -135,3 +135,18 @@ export function attachBlock(args: {
   }
   return null;
 }
+
+/** "Scout", "Scout and Triage", "Scout, Triage and Ops". */
+function listed(names: readonly string[]): string {
+  if (names.length <= 1) return names[0] ?? '';
+  return `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
+}
+
+/**
+ * Said when a skill stops being shared partway through attaching it to several
+ * agents: the ones that got it are named, since they now hold a kept copy.
+ */
+export function stoppedSharingText(names: readonly string[]): string {
+  const keep = names.length === 1 ? 'It keeps a copy' : 'They keep a copy';
+  return `Attached to ${listed(names)} before the skill stopped being shared. ${keep}, which won't get updates.`;
+}
