@@ -1,4 +1,8 @@
-import { DEFAULT_SKILL_LIMITS, formatSkillBytes } from '@switch-console/chat-ui/model/skill-files';
+import {
+  DEFAULT_SKILL_LIMITS,
+  formatSkillBytes,
+  isExecutableSkillFile,
+} from '@switch-console/chat-ui/model/skill-files';
 import { Button } from '@switch-console/chat-ui/primitives/button';
 import {
   Dialog,
@@ -24,8 +28,7 @@ import type {
 } from '@shared/core/switch-servers/skills';
 import { RpcError } from '@shared/lib/ipc/rpc-error';
 
-function sourceDisplayLabel(source: SkillImportSource | null, sourceUrl?: string | null): string {
-  if (sourceUrl) return sourceUrl.replace(/^https?:\/\//, '');
+function sourceDisplayLabel(source: SkillImportSource | null): string {
   if (!source) return '';
   const raw = source.kind === 'zip' ? source.filePath : source.dirPath;
   const parts = raw.split(/[\\/]/).filter(Boolean);
@@ -113,6 +116,11 @@ function PreviewFileList({
           <span className="flex min-w-0 items-center gap-1.5 font-mono text-foreground">
             <Check className="size-3.5 shrink-0 text-emerald-600" />
             <span className="truncate">{f.path}</span>
+            {(f.runnable || isExecutableSkillFile(f.path)) && (
+              <span className="shrink-0 rounded bg-amber-500/15 px-1.5 py-0.5 font-sans text-[10px] font-medium text-amber-800 dark:text-amber-200">
+                Runnable
+              </span>
+            )}
           </span>
           <span className="text-muted-foreground shrink-0">{formatSkillBytes(f.sizeBytes)}</span>
         </div>
@@ -133,7 +141,6 @@ export function SkillImportDialog({
     id: string;
     title: string;
     slug: string;
-    sourceUrl: string | null;
   } | null;
   onClose: () => void;
   onImported?: (skill: LibrarySkillDetail) => void;
@@ -278,7 +285,6 @@ export function SkillImportDialog({
         id: existingSkillId,
         title: importPreview?.title || existingSlug,
         slug: existingSlug,
-        sourceUrl: importPreview?.sourceUrl ?? null,
       });
       setImportPreview(null);
       setShowAllSkipped(false);
@@ -451,7 +457,7 @@ export function SkillImportDialog({
             >
               <DialogTitle>Import &quot;{importPreview.suggestedSlug}&quot;</DialogTitle>
               <DialogDescription className="truncate">
-                From {sourceDisplayLabel(effectiveSource, importPreview.sourceUrl)}
+                From {sourceDisplayLabel(effectiveSource)}
               </DialogDescription>
             </DialogHeader>
             <div className="flex min-h-0 flex-1 flex-col gap-4 px-6 pb-5">
@@ -550,7 +556,7 @@ export function SkillImportDialog({
               <DialogDescription>
                 All its files will be replaced with the {reimportPreview.fileCount}{' '}
                 {reimportPreview.fileCount === 1 ? 'file' : 'files'} from{' '}
-                {sourceDisplayLabel(effectiveSource, reimportPreview.sourceUrl)}.
+                {sourceDisplayLabel(effectiveSource)}.
               </DialogDescription>
             </DialogHeader>
             <div className="flex min-h-0 flex-1 flex-col gap-4 px-6 pb-5">

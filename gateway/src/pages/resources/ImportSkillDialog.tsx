@@ -3,6 +3,7 @@ import {
   Alert,
   Box,
   Button,
+  Chip,
   Dialog,
   DialogActions,
   DialogContent,
@@ -22,24 +23,22 @@ import {
   type SkillReimportResult,
   type WebSkillImportSource,
   importSkill,
-  loadSkillLimits,
   reimportSkill,
 } from "../../data/api";
 import { MONO_SX } from "../../theme/format";
 import {
-  DEFAULT_SKILL_LIMITS,
-  type SkillLimits,
   filterWebFolderFiles,
   formatSkillApiError,
   formatSkillBytes,
+  isExecutableSkillFile,
   readDroppedWebFolder,
 } from "./skillFiles";
+import { useSkillLimits } from "./useSkillLimits";
 
 interface ReimportTarget {
   id: string;
   title: string;
   slug: string;
-  sourceUrl?: string | null;
 }
 
 interface Props {
@@ -50,14 +49,41 @@ interface Props {
   onReimported?: (result: SkillReimportResult) => void;
 }
 
-function sourceDisplayLabel(
-  source: WebSkillImportSource | null,
-  sourceUrl?: string | null,
-): string {
-  if (sourceUrl) return sourceUrl.replace(/^https?:\/\//, "");
+function sourceDisplayLabel(source: WebSkillImportSource | null): string {
   if (!source) return "";
   if (source.kind === "zip") return source.file.name;
   return source.folderName;
+}
+
+class LocalSourceChangedError extends Error {
+  constructor() {
+    super(
+      "The selected skill files changed since the preview. Choose the file or folder again to review an updated preview.",
+    );
+    this.name = "LocalSourceChangedError";
+  }
+}
+
+/** Probe selected browser File handles before sending confirm so a file
+ * modified on disk after selection (which otherwise causes Chromium's
+ * ERR_UPLOAD_FILE_CHANGED -> TypeError: Failed to fetch) surfaces a clear
+ * preview-changed message instead of a raw network failure. */
+async function assertSourceReadable(source: WebSkillImportSource): Promise<void> {
+  const files = source.kind === "zip" ? [source.file] : source.entries.map((e) => e.file);
+  for (const file of files) {
+    if (typeof file.slice !== "function") continue;
+    try {
+      await file.slice(0, 1).arrayBuffer();
+    } catch {
+      throw new LocalSourceChangedError();
+    }
+  }
+}
+
+function isLocalSourceChangedFailure(err: unknown): boolean {
+  if (err instanceof LocalSourceChangedError) return true;
+  if (err instanceof DOMException && err.name === "NotReadableError") return true;
+  return false;
 }
 
 function extractCandidatePaths(err: unknown): string[] {
@@ -171,6 +197,15 @@ function PreviewFileList({
             <Typography variant="caption" noWrap sx={MONO_SX}>
               {f.path}
             </Typography>
+            {(f.runnable || isExecutableSkillFile(f.path)) && (
+              <Chip
+                label="Runnable"
+                size="small"
+                color="warning"
+                variant="outlined"
+                sx={{ height: 18, fontSize: "0.68rem" }}
+              />
+            )}
           </Stack>
           <Typography variant="caption" sx={{ color: "text.secondary" }}>
             {formatSkillBytes(f.size_bytes)}
@@ -191,7 +226,6 @@ export default function ImportSkillDialog({
   const [target, setTarget] = useState<ReimportTarget | null>(reimportTarget ?? null);
   const isReimport = target !== null;
 
-  const [limits, setLimits] = useState<SkillLimits>(DEFAULT_SKILL_LIMITS);
   const [source, setSource] = useState<WebSkillImportSource | null>(null);
   const [busy, setBusy] = useState(false);
   const [savingStep2, setSavingStep2] = useState(false);
@@ -230,29 +264,7 @@ export default function ImportSkillDialog({
     onClose();
   };
 
-  useEffect(() => {
-    if (!open) return;
-    let active = true;
-    loadSkillLimits()
-      .then((res) => {
-        if (!active) return;
-        setLimits({
-          uploadMaxBytes: res.upload_max_bytes,
-          maxSkillBytes: res.max_skill_bytes,
-          maxFileBytes: res.max_file_bytes,
-          maxTotalBytes: res.max_total_bytes,
-          maxExtraFiles: res.max_extra_files,
-          maxSkillsPerAgent: res.max_skills_per_agent,
-        });
-      })
-      .catch(() => {
-        // Fallback to DEFAULT_SKILL_LIMITS on older servers.
-      });
-    return () => {
-      active = false;
-    };
-  }, [open]);
-
+  const limits = useSkillLimits(open);
   const effectiveSource: WebSkillImportSource | null = source;
 
   const handleZipPicked = (fileList: FileList | null) => {
@@ -260,7 +272,7 @@ export default function ImportSkillDialog({
     if (!file) return;
     if (file.size > limits.uploadMaxBytes) {
       setError(
-        `That zip is too big to upload (more than ${formatSkillBytes(limits.uploadMaxBytes)}, or more than 5,000 files).`,
+        `That zip is too big to upload (more than ${formatSkillBytes(limits.uploadMaxBytes)}).`,
       );
       setCandidatePaths([]);
       return;
@@ -293,7 +305,7 @@ export default function ImportSkillDialog({
     setDragOver(false);
     try {
       if (e.dataTransfer.items && e.dataTransfer.items.length > 0) {
-        const walked = await readDroppedWebFolder(e.dataTransfer.items);
+        const walked = await readDroppedWebFolder(e.dataTransfer.items, limits);
         if (walked) {
           if (closedRef.current) return;
           setSource({
@@ -386,7 +398,6 @@ export default function ImportSkillDialog({
         id: existingId,
         title: importPreview?.title || existingSlug,
         slug: existingSlug,
-        sourceUrl: importPreview?.source_url,
       });
       setImportPreview(null);
       setShowAllSkipped(false);
@@ -410,6 +421,7 @@ export default function ImportSkillDialog({
     setSavingStep2(true);
     setError(null);
     try {
+      await assertSourceReadable(effectiveSource);
       const res = await importSkill(effectiveSource, {
         preview: false,
         confirm: true,
@@ -424,10 +436,16 @@ export default function ImportSkillDialog({
       }
     } catch (err) {
       if (closedRef.current || ctrl.signal.aborted) return;
-      if (isPreviewChangedError(err)) {
+      if (isLocalSourceChangedFailure(err)) {
         setImportPreview(null);
+        setSource(null);
+        setError(new LocalSourceChangedError().message);
+      } else if (isPreviewChangedError(err)) {
+        setImportPreview(null);
+        setError(formatSkillApiError(err, "Could not import skill."));
+      } else {
+        setError(formatSkillApiError(err, "Could not import skill."));
       }
-      setError(formatSkillApiError(err, "Could not import skill."));
     } finally {
       if (!closedRef.current && abortRef.current === ctrl) {
         setBusy(false);
@@ -443,6 +461,7 @@ export default function ImportSkillDialog({
     setSavingStep2(true);
     setError(null);
     try {
+      await assertSourceReadable(effectiveSource);
       const res = await reimportSkill(target.id, effectiveSource, {
         confirm: true,
         previewSha256: reimportPreview.preview_sha256,
@@ -455,10 +474,16 @@ export default function ImportSkillDialog({
       }
     } catch (err) {
       if (closedRef.current || ctrl.signal.aborted) return;
-      if (isPreviewChangedError(err)) {
+      if (isLocalSourceChangedFailure(err)) {
         setReimportPreview(null);
+        setSource(null);
+        setError(new LocalSourceChangedError().message);
+      } else if (isPreviewChangedError(err)) {
+        setReimportPreview(null);
+        setError(formatSkillApiError(err, "Could not replace skill."));
+      } else {
+        setError(formatSkillApiError(err, "Could not replace skill."));
       }
-      setError(formatSkillApiError(err, "Could not replace skill."));
     } finally {
       if (!closedRef.current && abortRef.current === ctrl) {
         setBusy(false);
@@ -560,7 +585,7 @@ export default function ImportSkillDialog({
           <DialogContent>
             <Stack spacing={2}>
               <Typography variant="caption" sx={{ color: "text.secondary" }}>
-                From {sourceDisplayLabel(effectiveSource, importPreview.source_url)}
+                From {sourceDisplayLabel(effectiveSource)}
               </Typography>
 
               <Box sx={{ border: 1, borderColor: "divider", borderRadius: 1, p: 1.5 }}>
@@ -657,7 +682,7 @@ export default function ImportSkillDialog({
               <Typography variant="body2" sx={{ color: "text.secondary" }}>
                 All its files will be replaced with the {reimportPreview.file_count}{" "}
                 {reimportPreview.file_count === 1 ? "file" : "files"} from{" "}
-                {sourceDisplayLabel(effectiveSource, reimportPreview.source_url)}.
+                {sourceDisplayLabel(effectiveSource)}.
               </Typography>
 
               {reimportPreview.edited_since_import && (

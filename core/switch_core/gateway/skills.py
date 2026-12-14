@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
+import sys
+import tempfile
 from datetime import UTC, datetime
 from typing import Annotated, Any, Protocol
 
@@ -36,19 +39,24 @@ from switch_core.gateway.dependencies import (
 from switch_core.skill_import import (
     ImportedSkillBundle,
     SkillImportError,
-    extract_folder_upload,
-    import_from_zip,
+    acquire_import_slot,
+    import_from_folder,
+    import_from_zip_stream,
+    release_import_slot,
 )
 from switch_core.skill_limits import get_skill_limits
 from switch_core.skill_validation import (
     compute_skill_bundle_sha256,
     extract_frontmatter_description,
     extract_frontmatter_name,
+    is_executable_skill_file,
     render_skill_markdown,
+    render_skill_markdown_cached,
     validate_skill_content,
     validate_skill_description,
     validate_skill_files,
     validate_skill_name,
+    validate_skill_title,
     validate_skill_total_bytes,
 )
 
@@ -122,9 +130,9 @@ class SkillSummary(BaseModel):
     owner_name: str | None = None
     attached_agents_count: int = 0
     file_count: int = 1
-    source_url: str | None = None
     source_kind: str | None = None
     imported_at: str | None = None
+    delivery_warning: str | None = None
     created_at: str
     updated_at: str
 
@@ -144,6 +152,7 @@ class SkillImportSkippedFile(BaseModel):
 class SkillImportPreviewFile(BaseModel):
     path: str
     size_bytes: int
+    runnable: bool = False
 
 
 class SkillReimportDiff(BaseModel):
@@ -160,7 +169,6 @@ class SkillImportConfirmationResponse(BaseModel):
     existing_skill_id: str | None = None
     title: str
     description: str
-    source_url: str | None = None
     source_kind: str
     files: list[SkillImportPreviewFile]
     total_size_bytes: int
@@ -173,7 +181,6 @@ class SkillReimportConfirmationResponse(BaseModel):
     skill_id: str
     slug: str
     title: str
-    source_url: str | None = None
     source_kind: str
     file_count: int
     total_size_bytes: int
@@ -207,6 +214,11 @@ class SkillCreateRequest(BaseModel):
         if v is None or not v.strip():
             return None
         return validate_skill_name(v)
+
+    @field_validator("title")
+    @classmethod
+    def _title_ok(cls, v: str | None) -> str | None:
+        return validate_skill_title(v)
 
     @field_validator("description")
     @classmethod
@@ -254,6 +266,11 @@ class SkillUpdateRequest(BaseModel):
     def _slug_ok(cls, v: str | None) -> str | None:
         return None if v is None else validate_skill_name(v)
 
+    @field_validator("title")
+    @classmethod
+    def _title_ok(cls, v: str | None) -> str | None:
+        return validate_skill_title(v)
+
     @field_validator("description")
     @classmethod
     def _description_ok(cls, v: str | None) -> str | None:
@@ -267,9 +284,27 @@ class SkillUpdateRequest(BaseModel):
     @field_validator("files")
     @classmethod
     def _files_ok(cls, v: dict[str, str] | None) -> dict[str, str] | None:
-        # Allowlist is checked in update_skill against already-stored paths so
-        # legacy files can still be saved unchanged.
-        return validate_skill_files(v, enforce_allowlist=False)
+        # Allowlist and lowered per-file caps are checked in update_skill against
+        # already-stored files so legacy/unchanged files can still be saved.
+        return validate_skill_files(
+            v, enforce_allowlist=False, max_file_bytes=sys.maxsize
+        )
+
+
+_DELIVERY_WARNING_TEXT = (
+    "This skill's SKILL.md header has invalid YAML and is skipped at delivery. "
+    "Fix the header and save to restore delivery."
+)
+
+
+def _delivery_warning_for(skill: Skill, content: str | None) -> str | None:
+    if content is None:
+        return None
+    try:
+        render_skill_markdown_cached(skill.slug, skill.description, content)
+    except Exception:
+        return _DELIVERY_WARNING_TEXT
+    return None
 
 
 def _to_summary(
@@ -278,6 +313,7 @@ def _to_summary(
     owner_name: str | None,
     attached_agents_count: int,
     file_count: int,
+    delivery_warning: str | None = None,
 ) -> SkillSummary:
     return SkillSummary(
         id=skill.id,
@@ -288,9 +324,9 @@ def _to_summary(
         owner_name=owner_name,
         attached_agents_count=attached_agents_count,
         file_count=file_count,
-        source_url=skill.source_url,
         source_kind=skill.source_kind,
         imported_at=str(skill.imported_at) if skill.imported_at is not None else None,
+        delivery_warning=delivery_warning,
         created_at=str(skill.created_at),
         updated_at=str(skill.updated_at),
     )
@@ -373,9 +409,9 @@ def _to_detail(
         owner_name=owner_name,
         attached_agents_count=len(attached_agents),
         file_count=bundle.file_count,
-        source_url=skill.source_url,
         source_kind=skill.source_kind,
         imported_at=str(skill.imported_at) if skill.imported_at is not None else None,
+        delivery_warning=_delivery_warning_for(skill, bundle.content),
         created_at=str(skill.created_at),
         updated_at=str(skill.updated_at),
         content=bundle.content,
@@ -480,7 +516,11 @@ def _preview_files(
     ]
     for path, text in sorted(files.items()):
         entries.append(
-            SkillImportPreviewFile(path=path, size_bytes=len(text.encode("utf-8")))
+            SkillImportPreviewFile(
+                path=path,
+                size_bytes=len(text.encode("utf-8")),
+                runnable=is_executable_skill_file(path),
+            )
         )
     total = sum(e.size_bytes for e in entries)
     return entries, total
@@ -513,10 +553,38 @@ def _format_upload_mb(limit_bytes: int) -> str:
     return f"{int(mb)} MB" if mb.is_integer() else f"{mb:.1f} MB"
 
 
+async def _read_upload_to_spool(
+    upload: UploadFile, limit: int, err_msg: str
+) -> tempfile.SpooledTemporaryFile[bytes]:
+    if upload.size is not None and upload.size > limit:
+        raise SkillImportError(err_msg, status_code=400, error_code="archive_too_large")
+    spool: tempfile.SpooledTemporaryFile[bytes] = tempfile.SpooledTemporaryFile(
+        max_size=1024 * 1024
+    )
+    total = 0
+    try:
+        while True:
+            chunk = await upload.read(65536)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > limit:
+                raise SkillImportError(
+                    err_msg, status_code=400, error_code="archive_too_large"
+                )
+            spool.write(chunk)
+        spool.seek(0)
+        return spool
+    except BaseException:
+        spool.close()
+        raise
+
+
 async def _parse_import_request(
     request: Request,
 ) -> tuple[ImportedSkillBundle, dict[str, Any]]:
-    """Parse multipart (zip or folder) import payload."""
+    """Parse multipart (zip or folder) import payload, acquiring an import slot
+    before reading upload bytes into memory."""
     content_type = (request.headers.get("content-type") or "").lower()
     if not content_type.startswith("multipart/form-data"):
         raise HTTPException(
@@ -524,91 +592,113 @@ async def _parse_import_request(
             detail="Expected multipart/form-data (.zip file or folder upload)",
         )
 
-    form = await request.form()
-    raw_locally_skipped = form.get("locally_skipped")
-    locally_skipped: list[SkillImportSkippedFile] = []
-    if isinstance(raw_locally_skipped, str) and raw_locally_skipped.strip():
-        try:
-            parsed_skipped = json.loads(raw_locally_skipped)
-            if isinstance(parsed_skipped, list):
-                for item in parsed_skipped[:200]:
-                    if (
-                        isinstance(item, dict)
-                        and isinstance(item.get("path"), str)
-                        and isinstance(item.get("reason"), str)
-                    ):
-                        locally_skipped.append(
-                            SkillImportSkippedFile(
-                                path=item["path"][:300],
-                                reason=item["reason"][:200],
+    try:
+        acquire_import_slot()
+    except SkillImportError as exc:
+        _raise_import_error(exc)
+
+    handed_off = False
+    try:
+        form = await request.form()
+        raw_locally_skipped = form.get("locally_skipped")
+        locally_skipped: list[SkillImportSkippedFile] = []
+        if isinstance(raw_locally_skipped, str) and raw_locally_skipped.strip():
+            try:
+                parsed_skipped = json.loads(raw_locally_skipped)
+                if isinstance(parsed_skipped, list):
+                    for item in parsed_skipped[:200]:
+                        if (
+                            isinstance(item, dict)
+                            and isinstance(item.get("path"), str)
+                            and isinstance(item.get("reason"), str)
+                        ):
+                            locally_skipped.append(
+                                SkillImportSkippedFile(
+                                    path=item["path"][:300],
+                                    reason=item["reason"][:200],
+                                )
                             )
-                        )
-        except (ValueError, TypeError):
-            pass
+            except (ValueError, TypeError):
+                pass
 
-    raw_preview_sha = form.get("preview_sha256")
-    opts: dict[str, Any] = {
-        "confirm_skipped": _parse_bool_flag(form.get("confirm_skipped")),
-        "confirm": _parse_bool_flag(form.get("confirm")),
-        "preview": _parse_bool_flag(form.get("preview")),
-        "preview_sha256": (
-            raw_preview_sha.strip()
-            if isinstance(raw_preview_sha, str) and raw_preview_sha.strip()
-            else None
-        ),
-        "title": str(form.get("title") or "").strip() or None,
-        "slug": str(form.get("slug") or "").strip() or None,
-        "locally_skipped": locally_skipped,
-    }
-    upload_limit = get_skill_limits().upload_max_bytes
-    limit_label = _format_upload_mb(upload_limit)
+        raw_preview_sha = form.get("preview_sha256")
+        opts: dict[str, Any] = {
+            "confirm_skipped": _parse_bool_flag(form.get("confirm_skipped")),
+            "confirm": _parse_bool_flag(form.get("confirm")),
+            "preview": _parse_bool_flag(form.get("preview")),
+            "preview_sha256": (
+                raw_preview_sha.strip()
+                if isinstance(raw_preview_sha, str) and raw_preview_sha.strip()
+                else None
+            ),
+            "title": str(form.get("title") or "").strip() or None,
+            "slug": str(form.get("slug") or "").strip() or None,
+            "locally_skipped": locally_skipped,
+        }
+        upload_limit = get_skill_limits().upload_max_bytes
+        limit_label = _format_upload_mb(upload_limit)
 
-    zip_item = form.get("file")
-    if isinstance(zip_item, UploadFile):
-        try:
-            raw_zip = await _read_upload_bounded(
-                zip_item,
-                upload_limit,
-                f"That zip is too big to upload (more than {limit_label}, or more than 5,000 files).",
-            )
-            fname = (zip_item.filename or "imported-skill").rsplit(".", 1)[0]
-            bundle = await import_from_zip(raw_zip, fallback_name=fname)
-        except SkillImportError as exc:
-            _raise_import_error(exc)
-        return bundle, opts
-
-    upload_files = [
-        item for item in form.getlist("files") if isinstance(item, UploadFile)
-    ]
-    raw_paths = [str(p) for p in form.getlist("paths")]
-    if upload_files or locally_skipped:
-        entries: list[tuple[str, bytes]] = []
-        total_bytes = 0
-        try:
-            for idx, upload in enumerate(upload_files):
-                rel = (
-                    raw_paths[idx]
-                    if idx < len(raw_paths) and raw_paths[idx]
-                    else (upload.filename or "")
+        zip_item = form.get("file")
+        if isinstance(zip_item, UploadFile):
+            spool: tempfile.SpooledTemporaryFile[bytes] | None = None
+            try:
+                spool = await _read_upload_to_spool(
+                    zip_item,
+                    upload_limit,
+                    f"That zip is too big to upload (more than {limit_label}).",
                 )
-                remaining = upload_limit - total_bytes
-                data = await _read_upload_bounded(
-                    upload,
-                    remaining,
-                    f"That folder is too big to upload (more than {limit_label}).",
+                fname = (zip_item.filename or "imported-skill").rsplit(".", 1)[0]
+                handed_off = True
+                bundle = await import_from_zip_stream(
+                    spool, fallback_name=fname, slot_held=True
                 )
-                total_bytes += len(data)
-                entries.append((rel, data))
-            folder_name = str(form.get("folder_name") or "").strip() or "imported-skill"
-            bundle = extract_folder_upload(entries, fallback_name=folder_name)
-        except SkillImportError as exc:
-            _raise_import_error(exc)
-        return bundle, opts
+            except SkillImportError as exc:
+                _raise_import_error(exc)
+            finally:
+                if spool is not None:
+                    spool.close()
+            return bundle, opts
 
-    raise HTTPException(
-        status_code=400,
-        detail="Upload a .zip file or a folder.",
-    )
+        upload_files = [
+            item for item in form.getlist("files") if isinstance(item, UploadFile)
+        ]
+        raw_paths = [str(p) for p in form.getlist("paths")]
+        if upload_files or locally_skipped:
+            entries: list[tuple[str, bytes]] = []
+            total_bytes = 0
+            try:
+                for idx, upload in enumerate(upload_files):
+                    rel = (
+                        raw_paths[idx]
+                        if idx < len(raw_paths) and raw_paths[idx]
+                        else (upload.filename or "")
+                    )
+                    remaining = upload_limit - total_bytes
+                    data = await _read_upload_bounded(
+                        upload,
+                        remaining,
+                        f"That folder is too big to upload (more than {limit_label}).",
+                    )
+                    total_bytes += len(data)
+                    entries.append((rel, data))
+                folder_name = (
+                    str(form.get("folder_name") or "").strip() or "imported-skill"
+                )
+                handed_off = True
+                bundle = await import_from_folder(
+                    entries, fallback_name=folder_name, slot_held=True
+                )
+            except SkillImportError as exc:
+                _raise_import_error(exc)
+            return bundle, opts
+
+        raise HTTPException(
+            status_code=400,
+            detail="Upload a .zip file or a folder.",
+        )
+    finally:
+        if not handed_off:
+            release_import_slot()
 
 
 async def _find_available_slug(
@@ -671,9 +761,11 @@ async def import_skill(
     suggested_slug, existing_skill_id = await _find_available_slug(
         session, store, user.id, base_slug
     )
-    final_title = (
-        (str(opts.get("title") or "").strip()) or bundle.title or suggested_slug
-    )
+    try:
+        validated_title = validate_skill_title(opts.get("title"))
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    final_title = validated_title or bundle.title or suggested_slug
     preview_only = _parse_bool_flag(opts.get("preview"))
     confirm_skipped = _parse_bool_flag(opts.get("confirm_skipped"))
     confirm = _parse_bool_flag(opts.get("confirm"))
@@ -681,7 +773,8 @@ async def import_skill(
     final_slug = base_slug if explicit_slug else suggested_slug
     # Run full validation BEFORE returning preview so preview never passes what save refuses.
     try:
-        canonical_content = render_skill_markdown(
+        canonical_content = await asyncio.to_thread(
+            render_skill_markdown,
             final_slug,
             bundle.description,
             bundle.content,
@@ -715,7 +808,6 @@ async def import_skill(
             existing_skill_id=existing_skill_id,
             title=final_title,
             description=bundle.description,
-            source_url=bundle.source_url,
             source_kind=bundle.source_kind,
             files=preview_list,
             total_size_bytes=total_bytes,
@@ -753,7 +845,6 @@ async def import_skill(
         title=final_title,
         description=bundle.description,
         owner_id=owner_id,
-        source_url=bundle.source_url,
         source_kind=bundle.source_kind,
         imported_content_sha256=imported_sha,
         imported_at=datetime.now(UTC),
@@ -817,7 +908,8 @@ async def reimport_skill(
             imported.description if imported.description else existing_skill.description
         )
         try:
-            canonical_content = render_skill_markdown(
+            canonical_content = await asyncio.to_thread(
+                render_skill_markdown,
                 existing_skill.slug,
                 effective_description,
                 imported.content,
@@ -855,7 +947,6 @@ async def reimport_skill(
             skill_id=existing_skill.id,
             slug=existing_skill.slug,
             title=existing_skill.title,
-            source_url=imported.source_url,
             source_kind=imported.source_kind,
             file_count=len(preview_list),
             total_size_bytes=total_bytes,
@@ -920,7 +1011,8 @@ async def reimport_skill(
             imported.description if imported.description else existing_skill.description
         )
         try:
-            canonical_content = render_skill_markdown(
+            canonical_content = await asyncio.to_thread(
+                render_skill_markdown,
                 existing_skill.slug,
                 effective_description,
                 imported.content,
@@ -957,7 +1049,6 @@ async def reimport_skill(
             description=effective_description,
             content=canonical_content,
             files=imported.files,
-            source_url=imported.source_url,
             source_kind=imported.source_kind,
             imported_content_sha256=imported_sha,
             imported_at=datetime.now(UTC),
@@ -974,6 +1065,12 @@ async def reimport_skill(
         if "Skill not found" in str(exc):
             raise HTTPException(status_code=404, detail="Skill not found") from exc
         raise
+    except IntegrityError as exc:
+        await session.rollback()
+        raise HTTPException(
+            status_code=409,
+            detail="This skill is being updated by another request. Try again.",
+        ) from exc
     except DBAPIError as exc:
         await session.rollback()
         if _is_concurrent_write_error(exc):
@@ -1006,12 +1103,14 @@ async def list_skills(
     ids = [s.id for s in skills]
     counts = await store.attached_agent_counts(session, ids)
     file_counts = await store.file_counts(session, ids)
+    contents = await store.main_contents(session, ids)
     return [
         _to_summary(
             s,
             owner_name=user.name,
             attached_agents_count=counts.get(s.id, 0),
             file_count=file_counts.get(s.id, 1),
+            delivery_warning=_delivery_warning_for(s, contents.get(s.id)),
         )
         for s in skills
     ]
@@ -1033,7 +1132,8 @@ async def create_skill(
         )
     description = body.description
     try:
-        canonical_content = render_skill_markdown(
+        canonical_content = await asyncio.to_thread(
+            render_skill_markdown,
             body.slug,
             description,
             body.content,
@@ -1143,7 +1243,8 @@ async def update_skill(
         )
         try:
             next_content = (
-                render_skill_markdown(
+                await asyncio.to_thread(
+                    render_skill_markdown,
                     next_slug,
                     next_desc,
                     raw_content,
@@ -1155,14 +1256,18 @@ async def update_skill(
             next_files = (
                 dict(body.files) if body.files is not None else dict(bundle.files)
             )
+            files_changed = body.files is not None and next_files != bundle.files
             if body.files is not None:
                 validate_skill_files(
                     next_files,
                     enforce_allowlist=True,
                     allowed_existing_paths=set(bundle.files.keys()),
+                    unchanged_existing_files=bundle.files,
                 )
-            validate_skill_content(next_content)
-            validate_skill_total_bytes(next_content, next_files)
+            if content_changed:
+                validate_skill_content(next_content)
+            if content_changed or files_changed:
+                validate_skill_total_bytes(next_content, next_files)
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
 
@@ -1265,10 +1370,29 @@ async def delete_skill(
     session: Annotated[AsyncSession, Depends(get_session)],
     store: Annotated[SkillStore, Depends(get_skill_store)],
 ) -> Response:
-    skill = await _require_owned_skill(session, store, skill_id, user)
-    affected_agent_ids = await store.delete(session, skill.id)
-    revisions = await _notify_agent_skills_changed(session, affected_agent_ids)
-    await session.commit()
+    try:
+        skill = await _require_owned_skill(
+            session, store, skill_id, user, for_update=True
+        )
+        affected_agent_ids = await store.delete(session, skill.id)
+        revisions = await _notify_agent_skills_changed(session, affected_agent_ids)
+        await session.commit()
+    except HTTPException:
+        raise
+    except IntegrityError as exc:
+        await session.rollback()
+        raise HTTPException(
+            status_code=409,
+            detail="This skill is being updated by another request. Try again.",
+        ) from exc
+    except DBAPIError as exc:
+        await session.rollback()
+        if _is_concurrent_write_error(exc):
+            raise HTTPException(
+                status_code=409,
+                detail="This skill is being updated by another request. Try again.",
+            ) from exc
+        raise
     _nudge_after_commit(revisions)
     return Response(status_code=204)
 
@@ -1286,12 +1410,14 @@ async def list_agent_skills(
     ids = [s.id for s in skills]
     counts = await store.attached_agent_counts(session, ids)
     file_counts = await store.file_counts(session, ids)
+    contents = await store.main_contents(session, ids)
     return [
         _to_summary(
             s,
             owner_name=user.name if s.owner_id == user.id else None,
             attached_agents_count=counts.get(s.id, 0),
             file_count=file_counts.get(s.id, 1),
+            delivery_warning=_delivery_warning_for(s, contents.get(s.id)),
         )
         for s in skills
     ]
@@ -1310,41 +1436,77 @@ async def attach_skill_to_agent(
     agent_store: Annotated[AgentStore, Depends(get_agent_store)],
     store: Annotated[SkillStore, Depends(get_skill_store)],
 ) -> SkillSummary:
-    await _require_owned_agent(session, agent_store, agent_id, user)
-    skill = await _require_owned_skill(session, store, skill_id, user)
-    existing = await store.list_agent_skills(session, agent_id)
-    already = any(s.id == skill.id for s in existing)
-    if not already:
-        def_row = await _definition_store.get_for_agent(
-            session, require_tenant_id(), agent_id
+    tenant_id = require_tenant_id()
+    try:
+        # Lock the Agent row first to serialize concurrent attaches against
+        # max_skills_per_agent, then lock the Skill row to serialize against delete.
+        locked_agent = (
+            await session.execute(
+                select(Agent)
+                .where(Agent.id == agent_id, Agent.tenant_id == tenant_id)
+                .with_for_update()
+            )
+        ).scalar_one_or_none()
+        if locked_agent is None:
+            raise HTTPException(status_code=404, detail="Agent not found")
+        if locked_agent.owner_id != user.id:
+            raise HTTPException(
+                status_code=403, detail="Only the agent's owner can manage its skills"
+            )
+        skill = await _require_owned_skill(
+            session, store, skill_id, user, for_update=True
         )
-        system_names = (
-            {
-                str(s.get("name") or "")
-                for s in (def_row.definition.get("skills") or [])
-                if isinstance(s, dict) and s.get("name")
-            }
-            if def_row is not None
-            else set()
+        existing = await store.list_agent_skills(session, agent_id)
+        already = any(s.id == skill.id for s in existing)
+        if not already:
+            def_row = await _definition_store.get_for_agent(
+                session, tenant_id, agent_id
+            )
+            system_names = (
+                {
+                    str(s.get("name") or "")
+                    for s in (def_row.definition.get("skills") or [])
+                    if isinstance(s, dict) and s.get("name")
+                }
+                if def_row is not None
+                else set()
+            )
+            if skill.slug in system_names:
+                raise HTTPException(
+                    status_code=409,
+                    detail=f"This agent already has a built-in skill named '{skill.slug}'",
+                )
+            max_skills = get_skill_limits().max_skills_per_agent
+            combined_names = system_names | {s.slug for s in existing} | {skill.slug}
+            if len(combined_names) > max_skills:
+                raise HTTPException(
+                    status_code=422,
+                    detail=(
+                        f"An agent can have at most {max_skills} skills total "
+                        "(including built-in template skills)"
+                    ),
+                )
+        added = await store.attach_to_agent(session, agent_id, skill.id)
+        revisions = (
+            await _notify_agent_skills_changed(session, [agent_id]) if added else {}
         )
-        if skill.slug in system_names:
+        await session.commit()
+    except HTTPException:
+        raise
+    except IntegrityError as exc:
+        await session.rollback()
+        raise HTTPException(
+            status_code=409,
+            detail="This skill or agent changed while attaching. Try again.",
+        ) from exc
+    except DBAPIError as exc:
+        await session.rollback()
+        if _is_concurrent_write_error(exc):
             raise HTTPException(
                 status_code=409,
-                detail=f"This agent already has a built-in skill named '{skill.slug}'",
-            )
-        max_skills = get_skill_limits().max_skills_per_agent
-        combined_names = system_names | {s.slug for s in existing} | {skill.slug}
-        if len(combined_names) > max_skills:
-            raise HTTPException(
-                status_code=422,
-                detail=(
-                    f"An agent can have at most {max_skills} skills total "
-                    "(including built-in template skills)"
-                ),
-            )
-    added = await store.attach_to_agent(session, agent_id, skill.id)
-    revisions = await _notify_agent_skills_changed(session, [agent_id]) if added else {}
-    await session.commit()
+                detail="This skill or agent changed while attaching. Try again.",
+            ) from exc
+        raise
     _nudge_after_commit(revisions)
     counts = await store.attached_agent_counts(session, [skill.id])
     file_counts = await store.file_counts(session, [skill.id])

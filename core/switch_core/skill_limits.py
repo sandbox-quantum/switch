@@ -24,10 +24,44 @@ class SkillLimits:
     max_total_bytes: int = 256 * 1024
     max_extra_files: int = 20
     max_skills_per_agent: int = 16
+    max_import_decompressed_bytes: int = 50 * 1024 * 1024
+    max_import_archive_members: int = 5_000
+    max_concurrent_imports: int = 4
+    max_frontmatter_bytes: int = 8 * 1024
+    max_frontmatter_depth: int = 16
+    max_title_chars: int = 200
 
     @property
     def import_body_max_bytes(self) -> int:
         return self.upload_max_bytes + SKILL_IMPORT_BODY_OVERHEAD_BYTES
+
+    def validate(self, *, request_max_bytes: int | None = None) -> None:
+        """Cross-check skill limits so they cannot contradict each other."""
+        if self.max_skill_bytes > self.max_total_bytes:
+            raise ValueError(
+                f"SKILL_MAX_BYTES ({self.max_skill_bytes}) must not exceed "
+                f"SKILL_MAX_TOTAL_BYTES ({self.max_total_bytes})."
+            )
+        if self.max_file_bytes > self.max_total_bytes:
+            raise ValueError(
+                f"SKILL_MAX_FILE_BYTES ({self.max_file_bytes}) must not exceed "
+                f"SKILL_MAX_TOTAL_BYTES ({self.max_total_bytes})."
+            )
+        if self.max_total_bytes > self.upload_max_bytes:
+            raise ValueError(
+                f"SKILL_MAX_TOTAL_BYTES ({self.max_total_bytes}) must not exceed "
+                f"SKILL_UPLOAD_MAX_BYTES ({self.upload_max_bytes})."
+            )
+        if self.upload_max_bytes > self.max_import_decompressed_bytes:
+            raise ValueError(
+                f"SKILL_UPLOAD_MAX_BYTES ({self.upload_max_bytes}) must not exceed "
+                f"the decompressed archive cap ({self.max_import_decompressed_bytes})."
+            )
+        if request_max_bytes is not None and self.max_total_bytes >= request_max_bytes:
+            raise ValueError(
+                f"SKILL_MAX_TOTAL_BYTES ({self.max_total_bytes}) must be smaller than "
+                f"REQUEST_MAX_BYTES ({request_max_bytes}) so JSON create/PATCH requests fit."
+            )
 
     def as_dict(self) -> dict[str, int]:
         return {

@@ -7,11 +7,13 @@ import io
 import posixpath
 import re
 import stat
+import struct
 import threading
 import zipfile
 import zlib
+from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Any
+from typing import IO, Any
 
 from switch_core.skill_limits import DEFAULT_SKILL_LIMITS, get_skill_limits
 from switch_core.skill_validation import (
@@ -24,18 +26,13 @@ from switch_core.skill_validation import (
     validate_skill_name,
 )
 
-MAX_IMPORT_DOWNLOAD_BYTES = DEFAULT_SKILL_LIMITS.upload_max_bytes
-MAX_IMPORT_DECOMPRESSED_BYTES = 50 * 1024 * 1024  # 50 MB total decompressed
-MAX_IMPORT_ARCHIVE_MEMBERS = 5_000
-MAX_FOLDER_UPLOAD_BYTES = 512 * 1024
-MAX_CONCURRENT_IMPORTS = 4
-
 _HEADING_RE = re.compile(r"^#\s+(.+)$", re.MULTILINE)
 _SLUG_CLEAN_RE = re.compile(r"[^a-z0-9_-]+")
-# Threading semaphore acquired on the event loop and released inside the worker
-# thread's `finally` block so disconnecting/cancelled callers cannot free a slot
-# while its unpack thread is still running.
-_IMPORT_SLOTS = threading.Semaphore(MAX_CONCURRENT_IMPORTS)
+# Threading semaphore acquired before reading an upload and released either on
+# early abort/queued-cancellation or inside the worker thread's `finally` block
+# so disconnecting/cancelled callers cannot free a slot while its unpack thread
+# is still running, nor leak a slot if cancelled before the worker starts.
+_IMPORT_SLOTS = threading.Semaphore(DEFAULT_SKILL_LIMITS.max_concurrent_imports)
 
 _SKIP_REASON_LABELS: dict[str, str] = {
     "disallowed_type": "not a text or script file type skills allow",
@@ -80,7 +77,6 @@ class ImportedSkillBundle:
     content: str
     files: dict[str, str]
     skipped_files: list[SkippedFile] = field(default_factory=list)
-    source_url: str | None = None
     source_kind: str = "zip"
 
 
@@ -125,20 +121,12 @@ def _is_macos_metadata(path: str) -> bool:
 
 
 def _strip_single_wrapper_dir(
-    entries: list[tuple[str, bytes]], *, always_strip_root: bool = False
+    entries: list[tuple[str, bytes]],
 ) -> list[tuple[str, bytes]]:
     """Drop macOS metadata and strip a single top-level wrapper directory when appropriate."""
     filtered = [(p, d) for p, d in entries if not _is_macos_metadata(p)]
     if not filtered:
         return []
-    if always_strip_root:
-        stripped: list[tuple[str, bytes]] = []
-        for path, data in filtered:
-            if "/" in path:
-                _, rest = path.split("/", 1)
-                if rest:
-                    stripped.append((rest, data))
-        return stripped
     # Strip a single wrapper directory when there's no root SKILL.md and all
     # files sit under the same top-level folder.
     has_root_skill = any(p.casefold() == "skill.md" for p, _ in filtered)
@@ -167,7 +155,6 @@ def _assemble_skill_bundle(
     entries: list[tuple[str, bytes]],
     *,
     source_kind: str,
-    source_url: str | None = None,
     fallback_name: str = "imported-skill",
 ) -> ImportedSkillBundle:
     limits = get_skill_limits()
@@ -192,7 +179,6 @@ def _assemble_skill_bundle(
             return _assemble_skill_bundle(
                 scoped,
                 source_kind=source_kind,
-                source_url=source_url,
                 fallback_name=posixpath.basename(candidates[0]) or fallback_name,
             )
         if candidates:
@@ -327,22 +313,21 @@ def _assemble_skill_bundle(
     fm_desc = extract_frontmatter_description(main_text)
     try:
         description = validate_skill_description(fm_desc) if fm_desc else ""
-        # Verify SKILL.md frontmatter renders cleanly and re-parses with name == slug.
-        render_skill_markdown(slug, description, main_text)
+        # Verify SKILL.md frontmatter renders cleanly and store canonical markdown.
+        rendered_main = render_skill_markdown(slug, description, main_text)
     except ValueError as exc:
         raise SkillImportError(
             str(exc), status_code=422, error_code="invalid_skill_md"
         ) from exc
-    title = _extract_title(main_text, slug)
+    title = _extract_title(rendered_main, slug)
 
     return ImportedSkillBundle(
         slug=slug,
         title=title,
         description=description,
-        content=main_text,
+        content=rendered_main,
         files=accepted,
         skipped_files=skipped,
-        source_url=source_url,
         source_kind=source_kind,
     )
 
@@ -365,44 +350,84 @@ def _format_upload_mb(limit_bytes: int) -> str:
     return f"{int(mb)} MB" if mb.is_integer() else f"{mb:.1f} MB"
 
 
-def _check_zip_eocd_member_count(bio: io.BytesIO, max_bytes: int) -> None:
-    """Check total member count in the ZIP End of Central Directory record
-    before ``zipfile.ZipFile`` parses the entire central directory."""
+def _check_zip_member_count(stream: IO[bytes], max_members: int) -> None:
+    """Count central-directory records directly with ``struct`` (up to
+    ``max_members + 1``) without trusting the archive's EOCD count or calling
+    private ``zipfile`` internals."""
     try:
-        endrec = zipfile._EndRecData(bio)  # type: ignore[attr-defined]
-    except (OSError, zipfile.BadZipFile):
-        endrec = None
-    finally:
-        bio.seek(0)
-    if endrec is None:
+        stream.seek(0, io.SEEK_END)
+        file_size = stream.tell()
+        tail_size = min(file_size, 65_557)
+        stream.seek(file_size - tail_size)
+        tail = stream.read(tail_size)
+    except OSError:
         return
-    total_entries = int(endrec[zipfile._ECD_ENTRIES_TOTAL])  # type: ignore[attr-defined]
-    if total_entries > MAX_IMPORT_ARCHIVE_MEMBERS:
+    finally:
+        stream.seek(0)
+
+    eocd_pos = tail.rfind(b"PK\x05\x06")
+    if eocd_pos == -1 or eocd_pos + 22 > len(tail):
+        return
+    total_entries, cd_size, cd_offset = struct.unpack_from("<HII", tail, eocd_pos + 10)
+    if total_entries > max_members:
         raise SkillImportError(
-            f"That zip is too big to upload (more than {_format_upload_mb(max_bytes)}, "
-            f"or more than {MAX_IMPORT_ARCHIVE_MEMBERS:,} files).",
+            f"That zip has too many files to upload (more than {max_members:,} files).",
             status_code=400,
             error_code="archive_too_large",
         )
+    # Walk the actual central directory records so a forged EOCD count cannot
+    # force zipfile.ZipFile to allocate hundreds of thousands of ZipInfo objects.
+    if cd_offset == 0xFFFFFFFF or cd_size == 0xFFFFFFFF:
+        return
+    cd_end = min(file_size, cd_offset + cd_size)
+    if cd_offset >= file_size:
+        return
+    try:
+        stream.seek(cd_offset)
+        pos = cd_offset
+        count = 0
+        while pos + 46 <= cd_end:
+            header = stream.read(46)
+            if len(header) < 46 or header[:4] != b"PK\x01\x02":
+                break
+            count += 1
+            if count > max_members:
+                raise SkillImportError(
+                    f"That zip has too many files to upload (more than {max_members:,} files).",
+                    status_code=400,
+                    error_code="archive_too_large",
+                )
+            fname_len, extra_len, comment_len = struct.unpack_from("<HHH", header, 28)
+            skip = fname_len + extra_len + comment_len
+            pos += 46 + skip
+            stream.seek(pos)
+    except OSError:
+        return
+    finally:
+        stream.seek(0)
 
 
-def _unpack_zip_sync(
-    raw_bytes: bytes,
+def _unpack_zip_stream_sync(
+    stream: IO[bytes],
     *,
     fallback_name: str = "imported-skill",
 ) -> ImportedSkillBundle:
-    upload_limit = get_skill_limits().upload_max_bytes
-    if len(raw_bytes) > upload_limit:
+    limits = get_skill_limits()
+    upload_limit = limits.upload_max_bytes
+    max_members = limits.max_import_archive_members
+    max_decompressed = limits.max_import_decompressed_bytes
+    stream.seek(0, io.SEEK_END)
+    size = stream.tell()
+    stream.seek(0)
+    if size > upload_limit:
         raise SkillImportError(
-            f"That zip is too big to upload (more than {_format_upload_mb(upload_limit)}, "
-            f"or more than {MAX_IMPORT_ARCHIVE_MEMBERS:,} files).",
+            f"That zip is too big to upload (more than {_format_upload_mb(upload_limit)}).",
             status_code=400,
             error_code="archive_too_large",
         )
-    bio = io.BytesIO(raw_bytes)
-    _check_zip_eocd_member_count(bio, upload_limit)
+    _check_zip_member_count(stream, max_members)
     try:
-        zf = zipfile.ZipFile(bio)
+        zf = zipfile.ZipFile(stream)
     except zipfile.BadZipFile as exc:
         raise SkillImportError(
             "That file isn't a valid .zip archive.",
@@ -414,10 +439,9 @@ def _unpack_zip_sync(
     total_decompressed = 0
     with zf:
         infos = zf.infolist()
-        if len(infos) > MAX_IMPORT_ARCHIVE_MEMBERS:
+        if len(infos) > max_members:
             raise SkillImportError(
-                f"That zip is too big to upload (more than {_format_upload_mb(upload_limit)}, "
-                f"or more than {MAX_IMPORT_ARCHIVE_MEMBERS:,} files).",
+                f"That zip has too many files to upload (more than {max_members:,} files).",
                 status_code=400,
                 error_code="archive_too_large",
             )
@@ -433,10 +457,10 @@ def _unpack_zip_sync(
             norm = _normalize_archive_entry_path(info.filename)
             if not norm:
                 continue
-            remaining = MAX_IMPORT_DECOMPRESSED_BYTES - total_decompressed
+            remaining = max_decompressed - total_decompressed
             try:
-                with zf.open(info, "r") as stream:
-                    data, exceeded = _read_bounded(stream, remaining)
+                with zf.open(info, "r") as member_stream:
+                    data, exceeded = _read_bounded(member_stream, remaining)
             except RuntimeError as exc:
                 msg = str(exc).lower()
                 if "encrypted" in msg or "password" in msg:
@@ -464,18 +488,25 @@ def _unpack_zip_sync(
                 ) from exc
             if exceeded:
                 raise SkillImportError(
-                    f"That zip is too big to upload (more than {_format_upload_mb(upload_limit)}, "
-                    f"or more than {MAX_IMPORT_ARCHIVE_MEMBERS:,} files).",
+                    f"That zip unpacks to more than {_format_upload_mb(max_decompressed)}.",
                     status_code=400,
                     error_code="archive_too_large",
                 )
             total_decompressed += len(data)
             entries.append((norm, data))
 
-    stripped = _strip_single_wrapper_dir(entries, always_strip_root=False)
+    stripped = _strip_single_wrapper_dir(entries)
     return _assemble_skill_bundle(
         stripped, source_kind="zip", fallback_name=fallback_name
     )
+
+
+def _unpack_zip_sync(
+    raw_bytes: bytes,
+    *,
+    fallback_name: str = "imported-skill",
+) -> ImportedSkillBundle:
+    return _unpack_zip_stream_sync(io.BytesIO(raw_bytes), fallback_name=fallback_name)
 
 
 def extract_folder_upload(
@@ -496,37 +527,82 @@ def extract_folder_upload(
         norm = _normalize_archive_entry_path(raw_path)
         if norm:
             normalized.append((norm, data))
-    stripped = _strip_single_wrapper_dir(normalized, always_strip_root=False)
+    stripped = _strip_single_wrapper_dir(normalized)
     return _assemble_skill_bundle(
         stripped, source_kind="folder", fallback_name=fallback_name
     )
 
 
-def _unpack_zip_and_release(
-    raw_bytes: bytes, *, fallback_name: str
-) -> ImportedSkillBundle:
-    try:
-        return _unpack_zip_sync(raw_bytes, fallback_name=fallback_name)
-    finally:
-        _IMPORT_SLOTS.release()
-
-
-async def import_from_zip(
-    raw_bytes: bytes, *, fallback_name: str = "imported-skill"
-) -> ImportedSkillBundle:
+def acquire_import_slot() -> None:
+    """Acquire a bounded import concurrency slot or raise HTTP 429."""
     if not _IMPORT_SLOTS.acquire(blocking=False):
         raise SkillImportError(
             "Too many imports are running on this server. Try again in a minute.",
             status_code=429,
             error_code="import_busy",
         )
+
+
+def release_import_slot() -> None:
+    """Release an import slot acquired via ``acquire_import_slot``."""
+    _IMPORT_SLOTS.release()
+
+
+async def run_in_held_import_slot[T](fn: Callable[[], T]) -> T:
+    """Run ``fn`` on a worker thread, transferring ownership of an ALREADY-HELD
+    import slot. Releases the slot either immediately if cancelled before the
+    worker starts, or in the worker thread's ``finally`` once it finishes."""
     loop = asyncio.get_running_loop()
+
+    def _run_and_release() -> T:
+        try:
+            return fn()
+        finally:
+            _IMPORT_SLOTS.release()
+
     try:
-        fut = loop.run_in_executor(
-            None,
-            lambda: _unpack_zip_and_release(raw_bytes, fallback_name=fallback_name),
-        )
+        fut = loop.run_in_executor(None, _run_and_release)
     except BaseException:
         _IMPORT_SLOTS.release()
         raise
-    return await fut
+    try:
+        return await fut
+    except asyncio.CancelledError:
+        if fut.cancel():
+            # Worker never started; release immediately so the slot does not leak.
+            _IMPORT_SLOTS.release()
+        raise
+
+
+async def import_from_zip_stream(
+    stream: IO[bytes],
+    *,
+    fallback_name: str = "imported-skill",
+    slot_held: bool = False,
+) -> ImportedSkillBundle:
+    if not slot_held:
+        acquire_import_slot()
+    return await run_in_held_import_slot(
+        lambda: _unpack_zip_stream_sync(stream, fallback_name=fallback_name)
+    )
+
+
+async def import_from_zip(
+    raw_bytes: bytes, *, fallback_name: str = "imported-skill"
+) -> ImportedSkillBundle:
+    return await import_from_zip_stream(
+        io.BytesIO(raw_bytes), fallback_name=fallback_name
+    )
+
+
+async def import_from_folder(
+    entries: list[tuple[str, bytes]],
+    *,
+    fallback_name: str = "imported-skill",
+    slot_held: bool = False,
+) -> ImportedSkillBundle:
+    if not slot_held:
+        acquire_import_slot()
+    return await run_in_held_import_slot(
+        lambda: extract_folder_upload(entries, fallback_name=fallback_name)
+    )

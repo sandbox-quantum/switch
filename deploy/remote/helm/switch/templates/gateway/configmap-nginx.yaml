@@ -47,7 +47,7 @@ data:
         }
 
         location ~ ^/gateway/skills/(import|[^/]+/reimport)$ {
-            client_max_body_size 26m;
+            client_max_body_size {{ include "switch.skillsProxyBodySize" . }};
             proxy_pass http://{{ include "switch.switchCoreHost" . }}:{{ .Values.switchCore.service.port }};
             proxy_set_header Host $host;
             proxy_set_header X-Real-IP $remote_addr;

@@ -6,11 +6,13 @@
  * enforces server-configured limits locally before upload.
  */
 
-import { lstat, readdir, readFile } from 'node:fs/promises';
+import { constants as fsConstants } from 'node:fs';
+import { lstat, open, readdir } from 'node:fs/promises';
 import path from 'node:path';
 import {
   DEFAULT_SKILL_LIMITS,
   formatSkillBytes,
+  hasRootOrWrapperSkillMd,
   isAllowedSkillFileName,
   MAX_FOLDER_WALK_ENTRIES,
   type SkillLimits,
@@ -40,16 +42,25 @@ function hasInvalidUtf8Replacement(name: string): boolean {
   return name.includes('\uFFFD') || name.includes('\0');
 }
 
-function hasRootOrWrapperSkillMd(entries: readonly LocalSkillFolderEntry[]): boolean {
-  if (entries.some((e) => e.relativePath.toLowerCase() === 'skill.md')) {
-    return true;
+function isPotentialMainSkillMd(rel: string): boolean {
+  const lower = rel.toLowerCase();
+  if (lower === 'skill.md') return true;
+  const parts = lower.split('/');
+  return parts.length === 2 && parts[1] === 'skill.md';
+}
+
+export async function readRegularFileNoFollow(filePath: string): Promise<Buffer> {
+  const flags = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0);
+  const fh = await open(filePath, flags);
+  try {
+    const st = await fh.stat();
+    if (!st.isFile()) {
+      throw new Error('Not a regular file.');
+    }
+    return await fh.readFile();
+  } finally {
+    await fh.close();
   }
-  const topDirs = new Set(entries.map((e) => e.relativePath.split('/')[0]).filter(Boolean));
-  if (topDirs.size === 1 && entries.every((e) => e.relativePath.includes('/'))) {
-    const prefix = `${Array.from(topDirs)[0]}/`;
-    return entries.some((e) => e.relativePath.slice(prefix.length).toLowerCase() === 'skill.md');
-  }
-  return false;
 }
 
 export async function readSkillFolderSafe(
@@ -63,6 +74,7 @@ export async function readSkillFolderSafe(
 
   const confinedDir = await confineUserSkillPath(dirPath, {
     kind: 'folder',
+    allowPickedFolder: true,
     ...(opts.homeDir !== undefined ? { homeDir: opts.homeDir } : {}),
   });
 
@@ -127,7 +139,7 @@ export async function readSkillFolderSafe(
         skippedFiles.push({ path: rel, reason: 'not a regular file' });
         continue;
       }
-      const isMain = rel.toLowerCase() === 'skill.md';
+      const isMain = isPotentialMainSkillMd(rel);
       if (!isMain && !isAllowedSkillFileName(name)) {
         skippedFiles.push({ path: rel, reason: 'not a text or script file type skills allow' });
         continue;
@@ -146,7 +158,7 @@ export async function readSkillFolderSafe(
       }
       let data: Buffer;
       try {
-        data = await readFile(fullPath);
+        data = await readRegularFileNoFollow(fullPath);
       } catch {
         skippedFiles.push({ path: rel, reason: 'unreadable file' });
         continue;
@@ -165,7 +177,10 @@ export async function readSkillFolderSafe(
   }
 
   await walk(confinedDir, '');
-  if (entries.length === 0 || !hasRootOrWrapperSkillMd(entries)) {
+  if (
+    entries.length === 0 ||
+    !hasRootOrWrapperSkillMd(entries.map((e) => e.relativePath))
+  ) {
     throw new Error("There's no SKILL.md in that folder.");
   }
   return { folderName, entries, skippedFiles };

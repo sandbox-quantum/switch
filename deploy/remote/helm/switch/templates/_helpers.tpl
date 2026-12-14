@@ -952,6 +952,32 @@ nothing on an AuthKit sign-in's button: shown as the dashboard's own default. */
 - name: FEATURE_FLAGS_ENABLED
   value: {{ join "," . | quote }}
 {{- end }}
+{{- with .Values.switchCore.skills }}
+{{- if .uploadMaxBytes }}
+- name: SKILL_UPLOAD_MAX_BYTES
+  value: {{ .uploadMaxBytes | quote }}
+{{- end }}
+{{- if .maxSkillBytes }}
+- name: SKILL_MAX_BYTES
+  value: {{ .maxSkillBytes | quote }}
+{{- end }}
+{{- if .maxFileBytes }}
+- name: SKILL_MAX_FILE_BYTES
+  value: {{ .maxFileBytes | quote }}
+{{- end }}
+{{- if .maxTotalBytes }}
+- name: SKILL_MAX_TOTAL_BYTES
+  value: {{ .maxTotalBytes | quote }}
+{{- end }}
+{{- if ne (toString .maxExtraFiles) "" }}
+- name: SKILL_MAX_EXTRA_FILES
+  value: {{ .maxExtraFiles | quote }}
+{{- end }}
+{{- if .maxSkillsPerAgent }}
+- name: SKILL_MAX_PER_AGENT
+  value: {{ .maxSkillsPerAgent | quote }}
+{{- end }}
+{{- end }}
 {{- with .Values.switchCore.disabledServices }}
 - name: DISABLED_SERVICES
   value: {{ toJson . | quote }}
@@ -1435,4 +1461,14 @@ organizations kept in WorkOS alike.
 - name: WORKOS_CLIENT_ID
   value: {{ . | quote }}
 {{- end }}
+{{- end }}
+
+{{/*
+Proxy body size (e.g. "26m") derived from switchCore.skills.uploadMaxBytes:
+ceil(uploadMaxBytes / 1 MiB) + 1 MiB for multipart framing.
+*/}}
+{{- define "switch.skillsProxyBodySize" -}}
+{{- $bytes := int (.Values.switchCore.skills.uploadMaxBytes | default 26214400) -}}
+{{- $mib := add (div (add $bytes 1048575) 1048576) 1 -}}
+{{- printf "%dm" $mib -}}
 {{- end }}

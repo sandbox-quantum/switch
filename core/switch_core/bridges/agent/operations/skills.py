@@ -14,9 +14,10 @@ from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.skill_store import SKILL_MAIN_PATH, SkillStore
 from switch_core.feature_flags import skills_enabled
 from switch_core.skill_validation import (
+    log_unrenderable_skill_once,
     merge_assignment_skills,
     normalize_skill_file_path,
-    render_skill_markdown,
+    render_skill_markdown_cached,
     validate_skill_name,
 )
 
@@ -79,16 +80,16 @@ async def read_skill(name: str, path: str | None = None) -> dict[str, Any]:
         wire_attached: list[dict[str, Any]] = []
         for b in bundles:
             try:
-                rendered = render_skill_markdown(
+                rendered = render_skill_markdown_cached(
                     b.skill.slug, b.skill.description, b.content
                 )
-            except ValueError:
-                _logger.warning(
-                    "Skipping unrenderable skill %s (%r) for agent %s",
+            except Exception as exc:
+                log_unrenderable_skill_once(
+                    "read_skill",
                     b.skill.id,
                     b.skill.slug,
-                    agent_id,
-                    exc_info=True,
+                    b.skill.updated_at,
+                    exc,
                 )
                 continue
             wire_attached.append(

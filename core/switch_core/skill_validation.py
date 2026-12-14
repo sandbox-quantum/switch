@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import logging
 import posixpath
@@ -11,17 +12,13 @@ from typing import Any
 
 import yaml
 
-from switch_core.skill_limits import DEFAULT_SKILL_LIMITS, get_skill_limits
+from switch_core.skill_limits import get_skill_limits
 
 _logger = logging.getLogger(__name__)
+_YAML_LOADER: Any = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
 
 SKILL_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 RESERVED_SKILL_NAMES = frozenset({"switch"})
-MAX_SKILLS = DEFAULT_SKILL_LIMITS.max_skills_per_agent
-MAX_SKILL_BYTES = DEFAULT_SKILL_LIMITS.max_skill_bytes
-MAX_SKILL_FILE_BYTES = DEFAULT_SKILL_LIMITS.max_file_bytes
-MAX_SKILL_EXTRA_FILES = DEFAULT_SKILL_LIMITS.max_extra_files
-MAX_SKILL_TOTAL_BYTES = DEFAULT_SKILL_LIMITS.max_total_bytes
 MAX_SKILL_PATH_SEGMENT_BYTES = 255
 MAX_SKILL_PATH_TOTAL_BYTES = 512
 MAX_SKILL_DESCRIPTION_CHARS = 1024
@@ -86,7 +83,23 @@ def validate_skill_name(value: str) -> str:
     return slug
 
 
+def validate_skill_title(value: str | None) -> str | None:
+    if value is None:
+        return None
+    if "\x00" in value:
+        raise ValueError("skill title must not contain NUL bytes")
+    cleaned = value.strip()
+    if not cleaned:
+        return None
+    max_chars = get_skill_limits().max_title_chars
+    if len(cleaned) > max_chars:
+        raise ValueError(f"skill title must be at most {max_chars} characters")
+    return cleaned
+
+
 def validate_skill_description(value: str) -> str:
+    if "\x00" in value:
+        raise ValueError("skill description must not contain NUL bytes")
     cleaned = value.strip()
     if len(cleaned) > MAX_SKILL_DESCRIPTION_CHARS:
         raise ValueError(
@@ -95,13 +108,27 @@ def validate_skill_description(value: str) -> str:
     return cleaned
 
 
-def validate_skill_content(value: str) -> str:
+def validate_skill_content(value: str, *, max_bytes: int | None = None) -> str:
     if "\x00" in value:
         raise ValueError("binary skill files are not supported yet")
-    limit = get_skill_limits().max_skill_bytes
+    limit = max_bytes if max_bytes is not None else get_skill_limits().max_skill_bytes
     if len(value.encode()) > limit:
         raise ValueError(f"skill content must be at most {limit} bytes")
     return value
+
+
+def is_executable_skill_file(rel_path: str) -> bool:
+    """Return True if ``rel_path`` is a runnable script extension."""
+    _, ext = posixpath.splitext(rel_path)
+    return ext.lower() in SCRIPT_SKILL_FILE_EXTENSIONS
+
+
+def _has_forbidden_unicode_char(text: str) -> bool:
+    """Return True if ``text`` contains DEL or Unicode control/format chars (Cc/Cf)."""
+    for ch in text:
+        if ord(ch) == 0x7F or unicodedata.category(ch) in ("Cc", "Cf"):
+            return True
+    return False
 
 
 def is_allowed_skill_file_name(basename: str) -> bool:
@@ -152,6 +179,11 @@ def classify_skill_file_path_issue(
             )
         if seg.startswith("."):
             return ("hidden_folder", "Names can't start with a dot (.github, .env).")
+        if _has_forbidden_unicode_char(seg):
+            return (
+                "os_invalid_name",
+                "Names can't contain hidden, directional, or control characters.",
+            )
         if _OS_INVALID_CHARS_RE.search(seg) or seg.endswith((".", " ")):
             return (
                 "os_invalid_name",
@@ -182,6 +214,7 @@ def normalize_skill_file_path(
         or rel_path.startswith("/")
         or "\\" in rel_path
         or "\x00" in rel_path
+        or _has_forbidden_unicode_char(rel_path)
     ):
         raise ValueError(f"invalid skill file path: {rel_path!r}")
     if any(seg == ".." for seg in rel_path.split("/")):
@@ -240,27 +273,36 @@ def validate_skill_files(
     *,
     enforce_allowlist: bool = True,
     allowed_existing_paths: set[str] | None = None,
+    unchanged_existing_files: dict[str, str] | None = None,
+    max_extra_files: int | None = None,
+    max_file_bytes: int | None = None,
 ) -> dict[str, str] | None:
     if value is None:
         return None
     limits = get_skill_limits()
-    if len(value) > limits.max_extra_files:
-        raise ValueError(
-            f"skill files must contain at most {limits.max_extra_files} extra files"
-        )
+    extra_cap = (
+        max_extra_files if max_extra_files is not None else limits.max_extra_files
+    )
+    file_cap = max_file_bytes if max_file_bytes is not None else limits.max_file_bytes
+    if len(value) > extra_cap:
+        raise ValueError(f"skill files must contain at most {extra_cap} extra files")
     existing = allowed_existing_paths or set()
+    unchanged = unchanged_existing_files or {}
     normalized_files: dict[str, str] = {}
     seen: dict[str, str] = {}
     for rel_path, file_content in value.items():
         if "\x00" in file_content:
             raise ValueError(f"binary skill file {rel_path!r} is not supported yet")
-        if len(file_content.encode("utf-8")) > limits.max_file_bytes:
-            raise ValueError(
-                f"skill file {rel_path!r} must be at most {limits.max_file_bytes} bytes"
-            )
         safe_path = normalize_skill_file_path(
             rel_path, allow_main=False, enforce_allowlist=False
         )
+        is_unchanged_existing = (
+            safe_path in unchanged and unchanged[safe_path] == file_content
+        )
+        if not is_unchanged_existing and len(file_content.encode("utf-8")) > file_cap:
+            raise ValueError(
+                f"skill file {rel_path!r} must be at most {file_cap} bytes"
+            )
         if enforce_allowlist and safe_path not in existing:
             normalized = normalize_skill_file_path(
                 rel_path, allow_main=False, enforce_allowlist=True
@@ -290,16 +332,143 @@ def compute_skill_bundle_sha256(content: str, files: dict[str, str] | None) -> s
     return hasher.hexdigest()
 
 
-def validate_skill_total_bytes(content: str, files: dict[str, str] | None) -> None:
+def validate_skill_total_bytes(
+    content: str,
+    files: dict[str, str] | None,
+    *,
+    max_total_bytes: int | None = None,
+) -> None:
     total = len(content.encode())
     if files:
         total += sum(len(v.encode()) for v in files.values())
-    limit = get_skill_limits().max_total_bytes
+    limit = (
+        max_total_bytes
+        if max_total_bytes is not None
+        else get_skill_limits().max_total_bytes
+    )
     if total > limit:
         raise ValueError(f"skill total size must be at most {limit} bytes")
 
 
-def _parse_frontmatter_dict(content: str) -> dict[str, object]:
+def _check_frontmatter_bounds(raw_header: str) -> None:
+    limits = get_skill_limits()
+    if len(raw_header.encode("utf-8")) > limits.max_frontmatter_bytes:
+        raise ValueError(
+            f"SKILL.md frontmatter header must be at most {limits.max_frontmatter_bytes} bytes"
+        )
+    # Fast linear pre-check for deeply nested flow collections (`[[[[...` or `{{{{...`)
+    # before PyYAML touches the input, preventing RecursionError or parser stalls.
+    depth = 0
+    in_single = False
+    in_double = False
+    escape = False
+    for line in raw_header.splitlines():
+        stripped = line.lstrip(" \t")
+        if stripped.startswith("?") and (
+            len(stripped) == 1 or stripped[1] in (" ", "\t")
+        ):
+            raise ValueError(
+                "SKILL.md frontmatter uses an unsupported complex YAML key"
+            )
+        for ch in line:
+            if escape:
+                escape = False
+                continue
+            if in_double:
+                if ch == "\\":
+                    escape = True
+                elif ch == '"':
+                    in_double = False
+                continue
+            if in_single:
+                if ch == "'":
+                    in_single = False
+                continue
+            if ch == "#":
+                break
+            if ch == '"':
+                in_double = True
+            elif ch == "'":
+                in_single = True
+            elif ch in "[{":
+                depth += 1
+                if depth > limits.max_frontmatter_depth:
+                    raise ValueError(
+                        f"SKILL.md frontmatter nesting is too deep "
+                        f"(maximum {limits.max_frontmatter_depth} levels)"
+                    )
+            elif ch in "]}" and depth > 0:
+                depth -= 1
+
+
+def _compose_and_verify_frontmatter(
+    raw_header: str, *, expected_slug: str | None = None
+) -> dict[str, str]:
+    """Parse ``raw_header`` once with CSafeLoader, enforcing size, depth, mapping shape,
+    no duplicate/complex keys, and optional ``expected_slug``. Returns top-level scalar strings."""
+    if not raw_header.strip():
+        if expected_slug is not None:
+            raise ValueError("Rendered SKILL.md frontmatter is empty")
+        return {}
+    _check_frontmatter_bounds(raw_header)
+    limits = get_skill_limits()
+    try:
+        node = yaml.compose(raw_header, Loader=_YAML_LOADER)
+    except (yaml.YAMLError, RecursionError) as exc:
+        raise ValueError(f"Invalid YAML frontmatter in SKILL.md: {exc}") from exc
+    if node is None:
+        if expected_slug is not None:
+            raise ValueError("Rendered SKILL.md frontmatter is empty")
+        return {}
+    if (
+        not isinstance(node, yaml.MappingNode)
+        or node.flow_style
+        or node.start_mark.column > 0
+    ):
+        raise ValueError("SKILL.md frontmatter must be a block-style YAML mapping")
+
+    scalars: dict[str, str] = {}
+    seen_keys: set[str] = set()
+    stack: list[tuple[yaml.Node, int]] = [(node, 1)]
+    while stack:
+        current, cur_depth = stack.pop()
+        if cur_depth > limits.max_frontmatter_depth:
+            raise ValueError(
+                f"SKILL.md frontmatter nesting is too deep "
+                f"(maximum {limits.max_frontmatter_depth} levels)"
+            )
+        if isinstance(current, yaml.MappingNode):
+            for key_node, val_node in current.value:
+                if current is node:
+                    if not isinstance(key_node, yaml.ScalarNode):
+                        raise ValueError(
+                            "SKILL.md frontmatter keys must be plain strings"
+                        )
+                    key_str = str(key_node.value)
+                    if key_str in seen_keys:
+                        raise ValueError(
+                            f"SKILL.md frontmatter has duplicate key {key_str!r}"
+                        )
+                    seen_keys.add(key_str)
+                    if (
+                        isinstance(val_node, yaml.ScalarNode)
+                        and val_node.tag == "tag:yaml.org,2002:str"
+                    ):
+                        scalars[key_str] = str(val_node.value)
+                stack.append((key_node, cur_depth + 1))
+                stack.append((val_node, cur_depth + 1))
+        elif isinstance(current, yaml.SequenceNode):
+            for item_node in current.value:
+                stack.append((item_node, cur_depth + 1))
+
+    if expected_slug is not None and scalars.get("name") != expected_slug:
+        raise ValueError(
+            f"SKILL.md frontmatter name must match skill slug {expected_slug!r}"
+        )
+    return scalars
+
+
+def _parse_frontmatter_dict(content: str) -> dict[str, str]:
     content = content.removeprefix("\ufeff")
     match = _FRONTMATTER_RE.match(content)
     if not match:
@@ -308,10 +477,9 @@ def _parse_frontmatter_dict(content: str) -> dict[str, object]:
     if not raw_header.strip():
         return {}
     try:
-        parsed = yaml.safe_load(raw_header)
-    except yaml.YAMLError:
+        return _compose_and_verify_frontmatter(raw_header)
+    except ValueError:
         return {}
-    return parsed if isinstance(parsed, dict) else {}
 
 
 def extract_frontmatter_name(content: str) -> str:
@@ -460,49 +628,6 @@ def _set_frontmatter_key_in_place(lines: list[str], key: str, value: str) -> lis
     return out
 
 
-def _verify_frontmatter_header(
-    raw_header: str, *, expected_slug: str | None = None
-) -> None:
-    """Verify `raw_header` is a clean YAML block mapping without complex or duplicate keys."""
-    if not raw_header.strip():
-        if expected_slug is not None:
-            raise ValueError("Rendered SKILL.md frontmatter is empty")
-        return
-    for line in raw_header.splitlines():
-        if line.lstrip(" \t").startswith("?") and (
-            len(line.lstrip(" \t")) == 1 or line.lstrip(" \t")[1] in (" ", "\t")
-        ):
-            raise ValueError(
-                "SKILL.md frontmatter uses an unsupported complex YAML key"
-            )
-    try:
-        node = yaml.compose(raw_header)
-    except yaml.YAMLError as exc:
-        raise ValueError(f"Invalid YAML frontmatter in SKILL.md: {exc}") from exc
-    if node is not None:
-        if not isinstance(node, yaml.MappingNode):
-            raise ValueError("SKILL.md frontmatter must be a YAML mapping")
-        seen_keys: set[str] = set()
-        for key_node, _val_node in node.value:
-            if not isinstance(key_node, yaml.ScalarNode):
-                raise ValueError("SKILL.md frontmatter keys must be plain strings")
-            key_str = str(key_node.value)
-            if key_str in seen_keys:
-                raise ValueError(f"SKILL.md frontmatter has duplicate key {key_str!r}")
-            seen_keys.add(key_str)
-    try:
-        parsed = yaml.safe_load(raw_header)
-    except yaml.YAMLError as exc:
-        raise ValueError(f"Invalid YAML frontmatter in SKILL.md: {exc}") from exc
-    if parsed is not None and not isinstance(parsed, dict):
-        raise ValueError("SKILL.md frontmatter must be a YAML mapping")
-    if expected_slug is not None:
-        if not isinstance(parsed, dict) or parsed.get("name") != expected_slug:
-            raise ValueError(
-                f"SKILL.md frontmatter name must match skill slug {expected_slug!r}"
-            )
-
-
 def render_skill_markdown(
     slug: str,
     description: str,
@@ -514,33 +639,78 @@ def render_skill_markdown(
     `slug` and whose `description` is populated, preserving any other keys,
     key order, and YAML comments in-place."""
     content = content.removeprefix("\ufeff")
-    if fallback_to_frontmatter:
-        effective_desc = description.strip() or (
-            extract_frontmatter_description(content) or slug
-        )
-    else:
-        effective_desc = description.strip()
     match = _FRONTMATTER_RE.match(content)
     if match:
         nl = match.group(1)
         raw_header = match.group(2) or ""
-        _verify_frontmatter_header(raw_header)
+        scalars = _compose_and_verify_frontmatter(raw_header)
+        existing_desc = scalars.get("description", "").strip()
+        if fallback_to_frontmatter:
+            effective_desc = description.strip() or (existing_desc or slug)
+        else:
+            effective_desc = description.strip()
+        # Fast path: header already has canonical `name` and `description`.
+        if scalars.get("name") == slug and existing_desc == effective_desc:
+            body = content[match.end() :].lstrip("\r\n")
+            if body:
+                return f"---{nl}{raw_header}{nl}---{nl}{nl}{body}"
+            return f"---{nl}{raw_header}{nl}---{nl}"
         header_lines = raw_header.splitlines() if raw_header else []
         header_lines = _set_frontmatter_key_in_place(header_lines, "name", slug)
         header_lines = _set_frontmatter_key_in_place(
             header_lines, "description", effective_desc
         )
         new_header = nl.join(header_lines)
-        _verify_frontmatter_header(new_header, expected_slug=slug)
+        _compose_and_verify_frontmatter(new_header, expected_slug=slug)
         body = content[match.end() :].lstrip("\r\n")
         if body:
             return f"---{nl}{new_header}{nl}---{nl}{nl}{body}"
         return f"---{nl}{new_header}{nl}---{nl}"
+    effective_desc = description.strip() or (slug if fallback_to_frontmatter else "")
     header = f"name: {_yaml_scalar(slug)}\ndescription: {_yaml_scalar(effective_desc)}"
-    _verify_frontmatter_header(header, expected_slug=slug)
+    _compose_and_verify_frontmatter(header, expected_slug=slug)
     body_clean = content.lstrip("\r\n")
     return (
         f"---\n{header}\n---\n\n{body_clean}" if body_clean else f"---\n{header}\n---\n"
+    )
+
+
+@functools.lru_cache(maxsize=2048)
+def _render_skill_markdown_cached_inner(
+    slug: str, description: str, content_sha256: str, content: str
+) -> str:
+    del content_sha256  # cache key only
+    return render_skill_markdown(slug, description, content)
+
+
+def render_skill_markdown_cached(
+    slug: str, description: str, content: str, *, content_sha256: str | None = None
+) -> str:
+    """Cached variant of ``render_skill_markdown`` for delivery and read paths."""
+    digest = content_sha256 or hashlib.sha256(content.encode("utf-8")).hexdigest()
+    return _render_skill_markdown_cached_inner(slug, description, digest, content)
+
+
+_LOGGED_BAD_SKILLS: set[tuple[str, str]] = set()
+_MAX_LOGGED_BAD_SKILLS = 4096
+
+
+def log_unrenderable_skill_once(
+    where: str, skill_id: str, slug: str, revision_key: object, exc: BaseException
+) -> None:
+    """Log one line (no skill text, no traceback) at most once per skill revision."""
+    key = (where, f"{skill_id}:{revision_key}")
+    if key in _LOGGED_BAD_SKILLS:
+        return
+    if len(_LOGGED_BAD_SKILLS) >= _MAX_LOGGED_BAD_SKILLS:
+        _LOGGED_BAD_SKILLS.clear()
+    _LOGGED_BAD_SKILLS.add(key)
+    _logger.warning(
+        "Skipping unrenderable skill in %s (skill_id=%s slug=%s error=%s)",
+        where,
+        skill_id,
+        slug,
+        type(exc).__name__,
     )
 
 

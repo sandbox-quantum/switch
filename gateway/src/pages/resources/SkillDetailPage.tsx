@@ -10,7 +10,6 @@ import {
   DialogContent,
   DialogTitle,
   Divider,
-  Link,
   Stack,
   TextField,
   Typography,
@@ -35,14 +34,23 @@ import SkillFilesEditor, {
   webRowsFromFilesMap,
 } from "./SkillFilesEditor";
 import {
-  MAX_SKILL_BYTES,
   formatSkillApiError,
+  formatSkillBytes,
   utf8ByteLength,
 } from "./skillFiles";
+import { useSkillLimits } from "./useSkillLimits";
+
+function filesMapsEqual(a: Record<string, string>, b: Record<string, string>): boolean {
+  const keysA = Object.keys(a);
+  const keysB = Object.keys(b);
+  if (keysA.length !== keysB.length) return false;
+  return keysA.every((k) => Object.prototype.hasOwnProperty.call(b, k) && a[k] === b[k]);
+}
 
 export default function SkillDetailPage() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
+  const limits = useSkillLimits();
   const [skill, setSkill] = useState<SkillDetail | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -88,10 +96,21 @@ export default function SkillDetailPage() {
   const nameError = validateSkillNameInput(slug);
   const descriptionError = validateSkillDescriptionInput(description);
   const mainBytes = utf8ByteLength(content);
-  const mainTooBig = mainBytes > MAX_SKILL_BYTES;
-  const filesHaveErrors = hasWebCompanionFileErrors(fileRows, content);
+  const contentUnchanged = skill !== null && content === skill.content;
+  const mainTooBig = !contentUnchanged && mainBytes > limits.maxSkillBytes;
+  const filesHaveErrors = hasWebCompanionFileErrors(fileRows, content, limits, skill?.files);
   const formValid =
     !nameError && !descriptionError && Boolean(content.trim()) && !mainTooBig && !filesHaveErrors;
+  const hasNetChanges =
+    skill !== null &&
+    (title !== skill.title ||
+      slug !== skill.slug ||
+      description !== skill.description ||
+      content !== skill.content ||
+      !filesMapsEqual(webFilesMapFromRows(fileRows), skill.files ?? {}));
+  useEffect(() => {
+    setDirty(hasNetChanges);
+  }, [hasNetChanges]);
 
   const handleSlugChange = (next: string) => {
     setSlug(next);
@@ -257,21 +276,14 @@ export default function SkillDetailPage() {
         />
         <Typography variant="caption" sx={{ color: "text.secondary" }}>
           Private skill · Updated {formatDateTime(skill.updated_at)}
-          {skill.source_url && (
-            <>
-              {" "}
-              · Imported from{" "}
-              <Link href={skill.source_url} target="_blank" rel="noreferrer" underline="hover">
-                {skill.source_url.replace(/^https?:\/\//, "")}
-              </Link>
-              {skill.imported_at ? ` on ${new Date(skill.imported_at).toLocaleDateString()}` : ""}
-            </>
-          )}
         </Typography>
       </Box>
 
       <form onSubmit={handleSave}>
         <Stack spacing={2.5}>
+          {skill.delivery_warning && (
+            <Alert severity="warning">{skill.delivery_warning}</Alert>
+          )}
           {saveError && <Alert severity="error">{saveError}</Alert>}
           <Stack direction={{ xs: "column", sm: "row" }} spacing={2}>
             <TextField
@@ -312,8 +324,8 @@ export default function SkillDetailPage() {
             error={mainTooBig}
             helperText={
               mainTooBig
-                ? `SKILL.md is ${Math.ceil(mainBytes / 1024)} KB. It can be up to 64 KB: move some detail into another file.`
-                : "Up to 64 KB."
+                ? `SKILL.md is ${formatSkillBytes(mainBytes)}. It can be up to ${formatSkillBytes(limits.maxSkillBytes)}: move some detail into another file.`
+                : `Up to ${formatSkillBytes(limits.maxSkillBytes)}.`
             }
             multiline
             minRows={14}
@@ -324,10 +336,11 @@ export default function SkillDetailPage() {
           <SkillFilesEditor
             rows={fileRows}
             mainContent={content}
+            limits={limits}
+            unchangedFiles={skill.files}
             disabled={saving}
             onChange={(next) => {
               setFileRows(next);
-              setDirty(true);
               setSaved(false);
             }}
           />
@@ -459,7 +472,6 @@ export default function SkillDetailPage() {
             id: skill.id,
             title: skill.title,
             slug: skill.slug,
-            sourceUrl: skill.source_url,
           }}
           onClose={() => setReimportOpen(false)}
           onReimported={() => {

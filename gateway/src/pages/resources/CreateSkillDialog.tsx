@@ -24,10 +24,11 @@ import SkillFilesEditor, {
   webFilesMapFromRows,
 } from "./SkillFilesEditor";
 import {
-  MAX_SKILL_BYTES,
   formatSkillApiError,
+  formatSkillBytes,
   utf8ByteLength,
 } from "./skillFiles";
+import { useSkillLimits } from "./useSkillLimits";
 
 interface Props {
   open: boolean;
@@ -36,6 +37,7 @@ interface Props {
 }
 
 export default function CreateSkillDialog({ open, onClose, onCreated }: Props) {
+  const limits = useSkillLimits(open);
   const [title, setTitle] = useState("");
   const [slug, setSlug] = useState("");
   const [slugTouched, setSlugTouched] = useState(false);
@@ -50,8 +52,8 @@ export default function CreateSkillDialog({ open, onClose, onCreated }: Props) {
   const descriptionError =
     description || descTouched ? validateSkillDescriptionInput(description) : null;
   const mainBytes = utf8ByteLength(content);
-  const mainTooBig = mainBytes > MAX_SKILL_BYTES;
-  const filesHaveErrors = hasWebCompanionFileErrors(fileRows, content);
+  const mainTooBig = mainBytes > limits.maxSkillBytes;
+  const filesHaveErrors = hasWebCompanionFileErrors(fileRows, content, limits);
   const formValid =
     !validateSkillNameInput(slug) &&
     !validateSkillDescriptionInput(description) &&
@@ -202,8 +204,8 @@ export default function CreateSkillDialog({ open, onClose, onCreated }: Props) {
             error={mainTooBig}
             helperText={
               mainTooBig
-                ? `SKILL.md is ${Math.ceil(mainBytes / 1024)} KB. It can be up to 64 KB: move some detail into another file.`
-                : "Up to 64 KB."
+                ? `SKILL.md is ${formatSkillBytes(mainBytes)}. It can be up to ${formatSkillBytes(limits.maxSkillBytes)}: move some detail into another file.`
+                : `Up to ${formatSkillBytes(limits.maxSkillBytes)}.`
             }
             placeholder={
               "# Release checklist\n\n1. Check CI is green on main.\n2. Tag the release and post the summary."
@@ -217,6 +219,7 @@ export default function CreateSkillDialog({ open, onClose, onCreated }: Props) {
           <SkillFilesEditor
             rows={fileRows}
             mainContent={content}
+            limits={limits}
             disabled={submitting}
             onChange={setFileRows}
           />

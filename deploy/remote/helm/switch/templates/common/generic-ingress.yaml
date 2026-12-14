@@ -17,7 +17,7 @@ metadata:
   name: {{ include "switch.fullname" . }}-web
   labels:
     {{- include "switch.labels" . | nindent 4 }}
-  {{- $ann := dict "nginx.ingress.kubernetes.io/proxy-body-size" "26m" }}
+  {{- $ann := dict "nginx.ingress.kubernetes.io/proxy-body-size" (include "switch.skillsProxyBodySize" .) }}
   {{- if .Values.ingress.streamingAnnotations }}
   {{- $ann = merge $ann (dict
       "nginx.ingress.kubernetes.io/proxy-read-timeout" "3600"

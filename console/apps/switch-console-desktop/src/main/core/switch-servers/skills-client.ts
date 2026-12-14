@@ -1,4 +1,3 @@
-import { readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 import {
   DEFAULT_SKILL_LIMITS,
@@ -19,7 +18,7 @@ import type {
 } from '@shared/core/switch-servers/skills';
 import type { SwitchServer } from '@shared/core/switch-servers/switch-servers';
 import { gatewayFetch } from './gateway-client';
-import { readSkillFolderSafe } from './skill-folder-reader';
+import { readRegularFileNoFollow, readSkillFolderSafe } from './skill-folder-reader';
 import { confineUserSkillPath } from './skill-fs-picker';
 
 type SkillSummaryJson = {
@@ -31,9 +30,9 @@ type SkillSummaryJson = {
   owner_name?: string | null;
   attached_agents_count?: number;
   file_count?: number;
-  source_url?: string | null;
   source_kind?: string | null;
   imported_at?: string | null;
+  delivery_warning?: string | null;
   created_at: string;
   updated_at: string;
 };
@@ -67,9 +66,8 @@ type ImportConfirmationJson = {
   existing_skill_id?: string | null;
   title: string;
   description: string;
-  source_url?: string | null;
   source_kind: string;
-  files: { path: string; size_bytes: number }[];
+  files: { path: string; size_bytes: number; runnable?: boolean }[];
   total_size_bytes: number;
   skipped_files?: { path: string; reason: string }[];
 };
@@ -80,11 +78,10 @@ type ReimportConfirmationJson = {
   skill_id: string;
   slug: string;
   title: string;
-  source_url?: string | null;
   source_kind: string;
   file_count: number;
   total_size_bytes: number;
-  files: { path: string; size_bytes: number }[];
+  files: { path: string; size_bytes: number; runnable?: boolean }[];
   diff: { changed: number; added: number; removed: number };
   skipped_files?: { path: string; reason: string }[];
   renamed_from?: string | null;
@@ -114,9 +111,9 @@ function mapSummary(r: SkillSummaryJson): LibrarySkillSummary {
     ownerName: r.owner_name ?? null,
     attachedAgentsCount: r.attached_agents_count ?? 0,
     fileCount: r.file_count ?? 1,
-    sourceUrl: r.source_url ?? null,
     sourceKind: r.source_kind ?? null,
     importedAt: r.imported_at ?? null,
+    deliveryWarning: r.delivery_warning ?? null,
     createdAt: r.created_at,
     updatedAt: r.updated_at,
   };
@@ -146,9 +143,12 @@ function mapImportConfirmation(r: ImportConfirmationJson): SkillImportConfirmati
     existingSkillId: r.existing_skill_id ?? null,
     title: r.title,
     description: r.description,
-    sourceUrl: r.source_url ?? null,
     sourceKind: r.source_kind,
-    files: r.files.map((f) => ({ path: f.path, sizeBytes: f.size_bytes })),
+    files: r.files.map((f) => ({
+      path: f.path,
+      sizeBytes: f.size_bytes,
+      runnable: f.runnable === true,
+    })),
     totalSizeBytes: r.total_size_bytes,
     skippedFiles: r.skipped_files ?? [],
   };
@@ -161,11 +161,14 @@ function mapReimportConfirmation(r: ReimportConfirmationJson): SkillReimportConf
     skillId: r.skill_id,
     slug: r.slug,
     title: r.title,
-    sourceUrl: r.source_url ?? null,
     sourceKind: r.source_kind,
     fileCount: r.file_count,
     totalSizeBytes: r.total_size_bytes,
-    files: r.files.map((f) => ({ path: f.path, sizeBytes: f.size_bytes })),
+    files: r.files.map((f) => ({
+      path: f.path,
+      sizeBytes: f.size_bytes,
+      runnable: f.runnable === true,
+    })),
     diff: r.diff,
     skippedFiles: r.skipped_files ?? [],
     renamedFrom: r.renamed_from ?? null,
@@ -272,13 +275,12 @@ async function buildImportFormData(
       kind: 'zip',
       allowPickedZip: true,
     });
-    const st = await stat(confinedZip);
-    if (st.size > limits.uploadMaxBytes) {
+    const raw = await readRegularFileNoFollow(confinedZip);
+    if (raw.length > limits.uploadMaxBytes) {
       throw new Error(
-        `That zip is too big to upload (more than ${formatSkillBytes(limits.uploadMaxBytes)}, or more than 5,000 files).`
+        `That zip is too big to upload (more than ${formatSkillBytes(limits.uploadMaxBytes)}).`
       );
     }
-    const raw = await readFile(confinedZip);
     const filename = path.basename(confinedZip);
     form.append('file', new Blob([new Uint8Array(raw)], { type: 'application/zip' }), filename);
     return form;

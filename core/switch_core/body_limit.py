@@ -28,7 +28,7 @@ from starlette.datastructures import UploadFile
 from starlette.exceptions import HTTPException
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from switch_core.skill_limits import DEFAULT_SKILL_LIMITS, get_skill_limits
+from switch_core.skill_limits import get_skill_limits
 
 logger = logging.getLogger(__name__)
 
@@ -41,7 +41,6 @@ _SKILL_IMPORT_ROUTES = (
     re.compile(r"^/gateway/skills/import$"),
     re.compile(r"^/gateway/skills/[^/]+/reimport$"),
 )
-SKILL_IMPORT_BODY_MAX_BYTES = DEFAULT_SKILL_LIMITS.import_body_max_bytes
 # Controllers read refusals from the management error envelope; everything
 # else on this app reads FastAPI's `detail`.
 _MANAGEMENT_PREFIX = "/v1/management/"

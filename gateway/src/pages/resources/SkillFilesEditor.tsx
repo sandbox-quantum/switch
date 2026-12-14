@@ -3,6 +3,7 @@ import {
   Alert,
   Box,
   Button,
+  Chip,
   IconButton,
   Menu,
   MenuItem,
@@ -14,12 +15,11 @@ import {
 import { useRef, useState } from "react";
 import { MONO_SX } from "../../theme/format";
 import {
-  MAX_SKILL_EXTRA_FILES,
-  MAX_SKILL_TOTAL_BYTES,
-  SCRIPT_SKILL_FILE_EXTENSIONS,
+  DEFAULT_SKILL_LIMITS,
   formatSkillBytes,
-  getFileExtension,
   isAllowedSkillFileName,
+  isExecutableSkillFile,
+  type SkillLimits,
   utf8ByteLength,
   validateCompanionFilePath,
 } from "./skillFiles";
@@ -79,16 +79,26 @@ export function webFilesMapFromRows(rows: readonly EditableCompanionFile[]): Rec
 export function hasWebCompanionFileErrors(
   rows: readonly EditableCompanionFile[],
   mainContent: string,
+  limits: SkillLimits = DEFAULT_SKILL_LIMITS,
+  unchangedFiles?: Record<string, string>,
 ): boolean {
   const active = rows.filter((r) => !r.removed);
-  if (active.length > MAX_SKILL_EXTRA_FILES) return true;
+  if (active.length > limits.maxExtraFiles) return true;
   const totalBytes =
     utf8ByteLength(mainContent) + active.reduce((sum, r) => sum + utf8ByteLength(r.content), 0);
-  if (totalBytes > MAX_SKILL_TOTAL_BYTES) return true;
+  const allUnchanged =
+    unchangedFiles !== undefined &&
+    active.length === Object.keys(unchangedFiles).length &&
+    active.every((r) => unchangedFiles[r.path.trim()] === r.content);
+  if (!allUnchanged && totalBytes > limits.maxTotalBytes) return true;
   for (const row of active) {
+    const trimmed = row.path.trim();
     const others = active.filter((r) => r.id !== row.id).map((r) => r.path.trim());
-    const allowExistingPath = Boolean(row.existingPath && row.path.trim() === row.existingPath);
+    const allowExistingPath = Boolean(row.existingPath && trimmed === row.existingPath);
     if (validateCompanionFilePath(row.path, others, { allowExistingPath }) !== null) return true;
+    const isUnchangedExisting =
+      unchangedFiles !== undefined && unchangedFiles[trimmed] === row.content;
+    if (!isUnchangedExisting && utf8ByteLength(row.content) > limits.maxFileBytes) return true;
   }
   return false;
 }
@@ -96,11 +106,20 @@ export function hasWebCompanionFileErrors(
 interface Props {
   rows: EditableCompanionFile[];
   mainContent: string;
+  limits?: SkillLimits;
+  unchangedFiles?: Record<string, string>;
   disabled?: boolean;
   onChange: (next: EditableCompanionFile[]) => void;
 }
 
-export default function SkillFilesEditor({ rows, mainContent, disabled, onChange }: Props) {
+export default function SkillFilesEditor({
+  rows,
+  mainContent,
+  limits = DEFAULT_SKILL_LIMITS,
+  unchangedFiles,
+  disabled,
+  onChange,
+}: Props) {
   const [openIds, setOpenIds] = useState<Set<string>>(
     () => new Set(rows.filter((r) => r.isNew).map((r) => r.id)),
   );
@@ -117,9 +136,13 @@ export default function SkillFilesEditor({ rows, mainContent, disabled, onChange
   const activeCount = activeRows.length;
   const totalBytes =
     utf8ByteLength(mainContent) + activeRows.reduce((sum, r) => sum + utf8ByteLength(r.content), 0);
-  const isNearLimit = activeCount >= 16 || totalBytes >= 205 * 1024;
-  const isFull = activeCount >= MAX_SKILL_EXTRA_FILES || totalBytes >= MAX_SKILL_TOTAL_BYTES;
-  const fullTooltip = `${activeCount} of ${MAX_SKILL_EXTRA_FILES} · ${formatSkillBytes(totalBytes)} of 256 KB in total. Remove a file to add another.`;
+  const totalCapLabel = formatSkillBytes(limits.maxTotalBytes);
+  const fileCapLabel = formatSkillBytes(limits.maxFileBytes);
+  const isNearLimit =
+    (limits.maxExtraFiles > 0 && activeCount >= Math.floor(limits.maxExtraFiles * 0.8)) ||
+    totalBytes >= Math.floor(limits.maxTotalBytes * 0.8);
+  const isFull = activeCount >= limits.maxExtraFiles || totalBytes >= limits.maxTotalBytes;
+  const fullTooltip = `${activeCount} of ${limits.maxExtraFiles} · ${formatSkillBytes(totalBytes)} of ${totalCapLabel} in total. Remove a file to add another.`;
 
   const toggleOpen = (id: string) => {
     setOpenIds((prev) => {
@@ -192,9 +215,10 @@ export default function SkillFilesEditor({ rows, mainContent, disabled, onChange
         continue;
       }
       if (!isAllowedSkillFileName(name)) {
-        const ext = getFileExtension(name);
-        const extra = SCRIPT_SKILL_FILE_EXTENSIONS.has(ext) ? " Scripts can't be added yet." : "";
-        refused.push({ name, reason: `skills can only hold text files.${extra}` });
+        refused.push({
+          name,
+          reason: "skills can only hold text and script files (.md, .txt, .json, .yaml, .sh, .py, .js, .ps1).",
+        });
         continue;
       }
       const buf = await file.arrayBuffer();
@@ -216,15 +240,22 @@ export default function SkillFilesEditor({ rows, mainContent, disabled, onChange
         clashes.push({ name, content: text, existingId: existing.id });
         continue;
       }
-      if (currentCount >= MAX_SKILL_EXTRA_FILES) {
-        refused.push({ name, reason: "the skill already has 20 files." });
+      if (currentCount >= limits.maxExtraFiles) {
+        refused.push({ name, reason: `the skill already has ${limits.maxExtraFiles} files.` });
         continue;
       }
       const byteLen = utf8ByteLength(text);
-      if (currentBytes + byteLen > MAX_SKILL_TOTAL_BYTES) {
+      if (byteLen > limits.maxFileBytes) {
         refused.push({
           name,
-          reason: `${formatSkillBytes(byteLen)} would take the skill over 256 KB.`,
+          reason: `${formatSkillBytes(byteLen)} is over the ${fileCapLabel} per-file limit.`,
+        });
+        continue;
+      }
+      if (currentBytes + byteLen > limits.maxTotalBytes) {
+        refused.push({
+          name,
+          reason: `${formatSkillBytes(byteLen)} would take the skill over ${totalCapLabel}.`,
         });
         continue;
       }
@@ -298,7 +329,7 @@ export default function SkillFilesEditor({ rows, mainContent, disabled, onChange
         >
           {isFull
             ? fullTooltip
-            : `Other files the agent can read when it needs them. ${activeCount} of ${MAX_SKILL_EXTRA_FILES} · ${formatSkillBytes(totalBytes)} of 256 KB in total`}
+            : `Other files the agent can read when it needs them. ${activeCount} of ${limits.maxExtraFiles} · ${formatSkillBytes(totalBytes)} of ${totalCapLabel} in total`}
         </Typography>
       )}
 
@@ -449,6 +480,15 @@ export default function SkillFilesEditor({ rows, mainContent, disabled, onChange
                         {row.path || "(unnamed file)"}
                       </Typography>
                     )}
+                    {!isRenaming && !row.removed && isExecutableSkillFile(row.path) && (
+                      <Chip
+                        label="Runnable"
+                        size="small"
+                        color="warning"
+                        variant="outlined"
+                        sx={{ ml: 1, height: 18, fontSize: "0.68rem" }}
+                      />
+                    )}
                   </Box>
 
                   {row.removed ? (
@@ -531,7 +571,7 @@ export default function SkillFilesEditor({ rows, mainContent, disabled, onChange
 
                 {isRenaming && !pathErr && (
                   <Typography variant="caption" sx={{ display: "block", px: 5.5, pb: 1, color: "text.secondary" }}>
-                    Use &quot;/&quot; for folders. Text files only, such as .md, .txt, .json, .yaml or .csv.
+                    Use &quot;/&quot; for folders. Text and script files, such as .md, .txt, .json, .yaml, .sh or .py.
                   </Typography>
                 )}
                 {pathErr && (
@@ -539,6 +579,14 @@ export default function SkillFilesEditor({ rows, mainContent, disabled, onChange
                     {pathErr}
                   </Typography>
                 )}
+                {!row.removed &&
+                  !(unchangedFiles !== undefined && unchangedFiles[row.path.trim()] === row.content) &&
+                  utf8ByteLength(row.content) > limits.maxFileBytes && (
+                    <Typography variant="caption" color="error" sx={{ display: "block", px: 5.5, pb: 1 }}>
+                      This file is {formatSkillBytes(utf8ByteLength(row.content))}. Companion files
+                      can be up to {fileCapLabel}.
+                    </Typography>
+                  )}
 
                 {isOpen && (
                   <Box sx={{ px: 2, pb: 2 }}>
@@ -569,7 +617,6 @@ export default function SkillFilesEditor({ rows, mainContent, disabled, onChange
       <Menu
         open={Boolean(menuAnchor)}
         anchorEl={menuAnchor?.el}
-        disableRestoreFocus
         disableEnforceFocus
         onClose={() => setMenuAnchor(null)}
       >

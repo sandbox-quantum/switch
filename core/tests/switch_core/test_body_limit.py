@@ -25,6 +25,7 @@ from switch_core.config import (
     deprecated_env_names,
 )
 from switch_core.keys import Keyring
+from switch_core.skill_limits import DEFAULT_SKILL_LIMITS
 from switch_core.trust.client import NullTrustClient
 from tests.db_buffer import QuietRooms
 
@@ -178,6 +179,7 @@ class _Config:
     agent_open_limit = 8
     request_max_bytes = REQUEST_CAP
     upload_max_bytes = UPLOAD_CAP
+    skill_limits = DEFAULT_SKILL_LIMITS
     keyring = Keyring.parse("test:" + "x" * 40, legacy_secret=None)
     oauth_issuer_url = None
     oauth_audience = None

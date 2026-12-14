@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import io
+import time
 import zipfile
 from collections.abc import AsyncIterator
 from types import SimpleNamespace
@@ -55,8 +56,6 @@ from switch_core.gateway.skills import (
     update_skill,
 )
 from switch_core.management.schemas import (
-    MAX_SKILL_EXTRA_FILES,
-    MAX_SKILL_TOTAL_BYTES,
     DefinitionV1,
     SkillV1,
     assignment_entry,
@@ -66,12 +65,15 @@ from switch_core.organization_directory import LocalDirectory
 from switch_core.skill_limits import DEFAULT_SKILL_LIMITS, SkillLimits, set_skill_limits
 from switch_core.skill_validation import (
     MAX_SKILL_DESCRIPTION_CHARS,
-    MAX_SKILLS,
     render_skill_markdown,
 )
 from switch_core.tenant_context import tenant_scope
 from tests.switch_core.gateway.agent_route_harness import add_agent, add_user
 from tests.switch_core.test_config_teams_app import _config
+
+MAX_SKILL_EXTRA_FILES = DEFAULT_SKILL_LIMITS.max_extra_files
+MAX_SKILL_TOTAL_BYTES = DEFAULT_SKILL_LIMITS.max_total_bytes
+MAX_SKILLS = DEFAULT_SKILL_LIMITS.max_skills_per_agent
 
 _SKILL_STORE = SkillStore()
 _AGENT_STORE = AgentStore()
@@ -1394,3 +1396,193 @@ class TestSkillsPhase2RealApp:
                     files={"file": ("s.zip", z, "application/zip")},
                 )
             ).status_code == 404
+
+    async def test_header_dos_deep_nesting_title_unicode_and_delivery_warning(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        async with session_factory() as session:
+            alice = await add_user(session, name="alice-hardening")
+            agent = await add_agent(session, name="hardening-bot", owner_id=alice.id)
+            await session.commit()
+
+        async with _gateway_client(session_factory, user_ref=[alice]) as client:
+            # B1: large YAML header (>8 KiB) refused fast with 422
+            big_header = (
+                "---\nname: big-hdr\nitems:\n" + ("- x\n" * 3000) + "---\n# Big\n"
+            )
+            t0 = time.monotonic()
+            r_big = await client.post(
+                "/gateway/skills", json={"slug": "big-hdr", "content": big_header}
+            )
+            assert r_big.status_code == 422
+            assert time.monotonic() - t0 < 0.5
+
+            # S2: deeply nested header refused with 422 (no RecursionError 500)
+            deep = (
+                "---\nname: deep-hdr\nk: "
+                + ("[" * 500)
+                + "1"
+                + ("]" * 500)
+                + "\n---\n# D\n"
+            )
+            r_deep = await client.post(
+                "/gateway/skills", json={"slug": "deep-hdr", "content": deep}
+            )
+            assert r_deep.status_code == 422
+
+            # Title: NUL and >200 chars refused with 422
+            assert (
+                await client.post(
+                    "/gateway/skills",
+                    json={
+                        "slug": "bad-title-1",
+                        "title": "a\x00b",
+                        "content": "# Hi\n",
+                    },
+                )
+            ).status_code == 422
+            assert (
+                await client.post(
+                    "/gateway/skills",
+                    json={
+                        "slug": "bad-title-2",
+                        "title": "x" * 201,
+                        "content": "# Hi\n",
+                    },
+                )
+            ).status_code == 422
+
+            # S4: Unicode bidi/invisible/DEL refused
+            for bad_name in ("notes\u202etxt.sh", "a\u200bb.sh", "a\x7fb.sh"):
+                r_uni = await client.post(
+                    "/gateway/skills",
+                    json={
+                        "slug": "uni-bad",
+                        "content": "# Hi\n",
+                        "files": {bad_name: "echo hi\n"},
+                    },
+                )
+                assert r_uni.status_code == 422, bad_name
+
+            # Import preview marks runnable files and omits source_url
+            z = _zip_bytes(
+                [
+                    ("SKILL.md", "---\nname: run-prev\ndescription: Run\n---\n# Run\n"),
+                    ("scripts/go.sh", "#!/bin/sh\necho ok\n"),
+                    ("notes.md", "hi\n"),
+                ]
+            )
+            r_prev = await client.post(
+                "/gateway/skills/import",
+                data={"preview": "true"},
+                files={"file": ("run.zip", z, "application/zip")},
+            )
+            assert r_prev.status_code == 200
+            prev_body = r_prev.json()
+            assert "source_url" not in prev_body
+            by_path = {f["path"]: f for f in prev_body["files"]}
+            assert by_path["scripts/go.sh"]["runnable"] is True
+            assert by_path["notes.md"]["runnable"] is False
+
+        # Legacy unrenderable row: delivery skips with one-line log (no skill text),
+        # and list/detail expose delivery_warning.
+        secret_marker = "SUPER_SECRET_SKILL_BODY_MARKER_999"
+        async with session_factory() as session:
+            bad_skill = Skill(
+                tenant_id=require_tenant_id(),
+                slug="legacy-bad-hdr",
+                title="Legacy Bad",
+                description="Old",
+                owner_id=alice.id,
+            )
+            created_bad = await _SKILL_STORE.create_with_files(
+                session,
+                bad_skill,
+                content=f"---\n{{name: {secret_marker}}}\n---\n# {secret_marker}\n",
+                files={},
+            )
+            await session.commit()
+            await attach_skill_to_agent(
+                agent.id,
+                created_bad.skill.id,
+                alice,
+                session,
+                _AGENT_STORE,
+                _SKILL_STORE,
+            )
+
+        caplog.clear()
+        init_operations_protocol(
+            SimpleNamespace(
+                session_factory=session_factory,
+                config=SimpleNamespace(feature_flags={"skills": True}),
+            )  # type: ignore[arg-type]
+        )
+        with call_context(
+            CallContext(agent_id=agent.id, session_key=None, session=None)
+        ):
+            with pytest.raises(ValueError, match="not attached"):
+                await read_skill("legacy-bad-hdr")
+        assert secret_marker not in caplog.text
+
+        async with _gateway_client(session_factory, user_ref=[alice]) as client:
+            r_list = await client.get("/gateway/skills")
+            assert r_list.status_code == 200
+            listed = next(s for s in r_list.json() if s["slug"] == "legacy-bad-hdr")
+            assert "source_url" not in listed
+            assert listed["delivery_warning"]
+            r_det = await client.get(f"/gateway/skills/{created_bad.skill.id}")
+            assert r_det.status_code == 200
+            assert r_det.json()["delivery_warning"]
+
+    async def test_concurrent_attach_respects_per_agent_limit(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        async with session_factory() as session:
+            alice = await add_user(session, name="alice-race")
+            agent = await add_agent(session, name="race-bot", owner_id=alice.id)
+            await session.commit()
+
+        prev = SkillLimits()
+        set_skill_limits(SkillLimits(max_skills_per_agent=2))
+        try:
+            async with _gateway_client(session_factory, user_ref=[alice]) as client:
+                ids: list[str] = []
+                for i in range(4):
+                    r = await client.post(
+                        "/gateway/skills",
+                        json={"slug": f"race-sk-{i}", "content": f"# Skill {i}\n"},
+                    )
+                    assert r.status_code == 201
+                    ids.append(r.json()["id"])
+
+                async def _attach(sid: str) -> int:
+                    resp = await client.post(f"/gateway/agents/{agent.id}/skills/{sid}")
+                    return resp.status_code
+
+                codes = await asyncio.gather(*(_attach(sid) for sid in ids))
+                assert all(c in {201, 422, 409} for c in codes), codes
+                assert codes.count(201) <= 2
+
+                r_after = await client.get(f"/gateway/agents/{agent.id}/skills")
+                assert r_after.status_code == 200
+                assert len(r_after.json()) <= 2
+        finally:
+            set_skill_limits(prev)
+
+    def test_skill_limits_cross_validation(self) -> None:
+        SkillLimits().validate(request_max_bytes=4 * 1024 * 1024)
+        with pytest.raises(ValueError, match="SKILL_MAX_FILE_BYTES"):
+            SkillLimits(
+                max_file_bytes=512 * 1024, max_total_bytes=256 * 1024
+            ).validate()
+        with pytest.raises(ValueError, match="SKILL_MAX_TOTAL_BYTES"):
+            SkillLimits(
+                max_total_bytes=30 * 1024 * 1024, upload_max_bytes=25 * 1024 * 1024
+            ).validate()
+        with pytest.raises(ValueError, match="REQUEST_MAX_BYTES"):
+            SkillLimits(max_total_bytes=4 * 1024 * 1024).validate(
+                request_max_bytes=4 * 1024 * 1024
+            )

@@ -14,8 +14,6 @@ import pytest
 
 from switch_core import skill_import
 from switch_core.skill_import import (
-    MAX_IMPORT_ARCHIVE_MEMBERS,
-    MAX_IMPORT_DECOMPRESSED_BYTES,
     SkillImportError,
     extract_folder_upload,
     import_from_zip,
@@ -32,6 +30,9 @@ from switch_core.skill_validation import (
     validate_skill_files,
     validate_skill_total_bytes,
 )
+
+MAX_IMPORT_ARCHIVE_MEMBERS = DEFAULT_SKILL_LIMITS.max_import_archive_members
+MAX_IMPORT_DECOMPRESSED_BYTES = DEFAULT_SKILL_LIMITS.max_import_decompressed_bytes
 
 
 def _make_zip(entries: list[tuple[str, bytes | str]]) -> bytes:
@@ -262,6 +263,27 @@ async def test_zip_eocd_member_count_refused_before_zipfile_open(
     assert exc.value.error_code == "archive_too_large"
     assert not called_zipfile
 
+    # Forged EOCD claiming 1 entry while central directory actually has 5,005 records
+    cd_record = (
+        b"PK\x01\x02" + b"\x00" * 42
+    )  # 46-byte record with 0-len name/extra/comment
+    cd = cd_record * 5_005
+    forged_eocd = struct.pack(
+        "<4sHHHHIIH",
+        b"PK\x05\x06",
+        0,
+        0,
+        1,
+        1,  # lied!
+        len(cd),
+        0,  # cd starts at offset 0
+        0,
+    )
+    with pytest.raises(SkillImportError) as exc2:
+        await import_from_zip(cd + forged_eocd)
+    assert exc2.value.error_code == "archive_too_large"
+    assert not called_zipfile
+
 
 @pytest.mark.asyncio
 async def test_import_slot_limit_holds_when_caller_cancels(
@@ -271,23 +293,21 @@ async def test_import_slot_limit_holds_when_caller_cancels(
     release = threading.Event()
     active_count = 0
     lock = threading.Lock()
+    max_slots = DEFAULT_SKILL_LIMITS.max_concurrent_imports
 
-    def _slow_unpack(raw_bytes: bytes, *, fallback_name: str = "x") -> object:
+    def _slow_unpack(stream: object, *, fallback_name: str = "x") -> object:
         nonlocal active_count
         with lock:
             active_count += 1
-            if active_count == skill_import.MAX_CONCURRENT_IMPORTS:
+            if active_count == max_slots:
                 started.set()
         release.wait(timeout=5)
         with lock:
             active_count -= 1
         return extract_folder_upload([("SKILL.md", SKILL_MD.encode())])
 
-    monkeypatch.setattr(skill_import, "_unpack_zip_sync", _slow_unpack)
-    tasks = [
-        asyncio.create_task(import_from_zip(b"pk"))
-        for _ in range(skill_import.MAX_CONCURRENT_IMPORTS)
-    ]
+    monkeypatch.setattr(skill_import, "_unpack_zip_stream_sync", _slow_unpack)
+    tasks = [asyncio.create_task(import_from_zip(b"pk")) for _ in range(max_slots)]
     try:
         await asyncio.to_thread(started.wait, 5.0)
         assert started.is_set()

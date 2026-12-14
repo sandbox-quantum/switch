@@ -20,9 +20,9 @@ export type LibrarySkillSummary = {
   ownerName: string | null;
   attachedAgentsCount: number;
   fileCount: number;
-  sourceUrl: string | null;
   sourceKind: string | null;
   importedAt: string | null;
+  deliveryWarning?: string | null;
   createdAt: string;
   updatedAt: string;
 };
@@ -52,6 +52,7 @@ export type SkillImportSkippedFile = {
 export type SkillImportPreviewFile = {
   path: string;
   sizeBytes: number;
+  runnable?: boolean;
 };
 
 export type SkillReimportDiff = {
@@ -68,7 +69,6 @@ export type SkillImportConfirmation = {
   existingSkillId: string | null;
   title: string;
   description: string;
-  sourceUrl: string | null;
   sourceKind: string;
   files: SkillImportPreviewFile[];
   totalSizeBytes: number;
@@ -81,7 +81,6 @@ export type SkillReimportConfirmation = {
   skillId: string;
   slug: string;
   title: string;
-  sourceUrl: string | null;
   sourceKind: string;
   fileCount: number;
   totalSizeBytes: number;

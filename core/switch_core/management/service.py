@@ -153,7 +153,10 @@ from switch_core.quotas import (
     require_controller_room,
     require_enrollment_code_room,
 )
-from switch_core.skill_validation import render_skill_markdown
+from switch_core.skill_validation import (
+    log_unrenderable_skill_once,
+    render_skill_markdown_cached,
+)
 from switch_core.telemetry.attribution import Attribution, current_attribution
 from switch_core.telemetry.catalogue import PROVIDER
 from switch_core.telemetry.milestones import reach
@@ -914,16 +917,16 @@ class ManagementService:
             wire: list[dict[str, Any]] = []
             for bundle in attached_by_agent.get(agent_id, ()):
                 try:
-                    rendered = render_skill_markdown(
+                    rendered = render_skill_markdown_cached(
                         bundle.skill.slug, bundle.skill.description, bundle.content
                     )
-                except ValueError:
-                    logger.warning(
-                        "Skipping unrenderable skill %s (%r) for agent %s",
+                except Exception as exc:
+                    log_unrenderable_skill_once(
+                        "assignment",
                         bundle.skill.id,
                         bundle.skill.slug,
-                        agent_id,
-                        exc_info=True,
+                        bundle.skill.updated_at,
+                        exc,
                     )
                     continue
                 entry: dict[str, Any] = {

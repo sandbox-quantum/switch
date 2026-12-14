@@ -44,16 +44,7 @@ from switch_core.management.device_identity import DEVICE_ID_PATTERN
 from switch_core.management.sealed_logins import PublicKey, key_id
 from switch_core.process_lease import ProcessLeases
 from switch_core.providers.registry import AgentProviderId, with_new_agent_auto_mode
-from switch_core.skill_limits import get_skill_limits
-from switch_core.skill_validation import (
-    MAX_SKILL_BYTES as MAX_SKILL_BYTES,
-)
-from switch_core.skill_validation import (
-    MAX_SKILL_EXTRA_FILES as MAX_SKILL_EXTRA_FILES,
-)
-from switch_core.skill_validation import (
-    MAX_SKILL_TOTAL_BYTES as MAX_SKILL_TOTAL_BYTES,
-)
+from switch_core.skill_limits import DEFAULT_SKILL_LIMITS, get_skill_limits
 from switch_core.skill_validation import (
     merge_assignment_skills as _merge_assignment_skills,
 )
@@ -172,16 +163,37 @@ class SkillV1(_GatewayBody):
     @field_validator("content")
     @classmethod
     def _content_fits(cls, value: str) -> str:
-        return validate_skill_content(value)
+        limits = get_skill_limits()
+        return validate_skill_content(
+            value,
+            max_bytes=max(limits.max_skill_bytes, DEFAULT_SKILL_LIMITS.max_skill_bytes),
+        )
 
     @field_validator("files")
     @classmethod
     def _files_are_safe(cls, value: dict[str, str] | None) -> dict[str, str] | None:
-        return validate_skill_files(value, enforce_allowlist=False)
+        limits = get_skill_limits()
+        return validate_skill_files(
+            value,
+            enforce_allowlist=False,
+            max_extra_files=max(
+                limits.max_extra_files, DEFAULT_SKILL_LIMITS.max_extra_files
+            ),
+            max_file_bytes=max(
+                limits.max_file_bytes, DEFAULT_SKILL_LIMITS.max_file_bytes
+            ),
+        )
 
     @model_validator(mode="after")
     def _total_size_fits(self) -> SkillV1:
-        validate_skill_total_bytes(self.content, self.files)
+        limits = get_skill_limits()
+        validate_skill_total_bytes(
+            self.content,
+            self.files,
+            max_total_bytes=max(
+                limits.max_total_bytes, DEFAULT_SKILL_LIMITS.max_total_bytes
+            ),
+        )
         return self
 
     @model_serializer(mode="wrap")
@@ -241,7 +253,10 @@ class DefinitionV1(_GatewayBody):
     @field_validator("skills")
     @classmethod
     def _skills_fit(cls, value: list[SkillV1]) -> list[SkillV1]:
-        max_skills = get_skill_limits().max_skills_per_agent
+        limits = get_skill_limits()
+        max_skills = max(
+            limits.max_skills_per_agent, DEFAULT_SKILL_LIMITS.max_skills_per_agent
+        )
         if len(value) > max_skills:
             raise ValueError(f"skills must contain at most {max_skills} entries")
         names = [s.name for s in value]

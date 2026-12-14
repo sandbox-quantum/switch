@@ -11,16 +11,21 @@ import { homedir } from 'node:os';
 import path from 'node:path';
 
 const pickedSkillZipPaths = new Set<string>();
-const MAX_PICKED_ZIPS = 64;
+const pickedSkillFolderPaths = new Set<string>();
+const MAX_PICKED_PATHS = 64;
+
+function recordPicked(set: Set<string>, filePath: string): void {
+  const normalized = path.resolve(filePath);
+  if (set.size >= MAX_PICKED_PATHS) {
+    const oldest = set.values().next().value;
+    if (oldest !== undefined) set.delete(oldest);
+  }
+  set.add(normalized);
+}
 
 /** Record a `.zip` path explicitly chosen by the user in the OS file dialog. */
 export function recordPickedSkillZipPath(filePath: string): void {
-  const normalized = path.resolve(filePath);
-  if (pickedSkillZipPaths.size >= MAX_PICKED_ZIPS) {
-    const oldest = pickedSkillZipPaths.values().next().value;
-    if (oldest !== undefined) pickedSkillZipPaths.delete(oldest);
-  }
-  pickedSkillZipPaths.add(normalized);
+  recordPicked(pickedSkillZipPaths, filePath);
 }
 
 /** Return true when `filePath` was previously chosen in the OS zip picker. */
@@ -33,12 +38,33 @@ export function clearPickedSkillZipPaths(): void {
   pickedSkillZipPaths.clear();
 }
 
+/** Record a folder path explicitly chosen by the user in the OS folder dialog
+ * so folders under hidden paths (`~/.claude/skills/x`, `.claude/skills`),
+ * `/tmp`, or other drives can be imported when explicitly chosen. */
+export function recordPickedSkillFolderPath(dirPath: string): void {
+  recordPicked(pickedSkillFolderPaths, dirPath);
+}
+
+/** Return true when `dirPath` was previously chosen in the OS folder picker. */
+export function isPickedSkillFolderPath(dirPath: string): boolean {
+  return pickedSkillFolderPaths.has(path.resolve(dirPath));
+}
+
+/** Clear recorded picked folder paths (for tests). */
+export function clearPickedSkillFolderPaths(): void {
+  pickedSkillFolderPaths.clear();
+}
+
 /**
  * Verify that `rawPath` is a safe user skill source:
  * - non-empty, no NUL bytes
- * - neither the target nor any ancestor inside `homeDir` is a symlink
- * - real path sits strictly inside `homeDir` (unless `allowPickedZip` matches)
- * - no path segment relative to `homeDir` starts with `.` (blocks `.ssh`, `.env`, etc.)
+ * - target itself is not a symlink
+ * - if explicitly chosen through the OS picker (`allowPickedZip` / `allowPickedFolder`),
+ *   accepts the chosen path even outside `$HOME` or under a dot-folder (e.g.
+ *   `~/.claude/skills/x`, a repo's `.claude/skills`, `/tmp`, or another drive)
+ * - otherwise (e.g. drag-and-drop, where Electron passes a file path without a
+ *   prior OS dialog): real path must sit strictly inside `homeDir`, with no
+ *   symlinked ancestor and no dot-segment (`.ssh`, `.env`, etc.)
  * - for `kind: 'zip'`, ends with `.zip` and is a regular file
  * - for `kind: 'folder'`, is a directory
  */
@@ -48,6 +74,7 @@ export async function confineUserSkillPath(
     kind: 'zip' | 'folder';
     homeDir?: string;
     allowPickedZip?: boolean;
+    allowPickedFolder?: boolean;
   }
 ): Promise<string> {
   if (!rawPath || typeof rawPath !== 'string' || rawPath.includes('\0')) {
@@ -85,6 +112,9 @@ export async function confineUserSkillPath(
   }
 
   if (opts.kind === 'zip' && opts.allowPickedZip && isPickedSkillZipPath(resolved)) {
+    return realTarget;
+  }
+  if (opts.kind === 'folder' && opts.allowPickedFolder && isPickedSkillFolderPath(resolved)) {
     return realTarget;
   }
 

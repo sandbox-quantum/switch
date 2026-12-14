@@ -1228,6 +1228,16 @@ class SwitchConfig(BaseSettings):
             max_skills_per_agent=self.skill_max_per_agent,
         )
 
+    @model_validator(mode="after")
+    def _validate_skill_limits(self) -> "SwitchConfig":
+        check_request_cap = (
+            "skills" in self.feature_flags and self.feature_flags["skills"]
+        ) or "skill_max_total_bytes" in self.model_fields_set
+        self.skill_limits.validate(
+            request_max_bytes=self.request_max_bytes if check_request_cap else None
+        )
+        return self
+
     @property
     def upload_max_bytes(self) -> int:
         """The body cap of the two upload routes: the most one post may carry,

@@ -23,16 +23,9 @@ export const DEFAULT_SKILL_LIMITS: SkillLimits = {
   maxSkillsPerAgent: 16,
 };
 
-export const MAX_SKILL_BYTES = DEFAULT_SKILL_LIMITS.maxSkillBytes;
-export const MAX_SKILL_FILE_BYTES = DEFAULT_SKILL_LIMITS.maxFileBytes;
-export const MAX_SKILL_EXTRA_FILES = DEFAULT_SKILL_LIMITS.maxExtraFiles;
-export const MAX_SKILL_TOTAL_BYTES = DEFAULT_SKILL_LIMITS.maxTotalBytes;
 export const MAX_SKILL_PATH_SEGMENT_BYTES = 255;
 export const MAX_SKILL_PATH_TOTAL_BYTES = 512;
-export const MAX_FOLDER_UPLOAD_BYTES = 512 * 1024;
-export const MAX_ZIP_UPLOAD_BYTES = DEFAULT_SKILL_LIMITS.uploadMaxBytes;
 export const MAX_FOLDER_WALK_ENTRIES = 5000;
-export const SKILL_IMPORT_TIMEOUT_MS = 60_000;
 
 export type SkillLocallySkippedFile = {
   path: string;
@@ -99,6 +92,7 @@ const WINDOWS_RESERVED_NAMES = new Set([
 ]);
 
 const OS_INVALID_CHARS_RE = /[<>:"|?*\x00-\x1f]/;
+const FORBIDDEN_UNICODE_RE = /[\p{Cc}\p{Cf}\u007f]/u;
 
 export function getFileExtension(basename: string): string {
   const dot = basename.lastIndexOf('.');
@@ -106,11 +100,43 @@ export function getFileExtension(basename: string): string {
   return basename.slice(dot).toLowerCase();
 }
 
+export function isExecutableSkillFile(relPath: string): boolean {
+  const basename = relPath.split('/').pop() ?? relPath;
+  return SCRIPT_SKILL_FILE_EXTENSIONS.has(getFileExtension(basename));
+}
+
 export function isAllowedSkillFileName(basename: string): boolean {
   if (!basename.includes('.')) {
     return ALLOWED_SKILL_EXTENSIONLESS_NAMES.has(basename.toUpperCase());
   }
   return ALLOWED_SKILL_FILE_EXTENSIONS.has(getFileExtension(basename));
+}
+
+/** Return true if a list of normalized relative paths has a root SKILL.md
+ * or a single top-level wrapper folder containing SKILL.md. */
+export function hasRootOrWrapperSkillMd(paths: readonly string[]): boolean {
+  if (paths.some((p) => p.toLowerCase() === 'skill.md')) return true;
+  if (paths.length === 0) return false;
+  const topDirs = new Set<string>();
+  for (const p of paths) {
+    const slash = p.indexOf('/');
+    if (slash === -1) return false;
+    topDirs.add(p.slice(0, slash));
+    if (topDirs.size > 1) return false;
+  }
+  return paths.some((p) => p.slice(p.indexOf('/') + 1).toLowerCase() === 'skill.md');
+}
+
+/** Return true if `path` is the skill's main SKILL.md (either at root or directly
+ * inside a single top-level wrapper folder). */
+export function isMainSkillMdInFolder(path: string, allPaths: readonly string[]): boolean {
+  if (path.toLowerCase() === 'skill.md') return true;
+  const slash = path.indexOf('/');
+  if (slash === -1) return false;
+  if (path.slice(slash + 1).toLowerCase() !== 'skill.md') return false;
+  if (allPaths.some((p) => p.toLowerCase() === 'skill.md')) return false;
+  const rootDir = path.slice(0, slash);
+  return allPaths.every((p) => p.startsWith(`${rootDir}/`));
 }
 
 export function utf8ByteLength(text: string): number {
@@ -125,9 +151,26 @@ export function formatSkillBytes(bytes: number): string {
   return Number.isInteger(mb) ? `${mb} MB` : `${mb.toFixed(1)} MB`;
 }
 
-/** Normalize a relative path for Unicode- and case-insensitive collision checks. */
+const CASEFOLD_MAP: Record<string, string> = {
+  ß: 'ss',
+  ẞ: 'ss',
+  ﬀ: 'ff',
+  ﬁ: 'fi',
+  ﬂ: 'fl',
+  ﬃ: 'ffi',
+  ﬄ: 'ffl',
+  ﬅ: 'st',
+  ﬆ: 'st',
+};
+const CASEFOLD_RE = /[ßẞﬀﬁﬂﬃﬄﬅﬆ]/g;
+
+/** Normalize a relative path for Unicode- and case-insensitive collision checks
+ * matching Python's `unicodedata.normalize("NFC", path).casefold()`. */
 export function pathCollisionKey(path: string): string {
-  return path.normalize('NFC').toLowerCase().replace(/ß/g, 'ss');
+  return path
+    .normalize('NFC')
+    .replace(CASEFOLD_RE, (ch) => CASEFOLD_MAP[ch] ?? ch)
+    .toLowerCase();
 }
 
 /**
@@ -167,6 +210,9 @@ export function validateCompanionFilePath(
       }
       if (seg.startsWith('.')) {
         return "Names can't start with a dot (.github, .env).";
+      }
+      if (FORBIDDEN_UNICODE_RE.test(seg)) {
+        return "Names can't contain hidden, directional, or control characters.";
       }
       if (OS_INVALID_CHARS_RE.test(seg) || seg.endsWith('.') || seg.endsWith(' ')) {
         return 'Names can\'t contain < > : " | ? * or end with a dot or space.';

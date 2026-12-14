@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { DEFAULT_SKILL_LIMITS } from '@switch-console/chat-ui/model/skill-files';
 import { afterEach, describe, expect, it } from 'vitest';
+import { clearPickedSkillFolderPaths, recordPickedSkillFolderPath } from './skill-fs-picker';
 import { readSkillFolderSafe } from './skill-folder-reader';
 
 const tempDirs: string[] = [];
@@ -106,5 +107,40 @@ describe('readSkillFolderSafe', () => {
         limits: { ...DEFAULT_SKILL_LIMITS, uploadMaxBytes: 1024 },
       })
     ).rejects.toThrow(/1 KB/);
+  });
+
+  it('does not count a wrapper folder SKILL.md toward the 20 companion file limit', async () => {
+    const { home, root } = await makeHomeWithSkill('wrapped-20');
+    const inner = path.join(root, 'my-skill');
+    await mkdir(inner, { recursive: true });
+    for (let i = 0; i < 20; i += 1) {
+      await writeFile(path.join(inner, `a-${String(i).padStart(2, '0')}.md`), `file ${i}\n`);
+    }
+    // Alphabetically after all 20 companions!
+    await writeFile(path.join(inner, 'SKILL.md'), '---\nname: wrapped-20\n---\n# Hi\n');
+
+    const res = await readSkillFolderSafe(root, { homeDir: home });
+    expect(res.entries.some((e) => e.relativePath === 'my-skill/SKILL.md')).toBe(true);
+    expect(res.entries).toHaveLength(21);
+  });
+
+  it('allows an OS-picked dot-folder (e.g. ~/.claude/skills/x) while still skipping dot-folders inside it', async () => {
+    const { home } = await makeHomeWithSkill('dot-picked');
+    const picked = path.join(home, '.claude', 'skills', 'my-skill');
+    await mkdir(path.join(picked, '.git'), { recursive: true });
+    await writeFile(path.join(picked, 'SKILL.md'), '# Claude skill\n');
+    await writeFile(path.join(picked, '.git', 'HEAD'), 'ref: refs/heads/main\n');
+
+    clearPickedSkillFolderPaths();
+    await expect(readSkillFolderSafe(picked, { homeDir: home })).rejects.toThrow(/Hidden/);
+
+    recordPickedSkillFolderPath(picked);
+    try {
+      const res = await readSkillFolderSafe(picked, { homeDir: home });
+      expect(res.entries.map((e) => e.relativePath)).toEqual(['SKILL.md']);
+      expect(res.skippedFiles).toContainEqual({ path: '.git/', reason: 'hidden folder' });
+    } finally {
+      clearPickedSkillFolderPaths();
+    }
   });
 });

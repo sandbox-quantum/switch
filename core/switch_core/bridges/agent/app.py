@@ -53,7 +53,7 @@ from switch_core.runtime_errors import UnhandledExceptionMiddleware
 from switch_core.session_activity.outcomes import ApprovalOutcomes
 from switch_core.sessions.errors import SessionError
 from switch_core.sessions.http import session_error_response
-from switch_core.skill_limits import DEFAULT_SKILL_LIMITS, set_skill_limits
+from switch_core.skill_limits import set_skill_limits
 from switch_core.telemetry import TelemetryService
 from switch_core.telemetry.attribution import TelemetryAttributionMiddleware
 from switch_core.trust.client import TrustClient
@@ -259,13 +259,12 @@ def create_agent_bridge_app(
     app.add_middleware(RequestContextMiddleware)
     # Outermost, so an oversize body is refused before any layer reads it:
     # the refusal breaker reads a token exchange's body to name its caller.
-    skill_limits = getattr(config, "skill_limits", None) or DEFAULT_SKILL_LIMITS
-    set_skill_limits(skill_limits)
+    set_skill_limits(config.skill_limits)
     app.add_middleware(
         BodyLimit,
         request_max_bytes=config.request_max_bytes,
         upload_max_bytes=config.upload_max_bytes,
-        skill_import_max_bytes=skill_limits.import_body_max_bytes,
+        skill_import_max_bytes=config.skill_limits.import_body_max_bytes,
     )
 
     return app, protocol

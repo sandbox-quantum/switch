@@ -3693,9 +3693,9 @@ export interface SkillSummary {
   owner_name?: string | null;
   attached_agents_count: number;
   file_count: number;
-  source_url?: string | null;
   source_kind?: string | null;
   imported_at?: string | null;
+  delivery_warning?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -3740,6 +3740,7 @@ export interface SkillImportSkippedFile {
 export interface SkillImportPreviewFile {
   path: string;
   size_bytes: number;
+  runnable?: boolean;
 }
 
 export interface SkillReimportDiff {
@@ -3756,7 +3757,6 @@ export interface SkillImportConfirmation {
   existing_skill_id?: string | null;
   title: string;
   description: string;
-  source_url?: string | null;
   source_kind: string;
   files: SkillImportPreviewFile[];
   total_size_bytes: number;
@@ -3769,7 +3769,6 @@ export interface SkillReimportConfirmation {
   skill_id: string;
   slug: string;
   title: string;
-  source_url?: string | null;
   source_kind: string;
   file_count: number;
   total_size_bytes: number;
