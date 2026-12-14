@@ -1223,6 +1223,17 @@ class TestPeopleAndChannels:
         b.fake.group(ACCOUNT, GROUP, members=[ALICE])
         await b.adapter.require_bindable_channel(GROUP_CHANNEL)
 
+    async def test_erasing_a_person_forgets_them_on_this_account_only(
+        self, running: Open, fake: FakeSignalCli
+    ) -> None:
+        b = await running()
+        await b.adapter.forget_person(ALICE.upper())
+        assert fake.sent("removeContact") == [
+            {"recipient": ALICE, "forget": True, "account": ACCOUNT}
+        ]
+        with pytest.raises(ValueError):
+            await b.adapter.forget_person(ALICE_NUMBER)
+
     async def test_the_lobby_hello_points_at_linking(self, running: Open) -> None:
         b = await running()
         assert "isn't linked to your Switch account" in b.adapter.lobby_notice("start")
