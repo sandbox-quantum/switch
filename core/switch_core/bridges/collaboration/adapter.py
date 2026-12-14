@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 import math
 import sys
@@ -1139,6 +1140,8 @@ class PlatformAdapter(ABC):
         self._persist_adapter_state: (
             Callable[[dict[str, object]], Awaitable[None]] | None
         ) = None
+        # One save of it at a time (`_write_adapter_state`).
+        self._adapter_state_saving = asyncio.Lock()
         # Set by the lifecycle (`set_gateway_public_url`).
         self._gateway_public_url: str | None = None
         # Set by the lifecycle (`set_dashboard_base_url`).
@@ -1207,6 +1210,20 @@ class PlatformAdapter(ABC):
     def adapter_state(self) -> Mapping[str, object]:
         return self._adapter_state
 
+    def observe_adapter_state(self, state: Mapping[str, object] | None) -> None:
+        """The bridge's stored state as a request just read it with the row.
+
+        Only the copy that listens saves the state, and a quiet copy is
+        handed it once, at start: this is how a quiet copy catches up, so
+        what it answers from the state (`attention`) is what the listening
+        copy would say. It only replaces what the quiet copy remembers;
+        nothing is saved. The listening copy ignores it: the row holds what
+        that copy saved, and its memory is never behind the row.
+        """
+        if self._listening:
+            return
+        self._adapter_state = dict(state or {})
+
     def set_adapter_state_persister(
         self, persist: Callable[[dict[str, object]], Awaitable[None]]
     ) -> None:
@@ -1217,12 +1234,32 @@ class PlatformAdapter(ABC):
 
     async def save_adapter_state(self, state: Mapping[str, object]) -> None:
         """Replace the adapter's stored state (`set_adapter_state_persister`)."""
+        replacement = dict(state)
+        await self._write_adapter_state(lambda current: replacement)
+
+    async def update_adapter_state(self, changes: Mapping[str, object]) -> None:
+        """Save `changes` over the adapter's stored state as it stands when
+        this save's turn comes: a whole state built from an earlier read
+        would put back what a save in between changed."""
+        update = dict(changes)
+        await self._write_adapter_state(lambda current: {**current, **update})
+
+    async def _write_adapter_state(
+        self, make: Callable[[Mapping[str, object]], dict[str, object]]
+    ) -> None:
+        """Save the state `make` builds from the current one. One save at a
+        time, in the order they were asked for, so an older state never
+        lands after a newer one; and `adapter_state` becomes the new state
+        only once the persister has saved it, so it never shows what the row
+        doesn't have."""
         if self._persist_adapter_state is None:
             raise RuntimeError(
                 "set_adapter_state_persister was not called before start"
             )
-        self._adapter_state = dict(state)
-        await self._persist_adapter_state(dict(state))
+        async with self._adapter_state_saving:
+            state = make(self._adapter_state)
+            await self._persist_adapter_state(dict(state))
+            self._adapter_state = state
 
     def set_holder_relay(self, relay: Callable[[dict[str, str]], None]) -> None:
         """How a quiet copy hands the process holding the bridge a piece of

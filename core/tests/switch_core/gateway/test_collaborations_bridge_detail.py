@@ -9,13 +9,18 @@ unknown, same as a stopped bridge's.
 from __future__ import annotations
 
 import logging
+from types import SimpleNamespace
 
 import pytest
 
 from switch_core.gateway.collaborations import _attention
 
+_BRIDGE = SimpleNamespace(id="bridge-1", adapter_state=None)
+
 
 class _RaisingAdapter:
+    persists_adapter_state = False
+
     async def attention(self) -> str | None:
         raise RuntimeError("Microsoft is unreachable")
 
@@ -32,7 +37,7 @@ async def test_a_raising_adapter_is_logged_and_reported_as_unknown(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     with caplog.at_level(logging.WARNING):
-        note = await _attention("bridge-1", _Lifecycle(_RaisingAdapter()))  # type: ignore[arg-type]
+        note = await _attention(_BRIDGE, _Lifecycle(_RaisingAdapter()))  # type: ignore[arg-type]
 
     assert note is None
     assert any(
@@ -42,4 +47,4 @@ async def test_a_raising_adapter_is_logged_and_reported_as_unknown(
 
 
 async def test_a_stopped_bridge_has_no_attention_note() -> None:
-    assert await _attention("bridge-1", _Lifecycle(None)) is None  # type: ignore[arg-type]
+    assert await _attention(_BRIDGE, _Lifecycle(None)) is None  # type: ignore[arg-type]

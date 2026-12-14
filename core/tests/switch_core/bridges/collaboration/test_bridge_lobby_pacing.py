@@ -127,16 +127,30 @@ def _lobby_command(sender_id: str, command: str = "list-agents") -> InboundComma
     )
 
 
-async def test_a_lobby_command_is_answered_each_time_within_the_cap() -> None:
-    bridge = _bridge(per_day=2, spared=frozenset({"friend"}))
+async def test_a_lobby_command_is_answered_each_time_without_a_cap() -> None:
+    bridge = _bridge(spared=frozenset({"friend"}))
 
     for sender in ("U1", "U1", "friend", "U2"):
         assert await bridge._buddy_room_for_command(_lobby_command(sender)) is None
 
     answered = [call.args[0] for call in bridge._adapter.admin_message.await_args_list]
-    # U1 twice (a command is run on purpose), the spared friend not at all,
-    # and U2 not, since U1's two used the day's two.
-    assert answered == ["D1", "D1"]
+    # U1 twice (a command is run on purpose), the spared friend not at all.
+    assert answered == ["D1", "D1", "D1"]
+
+
+async def test_one_sender_cannot_spend_the_days_cap_with_commands() -> None:
+    bridge = _bridge(every_seconds=_DAY, per_day=2, spared=frozenset({"friend"}))
+
+    for sender in ("U1", "U1", "U1", "friend", "U2", "U3"):
+        command = _lobby_command(sender).model_copy(
+            update={"message_ref": f"D1:{sender}"}
+        )
+        assert await bridge._buddy_room_for_command(command) is None
+
+    told = [call.args[2] for call in bridge._adapter.admin_message.await_args_list]
+    # U1 once however often they type, the spared friend not at all, U2 with
+    # what U1 left of the day's two, and U3 not.
+    assert told == ["D1:U1", "D1:U2"]
 
 
 def _message(channel_type: str, sender_id: str) -> InboundMessage:

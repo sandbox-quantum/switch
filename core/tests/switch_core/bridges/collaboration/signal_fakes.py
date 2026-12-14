@@ -12,6 +12,8 @@ What it models, from signal-cli 0.14.11:
   after `Last-Event-ID` for that account only (everything buffered when the
   id is from another run), and on-connection receiving: what is delivered
   while no stream is open waits "on Signal's servers" until one opens.
+  Keepalive comments (`--sse-keepalive-interval`) only when asked for
+  (`keepalive_every`): without them an idle stream sends nothing at all.
 - The token proxy: 401 without the right Bearer token. And signal-cli's own
   Host rule (421), when asked to.
 - Linking: `startLink`, `finishLink` ("User already exists" for an account
@@ -76,7 +78,15 @@ class _SseStream(httpx.AsyncByteStream):
         for chunk in self._first:
             yield chunk
         while True:
-            queued = await self._queue.get()
+            every = self._fake.keepalive_every
+            if every is None:
+                queued = await self._queue.get()
+            else:
+                try:
+                    queued = await asyncio.wait_for(self._queue.get(), every)
+                except TimeoutError:
+                    yield b":\n"
+                    continue
             if queued is None:
                 return
             yield queued
@@ -110,6 +120,9 @@ class FakeSignalCli:
         self.next_link: tuple[str, str | None] | None = None
         #: Set to refuse every connection, as a daemon that is down does.
         self.unreachable = False
+        #: Seconds between keepalive comments on an idle stream; None for
+        #: none.
+        self.keepalive_every: float | None = None
         #: When set, `finishLink` waits for it before answering, as the real
         #: one waits on the phone. `finishing` is set once it is waiting.
         self.link_gate: asyncio.Event | None = None

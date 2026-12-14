@@ -10,8 +10,10 @@ import logging
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from typing import Any
 
+import httpx
 import pytest
 
 from switch_core.bridges.collaboration.adapter import (
@@ -44,7 +46,10 @@ from switch_core.bridges.collaboration.signal.adapter import (
     SignalAdapter,
     SignalConnectionConfig,
 )
-from switch_core.bridges.collaboration.signal.daemon import SignalDaemonError
+from switch_core.bridges.collaboration.signal.daemon import (
+    SignalDaemon,
+    SignalDaemonError,
+)
 from switch_core.bridges.collaboration.signal.formatting import (
     MENTION_MARK,
     utf16_len,
@@ -54,12 +59,13 @@ from switch_core.bridges.collaboration.signal.sends import (
     SignalThrottled,
 )
 from switch_core.db.models import ApprovalRequest
+from switch_core.gateway.collaborations import _attention, _attention_action
 from switch_core.outbound import OutboundPolicy
 from switch_core.session_activity.cards import approval_request
 from switch_core.sessions.contract import DecidedBy
 
 from .agent_senders import every_sender_an_agent
-from .signal_fakes import DAEMON_URL, FakeSignalCli
+from .signal_fakes import DAEMON_URL, FakeSignalCli, served_over_http
 
 ACCOUNT = "0b6c1a52-1d3c-4f0e-9a51-6f1b2a3c4d5e"
 NUMBER = "+15550100001"
@@ -146,6 +152,32 @@ def recorder(into: list[Any]) -> Callable[[Any], Awaitable[None]]:
     return record
 
 
+@dataclass
+class SlowStore:
+    """A persister whose first save waits for `opened`, as a slow database
+    would; each save is recorded as it lands."""
+
+    landed: list[dict[str, object]] = field(default_factory=list)
+    entered: asyncio.Event = field(default_factory=asyncio.Event)
+    opened: asyncio.Event = field(default_factory=asyncio.Event)
+    calls: int = 0
+    in_flight: int = 0
+    most_in_flight: int = 0
+
+    async def __call__(self, state: dict[str, object]) -> None:
+        self.calls += 1
+        first = self.calls == 1
+        self.in_flight += 1
+        self.most_in_flight = max(self.most_in_flight, self.in_flight)
+        try:
+            if first:
+                self.entered.set()
+                await self.opened.wait()
+            self.landed.append(state)
+        finally:
+            self.in_flight -= 1
+
+
 async def connect(
     fake: FakeSignalCli,
     *,
@@ -155,14 +187,16 @@ async def connect(
     linked: tuple[str, ...] = (ALICE,),
     listening: bool = True,
     attach: bool = True,
+    daemon: SignalDaemon | None = None,
 ) -> Bridge:
     """A started adapter wired as the bridge core wires it, on `fake`.
-    Own mode unless `config` says otherwise; confirmed unless `state` does."""
+    Own mode unless `config` says otherwise; confirmed unless `state` does.
+    A shared connection is handed `daemon`, or one on `fake` itself."""
     config = own_config(fake) if config is None else config
     adapter = FastSignalAdapter(config=SignalConnectionConfig.model_validate(config))
     b = Bridge(adapter=adapter, fake=fake, bridged=set(bridged), linked=set(linked))
     if config.get("event_delivery") == "shared" and attach:
-        adapter.attach_shared_connection(fake.daemon())
+        adapter.attach_shared_connection(daemon or fake.daemon())
     adapter.set_listening(listening)
     adapter.set_hold_check(lambda: b.holds)
     adapter.set_outbound_policy(OutboundPolicy.parse("signal-cli.test"))
@@ -422,18 +456,36 @@ class TestInbound:
         assert [m.content for m in b.messages] == ["ours"]
         assert "another account" in caplog.text
 
-    async def test_events_are_dropped_once_the_bridge_is_not_surely_held(
-        self, running: Open
+    async def test_the_stream_is_closed_while_the_bridge_is_not_surely_held(
+        self, running: Open, fake: FakeSignalCli
     ) -> None:
+        """signal-cli takes messages off Signal's servers only while a
+        stream is open, so a stream left open while this process can't act
+        on what it reads would lose them. It is closed at the first such
+        event, and opened again from the last event handled once the bridge
+        is surely held."""
         b = await running()
-        b.holds = False
-        b.fake.deliver(ACCOUNT, b.fake.message(ALICE, "dropped"))
-        await asyncio.sleep(0.05)
-        assert b.messages == []
-        b.holds = True
-        b.fake.deliver(ACCOUNT, b.fake.message(ALICE, "kept"))
+        fake.deliver(ACCOUNT, fake.message(ALICE, "first"))
         await until(lambda: b.messages)
-        assert [m.content for m in b.messages] == ["kept"]
+        position = b.adapter._last_event_id
+
+        b.holds = False
+        fake.deliver(ACCOUNT, fake.message(ALICE, "held back"))
+        await until(lambda: not fake.connected(ACCOUNT))
+        opened = len(fake.stream_requests)
+        fake.deliver(ACCOUNT, fake.message(ALICE, "while closed"))
+        await asyncio.sleep(0.1)
+        assert len(fake.stream_requests) == opened
+        assert [m.content for m in b.messages] == ["first"]
+
+        b.holds = True
+        await until(lambda: len(b.messages) == 3)
+        assert [m.content for m in b.messages] == [
+            "first",
+            "held back",
+            "while closed",
+        ]
+        assert fake.stream_requests[opened].headers["last-event-id"] == position
 
     async def test_messages_a_week_old_are_dropped_and_counted_once(
         self, running: Open
@@ -533,6 +585,66 @@ class TestInbound:
         await until(lambda: len(b.messages) == 2)
         assert sum("disappearing messages" in t for t in b.texts()) == 1
         assert b.adapter.adapter_state["disappearing_told"] == [ALICE]
+
+    async def test_strangers_and_contacts_are_told_nothing_switch_cant_carry(
+        self, running: Open, fake: FakeSignalCli
+    ) -> None:
+        """Every message to a new contact counts against the account with
+        Signal, so only the core's capped lobby notice ever answers someone
+        who isn't linked, the phone's own contacts included."""
+        fake.accounts[ACCOUNT].contacts = [{"number": None, "uuid": BOB}]
+        b = await running()
+        for person in (STRANGER, BOB):
+            for _ in range(2):
+                fake.deliver(ACCOUNT, fake.message(person, "x", viewOnce=True))
+                call = fake.message(person, None)
+                call["dataMessage"] = None
+                call["callMessage"] = {"offerMessage": {"id": 1}}
+                fake.deliver(ACCOUNT, call)
+                fake.deliver(ACCOUNT, fake.message(person, "hi", expiresInSeconds=3600))
+        fake.deliver(ACCOUNT, fake.message(ALICE, "last"))
+        await until(lambda: any(m.content == "last" for m in b.messages))
+        assert fake.sent("send") == []
+        assert "disappearing_told" not in b.adapter.adapter_state
+
+    async def test_a_linked_member_is_told_once_a_day(
+        self, running: Open, fake: FakeSignalCli
+    ) -> None:
+        b = await running()
+        for _ in range(3):
+            fake.deliver(ACCOUNT, fake.message(ALICE, "x", viewOnce=True))
+        fake.deliver(ACCOUNT, fake.message(ALICE, "last"))
+        await until(lambda: b.messages)
+        assert sum("view-once" in t for t in b.texts()) == 1
+
+        for key in b.adapter._told_at:
+            b.adapter._told_at[key] -= 86_400.0
+        fake.deliver(ACCOUNT, fake.message(ALICE, "x", viewOnce=True))
+        await until(lambda: sum("view-once" in t for t in b.texts()) == 2)
+
+    async def test_in_a_group_only_the_room_and_linked_members_are_told(
+        self, running: Open, fake: FakeSignalCli
+    ) -> None:
+        b = await running(bridged=(GROUP_CHANNEL,))
+        fake.group(ACCOUNT, GROUP, members=[ALICE, BOB])
+        for person in (BOB, ALICE, ALICE):
+            fake.deliver(
+                ACCOUNT, fake.message(person, "x", group_id=GROUP, viewOnce=True)
+            )
+        fake.deliver(
+            ACCOUNT,
+            fake.message(BOB, "hi", group_id=GROUP, expiresInSeconds=3600),
+        )
+        fake.deliver(ACCOUNT, fake.message(BOB, "last", group_id=GROUP))
+        await until(lambda: any(m.content == "last" for m in b.messages))
+        sends = fake.sent("send")
+        assert [s.get("recipient") for s in sends if "view-once" in s["message"]] == [
+            [ALICE]
+        ]
+        assert [s.get("groupId") for s in sends if "disappearing" in s["message"]] == [
+            GROUP
+        ]
+        assert len(sends) == 2
 
     async def test_files_are_fetched_later_and_only_by_a_strict_id(
         self, running: Open
@@ -701,6 +813,138 @@ class TestStream:
         await asyncio.sleep(0.05)
         await b.adapter.stop()
         assert len(b.saved) == before
+
+    async def test_a_position_save_under_way_cannot_undo_the_confirmation(
+        self, running: Open, fake: FakeSignalCli
+    ) -> None:
+        b = await running(state={})
+        confirmation = b.adapter.adapter_state["confirmation"]
+        assert isinstance(confirmation, dict)
+        store = SlowStore()
+        b.adapter.set_adapter_state_persister(store)
+        fake.deliver(ACCOUNT, fake.message(ALICE, "while unconfirmed"))
+        await asyncio.wait_for(store.entered.wait(), 2.0)
+        fake.deliver(ACCOUNT, fake.note_to_self(ACCOUNT, confirmation["code"]))
+        await asyncio.sleep(0.05)
+
+        store.opened.set()
+        await until(lambda: b.adapter._confirmed)
+        await until(
+            lambda: (
+                store.landed
+                and store.landed[-1].get("last_event_id") == b.adapter._last_event_id
+            )
+        )
+
+        assert store.most_in_flight == 1
+        confirmed = [
+            bool(state["confirmation"]["confirmed_at"])  # type: ignore[index]
+            for state in store.landed
+        ]
+        assert confirmed[-1] and confirmed == sorted(confirmed)
+        assert dict(b.adapter.adapter_state) == store.landed[-1]
+
+    async def test_a_position_noted_during_a_save_is_saved_after_it(
+        self, running: Open, fake: FakeSignalCli
+    ) -> None:
+        b = await running()
+        store = SlowStore()
+        b.adapter.set_adapter_state_persister(store)
+        fake.deliver(ACCOUNT, fake.message(ALICE, "one"))
+        await asyncio.wait_for(store.entered.wait(), 2.0)
+        fake.deliver(ACCOUNT, fake.message(ALICE, "two"))
+        await until(lambda: len(b.messages) == 2)
+        last = b.adapter._last_event_id
+
+        store.opened.set()
+
+        await until(
+            lambda: store.landed and store.landed[-1].get("last_event_id") == last
+        )
+
+    async def test_a_state_the_persister_refused_is_not_kept(
+        self, running: Open
+    ) -> None:
+        b = await running()
+        before = dict(b.adapter.adapter_state)
+
+        async def refuse(state: dict[str, object]) -> None:
+            raise RuntimeError("this process no longer holds the bridge")
+
+        b.adapter.set_adapter_state_persister(refuse)
+        with pytest.raises(RuntimeError, match="no longer holds"):
+            await b.adapter.update_adapter_state({"disappearing_told": [ALICE]})
+        assert dict(b.adapter.adapter_state) == before
+
+    async def test_a_stream_gone_silent_is_opened_again_from_its_position(
+        self, fake: FakeSignalCli, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A connection that died without closing sends nothing, not even
+        signal-cli's keepalives: the stream is taken for dead, and what
+        signal-cli wrote to it meanwhile is read again from after the last
+        event handled."""
+        monkeypatch.setattr(daemon_module, "STREAM_READ_TIMEOUT", 0.3)
+        async with served_over_http(fake) as url:
+            daemon = SignalDaemon(http=httpx.AsyncClient(), url=url, secret=fake.secret)
+            b = await connect(fake, config=shared_config(), daemon=daemon)
+            try:
+                fake.deliver(ACCOUNT, fake.message(ALICE, "before"))
+                await until(lambda: b.messages)
+                position = b.adapter._last_event_id
+                opened = len(fake.stream_requests)
+                fake.deliver_in_flight(ACCOUNT, fake.message(ALICE, "lost in transit"))
+
+                await until(lambda: len(fake.stream_requests) > opened, timeout=5.0)
+                assert fake.stream_requests[opened].headers["last-event-id"] == position
+                await until(lambda: len(b.messages) == 2, timeout=5.0)
+                assert [m.content for m in b.messages] == ["before", "lost in transit"]
+            finally:
+                await b.adapter.stop()
+                await daemon.aclose()
+        assert "aren't reaching Switch" not in (await b.adapter.attention() or "")
+
+    async def test_keepalives_keep_a_quiet_stream_open(
+        self, fake: FakeSignalCli, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(daemon_module, "STREAM_READ_TIMEOUT", 0.3)
+        fake.keepalive_every = 0.05
+        async with served_over_http(fake) as url:
+            daemon = SignalDaemon(http=httpx.AsyncClient(), url=url, secret=fake.secret)
+            b = await connect(fake, config=shared_config(), daemon=daemon)
+            try:
+                await asyncio.sleep(1.0)
+                assert len(fake.stream_requests) == 1
+                fake.deliver(ACCOUNT, fake.message(ALICE, "still here"))
+                await until(lambda: b.messages)
+            finally:
+                await b.adapter.stop()
+                await daemon.aclose()
+
+    async def test_a_stream_task_that_dies_says_so(
+        self,
+        running: Open,
+        fake: FakeSignalCli,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        b = await running()
+        assert b.adapter._session is not None
+
+        def broken(last_event_id: str | None) -> object:
+            raise RuntimeError("a fault nobody expected")
+
+        monkeypatch.setattr(b.adapter._session, "events", broken)
+        with caplog.at_level(logging.ERROR):
+            await fake.drop_streams()
+            await until(
+                lambda: b.adapter._listener is not None and b.adapter._listener.done()
+            )
+            await asyncio.sleep(0.01)
+        note = await b.adapter.attention()
+        assert note is not None
+        assert "messages sent to it aren't reaching Switch" in note
+        assert "Signal event stream for" in caplog.text
+        assert "a fault nobody expected" in caplog.text
 
     async def test_an_unreachable_daemon_is_retried(
         self, running: Open, fake: FakeSignalCli
@@ -1217,6 +1461,95 @@ class TestCards:
         holder.fake.deliver(ACCOUNT, holder.fake.message(STRANGER, None, pollVote=vote))
         await until(lambda: holder.interactions)
         assert holder.interactions[0].value == "ptok"
+
+
+class _OneBridge:
+    """The lifecycle as the gateway asks it, running one bridge's adapter."""
+
+    def __init__(self, adapter: SignalAdapter) -> None:
+        self._adapter = adapter
+
+    def get_adapter(self, bridge_id: str) -> SignalAdapter:
+        return self._adapter
+
+
+class TestQuietCopy:
+    """The gateway asks whichever process serves the request, which may run
+    the bridge quietly: what it says is read from the row, as the holder
+    last saved it."""
+
+    async def test_a_quiet_copy_says_what_the_holder_says(
+        self, running: Open, fake: FakeSignalCli
+    ) -> None:
+        quiet = await running(config=shared_config(), state={}, listening=False)
+        holder = await running(config=shared_config(), state={})
+        row = SimpleNamespace(id="bridge-1", adapter_state=holder.saved[-1])
+        confirmation = holder.saved[-1]["confirmation"]
+        assert isinstance(confirmation, dict)
+        code = confirmation["code"]
+
+        note = await _attention(row, _OneBridge(quiet.adapter))  # type: ignore[arg-type]
+        assert note == await holder.adapter.attention()
+        assert note == (
+            f"Confirm this Signal account from its phone: send {code} to Note to "
+            "Self in Signal."
+        )
+
+        fake.deliver(ACCOUNT, fake.note_to_self(ACCOUNT, code))
+        await until(lambda: holder.adapter._confirmed)
+        unconfirmed_row = row
+        row = SimpleNamespace(id="bridge-1", adapter_state=holder.saved[-1])
+        assert await _attention(row, _OneBridge(quiet.adapter)) is None  # type: ignore[arg-type]
+
+        # The holder's own memory is what the row was saved from: an older
+        # row read by a slow request never takes it back.
+        assert (
+            await _attention(unconfirmed_row, _OneBridge(holder.adapter))  # type: ignore[arg-type]
+            is None
+        )
+        assert holder.adapter._confirmed
+        await quiet.adapter.stop()
+        assert quiet.saved == []
+
+    async def test_a_quiet_copy_started_unconfirmed_is_not_overdue_once_confirmed(
+        self, running: Open, fake: FakeSignalCli
+    ) -> None:
+        issued = (datetime.now(UTC) - timedelta(hours=25)).isoformat()
+        unconfirmed: dict[str, object] = {
+            "confirmation": {
+                "code": "654321",
+                "account": ACCOUNT,
+                "issued_at": issued,
+                "confirmed_at": None,
+            }
+        }
+        lost = False
+
+        async def relink_needed(tenant_id: str, aci: str) -> bool:
+            return lost
+
+        quiet = await running(
+            config=shared_config(), state=unconfirmed, listening=False
+        )
+        quiet.adapter.set_tenant_id("t-1")
+        quiet.adapter.set_relink_check(relink_needed)
+        holder = await running(config=shared_config(), state=unconfirmed)
+        fake.deliver(ACCOUNT, fake.note_to_self(ACCOUNT, "654321"))
+        await until(lambda: holder.adapter._confirmed)
+        row = SimpleNamespace(id="bridge-1", adapter_state=holder.saved[-1])
+        lifecycle = _OneBridge(quiet.adapter)
+
+        assert await _attention(row, lifecycle) is None  # type: ignore[arg-type]
+        assert await _attention_action(row, lifecycle) is None  # type: ignore[arg-type]
+
+        lost = True
+        quiet.adapter._relink_asked_at = None
+        assert await _attention_action(row, lifecycle) == "link_again"  # type: ignore[arg-type]
+        note = await _attention(row, lifecycle)  # type: ignore[arg-type]
+        assert note is not None and "Link it again from its phone" in note
+        assert "within a day" not in note
+        await quiet.adapter.stop()
+        assert quiet.saved == []
 
 
 class TestPeopleAndChannels:

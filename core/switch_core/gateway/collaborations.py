@@ -174,29 +174,42 @@ async def _install_note(
         return None
 
 
+def _adapter_with_stored_state(
+    bridge: CollaborationBridge, collab_lifecycle: CollaborationBridgeLifecycleService
+) -> PlatformAdapter | None:
+    """The bridge's live adapter, handed the stored state this request read
+    with the row (`observe_adapter_state`). The request may reach a process
+    that runs the bridge quietly, which reads the state only at start and
+    would otherwise answer from what it saw then."""
+    adapter = collab_lifecycle.get_adapter(bridge.id)
+    if adapter is not None and adapter.persists_adapter_state:
+        adapter.observe_adapter_state(bridge.adapter_state)
+    return adapter
+
+
 async def _attention(
-    bridge_id: str, collab_lifecycle: CollaborationBridgeLifecycleService
+    bridge: CollaborationBridge, collab_lifecycle: CollaborationBridgeLifecycleService
 ) -> str | None:
     """What a workspace admin must do for the bridge to keep working, from the
     live adapter. None when the bridge is not running or nothing is wrong."""
-    adapter = collab_lifecycle.get_adapter(bridge_id)
+    adapter = _adapter_with_stored_state(bridge, collab_lifecycle)
     if adapter is None:
         return None
     try:
         return await adapter.attention()
     except Exception:
         logger.warning(
-            "Failed to read the attention note for bridge %s", bridge_id, exc_info=True
+            "Failed to read the attention note for bridge %s", bridge.id, exc_info=True
         )
         return None
 
 
 async def _attention_action(
-    bridge_id: str, collab_lifecycle: CollaborationBridgeLifecycleService
+    bridge: CollaborationBridge, collab_lifecycle: CollaborationBridgeLifecycleService
 ) -> AttentionAction | None:
     """The button that resolves the bridge's attention note, from the live
     adapter. None when the bridge is not running or offers none."""
-    adapter = collab_lifecycle.get_adapter(bridge_id)
+    adapter = _adapter_with_stored_state(bridge, collab_lifecycle)
     if adapter is None:
         return None
     try:
@@ -204,7 +217,7 @@ async def _attention_action(
     except Exception:
         logger.warning(
             "Failed to read the attention action for bridge %s",
-            bridge_id,
+            bridge.id,
             exc_info=True,
         )
         return None
@@ -338,8 +351,8 @@ async def _detail(
         directory_search_hint=collab_lifecycle.directory_search_hint(
             bridge.id, bridge.type
         ),
-        attention=await _attention(bridge.id, collab_lifecycle),
-        attention_action=await _attention_action(bridge.id, collab_lifecycle),
+        attention=await _attention(bridge, collab_lifecycle),
+        attention_action=await _attention_action(bridge, collab_lifecycle),
         team_placement_supported=_places_app_in_teams(bridge.id, collab_lifecycle),
         receives_webhooks=collab_lifecycle.receives_webhooks(bridge.type),
         webhook_url=collab_lifecycle.webhook_url(bridge.id, bridge.type),

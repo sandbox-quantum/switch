@@ -111,6 +111,7 @@ from switch_core.bridges.collaboration.signal.config import (
 )
 from switch_core.bridges.collaboration.signal.daemon import (
     INVALID_PARAMS,
+    STREAM_READ_TIMEOUT,
     SignalAccountSession,
     SignalDaemon,
     SignalDaemonError,
@@ -186,6 +187,10 @@ _PHONE_LIKE = re.compile(r"^[\s+()\d.-]*\d[\s+()\d.-]*$")
 _LONG_TEXT = "text/x-signal-plain"
 
 _ASTERISK_OPERATOR = "∗"
+
+#: How long someone told that Switch can't relay what they sent (a call, a
+#: view-once message) goes untold of it again.
+_TELL_EVERY_SECONDS = 86_400.0
 
 #: Kept bounded: anyone may write to the number.
 _PEOPLE_KEPT = 10_000
@@ -294,7 +299,8 @@ class SignalAdapter(PlatformAdapter):
         self._further_refs: OrderedDict[str, list[str]] = OrderedDict()
         self._typing: dict[str, _Typing] = {}
         self._partial_told: dict[tuple[str, frozenset[str]], float] = {}
-        self._calls_told: dict[str, float] = {}
+        # When each linked member was last told each thing (`_tell_member`).
+        self._told_at: dict[tuple[str, str], float] = {}
         self._stale: dict[str, int] = {}
         self._last_event_id: str | None = self._stored_position()
         self._saved_event_id = self._last_event_id
@@ -485,10 +491,22 @@ class SignalAdapter(PlatformAdapter):
     async def attention(self) -> str | None:
         found = [
             self._attentions[kind]
-            for kind in ("pre_v5", "no_daemon", "link_again", "captcha", "confirm")
+            for kind in (
+                "pre_v5",
+                "no_daemon",
+                "stream_stopped",
+                "link_again",
+                "captcha",
+            )
             if kind in self._attentions
         ]
-        overdue = self._confirmation_overdue()
+        awaited = self._awaited_confirmation()
+        if awaited is not None:
+            found.append(
+                f"Confirm this Signal account from its phone: send "
+                f"{awaited['code']} to Note to Self in Signal."
+            )
+        overdue = self._confirmation_overdue(awaited)
         if (
             "link_again" not in self._attentions
             and overdue is None
@@ -508,7 +526,8 @@ class SignalAdapter(PlatformAdapter):
         again."""
         if "link_again" in self._attentions:
             return "link_again_own_daemon"
-        if self._confirmation_overdue() is None and await self._server_lost_account():
+        overdue = self._confirmation_overdue(self._awaited_confirmation())
+        if overdue is None and await self._server_lost_account():
             return "link_again"
         return None
 
@@ -634,6 +653,26 @@ class SignalAdapter(PlatformAdapter):
         if resolved:
             await self._load_confirmation()
         self._listener = asyncio.create_task(self._listen())
+        self._listener.add_done_callback(self._listener_ended)
+
+    def _listener_ended(self, task: asyncio.Task[None]) -> None:
+        """The stream's task ends only when the bridge stops it. Ending any
+        other way leaves the connection looking healthy while nothing sent
+        to the account reaches Switch, so it is said in the log and on the
+        connection (`attention`)."""
+        if task.cancelled():
+            return
+        logger.error(
+            "The Signal event stream for %s stopped; nothing sent to the account "
+            "reaches Switch until the connection is restarted",
+            self._aci or self._config.account,
+            exc_info=task.exception(),
+        )
+        self._attentions["stream_stopped"] = (
+            "Switch stopped reading this Signal account after an unexpected "
+            "error, so messages sent to it aren't reaching Switch. Restart this "
+            "connection; the server's log has the error."
+        )
 
     async def stop(self) -> None:
         for task in [self._listener, self._position_task, *self._tasks]:
@@ -642,7 +681,7 @@ class SignalAdapter(PlatformAdapter):
         for typing in self._typing.values():
             if typing.task is not None:
                 typing.task.cancel()
-        for task in [self._listener, *self._tasks]:
+        for task in [self._listener, self._position_task, *self._tasks]:
             if task is not None:
                 with contextlib.suppress(asyncio.CancelledError, Exception):
                     await task
@@ -742,17 +781,14 @@ class SignalAdapter(PlatformAdapter):
     async def _load_confirmation(self) -> None:
         """Run if the phone confirmed this account; otherwise make a code for
         it to send, and stay paused until it does."""
-        self._confirmation_loaded = True
         stored = self.adapter_state.get("confirmation")
         if (
             isinstance(stored, Mapping)
             and stored.get("account") == self._aci
             and isinstance(stored.get("code"), str)
         ):
-            if stored.get("confirmed_at"):
-                self._confirmed = True
-                return
-            self._ask_for(str(stored["code"]))
+            self._confirmed = bool(stored.get("confirmed_at"))
+            self._confirmation_loaded = True
             return
         code = f"{secrets.randbelow(1_000_000):06d}"
         await self._save_state(
@@ -763,24 +799,32 @@ class SignalAdapter(PlatformAdapter):
                 "confirmed_at": None,
             }
         )
-        self._ask_for(code)
+        self._confirmation_loaded = True
 
-    def _ask_for(self, code: str) -> None:
-        self._confirmed = False
-        self._attentions["confirm"] = (
-            f"Confirm this Signal account from its phone: send {code} to Note "
-            "to Self in Signal."
-        )
-
-    def _confirmation_overdue(self) -> str | None:
-        if self._confirmed or not self._config.shared:
+    def _awaited_confirmation(self) -> Mapping[str, object] | None:
+        """The stored confirmation this account still waits on: a code the
+        phone hasn't sent yet. None once it has, before a code is made, and
+        for a connection from an earlier release, which waits on something
+        else. Read from `adapter_state`, never this copy's memory, so a
+        quiet copy handed the stored state (`observe_adapter_state`) says
+        what the listening copy says."""
+        if self._config.pre_v5 or self._aci is None:
             return None
         stored = self.adapter_state.get("confirmation")
-        if not isinstance(stored, Mapping) or stored.get("confirmed_at"):
+        if (
+            not isinstance(stored, Mapping)
+            or stored.get("account") != self._aci
+            or not isinstance(stored.get("code"), str)
+            or stored.get("confirmed_at")
+        ):
             return None
-        issued = stored.get("issued_at")
+        return stored
+
+    def _confirmation_overdue(self, awaited: Mapping[str, object] | None) -> str | None:
+        if awaited is None or not self._config.shared:
+            return None
         try:
-            issued_at = datetime.fromisoformat(str(issued))
+            issued_at = datetime.fromisoformat(str(awaited.get("issued_at")))
         except ValueError:
             return None
         if datetime.now(UTC) - issued_at < CONFIRMATION_DEADLINE:
@@ -810,7 +854,6 @@ class SignalAdapter(PlatformAdapter):
             confirmation={**stored, "confirmed_at": datetime.now(UTC).isoformat()}
         )
         self._confirmed = True
-        self._attentions.pop("confirm", None)
         logger.info("Signal account %s confirmed from its phone", self._aci)
         self._schedule_sweep()
 
@@ -818,34 +861,55 @@ class SignalAdapter(PlatformAdapter):
 
     async def _listen(self) -> None:
         """Hold the account's stream open, reconnecting with backoff, from
-        after the last event handled."""
+        after the last event handled, while this process surely holds the
+        bridge (`_until_held`)."""
         backoff = self.first_backoff_seconds
         while True:
             try:
+                await self._until_held()
                 if self._session is None and not await self._resolve_account():
                     await asyncio.sleep(backoff)
                     backoff = min(backoff * 2, self.max_backoff_seconds * 10)
                     continue
                 assert self._session is not None
                 if not self._confirmation_loaded:
-                    await self._load_confirmation()
+                    try:
+                        await self._load_confirmation()
+                    except Exception:
+                        logger.exception(
+                            "Could not save a confirmation code for Signal account "
+                            "%s; trying again",
+                            self._aci,
+                        )
+                        await asyncio.sleep(backoff)
+                        backoff = min(backoff * 2, self.max_backoff_seconds)
+                        continue
                 if self._confirmed:
                     self._schedule_sweep()
-                async for event in self._session.events(self._last_event_id):
-                    backoff = self.first_backoff_seconds
-                    if not self.still_holds():
-                        logger.warning(
-                            "Dropping Signal event %s: this process no longer "
-                            "surely holds the bridge",
-                            event.id,
-                        )
-                        continue
-                    try:
-                        await self._handle_event(event)
-                    except Exception:
-                        logger.exception("Failed to handle Signal event %s", event.id)
-                    self._note_position(event.id)
-                logger.warning("Signal event stream ended; reconnecting")
+                async with contextlib.aclosing(
+                    self._session.events(self._last_event_id)
+                ) as events:
+                    async for event in events:
+                        if not self.still_holds():
+                            logger.warning(
+                                "Closing the Signal event stream for %s at event "
+                                "%s: this process no longer surely holds the "
+                                "bridge. It is read again from the last event "
+                                "handled once it does",
+                                self._aci,
+                                event.id,
+                            )
+                            break
+                        backoff = self.first_backoff_seconds
+                        try:
+                            await self._handle_event(event)
+                        except Exception:
+                            logger.exception(
+                                "Failed to handle Signal event %s", event.id
+                            )
+                        self._note_position(event.id)
+                    else:
+                        logger.warning("Signal event stream ended; reconnecting")
             except asyncio.CancelledError:
                 raise
             except SignalDaemonError as exc:
@@ -853,10 +917,43 @@ class SignalAdapter(PlatformAdapter):
                     self._account_missing()
                     self._session = None
                 logger.warning("Signal event stream failed: %s", exc)
+            except httpx.ReadTimeout:
+                logger.warning(
+                    "Signal event stream for %s sent nothing, not even a "
+                    "keepalive, for %.0f s; taking it for dead and opening it again",
+                    self._aci,
+                    STREAM_READ_TIMEOUT,
+                )
             except (httpx.HTTPError, OutboundURLRefused) as exc:
                 logger.warning("Signal event stream dropped: %r", exc)
             await asyncio.sleep(backoff)
             backoff = min(backoff * 2, self.max_backoff_seconds)
+
+    async def _until_held(self) -> None:
+        """Wait, with no stream open, until this process surely holds the
+        bridge. signal-cli takes an account's messages off Signal's servers,
+        and acknowledges them, only while a stream for it is open
+        (`--receive-mode on-connection`): a stream kept open here while
+        another process may hold the bridge would take messages this one
+        must not act on, and nobody would have them. With it closed they
+        wait on Signal's servers, or in signal-cli's buffer for the next
+        stream, which asks from after the last event handled."""
+        if self.still_holds():
+            return
+        logger.warning(
+            "Not opening the Signal event stream for %s until this process "
+            "surely holds the bridge again",
+            self._aci or self._config.account,
+        )
+        wait = self.first_backoff_seconds
+        while not self.still_holds():
+            await asyncio.sleep(wait)
+            wait = min(wait * 2, self.max_backoff_seconds)
+        logger.info(
+            "This process surely holds the bridge again; opening the Signal event "
+            "stream for %s",
+            self._aci or self._config.account,
+        )
 
     def _stored_position(self) -> str | None:
         position = self.adapter_state.get("last_event_id")
@@ -878,13 +975,24 @@ class SignalAdapter(PlatformAdapter):
             self._position_task = asyncio.create_task(self._save_position_after(wait))
 
     async def _save_position_after(self, wait: float) -> None:
+        """Save the position after `wait`, and again, `position_save_seconds`
+        apart, for as long as it moved on while the last save was under way:
+        an event noted then found this task running and started no other."""
         await asyncio.sleep(wait)
-        await self._save_position()
+        while self._position_unsaved():
+            await self._save_position()
+            if self._position_unsaved():
+                await asyncio.sleep(self.position_save_seconds)
+
+    def _position_unsaved(self) -> bool:
+        return (
+            self._last_event_id != self._saved_event_id
+            and self._holds is not None
+            and self.still_holds()
+        )
 
     async def _save_position(self) -> None:
-        if self._last_event_id == self._saved_event_id:
-            return
-        if self._holds is None or not self.still_holds():
+        if not self._position_unsaved():
             return
         position = self._last_event_id
         try:
@@ -896,9 +1004,7 @@ class SignalAdapter(PlatformAdapter):
         self._saved_at = time.monotonic()
 
     async def _save_state(self, **changes: object) -> None:
-        state = dict(self.adapter_state)
-        state.update(changes)
-        await self.save_adapter_state(state)
+        await self.update_adapter_state(changes)
 
     # ── Events ───────────────────────────────────────────────────────────────
 
@@ -972,7 +1078,7 @@ class SignalAdapter(PlatformAdapter):
                 self._count_stale(channel_id)
             return
         if _expires(data):
-            await self._tell_disappearing(channel_id)
+            await self._tell_disappearing(channel_id, source)
         if data.get("isExpirationUpdate"):
             return
         reaction = data.get("reaction")
@@ -1000,7 +1106,8 @@ class SignalAdapter(PlatformAdapter):
         ):
             return
         if data.get("viewOnce"):
-            await self._reply_quietly(
+            await self._tell_member(
+                "view_once",
                 source,
                 "Switch doesn't relay view-once messages, so the agents didn't "
                 "see that one. Send it as an ordinary message instead.",
@@ -1187,22 +1294,46 @@ class SignalAdapter(PlatformAdapter):
         )
 
     async def _tell_caller(self, source: str) -> None:
-        now = time.monotonic()
-        if now - self._calls_told.get(source, -86_400.0) < 86_400.0:
-            return
-        self._calls_told[source] = now
-        await self._reply_quietly(
+        await self._tell_member(
+            "call",
             source,
             "Agents can't take calls on Signal. Send a message instead.",
             None,
         )
 
-    async def _tell_disappearing(self, channel_id: str) -> None:
+    async def _tell_member(
+        self, what: str, source: str, markdown: str, quoting: str | None
+    ) -> None:
+        """Tell `source`, in their direct chat, that Switch can't relay
+        `what` they sent: at most once a day for each `what`, and only to a
+        linked member, whom Switch already serves. Anyone else may be a
+        stranger, and Signal counts every message to a new contact against
+        the account, which on the official app is every workspace's: a
+        stranger hears only the core's lobby notice, under its cap."""
+        key = (what, source)
+        now = time.monotonic()
+        told = self._told_at.get(key)
+        if told is not None and now - told < _TELL_EVERY_SECONDS:
+            return
+        if not await self.is_linked_member(source):
+            return
+        self._told_at[key] = now
+        await self._reply_quietly(source, markdown, quoting)
+
+    async def _tell_disappearing(self, channel_id: str, source: str) -> None:
+        """Say once in a chat that disappearing messages don't disappear from
+        Switch: in a group with a room, or in a linked member's direct chat.
+        Never to a stranger (`_tell_member`)."""
         told = self.adapter_state.get("disappearing_told")
         told_list = (
             [c for c in told if isinstance(c, str)] if isinstance(told, list) else []
         )
-        if channel_id in told_list or not self._is_known_channel(channel_id):
+        if channel_id in told_list:
+            return
+        if _group_id(channel_id) is not None:
+            if not self._is_bridged(channel_id):
+                return
+        elif not await self.is_linked_member(source):
             return
         await self._reply_quietly(
             channel_id,

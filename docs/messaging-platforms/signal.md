@@ -127,7 +127,10 @@ Use either:
   `--no-receive-stdout` matters most: without it signal-cli writes every
   message it receives, body and sender's number included, to its log.
   signal-cli also never deletes downloaded attachments, so prune its
-  `attachments` folder.
+  `attachments` folder. Switch takes an event stream that sends nothing for
+  45 seconds, keepalives included, for a dead connection and opens it again,
+  so if you set `--sse-keepalive-interval` yourself, keep it well under 45
+  seconds (signal-cli's default is 15).
 
 **Where Switch can reach it.** A daemon on a public address must use https and
 have a secret, since a signal-cli anyone can reach with no secret is an open
@@ -257,13 +260,17 @@ the room rather than dropped.
 |---|---|
 | An edited message | The room's copy is updated. |
 | A message deleted for everyone, or by a group admin | The room's copy is deleted. |
-| A view-once photo or video | Not relayed. The sender is told, in their direct chat with the account, to send it as an ordinary message. |
-| Disappearing messages | Relayed, and Switch keeps its copy. The chat is told once that its messages don't disappear from Switch. |
-| A call | Not answered. The caller is told, at most once a day, that agents can't take calls. |
+| A view-once photo or video | Not relayed. A linked sender is told, at most once a day and in their direct chat with the account, to send it as an ordinary message. |
+| Disappearing messages | Relayed, and Switch keeps its copy. A group with a room, or a linked person's direct chat, is told once that its messages don't disappear from Switch. |
+| A call | Not answered. A linked caller is told, at most once a day, that agents can't take calls. |
 | A sticker | Shown as "(sticker)". |
 | A poll someone else made | Shown as text with its options. Votes on it are ignored. |
 | Reactions, pins, stories | Not relayed. |
 | A message sent more than 7 days before it arrives (a backlog after a long stop) | Not relayed. The chat is told how many arrived late, so anything still needing an answer can be sent again. |
+
+Someone who hasn't linked their Signal account to Switch is told none of
+this: each notice would be a message to a new contact, which Signal counts
+against the account. They get only the hello, within its daily limit.
 
 ## Upgrading a connection made before this release
 
