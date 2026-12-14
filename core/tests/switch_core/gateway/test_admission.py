@@ -84,7 +84,8 @@ def _admission(
         gateway,  # type: ignore[arg-type]
         limit=limit,
         per_caller=per_caller,
-        caller_burst=caller_burst,
+        # No burst unless a test asks for one.
+        caller_burst=per_caller if caller_burst is None else caller_burst,
         anonymous=anonymous,
         body_timeout_s=body_timeout_s,
         read_timeout="10s",
@@ -355,9 +356,10 @@ async def test_a_caller_alone_runs_past_its_share_up_to_its_burst() -> None:
 
 
 async def test_a_caller_that_arrives_goes_ahead_of_one_past_its_share() -> None:
-    turns = _Turns(limit=3, share=1, burst=3, anonymous=3)
+    turns = _Turns(limit=4, share=1, burst=3, anonymous=4)
     for _ in range(3):
         assert await turns.take("ada", 0)
+    assert await turns.take("cy", 0)
     # The process is full: ada's fourth and then bob's first both wait.
     ada_more = asyncio.create_task(turns.take("ada", 1.0))
     await asyncio.sleep(0.01)
@@ -369,10 +371,13 @@ async def test_a_caller_that_arrives_goes_ahead_of_one_past_its_share() -> None:
     # The turn goes to bob, who had none running, though ada asked first.
     assert await bob
     assert not ada_more.done()
-    # And ada, past her share with bob running, now waits for a free turn only.
+    # And ada, past her share with others running, waits until she is back
+    # under her share.
+    turns.give_back("ada")
+    assert not ada_more.done()
     turns.give_back("ada")
     assert await ada_more
-    assert turns.running == {"ada": 2, "bob": 1}
+    assert turns.running == {"ada": 1, "cy": 1, "bob": 1}
 
 
 async def test_a_caller_past_its_share_never_keeps_another_from_a_free_turn() -> None:
@@ -386,15 +391,32 @@ async def test_a_caller_past_its_share_never_keeps_another_from_a_free_turn() ->
     assert turns.running == {"ada": 3, "bob": 1}
 
 
-async def test_an_address_bursts_only_within_the_anonymous_budget() -> None:
-    turns = _Turns(limit=10, share=1, burst=5, anonymous=2)
-    assert await turns.take("address:10.0.0.1", 0)
-    assert await turns.take("address:10.0.0.1", 0)
-    # Alone and within its burst, but the anonymous budget is spent.
+async def test_an_address_never_runs_past_its_share() -> None:
+    # The defaults: 30 turns, a share of 4, a burst of 15, 7 for addresses.
+    turns = _Turns(limit=30, share=4, burst=15, anonymous=7)
+    for _ in range(4):
+        assert await turns.take("address:10.0.0.1", 0)
+    # Alone, with nobody waiting, and still held to its share.
     assert not await turns.take("address:10.0.0.1", 0)
-    assert turns.anonymous_full("address:10.0.0.1")
+    # So a second address finds the rest of the anonymous budget.
+    for _ in range(3):
+        assert await turns.take("address:10.0.0.2", 0)
+    assert turns.anonymous_full("address:10.0.0.2")
     # A signed-in person still finds a turn.
     assert await turns.take("user:ada", 0)
+
+
+async def test_callers_past_their_share_leave_a_newcomer_its_share() -> None:
+    turns = _Turns(limit=30, share=4, burst=15, anonymous=7)
+    taken = {"user:ada": 0, "user:bob": 0}
+    for caller in taken:
+        while await turns.take(caller, 0):
+            taken[caller] += 1
+    # Ada reaches her burst; bob stops where a whole share is still free.
+    assert taken == {"user:ada": 15, "user:bob": 11}
+    for _ in range(4):
+        assert await turns.take("user:cy", 0)
+    assert turns.running_total == 30
 
 
 async def test_a_caller_never_runs_past_its_burst() -> None:

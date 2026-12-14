@@ -12,12 +12,15 @@ client could do it on purpose.
 This middleware lets at most `limit` gateway requests run at once in this
 process, which leaves the rest of the pool to the process's own work. Each
 caller may always run `per_caller` of them. While no other caller is waiting,
-one may run more, up to `caller_burst`, so a caller alone on the process isn't
-slowed for nothing; `caller_burst` stays well under `limit`, so a caller that
-arrives finds a turn free rather than waiting behind requests already
-running. Requests without a valid session or a cloud controller's bearer run
-in a smaller budget of their own as well (`anonymous`), so however many
-addresses send them, signed-in people still find turns. A turn that comes
+a signed-in caller or a cloud controller may run more, up to `caller_burst`,
+so a caller alone on the process isn't slowed for nothing. A turn past the
+share is only lent while it leaves `per_caller` turns free, so however many
+callers run past their share, one that arrives finds its own share free
+rather than waiting behind requests already running. Requests without a valid
+session or a cloud controller's bearer run in a smaller budget of their own
+as well (`anonymous`), so however many addresses send them, signed-in people
+still find turns; an address never runs past its share, so one address cannot
+take that whole budget from the others. A turn that comes
 free goes to the waiting caller with the fewest running, the earliest of them
 first, so a caller that just arrived goes ahead of one already running many.
 A request waits for up to `WAIT_S`. Past that it is answered at once: 429
@@ -172,8 +175,9 @@ class _Waiter:
 
 class _Turns:
     """The process's `limit` gateway turns, shared between callers as the
-    module says: each caller's share, its burst while nobody else waits, and
-    the smaller budget of callers known only by their address."""
+    module says: each caller's share, its burst while nobody else waits and a
+    newcomer's share stays free, and the smaller budget of callers known only
+    by their address, who never burst."""
 
     def __init__(self, limit: int, share: int, burst: int, anonymous: int) -> None:
         self.limit = limit
@@ -194,7 +198,14 @@ class _Turns:
         running = self.running.get(caller, 0)
         if running < self.share:
             return True
-        if running >= self.burst:
+        # Past its share. An address stops here: bursting, one address would
+        # hold the whole anonymous budget and the next address would find none.
+        if caller.startswith(ADDRESS) or running >= self.burst:
+            return False
+        # A turn past the share is lent only while a whole share stays free,
+        # so two callers bursting together cannot hold every turn and leave
+        # a third nothing to start on.
+        if self.running_total >= self.limit - self.share:
             return False
         return all(w.caller == caller for w in self.waiting)
 
@@ -358,7 +369,7 @@ class GatewayAdmission:
         *,
         limit: int,
         per_caller: int,
-        caller_burst: int | None = None,
+        caller_burst: int,
         anonymous: int,
         body_timeout_s: float,
         read_timeout: str,
@@ -379,7 +390,7 @@ class GatewayAdmission:
         self._controller_auth = {
             caller: f"Bearer {value}".encode() for caller, value in tokens.items()
         }
-        self._turns = _Turns(limit, per_caller, caller_burst or per_caller, anonymous)
+        self._turns = _Turns(limit, per_caller, caller_burst, anonymous)
         self._named: dict[str, float] = {}
 
     def caller(self, scope: Scope) -> str:

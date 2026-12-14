@@ -181,11 +181,13 @@ version of their own to them without also giving them a release of their own.
   connection naming a subscription another one pulls is refused, since each
   would get only some of its events.
 - **A caller alone on the server is no longer held to its share of the
-  gateway.** While nobody else is waiting, one signed-in person (else one
-  address) may run up to `GATEWAY_CALLER_BURST_SHARE` (0.5) of a process's
-  gateway requests at once, rather than `GATEWAY_REQUESTS_PER_CALLER` (4).
-  A turn that comes free goes to the waiting caller with the fewest running,
-  so someone who just arrived goes ahead of a caller already running many.
+  gateway.** While nobody else is waiting, one signed-in person may run up
+  to `GATEWAY_CALLER_BURST_SHARE` (0.5) of a process's gateway requests at
+  once, rather than `GATEWAY_REQUESTS_PER_CALLER` (4). A turn past the share
+  is lent only while a whole share stays free, so someone who arrives always
+  finds theirs. A turn that comes free goes to the waiting caller with the
+  fewest running, so they go ahead of a caller already running many. A
+  caller known only by its address stays held to its share.
 - **The note before Google's unverified-app warning names the link to
   choose, not where it sits.** Google's page now shows "Go to … (unsafe)"
   straight away rather than under Advanced, so the connector card and page say
