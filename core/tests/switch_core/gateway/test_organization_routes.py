@@ -318,6 +318,7 @@ class TestListing:
         ]
         assert [w["remove_blocked_reason"] for w in rows[ada]["workspaces"]] == [None]
 
+
 class TestChangingRoles:
     async def test_an_org_admin_grants_org_admin_and_it_is_audited(
         self, session_factory: async_sessionmaker[AsyncSession]
