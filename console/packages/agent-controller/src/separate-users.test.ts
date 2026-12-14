@@ -74,6 +74,15 @@ describe.skipIf(process.platform === 'win32')('separate users', () => {
     expect(separateUserNames(4_294_967_294).agentUser(99).length).toBeLessThanOrEqual(31);
   });
 
+  it('hides every workspace’s controller from agents, not only their own controller’s folder', () => {
+    const inWorkspace = {
+      ...config,
+      dataDir: `${config.dataDir}/workspace-controllers/switch.example.com/workspace-ws-a`,
+    };
+    const unit = lines(agentUnitTemplate(inWorkspace, TOOLS, 'standard'));
+    expect(unit).toContain('InaccessiblePaths=-/home/builder/.local/state/switch/agent-controller');
+  });
+
   it('writes an agent unit that runs as the agent’s user and sees only its own directory', () => {
     const unit = lines(agentUnitTemplate(config, TOOLS, 'standard'));
     expect(unit).toContain('User=sa1001-%i');
@@ -220,7 +229,12 @@ describe.skipIf(process.platform === 'win32')('separate users', () => {
         '/srv/builder',
       ])
     ).toBe('/usr/local/bin:/usr/bin');
+    expect(agentPath('/root/:/home/.:/srv/builder/:/usr/bin', ['/srv/builder'])).toBe('/usr/bin');
     expect(homeRootOf('/srv/builder/bin/claude', ['/srv/builder'])).toBe('/srv/builder');
+    expect(homeRootOf('/srv/builder/', ['/srv/builder'])).toBe('/srv/builder');
+    expect(homeRootOf('/home/', [])).toBe('/home');
+    expect(homeRootOf('/root/.', [])).toBe('/root');
+    expect(homeRootOf('/run/user/', [])).toBe('/run/user');
     expect(homeRootOf('/home/builder/.local/bin/claude', [])).toBe('/home');
     expect(homeRootOf('/usr/local/bin/claude', [])).toBeNull();
     expect(homeRootOf('/homestead/bin', [])).toBeNull();

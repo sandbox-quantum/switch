@@ -7,6 +7,16 @@ describe('hostSlug', () => {
     expect(hostSlug('user@1.2.3.4')).toBe('user_1.2.3.4');
     expect(hostSlug('host with spaces/and:colons')).toBe('host_with_spaces_and_colons');
   });
+
+  it('sanitizes dot path traversal sequences and empty inputs', () => {
+    expect(hostSlug('.')).toBe('_');
+    expect(hostSlug('..')).toBe('__');
+    expect(hostSlug('...')).toBe('___');
+    expect(hostSlug('../etc/passwd')).toBe('___etc_passwd');
+    expect(hostSlug('.hidden')).toBe('_hidden');
+    expect(hostSlug('host.')).toBe('host_');
+    expect(hostSlug('')).toBe('_');
+  });
 });
 
 describe('remoteSecretsKey', () => {

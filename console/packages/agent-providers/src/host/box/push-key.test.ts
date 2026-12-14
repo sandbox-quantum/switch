@@ -32,5 +32,7 @@ it('binds a ticket and its confirmation to the key, and compares in constant tim
   expect(macEquals(ticketMac(key, ticket), ticketMac(key, ticket))).toBe(true);
   expect(macEquals(ticketMac(key, ticket), ticketMac(other, ticket))).toBe(false);
   expect(macEquals(ticketMac(key, ticket), takenMac(key, ticket))).toBe(false);
+  expect(macEquals(ticketMac(key, `taken:${ticket}`), takenMac(key, ticket))).toBe(false);
+  expect(macEquals(ticketMac(key, `-taken:${ticket}`), takenMac(key, ticket))).toBe(false);
   expect(macEquals(ticketMac(key, ticket), 'zz')).toBe(false);
 });
