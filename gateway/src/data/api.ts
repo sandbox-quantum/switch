@@ -3694,6 +3694,15 @@ export interface SkillAttachedAgent {
   controller_supports_skills?: boolean | null;
 }
 
+/** Why the viewer's agents hold this copy of a skill that is no longer shared,
+ * and whose skill it was. The owner's name is null once that account is gone. */
+export interface SkillKept {
+  owner_name: string | null;
+  owner_in_workspace: boolean;
+  kept_at: string | null;
+  reason: "unshared" | "deleted" | "owner_left" | null;
+}
+
 export interface SkillSummary {
   id: string;
   slug: string;
@@ -3701,7 +3710,19 @@ export interface SkillSummary {
   description: string;
   owner_id: string;
   owner_name?: string | null;
+  owner_in_workspace?: boolean;
+  /** "public" once its owner shared it with the workspace. */
+  read_visibility?: "private" | "public";
+  /** False for a skill someone else shares, and for a kept copy. */
+  can_edit?: boolean;
+  has_scripts?: boolean;
+  /** The viewer's own agents that have it. */
   attached_agents_count: number;
+  /** Other people's agents that have it, and how many people those are. Only
+   * the owner is told; null for everyone else. */
+  others_agents_count?: number | null;
+  others_people_count?: number | null;
+  kept?: SkillKept | null;
   file_count: number;
   source_kind?: string | null;
   imported_at?: string | null;
@@ -3810,8 +3831,23 @@ export async function loadSkillLimits(): Promise<SkillLimitsResponse> {
   return jsonRequest<SkillLimitsResponse>("/skills/limits", "GET");
 }
 
-export async function loadSkills(): Promise<SkillSummary[]> {
-  return jsonRequest<SkillSummary[]>("/skills", "GET");
+/** The viewer's skills, and with `all` the ones other people in the workspace
+ * share. Kept copies are never listed: they show on the agent that has one. */
+export async function loadSkills(scope: "mine" | "all" = "mine"): Promise<SkillSummary[]> {
+  return jsonRequest<SkillSummary[]>(`/skills?scope=${scope}`, "GET");
+}
+
+export async function shareSkill(id: string): Promise<SkillDetail> {
+  return jsonRequest<SkillDetail>(`/skills/${encodeURIComponent(id)}/share`, "POST");
+}
+
+export async function unshareSkill(id: string): Promise<SkillDetail> {
+  return jsonRequest<SkillDetail>(`/skills/${encodeURIComponent(id)}/unshare`, "POST");
+}
+
+/** A private copy of a skill the viewer can read, in their own Library. */
+export async function duplicateSkill(id: string): Promise<SkillDetail> {
+  return jsonRequest<SkillDetail>(`/skills/${encodeURIComponent(id)}/duplicate`, "POST");
 }
 
 export async function loadSkill(id: string): Promise<SkillDetail> {

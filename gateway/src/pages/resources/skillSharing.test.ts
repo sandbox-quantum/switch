@@ -1,0 +1,111 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { SkillKept } from "../../data/api";
+import {
+  attachBlock,
+  duplicatedText,
+  keptPageText,
+  keptRowText,
+  ownerAndUpdated,
+  othersText,
+  skillRowText,
+  stoppedSharingText,
+  yourAgentsText,
+} from "./skillSharing";
+
+function kept(over: Partial<SkillKept> = {}): SkillKept {
+  return {
+    owner_name: "Ada Lovelace",
+    owner_in_workspace: true,
+    kept_at: "2026-12-11T09:00:00Z",
+    reason: "unshared",
+    ...over,
+  };
+}
+
+const shared = {
+  can_edit: true,
+  read_visibility: "public" as const,
+  attached_agents_count: 2,
+  others_agents_count: 5,
+  others_people_count: 3,
+  owner_name: "Ada Lovelace",
+  updated_at: "2026-12-14T10:00:00Z",
+};
+
+describe("skill sharing words", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-14T12:00:00Z"));
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("counts other people's agents for the owner, and never names a former member", () => {
+    expect(othersText({ others_agents_count: 1, others_people_count: 1 })).toBe("1 agent of 1 other person");
+    expect(othersText(shared, { other: false })).toBe("5 agents of 3 people");
+    expect(yourAgentsText(shared)).toBe("2 · +5 others'");
+    // Private again, or someone else's: only the viewer's own count.
+    expect(yourAgentsText({ ...shared, read_visibility: "private" })).toBe("2");
+    expect(yourAgentsText({ ...shared, can_edit: false, others_agents_count: null })).toBe("2");
+    expect(ownerAndUpdated(shared)).toBe("Ada Lovelace · updated 2 hr ago");
+    expect(ownerAndUpdated({ ...shared, owner_in_workspace: false })).toMatch(/^a former member · /);
+  });
+
+  it("says whose a skill is on a narrow row", () => {
+    expect(skillRowText(shared)).toBe("You · in 2 of your agents, 5 of others'");
+    expect(skillRowText({ ...shared, can_edit: false, others_agents_count: null })).toBe(
+      "Ada Lovelace · updated 2 hr ago · in 2 of your agents",
+    );
+  });
+
+  it("says why a kept copy stopped getting updates", () => {
+    expect(keptRowText(kept(), "2026-12-09T08:00:00Z")).toBe(
+      "Ada Lovelace stopped sharing it on 2026-12-11. This agent keeps the version from 2026-12-09.",
+    );
+    expect(keptPageText(kept({ reason: "owner_left", owner_in_workspace: false }))).toBe(
+      "Its owner left the workspace on 2026-12-11. Your agents keep this version, and nobody can change it. Duplicate it to make your own.",
+    );
+    expect(keptPageText(kept({ reason: "deleted" }))).toMatch(/^Its owner deleted this skill on /);
+    expect(keptPageText(kept({ owner_in_workspace: false }))).toMatch(/^A former member stopped sharing this skill/);
+  });
+
+  it("says what a copy gives up, unless it was a kept copy already", () => {
+    const copy = { title: "Triage" };
+    expect(duplicatedText(copy, { owner_name: "Ada Lovelace" })).toBe(
+      'Duplicated to your Library. "Triage" is now yours and private. It won\'t get Ada Lovelace\'s updates.',
+    );
+    expect(duplicatedText(copy, { owner_name: "Ada Lovelace", kept: kept() })).toBe(
+      'Duplicated to your Library. "Triage" is now yours and private.',
+    );
+  });
+
+  it("says why an agent cannot take a skill, the id match first", () => {
+    const skill = { id: "s1", slug: "release-notes" };
+    const base = { skill, controllerSupportsSkills: true, attached: [], maxSkillsPerAgent: 2 };
+    expect(attachBlock(base)).toBeNull();
+    expect(attachBlock({ ...base, controllerSupportsSkills: false, attached: [skill] })?.kind).toBe("attached");
+    expect(attachBlock({ ...base, controllerSupportsSkills: false })?.text).toBe("its device needs an update");
+    expect(attachBlock({ ...base, attached: [{ id: "s2", slug: "release-notes" }] })?.text).toBe(
+      "already has a skill called release-notes",
+    );
+    expect(
+      attachBlock({
+        ...base,
+        attached: [
+          { id: "s2", slug: "a" },
+          { id: "s3", slug: "b" },
+        ],
+      })?.text,
+    ).toBe("has 2 skills, the most it can have");
+  });
+
+  it("names the agents that got a skill before it stopped being shared", () => {
+    expect(stoppedSharingText(["Scout"])).toBe(
+      "Attached to Scout before the skill stopped being shared. It keeps a copy, which won't get updates.",
+    );
+    expect(stoppedSharingText(["Scout", "Triage", "Ops"])).toMatch(
+      /^Attached to Scout, Triage and Ops before .* They keep a copy/,
+    );
+  });
+});

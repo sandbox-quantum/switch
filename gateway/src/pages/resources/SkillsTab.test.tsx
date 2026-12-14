@@ -1,4 +1,4 @@
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Session, SkillSummary } from "../../data/api";
@@ -51,6 +51,37 @@ describe("Resources → Skills tab", () => {
     expect(screen.getByText("release-checklist")).toBeTruthy();
     expect(screen.getByText("Verify, tag, and announce a release.")).toBeTruthy();
     expect(screen.getByRole("button", { name: /New skill/i })).toBeTruthy();
+  });
+
+  it("lists what other people share beside the user's own, saying whose each is", async () => {
+    answer({
+      "GET /skills": [
+        200,
+        [
+          skill("release-checklist", { can_edit: true, read_visibility: "private" }),
+          skill("triage", {
+            title: "Triage",
+            owner_id: "u2",
+            owner_name: "Grace Hopper",
+            can_edit: false,
+            read_visibility: "public",
+          }),
+        ],
+      ],
+    });
+    render(
+      <MemoryRouter initialEntries={["/resources?tab=skills"]}>
+        <ResourcesPage />
+      </MemoryRouter>,
+    );
+    const theirs = (await screen.findByText("Triage")).closest<HTMLElement>('[role="row"]')!;
+    expect(within(theirs).getByText("Shared")).toBeTruthy();
+    expect(within(theirs).getByText("Grace Hopper")).toBeTruthy();
+    const mine = screen.getByText("Release checklist").closest<HTMLElement>('[role="row"]')!;
+    expect(within(mine).getByText("Private")).toBeTruthy();
+    expect(within(mine).getByText("You")).toBeTruthy();
+    // The list asks for everyone's shared skills, not only the user's own.
+    expect(vi.mocked(fetch).mock.calls.map(([url]) => String(url))).toContain("/gateway/skills?scope=all");
   });
 
   it("renders the empty state when the user has no skills yet", async () => {

@@ -1,12 +1,24 @@
-import { Upload } from "lucide-react";
-import { Box, Button, Chip, Link as MuiLink, Stack, Typography } from "@mui/material";
-import { useMemo } from "react";
+import { Search, Upload } from "lucide-react";
+import {
+  Box,
+  Button,
+  Chip,
+  InputAdornment,
+  Link as MuiLink,
+  MenuItem,
+  Stack,
+  TextField,
+  Typography,
+} from "@mui/material";
+import { useMemo, useState } from "react";
 import { Link as RouterLink, useNavigate } from "react-router";
-import DataTable, { type TableColumn, TableEmptyState } from "../../components/DataTable";
+import DataTable, { type FilterOption, type TableColumn, TableEmptyState } from "../../components/DataTable";
 import { type SkillSummary, loadSkills } from "../../data/api";
 import { MONO_SX, formatDateTime } from "../../theme/format";
 import { useLoad } from "../workspace/useLoad";
-import { ListBody, countColumn, descriptionColumn, useRefetchOnRefresh } from "./resourceList";
+import { ListBody, descriptionColumn, useRefetchOnRefresh } from "./resourceList";
+import { canEdit, isShared, skillOwnerName, skillPath, skillRowText, yourAgentsText } from "./skillSharing";
+import { SkillAccessChip, useNarrow } from "./skillSharingParts";
 
 interface Props {
   refreshKey: number;
@@ -15,18 +27,166 @@ interface Props {
 
 const NOUN = { one: "skill", other: "skills" };
 
-const skillPath = (skill: { id: string }) => `/resources/skills/${skill.id}`;
+/** Whose a skill is, as its row says it: the viewer's own are "You". */
+const ownerLabel = (skill: SkillSummary) => (canEdit(skill) ? "You" : skillOwnerName(skill));
 
 const SEARCH = {
-  label: "Search skills by title, short name, or description",
-  text: (row: SkillSummary) => `${row.title} ${row.slug} ${row.description}`,
+  label: "Search skills by title, short name, description or owner",
+  text: (row: SkillSummary) => `${row.title} ${row.slug} ${row.description} ${ownerLabel(row)}`,
 };
+
+const SELECT_FILTERS = [
+  { field: "owner_name", label: "Owner", allLabel: "All owners" },
+  { field: "access", label: "Access", allLabel: "Any access" },
+];
+
+/** The viewer's own skills, and every skill someone shares with the workspace. */
+const loadAll = () => loadSkills("all");
+
+/** Each owner the rows hold, by id, the viewer first. */
+function ownerOptions(rows: readonly SkillSummary[]): FilterOption[] {
+  const owners = new Map<string, { label: string; mine: boolean }>();
+  for (const row of rows) owners.set(row.owner_id, { label: ownerLabel(row), mine: canEdit(row) });
+  return [...owners.entries()]
+    .sort(([, a], [, b]) => Number(b.mine) - Number(a.mine) || a.label.localeCompare(b.label))
+    .map(([value, { label }]) => ({ value, label }));
+}
+
+function HeaderErrorChip() {
+  return (
+    <Chip
+      label="Header error"
+      size="small"
+      color="warning"
+      variant="outlined"
+      sx={{ height: 18, fontSize: "0.68rem" }}
+    />
+  );
+}
+
+function EmptyState({ onImport }: { onImport?: () => void }) {
+  return (
+    <TableEmptyState title="No skills yet">
+      Write a skill here and attach it to any of your managed agents, or share one with the workspace.
+      {onImport && (
+        <Box component="span" sx={{ display: "block", mt: 1.5 }}>
+          <Button size="small" variant="outlined" startIcon={<Upload size="1em" />} onClick={onImport}>
+            Import skill
+          </Button>
+        </Box>
+      )}
+    </TableEmptyState>
+  );
+}
+
+/**
+ * The list on a narrow screen, where the grid's columns don't fit: one row
+ * per skill, each a link, under a search and the owner filter.
+ */
+function SkillRows({ rows, onImport }: { rows: SkillSummary[]; onImport?: () => void }) {
+  const [query, setQuery] = useState("");
+  const [owner, setOwner] = useState("");
+  const owners = useMemo(() => ownerOptions(rows), [rows]);
+  const needle = query.trim().toLocaleLowerCase();
+  const shown = rows
+    .filter((row) => !owner || row.owner_id === owner)
+    .filter((row) => !needle || SEARCH.text(row).toLocaleLowerCase().includes(needle))
+    .sort((a, b) => b.updated_at.localeCompare(a.updated_at));
+
+  if (rows.length === 0) {
+    return (
+      <Box sx={{ display: "flex", justifyContent: "center", textAlign: "center", py: 6 }}>
+        <EmptyState onImport={onImport} />
+      </Box>
+    );
+  }
+  return (
+    <Stack spacing={1.5}>
+      <Stack direction="row" spacing={1}>
+        <TextField
+          size="small"
+          value={query}
+          onChange={(event) => setQuery(event.target.value)}
+          placeholder="Search skills"
+          slotProps={{
+            htmlInput: { "aria-label": SEARCH.label },
+            input: {
+              startAdornment: (
+                <InputAdornment position="start">
+                  <Search size={16} />
+                </InputAdornment>
+              ),
+            },
+          }}
+          sx={{ flex: 1, minWidth: 0 }}
+        />
+        <TextField
+          select
+          size="small"
+          value={owner}
+          onChange={(event) => setOwner(event.target.value)}
+          fullWidth={false}
+          slotProps={{
+            select: {
+              displayEmpty: true,
+              SelectDisplayProps: { "aria-label": "Owner", "aria-labelledby": undefined },
+            },
+          }}
+          sx={{ width: 140, flexShrink: 0 }}
+        >
+          <MenuItem value="">All owners</MenuItem>
+          {owners.map((option) => (
+            <MenuItem key={option.value} value={option.value}>
+              {option.label}
+            </MenuItem>
+          ))}
+        </TextField>
+      </Stack>
+      {shown.length === 0 ? (
+        <Typography variant="body2" sx={{ color: "text.secondary", textAlign: "center", py: 4 }}>
+          No skills match.
+        </Typography>
+      ) : (
+        <Stack
+          component="ul"
+          aria-label="Skills"
+          divider={<Box component="li" aria-hidden sx={{ borderBottom: 1, borderColor: "divider", listStyle: "none" }} />}
+          sx={{ m: 0, p: 0, border: 1, borderColor: "divider", borderRadius: "12px", overflow: "hidden" }}
+        >
+          {shown.map((row) => (
+            <Box component="li" key={row.id} sx={{ listStyle: "none" }}>
+              <MuiLink
+                component={RouterLink}
+                to={skillPath(row.id)}
+                underline="none"
+                color="inherit"
+                sx={{ display: "block", px: 2, py: 1.25, "&:hover": { bgcolor: "action.hover" } }}
+              >
+                <Stack direction="row" spacing={1} sx={{ alignItems: "center" }}>
+                  <Typography variant="body2" noWrap sx={{ fontWeight: 500, minWidth: 0 }}>
+                    {row.title}
+                  </Typography>
+                  <SkillAccessChip shared={isShared(row)} />
+                  {row.delivery_warning && <HeaderErrorChip />}
+                </Stack>
+                <Typography variant="caption" sx={{ color: "text.secondary", display: "block", mt: 0.25 }}>
+                  {skillRowText(row)}
+                </Typography>
+              </MuiLink>
+            </Box>
+          ))}
+        </Stack>
+      )}
+    </Stack>
+  );
+}
 
 export default function SkillsTab({ refreshKey, onImport }: Props) {
   const navigate = useNavigate();
-  const { data, error, loading, refetch } = useLoad(loadSkills);
+  const { data, error, loading, refetch } = useLoad(loadAll);
   useRefetchOnRefresh(refreshKey, refetch);
   const rows = useMemo(() => data ?? [], [data]);
+  const narrow = useNarrow();
 
   const columns = useMemo<TableColumn<SkillSummary>[]>(
     () => [
@@ -40,7 +200,7 @@ export default function SkillsTab({ refreshKey, onImport }: Props) {
             <Stack direction="row" spacing={1} sx={{ alignItems: "center" }}>
               <MuiLink
                 component={RouterLink}
-                to={skillPath(row)}
+                to={skillPath(row.id)}
                 underline="hover"
                 color="inherit"
                 sx={{ fontWeight: 500 }}
@@ -48,15 +208,7 @@ export default function SkillsTab({ refreshKey, onImport }: Props) {
               >
                 {row.title}
               </MuiLink>
-              {row.delivery_warning && (
-                <Chip
-                  label="Header error"
-                  size="small"
-                  color="warning"
-                  variant="outlined"
-                  sx={{ height: 18, fontSize: "0.68rem" }}
-                />
-              )}
+              {row.delivery_warning && <HeaderErrorChip />}
             </Stack>
             <Typography variant="caption" sx={{ ...MONO_SX, color: "text.secondary", display: "block" }}>
               {row.slug}
@@ -65,7 +217,42 @@ export default function SkillsTab({ refreshKey, onImport }: Props) {
         ),
       },
       descriptionColumn(),
-      countColumn("attached_agents_count", "Agents", 90),
+      {
+        field: "access",
+        headerName: "Access",
+        width: 120,
+        valueGetter: (_value, row) => (isShared(row) ? "Shared" : "Private"),
+        filter: {
+          value: (row) => (isShared(row) ? "shared" : "private"),
+          options: [
+            ...(rows.some((row) => !isShared(row)) ? [{ value: "private", label: "Private" }] : []),
+            ...(rows.some(isShared) ? [{ value: "shared", label: "Shared" }] : []),
+          ],
+        },
+        renderCell: ({ row }) => <SkillAccessChip shared={isShared(row)} />,
+      },
+      {
+        field: "owner_name",
+        headerName: "Owner",
+        width: 160,
+        valueGetter: (_value, row) => ownerLabel(row),
+        filter: { value: (row) => row.owner_id, options: ownerOptions(rows) },
+        renderCell: ({ row }) => (
+          <Box component="span" title={ownerLabel(row)} sx={{ overflow: "hidden", textOverflow: "ellipsis" }}>
+            {ownerLabel(row)}
+          </Box>
+        ),
+      },
+      {
+        field: "attached_agents_count",
+        headerName: "Your agents",
+        width: 150,
+        type: "number",
+        align: "left",
+        headerAlign: "left",
+        // Sorted by the viewer's own count; other people's follow it for a skill they share.
+        renderCell: ({ row }) => yourAgentsText(row),
+      },
       {
         field: "updated_at",
         headerName: "Updated",
@@ -75,39 +262,28 @@ export default function SkillsTab({ refreshKey, onImport }: Props) {
         valueFormatter: (value) => formatDateTime(value as Date | null),
       },
     ],
-    [],
+    [rows],
   );
 
   return (
     <Box sx={{ display: "flex", flexDirection: "column", flexGrow: 1, minHeight: 0 }}>
       <ListBody what="skills" loaded={data !== null} error={error} loading={loading} onRetry={refetch}>
-        <DataTable
-          rows={rows}
-          columns={columns}
-          fillHeight
-          noun={NOUN}
-          search={SEARCH}
-          initialSort={{ field: "updated_at", sort: "desc" }}
-          emptyState={
-            <TableEmptyState title="No skills yet">
-              Write a private skill here and attach it to any of your managed agents.
-              {onImport && (
-                <Box component="span" sx={{ display: "block", mt: 1.5 }}>
-                  <Button
-                    size="small"
-                    variant="outlined"
-                    startIcon={<Upload size="1em" />}
-                    onClick={onImport}
-                  >
-                    Import skill
-                  </Button>
-                </Box>
-              )}
-            </TableEmptyState>
-          }
-          onRowClick={(params) => navigate(skillPath(params.row))}
-          sx={{ "& .MuiDataGrid-row": { cursor: "pointer" } }}
-        />
+        {narrow ? (
+          <SkillRows rows={rows} onImport={onImport} />
+        ) : (
+          <DataTable
+            rows={rows}
+            columns={columns}
+            fillHeight
+            noun={NOUN}
+            search={SEARCH}
+            selectFilters={SELECT_FILTERS}
+            initialSort={{ field: "updated_at", sort: "desc" }}
+            emptyState={<EmptyState onImport={onImport} />}
+            onRowClick={(params) => navigate(skillPath(params.row.id))}
+            sx={{ "& .MuiDataGrid-row": { cursor: "pointer" } }}
+          />
+        )}
       </ListBody>
     </Box>
   );
