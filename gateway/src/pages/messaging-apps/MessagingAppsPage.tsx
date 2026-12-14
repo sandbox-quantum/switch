@@ -46,6 +46,7 @@ import TeamPlacementNotice from "../collaborations/TeamPlacementNotice";
 import TeamsPlacementDialog from "../collaborations/TeamsPlacementDialog";
 import { useAppLogos } from "./appLogos";
 import { accountHandle, statusColor } from "./chatAccounts";
+import LinkAgainDialog from "./LinkAgainDialog";
 import { useMyAccounts } from "./useMyAccounts";
 import YourAccountsSection, { type LinkOffer } from "./YourAccountsSection";
 
@@ -278,6 +279,7 @@ function ConnectedApps({
   const [installTarget, setInstallTarget] = useState<BridgeDetail | null>(null);
   const [teamsTarget, setTeamsTarget] = useState<BridgeDetail | null>(null);
   const [linkAgainTarget, setLinkAgainTarget] = useState<BridgeDetail | null>(null);
+  const [relinkTarget, setRelinkTarget] = useState<BridgeDetail | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<BridgeDetail | null>(null);
   const [disconnectTarget, setDisconnectTarget] = useState<InstalledApp | null>(null);
   const [olderTarget, setOlderTarget] = useState<{ app: BridgeDetail; links: UnconfirmedLink[] } | null>(null);
@@ -365,6 +367,11 @@ function ConnectedApps({
     }
     if (row.attention_action === "link_again") {
       return { label: "Link again", busy: false, onClick: () => setLinkAgainTarget(row) };
+    }
+    // On the workspace's own daemon, into this connection: connecting afresh
+    // would make a second one to the same daemon.
+    if (row.attention_action === "link_again_own_daemon") {
+      return { label: "Link again", busy: false, onClick: () => setRelinkTarget(row) };
     }
     return null;
   };
@@ -664,6 +671,8 @@ function ConnectedApps({
         onClose={() => setLinkAgainTarget(null)}
         onSuccess={onChanged}
       />
+
+      <LinkAgainDialog app={relinkTarget} onClose={() => setRelinkTarget(null)} onLinked={onChanged} />
 
       <ConfirmDialog
         open={deleteTarget !== null}
