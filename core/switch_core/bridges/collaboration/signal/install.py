@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Mapping
+from datetime import datetime
 from typing import ClassVar
 
 import httpx
@@ -40,6 +41,7 @@ from switch_core.bridges.collaboration.signal.daemon import (
     SignalDaemonError,
     normalize_aci,
 )
+from switch_core.db.models import CollaborationBridge
 from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.messaging_install_store import MessagingInstallStore
 
@@ -62,6 +64,29 @@ def bridge_name(account: SignalAccount) -> str:
     """What the connection is called: the team's own number, or for an
     account with none, the start of its ACI."""
     return account.number or f"Signal account {account.aci[:8]}"
+
+
+def overdue_unconfirmed_account(
+    bridge: CollaborationBridge, overdue_before: datetime
+) -> str | None:
+    """The ACI of a connection on the official app whose phone never
+    confirmed it, once its code was issued before `overdue_before`; None
+    for any other connection. Read from the row the adapter saves
+    (`adapter_state["confirmation"]`)."""
+    config = bridge.connection_config or {}
+    if config.get("event_delivery") != "shared":
+        return None
+    aci = normalize_aci(str(config.get("account") or ""))
+    stored = (bridge.adapter_state or {}).get("confirmation")
+    if aci is None or not isinstance(stored, dict) or stored.get("confirmed_at"):
+        return None
+    if normalize_aci(str(stored.get("account") or "")) != aci:
+        return None
+    try:
+        issued_at = datetime.fromisoformat(str(stored.get("issued_at")))
+    except ValueError:
+        return None
+    return aci if issued_at < overdue_before else None
 
 
 def account_grant(account: SignalAccount) -> InstallGrant:

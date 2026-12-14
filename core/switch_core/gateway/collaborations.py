@@ -422,11 +422,18 @@ async def check_signal_daemon(
     req: SignalDaemonCheck,
     _user: Annotated[User, Depends(require_tenant_admin)],
     config: Annotated[SwitchConfig, Depends(get_config)],
+    collab_lifecycle: Annotated[
+        CollaborationBridgeLifecycleService, Depends(get_collab_lifecycle)
+    ],
 ) -> SignalDaemonChecked:
     """Whether a workspace's own signal-cli daemon can be used, and the
     accounts it holds, so the admin picks one rather than typing it. Every
     refusal says, in plain words, what to fix: the address, the secret,
     signal-cli's Host rule, its version, or that it runs for one account."""
+    if collab_lifecycle.adapter_class("signal") is None:
+        raise HTTPException(
+            status_code=404, detail="This server does not offer Signal."
+        )
     try:
         daemon_url = clean_daemon_url(req.daemon_url)
     except ValueError as error:

@@ -487,9 +487,13 @@ class SignalAdapter(PlatformAdapter):
             for kind in ("pre_v5", "no_daemon", "link_again", "captcha", "confirm")
             if kind in self._attentions
         ]
-        if "link_again" not in self._attentions and await self._server_lost_account():
-            found.insert(0, _LINK_AGAIN_OFFICIAL)
         overdue = self._confirmation_overdue()
+        if (
+            "link_again" not in self._attentions
+            and overdue is None
+            and await self._server_lost_account()
+        ):
+            found.insert(0, _LINK_AGAIN_OFFICIAL)
         if overdue is not None:
             found.append(overdue)
         return " ".join(found) if found else None
@@ -498,8 +502,12 @@ class SignalAdapter(PlatformAdapter):
         """Link again, only while the account has to be linked again: an own
         daemon that lost it, or the official app's health check finding it
         gone from the server's daemon. Never for the phone's confirmation or
-        a captcha, which a new link would not resolve."""
-        if "link_again" in self._attentions or await self._server_lost_account():
+        a captcha, which a new link would not resolve, nor once the
+        confirmation is overdue: that connection is started over, not linked
+        again."""
+        if "link_again" in self._attentions:
+            return "link_again"
+        if self._confirmation_overdue() is None and await self._server_lost_account():
             return "link_again"
         return None
 

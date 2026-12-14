@@ -64,6 +64,7 @@ from switch_core.bridges.collaboration.lifecycle_service import (
     CollaborationBridgeLifecycleService,
 )
 from switch_core.bridges.collaboration.models import BridgeCredentialError
+from switch_core.bridges.collaboration.signal.adapter import CONFIRMATION_DEADLINE
 from switch_core.bridges.collaboration.signal.config import (
     check_own_daemon,
     clean_daemon_url,
@@ -82,6 +83,7 @@ from switch_core.bridges.collaboration.signal.install import (
     SignalInstaller,
     account_grant,
     bridge_name,
+    overdue_unconfirmed_account,
 )
 from switch_core.db.audit import AuditAction, record_audit_event
 from switch_core.db.models import CollaborationBridge, MessagingLinkFlow
@@ -612,6 +614,7 @@ class SignalLinks:
             else:
                 install_id, bridge_id = None, None
         if install_id is not None and bridge_id is not None:
+            await self._refuse_overdue(link, bridge_id)
             await self._relinked(link, bridge_id)
             return bridge_id
         if created_by is None:
@@ -623,6 +626,22 @@ class SignalLinks:
         if install_id is None:
             install_id = await self._record_install(link, account, created_by)
         return await self._build_bridge(link, account, install_id, created_by)
+
+    async def _refuse_overdue(self, link: _Link, bridge_id: str) -> None:
+        """A connection whose phone never confirmed it in time keeps its old
+        code, which is overdue, so the account linked into it again would be
+        deleted by the next sweep. It is started over instead."""
+        async with tenant_session(self._session_factory, link.tenant_id) as session:
+            bridge = await self._bridges.get(session, bridge_id)
+        if bridge is not None and overdue_unconfirmed_account(
+            bridge, datetime.now(UTC) - CONFIRMATION_DEADLINE
+        ):
+            raise _NotInstalled(
+                "This Signal connection was never confirmed from its phone, so "
+                "linking it again won't help. Disconnect Signal and connect it "
+                "again to start over.",
+                discard=True,
+            )
 
     async def _relinked(self, link: _Link, bridge_id: str) -> None:
         """The same account linked again after it was lost: its bridge reads

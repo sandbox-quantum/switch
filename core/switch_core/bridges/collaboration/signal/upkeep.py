@@ -20,9 +20,8 @@ Each pass:
      Switch did not create;
    - only with no active install anywhere: every workspace is read in turn,
      because a read with none bound sees nothing and would delete everything;
-   - only once its flow ended more than `ORPHAN_GRACE` ago, never while any
-     link holds the daemon, and never while a flow for that account is in
-     progress;
+   - only once every flow that linked it ended more than `ORPHAN_GRACE`
+     ago, and never while any link holds the daemon;
    - never on a pass whose reads look partial: the daemon listing an entry
      with no ACI, or a workspace that could not be read;
    - and never more than `MAX_DELETIONS_PER_PASS` in a pass: a pass that
@@ -30,8 +29,8 @@ Each pass:
 4. **Deletes accounts never confirmed from their phone** (the adapter's
    `CONFIRMATION_DEADLINE`): someone may have linked a personal Signal, and
    our copy of it is what receives their messages. The connection stays, and
-   tells its admin to start over; the next passes find the account gone and
-   ask for it to be linked again.
+   tells its admin to disconnect and start over; linking the same account
+   again into it is refused, since its code would still be overdue.
 """
 
 from __future__ import annotations
@@ -58,8 +57,9 @@ from switch_core.bridges.collaboration.signal.install import (
     ACCOUNT_MISSING_SINCE,
     PLATFORM,
     RELINK_NEEDED_SINCE,
+    overdue_unconfirmed_account,
 )
-from switch_core.db.models import CollaborationBridge
+from switch_core.db.models import CollaborationBridge, MessagingLinkFlow
 from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.messaging_install_store import MessagingInstallStore
 from switch_core.db.stores.messaging_link_flow_store import (
@@ -331,27 +331,29 @@ class SignalUpkeep:
             )
             return
         installed = {normalize_aci(install.aci) for install in installs}
-        recorded: dict[str, list[tuple[str, datetime]]] = {}
-        for flow in await self._flows.expired_across_workspaces(
+        # Every flow that linked each account, own ones included: an own
+        # daemon's account is never on this one, but a flow touching the
+        # account at all, recently or still waiting, keeps it.
+        recorded: dict[str, list[MessagingLinkFlow]] = {}
+        for flow in await self._flows.with_accounts_across_workspaces(
             self._session_factory, platform=PLATFORM
         ):
             aci = normalize_aci(flow.account_aci or "")
-            if flow.mode != "official" or aci is None:
-                continue
-            recorded.setdefault(aci, []).append((flow.status, flow.updated_at))
+            if aci is not None:
+                recorded.setdefault(aci, []).append(flow)
         grace_from = datetime.now(UTC) - ORPHAN_GRACE
         candidates: list[str] = []
         unknown = 0
         for account in listing.accounts:
             if account.aci in installed:
                 continue
-            flows = recorded.get(account.aci)
-            if not flows:
+            flows = recorded.get(account.aci, [])
+            if not any(flow.mode == "official" for flow in flows):
                 unknown += 1
                 continue
             if any(
-                status == LINK_WAITING or updated_at > grace_from
-                for status, updated_at in flows
+                flow.status == LINK_WAITING or flow.updated_at > grace_from
+                for flow in flows
             ):
                 continue
             candidates.append(account.aci)
@@ -380,7 +382,7 @@ class SignalUpkeep:
                     )
                 )
             for bridge in bridges:
-                aci = _unconfirmed_account(bridge, overdue_before)
+                aci = overdue_unconfirmed_account(bridge, overdue_before)
                 if aci is not None and aci in present:
                     candidates.append(aci)
         await self._delete(candidates, "unconfirmed", done.deleted_unconfirmed, done)
@@ -428,27 +430,6 @@ class SignalUpkeep:
             logger.warning(
                 "Deleted Signal account %s from the server's daemon (%s)", aci, reason
             )
-
-
-def _unconfirmed_account(
-    bridge: CollaborationBridge, overdue_before: datetime
-) -> str | None:
-    """The ACI of a connection on the official app whose phone never
-    confirmed it, once its code is older than `overdue_before`."""
-    config = bridge.connection_config or {}
-    if config.get("event_delivery") != "shared":
-        return None
-    aci = normalize_aci(str(config.get("account") or ""))
-    stored = (bridge.adapter_state or {}).get("confirmation")
-    if aci is None or not isinstance(stored, dict) or stored.get("confirmed_at"):
-        return None
-    if normalize_aci(str(stored.get("account") or "")) != aci:
-        return None
-    try:
-        issued_at = datetime.fromisoformat(str(stored.get("issued_at")))
-    except ValueError:
-        return None
-    return aci if issued_at < overdue_before else None
 
 
 def own_signal_upkeep(ownership: Ownership, upkeep: SignalUpkeep) -> OwnedKind:

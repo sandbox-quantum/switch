@@ -409,6 +409,33 @@ class MessagingLinkFlowStore:
                 )
         return found
 
+    async def with_accounts_across_workspaces(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        *,
+        platform: str,
+    ) -> list[MessagingLinkFlow]:
+        """Every flow of `platform`, in every workspace, that linked an
+        account: each account Switch made, and every flow touching it,
+        whatever its state, so a sweep can tell one still in use from one
+        long abandoned. Read as `expired_across_workspaces` is, each
+        workspace bound in turn; each row comes back detached."""
+        found: list[MessagingLinkFlow] = []
+        for tenant_id in sorted(await all_tenant_ids(session_factory)):
+            async with tenant_session(session_factory, tenant_id) as session:
+                found.extend(
+                    await session.scalars(
+                        select(MessagingLinkFlow)
+                        .where(
+                            MessagingLinkFlow.tenant_id == tenant_id,
+                            MessagingLinkFlow.platform == platform,
+                            MessagingLinkFlow.account_aci.is_not(None),
+                        )
+                        .order_by(MessagingLinkFlow.created_at)
+                    )
+                )
+        return found
+
 
 def _ending(status: str, *, error: str | None) -> Update:
     """The update that ends a flow still waiting: its status, why, and its
