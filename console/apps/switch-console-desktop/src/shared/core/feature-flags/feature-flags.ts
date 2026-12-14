@@ -20,6 +20,7 @@ export const CONSOLE_FEATURE_FLAGS = [
   'additional_agent_providers',
   'grok_build',
   'decision_routing',
+  'custom_connectors',
 ] as const;
 
 export type FeatureFlagKey = (typeof CONSOLE_FEATURE_FLAGS)[number];

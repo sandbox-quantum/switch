@@ -111,10 +111,9 @@ def _network(request: httpx.Request) -> httpx.Response:
     return httpx.Response(404)
 
 
-def _broker(session_factory: async_sessionmaker[AsyncSession]) -> ServiceBroker:
-    """A broker as one Core process holds it, with its own copy of the
-    custom connectors."""
-    broker = ServiceBroker(
+def _plain_broker(session_factory: async_sessionmaker[AsyncSession]) -> ServiceBroker:
+    """A broker as a Core process with `custom_connectors` off holds it."""
+    return ServiceBroker(
         session_factory=session_factory,
         keyring=TEST_KEYRING,
         catalog=CATALOG,
@@ -128,6 +127,12 @@ def _broker(session_factory: async_sessionmaker[AsyncSession]) -> ServiceBroker:
         public_url=PUBLIC_URL,
         allow_non_expiring_keys=False,
     )
+
+
+def _broker(session_factory: async_sessionmaker[AsyncSession]) -> ServiceBroker:
+    """A broker as one Core process holds it, with its own copy of the
+    custom connectors."""
+    broker = _plain_broker(session_factory)
     broker.use_custom_connectors(
         CustomConnectors(
             session_factory=session_factory,
@@ -390,6 +395,17 @@ async def test_a_keyless_connector_is_granted_with_no_header(world, session_fact
     async with session_factory() as session:
         token = await world.broker.issue(session, agent.id, Principal.agent_key(), slug)
     assert token.token
+
+
+async def test_with_the_flag_off_none_is_listed_or_granted(world, session_factory):
+    ada = await add_member(session_factory, "ada")
+    slug = (await world.call("POST", "/custom-connectors", ada, _body())).json()["slug"]
+    agent = await _grant(session_factory, world.broker, ada, slug)
+    off = _plain_broker(session_factory)
+    world.harness.gateway_app.state.service_broker = off
+
+    assert await _listed(world, ada) == {}
+    assert await _servers(session_factory, off, agent.id) == []
 
 
 async def test_a_connector_needs_no_description_or_category(world, session_factory):

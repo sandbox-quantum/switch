@@ -37,6 +37,7 @@ from switch_core.db.stores.room_store import RoomStore
 from switch_core.db.stores.template_store import TemplateStore
 from switch_core.db.stores.usage_store import UsageStore
 from switch_core.db.stores.user_store import UserStore
+from switch_core.feature_flags import CUSTOM_CONNECTORS
 from switch_core.gateway.admission import GatewayAdmission, controller_bearers
 from switch_core.gateway.agent_key_rotation import router as agent_key_rotation_router
 from switch_core.gateway.agent_sessions import router as agent_sessions_router
@@ -293,7 +294,8 @@ def create_gateway_app(
     )
     app.include_router(service_connections_router, tags=["service-connections"])
     app.include_router(service_flows_router, tags=["service-connections"])
-    app.include_router(custom_connectors_router, tags=["service-connections"])
+    if config.feature_flags[CUSTOM_CONNECTORS]:
+        app.include_router(custom_connectors_router, tags=["service-connections"])
     app.include_router(workspace_services_router, tags=["service-connections"])
     app.include_router(connector_apps_router, tags=["connector-apps"])
     app.include_router(organization_connector_apps_router, tags=["connector-apps"])

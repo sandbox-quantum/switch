@@ -111,6 +111,7 @@ const ConnectorsPanel = observer(function ConnectorsPanel() {
       workspaceId={workspaceId}
       person={person}
       servesDashboard={servesDashboard}
+      customConnectors={flags?.flags.custom_connectors === true}
     />
   );
 });
@@ -136,12 +137,15 @@ function Connectors({
   workspaceId,
   person,
   servesDashboard,
+  customConnectors,
 }: {
   serverId: string;
   workspaceId: string;
   person: Person;
   /** The server serves the web dashboard, where its connector apps are set up. */
   servesDashboard: boolean;
+  /** The server's `custom_connectors` flag: whether people may add their own. */
+  customConnectors: boolean;
 }) {
   const catalog = useConnectorCatalog(workspaceId);
   const management = useConnectorAppManagement(workspaceId, servesDashboard);
@@ -285,10 +289,12 @@ function Connectors({
       description={DESCRIPTION}
       action={
         <>
-          <Button size="sm" onClick={addCustom}>
-            <Plus className="size-3.5" />
-            Add custom connector
-          </Button>
+          {customConnectors && (
+            <Button size="sm" onClick={addCustom}>
+              <Plus className="size-3.5" />
+              Add custom connector
+            </Button>
+          )}
           {/* Turning a service on or off for everyone is in Settings; only the
               way there is here, for whoever may. */}
           {viewer.administers && (

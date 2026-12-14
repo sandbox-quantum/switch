@@ -24,6 +24,7 @@ import {
   setWorkspaceService,
 } from "../../data/api";
 import { useAuth } from "../../data/AuthContext";
+import { CUSTOM_CONNECTORS } from "../../data/featureFlags";
 import ConnectorIcon from "./ConnectorIcon";
 import { cardViewer, catalogueMeta, connectWay, connectorCardView, isConnected, setUpPath } from "./connectorProfile";
 import ConnectLevelDialog from "./ConnectLevelDialog";
@@ -250,10 +251,12 @@ export default function ConnectorsPage() {
         description={`The services your agents can reach in ${workspaceName}. Connect your own account, then choose which of your agents may use it.`}
         action={
           <>
-            <Button size="sm" onClick={() => setAddingCustom(true)}>
-              <Plus className="size-3.5" />
-              Add custom connector
-            </Button>
+            {capabilities.features[CUSTOM_CONNECTORS] && (
+              <Button size="sm" onClick={() => setAddingCustom(true)}>
+                <Plus className="size-3.5" />
+                Add custom connector
+              </Button>
+            )}
             {/* Turning a service on or off for everyone is in Settings; only
                 the way there is here, for whoever may. */}
             {admin && (

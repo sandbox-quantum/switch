@@ -58,7 +58,7 @@ const featureFlags = vi.hoisted(() => ({
     success: true,
     data: {
       serverId: 'server',
-      flags: { service_connections: true },
+      flags: { service_connections: true, custom_connectors: true },
       fetchedAt: 1,
       error: null,
     },
@@ -1523,6 +1523,22 @@ it('lists custom connectors first among the supported ones', async () => {
   await vi.waitFor(() => expect(grid(page)).not.toBeNull());
   const first = grid(page)!.querySelector('button')?.textContent ?? '';
   expect(first).toMatch(/^Acme/);
+});
+
+it('offers no Add custom connector on a server with custom_connectors off', async () => {
+  workspaces.getServiceConnections.mockResolvedValue(CATALOG);
+  featureFlags.get.mockResolvedValueOnce({
+    success: true,
+    data: {
+      serverId: 'server',
+      flags: { service_connections: true, custom_connectors: false },
+      fetchedAt: 1,
+      error: null,
+    },
+  });
+  const page = await render();
+  await vi.waitFor(() => expect(grid(page)).not.toBeNull());
+  expect(button(/^Add custom connector$/, page)).toBeUndefined();
 });
 
 it('adds a custom connector that takes no sign-in, then opens its page with its tools', async () => {
