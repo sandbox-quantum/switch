@@ -342,6 +342,10 @@ export interface BridgeDetail {
   // plain words for a banner on the connection. Null while nothing is known
   // to be wrong, or the bridge is not running.
   attention: string | null;
+  // What resolves `attention` from here: "link_again" for a connection linked
+  // as a device of a phone that has to be linked again. Absent on a server
+  // predating it.
+  attention_action?: "link_again" | null;
   // Whether the workspace chooses, here, which of the platform's teams the
   // connection's app is in (the distributed Teams app). False while the
   // bridge is not running.

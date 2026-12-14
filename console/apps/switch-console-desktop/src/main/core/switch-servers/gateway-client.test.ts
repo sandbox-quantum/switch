@@ -606,6 +606,7 @@ describe('room creation', () => {
         directorySearchSupported: true,
         directorySearchHint: 'Your name, handle or email',
         attention: null,
+        attentionAction: null,
         teamPlacementSupported: false,
         channelIdsRefused: null,
         privateChannels: null,
@@ -633,6 +634,7 @@ describe('room creation', () => {
         directorySearchSupported: true,
         directorySearchHint: 'Your name or handle',
         attention: null,
+        attentionAction: null,
         teamPlacementSupported: false,
         channelIdsRefused: null,
         privateChannels: null,
@@ -665,6 +667,40 @@ describe('room creation', () => {
       attention: 'The organisation’s admin withdrew approval for this app.',
       teamPlacementSupported: true,
     });
+  });
+
+  it('carries Link again only when the server says a new link resolves the attention', async () => {
+    fetchMock.mockResolvedValue(
+      jsonResponse([
+        {
+          bridge_id: 'b1',
+          bridge_type: 'signal',
+          display_name: 'Team phone',
+          status: 'active',
+          attention: 'Link this Signal account again.',
+          attention_action: 'link_again',
+        },
+        {
+          bridge_id: 'b2',
+          bridge_type: 'signal',
+          display_name: 'Other phone',
+          status: 'active',
+          attention: 'Send 123456 to Note to Self.',
+          attention_action: null,
+        },
+        {
+          bridge_id: 'b3',
+          bridge_type: 'signal',
+          display_name: 'Older server',
+          status: 'active',
+          attention: 'Something.',
+        },
+      ]) as never
+    );
+
+    const bridges = await fetchBridges(SERVER);
+
+    expect(bridges.map((b) => b.attentionAction)).toEqual(['link_again', null, null]);
   });
 
   it('carries why a Teams connection cannot make a channel yet, leaving the switch as set', async () => {

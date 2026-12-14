@@ -820,6 +820,14 @@ export type RemoteBridge = {
    */
   attention: string | null;
   /**
+   * What resolves `attention` from here, as the server says: `link_again`
+   * for a connection linked as a device of a phone (Signal) whose account has
+   * to be linked again, and null for anything else — the phone's confirmation
+   * or a captcha included, which a new link would not resolve. Null on a
+   * server predating the field.
+   */
+  attentionAction: 'link_again' | null;
+  /**
    * True only for a running bridge on Switch's distributed Microsoft Teams
    * app — the one installed by a Microsoft admin approving Switch's own app,
    * rather than a workspace pasting in its own bot credentials. Drives
