@@ -734,7 +734,9 @@ export default function WorkflowsPage() {
       await navigator.clipboard.writeText(WORKFLOW_AI_SCHEMA_PROMPT);
       setSchemaCopied(true);
       window.setTimeout(() => setSchemaCopied(false), 2200);
-      showToast({ message: "Copied workflow YAML schema for any AI assistant" });
+      showToast({
+        message: "Prompt copied — paste into your AI, then paste the YAML here",
+      });
     } catch {
       setError("Could not copy to clipboard.");
     }
@@ -1083,30 +1085,6 @@ export default function WorkflowsPage() {
           >
             <Upload size={12} aria-hidden /> Import YAML
           </button>
-          <button
-            type="button"
-            onClick={() => void handleCopyAiSchema()}
-            style={quietBtnStyle}
-          >
-            {schemaCopied ? (
-              <>
-                <Check size={12} aria-hidden /> Copied schema
-              </>
-            ) : (
-              <>
-                <Copy size={12} aria-hidden /> Copy schema for AI
-              </>
-            )}
-          </button>
-          {starters.some((s) => s.source === "template") && (
-            <button
-              type="button"
-              onClick={() => navigate("/templates")}
-              style={quietBtnStyle}
-            >
-              Manage templates ↗
-            </button>
-          )}
         </div>
 
         {error && (
@@ -1139,13 +1117,41 @@ export default function WorkflowsPage() {
           ];
 
           return (
-            <div
-              style={{
-                display: "grid",
-                gridTemplateColumns: "repeat(auto-fill, minmax(240px, 1fr))",
-                gap: 16,
-              }}
-            >
+            <div>
+              {savedTemplateStarters.length > 0 && (
+                <div
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "flex-end",
+                    marginBottom: 10,
+                  }}
+                >
+                  <button
+                    type="button"
+                    onClick={() => navigate("/templates")}
+                    style={{
+                      border: "none",
+                      background: "transparent",
+                      color: "var(--sw-foreground)",
+                      opacity: 0.62,
+                      fontSize: 12,
+                      fontWeight: 500,
+                      cursor: "pointer",
+                      padding: "2px 4px",
+                    }}
+                  >
+                    Manage templates ↗
+                  </button>
+                </div>
+              )}
+              <div
+                style={{
+                  display: "grid",
+                  gridTemplateColumns: "repeat(auto-fill, minmax(240px, 1fr))",
+                  gap: 16,
+                }}
+              >
               {unifiedStarters.map((starter: WorkflowStarter) => {
                 const roomCount = starter.spec.rooms.length;
                 const agentCount = starter.spec.rooms.reduce((sum, r) => sum + r.agents.length, 0);
@@ -1243,6 +1249,7 @@ export default function WorkflowsPage() {
                   </button>
                 );
               })}
+              </div>
             </div>
           );
         })()}
@@ -1663,6 +1670,43 @@ export default function WorkflowsPage() {
                 </button>
               </div>
 
+              <div
+                style={{
+                  padding: "10px 12px",
+                  borderRadius: 12,
+                  background: "var(--sw-muted)",
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  gap: 10,
+                  flexWrap: "wrap",
+                }}
+              >
+                <span style={{ fontSize: 12, opacity: 0.78, lineHeight: 1.4 }}>
+                  Building with Claude, ChatGPT, or Cursor? Copy the prompt, then paste the YAML below.
+                </span>
+                <button
+                  type="button"
+                  onClick={() => void handleCopyAiSchema()}
+                  style={{
+                    ...quietBtnStyle,
+                    height: 28,
+                    fontSize: 11.5,
+                    flexShrink: 0,
+                  }}
+                >
+                  {schemaCopied ? (
+                    <>
+                      <Check size={12} aria-hidden /> Prompt copied
+                    </>
+                  ) : (
+                    <>
+                      <Copy size={12} aria-hidden /> Copy prompt for your own AI
+                    </>
+                  )}
+                </button>
+              </div>
+
               <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
                 <label
                   style={{
@@ -1684,13 +1728,6 @@ export default function WorkflowsPage() {
                     }}
                   />
                 </label>
-                <button
-                  type="button"
-                  onClick={() => void handleCopyAiSchema()}
-                  style={subtleInlineActionStyle}
-                >
-                  <Copy size={12} aria-hidden /> Copy schema for AI
-                </button>
               </div>
 
               <textarea
