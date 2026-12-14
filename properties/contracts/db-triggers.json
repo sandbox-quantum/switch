@@ -1,0 +1,63 @@
+{
+  "alembic_heads": [
+    "b61ac7cab64b"
+  ],
+  "contract_version": 1,
+  "triggers": [
+    {
+      "channel": "switch_message",
+      "function": "switch_notify_message",
+      "table": "messages",
+      "trigger": "messages_notify"
+    },
+    {
+      "channel": "switch_agent_event",
+      "function": "switch_notify_agent_event",
+      "table": "agent_events",
+      "trigger": "agent_events_notify"
+    },
+    {
+      "channel": "switch_session_activity",
+      "function": "switch_notify_session_activity",
+      "table": "session_activity_items",
+      "trigger": "session_activity_items_notify"
+    },
+    {
+      "channel": "switch_signal",
+      "function": "switch_notify_membership",
+      "table": "client_rooms",
+      "trigger": "client_rooms_notify"
+    },
+    {
+      "channel": "switch_signal",
+      "function": "switch_notify_room_agent_changed",
+      "table": "room_agents",
+      "trigger": "room_agents_notify_changed"
+    },
+    {
+      "channel": "switch_signal",
+      "function": "switch_notify_room_changed",
+      "table": "rooms",
+      "trigger": "rooms_notify_changed"
+    },
+    {
+      "channel": "switch_signal",
+      "function": "switch_notify_budgets_changed",
+      "table": "usage_budgets",
+      "trigger": "usage_budgets_notify_changed"
+    },
+    {
+      "channel": "switch_signal",
+      "function": "switch_notify_agent_changed",
+      "table": "agents",
+      "trigger": "agents_notify_changed"
+    },
+    {
+      "channel": "switch_signal",
+      "function": "switch_notify_controller_auth_changed",
+      "table": "agent_controllers",
+      "trigger": "agent_controllers_notify_auth_changed"
+    }
+  ],
+  "writer_announces_setting": "switch.writer_announces"
+}

@@ -1,0 +1,61 @@
+{
+  "contract_version": 1,
+  "slack_vectors": [
+    {
+      "expected_outbound": "Hi <@U100> see <https://example.com/a(1)|docs>",
+      "expected_roundtrip": "Hi @U100 see [docs](https://example.com/a(1))",
+      "input": "Hi @ada see [docs](https://example.com/a(1))",
+      "name": "mention_and_link"
+    },
+    {
+      "expected_outbound": "Literal &lt;@U999&gt; &lt;!here&gt; a &lt; b &amp; c",
+      "expected_roundtrip": "Literal <@U999> <!here> a < b & c",
+      "input": "Literal <@U999> <!here> a < b & c",
+      "name": "escape_spelled_out_syntax"
+    },
+    {
+      "expected_outbound": "Use *bold* and `inline @ada` here",
+      "expected_roundtrip": "Use *bold* and `inline @ada` here",
+      "input": "Use **bold** and `inline @ada` here",
+      "name": "bold_and_code"
+    }
+  ],
+  "split_vectors": [
+    {
+      "expected_parts": [
+        "Hello world"
+      ],
+      "limit": 80,
+      "name": "short_no_split",
+      "text": "Hello world"
+    },
+    {
+      "expected_parts": [
+        "First paragraph.\n",
+        "Second paragraph."
+      ],
+      "limit": 22,
+      "name": "two_paragraphs",
+      "text": "First paragraph.\n\nSecond paragraph."
+    },
+    {
+      "expected_parts": [
+        "Intro\n```python\nx = 1\n```",
+        "```\ny = 2\nz = 3\n```\nDone"
+      ],
+      "limit": 28,
+      "name": "fenced_code_reopened",
+      "text": "Intro\n```python\nx = 1\ny = 2\nz = 3\n```\nDone"
+    },
+    {
+      "expected_parts": [
+        "aaaaaaaaaaaaaaa",
+        "aaaaaaaaaaaaaaa",
+        "aaaaa"
+      ],
+      "limit": 15,
+      "name": "overlong_word",
+      "text": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    }
+  ]
+}

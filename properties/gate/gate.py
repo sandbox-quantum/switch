@@ -50,6 +50,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import json
 import os
 import re
 import sys
@@ -159,6 +160,22 @@ class Catalog(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     properties: list[Property]
+
+
+class ContractEntry(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    id: str = Field(min_length=1)
+    path: str = Field(min_length=1)
+    description: str = Field(min_length=1)
+    runners: dict[str, str] = Field(min_length=1)
+
+
+class ContractManifest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    enabled_implementations: list[str] = Field(min_length=1)
+    contracts: list[ContractEntry] = Field(min_length=1)
 
 
 @dataclass(frozen=True)
@@ -434,7 +451,51 @@ def _spec_problems(root: Path, prop: Property, tags: list[Tag]) -> list[str]:
 
 MACHINES = Path("core/tests/switch_core/properties")
 NIGHTLY = Path(".github/workflows/properties-scheduled.yml")
+CONTRACTS_MANIFEST = Path("properties/contracts/manifest.yaml")
 _TAKES_A_SHARD = re.compile(r"\bshard: Shard\b")
+
+
+def _contracts_problems(root: Path) -> list[str]:
+    """Validate `properties/contracts/manifest.yaml`, its contract files, and
+    every enabled implementation's registered runner."""
+    manifest_path = root / CONTRACTS_MANIFEST
+    if not manifest_path.exists():
+        return []
+    problems: list[str] = []
+    try:
+        raw = yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
+        manifest = ContractManifest.model_validate(raw)
+    except (OSError, yaml.YAMLError, ValidationError) as error:
+        return [f"{CONTRACTS_MANIFEST}: {error}"]
+
+    seen_ids: set[str] = set()
+    for entry in manifest.contracts:
+        if entry.id in seen_ids:
+            problems.append(f"{CONTRACTS_MANIFEST}: duplicate contract id {entry.id!r}")
+        seen_ids.add(entry.id)
+        artifact = root / entry.path
+        if not artifact.is_file():
+            problems.append(
+                f"{CONTRACTS_MANIFEST}: contract {entry.id!r} points to missing file {entry.path}"
+            )
+        elif artifact.suffix == ".json":
+            try:
+                json.loads(artifact.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError) as error:
+                problems.append(
+                    f"{CONTRACTS_MANIFEST}: contract {entry.id!r} ({entry.path}) is invalid JSON: {error}"
+                )
+        for impl in manifest.enabled_implementations:
+            runner = entry.runners.get(impl)
+            if not runner:
+                problems.append(
+                    f"{CONTRACTS_MANIFEST}: contract {entry.id!r} has no runner for enabled implementation {impl!r}"
+                )
+            elif not (root / runner).is_file():
+                problems.append(
+                    f"{CONTRACTS_MANIFEST}: contract {entry.id!r} runner for {impl!r} does not exist: {runner}"
+                )
+    return problems
 
 
 def _nightly_problems(root: Path) -> list[str]:
@@ -498,6 +559,7 @@ def check(root: Path) -> list[str]:
         if prop.spec is not None:
             problems.extend(_spec_problems(root, prop, found))
     problems.extend(_nightly_problems(root))
+    problems.extend(_contracts_problems(root))
     return problems
 
 
