@@ -525,8 +525,12 @@ MESSAGING_EVENTS_IGNORED = _spec(
     "{event}",
     "Authentic webhook events from a workspace nobody installed the app into, "
     "on a platform where that is routine — a shared bot sitting in chats "
-    "nobody claimed. Counted rather than logged so that the drops which are "
-    "real losses, each reported where its cause is known, are not buried.",
+    'nobody claimed (`reason` "unowned") — and activity in a channel with no '
+    "room from someone who is not a linked member, on a platform where anyone "
+    "can reach the app and only a member's makes a room (`reason` "
+    '"not_linked_member"). Counted rather than warned about so that the drops '
+    "which are real losses, each reported where its cause is known, are not "
+    "buried.",
     "platform",
     "reason",
 )

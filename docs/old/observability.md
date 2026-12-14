@@ -394,8 +394,11 @@ handled in a way that leaves no trace.
   fairness is needed.
 - **`switch.messaging.events_ignored`** — events from chats nobody claimed,
   on a platform where the app routinely sits in them (a shared Telegram bot
-  with Group Privacy off). Counted instead of logged, so the drops that are
-  real losses — a bridge down, a migration's window — keep their own errors.
+  with Group Privacy off), and activity in a channel with no room from
+  someone who is not a linked member, on a platform where anyone can reach
+  the app and only a member's makes a room (Signal). Counted instead of
+  warned about, so the drops that are real losses — a bridge down, a
+  migration's window — keep their own errors.
 - **`switch.messages.refused`** — a message or room command refused before
   it was written, for being longer than `MAX_MESSAGE_CHARS` or for coming
   faster than one sender's allowance (`MESSAGE_RATE_BURST`,

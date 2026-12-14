@@ -204,6 +204,12 @@ ORGANIZATION_POLICY_NAME = "organization_isolation"
 # workspace a row names is only the claim the new session selects, re-checked
 # against a membership on every request.
 #
+# `messaging_link_leases` keeps links to one messaging daemon apart: a daemon
+# (the server's own Signal daemon) serves many workspaces and takes one link
+# at a time, so the lease that says which link holds it has to be seen by
+# every workspace's. A row holds the daemon's origin, a flow id, a process id
+# and an expiry, and lasts minutes.
+#
 # `hosted_pool_boxes` is the warm pool: boxes made before
 # anyone asked, which belong to no person and no workspace until a claim
 # turns one into a person's `cloud_machines` row. A row holds only the box's
@@ -243,6 +249,7 @@ GLOBAL_TABLES = frozenset(
         "auth_attempts",
         "revoked_sessions",
         "browser_handoffs",
+        "messaging_link_leases",
     }
 )
 

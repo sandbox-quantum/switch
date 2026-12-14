@@ -43,6 +43,8 @@ def _fake_bridge(  # noqa: ANN202
     )
 
     class _Adapter:
+        rooms_only_for_linked_members = False
+
         def slash_invite_hint(self, channel_id: str) -> str | None:
             return slash_hint
 
@@ -160,6 +162,7 @@ async def test_agentless_auto_create_posts_notice() -> None:
 
     result = await CollaborationCore._create_room_for_channel(
         bridge,
+        acting_sender_id=None,
         channel_id="C0BGC39BFSR",
         channel_type="channel_public",
         channel_name="general",
@@ -186,6 +189,7 @@ async def test_notice_carries_this_bridge_s_own_slash_syntax() -> None:
 
     await CollaborationCore._create_room_for_channel(
         bridge,
+        acting_sender_id=None,
         channel_id="C1",
         channel_type="channel_public",
         channel_name="general",
@@ -206,6 +210,7 @@ async def test_a_mention_only_chat_is_offered_only_what_reaches_the_bot() -> Non
 
     await CollaborationCore._create_room_for_channel(
         bridge,
+        acting_sender_id=None,
         channel_id="-100",
         channel_type="channel_private",
         channel_name="team",
@@ -226,6 +231,7 @@ async def test_notice_omits_the_slash_form_where_there_is_none() -> None:
 
     await CollaborationCore._create_room_for_channel(
         bridge,
+        acting_sender_id=None,
         channel_id="C1",
         channel_type="channel_public",
         channel_name="general",
@@ -274,6 +280,7 @@ async def test_auto_create_with_agents_posts_no_notice() -> None:
 
     result = await CollaborationCore._create_room_for_channel(
         bridge,
+        acting_sender_id=None,
         channel_id="C0BGC39BFSR",
         channel_type="channel_public",
         channel_name="general",
@@ -291,6 +298,7 @@ async def test_a_room_made_by_an_invite_does_not_say_it_has_no_agents() -> None:
 
     await CollaborationCore._create_room_for_channel(
         bridge,
+        acting_sender_id=None,
         channel_id="C0BGC39BFSR",
         channel_type="channel_public",
         channel_name="general",
@@ -309,6 +317,7 @@ async def test_a_channel_the_app_was_just_added_to_waits_before_saying_it_has_no
 
     await CollaborationCore._create_room_for_channel(
         bridge,
+        acting_sender_id=None,
         channel_id="C0BGC39BFSR",
         channel_type="channel_public",
         channel_name="general",
@@ -327,6 +336,7 @@ async def test_the_welcome_offers_the_agents_it_suggests_as_invite_buttons() -> 
 
     await CollaborationCore._create_room_for_channel(
         bridge,
+        acting_sender_id=None,
         channel_id="C1",
         channel_type="channel_public",
         channel_name="general",
@@ -349,6 +359,7 @@ async def test_the_welcome_has_no_buttons_when_nothing_is_suggested() -> None:
 
     await CollaborationCore._create_room_for_channel(
         bridge,
+        acting_sender_id=None,
         channel_id="C1",
         channel_type="channel_public",
         channel_name="general",
@@ -369,6 +380,7 @@ async def test_with_no_system_client_the_welcome_goes_straight_to_the_channel(
 
     await CollaborationCore._create_room_for_channel(
         bridge,
+        acting_sender_id=None,
         channel_id="C1",
         channel_type="channel_public",
         channel_name="general",

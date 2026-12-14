@@ -141,6 +141,7 @@ _AFTER_SEVENTEENTH = (
     "a9c4e1f7b2d3",  # room_agents.settings
     "b61ac7cab64b",  # agent_events.created_at is when the event was inserted
     "82b2eb7cd84f",  # custom_connectors
+    "1eb3bbe76fe1",  # messaging_link_flows, messaging_link_leases, adapter_state
 )
 _HEAD = _AFTER_SEVENTEENTH[-1]
 _EIGHTH_MAIN_MERGE = "97c1c62e3ca3"

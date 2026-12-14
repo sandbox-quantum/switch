@@ -7,6 +7,7 @@ import logging
 import re
 import time
 import uuid
+from collections import deque
 from collections.abc import (
     AsyncIterator,
     Awaitable,
@@ -168,6 +169,7 @@ from switch_core.observability.catalogue import (
     BRIDGE_ERRORS,
     BRIDGE_EVENTS_IN,
     BRIDGE_EVENTS_OUT,
+    MESSAGING_EVENTS_IGNORED,
 )
 from switch_core.observability.metrics import metrics
 from switch_core.private_channel_rooms import notice_poster
@@ -499,11 +501,13 @@ class _PendingOutboundGroup:
         return len(self.parts) + len(self.unrelayed)
 
 
-# How long someone who wrote to the app directly goes without being told
-# again that agents don't answer there, and how many such people a bridge
-# remembers at once. A conversation is one notice rather than one per message.
-LOBBY_NOTICE_EVERY_SECONDS = 600.0
+# How many people a bridge remembers telling something about a message of
+# theirs that went nowhere (`_lobby_notice_due`); how often one is told is the
+# adapter's `lobby_notice_every_seconds`.
 _LOBBY_NOTICE_SENDERS_MAX = 4096
+
+# The window an adapter's `lobby_notices_per_day` counts over.
+_LOBBY_NOTICE_DAY_SECONDS = 86400.0
 
 
 # How long a channel the app was just added to waits before saying it has no
@@ -849,9 +853,14 @@ class CollaborationCore:
         # in the order they arrived (`_handle_post`).
         self._channel_order: dict[str, asyncio.Lock] = {}
         self._human_actor_locks: dict[str, asyncio.Lock] = {}
-        # Who wrote to the app directly and was told agents don't answer
-        # there, and when (`_lobby_notice_due`).
+        # Who was told agents don't answer in the app's direct chat, or that
+        # the bridge takes no one new, and when (`_lobby_notice_due`).
         self._lobby_notice_sent: dict[str, float] = {}
+        # When each lobby notice of the last day went out, for the adapter's
+        # daily cap, and when the cap last stopped one
+        # (`_lobby_notice_allowed_today`).
+        self._lobby_notices_today_in_this_process: deque[float] = deque()
+        self._lobby_cap_said_at: float | None = None
         # Channels Switch is itself provisioning right now (outbound room
         # creation / bridge change). The bot auto-joins a channel the instant
         # it is created, which fires an inbound join before the room↔channel
@@ -1160,6 +1169,7 @@ class CollaborationCore:
     async def _start(self) -> None:
         await self._load_channel_map()
         await self._load_existing_human_actors()
+        self._adapter.set_linked_member_check(self._is_linked_member)
         self._adapter.set_channel_migration_handler(self._handle_channel_migrated)
         self._adapter.set_channel_type_handler(self._record_channel_type)
         self._adapter.set_channel_rename_handler(self._handle_channel_named)
@@ -2464,6 +2474,39 @@ class CollaborationCore:
         members = await self._member_claimants(external_user_id)
         return members[0] if len(members) == 1 else None
 
+    async def _is_linked_member(self, external_user_id: str) -> bool:
+        """Whether `external_user_id` is a verified linked member of the
+        bridge's workspace: a member who has confirmed that chat account on
+        this connection (`_member_claimants`). What the adapter asks through
+        `PlatformAdapter.is_linked_member`."""
+        return bool(await self._member_claimants(external_user_id))
+
+    async def _room_made_by_a_member(
+        self, acting_sender_id: str | None, channel_id: str
+    ) -> bool:
+        """Whether a new channel may become a room, on a platform whose rooms
+        come only through linked members (`rooms_only_for_linked_members`):
+        the person whose message, command, join or add it was is a verified
+        linked member of the bridge's workspace. Anyone can reach the app
+        there, and a stranger's activity makes no room. One that does not is
+        counted, and said at info: strangers writing in are routine there."""
+        if acting_sender_id is not None and await self._is_linked_member(
+            acting_sender_id
+        ):
+            return True
+        metrics().increment(
+            MESSAGING_EVENTS_IGNORED,
+            {"platform": self._bridge_type, "reason": "not_linked_member"},
+        )
+        logger.info(
+            "[BRIDGE-IN] no room made: platform=%s channel=%s sender=%s "
+            "reason=not_linked_member",
+            _log_platform(self),
+            _log_id(channel_id),
+            _log_id(acting_sender_id),
+        )
+        return False
+
     async def _senders_buddy(
         self, sender_id: str
     ) -> tuple[str | None, PersonsBuddy | None]:
@@ -2505,7 +2548,7 @@ class CollaborationCore:
         """The direct room with the sender's switch-buddy that the app's
         direct chat with them is, made on their first message there. None
         when they have no linked Switch account or no buddy, having told them
-        how to get one (at most once in `LOBBY_NOTICE_EVERY_SECONDS`).
+        how to get one (`_lobby_notice_due`).
 
         A room the chat is already linked to is reached only while it is the
         sender's own. It is let go of (`_let_go_of_lobby_room`), so nothing
@@ -2525,7 +2568,7 @@ class CollaborationCore:
                 await self._let_go_of_lobby_room(msg.channel_id, room_ids)
         person, buddy = await self._senders_buddy(msg.sender_id)
         if buddy is None:
-            if self._lobby_notice_due(msg.sender_id):
+            if await self._lobby_notice_due(msg.sender_id):
                 await self._adapter.admin_message(
                     msg.channel_id,
                     self._buddy_notice(
@@ -2544,6 +2587,7 @@ class CollaborationCore:
                 room_ids = await self._create_room_for_channel(
                     channel_id=msg.channel_id,
                     channel_type="direct",
+                    acting_sender_id=msg.sender_id,
                     agent_name=buddy.name,
                     sender_name=msg.sender_name,
                     added_by_external_user_id=msg.sender_id,
@@ -2613,18 +2657,88 @@ class CollaborationCore:
             )
         return buddy.name if buddy is not None else None
 
-    def _lobby_notice_due(self, sender_id: str) -> bool:
-        """Whether `sender_id` is due the lobby notice, and if so, that it is
-        now taken as told. In memory: another process, or a restart, tells
-        them again, which is the safe way to be wrong."""
-        now = time.monotonic()
-        told = self._lobby_notice_sent.get(sender_id)
-        if told is not None and now - told < LOBBY_NOTICE_EVERY_SECONDS:
+    async def _lobby_notice_due(self, sender_id: str) -> bool:
+        """Whether someone who wrote in the app's direct chat is due a notice
+        there now (the lobby notice, or that the bridge takes no one new), and
+        if so, that they are now taken as told.
+
+        At most one per sender in the adapter's `lobby_notice_every_seconds`,
+        so a conversation is one notice rather than one per message, and only
+        where `_lobby_notice_allowed_today` lets it go. In memory: another
+        process, or a restart, tells them again, which is the safe way to be
+        wrong."""
+        if self._told_recently(sender_id):
             return False
+        if not await self._lobby_notice_allowed_today(sender_id):
+            return False
+        self._note_told(sender_id)
+        return True
+
+    async def _limit_notice_due(self, sender_id: str, channel_type: str) -> bool:
+        """Whether someone whose message or command was not taken because the
+        bridge is at a limit (`BridgeLimitReached`) is told so now: as a lobby
+        notice in the app's direct chat (`_lobby_notice_due`), and elsewhere
+        at most once per sender in the adapter's `lobby_notice_every_seconds`,
+        so a person writing on is not answered at every message."""
+        if channel_type == "lobby":
+            return await self._lobby_notice_due(sender_id)
+        if self._told_recently(sender_id):
+            return False
+        self._note_told(sender_id)
+        return True
+
+    def _told_recently(self, sender_id: str) -> bool:
+        told = self._lobby_notice_sent.get(sender_id)
+        return (
+            told is not None
+            and time.monotonic() - told < self._adapter.lobby_notice_every_seconds
+        )
+
+    def _note_told(self, sender_id: str) -> None:
         self._lobby_notice_sent.pop(sender_id, None)
         if len(self._lobby_notice_sent) >= _LOBBY_NOTICE_SENDERS_MAX:
             self._lobby_notice_sent.pop(next(iter(self._lobby_notice_sent)))
-        self._lobby_notice_sent[sender_id] = now
+        self._lobby_notice_sent[sender_id] = time.monotonic()
+
+    async def _lobby_notice_allowed_today(self, sender_id: str) -> bool:
+        """Whether a notice in the app's direct chat may go to `sender_id` at
+        all, and if so, that it is counted: the bridge is under the adapter's
+        daily cap (`lobby_notices_per_day`), and the adapter does not spare
+        them (`may_greet`).
+
+        The cap is counted over the last 24 hours in this process's memory
+        alone (`_lobby_notices_today_in_this_process`): each process that
+        holds the bridge in a day, and each restart, counts from nothing, so
+        the most that can go out is the cap once per process that held it.
+        """
+        cap = self._adapter.lobby_notices_per_day
+        sent = self._lobby_notices_today_in_this_process
+        now = time.monotonic()
+        while sent and now - sent[0] >= _LOBBY_NOTICE_DAY_SECONDS:
+            sent.popleft()
+        if cap is not None and len(sent) >= cap:
+            said = self._lobby_cap_said_at
+            if said is None or now - said >= _LOBBY_NOTICE_DAY_SECONDS:
+                self._lobby_cap_said_at = now
+                logger.warning(
+                    "[BRIDGE-IN] %s bridge %s has sent its %d lobby notices for "
+                    "the day; people writing to it directly are not answered "
+                    "until the oldest is a day old",
+                    _log_platform(self),
+                    self._bridge_id,
+                    cap,
+                )
+            return False
+        if not await self._adapter.may_greet(sender_id):
+            logger.info(
+                "[BRIDGE-IN] no lobby notice: platform=%s sender=%s "
+                "reason=adapter_spares_sender",
+                _log_platform(self),
+                _log_id(sender_id),
+            )
+            return False
+        if cap is not None:
+            sent.append(now)
         return True
 
     async def _handle_post(self, msg: InboundMessage) -> str | None:
@@ -2726,9 +2840,10 @@ class CollaborationCore:
             # switch-buddy once they have one.
             reached = await self._remember_lobby_sender(msg.sender_id, msg.sender_name)
             if reached is not None:
-                await self._adapter.admin_message(
-                    msg.channel_id, f"🚫 {reached}", msg.root_id or msg.message_ref
-                )
+                if await self._lobby_notice_due(msg.sender_id):
+                    await self._adapter.admin_message(
+                        msg.channel_id, f"🚫 {reached}", msg.root_id or msg.message_ref
+                    )
                 return None
             # The direct chat is a room with the sender's switch-buddy, and
             # the message goes on into it below.
@@ -2757,6 +2872,7 @@ class CollaborationCore:
                         room_ids = await self._create_room_for_channel(
                             channel_id=msg.channel_id,
                             channel_type=msg.channel_type,
+                            acting_sender_id=msg.sender_id,
                             agent_name=msg.agent_name,
                             sender_name=msg.sender_name,
                             channel_name=msg.channel_name,
@@ -3133,13 +3249,16 @@ class CollaborationCore:
         self, msg: InboundMessage, reached: BridgeLimitReached
     ) -> None:
         """Tell the sender their message was not relayed because the bridge is
-        at a limit its operator set."""
+        at a limit its operator set, at most as often as `_limit_notice_due`
+        lets."""
         logger.warning(
             "[BRIDGE-IN] message from %s in channel %s not relayed: %s",
             msg.sender_name,
             msg.channel_id,
             reached,
         )
+        if not await self._limit_notice_due(msg.sender_id, msg.channel_type):
+            return
         await self._post_sender_notice(
             msg,
             f"🚫 Your message was not delivered. {reached}",
@@ -3270,7 +3389,8 @@ class CollaborationCore:
         self, cmd: InboundCommand, reached: BridgeLimitReached
     ) -> None:
         """Tell the sender their command was not run because the bridge is at
-        a limit its operator set, as a message is told (`_tell_limit_reached`)."""
+        a limit its operator set, as a message is told (`_tell_limit_reached`),
+        and as seldom."""
         logger.warning(
             "[BRIDGE-IN] command %s from %s in channel %s not run: %s",
             cmd.command,
@@ -3278,6 +3398,8 @@ class CollaborationCore:
             cmd.channel_id,
             reached,
         )
+        if not await self._limit_notice_due(cmd.sender_id, cmd.channel_type):
+            return
         await self._adapter.answer_command(
             cmd, f"🚫 Your `{cmd.command}` command was not run. {reached}"
         )
@@ -3578,6 +3700,7 @@ class CollaborationCore:
                         room_ids = await self._create_room_for_channel(
                             channel_id=cmd.channel_id,
                             channel_type=cmd.channel_type,
+                            acting_sender_id=cmd.sender_id,
                             agent_name=cmd.agent_name,
                             sender_name=cmd.sender_name,
                             channel_name=cmd.channel_name,
@@ -3697,7 +3820,9 @@ class CollaborationCore:
         and there each command's own rules apply as in any room. A direct
         chat with no room yet gets none from a command, since only a message
         makes the buddy room (`_buddy_dm_room`), and Start is only ever the
-        hello. A command is answered every time, since it was run on purpose.
+        hello. A command is answered every time, since it was run on purpose,
+        as far as the adapter's daily cap and `may_greet` allow
+        (`_lobby_notice_allowed_today`).
 
         That holds for a command on an agent change (`CONFIRM_COMMAND`) too,
         typed or pressed on its notice: the notice is posted in the agent's
@@ -3707,14 +3832,19 @@ class CollaborationCore:
         is in it (`BUDDY_CHAT_REFUSED_COMMANDS`) is refused, and the sender
         told why."""
         rooms = self._channel_to_room.get(cmd.channel_id)
-        refusal: str | None = None
         if (
             rooms is None
             or cmd.command == "start"
             or not await self._owns_room(cmd.sender_id, rooms[0])
         ):
-            refusal = self._adapter.lobby_notice(cmd.command)
-        elif cmd.command in BUDDY_CHAT_REFUSED_COMMANDS:
+            if await self._lobby_notice_allowed_today(cmd.sender_id):
+                await self._adapter.admin_message(
+                    cmd.channel_id,
+                    self._adapter.lobby_notice(cmd.command),
+                    cmd.root_id or cmd.message_ref,
+                )
+            return None
+        if cmd.command in BUDDY_CHAT_REFUSED_COMMANDS:
             logger.info(
                 "Refused %s from %s in buddy chat %s: a buddy chat takes no "
                 "room changes",
@@ -3722,10 +3852,8 @@ class CollaborationCore:
                 cmd.sender_name,
                 cmd.channel_id,
             )
-            refusal = BUDDY_CHAT_REFUSAL
-        if refusal is not None:
             await self._adapter.admin_message(
-                cmd.channel_id, refusal, cmd.root_id or cmd.message_ref
+                cmd.channel_id, BUDDY_CHAT_REFUSAL, cmd.root_id or cmd.message_ref
             )
             return None
         return rooms
@@ -3885,6 +4013,7 @@ class CollaborationCore:
         await self._create_room_for_channel(
             channel_id=join.channel_id,
             channel_type=join.channel_type,
+            acting_sender_id=join.added_by_external_user_id,
             agent_name=join.agent_name,
             channel_name=join.channel_name,
             added_by_external_user_id=join.added_by_external_user_id,
@@ -3907,6 +4036,7 @@ class CollaborationCore:
             await self._create_room_for_channel(
                 channel_id=join.channel_id,
                 channel_type=join.channel_type,
+                acting_sender_id=join.added_by_external_user_id,
                 channel_name=join.channel_name,
                 added_by_external_user_id=join.added_by_external_user_id,
                 app_joined=True,
@@ -4611,6 +4741,7 @@ class CollaborationCore:
         *,
         channel_id: str,
         channel_type: ChannelType,
+        acting_sender_id: str | None,
         agent_name: str | None = None,
         sender_name: str | None = None,
         channel_name: str | None = None,
@@ -4636,6 +4767,14 @@ class CollaborationCore:
         existing = await self._adopt_existing_room(channel_id)
         if existing is not None:
             return existing
+
+        # The platform account whose message, command, join or add brought the
+        # channel here (None where the platform did not say): on a platform
+        # anyone can reach, only a linked member's makes a room.
+        if self._adapter.rooms_only_for_linked_members and not (
+            await self._room_made_by_a_member(acting_sender_id, channel_id)
+        ):
+            return None
 
         rooms_max = self._inbound_limits.auto_rooms_max
         if rooms_max is not None:
@@ -5857,6 +5996,7 @@ class CollaborationCore:
                     room_ids = await self._create_room_for_channel(
                         channel_id=join.channel_id,
                         channel_type=join.channel_type,
+                        acting_sender_id=join.external_user_id,
                         sender_name=join.external_username,
                         channel_name=join.channel_name,
                     )

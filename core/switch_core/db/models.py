@@ -2679,6 +2679,13 @@ class CollaborationBridge(TenantScoped, Base):
     preconfigured: Mapped[bool] = mapped_column(
         Boolean, server_default="false", nullable=False
     )
+    # What the adapter keeps between runs (a stream position, a confirmation
+    # it is waiting for), apart from the connection config an admin edits.
+    # Written only through the adapter-state persister, while this process
+    # surely holds the bridge (`lifecycle_service._persist_adapter_state`);
+    # read only by the lifecycle as it starts the bridge; never returned by
+    # the API, and never written by an edit.
+    adapter_state: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
     created_at: Mapped[str] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
@@ -2762,6 +2769,16 @@ class MessagingInstall(TenantScoped, Base):
             unique=True,
             postgresql_where=text("status = 'active'"),
         ),
+        # One official Signal app per workspace: the server's daemon links one
+        # account for it, and a second would be a second number answering as
+        # the same workspace.
+        Index(
+            "uq_messaging_installs_one_signal_per_tenant",
+            "tenant_id",
+            "platform",
+            unique=True,
+            postgresql_where=text("platform = 'signal' AND status = 'active'"),
+        ),
         UniqueConstraint("id", "tenant_id", name="uq_messaging_installs_id_tenant"),
         ForeignKeyConstraint(
             ["tenant_id", "bridge_id"],
@@ -2788,6 +2805,117 @@ class MessagingInstall(TenantScoped, Base):
     )
     platform_data: Mapped[dict[str, Any]] = mapped_column(
         JSONB, nullable=False, server_default=text("'{}'::jsonb")
+    )
+
+
+class MessagingLinkFlow(TenantScoped, Base):
+    """One attempt to link a messaging account to Switch as a linked device of
+    the phone that holds it (Signal): the admin scans a code with the phone,
+    and the daemon that holds the account becomes one of its devices.
+
+    A link is a request that starts it and a wait of a minute or two that may
+    finish on any process, so the flow lives here rather than in the memory of
+    the process that started it. `mode` is `official` for a link against the
+    server's own daemon and `own` for one against the workspace's own;
+    `encrypted_own_daemon` holds that daemon's address and secret, as one
+    keyring-encrypted JSON object, for an own link only.
+
+    `status` moves from `waiting_for_scan` by conditional update only, so of
+    two processes racing to end a flow exactly one does, and the partial
+    unique index allows one flow waiting per workspace and platform.
+    `encrypted_link_uri`, the address the code shows, is keyring-encrypted and
+    cleared as the flow ends: anyone holding it while it is live can link the
+    account to their own device.
+
+    `account_aci` and `account_number` are the account the link made, written
+    as soon as the daemon reports it, whatever the flow's status by then, so a
+    sweep can find an account linked by a flow that never became a bridge.
+    `bridge_id` is the bridge an official link became. `created_by_user_id` is
+    cleared when that account is deleted, and the flow stays for the sweep.
+    """
+
+    __tablename__ = "messaging_link_flows"
+    __table_args__ = (
+        CheckConstraint(
+            "mode IN ('official', 'own')", name="ck_messaging_link_flows_mode"
+        ),
+        CheckConstraint(
+            "status IN ('waiting_for_scan', 'linked', 'failed', 'expired', "
+            "'cancelled')",
+            name="ck_messaging_link_flows_status",
+        ),
+        Index("ix_messaging_link_flows_tenant_id", "tenant_id", "created_at"),
+        Index(
+            "uq_messaging_link_flows_one_pending",
+            "tenant_id",
+            "platform",
+            unique=True,
+            postgresql_where=text("status = 'waiting_for_scan'"),
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "bridge_id"],
+            ["collaboration_bridges.tenant_id", "collaboration_bridges.id"],
+            name="fk_messaging_link_flows_bridge",
+            ondelete="SET NULL (bridge_id)",
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(Text, primary_key=True, default=_uuid)
+    platform: Mapped[str] = mapped_column(Text, nullable=False)
+    mode: Mapped[str] = mapped_column(Text, nullable=False)
+    created_by_user_id: Mapped[str | None] = mapped_column(
+        Text,
+        ForeignKey(
+            "users.id",
+            name="fk_messaging_link_flows_created_by",
+            ondelete="SET NULL",
+        ),
+        nullable=True,
+    )
+    status: Mapped[str] = mapped_column(Text, nullable=False)
+    encrypted_link_uri: Mapped[str | None] = mapped_column(Text, nullable=True)
+    encrypted_own_daemon: Mapped[str | None] = mapped_column(Text, nullable=True)
+    account_aci: Mapped[str | None] = mapped_column(Text, nullable=True)
+    account_number: Mapped[str | None] = mapped_column(Text, nullable=True)
+    bridge_id: Mapped[str | None] = mapped_column(Text, nullable=True)
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    expires_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False
+    )
+    heartbeat_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+
+class MessagingLinkLease(Base):
+    """Which link holds a daemon now: one link at a time per daemon.
+
+    signal-cli keeps the links it has started in a map that is not safe to
+    use from two requests at once, so a link takes this row before it asks the
+    daemon for a code and lets it go when the flow ends. `daemon` is the
+    daemon's origin, or `server` for the server's own. A lease past
+    `expires_at` is free to take: its holder renews it while it waits on the
+    phone, and one that stopped renewing is gone.
+
+    Deployment-wide rather than a workspace's (`db/rls_ddl.py`,
+    GLOBAL_TABLES): one daemon serves many workspaces, and a lease no
+    workspace could see would not keep their links apart. It holds no
+    customer data, only which flow holds which daemon.
+    """
+
+    __tablename__ = "messaging_link_leases"
+
+    daemon: Mapped[str] = mapped_column(Text, primary_key=True)
+    flow_id: Mapped[str] = mapped_column(Text, nullable=False)
+    holder: Mapped[str] = mapped_column(Text, nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False
     )
 
 

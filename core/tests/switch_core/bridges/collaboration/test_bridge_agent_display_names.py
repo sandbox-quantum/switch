@@ -274,6 +274,9 @@ def test_the_resolver_is_installed_before_the_adapter_starts() -> None:
     started: list[str] = []
 
     class _Adapter:
+        def set_linked_member_check(self, check: Any) -> None:
+            return None
+
         def set_channel_migration_handler(self, handler: Any) -> None:
             return None
 

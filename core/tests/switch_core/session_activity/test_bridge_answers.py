@@ -603,3 +603,135 @@ async def test_ticks_do_not_answer_a_single_choice_card(
 
     assert isinstance(await answers.for_press(press), Refused)
     assert (await _confirm_state(session_factory))[0] == "open"
+
+
+# A vote on the card's own post, where the platform's vote carries no token
+# (a Signal poll): the card is found by its post, and every check a press
+# meets still applies.
+
+
+def _vote(bridged, picked: list[str], message_ref: str, channel_id: str | None = None):
+    return InboundInteraction(
+        channel_id=channel_id or bridged.channel_id,
+        sender_id="U1",
+        sender_name="person",
+        sender_display_name="person",
+        action_id=PICKS_ACTION,
+        value="",
+        picked=picked,
+        message_ref=message_ref,
+    )
+
+
+async def test_a_vote_answers_an_approval_card_by_its_post(
+    service, session_factory, bridged, card, people
+):
+    answers = _answers(service, session_factory, bridged, people.owner)
+
+    outcome = await answers.for_press(_vote(bridged, ["2"], CARD_POST))
+
+    assert outcome == Answered(handle="A1")
+    assert await _state(session_factory) == ("answered", "deny", people.owner)
+
+
+async def test_a_vote_answers_a_single_choice_question_by_its_post(
+    service, session_factory, bridged, confirm_card, people
+):
+    answers = _answers(service, session_factory, bridged, people.owner)
+
+    outcome = await answers.for_press(_vote(bridged, ["1"], CONFIRM_POST))
+
+    assert outcome == Answered(handle="A3")
+    state, chosen = await _confirm_state(session_factory)
+    assert state == "answered"
+    assert chosen[0]["selected_option_ids"] == ["yes"]
+
+
+@pytest.mark.parametrize(
+    ("picked", "chosen"), [(["3", "1"], ["github", "drive"]), (["2"], ["jira"])]
+)
+async def test_a_vote_answers_a_card_that_takes_several_by_its_post(
+    service, session_factory, bridged, several_card, people, picked, chosen
+):
+    answers = _answers(service, session_factory, bridged, people.owner)
+
+    outcome = await answers.for_press(_vote(bridged, picked, "1700000000.0444"))
+
+    assert outcome == Answered(handle="A4")
+    state, answered = await _several_state(session_factory)
+    assert state == "answered"
+    assert answered[0]["selected_option_ids"] == chosen
+
+
+@pytest.mark.parametrize("picked", [["1", "2"], ["3"], ["one"], ["١"]])
+async def test_a_vote_the_card_did_not_offer_is_refused(
+    service, session_factory, bridged, confirm_card, people, picked
+):
+    answers = _answers(service, session_factory, bridged, people.owner)
+
+    outcome = await answers.for_press(_vote(bridged, picked, CONFIRM_POST))
+
+    assert isinstance(outcome, Refused)
+    assert (await _confirm_state(session_factory))[0] == "open"
+
+
+async def test_a_vote_from_someone_who_may_not_address_the_agent_is_refused(
+    service, session_factory, bridged, card, people
+):
+    async with session_factory() as db, db.begin():
+        await db.execute(
+            update(Agent)
+            .where(Agent.id == AGENT)
+            .values(addressing_policy=owner_only_policy([]).model_dump())
+        )
+    answers = _answers(service, session_factory, bridged, people.stranger)
+
+    outcome = await answers.for_press(_vote(bridged, ["1"], CARD_POST))
+
+    assert isinstance(outcome, Refused)
+    assert "may not address this agent" in outcome.told()
+    assert (await _state(session_factory))[0] == "open"
+
+
+async def test_a_card_settles_on_the_first_vote(
+    service, session_factory, bridged, card, people
+):
+    answers = _answers(service, session_factory, bridged, people.owner)
+    assert await answers.for_press(_vote(bridged, ["1"], CARD_POST)) == Answered(
+        handle="A1"
+    )
+
+    later = await answers.for_press(_vote(bridged, ["2"], CARD_POST))
+
+    assert isinstance(later, Refused)
+    assert await _state(session_factory) == ("answered", "allow", people.owner)
+
+
+async def test_a_vote_on_no_card_is_left_to_others(
+    service, session_factory, bridged, card, people
+):
+    answers = _answers(service, session_factory, bridged, people.owner)
+
+    assert await answers.for_press(_vote(bridged, ["1"], "1700000000.0777")) is None
+    assert (
+        await answers.for_press(_vote(bridged, ["1"], CARD_POST, channel_id="C-other"))
+        is None
+    )
+    # Taking a vote back sends no positions, and answers nothing.
+    assert await answers.for_press(_vote(bridged, [], CARD_POST)) is None
+    assert (await _state(session_factory))[0] == "open"
+
+
+async def test_a_press_without_a_token_still_names_no_card(
+    service, session_factory, bridged, card, people
+):
+    answers = _answers(service, session_factory, bridged, people.owner)
+
+    assert (
+        await answers.for_press(_press(bridged, f"{ANSWER_ACTION}:allow", token=""))
+        is None
+    )
+    assert (
+        await answers.for_press(_press(bridged, position_action(1), token="")) is None
+    )
+    assert (await _state(session_factory))[0] == "open"
