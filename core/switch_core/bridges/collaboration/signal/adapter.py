@@ -90,6 +90,7 @@ from switch_core.bridges.collaboration.models import (
     PrivateNoticeDelivery,
 )
 from switch_core.bridges.collaboration.session.renderers import (
+    PICKS_ACTION,
     Control,
     numbered_label,
     offered_controls,
@@ -1076,7 +1077,9 @@ class SignalAdapter(PlatformAdapter):
                 sender_id=source,
                 sender_name=handle,
                 sender_display_name=name or handle,
-                action_id=position_action(position),
+                action_id=(
+                    position_action(position) if poll is not None else PICKS_ACTION
+                ),
                 value=poll.token if poll is not None else "",
                 picked=[str(position)],
                 message_ref=poll_ref,

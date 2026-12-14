@@ -895,11 +895,6 @@ async def test_a_single_choice_card_is_a_poll_and_a_vote_settles_it(
         assert [t for t in sig.texts_to(ADA)[before:] if "request A1" in t] == [outcome]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="the adapter sends a token-less vote as a position press; the core "
-    "finds a card by its post only for the picks control",
-)
 async def test_a_vote_after_a_restart_finds_its_card_by_its_post(
     signal: _Signal, session_env: SessionEnv
 ) -> None:

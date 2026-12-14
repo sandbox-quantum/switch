@@ -36,6 +36,7 @@ from switch_core.bridges.collaboration.models import (
     PendingFile,
 )
 from switch_core.bridges.collaboration.session.renderers import (
+    PICKS_ACTION,
     RequestReference,
     position_action,
 )
@@ -1110,6 +1111,26 @@ class TestCards:
             ["2"],
             ref,
         )
+
+    async def test_a_vote_on_a_poll_it_no_longer_remembers_asks_by_its_post(
+        self, running: Open
+    ) -> None:
+        b = await running()
+        vote = {
+            "authorUuid": ACCOUNT,
+            "targetSentTimestamp": 1_700_000_000_000,
+            "optionIndexes": [0],
+            "voteCount": 1,
+        }
+        b.fake.deliver(ACCOUNT, b.fake.message(ALICE, None, pollVote=vote))
+        await until(lambda: b.interactions)
+        (pressed,) = b.interactions
+        assert (
+            pressed.action_id,
+            pressed.value,
+            pressed.picked,
+            pressed.message_ref,
+        ) == (PICKS_ACTION, "", ["1"], f"1700000000000:{ACCOUNT}")
 
     async def test_the_outcome_is_said_and_the_poll_closed(self, running: Open) -> None:
         b = await running()
