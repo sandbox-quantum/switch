@@ -88,6 +88,82 @@ describe('redactDiagnosticLog', () => {
     expect(redacted).not.toContain('hunter2');
   });
 
+  it('redacts JSON-quoted secrets containing escape sequences and escaped quotes', () => {
+    const direct = JSON.stringify({
+      password: 'secret\\123',
+      private_key: 'line1\nline2\tindent',
+      token: 'prefix"suffix',
+      api_key: 'trailing\\',
+      safe_field: 'keep-this-value',
+    });
+
+    const redactedDirect = redactSecrets(direct);
+    expect(redactedDirect).not.toContain('secret');
+    expect(redactedDirect).not.toContain('123');
+    expect(redactedDirect).not.toContain('line1');
+    expect(redactedDirect).not.toContain('line2');
+    expect(redactedDirect).not.toContain('prefix');
+    expect(redactedDirect).not.toContain('suffix');
+    expect(redactedDirect).not.toContain('trailing');
+    expect(redactedDirect).toContain('keep-this-value');
+    expect(JSON.parse(redactedDirect)).toEqual({
+      password: '[REDACTED]',
+      private_key: '[REDACTED]',
+      token: '[REDACTED]',
+      api_key: '[REDACTED]',
+      safe_field: 'keep-this-value',
+    });
+
+    const nested = JSON.stringify({ message: direct });
+    const redactedNested = redactSecrets(nested);
+    expect(redactedNested).not.toContain('secret');
+    expect(redactedNested).not.toContain('123');
+    expect(redactedNested).not.toContain('line1');
+    expect(redactedNested).not.toContain('line2');
+    expect(redactedNested).not.toContain('prefix');
+    expect(redactedNested).not.toContain('suffix');
+    expect(redactedNested).not.toContain('trailing');
+    expect(redactedNested).toContain('keep-this-value');
+  });
+
+  it('redacts quoted key=value and key: value credentials', () => {
+    const raw = [
+      'password="my_secret"',
+      'api_key="secret\\\\with\\\\backslash"',
+      'access_token="prefix\\"suffix"',
+      "token: 'single_quoted_secret'",
+      "client_secret='escaped\\'single'",
+      "{'password': 'dict_secret'}",
+      'Authorization: Bearer "quoted_bearer_secret"',
+      'Cookie: session="quoted_cookie_secret"; csrf=other_cookie',
+    ].join('\n');
+
+    const redactedRaw = redactSecrets(raw);
+    expect(redactedRaw).not.toContain('my_secret');
+    expect(redactedRaw).not.toContain('backslash');
+    expect(redactedRaw).not.toContain('prefix');
+    expect(redactedRaw).not.toContain('suffix');
+    expect(redactedRaw).not.toContain('single_quoted_secret');
+    expect(redactedRaw).not.toContain('escaped');
+    expect(redactedRaw).not.toContain('dict_secret');
+    expect(redactedRaw).not.toContain('quoted_bearer_secret');
+    expect(redactedRaw).not.toContain('quoted_cookie_secret');
+    expect(redactedRaw).not.toContain('other_cookie');
+
+    const jsonWrapped = JSON.stringify({ message: raw });
+    const redactedWrapped = redactSecrets(jsonWrapped);
+    expect(redactedWrapped).not.toContain('my_secret');
+    expect(redactedWrapped).not.toContain('backslash');
+    expect(redactedWrapped).not.toContain('prefix');
+    expect(redactedWrapped).not.toContain('suffix');
+    expect(redactedWrapped).not.toContain('single_quoted_secret');
+    expect(redactedWrapped).not.toContain('escaped');
+    expect(redactedWrapped).not.toContain('dict_secret');
+    expect(redactedWrapped).not.toContain('quoted_bearer_secret');
+    expect(redactedWrapped).not.toContain('quoted_cookie_secret');
+    expect(redactedWrapped).not.toContain('other_cookie');
+  });
+
   it('redacts vendor-specific tokens', () => {
     const redacted = redactDiagnosticLog(
       [

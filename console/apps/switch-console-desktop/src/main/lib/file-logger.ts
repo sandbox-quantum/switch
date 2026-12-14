@@ -59,19 +59,25 @@ type RedactionReplacement = string | ((substring: string, ...args: string[]) => 
 const SECRET_PATTERNS: Array<[RegExp, RedactionReplacement]> = [
   // JSON-quoted key/value: handles both "key":"value" and escaped \"key\":\"value\"
   [
-    new RegExp(`(\\\\?")(${SECRET_KEY_NAMES})(\\\\?")(\\s*:\\s*)\\\\?"[^"\\\\]*\\\\?"`, 'gi'),
+    new RegExp(
+      `(\\\\"|(?<!\\\\)["'])(${SECRET_KEY_NAMES})(\\1)(\\s*:\\s*)(?=\\1)(?:\\\\"(?:\\\\\\\\\\\\"|\\\\\\\\\\\\\\\\|\\\\\\\\?\\\\[^"\\\\]|[^"\\\\])*\\\\"|"(?:\\\\[\\s\\S]|[^"\\\\])*"|'(?:\\\\\\\\'|\\\\[\\s\\S]|[^'\\\\])*')`,
+      'gi'
+    ),
     (_match, openQuote: string, keyName: string, closeQuote: string, separator: string) =>
       `${openQuote}${keyName}${closeQuote}${separator}${openQuote}[REDACTED]${openQuote}`,
   ],
   // A cookie header's whole value: several `name=value` pairs, any of which
   // can be a session. Ahead of the rule below, which would stop at the first.
-  [/\b((?:set-)?cookie)(\s*:\s*)[^\r\n"\\]+/gi, '$1$2[REDACTED]'],
-  // Unquoted: key=value, or key: <scheme> value. The scheme alternation must
-  // stay in step with the auth schemes we might log: without `bot`, Discord's
+  [
+    /(?:(?<!\\)\b|(?<=\\[nrt]))((?:set-)?cookie)(\s*:\s*)(?:\\"(?![},\r\n]|$)|"[^"\r\n]*"|[^\r\n"\\])+/gi,
+    '$1$2[REDACTED]',
+  ],
+  // Unquoted or quoted: key=value, or key: <scheme> value. The scheme alternation
+  // must stay in step with the auth schemes we might log: without `bot`, Discord's
   // `Authorization: Bot <token>` redacts the word "Bot" and leaves the token.
   [
     new RegExp(
-      `\\b(${SECRET_KEY_NAMES})(\\s*[:=]\\s*)(?:(?:bearer|basic|bot|token)\\s+)?[^\\s,"'}]+`,
+      `(?:(?<!\\\\)\\b|(?<=\\\\[nrt]))(${SECRET_KEY_NAMES})(\\s*[:=]\\s*)(?:(?:bearer|basic|bot|token)\\s+)?(?:\\\\"(?:\\\\\\\\\\\\"|\\\\\\\\\\\\\\\\|\\\\\\\\?\\\\[^"\\\\]|[^"\\\\])*\\\\"|"(?:\\\\[\\s\\S]|[^"\\\\])*"|'(?:\\\\\\\\'|\\\\[\\s\\S]|[^'\\\\])*'|(?:\\\\"(?![},\\s]|$)|\\\\'|\\\\\\\\|\\\\(?![\\\\"'])|[^\\s,"'\\\\}])+)`,
       'gi'
     ),
     '$1$2[REDACTED]',
