@@ -128,7 +128,7 @@ artifacts:
   switch-signal-cli:
     description: >-
       The Signal daemon image the official Signal app runs on: signal-cli's
-      native build, unmodified, behind a bearer-token proxy. amd64 only.
+      JVM build, unmodified, behind a bearer-token proxy. amd64 only.
     version_from: switch-core
     published_as: switch-signal-cli
 

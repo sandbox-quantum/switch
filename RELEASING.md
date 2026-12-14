@@ -86,7 +86,7 @@ peer still on it, and it can never be raised past what is running in the field.
      `gateway` and `switch-decision` (and the hosted controller), and
      an amd64-only `switch-decision-strands` (the Strands Decider model server,
      CUDA and PyTorch, several GB; built without the Actions layer cache) and
-     an amd64-only `switch-signal-cli` (signal-cli's native build behind its
+     an amd64-only `switch-signal-cli` (signal-cli's JVM build behind its
      token proxy), and
      pushes them to the container registry tagged
      `<version>` and `latest`;

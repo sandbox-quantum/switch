@@ -297,8 +297,9 @@ services:
   #   SIGNAL_DAEMON_URL=http://localhost:8240
   #   SIGNAL_DAEMON_SECRET=<openssl rand -hex 32>
   # The daemon refuses to start without that token. The image is linux/amd64
-  # only and needs AVX2, which Rosetta's emulation on Apple silicon lacks: on
-  # a Mac, run Docker with QEMU emulation instead, or use an x86 host.
+  # only (libsignal ships no Linux arm64 library); on Apple silicon it runs
+  # under Rosetta. /tmp allows executables: libsignal unpacks its native
+  # library there at start.
   signal:
     build:
       context: deploy/shared_resources/signal-cli
@@ -311,7 +312,7 @@ services:
       SIGNAL_CLI_TOKEN: ${SIGNAL_DAEMON_SECRET:-}
     read_only: true
     tmpfs:
-      - /tmp
+      - /tmp:exec
     cap_drop: [ALL]
     security_opt:
       - no-new-privileges:true

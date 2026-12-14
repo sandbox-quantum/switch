@@ -276,7 +276,9 @@ services:
   #   SIGNAL_DAEMON_SECRET=<32+ random characters: openssl rand -hex 32>
   # and start the `signal` profile. The daemon refuses to start without the
   # token. The `signaldata` volume holds every linked account's keys. The
-  # image is linux/amd64 only, on a CPU with AVX2.
+  # image is linux/amd64 only (libsignal ships no Linux arm64 library); on
+  # Apple silicon it runs under Rosetta. /tmp allows executables: libsignal
+  # unpacks its native library there at start.
   signal:
     image: ${SWITCH_REGISTRY:-ghcr.io}/${SWITCH_IMAGE_NAMESPACE:-sandbox-quantum}/switch-signal-cli:${SWITCH_VERSION:?required, set it in .env, there is no default}
     platform: linux/amd64
@@ -285,7 +287,7 @@ services:
       SIGNAL_CLI_TOKEN: ${SIGNAL_DAEMON_SECRET:-}
     read_only: true
     tmpfs:
-      - /tmp
+      - /tmp:exec
     cap_drop: [ALL]
     security_opt:
       - no-new-privileges:true

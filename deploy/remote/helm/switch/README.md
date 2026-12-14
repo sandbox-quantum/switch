@@ -549,12 +549,13 @@ Secret holding its token. It sets `SIGNAL_DAEMON_URL` and
 `SIGNAL_DAEMON_SECRET` on switch-core, which is what offers the official
 Signal app to every workspace.
 
-- **The image.** signal-cli's native build, unmodified, runs on 127.0.0.1
-  inside the pod, and Caddy in front of it on 8080 is the only way in. The
-  release builds the image and pins it by digest like the chart's other
-  first-party images. It ships signal-cli's GPL-3.0 and libsignal's AGPL-3.0
-  texts under `/usr/share/licenses`, with a `SOURCES` file naming the exact
-  source of each.
+- **The image.** signal-cli's JVM build, unmodified, runs on a Java 25
+  runtime (Eclipse Temurin) on 127.0.0.1 inside the pod, and Caddy in front
+  of it on 8080 is the only way in. The release builds the image and pins it
+  by digest like the chart's other first-party images. It ships signal-cli's
+  GPL-3.0 and libsignal's AGPL-3.0 texts under `/usr/share/licenses`, with a
+  `SOURCES` file naming the exact source of each, and the Java runtime's
+  under `/opt/java/openjdk/legal`.
 - **The token.** The proxy refuses every request without
   `Authorization: Bearer <token>` (`SIGNAL_CLI_TOKEN`), except `/healthz`,
   which it answers itself for the probes; switch-core sends it
@@ -580,13 +581,14 @@ Signal app to every workspace.
   and each has to link its phone again. signal-cli keeps the keys in plain
   files, so give it a storage class that encrypts at rest. Don't back it up:
   a backup is a second copy of every key, and a restored one is stale.
-- **amd64 only.** signal-cli's native build is x86_64 and needs an
-  x86-64-v3 CPU (AVX2: Intel Haswell, AMD Zen, or later). `signal.nodeSelector`
-  is `kubernetes.io/arch: amd64` by default.
+- **amd64 only.** libsignal, which signal-cli bundles, ships no Linux arm64
+  library. `signal.nodeSelector` is `kubernetes.io/arch: amd64` by default.
+  Any x86_64 CPU will do.
 - **Pods run unprivileged.** The pod runs as the image's user, 10001, with a
   read-only root filesystem, emptyDir `/tmp`, every capability dropped and no
   ServiceAccount token, like the rest of the chart. `fsGroup` gives it the
-  volume.
+  volume. libsignal and SQLite unpack their native libraries (about 220 MB)
+  into `/tmp` at start, so it needs to allow executables; an emptyDir does.
 - **The NetworkPolicy** needs a CNI that enforces it; where none does, the
   token still keeps other pods out. Egress stays open: signal-cli connects to
   Signal's servers. Turn the policy off with

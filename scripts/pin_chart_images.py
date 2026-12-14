@@ -174,8 +174,8 @@ IMAGES: dict[str, Image] = {
         large=True,
     ),
     # signal-cli behind its token proxy, for the official Signal app; the
-    # chart runs it with signal.enabled. signal-cli's native build is x86_64
-    # only, so amd64 alone.
+    # chart runs it with signal.enabled. libsignal ships no Linux arm64
+    # library in the jar signal-cli bundles, so amd64 alone.
     "switch-signal-cli": Image(
         "switch",
         "signal",

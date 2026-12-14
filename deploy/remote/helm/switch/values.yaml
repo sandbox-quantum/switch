@@ -1361,11 +1361,12 @@ decision:
 #
 # One replica, always: the volume holds each linked account's keys, and two
 # daemons on it would be two copies of the same linked device. An upgrade
-# stops the old pod before the new one starts. linux/amd64 only, on an
-# x86-64-v3 CPU (AVX2: Intel Haswell, AMD Zen, or later).
+# stops the old pod before the new one starts.
 signal:
   enabled: false
-  # The release pins this image (switch-signal-cli) by digest.
+  # The release pins this image (switch-signal-cli) by digest. It is
+  # linux/amd64 only: libsignal, which signal-cli bundles, ships no Linux
+  # arm64 library. Any x86_64 CPU runs it.
   image: switch-signal-cli:latest
   # Empty: IfNotPresent when the image is pinned by digest (as in a published
   # chart), Always otherwise. Set it to override.
@@ -1384,9 +1385,13 @@ signal:
     readOnlyRootFilesystem: true
     capabilities:
       drop: [ALL]
+  # The image's JAVA_OPTS hold signal-cli's heap to half the memory limit
+  # (512Mi here), leaving the rest to libsignal, the JVM and the token proxy;
+  # idle with no accounts the pod uses about 300Mi. Running out of heap ends
+  # the container rather than leaving it half working.
   resources:
     requests:
-      memory: "256Mi"
+      memory: "384Mi"
       cpu: "100m"
     limits:
       memory: "1Gi"

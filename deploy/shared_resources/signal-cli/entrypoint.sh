@@ -26,6 +26,18 @@ if [ ! -w "$data" ]; then
   echo "$data is not writable by uid $(id -u). Mount a writable volume there: it holds every linked account's keys." >&2
   exit 73
 fi
+probe=$(mktemp /tmp/exec-probe.XXXXXX) || {
+  echo "/tmp is not writable by uid $(id -u). Mount a writable, exec-capable tmpfs or emptyDir there." >&2
+  exit 73
+}
+printf '#!/bin/sh\n' > "$probe"
+chmod 0700 "$probe"
+if ! "$probe" 2>/dev/null; then
+  rm -f "$probe"
+  echo "/tmp does not allow executables (it is mounted noexec, as Docker's --tmpfs is by default). libsignal and SQLite unpack their native libraries there at start; mount it with exec (--tmpfs /tmp:exec)." >&2
+  exit 78
+fi
+rm -f "$probe"
 
 prune_attachments() {
   while :; do
