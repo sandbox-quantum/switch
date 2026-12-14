@@ -146,12 +146,22 @@ export const enrollResponseSchema = z.object({
   credential: id,
   /** Switch took over the device this install already was, with its agents. */
   adopted: z.boolean().optional(),
+  /**
+   * The workspace the enrollment code belonged to. A server from before it
+   * leaves it out.
+   */
+  workspace: z.object({ id, name: z.string() }).optional(),
 });
 export type EnrollResponse = z.infer<typeof enrollResponseSchema>;
 
 export const tokenRequestSchema = z.object({ credential: id });
 
-export const tokenResponseSchema = z.object({ access_token: id, expires_at: time });
+export const tokenResponseSchema = z.object({
+  access_token: id,
+  expires_at: time,
+  /** The controller's workspace. A server from before it leaves it out. */
+  workspace: z.object({ id, name: z.string() }).optional(),
+});
 export type TokenResponse = z.infer<typeof tokenResponseSchema>;
 
 export const credentialRotateResponseSchema = z.object({ credential: id });
@@ -225,6 +235,27 @@ export const agentDefinitionSchema = z.object({
   directory: z.string().nullable(),
   /** `shared`: the agent host runs in this controller's process; `isolated`: in a process of its own. */
   isolation: receivedEnum(['shared', 'isolated']),
+  /**
+   * What the agent runs with in particular rooms in place of the above, by
+   * room id: a model, advanced configuration merged over the agent's, and
+   * instructions added to the agent's. Absent when it has none, and from
+   * servers older than it.
+   */
+  room_settings: z
+    .record(
+      z.string().min(1),
+      z.object({
+        model: z.string().optional(),
+        advanced_config: z
+          .record(
+            z.string().min(1),
+            z.union([z.string(), z.number(), z.boolean(), z.array(z.string())])
+          )
+          .optional(),
+        instructions: z.string().optional(),
+      })
+    )
+    .optional(),
 });
 export type Isolation = 'shared' | 'isolated';
 export type AgentDefinition = z.infer<typeof agentDefinitionSchema>;

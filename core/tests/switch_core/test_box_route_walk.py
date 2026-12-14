@@ -134,6 +134,7 @@ NOT_BOX_ROUTES = {
     ("gateway", "POST", "/agents/{agent_id}/service-grants/{service}/drop"),
     ("gateway", "GET", "/service-connections/{service}/tool-levels"),
     ("gateway", "POST", "/chats/{room_id}/cards/{card_id}/press"),
+    ("gateway", "PUT", "/rooms/{room_id}/agents/{agent_id}/settings"),
     ("gateway", "GET", "/skills"),
     ("gateway", "POST", "/skills"),
     ("gateway", "GET", "/skills/{skill_id}"),
@@ -165,7 +166,8 @@ def _gated(dependant: Dependant | None) -> bool:
 
 
 def _apps() -> dict[str, Any]:
-    gateway = _app()
+    # Flags that mount routes are on, so the walk sees every route.
+    gateway = _app(feature_flags_enabled="skills")
     mount_gateway_routes(gateway)  # as `Management.install` does
     bridge, _ = create_agent_bridge_app(
         agent_store=object(),  # type: ignore[arg-type]

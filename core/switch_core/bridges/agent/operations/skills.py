@@ -11,6 +11,7 @@ from switch_core.bridges.agent.operations.registry import operation
 from switch_core.db.models import AgentDefinition, require_tenant_id
 from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.skill_store import SKILL_MAIN_PATH, SkillStore
+from switch_core.feature_flags import skills_enabled
 from switch_core.skill_validation import (
     merge_assignment_skills,
     normalize_skill_file_path,
@@ -62,8 +63,14 @@ async def read_skill(name: str, path: str | None = None) -> dict[str, Any]:
             if def_row is not None and isinstance(def_row.definition, dict)
             else []
         )
-        bundles = (await _SKILL_STORE.list_bundles_for_agents(session, [agent_id])).get(
-            agent_id, []
+        # Library skills only when the deployment has skills on; a template's
+        # own skills (switch-buddy's) are read either way.
+        bundles = (
+            (await _SKILL_STORE.list_bundles_for_agents(session, [agent_id])).get(
+                agent_id, []
+            )
+            if skills_enabled(protocol.config.feature_flags)
+            else []
         )
         wire_attached = [
             {

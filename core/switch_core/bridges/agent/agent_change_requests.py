@@ -12,7 +12,8 @@ change is made; a new agent with bypass on or a folder other than its
 machine's own workspace for it; and giving another agent its owner's
 connection to a service (`set_agent_service`); and a rule letting more
 people or agents talk to an agent (`request_agent_rule`), which an agent may
-also ask for itself. It is posted in the room the
+also ask for itself, as it may ask for settings of its own in one room
+(`request_room_settings`). It is posted in the room the
 asking agent is connected to and kept in Postgres (`AgentRequests`) until the
 owner confirms it there with `!agent-change <name> confirm`, or the notice's
 Approve button where the platform draws one, within ten minutes. One nobody
@@ -312,6 +313,16 @@ async def apply_change_request(protocol: AgentCore, request: ChangeRequest) -> N
             rule=AddressingRule.model_validate(action["rule"]),
         )
         return
+    if kind == "room_settings":
+        agent_id = str(action["agent_id"])
+        async with protocol.session_factory() as session:
+            target = await protocol.agent_store.get(session, agent_id)
+        if target is None or target.owner_id != request.owner_id:
+            raise ValueError(f"Agent not found: {agent_id}")
+        await _room_settings_port(protocol).set_room_settings(
+            tenant_id, agent_id, str(action["room_id"]), action["settings"]
+        )
+        return
     if kind == "agent_change":
         agent_id = str(action["agent_id"])
         changes_data = action.get("changes")
@@ -372,6 +383,33 @@ async def apply_change_request(protocol: AgentCore, request: ChangeRequest) -> N
         )
         return
     raise RuntimeError(f"Unknown confirmed change request action kind: {kind!r}")
+
+
+def _room_settings_port(protocol: AgentCore) -> AgentManagementPort:
+    """Agent management, which keeps an agent's settings for one room.
+
+    Raises ValueError, said to the owner, when it is turned off."""
+    port = protocol.management_port() if protocol.management_port is not None else None
+    if port is None:
+        raise ValueError("Nothing was changed: agent management is turned off here.")
+    return port
+
+
+def room_settings_lines(settings: Mapping[str, Any] | None) -> tuple[str, ...]:
+    """What an agent runs with in one room, a line per setting, as a person
+    is shown it; `settings` None is none of its own there."""
+    if not settings:
+        return ("no settings of its own in this room: it runs as it does everywhere",)
+    lines = []
+    if settings.get("model"):
+        lines.append(f"model {_shown(settings['model'])}")
+    if settings.get("advanced_config"):
+        lines.append(_advanced_line(settings["advanced_config"]))
+    if settings.get("instructions"):
+        lines.append(
+            f"instructions added for this room {_shown(settings['instructions'])}"
+        )
+    return tuple(lines)
 
 
 async def add_addressing_rule(
@@ -765,6 +803,8 @@ def made_result(request: ChangeRequest, approver: str) -> str:
         made = "was given access"
     elif kind == "addressing_rule":
         made = "has the new rule"
+    elif kind == "room_settings":
+        made = "runs with these settings in this room"
     else:
         made = "was changed"
     return f"✅ **Approved by {approver}** · {request.agent_name} {made}"
@@ -1154,6 +1194,60 @@ async def hold_addressing_rule(
     )
 
 
+async def hold_room_settings(
+    protocol: AgentCore,
+    *,
+    room_id: str,
+    caller_id: str,
+    owner: User,
+    agent: Agent,
+    settings: Mapping[str, Any] | None,
+    was: Mapping[str, Any] | None,
+) -> dict[str, Any]:
+    """Hold, for its owner to confirm in `room_id`, `agent` running in that
+    room with `settings` (None: as it does everywhere) in place of `was`, the
+    ones it has there now, and return what the asking agent is told."""
+    caller, transport_room_id = await _caller_and_room(protocol, caller_id, room_id)
+    label = agent_label_with_identifier(agent.display_name, agent.name)
+    return await _hold(
+        protocol,
+        room_id=room_id,
+        transport_room_id=transport_room_id,
+        confirming=("room_settings",),
+        request=ChangeRequest(
+            requested_by_id=caller.id,
+            requested_by=caller.name,
+            requested_by_label=agent_label_with_identifier(
+                caller.display_name, caller.name
+            ),
+            owner_id=owner.id,
+            owner_name=owner.name,
+            agent_name=agent.name,
+            agent_id=agent.id,
+            asks_to=(
+                "change its own settings in this room"
+                if caller.id == agent.id
+                else f"change **{label}**'s settings in this room"
+            ),
+            fields=("room_settings",),
+            summary=(
+                *room_settings_lines(settings),
+                "only in this room; its settings everywhere else stay as they are",
+            ),
+            before={},
+            apply=None,
+            action={
+                "kind": "room_settings",
+                "tenant_id": require_tenant_id(),
+                "agent_id": agent.id,
+                "room_id": room_id,
+                "settings": dict(settings) if settings is not None else None,
+                "was": dict(was) if was is not None else None,
+            },
+        ),
+    )
+
+
 def _admin(protocol: AgentCore, tenant_id: str) -> SystemActor | None:
     """The tenant's admin actor, which posts Switch's notices."""
     return next(
@@ -1287,7 +1381,7 @@ async def reopen_refusal(protocol: AgentCore, request: ChangeRequest) -> str | N
     owner, the agent that asked or the agent it changes is suspended or gone,
     an agent it would create has a taken name, an agent it changes or gives
     a service to is no longer the owner's, or one it changes no longer has
-    the values it was asked about (`before`)."""
+    the values it was asked about (`before`, or the room settings it had)."""
     action = request.action or {}
     kind = action.get("kind")
     async with protocol.session_factory() as session:
@@ -1311,6 +1405,21 @@ async def reopen_refusal(protocol: AgentCore, request: ChangeRequest) -> str | N
         )
     if target is None or target.owner_id != request.owner_id:
         return f"{_code(request.agent_name)} is no longer {request.owner_name}'s agent"
+    if kind == "room_settings":
+        port = (
+            protocol.management_port() if protocol.management_port is not None else None
+        )
+        if port is None:
+            return "agent management is turned off"
+        now_in_room = await port.room_settings(
+            require_tenant_id(), target.id, str(action["room_id"])
+        )
+        if now_in_room != action.get("was"):
+            return (
+                f"{_code(request.agent_name)}'s settings in this room have changed "
+                "since it was asked for, so it would not do what you were shown"
+            )
+        return None
     if kind != "agent_change":
         return None
     changes = (

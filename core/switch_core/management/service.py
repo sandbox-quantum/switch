@@ -91,12 +91,13 @@ from switch_core.db.stores.hosted_machine_store import (
     note_onboarding_activity,
     owner_stopped,
 )
+from switch_core.db.stores.room_store import RoomStore
 from switch_core.db.stores.service_connection_store import ServiceConnectionStore
 from switch_core.db.stores.skill_store import SkillStore
 from switch_core.db.stores.switch_core_process_store import SwitchCoreProcessStore
 from switch_core.db.stores.template_install_store import TemplateInstallStore
 from switch_core.db.tenant_lookup import tenants_with_login_checks_to_sweep
-from switch_core.feature_flags import CONTROLLER_FEATURE_FLAGS
+from switch_core.feature_flags import CONTROLLER_FEATURE_FLAGS, skills_enabled
 from switch_core.gateway.cloud_controllers import (
     enroll_revoked_again,
     machine_of_controller,
@@ -117,6 +118,7 @@ from switch_core.management.placement import (
     provider_auth,
     require_placement,
 )
+from switch_core.management.room_settings import RoomAgentSettings
 from switch_core.management.schemas import (
     ControllerDescription,
     CreateManagedAgentRequest,
@@ -307,6 +309,7 @@ class ManagementService:
         operations: AgentControllerOperationStore,
         api_keys: ApiKeyStore,
         agents: AgentStore,
+        rooms: RoomStore,
         processes: SwitchCoreProcessStore,
         presence: ControllerPresence,
         clock: Callable[[], datetime],
@@ -327,6 +330,7 @@ class ManagementService:
         self.operations = operations
         self.api_keys = api_keys
         self.agents = agents
+        self.rooms = rooms
         self.processes = processes
         self._clock = clock
 
@@ -902,6 +906,7 @@ class ManagementService:
                 session, [agent.id for _, agent in rows]
             )
             if supports_isolated_skills(controller)
+            and skills_enabled(getattr(self.settings, "feature_flags", None) or {})
             else {}
         )
 
@@ -919,6 +924,9 @@ class ManagementService:
                 wire.append(entry)
             return wire
 
+        room_settings = await self.rooms.agent_settings_by_room(
+            session, [agent.id for _row, agent in rows]
+        )
         return {
             "revision": controller.assignment_revision,
             "agents": [
@@ -926,6 +934,7 @@ class ManagementService:
                     row,
                     agent,
                     workspace_archived=archived,
+                    room_settings=room_settings.get(agent.id, {}),
                     attached_skills=_wire_skills(agent.id),
                 )
                 for row, agent in rows
@@ -3155,6 +3164,65 @@ class ManagementService:
         self.user_changes.publish(tenant_id, row.owner_id, MANAGED_AGENT, agent_id)
         self.presence.unbind(agent_id, DETACH_UNASSIGNED)
         self._nudge(tenant_id, revisions)
+
+    async def room_settings(
+        self, session: AsyncSession, tenant_id: str, agent_id: str, room_id: str
+    ) -> dict[str, Any] | None:
+        """The agent's own settings in the room (`room_settings.py`), or None
+        when it runs there as defined."""
+        return await self.rooms.get_agent_settings(session, room_id, agent_id)
+
+    async def set_room_settings(
+        self,
+        session: AsyncSession,
+        tenant_id: str,
+        agent_id: str,
+        room_id: str,
+        settings: RoomAgentSettings,
+    ) -> dict[str, Any] | None:
+        """Replace the managed agent's own settings in the room with
+        `settings` (empty settings: it runs there as defined again), and hand
+        them to the machine that runs it. Returns what is stored.
+
+        Whoever calls has made sure the change may be made: this checks only
+        that the agent is managed, a member of the room, and that its provider
+        takes the settings."""
+        row = await self.definitions.get_for_agent(session, tenant_id, agent_id)
+        if row is None:
+            raise ManagementError(
+                409,
+                reason_codes.VALIDATION_ERROR,
+                "This agent is not one Switch runs on a machine, so it has no "
+                "settings Switch can change for one room.",
+            )
+        try:
+            settings.check_for(str(row.definition.get("provider")))
+        except ValueError as exc:
+            raise ManagementError(422, reason_codes.VALIDATION_ERROR, str(exc)) from exc
+        if agent_id not in await self.rooms.get_agent_ids(session, room_id):
+            raise not_found("The agent's membership of that room")
+        stored = settings.stored()
+        if await self.rooms.get_agent_settings(session, room_id, agent_id) == stored:
+            return stored
+        await self.rooms.set_agent_settings(session, room_id, agent_id, stored)
+        # A new revision is what has the machine read the assignment again,
+        # and its watcher restart the room's conversation under the settings.
+        await self.definitions.update(
+            session,
+            tenant_id,
+            agent_id,
+            controller_id=row.controller_id,
+            desired_state=row.desired_state,
+            definition=row.definition,
+            expected_revision=None,
+        )
+        revisions = await self._bump_and_collect(
+            session, tenant_id, {row.controller_id}
+        )
+        await session.commit()
+        self.user_changes.publish(tenant_id, row.owner_id, MANAGED_AGENT, agent_id)
+        self._nudge(tenant_id, revisions)
+        return stored
 
     async def agent_renamed(
         self, session: AsyncSession, tenant_id: str, agent_id: str, old_name: str

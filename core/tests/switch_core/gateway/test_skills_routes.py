@@ -321,7 +321,11 @@ class TestSkillsCRUDAndAttachments:
                 for b in attached[agent.id]
             ]
             entry = assignment_entry(
-                row, agent, workspace_archived=False, attached_skills=wire_attached
+                row,
+                agent,
+                workspace_archived=False,
+                attached_skills=wire_attached,
+                room_settings={},
             )
             delivered = entry["definition"]["skills"]
             assert len(delivered) == MAX_SKILLS
@@ -446,7 +450,11 @@ class TestSkillsCRUDAndAttachments:
                     for b in attached.get(agent.id, ())
                 ]
                 return assignment_entry(
-                    row, agent, workspace_archived=False, attached_skills=wire
+                    row,
+                    agent,
+                    workspace_archived=False,
+                    attached_skills=wire,
+                    room_settings={},
                 )["definition"].get("skills", [])
 
             # 1. Create
@@ -550,7 +558,10 @@ class TestSkillsCRUDAndAttachments:
             await session.commit()
 
             init_operations_protocol(
-                SimpleNamespace(session_factory=session_factory)  # type: ignore[arg-type]
+                SimpleNamespace(  # type: ignore[arg-type]
+                    session_factory=session_factory,
+                    config=SimpleNamespace(feature_flags={"skills": True}),
+                )
             )
             with call_context(
                 CallContext(agent_id=agent.id, session_key=None, session=None)
@@ -576,6 +587,20 @@ class TestSkillsCRUDAndAttachments:
                     await read_skill("release-checklist", "../secret.txt")
                 with pytest.raises(ValueError, match="not attached"):
                     await read_skill("nonexistent-skill")
+
+            # With the `skills` flag off, only the template's skill is served.
+            init_operations_protocol(
+                SimpleNamespace(  # type: ignore[arg-type]
+                    session_factory=session_factory,
+                    config=SimpleNamespace(feature_flags={}),
+                )
+            )
+            with call_context(
+                CallContext(agent_id=agent.id, session_key=None, session=None)
+            ):
+                assert "# Built-in" in (await read_skill("builtin-guide"))["content"]
+                with pytest.raises(ValueError, match="not attached"):
+                    await read_skill("release-checklist")
 
     async def test_binary_file_rejected_and_concurrent_blob_delete_preserved(
         self, session_factory: async_sessionmaker[AsyncSession]
@@ -759,5 +784,7 @@ class TestSkillsCRUDAndAttachments:
             await session.flush()
             cleaned = stored_definition(row.definition)
             assert all("files" not in s for s in cleaned["skills"])
-            entry = assignment_entry(row, agent, workspace_archived=False)
+            entry = assignment_entry(
+                row, agent, workspace_archived=False, room_settings={}
+            )
             assert all("files" not in s for s in entry["definition"]["skills"])

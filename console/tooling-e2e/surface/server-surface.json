@@ -58,6 +58,7 @@
     "remove_users_from_room",
     "request_agent_deletion",
     "request_agent_rule",
+    "request_room_settings",
     "run_template",
     "save_template",
     "send_targeted_message",
@@ -90,7 +91,9 @@
     {
       "route": "DELETE /gateway/agents/{agent_id}/skills/{skill_id}",
       "auth": "session",
-      "flags": []
+      "flags": [
+        "skills"
+      ]
     },
     {
       "route": "DELETE /gateway/api-keys/{key_id}",
@@ -320,7 +323,9 @@
     {
       "route": "DELETE /gateway/skills/{skill_id}",
       "auth": "session",
-      "flags": []
+      "flags": [
+        "skills"
+      ]
     },
     {
       "route": "DELETE /gateway/templates/{template_id}",
@@ -410,7 +415,9 @@
     {
       "route": "GET /gateway/agents/{agent_id}/skills",
       "auth": "session",
-      "flags": []
+      "flags": [
+        "skills"
+      ]
     },
     {
       "route": "GET /gateway/api-keys",
@@ -1051,12 +1058,16 @@
     {
       "route": "GET /gateway/skills",
       "auth": "session",
-      "flags": []
+      "flags": [
+        "skills"
+      ]
     },
     {
       "route": "GET /gateway/skills/{skill_id}",
       "auth": "session",
-      "flags": []
+      "flags": [
+        "skills"
+      ]
     },
     {
       "route": "GET /gateway/template-runs",
@@ -1266,7 +1277,9 @@
     {
       "route": "PATCH /gateway/skills/{skill_id}",
       "auth": "session",
-      "flags": []
+      "flags": [
+        "skills"
+      ]
     },
     {
       "route": "PATCH /gateway/templates/{template_id}",
@@ -1321,7 +1334,9 @@
     {
       "route": "POST /gateway/agents/{agent_id}/skills/{skill_id}",
       "auth": "session",
-      "flags": []
+      "flags": [
+        "skills"
+      ]
     },
     {
       "route": "POST /gateway/agents/{agent_id}/suspend",
@@ -1485,6 +1500,11 @@
     },
     {
       "route": "POST /gateway/collaborations/{bridge_id}/identities/{external_user_row_id}/verify-session",
+      "auth": "session",
+      "flags": []
+    },
+    {
+      "route": "POST /gateway/collaborations/{bridge_id}/restart",
       "auth": "session",
       "flags": []
     },
@@ -1985,7 +2005,9 @@
     {
       "route": "POST /gateway/skills",
       "auth": "session",
-      "flags": []
+      "flags": [
+        "skills"
+      ]
     },
     {
       "route": "POST /gateway/support/requests",
@@ -2196,6 +2218,11 @@
     },
     {
       "route": "PUT /gateway/rooms/{room_id}/admins/{target_user_id}",
+      "auth": "session",
+      "flags": []
+    },
+    {
+      "route": "PUT /gateway/rooms/{room_id}/agents/{agent_id}/settings",
       "auth": "session",
       "flags": []
     },

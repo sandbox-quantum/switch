@@ -16,7 +16,7 @@ import {
   main,
   planServiceReleases,
 } from './main';
-import { dataLayout } from './paths';
+import { dataLayout, defaultDataDir } from './paths';
 import { CONTROLLER_CREDENTIAL, FileSecretStore } from './secrets';
 import { ReleasesDirInstaller } from './self-update';
 import { ControllerStore } from './store';
@@ -44,10 +44,20 @@ beforeEach(() => {
 afterEach(() => {
   // Here too, not only in each test: a test whose `main` throws never reaches its own.
   vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
   vi.restoreAllMocks();
   delete process.env[SDK_SESSIONS_DIR_ENV];
   rmSync(dir, { recursive: true, force: true });
 });
+
+/** Switch's answer to a token exchange by the controller from before, naming its workspace. */
+function rootToken(id: string, name: string): object {
+  return {
+    access_token: 'swct_test',
+    expires_at: new Date(Date.now() + 3_600_000).toISOString(),
+    workspace: { id, name },
+  };
+}
 
 /** The last line the CLI wrote to stderr: the reason a parent shows. */
 function lastLine(): string {
@@ -257,6 +267,251 @@ describe('main', () => {
       fingerprint: sealingKeyFingerprint(sent),
     });
     expect(out()).not.toContain('privateKey');
+  });
+
+  it.skipIf(process.platform === 'win32')(
+    'keeps a controller from before in the data directory, and each further workspace beside it',
+    async () => {
+      vi.stubEnv('HOME', dir);
+      vi.stubEnv('XDG_STATE_HOME', join(dir, 'state'));
+      vi.stubEnv('SWITCH_CONTROLLER_DATA_DIR', '');
+      const base = defaultDataDir({ platform: process.platform, env: process.env, home: dir });
+      mkdirSync(base, { recursive: true });
+      const before = ControllerStore.open(dataLayout(base).database);
+      before.saveIdentity({
+        controllerId: 'controller-a',
+        server: 'https://switch.example.com',
+        name: 'box',
+        enrolledAt: '2026-01-01T00:00:00.000Z',
+      });
+      before.close();
+      await new FileSecretStore(dataLayout(base).secrets).set(CONTROLLER_CREDENTIAL, 'swcc_root');
+      const written: string[] = [];
+      vi.mocked(process.stdout.write).mockImplementation((chunk) => {
+        written.push(String(chunk));
+        return true;
+      });
+      const deviceIds: unknown[] = [];
+      const answers = [
+        { controller_id: 'controller-b', workspace: { id: 'ws-b', name: 'Beta' } },
+        { controller_id: 'controller-a', workspace: { id: 'ws-a', name: 'Alpha' }, adopted: true },
+      ];
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (url: string, init: RequestInit) => {
+          if (url.endsWith('/token'))
+            return new Response(JSON.stringify(rootToken('ws-a', 'Alpha')), { status: 200 });
+          deviceIds.push(JSON.parse(String(init.body)).controller.device_id);
+          return new Response(JSON.stringify({ credential: 'swcc_test', ...answers.shift() }), {
+            status: 201,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        })
+      );
+      const enroll = () =>
+        main([
+          'enroll',
+          '--server',
+          'https://switch.example.com',
+          '--code',
+          'swce_test',
+          '--secret-store',
+          'file',
+        ]);
+      const dataLine = () => /^Data: (.*)$/m.exec(written.join(''))?.[1];
+
+      expect(await enroll()).toBe(EXIT_OK);
+      const second = join(base, 'workspace-controllers', 'switch.example.com', 'workspace-ws-b');
+      expect(dataLine()).toBe(second);
+      expect(written.join('')).toContain('Workspace: Beta');
+      expect(written.join('')).toContain(
+        `install-service --data-dir '${base}' --workspace 'switch.example.com/ws-b'`
+      );
+
+      // Enrolled again in the first workspace, Switch takes over the device it was there.
+      written.length = 0;
+      expect(await enroll()).toBe(EXIT_OK);
+      expect(dataLine()).toBe(base);
+      vi.unstubAllGlobals();
+      expect(new Set(deviceIds).size).toBe(1);
+      // It knows its workspace now, and its agents keep the folder they had.
+      const root = ControllerStore.open(dataLayout(base).database);
+      expect(root.workspace()).toEqual({ id: 'ws-a', name: 'Alpha' });
+      expect(root.agentsWorkspace()).toBeNull();
+      root.close();
+      const beside = ControllerStore.open(dataLayout(second).database);
+      expect(beside.agentsWorkspace()).toBe('ws-b');
+      beside.close();
+
+      // Without --workspace, the controller from before, in the root; its service names the root too.
+      expect(await main(['sealing-key'])).toBe(EXIT_OK);
+      expect(await main(['sealing-key', '--data-dir', base])).toBe(EXIT_OK);
+      expect(await main(['sealing-key', '--workspace', 'beta'])).toBe(EXIT_OK);
+      expect(await main(['sealing-key', '--workspace', 'switch.example.com/ws-b'])).toBe(EXIT_OK);
+      expect(await main(['sealing-key', '--workspace', 'gamma'])).toBe(EXIT_CONFIGURATION);
+    }
+  );
+
+  it.skipIf(process.platform === 'win32')(
+    'refuses a controller from before that Switch did not take over, and one whose Switch does not name its workspace',
+    async () => {
+      vi.stubEnv('SWITCH_CONTROLLER_DATA_DIR', '');
+      const store = ControllerStore.open(dataLayout(dir).database);
+      store.saveIdentity({
+        controllerId: 'controller-a',
+        server: 'https://switch.example.com',
+        name: 'box',
+        enrolledAt: '2026-01-01T00:00:00.000Z',
+      });
+      store.close();
+      await new FileSecretStore(dataLayout(dir).secrets).set(CONTROLLER_CREDENTIAL, 'swcc_root');
+      const enrolls: string[] = [];
+      let token: object = rootToken('ws-a', 'Alpha');
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (url: string) => {
+          if (url.endsWith('/token')) return new Response(JSON.stringify(token), { status: 200 });
+          enrolls.push(url);
+          // Still connected, so Switch adds another controller in the same workspace.
+          return new Response(
+            JSON.stringify({
+              controller_id: 'controller-a2',
+              credential: 'swcc_new',
+              workspace: { id: 'ws-a', name: 'Alpha' },
+            }),
+            { status: 201 }
+          );
+        })
+      );
+      const enroll = () =>
+        main([
+          'enroll',
+          '--server',
+          'https://switch.example.com',
+          '--code',
+          'swce_test',
+          '--data-dir',
+          dir,
+          '--secret-store',
+          'file',
+        ]);
+
+      expect(await enroll()).toBe(EXIT_CONFIGURATION);
+      expect(lastLine()).toMatch(/already holds controller controller-a .*still connected/);
+      const kept = ControllerStore.open(dataLayout(dir).database);
+      expect(kept.identity()?.controllerId).toBe('controller-a');
+      // It learnt its workspace, and its agents keep the folder they had.
+      expect(kept.workspace()).toEqual({ id: 'ws-a', name: 'Alpha' });
+      expect(kept.agentsWorkspace()).toBeNull();
+      kept.saveWorkspace(null, false);
+      kept.close();
+      expect(await new FileSecretStore(dataLayout(dir).secrets).get(CONTROLLER_CREDENTIAL)).toBe(
+        'swcc_root'
+      );
+
+      // A Switch from before does not say, and the code is never spent.
+      enrolls.length = 0;
+      token = { access_token: 'swct_test', expires_at: '2026-01-01T01:00:00Z' };
+      expect(await enroll()).toBe(EXIT_CONFIGURATION);
+      expect(lastLine()).toMatch(/does not say which workspace/);
+      expect(enrolls).toEqual([]);
+    }
+  );
+
+  it.skipIf(process.platform === 'win32')(
+    'enrolls in place of a controller from before that was deleted in Switch',
+    async () => {
+      vi.stubEnv('SWITCH_CONTROLLER_DATA_DIR', '');
+      const store = ControllerStore.open(dataLayout(dir).database);
+      store.saveIdentity({
+        controllerId: 'controller-a',
+        server: 'https://switch.example.com',
+        name: 'box',
+        enrolledAt: '2026-01-01T00:00:00.000Z',
+      });
+      store.close();
+      await new FileSecretStore(dataLayout(dir).secrets).set(CONTROLLER_CREDENTIAL, 'swcc_root');
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (url: string) =>
+          url.endsWith('/token')
+            ? new Response(
+                JSON.stringify({
+                  error: {
+                    code: 'invalid_credential',
+                    message: 'The credential is not valid.',
+                    retryable: false,
+                  },
+                }),
+                { status: 401 }
+              )
+            : new Response(
+                JSON.stringify({
+                  controller_id: 'controller-b',
+                  credential: 'swcc_new',
+                  workspace: { id: 'ws-b', name: 'Beta' },
+                }),
+                { status: 201 }
+              )
+        )
+      );
+      expect(
+        await main([
+          'enroll',
+          '--server',
+          'https://switch.example.com',
+          '--code',
+          'swce_test',
+          '--data-dir',
+          dir,
+          '--secret-store',
+          'file',
+        ])
+      ).toBe(EXIT_OK);
+      const replaced = ControllerStore.open(dataLayout(dir).database);
+      expect(replaced.identity()?.controllerId).toBe('controller-b');
+      replaced.close();
+    }
+  );
+
+  it('enrolls a fresh data directory in a folder per workspace', async () => {
+    const written: string[] = [];
+    vi.mocked(process.stdout.write).mockImplementation((chunk) => {
+      written.push(String(chunk));
+      return true;
+    });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(
+        async () =>
+          new Response(
+            JSON.stringify({
+              controller_id: 'controller-1',
+              credential: 'swcc_test',
+              workspace: { id: 'ws-1', name: 'One' },
+            }),
+            { status: 201, headers: { 'Content-Type': 'application/json' } }
+          )
+      )
+    );
+    expect(
+      await main([
+        'enroll',
+        '--server',
+        'https://switch.example.com',
+        '--code',
+        'swce_test',
+        '--data-dir',
+        dir,
+        '--secret-store',
+        'file',
+      ])
+    ).toBe(EXIT_OK);
+    vi.unstubAllGlobals();
+    expect(/^Data: (.*)$/m.exec(written.join(''))?.[1]).toBe(
+      join(resolve(dir), 'workspace-controllers', 'switch.example.com', 'workspace-ws-1')
+    );
+    expect(await main(['sealing-key', '--data-dir', dir])).toBe(EXIT_OK);
   });
 
   it('says which controller it is when it took over the one this machine was', async () => {

@@ -36,6 +36,8 @@ const flag = (name) => rest[rest.indexOf(name) + 1];
 if (command === 'enroll') {
   if (flag('--code') === 'bad') { process.stderr.write('switch-agent-controller: The enrollment code is invalid or expired.\n'); process.exit(2); }
   process.stdout.write('Enrolled as controller ctl-1 ("' + flag('--name') + '") on ' + flag('--server') + '.\n');
+  if (flag('--name') === 'second-box') process.stdout.write('Data: ' + path.join(flag('--data-dir'), 'workspace-controllers', 'ws-2') + '\n');
+  else if (flag('--name') !== 'old-box') process.stdout.write('Data: ' + flag('--data-dir') + '\n');
   process.exit(0);
 }
 if (command === 'sealing-key') {
@@ -159,7 +161,40 @@ describe('enrolling', () => {
         dataDir: '~/.local/state/switch/agent-controller/console-server-1',
       })
     );
-    expect(result).toEqual({ ok: true, controllerId: 'ctl-1' });
+    expect(result).toEqual({
+      ok: true,
+      controllerId: 'ctl-1',
+      dataDir: '~/.local/state/switch/agent-controller/console-server-1',
+    });
+  });
+
+  it('reports the folder the controller put a second workspace in', async () => {
+    const result = enrollResultSchema.parse(
+      await run(ENROLL_SCRIPT, {
+        node: process.execPath,
+        bundle,
+        server: 'https://switch.example.com',
+        code: 'swce_good',
+        name: 'second-box',
+        dataDir: '~/.local/state/switch/agent-controller/console-server-1',
+      })
+    );
+    expect(result).toMatchObject({ ok: true, controllerId: 'ctl-1' });
+    expect(result.ok && result.dataDir).toBe(join(dataDir(), 'workspace-controllers', 'ws-2'));
+  });
+
+  it('keeps the folder named when an older controller does not say', async () => {
+    const result = enrollResultSchema.parse(
+      await run(ENROLL_SCRIPT, {
+        node: process.execPath,
+        bundle,
+        server: 'https://switch.example.com',
+        code: 'swce_good',
+        name: 'old-box',
+        dataDir: '~/x',
+      })
+    );
+    expect(result).toEqual({ ok: true, controllerId: 'ctl-1', dataDir: '~/x' });
   });
 
   it('reports why, when the controller refuses', async () => {
