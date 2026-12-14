@@ -25,6 +25,7 @@ import asyncio
 import base64
 import itertools
 import json
+import time
 import uuid
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
@@ -55,7 +56,11 @@ class FakeAccount:
 
 class _SseStream(httpx.AsyncByteStream):
     def __init__(
-        self, fake: FakeSignalCli, aci: str, first: list[bytes], queue: asyncio.Queue[bytes | None]
+        self,
+        fake: FakeSignalCli,
+        aci: str,
+        first: list[bytes],
+        queue: asyncio.Queue[bytes | None],
     ) -> None:
         self._fake = fake
         self._aci = aci
@@ -66,10 +71,10 @@ class _SseStream(httpx.AsyncByteStream):
         for chunk in self._first:
             yield chunk
         while True:
-            chunk = await self._queue.get()
-            if chunk is None:
+            queued = await self._queue.get()
+            if queued is None:
                 return
-            yield chunk
+            yield queued
 
     async def aclose(self) -> None:
         self._fake._disconnect(self._aci, self._queue)
@@ -95,10 +100,12 @@ class FakeSignalCli:
         self.stream_requests: list[httpx.Request] = []
         #: What `finishLink` links next; None makes it time out (-3).
         self.next_link: tuple[str, str | None] | None = None
+        #: Set to refuse every connection, as a daemon that is down does.
+        self.unreachable = False
         self._answers: dict[str, list[dict[str, Any]]] = {}
         self._run = uuid.uuid4().hex[:8]
         self._seq = itertools.count(1)
-        self._clock = itertools.count(1_765_000_000_000, 1_000)
+        self._clock = itertools.count(int(time.time() * 1000), 1_000)
         self._buffer: list[tuple[str, str, dict[str, Any]]] = []
         self._pending: dict[str, list[dict[str, Any]]] = {}
         self._streams: dict[str, list[asyncio.Queue[bytes | None]]] = {}
@@ -269,11 +276,16 @@ class FakeSignalCli:
     # ── The daemon ───────────────────────────────────────────────────────────
 
     async def _handle(self, request: httpx.Request) -> httpx.Response:
+        if self.unreachable:
+            raise httpx.ConnectError("Connection refused", request=request)
         if self.secret is not None and request.headers.get("authorization") != (
             f"Bearer {self.secret}"
         ):
             return httpx.Response(401)
-        if self.host_rule and request.headers.get("host", "").split(":")[0] != "localhost":
+        if (
+            self.host_rule
+            and request.headers.get("host", "").split(":")[0] != "localhost"
+        ):
             return httpx.Response(421)
         if request.url.path == "/api/v1/rpc" and request.method == "POST":
             return self._rpc(json.loads(request.content))
@@ -383,7 +395,8 @@ class FakeSignalCli:
                     raise _RpcError(-1, f"Group not found: {group_id}")
                 if not group["isMember"]:
                     raise _RpcError(
-                        -1, f"User is not a member in group: {group['name']} ({group_id})"
+                        -1,
+                        f"User is not a member in group: {group['name']} ({group_id})",
                     )
                 recipients = [
                     m["uuid"] for m in group["members"] if m["uuid"] != account.aci
@@ -394,7 +407,11 @@ class FakeSignalCli:
                 "timestamp": self.timestamp(),
                 "results": [
                     {
-                        "recipientAddress": {"uuid": r, "number": None, "username": None},
+                        "recipientAddress": {
+                            "uuid": r,
+                            "number": None,
+                            "username": None,
+                        },
                         "type": "SUCCESS",
                     }
                     for r in recipients
@@ -430,7 +447,9 @@ class FakeSignalCli:
         if method == "getAttachment":
             data = account.attachments.get(params["id"])
             if data is None:
-                raise _RpcError(-1, f"Could not find attachment with ID: {params['id']}")
+                raise _RpcError(
+                    -1, f"Could not find attachment with ID: {params['id']}"
+                )
             return {"data": base64.b64encode(data).decode()}
         if method in (
             "sendReaction",

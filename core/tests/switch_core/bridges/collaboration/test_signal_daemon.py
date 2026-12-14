@@ -39,21 +39,34 @@ async def test_account_is_applied_last_so_params_cannot_name_another(
     fake: FakeSignalCli,
 ) -> None:
     session = fake.daemon().for_account(ACI)
-    await session.call("send", {"recipient": [OTHER], "message": "hi", "account": OTHER})
+    await session.call(
+        "send", {"recipient": [OTHER], "message": "hi", "account": OTHER}
+    )
     _, params = fake.calls[-1]
     assert params["account"] == ACI
 
 
 async def test_a_call_for_no_account_may_not_carry_one(fake: FakeSignalCli) -> None:
     with pytest.raises(ValueError, match="account="):
-        await fake.daemon().call("listGroups", {"account": ACI}, account=None, timeout=5)
+        await fake.daemon().call(
+            "listGroups", {"account": ACI}, account=None, timeout=5
+        )
     assert fake.calls == []
 
 
 @pytest.mark.parametrize(
     "method",
-    ["register", "verify", "startLink", "finishLink", "deleteLocalAccountData",
-     "updateAccount", "updateProfile", "removeContact", "submitRateLimitChallenge"],
+    [
+        "register",
+        "verify",
+        "startLink",
+        "finishLink",
+        "deleteLocalAccountData",
+        "updateAccount",
+        "updateProfile",
+        "removeContact",
+        "submitRateLimitChallenge",
+    ],
 )
 async def test_an_account_session_refuses_anything_but_messaging(
     fake: FakeSignalCli, method: str
@@ -88,7 +101,14 @@ async def test_signal_clis_host_rule_is_its_own_error() -> None:
 
 
 async def test_json_rpc_errors_carry_code_message_and_data(fake: FakeSignalCli) -> None:
-    fake.answer("send", error=(-5, "Failed to send message due to rate limiting", {"response": {"timestamp": 1, "results": []}}))
+    fake.answer(
+        "send",
+        error=(
+            -5,
+            "Failed to send message due to rate limiting",
+            {"response": {"timestamp": 1, "results": []}},
+        ),
+    )
     with pytest.raises(SignalDaemonError) as raised:
         await fake.daemon().for_account(ACI).call("send", {"recipient": [OTHER]})
     assert raised.value.code == -5
@@ -102,18 +122,27 @@ async def test_an_unknown_account_is_invalid_params(fake: FakeSignalCli) -> None
     assert raised.value.code == -32602
 
 
-async def test_accounts_are_listed_with_and_without_numbers(fake: FakeSignalCli) -> None:
+async def test_accounts_are_listed_with_and_without_numbers(
+    fake: FakeSignalCli,
+) -> None:
     accounts = await fake.daemon().list_accounts()
     assert {(a.aci, a.number) for a in accounts} == {(ACI, NUMBER), (OTHER, None)}
 
 
-async def test_delete_local_account_data_ignores_registration(fake: FakeSignalCli) -> None:
+async def test_delete_local_account_data_ignores_registration(
+    fake: FakeSignalCli,
+) -> None:
     await fake.daemon().delete_local_account_data(ACI)
-    assert fake.calls[-1] == ("deleteLocalAccountData", {"ignoreRegistered": True, "account": ACI})
+    assert fake.calls[-1] == (
+        "deleteLocalAccountData",
+        {"ignoreRegistered": True, "account": ACI},
+    )
     assert ACI not in fake.accounts
 
 
-async def test_linking_an_account_the_daemon_has_is_refused(fake: FakeSignalCli) -> None:
+async def test_linking_an_account_the_daemon_has_is_refused(
+    fake: FakeSignalCli,
+) -> None:
     fake.next_link = (ACI, NUMBER)
     with pytest.raises(SignalDaemonError, match="already exists"):
         await fake.daemon().finish_link("sgnl://linkdevice?x", "Switch")
@@ -173,15 +202,25 @@ async def test_a_stream_for_no_account_is_refused(fake: FakeSignalCli) -> None:
 
 async def test_a_stream_for_an_unknown_account_fails(fake: FakeSignalCli) -> None:
     with pytest.raises(SignalDaemonError) as raised:
-        async for _ in fake.daemon().events("33333333-4444-4555-8666-777777777777", None):
+        async for _ in fake.daemon().events(
+            "33333333-4444-4555-8666-777777777777", None
+        ):
             pass
     assert raised.value.code == 400
 
 
 async def test_keepalives_and_junk_are_skipped() -> None:
     lines = [
-        ":", "", "id:a-1", "event:receive", "data:not json", "",
-        "id:a-2", "event:receive", 'data:{"account": "x", "envelope": {"timestamp": 1}}', "",
+        ":",
+        "",
+        "id:a-1",
+        "event:receive",
+        "data:not json",
+        "",
+        "id:a-2",
+        "event:receive",
+        'data:{"account": "x", "envelope": {"timestamp": 1}}',
+        "",
     ]
 
     async def feed():  # type: ignore[no-untyped-def]
@@ -192,23 +231,31 @@ async def test_keepalives_and_junk_are_skipped() -> None:
     assert [(e.id, e.account) for e in events] == [("a-2", "x")]
 
 
-async def test_the_server_daemon_uses_a_plain_client_and_is_never_a_workspaces() -> None:
+async def test_the_server_daemon_uses_a_plain_client_and_is_never_a_workspaces() -> (
+    None
+):
     url = "http://signal-daemon.internal.test:8080"
     server = SignalDaemon.for_server(url, "a-server-token-that-is-long-enough")
     try:
         assert server._http.follow_redirects is False
         assert server._http.trust_env is False
-        assert server._headers == {"Authorization": "Bearer a-server-token-that-is-long-enough"}
+        assert server._headers == {
+            "Authorization": "Bearer a-server-token-that-is-long-enough"
+        }
         assert is_server_daemon("HTTP://Signal-Daemon.Internal.Test:8080/")
         with pytest.raises(ValueError, match="server's own"):
-            SignalDaemon.for_workspace(url, None, OutboundPolicy.parse("signal-daemon.internal.test"))
+            SignalDaemon.for_workspace(
+                url, None, OutboundPolicy.parse("signal-daemon.internal.test")
+            )
     finally:
         await server.aclose()
         daemon_module._server_daemons.clear()
 
 
 def test_origins_compare_by_scheme_host_and_port() -> None:
-    assert daemon_origin("https://Signal.Example.com") == "https://signal.example.com:443"
+    assert (
+        daemon_origin("https://Signal.Example.com") == "https://signal.example.com:443"
+    )
     assert daemon_origin("http://[::1]:8080") == "http://[::1]:8080"
     with pytest.raises(ValueError):
         daemon_origin("ftp://example.com")
