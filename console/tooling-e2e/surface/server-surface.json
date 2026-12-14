@@ -76,7 +76,6 @@
     "workflow_create_draft",
     "workflow_get",
     "workflow_inject_sandbox_event",
-    "workflow_promote",
     "workflow_set_connector",
     "workflow_sweep_sandbox",
     "workflow_update_spec"
@@ -375,7 +374,9 @@
     {
       "route": "DELETE /gateway/workflows/{workflow_id}",
       "auth": "session",
-      "flags": []
+      "flags": [
+        "workflows"
+      ]
     },
     {
       "route": "DELETE /gateway/workspace/services/{service}",
@@ -1191,27 +1192,37 @@
     {
       "route": "GET /gateway/workflows",
       "auth": "session",
-      "flags": []
+      "flags": [
+        "workflows"
+      ]
     },
     {
       "route": "GET /gateway/workflows/connectors/{service_slug}/resources",
       "auth": "session",
-      "flags": []
+      "flags": [
+        "workflows"
+      ]
     },
     {
       "route": "GET /gateway/workflows/starters",
       "auth": "session",
-      "flags": []
+      "flags": [
+        "workflows"
+      ]
     },
     {
       "route": "GET /gateway/workflows/{workflow_id}",
       "auth": "session",
-      "flags": []
+      "flags": [
+        "workflows"
+      ]
     },
     {
       "route": "GET /gateway/workflows/{workflow_id}/export",
       "auth": "session",
-      "flags": []
+      "flags": [
+        "workflows"
+      ]
     },
     {
       "route": "GET /gateway/workspace/guardrails",
@@ -1331,7 +1342,9 @@
     {
       "route": "PATCH /gateway/workflows/{workflow_id}",
       "auth": "session",
-      "flags": []
+      "flags": [
+        "workflows"
+      ]
     },
     {
       "route": "POST /gateway/agent-sessions/{agent_id}/{session_id}/approvals/{request_id}/answer",
@@ -2132,47 +2145,65 @@
     {
       "route": "POST /gateway/workflows",
       "auth": "session",
-      "flags": []
+      "flags": [
+        "workflows"
+      ]
     },
     {
       "route": "POST /gateway/workflows/import",
       "auth": "session",
-      "flags": []
+      "flags": [
+        "workflows"
+      ]
     },
     {
       "route": "POST /gateway/workflows/{workflow_id}/apply-to-live",
       "auth": "session",
-      "flags": []
+      "flags": [
+        "workflows"
+      ]
     },
     {
       "route": "POST /gateway/workflows/{workflow_id}/fork-sandbox",
       "auth": "session",
-      "flags": []
+      "flags": [
+        "workflows"
+      ]
     },
     {
       "route": "POST /gateway/workflows/{workflow_id}/promote",
       "auth": "session",
-      "flags": []
+      "flags": [
+        "workflows"
+      ]
     },
     {
       "route": "POST /gateway/workflows/{workflow_id}/restore",
       "auth": "session",
-      "flags": []
+      "flags": [
+        "workflows"
+      ]
     },
     {
       "route": "POST /gateway/workflows/{workflow_id}/sandbox/agents",
       "auth": "session",
-      "flags": []
+      "flags": [
+        "workflows"
+      ]
     },
     {
       "route": "POST /gateway/workflows/{workflow_id}/sandbox/events",
       "auth": "session",
-      "flags": []
+      "flags": [
+        "workflows"
+      ]
     },
     {
       "route": "POST /gateway/workflows/{workflow_id}/sandbox/sweep",
       "auth": "session",
-      "flags": []
+      "flags": [
+        "workflows"
+      ]
     },
     {
       "route": "PUT /gateway/agents/{agent_id}/addressing-policy",
@@ -2364,7 +2395,9 @@
     {
       "route": "PUT /gateway/workflows/{workflow_id}/rooms/{room_key}/connectors/{service_slug}",
       "auth": "session",
-      "flags": []
+      "flags": [
+        "workflows"
+      ]
     },
     {
       "route": "PUT /gateway/workspace/services/{service}",

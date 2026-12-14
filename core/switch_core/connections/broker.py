@@ -1392,6 +1392,22 @@ class ServiceBroker:
                 "grant read-only.",
                 retryable=False,
             )
+        # Server-side Sandbox dry-run enforcement: an agent in any active
+        # sandbox room must never receive a write-scoped vendor token (such as a
+        # GitHub write installation token or CLI write token). Downgrade to
+        # read-only if the connector supports reading, or refuse write-only
+        # token issuance outright.
+        in_sandbox = bool(await self._agent_sandbox_rooms(session, agent_id))
+        if in_sandbox and access == "write":
+            if _level_reach(entry, "read") is not None:
+                access = "read"
+            else:
+                raise ServiceError(
+                    403,
+                    FORBIDDEN,
+                    f"{name} write tokens are blocked while this agent is in a Sandbox room.",
+                    retryable=False,
+                )
         reach = _level_reach(entry, access)
         if reach is None:
             raise ServiceError(
@@ -2273,7 +2289,12 @@ class ServiceBroker:
                     ):
                         continue
                     entry = self._catalog.get(slug)
-                    if entry is None or entry.definition.mcp is None:
+                    if (
+                        entry is None
+                        or entry.definition.mcp is None
+                        or not self.is_enabled(slug)
+                        or self.server_switched_off(slug) is not None
+                    ):
                         continue
                     seen.add(slug)
                     access: AccessLevel = (
@@ -2442,16 +2463,29 @@ class ServiceBroker:
                     "classified_read_tools": (
                         list(entry.definition.tools.read or [])
                         if entry.definition.tools is not None
-                        and entry.definition.tools.mode == "classified"
                         and mcp is not None
+                        and (
+                            entry.definition.tools.mode == "classified"
+                            or (in_sandbox and entry.definition.tools.mode == "listed")
+                        )
                         else []
                     ),
                     "classified_write_tools": (
                         list(entry.definition.tools.write or [])
                         if entry.definition.tools is not None
-                        and entry.definition.tools.mode == "classified"
                         and mcp is not None
-                        else []
+                        and entry.definition.tools.mode == "classified"
+                        else (
+                            sorted(
+                                set(entry.definition.tools.write or [])
+                                - set(entry.definition.tools.read or [])
+                            )
+                            if entry.definition.tools is not None
+                            and mcp is not None
+                            and in_sandbox
+                            and entry.definition.tools.mode == "listed"
+                            else []
+                        )
                     ),
                     "resources": dict(grant.resources),
                     "revision": grant.revision,
@@ -2483,8 +2517,13 @@ class ServiceBroker:
                         ]
                     ),
                     # The vendor's command-line tool, which the session's host
-                    # runs itself, as the catalog describes it.
-                    "cli_tools": [] if cli is None else [cli.model_dump(mode="json")],
+                    # runs itself, as the catalog describes it. Withheld in
+                    # Sandbox rooms so CLI tools cannot mutate external services.
+                    "cli_tools": (
+                        []
+                        if cli is None or in_sandbox
+                        else [cli.model_dump(mode="json")]
+                    ),
                     "sandbox_dry_run": in_sandbox,
                     "sandbox_dry_run_mode": "writes_only" if in_sandbox else "off",
                     "sandbox_snapshot_tools": (

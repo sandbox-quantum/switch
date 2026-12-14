@@ -1114,3 +1114,102 @@ class World:
             )
             self._made["attached_skill"] = skill_id
         return str(self._made["attached_skill"])
+
+    # ── Workflows ────────────────────────────────────────────────────────
+
+    async def workflow_draft(self) -> str:
+        """A draft workflow owned by `Persona.OWNER`."""
+        if "workflow_draft" not in self._made:
+            created = await self._as_owner(
+                "POST",
+                "/gateway/workflows",
+                {
+                    "spec": {
+                        "title": f"Matrix Workflow {self.tag}",
+                        "summary": "Role matrix draft workflow",
+                        "rooms": [
+                            {
+                                "key": "triage",
+                                "name": "triage",
+                                "behavior": "Triage incoming items.",
+                                "agents": [
+                                    {
+                                        "name": "triage-bot",
+                                        "provider": "claude",
+                                    }
+                                ],
+                            }
+                        ],
+                    }
+                },
+            )
+            self._made["workflow_draft"] = created["id"]
+        return str(self._made["workflow_draft"])
+
+    async def workflow_archived(self) -> str:
+        """An archived draft workflow owned by `Persona.OWNER`."""
+        if "workflow_archived" not in self._made:
+            created = await self._as_owner(
+                "POST",
+                "/gateway/workflows",
+                {
+                    "spec": {
+                        "title": f"Matrix Archived {self.tag}",
+                        "rooms": [
+                            {
+                                "key": "triage",
+                                "name": "triage",
+                                "behavior": "Archived workflow.",
+                                "agents": [
+                                    {"name": "triage-bot", "provider": "claude"}
+                                ],
+                            }
+                        ],
+                    }
+                },
+            )
+            wf_id = str(created["id"])
+            await self._as_owner("DELETE", f"/gateway/workflows/{wf_id}")
+            self._made["workflow_archived"] = wf_id
+        return str(self._made["workflow_archived"])
+
+    async def workflow_live(self) -> str:
+        """A promoted live workflow owned by `Persona.OWNER`."""
+        if "workflow_live" not in self._made:
+            created = await self._as_owner(
+                "POST",
+                "/gateway/workflows",
+                {
+                    "spec": {
+                        "title": f"Matrix Live {self.tag}",
+                        "rooms": [
+                            {
+                                "key": "triage",
+                                "name": "triage",
+                                "behavior": "Live workflow.",
+                                "agents": [
+                                    {"name": "triage-bot", "provider": "claude"}
+                                ],
+                            }
+                        ],
+                    }
+                },
+            )
+            wf_id = str(created["id"])
+            await self._as_owner(
+                "POST",
+                f"/gateway/workflows/{wf_id}/promote",
+                {"channel_bindings": {}},
+            )
+            self._made["workflow_live"] = wf_id
+        return str(self._made["workflow_live"])
+
+    async def workflow_fork(self) -> str:
+        """A sandbox fork of a live workflow owned by `Persona.OWNER`."""
+        if "workflow_fork" not in self._made:
+            live_id = await self.workflow_live()
+            forked = await self._as_owner(
+                "POST", f"/gateway/workflows/{live_id}/fork-sandbox"
+            )
+            self._made["workflow_fork"] = forked["id"]
+        return str(self._made["workflow_fork"])

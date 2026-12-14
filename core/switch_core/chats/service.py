@@ -2989,8 +2989,16 @@ class ChatService:
         from switch_core.db.models import BridgeMessageMap, RoomLink
 
         display_emoji = to_unicode_emoji(emoji)
-        if not display_emoji:
-            raise ChatError(422, "INVALID_EMOJI", "Emoji must not be empty.")
+        if (
+            not display_emoji
+            or len(display_emoji) > 64
+            or any(ord(ch) < 32 for ch in display_emoji)
+        ):
+            raise ChatError(
+                422,
+                "INVALID_EMOJI",
+                "Emoji must be a non-empty string up to 64 characters with no control characters.",
+            )
         target_ref = message_id.strip()
         if not target_ref:
             raise ChatError(422, "INVALID_MESSAGE_ID", "Message ID must not be empty.")
@@ -3028,6 +3036,17 @@ class ChatService:
             )
             source_preview = (target_msg.body or "").strip()[:500]
 
+            # Serialize concurrent toggles for the same (room, message, sender, emoji)
+            # so double-clicks never insert duplicate `m.reaction` rows or double-fire triggers.
+            await session.execute(
+                select(
+                    func.pg_advisory_xact_lock(
+                        func.hashtext(f"rx:{tenant_id}:{room.id}:{target_event_id}"),
+                        func.hashtext(f"{client.id}:{display_emoji}"),
+                    )
+                )
+            )
+
             existing_rows = (
                 (
                     await session.execute(
@@ -3036,6 +3055,8 @@ class ChatService:
                             Message.room_id == room.id,
                             Message.event_type == "m.reaction",
                             Message.sender_client_id == client.id,
+                            Message.content["m.relates_to"]["event_id"].astext
+                            == target_event_id,
                         )
                     )
                 )
@@ -3077,6 +3098,34 @@ class ChatService:
                     delete(Message).where(
                         Message.tenant_id == tenant_id,
                         Message.id.in_(matching_ids),
+                    )
+                )
+                # Emit a lightweight reaction-removed marker so live SSE streams
+                # re-emit the target message and clear the removed pill immediately.
+                rm_msg = message_row(
+                    room_id=room.id,
+                    event_id=new_event_id(),
+                    sender_id=client.transport_user_id,
+                    sender_client_id=client.id,
+                    sender_name=user.name,
+                    event_type="m.reaction.removed",
+                    content={
+                        "m.relates_to": {
+                            "rel_type": "m.annotation",
+                            "event_id": target_event_id,
+                            "key": display_emoji,
+                        }
+                    },
+                    client_txn_id=None,
+                )
+                routed_list.append(
+                    await self._router.store(
+                        session,
+                        tenant_id=tenant_id,
+                        room_id=room.id,
+                        transport_room_id=room.transport_room_id,
+                        message=rm_msg,
+                        attachments=[],
                     )
                 )
                 added = False
@@ -3161,6 +3210,14 @@ class ChatService:
                                     )
                                 )
                     if triggers or handoffs:
+                        from switch_core.delivery.room_triggers import (
+                            TriggerDeduplicator,
+                        )
+
+                        deduper = getattr(self, "_reaction_deduper", None)
+                        if deduper is None:
+                            deduper = TriggerDeduplicator(window_seconds=300.0)
+                            self._reaction_deduper = deduper
                         matched_triggers, matched_handoffs = evaluate_reaction_triggers(
                             room_id=room.id,
                             message_ref=target_event_id,
@@ -3169,6 +3226,7 @@ class ChatService:
                             triggers=triggers,
                             handoffs=handoffs,
                             sender_kind="human",
+                            deduplicator=deduper,
                         )
                         if matched_triggers:
                             agent_rows = (
@@ -3177,7 +3235,10 @@ class ChatService:
                                     .join(
                                         room_agents, room_agents.c.agent_id == Agent.id
                                     )
-                                    .where(room_agents.c.room_id == room.id)
+                                    .where(
+                                        room_agents.c.tenant_id == tenant_id,
+                                        room_agents.c.room_id == room.id,
+                                    )
                                 )
                             ).all()
                             mentions = " ".join(
@@ -3218,6 +3279,7 @@ class ChatService:
                                     select(RoomLink, Room)
                                     .join(Room, Room.id == RoomLink.target_room_id)
                                     .where(
+                                        RoomLink.tenant_id == tenant_id,
                                         RoomLink.source_room_id == room.id,
                                         Room.archived_at.is_(None),
                                     )
@@ -3238,13 +3300,39 @@ class ChatService:
                                     break
                             if target_room_row is None:
                                 continue
+                            if (
+                                bool(target_room_row.is_sandbox)
+                                != bool(room.is_sandbox)
+                                or read_only_state(target_room_row) is not None
+                            ):
+                                continue
+                            correlation_id = f"rx:{target_event_id}:{h.reaction}"
+                            existing_handoff = (
+                                await session.execute(
+                                    select(Message.id)
+                                    .where(
+                                        Message.tenant_id == tenant_id,
+                                        Message.room_id == target_room_row.id,
+                                        Message.content[
+                                            "handoff_correlation_id"
+                                        ].astext
+                                        == correlation_id,
+                                    )
+                                    .limit(1)
+                                )
+                            ).scalar_one_or_none()
+                            if existing_handoff is not None:
+                                continue
                             target_agents = (
                                 await session.execute(
                                     select(Agent.name, room_agents.c.alias)
                                     .join(
                                         room_agents, room_agents.c.agent_id == Agent.id
                                     )
-                                    .where(room_agents.c.room_id == target_room_row.id)
+                                    .where(
+                                        room_agents.c.tenant_id == tenant_id,
+                                        room_agents.c.room_id == target_room_row.id,
+                                    )
                                 )
                             ).all()
                             t_mentions = " ".join(
@@ -3264,6 +3352,12 @@ class ChatService:
                                 handoff_body, sender_name=user.name
                             )
                             handoff_content[WORKFLOW_HANDOFF_KEY] = True
+                            handoff_content["handoff_correlation_id"] = correlation_id
+                            handoff_content["handoff_source_room_id"] = room.id
+                            handoff_content["handoff_target_room_id"] = (
+                                target_room_row.id
+                            )
+                            handoff_content["handoff_hop_depth"] = 1
                             handoff_msg = message_row(
                                 room_id=target_room_row.id,
                                 event_id=new_event_id(),

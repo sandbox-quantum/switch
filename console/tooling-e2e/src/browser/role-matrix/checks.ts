@@ -28,6 +28,9 @@ const CONNECTOR = 'github';
  */
 const DEVICE = 'no-such-device';
 
+/** A workflow id for `/workflows/:workflowId`: opens the workflows page with a not-found notice. */
+const WORKFLOW = 'no-such-workflow';
+
 /** The object an `:id` parameter names, by what the path starts with. */
 const ID_BY_PREFIX: readonly [string, Exclude<keyof PageObjects, 'names'>][] = [
   ['/resources/references/', 'referenceId'],
@@ -45,7 +48,8 @@ export function fill(path: string, objects: PageObjects): string {
     .replace(':documentId', objects.documentId)
     .replace(':agentId', objects.agentId)
     .replace(':connectorId', CONNECTOR)
-    .replace(':deviceId', DEVICE);
+    .replace(':deviceId', DEVICE)
+    .replace(':workflowId', WORKFLOW);
   if (filled.includes(':id')) {
     const entry = ID_BY_PREFIX.find(([prefix]) => path.startsWith(prefix));
     if (entry === undefined) {

@@ -41,6 +41,7 @@ from switch_core.db.stores.service_connection_store import ServiceConnectionStor
 from switch_core.db.stores.template_store import TemplateStore
 from switch_core.db.stores.usage_store import UsageStore
 from switch_core.db.stores.user_store import UserStore
+from switch_core.feature_flags import WORKFLOWS
 from switch_core.gateway.admission import GatewayAdmission, controller_bearers
 from switch_core.gateway.agent_key_rotation import router as agent_key_rotation_router
 from switch_core.gateway.agent_sessions import router as agent_sessions_router
@@ -402,7 +403,8 @@ def create_gateway_app(
     app.include_router(skills_router, tags=["skills"])
     app.include_router(packages_router, tags=["packages"])
     app.include_router(templates_router, tags=["templates"])
-    app.include_router(workflows_router, prefix="/workflows", tags=["workflows"])
+    if config.feature_flags[WORKFLOWS]:
+        app.include_router(workflows_router, prefix="/workflows", tags=["workflows"])
     app.include_router(ownership_router, tags=["ownership"])
     app.include_router(suspension_router, tags=["suspension"])
     app.include_router(agent_key_rotation_router, tags=["agents"])

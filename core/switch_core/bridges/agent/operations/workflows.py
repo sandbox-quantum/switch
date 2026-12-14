@@ -2,21 +2,30 @@
 
 Exposes:
 - `handoff_to_linked_room`: scoped cross-room handoff strictly authorized
-  against declared `room_links`, with max hop-depth (`2`) and correlation-ID
+  against declared `room_links`, with server-derived max hop-depth (`2`),
+  per-room rate limiting, sandbox/read-only parity, and correlation-ID
   loop protection.
 - 6 Switch Buddy workflow tools (`workflow_create_draft`, `workflow_get`,
-  `workflow_update_spec`, `workflow_set_connector`, `workflow_sweep_sandbox`,
-  `workflow_promote`) delegating directly to the same `WorkflowService` used
-  by Gateway REST (`/gateway/workflows/*`).
+  `workflow_update_spec`, `workflow_set_connector`,
+  `workflow_inject_sandbox_event`, `workflow_sweep_sandbox`) delegating
+  directly to `WorkflowService` and restricted strictly to agents with
+  `can_manage_agents=True` that are not workflow-managed agents.
+
+All operations live in the `workflows` gated operation group, enabled only
+when the `workflows` feature flag is on. Live promotion (`promote`) is
+human-only via the Gateway UI and is intentionally NOT exposed as an agent
+MCP tool.
 """
 
 from __future__ import annotations
 
 import logging
+import time
 import uuid
+from collections import defaultdict, deque
 from typing import Any, cast
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from switch_core.bridges.agent.operations.context import (
@@ -24,7 +33,11 @@ from switch_core.bridges.agent.operations.context import (
     get_protocol,
     require_connected_room,
 )
-from switch_core.bridges.agent.operations.registry import operation
+from switch_core.bridges.agent.operations.registry import (
+    disable_operation_group,
+    enable_operation_group,
+    gated_operation,
+)
 from switch_core.chats.views import MESSAGE_EVENT_TYPE
 from switch_core.db.models import (
     Agent,
@@ -42,14 +55,15 @@ from switch_core.delivery.room_triggers import (
     TriggerDeduplicator,
 )
 from switch_core.delivery.router import MessageRouter
+from switch_core.management.dependencies import get_management_optional
 from switch_core.messages.row import message_row, new_event_id
 from switch_core.workflows.models import (
     ConnectorTier,
-    RoomChannelBinding,
     WorkflowSpec,
     WorkflowSpecPatch,
 )
 from switch_core.workflows.service import (
+    WORKFLOW_OWNER_META,
     WORKFLOW_ROOM_KEY_META,
     WorkflowError,
     WorkflowService,
@@ -57,9 +71,39 @@ from switch_core.workflows.service import (
 
 logger = logging.getLogger(__name__)
 
+WORKFLOW_OPERATIONS = "workflows"
 MAX_HANDOFF_HOP_DEPTH = 2
+MAX_HANDOFF_SUMMARY_CHARS = 4_000
+_HANDOFF_RATE_WINDOW_SECONDS = 60.0
+_HANDOFF_RATE_MAX_CALLS = 10
 _HANDOFF_LINKS = RoomLinkStore()
 _HANDOFF_DEDUPE = TriggerDeduplicator(window_seconds=600.0)
+_HANDOFF_RATE: dict[tuple[str, str, str], deque[float]] = defaultdict(deque)
+
+
+def enable_workflow_operations() -> None:
+    """Expose workflow MCP operations when the `workflows` feature flag is on."""
+    enable_operation_group(WORKFLOW_OPERATIONS)
+
+
+def disable_workflow_operations() -> None:
+    """Withdraw workflow MCP operations when the `workflows` feature flag is off."""
+    disable_operation_group(WORKFLOW_OPERATIONS)
+
+
+def _claim_handoff_rate_slot(
+    agent_id: str, source_room_id: str, target_room_id: str
+) -> bool:
+    now = time.monotonic()
+    key = (agent_id, source_room_id, target_room_id)
+    bucket = _HANDOFF_RATE[key]
+    cutoff = now - _HANDOFF_RATE_WINDOW_SECONDS
+    while bucket and bucket[0] < cutoff:
+        bucket.popleft()
+    if len(bucket) >= _HANDOFF_RATE_MAX_CALLS:
+        return False
+    bucket.append(now)
+    return True
 
 
 def _workflow_service() -> WorkflowService:
@@ -79,13 +123,28 @@ def _message_router() -> MessageRouter:
 async def _owner_for_caller(
     session: AsyncSession, agent_id: str
 ) -> tuple[Agent, User, bool, bool]:
-    """Resolve the calling agent, its owner `User`, and tenant admin/operator flags."""
+    """Resolve the calling agent, its owner `User`, and tenant admin flag.
+
+    Only agents explicitly authorized to manage their owner's agents
+    (`can_manage_agents=True`, e.g. Switch Buddy) and NOT themselves
+    workflow-managed agents may invoke workflow authoring tools. Agent-initiated
+    calls never elevate to platform `is_operator=True`.
+    """
     tenant_id = require_tenant_id()
     agent = await session.get(Agent, agent_id)
     if agent is None:
         raise ValueError("Calling agent could not be found.")
     if not agent.owner_id:
         raise PermissionError("This agent has no owner and cannot manage workflows.")
+    if not agent.can_manage_agents:
+        raise PermissionError(
+            f"Agent {agent.name} is not allowed to manage workflows. Ask your "
+            "owner to enable agent management for this agent."
+        )
+    if isinstance(agent.metadata_, dict) and WORKFLOW_OWNER_META in agent.metadata_:
+        raise PermissionError(
+            "Workflow-managed agents cannot inspect or modify workflow definitions."
+        )
     owner = await session.get(User, agent.owner_id)
     if owner is None:
         raise PermissionError("The calling agent's owner account no longer exists.")
@@ -102,8 +161,7 @@ async def _owner_for_caller(
             "The calling agent's owner is not a member of this workspace."
         )
     is_admin = membership.role == "admin"
-    is_operator = owner.role == "admin"
-    return agent, owner, is_admin, is_operator
+    return agent, owner, is_admin, False
 
 
 def _translate_workflow_error(exc: WorkflowError) -> Exception:
@@ -130,7 +188,7 @@ def _format_handoff_body(
     )
 
 
-@operation
+@gated_operation(WORKFLOW_OPERATIONS)
 async def handoff_to_linked_room(
     target_room_key: str,
     summary: str,
@@ -143,13 +201,14 @@ async def handoff_to_linked_room(
 
     Only rooms with an explicit outbound link (`room_links`) from the caller's
     connected room may be targeted; any undeclared target is refused (403).
-    Loop protection caps handoff chains at 2 hops and deduplicates repeated
+    Loop protection derives hop depth server-side, caps handoff chains at 2 hops,
+    enforces sandbox/live parity and target writability, and deduplicates repeated
     handoffs with the same `correlation_id` to the same target room.
 
     Args:
         target_room_key: Target room's workflow key (e.g. "incident"), room id,
             or exact room name among this room's outbound linked rooms.
-        summary: Clear summary of what is being handed off and why.
+        summary: Clear summary of what is being handed off and why (max 4,000 chars).
         severity: Optional severity tag (e.g. "SEV-1", "high").
         source_message_id: Optional event/message id in the source room that
             triggered this handoff.
@@ -157,7 +216,7 @@ async def handoff_to_linked_room(
             Defaults to `src:<source_message_id>` when `source_message_id` is
             given, or a fresh id otherwise.
         hop_depth: Current hop count of the handoff chain (0 for initial handoff;
-            refused once it reaches 2).
+            server-verified and refused once it reaches 2).
 
     Returns:
         {status, source_room_id, target_room_id, target_room_name, message_id,
@@ -165,6 +224,10 @@ async def handoff_to_linked_room(
     """
     if not summary or not summary.strip():
         raise ValueError("Handoff summary must not be empty.")
+    if len(summary) > MAX_HANDOFF_SUMMARY_CHARS:
+        raise ValueError(
+            f"Handoff summary exceeds maximum length of {MAX_HANDOFF_SUMMARY_CHARS} characters."
+        )
     if hop_depth < 0 or hop_depth >= MAX_HANDOFF_HOP_DEPTH:
         raise ValueError(
             f"Handoff loop guard refused handoff: hop_depth={hop_depth} "
@@ -202,6 +265,69 @@ async def handoff_to_linked_room(
                 f"Target room {target_room_key!r} is not an outbound linked room "
                 f"of {source_room.name!r}."
             )
+        if target_room.archived_at is not None:
+            raise PermissionError(
+                f"Target room {target_room.name!r} is archived and read-only."
+            )
+        if bool(source_room.is_sandbox) != bool(target_room.is_sandbox):
+            raise PermissionError(
+                "Cross-environment handoff refused: sandbox rooms may only hand "
+                "off to sandbox rooms, and live rooms only to live rooms."
+            )
+
+        # Derive hop_depth server-side from source message (or latest handoff
+        # message in source_room) so an agent cannot bypass the loop guard by
+        # passing hop_depth=0.
+        effective_hop_depth = hop_depth
+        src_msg_row: Message | None = None
+        if source_message_id and source_message_id.strip():
+            src_needle = source_message_id.strip()
+            src_msg_row = (
+                await session.execute(
+                    select(Message)
+                    .where(
+                        Message.tenant_id == tenant_id,
+                        Message.room_id == source_room.id,
+                        or_(
+                            Message.transport_event_id == src_needle,
+                            Message.id == src_needle,
+                        ),
+                    )
+                    .limit(1)
+                )
+            ).scalar_one_or_none()
+        else:
+            # If caller omitted source_message_id, inspect the latest message in
+            # source_room; if it was itself a workflow handoff, inherit its hop depth.
+            latest_msg = (
+                await session.execute(
+                    select(Message)
+                    .where(
+                        Message.tenant_id == tenant_id,
+                        Message.room_id == source_room.id,
+                        Message.event_type == MESSAGE_EVENT_TYPE,
+                    )
+                    .order_by(Message.seq.desc())
+                    .limit(1)
+                )
+            ).scalar_one_or_none()
+            if (
+                latest_msg is not None
+                and isinstance(latest_msg.content, dict)
+                and latest_msg.content.get(WORKFLOW_HANDOFF_KEY) is True
+            ):
+                src_msg_row = latest_msg
+
+        if src_msg_row is not None and isinstance(src_msg_row.content, dict):
+            raw_depth = src_msg_row.content.get("handoff_hop_depth")
+            if isinstance(raw_depth, int) and raw_depth > effective_hop_depth:
+                effective_hop_depth = raw_depth
+
+        if effective_hop_depth >= MAX_HANDOFF_HOP_DEPTH:
+            raise ValueError(
+                f"Handoff loop guard refused handoff: hop_depth={effective_hop_depth} "
+                f"(maximum allowed depth is {MAX_HANDOFF_HOP_DEPTH})."
+            )
 
         effective_correlation = (
             correlation_id.strip()
@@ -209,7 +335,13 @@ async def handoff_to_linked_room(
             else (
                 f"src:{source_message_id.strip()}"
                 if source_message_id and source_message_id.strip()
-                else str(uuid.uuid4())
+                else (
+                    str(src_msg_row.content.get("handoff_correlation_id"))
+                    if src_msg_row is not None
+                    and isinstance(src_msg_row.content, dict)
+                    and src_msg_row.content.get("handoff_correlation_id")
+                    else str(uuid.uuid4())
+                )
             )
         )
 
@@ -233,12 +365,16 @@ async def handoff_to_linked_room(
                 f"Handoff loop guard suppressed duplicate handoff "
                 f"(correlation_id={effective_correlation!r}) to {target_room.name!r}."
             )
+        if not _claim_handoff_rate_slot(agent_id, source_room.id, target_room.id):
+            raise ValueError(
+                "Handoff rate limit exceeded for this room pair; try again shortly."
+            )
 
         client = await session.get(Client, agent.client_id)
         if client is None:
             raise ValueError("Calling agent has no transport client record.")
 
-        next_hop = hop_depth + 1
+        next_hop = effective_hop_depth + 1
         event_id = new_event_id()
         body = _format_handoff_body(
             source_room_name=source_room.name,
@@ -296,7 +432,7 @@ async def handoff_to_linked_room(
         }
 
 
-@operation
+@gated_operation(WORKFLOW_OPERATIONS)
 async def workflow_create_draft(
     spec: dict[str, Any],
     source_template_id: str | None = None,
@@ -333,7 +469,7 @@ async def workflow_create_draft(
         return detail.model_dump(mode="json")
 
 
-@operation
+@gated_operation(WORKFLOW_OPERATIONS)
 async def workflow_get(workflow_id: str) -> dict[str, Any]:
     """Fetch a workflow draft or live workflow by id, including sandbox rooms,
     connector ceilings, provisioned agents, granted connectors, recent sandbox
@@ -376,7 +512,7 @@ async def workflow_get(workflow_id: str) -> dict[str, Any]:
         return payload
 
 
-@operation
+@gated_operation(WORKFLOW_OPERATIONS)
 async def workflow_update_spec(
     workflow_id: str,
     expected_revision: int,
@@ -413,13 +549,15 @@ async def workflow_update_spec(
                 is_admin=is_admin,
                 is_operator=is_operator,
                 broker=getattr(protocol, "service_broker", None),
+                management=get_management_optional(),
+                protocol=protocol,
             )
         except WorkflowError as exc:
             raise _translate_workflow_error(exc) from None
         return detail.model_dump(mode="json")
 
 
-@operation
+@gated_operation(WORKFLOW_OPERATIONS)
 async def workflow_set_connector(
     workflow_id: str,
     room_key: str,
@@ -472,7 +610,7 @@ async def workflow_set_connector(
         return detail.model_dump(mode="json")
 
 
-@operation
+@gated_operation(WORKFLOW_OPERATIONS)
 async def workflow_inject_sandbox_event(
     workflow_id: str,
     room_key: str,
@@ -514,7 +652,7 @@ async def workflow_inject_sandbox_event(
         return result.model_dump(mode="json")
 
 
-@operation
+@gated_operation(WORKFLOW_OPERATIONS)
 async def workflow_sweep_sandbox(workflow_id: str) -> dict[str, Any]:
     """Clear all test messages from a workflow's sandbox rooms.
 
@@ -537,59 +675,6 @@ async def workflow_sweep_sandbox(workflow_id: str) -> dict[str, Any]:
         try:
             result = await service.sweep_sandbox(
                 session, workflow_id=workflow_id, user=owner
-            )
-        except WorkflowError as exc:
-            raise _translate_workflow_error(exc) from None
-        return result.model_dump(mode="json")
-
-
-@operation
-async def workflow_promote(
-    workflow_id: str,
-    channel_bindings: dict[str, dict[str, Any]] | None = None,
-    save_as_template: bool = False,
-    template_name: str | None = None,
-    expected_revision: int | None = None,
-) -> dict[str, Any]:
-    """Clean up & Go Live: verify connectors, sweep sandbox chatter, promote rooms live, and post kickoffs.
-
-    Refuses promotion if any active connector is unconnected, exceeds its
-    connect-time ceiling, or attempts to bind a `require_private` room to a
-    public channel.
-
-    Args:
-        workflow_id: The workflow's UUID.
-        channel_bindings: Optional mapping of room_key -> {bridge_id, channel_type, external_channel_id}.
-        save_as_template: Whether to also save the compiled Template v2 YAML to workspace templates.
-        template_name: Optional template name when `save_as_template` is true.
-        expected_revision: Optional optimistic-locking revision check.
-
-    Returns:
-        WorkflowPromoteResult dictionary (`workflow`, `messages_swept`,
-        `kickoffs_posted`, `saved_template_id`).
-    """
-    agent_id = get_agent_id()
-    protocol = get_protocol()
-    service = _workflow_service()
-    tenant_id = require_tenant_id()
-
-    parsed_bindings = {
-        key: RoomChannelBinding.model_validate(val)
-        for key, val in (channel_bindings or {}).items()
-    }
-
-    async with tenant_session(protocol.session_factory, tenant_id) as session:
-        _, owner, _, is_operator = await _owner_for_caller(session, agent_id)
-        try:
-            result = await service.promote(
-                session,
-                workflow_id=workflow_id,
-                user=owner,
-                channel_bindings=parsed_bindings,
-                save_as_template=save_as_template,
-                template_name=template_name,
-                expected_revision=expected_revision,
-                is_operator=is_operator,
             )
         except WorkflowError as exc:
             raise _translate_workflow_error(exc) from None

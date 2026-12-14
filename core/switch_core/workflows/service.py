@@ -428,6 +428,7 @@ class WorkflowService:
         is_admin: bool = False,
         is_operator: bool = False,
     ) -> WorkflowDetailView:
+        await self._lock_user_quota(session, user.id)
         active_count = await self._workflows.count_active_sandboxes(session, user.id)
         if active_count >= self._max_active_sandboxes:
             raise WorkflowQuotaExceededError(self._max_active_sandboxes)
@@ -627,16 +628,13 @@ class WorkflowService:
         final_spec = updated_spec.model_copy(update={"rooms": reconciled_rooms})
         final_yaml = compile_workflow_to_template_v2(final_spec)
         await self._reconcile_links(session, room_ids_by_key, final_spec)
-        await session.execute(
-            update(WorkflowDraft)
-            .where(
-                WorkflowDraft.tenant_id == require_tenant_id(),
-                WorkflowDraft.id == draft.id,
-            )
-            .values(
-                spec_json=final_spec.model_dump(mode="json"),
-                compiled_yaml=final_yaml,
-            )
+        await self._persist_reconciled_spec(
+            session,
+            workflow_id=draft.id,
+            claimed_revision=draft.revision,
+            final_spec=final_spec,
+            final_yaml=final_yaml,
+            room_ids_by_key=room_ids_by_key,
         )
         await session.commit()
 
@@ -648,6 +646,7 @@ class WorkflowService:
                 session,
                 workflow_id=draft.id,
                 user=user,
+                broker=broker,
                 management=management,
                 protocol=protocol,
                 keep_declared_by_room=keep_declared_by_room,
@@ -960,7 +959,7 @@ class WorkflowService:
         workflow_id: str,
         user: User,
     ) -> SandboxSweepResult:
-        draft = await self._require_owned(session, workflow_id, user.id)
+        draft = await self._lock_owned(session, workflow_id, user.id)
         if draft.lifecycle == "live":
             raise WorkflowLiveRoomSweepError(workflow_id)
 
@@ -968,7 +967,9 @@ class WorkflowService:
         if any(not room.is_sandbox for room in rooms):
             raise WorkflowLiveRoomSweepError(workflow_id)
 
-        rooms_swept, total_deleted = await self._sweep_rooms_in_tx(session, rooms)
+        rooms_swept, total_deleted = await self._sweep_rooms_in_tx(
+            session, rooms, workflow_id=workflow_id
+        )
         await session.commit()
         return SandboxSweepResult(
             workflow_id=workflow_id,
@@ -993,7 +994,7 @@ class WorkflowService:
         management: Any = None,
         protocol: Any = None,
     ) -> WorkflowPromoteResult:
-        draft = await self._require_owned(session, workflow_id, user.id)
+        draft = await self._lock_owned(session, workflow_id, user.id)
         if draft.lifecycle != "draft":
             raise WorkflowStateError(
                 f"Only draft workflows can be promoted to live (current lifecycle: {draft.lifecycle})."
@@ -1036,9 +1037,8 @@ class WorkflowService:
             )
 
         # Gate 3: Pre-flight validate all requested messaging channel bindings
-        # BEFORE sweeping sandbox history or committing `lifecycle="live"` so a
-        # bad channel ID, offline bridge, or public Slack/Discord channel never
-        # leaves a workflow half-promoted.
+        # BEFORE touching external bridges, sweeping sandbox history, or
+        # committing `lifecycle="live"`.
         await self._preflight_channel_bindings(
             spec=spec,
             bindings=bindings,
@@ -1046,15 +1046,60 @@ class WorkflowService:
             acting_is_operator=is_operator,
         )
 
+        # Step 1: Execute external messaging channel bindings BEFORE sweeping
+        # sandbox history or committing `lifecycle="live"`. If room k fails on
+        # Slack/Discord/Mattermost, compensate already-linked rooms and keep
+        # the workflow safely in `draft` so Go Live remains retryable.
+        if bindings:
+            await session.rollback()
+            linked_room_ids: list[str] = []
+            try:
+                for room_spec in spec.rooms:
+                    binding = bindings.get(room_spec.key)
+                    if binding is None or room_spec.room_id is None:
+                        continue
+                    await self._room_service.link_bridge_to_room(
+                        room_spec.room_id,
+                        binding.bridge_id,
+                        binding.channel_type,
+                        binding.external_channel_id,
+                        acting_user_id=user.id,
+                        acting_is_operator=is_operator,
+                    )
+                    linked_room_ids.append(room_spec.room_id)
+            except Exception:
+                for linked_id in reversed(linked_room_ids):
+                    try:
+                        await self._room_service.unlink_bridge_from_room(linked_id)
+                    except Exception as unlink_exc:
+                        logger.warning(
+                            "Failed compensating bridge link on room %s after promote failure: %s",
+                            linked_id,
+                            unlink_exc,
+                        )
+                raise
+            # Re-lock draft after external bridge binding completes and confirm
+            # lifecycle/revision did not change concurrently.
+            draft = await self._lock_owned(session, workflow_id, user.id)
+            if draft.lifecycle != "draft":
+                raise WorkflowStateError(
+                    f"Only draft workflows can be promoted to live (current lifecycle: {draft.lifecycle})."
+                )
+            if draft.revision != target_revision:
+                raise WorkflowRevisionConflictError(
+                    workflow_id, target_revision, draft.revision
+                )
+
+        tenant_id = require_tenant_id()
         rooms = await self._workflows.list_workflow_rooms(session, draft.id)
         rooms_by_id = {room.id: room for room in rooms}
 
-        # Step 1: Sweep all sandbox messages before flipping to live.
+        # Step 2: Sweep all sandbox messages atomically in the same transaction.
         _, messages_swept = await self._sweep_rooms_in_tx(
-            session, [r for r in rooms if r.is_sandbox]
+            session, [r for r in rooms if r.is_sandbox], workflow_id=draft.id
         )
 
-        # Step 2: Flip rooms in-place (`is_sandbox=False`), enforce private visibility,
+        # Step 3: Flip rooms in-place (`is_sandbox=False`), enforce private visibility,
         # and update room instructions to Live mode.
         require_private_room_ids = {
             r.room_id for r in spec.rooms if r.require_private and r.room_id is not None
@@ -1077,13 +1122,45 @@ class WorkflowService:
             await session.execute(
                 update(Room)
                 .where(
-                    Room.tenant_id == require_tenant_id(),
+                    Room.tenant_id == tenant_id,
                     Room.id == room.id,
                 )
                 .values(**values)
             )
 
-        # Step 3: Transition workflow lifecycle to `live` atomically.
+        # Step 3b: Graduate workflow-owned agents' `is_sandbox` metadata in the
+        # SAME transaction as `Room.is_sandbox=False` and `lifecycle="live"`.
+        owned_agents = (
+            (
+                await session.execute(
+                    select(Agent).where(
+                        Agent.tenant_id == tenant_id,
+                        Agent.owner_id == user.id,
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+        for agent in owned_agents:
+            md = dict(agent.metadata_) if isinstance(agent.metadata_, dict) else {}
+            owner_meta = md.get(WORKFLOW_OWNER_META)
+            if (
+                isinstance(owner_meta, dict)
+                and owner_meta.get("workflow_id") == draft.id
+            ):
+                md[WORKFLOW_OWNER_META] = {
+                    **owner_meta,
+                    "is_sandbox": False,
+                    "workflow_title": spec.title,
+                }
+                await session.execute(
+                    update(Agent)
+                    .where(Agent.tenant_id == tenant_id, Agent.id == agent.id)
+                    .values(metadata_=md)
+                )
+
+        # Step 4: Transition workflow lifecycle to `live` atomically.
         try:
             draft = await self._workflows.update_with_revision(
                 session,
@@ -1096,7 +1173,8 @@ class WorkflowService:
                 exc.workflow_id, exc.expected, exc.actual
             ) from exc
 
-        # Optional Step 4: Save reusable Template v2 YAML to workspace templates.
+        # Optional Step 5: Save reusable Template v2 YAML (private by default so
+        # private instructions and connector scopes are not disclosed workspace-wide).
         saved_template_id: str | None = None
         if save_as_template:
             name = (template_name or spec.title).strip()
@@ -1107,7 +1185,7 @@ class WorkflowService:
                 name=name,
                 description=spec.description or f"Workflow template for {spec.title}",
                 kind=template_kind(draft.compiled_yaml),
-                read_visibility="public",
+                read_visibility="private",
                 write_visibility="private",
                 content=draft.compiled_yaml,
             )
@@ -1119,22 +1197,7 @@ class WorkflowService:
 
         await session.commit()
 
-        # Step 5: Bind requested messaging channels in-place.
-        for room_spec in spec.rooms:
-            binding = bindings.get(room_spec.key)
-            if binding is None or room_spec.room_id is None:
-                continue
-            await self._room_service.link_bridge_to_room(
-                room_spec.room_id,
-                binding.bridge_id,
-                binding.channel_type,
-                binding.external_channel_id,
-                acting_user_id=user.id,
-                acting_is_operator=is_operator,
-            )
-
-        # Step 5b: Graduate workflow-owned agents in-place (`is_sandbox=False`),
-        # refreshing live `AGENT.md` instructions and syncing live `ServiceGrant`s.
+        # Step 6: Refresh live `AGENT.md` instructions and sync live `ServiceGrant`s.
         await self._refresh_workflow_agents(
             session,
             workflow_id=draft.id,
@@ -1250,6 +1313,7 @@ class WorkflowService:
                 "Only live workflows can be forked into a sandbox."
             )
 
+        await self._lock_user_quota(session, user.id)
         active_count = await self._workflows.count_active_sandboxes(session, user.id)
         if active_count >= self._max_active_sandboxes:
             raise WorkflowQuotaExceededError(self._max_active_sandboxes)
@@ -1342,13 +1406,13 @@ class WorkflowService:
         management: Any = None,
         protocol: Any = None,
     ) -> WorkflowDetailView:
-        fork = await self._require_owned(session, fork_workflow_id, user.id)
+        fork = await self._lock_owned(session, fork_workflow_id, user.id)
         if fork.lifecycle != "sandbox_fork" or fork.parent_workflow_id is None:
             raise WorkflowStateError(
                 "Only a sandbox_fork workflow can be applied back to a live workflow."
             )
 
-        parent = await self._require_owned(session, fork.parent_workflow_id, user.id)
+        parent = await self._lock_owned(session, fork.parent_workflow_id, user.id)
         if parent.lifecycle != "live":
             raise WorkflowStateError(f"Parent workflow {parent.id} is no longer live.")
 
@@ -1422,22 +1486,21 @@ class WorkflowService:
         final_live_spec = candidate_spec.model_copy(update={"rooms": reconciled_rooms})
         final_live_yaml = compile_workflow_to_template_v2(final_live_spec)
         await self._reconcile_links(session, live_room_ids_by_key, final_live_spec)
-        await session.execute(
-            update(WorkflowDraft)
-            .where(
-                WorkflowDraft.tenant_id == require_tenant_id(),
-                WorkflowDraft.id == parent.id,
-            )
-            .values(
-                spec_json=final_live_spec.model_dump(mode="json"),
-                compiled_yaml=final_live_yaml,
-            )
+        await self._persist_reconciled_spec(
+            session,
+            workflow_id=parent.id,
+            claimed_revision=parent.revision,
+            final_spec=final_live_spec,
+            final_yaml=final_live_yaml,
+            room_ids_by_key=live_room_ids_by_key,
         )
 
         # Cleanly sweep and archive the fork's sandbox rooms and mark fork archived.
         fork_rooms = await self._workflows.list_workflow_rooms(session, fork.id)
         sandbox_fork_rooms = [r for r in fork_rooms if r.is_sandbox]
-        await self._sweep_rooms_in_tx(session, sandbox_fork_rooms)
+        await self._sweep_rooms_in_tx(
+            session, sandbox_fork_rooms, workflow_id=fork.id
+        )
         now = datetime.now(UTC)
         for room in sandbox_fork_rooms:
             await session.execute(
@@ -1445,14 +1508,28 @@ class WorkflowService:
                 .where(Room.tenant_id == require_tenant_id(), Room.id == room.id)
                 .values(archived_at=now)
             )
-        await session.execute(
-            update(WorkflowDraft)
-            .where(
-                WorkflowDraft.tenant_id == require_tenant_id(),
-                WorkflowDraft.id == fork.id,
+        applied_spec_json = dict(fork.spec_json or {})
+        applied_spec_json["_applied_to_live"] = True
+        fork_updated_id = (
+            await session.execute(
+                update(WorkflowDraft)
+                .where(
+                    WorkflowDraft.tenant_id == require_tenant_id(),
+                    WorkflowDraft.id == fork.id,
+                    WorkflowDraft.lifecycle == "sandbox_fork",
+                )
+                .values(
+                    lifecycle="archived",
+                    spec_json=applied_spec_json,
+                    updated_at=func.now(),
+                )
+                .returning(WorkflowDraft.id)
             )
-            .values(lifecycle="archived", updated_at=func.now())
-        )
+        ).scalar_one_or_none()
+        if fork_updated_id is None:
+            raise WorkflowStateError(
+                "Sandbox fork was already applied or archived concurrently."
+            )
         await session.commit()
 
         # Tear down temporary sandbox agents owned by the fork so they never
@@ -1461,6 +1538,7 @@ class WorkflowService:
             session,
             workflow_id=fork.id,
             user=user,
+            broker=broker,
             management=management,
             protocol=protocol,
             sandbox_only=True,
@@ -1489,17 +1567,21 @@ class WorkflowService:
         *,
         workflow_id: str,
         user: User,
+        broker: Any = None,
         management: Any = None,
         protocol: Any = None,
     ) -> WorkflowSummaryView:
-        draft = await self._require_owned(session, workflow_id, user.id)
+        draft = await self._lock_owned(session, workflow_id, user.id)
         if draft.lifecycle == "archived":
             return self._summary_view(draft)
+        was_live = draft.lifecycle == "live"
 
         rooms = await self._workflows.list_workflow_rooms(session, draft.id)
         sandbox_rooms = [r for r in rooms if r.is_sandbox]
         if sandbox_rooms:
-            await self._sweep_rooms_in_tx(session, sandbox_rooms)
+            await self._sweep_rooms_in_tx(
+                session, sandbox_rooms, workflow_id=draft.id
+            )
         now = datetime.now(UTC)
         for room in rooms:
             await session.execute(
@@ -1523,11 +1605,12 @@ class WorkflowService:
 
         # Remove workflow-owned sandbox agents when discarding a draft/fork so
         # deleted drafts never leave behind duplicate orphan agents.
-        if draft.lifecycle != "live":
+        if not was_live:
             await self._cleanup_workflow_agents(
                 session,
                 workflow_id=draft.id,
                 user=user,
+                broker=broker,
                 management=management,
                 protocol=protocol,
                 sandbox_only=True,
@@ -1543,31 +1626,43 @@ class WorkflowService:
         *,
         workflow_id: str,
         user: User,
+        broker: Any = None,
         management: Any = None,
         protocol: Any = None,
     ) -> WorkflowSummaryView:
         """Permanently delete an archived workflow and detach/sweep its sandbox rooms."""
-        draft = await self._require_owned(session, workflow_id, user.id)
+        draft = await self._lock_owned(session, workflow_id, user.id)
         if draft.lifecycle != "archived":
             raise WorkflowStateError(
                 "Archive this workflow before deleting it permanently."
             )
         summary = self._summary_view(draft)
 
-        # Clean up any lingering sandbox agents first.
+        # Clean up any lingering sandbox agents first (commits inside helper).
         await self._cleanup_workflow_agents(
             session,
             workflow_id=draft.id,
             user=user,
+            broker=broker,
             management=management,
             protocol=protocol,
             sandbox_only=True,
         )
 
+        # Re-lock and re-verify `lifecycle == "archived"` after cleanup commit
+        # so a concurrent `restore_workflow` cannot lose an active workflow.
+        draft = await self._lock_owned(session, workflow_id, user.id)
+        if draft.lifecycle != "archived":
+            raise WorkflowStateError(
+                "Workflow was restored concurrently and cannot be permanently deleted."
+            )
+
         rooms = await self._workflows.list_workflow_rooms(session, draft.id)
         sandbox_rooms = [r for r in rooms if r.is_sandbox]
         if sandbox_rooms:
-            await self._sweep_rooms_in_tx(session, sandbox_rooms)
+            await self._sweep_rooms_in_tx(
+                session, sandbox_rooms, workflow_id=draft.id
+            )
 
         tenant_id = require_tenant_id()
         # Detach any rooms or child forks pointing to this workflow before deleting it.
@@ -1584,7 +1679,21 @@ class WorkflowService:
             )
             .values(parent_workflow_id=None)
         )
-        await self._workflows.delete(session, draft.id)
+        deleted_id = (
+            await session.execute(
+                delete(WorkflowDraft)
+                .where(
+                    WorkflowDraft.tenant_id == tenant_id,
+                    WorkflowDraft.id == draft.id,
+                    WorkflowDraft.lifecycle == "archived",
+                )
+                .returning(WorkflowDraft.id)
+            )
+        ).scalar_one_or_none()
+        if deleted_id is None:
+            raise WorkflowStateError(
+                "Workflow was restored concurrently and cannot be permanently deleted."
+            )
         await session.commit()
         self._publish_change(tenant_id, user.id)
         return summary
@@ -1597,12 +1706,23 @@ class WorkflowService:
         user: User,
     ) -> WorkflowDetailView:
         """Restore an archived workflow and un-archive its rooms (supports Undo)."""
-        draft = await self._require_owned(session, workflow_id, user.id)
+        draft = await self._lock_owned(session, workflow_id, user.id)
         if draft.lifecycle != "archived":
             return await self._detail_view(session, draft, user.id)
 
         rooms = await self._workflows.list_workflow_rooms(session, draft.id)
         if draft.parent_workflow_id is not None:
+            if isinstance(draft.spec_json, dict) and draft.spec_json.get(
+                "_applied_to_live"
+            ):
+                raise WorkflowStateError(
+                    "This sandbox fork was already applied to live and cannot be restored."
+                )
+            parent = await self._workflows.get(session, draft.parent_workflow_id)
+            if parent is None or parent.lifecycle != "live":
+                raise WorkflowStateError(
+                    "Cannot restore sandbox fork because its parent workflow is no longer live."
+                )
             restored_lifecycle: WorkflowLifecycle = "sandbox_fork"
         elif any(not room.is_sandbox for room in rooms):
             restored_lifecycle = "live"
@@ -1610,6 +1730,7 @@ class WorkflowService:
             restored_lifecycle = "draft"
 
         if restored_lifecycle in ("draft", "sandbox_fork"):
+            await self._lock_user_quota(session, user.id)
             active_count = await self._workflows.count_active_sandboxes(
                 session, user.id
             )
@@ -1675,6 +1796,116 @@ class WorkflowService:
         if draft is None or draft.owner_id != owner_id:
             raise WorkflowNotFoundError(workflow_id)
         return draft
+
+    async def _lock_owned(
+        self, session: AsyncSession, workflow_id: str, owner_id: str
+    ) -> WorkflowDraft:
+        """Acquire a row-level `FOR UPDATE` lock on an owner's workflow draft."""
+        draft = (
+            await session.execute(
+                select(WorkflowDraft)
+                .where(
+                    WorkflowDraft.tenant_id == require_tenant_id(),
+                    WorkflowDraft.id == workflow_id,
+                )
+                .with_for_update()
+            )
+        ).scalar_one_or_none()
+        if draft is None or draft.owner_id != owner_id:
+            raise WorkflowNotFoundError(workflow_id)
+        return draft
+
+    async def _lock_user_quota(self, session: AsyncSession, user_id: str) -> None:
+        """Serialize active-sandbox quota checks per `(tenant_id, user_id)`."""
+        tenant_id = require_tenant_id()
+        await session.execute(
+            select(
+                func.pg_advisory_xact_lock(
+                    func.hashtext(f"wf_quota:{tenant_id}"),
+                    func.hashtext(user_id),
+                )
+            )
+        )
+
+    async def _lock_workflow_provision(
+        self, session: AsyncSession, workflow_id: str
+    ) -> None:
+        """Serialize concurrent agent provisioning per workflow."""
+        tenant_id = require_tenant_id()
+        await session.execute(
+            select(
+                func.pg_advisory_xact_lock(
+                    func.hashtext(f"wf_prov:{tenant_id}"),
+                    func.hashtext(workflow_id),
+                )
+            )
+        )
+
+    async def _persist_reconciled_spec(
+        self,
+        session: AsyncSession,
+        *,
+        workflow_id: str,
+        claimed_revision: int,
+        final_spec: WorkflowSpec,
+        final_yaml: str,
+        room_ids_by_key: Mapping[str, str],
+    ) -> None:
+        """Persist reconciled `room_id` bindings without clobbering concurrent revisions."""
+        tenant_id = require_tenant_id()
+        updated_id = (
+            await session.execute(
+                update(WorkflowDraft)
+                .where(
+                    WorkflowDraft.tenant_id == tenant_id,
+                    WorkflowDraft.id == workflow_id,
+                    WorkflowDraft.revision == claimed_revision,
+                )
+                .values(
+                    spec_json=final_spec.model_dump(mode="json"),
+                    compiled_yaml=final_yaml,
+                    updated_at=func.now(),
+                )
+                .returning(WorkflowDraft.id)
+            )
+        ).scalar_one_or_none()
+        if updated_id is not None:
+            return
+        # A concurrent writer advanced the revision while rooms were being
+        # created: lock the latest row and merge ONLY newly bound room_ids
+        # without reverting any newer edits.
+        latest = (
+            await session.execute(
+                select(WorkflowDraft)
+                .where(
+                    WorkflowDraft.tenant_id == tenant_id,
+                    WorkflowDraft.id == workflow_id,
+                )
+                .with_for_update()
+            )
+        ).scalar_one_or_none()
+        if latest is None:
+            return
+        latest_spec = WorkflowSpec.model_validate(latest.spec_json)
+        merged_rooms = [
+            r.model_copy(update={"room_id": room_ids_by_key[r.key]})
+            if r.room_id is None and r.key in room_ids_by_key
+            else r
+            for r in latest_spec.rooms
+        ]
+        merged_spec = latest_spec.model_copy(update={"rooms": merged_rooms})
+        await session.execute(
+            update(WorkflowDraft)
+            .where(
+                WorkflowDraft.tenant_id == tenant_id,
+                WorkflowDraft.id == workflow_id,
+            )
+            .values(
+                spec_json=merged_spec.model_dump(mode="json"),
+                compiled_yaml=compile_workflow_to_template_v2(merged_spec),
+                updated_at=func.now(),
+            )
+        )
 
     def _validate_catalog_services(self, spec: WorkflowSpec) -> None:
         unknown = sorted(
@@ -1898,8 +2129,24 @@ class WorkflowService:
         room_ids_by_key: dict[str, str] = {}
         kept_room_ids: set[str] = set()
 
+        # Fallback map of active workflow rooms by `workflow_room_key` so retries
+        # after partial `_reconcile_rooms` failure reuse already-created rooms
+        # instead of spawning duplicates.
+        existing_wf_rooms = await self._workflows.list_workflow_rooms(
+            session, workflow_id
+        )
+        fallback_room_ids: dict[str, str] = {}
+        for r in existing_wf_rooms:
+            if r.archived_at is not None:
+                continue
+            rk = (r.metadata_ or {}).get(WORKFLOW_ROOM_KEY_META)
+            if isinstance(rk, str) and rk not in fallback_room_ids:
+                fallback_room_ids[rk] = r.id
+
         for room_spec in spec.rooms:
-            existing_id = existing_room_ids.get(room_spec.key)
+            existing_id = existing_room_ids.get(room_spec.key) or fallback_room_ids.get(
+                room_spec.key
+            )
             if existing_id is not None:
                 room = await self._rooms.get(session, existing_id)
                 if room is not None and room.workflow_id == workflow_id:
@@ -2010,14 +2257,34 @@ class WorkflowService:
                 await self._links.attach(session, src, dst, label)
 
     async def _sweep_rooms_in_tx(
-        self, session: AsyncSession, rooms: list[Room]
+        self,
+        session: AsyncSession,
+        rooms: list[Room],
+        *,
+        workflow_id: str | None = None,
     ) -> tuple[list[str], int]:
         swept: list[str] = []
         total_deleted = 0
+        tenant_id = require_tenant_id()
         for room in rooms:
+            # Lock the Room row and verify `is_sandbox IS TRUE` inside the
+            # transaction so a racing `promote()` can never lose live messages.
+            locked = (
+                await session.execute(
+                    select(Room)
+                    .where(Room.tenant_id == tenant_id, Room.id == room.id)
+                    .with_for_update()
+                )
+            ).scalar_one_or_none()
+            if locked is None:
+                continue
+            if not locked.is_sandbox:
+                raise WorkflowLiveRoomSweepError(
+                    workflow_id or locked.workflow_id or locked.id
+                )
             while True:
                 batch = await self._messages.delete_room_messages(
-                    session, room.id, limit=SWEEP_BATCH_SIZE
+                    session, locked.id, limit=SWEEP_BATCH_SIZE
                 )
                 if not batch.event_ids:
                     break
@@ -2029,7 +2296,7 @@ class WorkflowService:
                 total_deleted += len(batch.event_ids)
                 if len(batch.event_ids) < SWEEP_BATCH_SIZE:
                     break
-            swept.append(room.id)
+            swept.append(locked.id)
         return swept, total_deleted
 
     def _summary_view(
@@ -2278,6 +2545,35 @@ class WorkflowService:
                 code="no_ready_provider",
             )
 
+        await self._lock_workflow_provision(session, workflow_id)
+
+        # Index any already-created workflow-owned agents by `(room_key, declared_lower)`
+        # so retries after a partial `add_agents_to_room` failure re-join the existing
+        # agent instead of spawning duplicates.
+        owned_wf_agents = (
+            (
+                await session.execute(
+                    select(Agent).where(
+                        Agent.tenant_id == tenant_id,
+                        Agent.owner_id == user.id,
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+        wf_agents_by_key: dict[tuple[str, str], tuple[str, str]] = {}
+        for owned_agent in owned_wf_agents:
+            om = (
+                owned_agent.metadata_.get(WORKFLOW_OWNER_META)
+                if isinstance(owned_agent.metadata_, dict)
+                else None
+            )
+            if isinstance(om, dict) and om.get("workflow_id") == workflow_id:
+                rk = str(om.get("room_key") or "")
+                tok = (owned_agent.display_name or owned_agent.name).lower()
+                wf_agents_by_key[(rk, tok)] = (owned_agent.id, owned_agent.name)
+
         room_ids_by_key = {
             r.key: r.room_id for r in spec.rooms if r.room_id is not None
         }
@@ -2333,8 +2629,16 @@ class WorkflowService:
                             protocol=protocol,
                             expected_revision=None,
                         )
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        logger.warning(
+                            "Failed refreshing managed agent %s instructions for workflow %s: %s",
+                            a_id,
+                            workflow_id,
+                            exc,
+                        )
+                        notes.append(
+                            f"Could not refresh instructions for @{declared}: {exc}"
+                        )
                     provisioned.append(
                         WorkflowProvisionedAgentView(
                             room_key=room_spec.key,
@@ -2342,6 +2646,34 @@ class WorkflowService:
                             declared_name=declared,
                             agent_id=a_id,
                             agent_name=a_name,
+                            provider=agent_spec.provider,
+                            controller_name=target_name,
+                            status="already_in_room",
+                        )
+                    )
+                    continue
+
+                # Reuse an existing workflow-owned agent if it was created earlier
+                # (e.g. partial failure before `add_agents_to_room`).
+                reused = wf_agents_by_key.get((room_spec.key, declared.lower()))
+                if reused is not None:
+                    reused_id, reused_name = reused
+                    await self._room_service.add_agents_to_room(
+                        room_id=room_spec.room_id,
+                        agent_ids=[reused_id],
+                    )
+                    if reused_name.lower() != declared.lower():
+                        await self._rooms.set_alias(
+                            session, room_spec.room_id, reused_id, declared
+                        )
+                        await session.commit()
+                    provisioned.append(
+                        WorkflowProvisionedAgentView(
+                            room_key=room_spec.key,
+                            room_id=room_spec.room_id,
+                            declared_name=declared,
+                            agent_id=reused_id,
+                            agent_name=reused_name,
                             provider=agent_spec.provider,
                             controller_name=target_name,
                             status="already_in_room",
@@ -2432,10 +2764,34 @@ class WorkflowService:
                     )
                     await session.commit()
 
-                await self._room_service.add_agents_to_room(
-                    room_id=room_spec.room_id,
-                    agent_ids=[agent_id],
-                )
+                try:
+                    await self._room_service.add_agents_to_room(
+                        room_id=room_spec.room_id,
+                        agent_ids=[agent_id],
+                    )
+                except Exception:
+                    # Compensate by deleting the newly created agent so partial
+                    # failure never strands an orphan agent outside the room.
+                    try:
+                        await management.delete_managed_agent(
+                            session, tenant_id, agent_id, owner_id=user.id
+                        )
+                    except Exception as cleanup_exc:
+                        logger.warning(
+                            "Failed cleaning up managed agent %s after room join failure: %s",
+                            agent_id,
+                            cleanup_exc,
+                        )
+                    if hasattr(protocol, "delete_agent"):
+                        try:
+                            await protocol.delete_agent(agent_id=agent_id)
+                        except Exception as cleanup_exc:
+                            logger.warning(
+                                "Failed deleting agent %s via protocol after room join failure: %s",
+                                agent_id,
+                                cleanup_exc,
+                            )
+                    raise
                 if chosen_name.lower() != declared.lower():
                     await self._rooms.set_alias(
                         session, room_spec.room_id, agent_id, declared
@@ -2694,14 +3050,51 @@ class WorkflowService:
             return []
 
         notes: list[str] = []
+        active_services = {
+            c.service for c in room_spec.connectors if c.tier != "off"
+        }
+
+        async def _revoke_agent_grant(agent_id: str, service_slug: str) -> None:
+            existing = await self._connections.get_grant(
+                session, agent_id, service_slug
+            )
+            if existing is None:
+                return
+            if hasattr(broker, "revoke_grant"):
+                try:
+                    await broker.revoke_grant(session, existing, user.id)
+                    return
+                except Exception as exc:
+                    logger.warning(
+                        "Failed revoking %s grant on agent %s via broker: %s",
+                        service_slug,
+                        agent_id,
+                        exc,
+                    )
+                    notes.append(
+                        f"Could not revoke {service_slug} grant cleanly: {exc}"
+                    )
+                    return
+            await self._connections.delete_grant(session, existing.id)
+
+        # Revoke any orphaned grants on workflow-owned agents for connectors
+        # that were removed from `room_spec.connectors`.
+        for agent in agents_in_room:
+            is_wf_owned = (
+                isinstance(agent.metadata_, dict)
+                and WORKFLOW_OWNER_META in agent.metadata_
+            )
+            if not is_wf_owned:
+                continue
+            existing_grants = await self._connections.list_grants(session, agent.id)
+            for existing_grant in existing_grants:
+                if existing_grant.service not in active_services:
+                    await _revoke_agent_grant(agent.id, existing_grant.service)
+
         for conn_spec in room_spec.connectors:
             if conn_spec.tier == "off":
                 for agent in agents_in_room:
-                    existing = await self._connections.get_grant(
-                        session, agent.id, conn_spec.service
-                    )
-                    if existing is not None:
-                        await self._connections.delete_grant(session, existing.id)
+                    await _revoke_agent_grant(agent.id, conn_spec.service)
                 continue
 
             user_conn = await self._connections.get_connection(
@@ -2724,7 +3117,12 @@ class WorkflowService:
                         grant_res, "resource_key", None
                     ):
                         resource_key = str(grant_res.resource_key)
-                except Exception:
+                except Exception as exc:
+                    logger.warning(
+                        "Failed resolving grant resource_key for %s: %s",
+                        conn_spec.service,
+                        exc,
+                    )
                     resource_key = None
                 if (
                     resource_key is None
@@ -2732,14 +3130,19 @@ class WorkflowService:
                     and "/" in scope_clean
                 ):
                     resource_key = "repositories"
-                if resource_key:
-                    scope_items = [
-                        item.strip()
-                        for item in scope_clean.split(",")
-                        if item.strip()
-                    ]
-                    if scope_items:
-                        resources = {resource_key: scope_items}
+                scope_items = [
+                    item.strip()
+                    for item in scope_clean.split(",")
+                    if item.strip()
+                ]
+                if not resource_key or not scope_items:
+                    # Fail CLOSED: never silently grant unrestricted account-wide
+                    # access when an explicit resource scope was requested.
+                    notes.append(
+                        f"Skipped granting {conn_spec.service}: could not resolve explicit resource scope '{scope_clean}'."
+                    )
+                    continue
+                resources = {resource_key: scope_items}
 
             for agent in agents_in_room:
                 try:
@@ -2846,6 +3249,7 @@ class WorkflowService:
         *,
         workflow_id: str,
         user: User,
+        broker: Any = None,
         management: Any = None,
         protocol: Any = None,
         keep_declared_by_room: Mapping[str, set[str]] | None = None,
@@ -2893,13 +3297,31 @@ class WorkflowService:
 
         deleted_ids: list[str] = []
         for agent in targets:
+            # Revoke active connector grants and provider tokens before removing agent.
+            if broker is not None and hasattr(broker, "revoke_grant"):
+                for existing_grant in await self._connections.list_grants(
+                    session, agent.id
+                ):
+                    try:
+                        await broker.revoke_grant(session, existing_grant, user.id)
+                    except Exception as exc:
+                        logger.warning(
+                            "Failed revoking %s grant while cleaning up agent %s: %s",
+                            existing_grant.service,
+                            agent.id,
+                            exc,
+                        )
             if management is not None:
                 try:
                     await management.delete_managed_agent(
                         session, tenant_id, agent.id, owner_id=user.id
                     )
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.warning(
+                        "Failed deleting managed agent definition %s during workflow cleanup: %s",
+                        agent.id,
+                        exc,
+                    )
             if protocol is not None and hasattr(protocol, "delete_agent"):
                 try:
                     await protocol.delete_agent(agent_id=agent.id)
@@ -3025,8 +3447,12 @@ class WorkflowService:
                             protocol=protocol,
                             expected_revision=None,
                         )
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        logger.warning(
+                            "Failed patching managed agent %s during workflow refresh: %s",
+                            agent.id,
+                            exc,
+                        )
 
         if broker is not None:
             for room_spec in spec.rooms:

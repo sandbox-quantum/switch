@@ -97,7 +97,7 @@ class WorkflowCreateRequest(BaseModel):
 
 
 class WorkflowImportRequest(BaseModel):
-    yaml_text: str = Field(min_length=1)
+    yaml_text: str = Field(min_length=1, max_length=262_144)
 
 
 class WorkflowPatchRequest(BaseModel):
@@ -290,6 +290,7 @@ async def archive_workflow(
     user: Annotated[User, Depends(get_current_user)],
     session: Annotated[AsyncSession, Depends(get_session)],
     service: Annotated[WorkflowService, Depends(get_workflow_service)],
+    broker: Annotated[ServiceBroker | None, Depends(get_optional_service_broker)],
     management: Annotated[ManagementService | None, Depends(get_optional_management)],
     protocol: Annotated[AgentCore | None, Depends(get_optional_protocol)],
     permanent: bool = Query(default=False),
@@ -299,6 +300,7 @@ async def archive_workflow(
             session,
             workflow_id=workflow_id,
             user=user,
+            broker=broker,
             management=management,
             protocol=protocol,
         )
@@ -306,6 +308,7 @@ async def archive_workflow(
         session,
         workflow_id=workflow_id,
         user=user,
+        broker=broker,
         management=management,
         protocol=protocol,
     )

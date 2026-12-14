@@ -678,7 +678,13 @@ class TestWorkflowRowLevelSecurity:
 
 class TestWorkflowGatewayRoutes:
     def test_gateway_app_mounts_all_workflow_routes(self) -> None:
-        app = build_gateway_app()
+        # Off by default when `workflows` feature flag is disabled.
+        app_off = build_gateway_app()
+        paths_off = {route.path for route in app_off.routes}  # type: ignore[attr-defined]
+        assert "/workflows" not in paths_off
+
+        # Mounted when `workflows` feature flag is enabled.
+        app = build_gateway_app(feature_flags_enabled="workflows")
         paths = {route.path for route in app.routes}  # type: ignore[attr-defined]
         expected = {
             "/workflows",

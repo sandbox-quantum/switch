@@ -22,6 +22,7 @@ from switch_core.bridges.agent.operations.registry import (
     disable_operation_group,
     enable_operation_group,
 )
+from switch_core.bridges.agent.operations.workflows import WORKFLOW_OPERATIONS
 
 # The task protocol, taken off the server. None of its tools may come back
 # without a decision to revive it.
@@ -45,13 +46,25 @@ AGENT_MANAGEMENT_TOOLS = {
     "list_managed_agents",
 }
 
+WORKFLOW_TOOLS = {
+    "handoff_to_linked_room",
+    "workflow_create_draft",
+    "workflow_get",
+    "workflow_update_spec",
+    "workflow_set_connector",
+    "workflow_inject_sandbox_event",
+    "workflow_sweep_sandbox",
+}
+
 
 @pytest.fixture
 async def tool_names() -> AsyncIterator[set[str]]:
     enable_operation_group(AGENT_MANAGEMENT_OPERATIONS)
+    enable_operation_group(WORKFLOW_OPERATIONS)
     try:
         yield {tool.name for tool in await mcp.list_tools()}
     finally:
+        disable_operation_group(WORKFLOW_OPERATIONS)
         disable_operation_group(AGENT_MANAGEMENT_OPERATIONS)
 
 
@@ -64,6 +77,18 @@ async def test_agent_management_tools_exist_only_with_their_group_enabled() -> N
     finally:
         disable_operation_group(AGENT_MANAGEMENT_OPERATIONS)
     assert AGENT_MANAGEMENT_TOOLS <= names
+
+
+async def test_workflow_tools_exist_only_with_their_group_enabled() -> None:
+    names = {tool.name for tool in await mcp.list_tools()}
+    assert not WORKFLOW_TOOLS & names
+    enable_operation_group(WORKFLOW_OPERATIONS)
+    try:
+        names = {tool.name for tool in await mcp.list_tools()}
+    finally:
+        disable_operation_group(WORKFLOW_OPERATIONS)
+    assert WORKFLOW_TOOLS <= names
+    assert "workflow_promote" not in names
 
 
 async def test_task_tools_are_not_registered(tool_names: set[str]) -> None:
@@ -123,13 +148,9 @@ async def test_documented_tools_exist(tool_names: set[str]) -> None:
         "list_agents",
         "get_agent_detail",
         "update_agent_detail",
-        "handoff_to_linked_room",
-        "workflow_create_draft",
-        "workflow_get",
-        "workflow_update_spec",
-        "workflow_set_connector",
-        "workflow_sweep_sandbox",
-        "workflow_promote",
+        "add_reaction",
+        "remove_reaction",
+        *WORKFLOW_TOOLS,
         *AGENT_MANAGEMENT_TOOLS,
     }
 

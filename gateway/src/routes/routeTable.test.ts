@@ -252,11 +252,19 @@ describe("the rail", () => {
     expect(accessTo("/rooms/new", member)).toBeNull();
   });
 
-  it("places Workflows on the rail ahead of Templates and serves workflow detail URLs", () => {
-    const labels = railFor(member).map((each) => each.label);
+  it("gates Workflows behind the workflows feature flag and places it ahead of Templates when enabled", () => {
+    expect(railFor(member).map((each) => each.label)).not.toContain("Workflows");
+    expect(accessTo("/workflows", member)).toMatchObject({ allowed: false, reason: "not_enabled", flag: "workflows" });
+    expect(accessTo("/workflows/:workflowId", member)).toMatchObject({ allowed: false, reason: "not_enabled", flag: "workflows" });
+
+    const withWorkflows: Capabilities = {
+      ...member,
+      features: { ...member.features, workflows: true },
+    };
+    const labels = railFor(withWorkflows).map((each) => each.label);
     expect(labels.indexOf("Workflows")).toBeGreaterThan(-1);
     expect(labels.indexOf("Workflows")).toBe(labels.indexOf("Templates") - 1);
-    expect(accessTo("/workflows", member)).toEqual({ allowed: true });
-    expect(accessTo("/workflows/:workflowId", member)).toEqual({ allowed: true });
+    expect(accessTo("/workflows", withWorkflows)).toEqual({ allowed: true });
+    expect(accessTo("/workflows/:workflowId", withWorkflows)).toEqual({ allowed: true });
   });
 });

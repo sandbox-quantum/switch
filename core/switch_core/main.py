@@ -1585,6 +1585,17 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
     protocol.workflow_service = gateway_app.state.workflow_service
     protocol.message_router = chat_service.message_router
 
+    from switch_core.bridges.agent.operations.workflows import (
+        disable_workflow_operations,
+        enable_workflow_operations,
+    )
+    from switch_core.feature_flags import WORKFLOWS
+
+    if config.feature_flags[WORKFLOWS]:
+        enable_workflow_operations()
+    else:
+        disable_workflow_operations()
+
     register_platforms(collab_lifecycle, config.feature_flags)
 
     # Liveness, and cheap on purpose: the gateway Deployment and the setup Job

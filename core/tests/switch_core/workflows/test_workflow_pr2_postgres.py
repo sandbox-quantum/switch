@@ -28,10 +28,13 @@ from switch_core.bridges.agent.operations.definitions import (
     remove_reaction,
 )
 from switch_core.bridges.agent.operations.workflows import (
+    WORKFLOW_OPERATIONS,
+    disable_workflow_operations,
+    enable_workflow_operations,
     handoff_to_linked_room,
     workflow_create_draft,
     workflow_get,
-    workflow_promote,
+    workflow_inject_sandbox_event,
     workflow_set_connector,
     workflow_sweep_sandbox,
     workflow_update_spec,
@@ -143,7 +146,7 @@ def _build_stack(
 
 
 async def _create_owner_and_agent(
-    session: AsyncSession, name: str
+    session: AsyncSession, name: str, *, can_manage_agents: bool = False
 ) -> tuple[User, Agent]:
     user = User(
         name=name,
@@ -162,6 +165,8 @@ async def _create_owner_and_agent(
     agent = await add_agent(
         session, name=f"{name}-bot-{uuid.uuid4().hex[:6]}", owner_id=user.id
     )
+    if can_manage_agents:
+        agent.can_manage_agents = True
     await session.commit()
     return user, agent
 
@@ -257,6 +262,7 @@ class TestServiceBrokerSandboxDryRun:
             workspace_gate=False,
             public_url=None,
             allow_non_expiring_keys=False,
+            feature_flags={"beta_connectors": True},
         )
         with tenant_scope(TENANT_ZERO_ID):
             async with tenant_session(session_factory, TENANT_ZERO_ID) as session:
@@ -419,227 +425,286 @@ class TestSwitchBuddyWorkflowTools:
         wf_service, protocol = _build_stack(session_factory)
         init_operations_protocol(protocol)
 
-        # Confirm all 7 PR 2 operations are registered in the canonical registry.
-        ops = all_operations()
-        for name in (
-            "add_reaction",
-            "remove_reaction",
-            "handoff_to_linked_room",
-            "workflow_create_draft",
-            "workflow_get",
-            "workflow_update_spec",
-            "workflow_set_connector",
-            "workflow_sweep_sandbox",
-            "workflow_promote",
-        ):
-            assert name in ops
+        # Confirm workflow operations are hidden until the gated group is enabled,
+        # and that `workflow_promote` is never exposed as an agent MCP tool.
+        disable_workflow_operations()
+        assert "workflow_create_draft" not in all_operations()
+        enable_workflow_operations()
+        try:
+            ops = all_operations()
+            for name in (
+                "add_reaction",
+                "remove_reaction",
+                "handoff_to_linked_room",
+                "workflow_create_draft",
+                "workflow_get",
+                "workflow_update_spec",
+                "workflow_set_connector",
+                "workflow_inject_sandbox_event",
+                "workflow_sweep_sandbox",
+            ):
+                assert name in ops
+            assert "workflow_promote" not in ops
+            assert WORKFLOW_OPERATIONS == "workflows"
 
-        with tenant_scope(TENANT_ZERO_ID):
-            async with tenant_session(session_factory, TENANT_ZERO_ID) as session:
-                owner, buddy = await _create_owner_and_agent(session, "buddy")
-                await _connect_service(session, owner.id, "datadog", consent="read")
-
-                ctx = CallContext(
-                    agent_id=buddy.id, session_key="buddy-sess", session=None
-                )
-                with call_context(ctx):
-                    created = await workflow_create_draft(spec=_two_room_spec_dict())
-                    wf_id = created["id"]
-                    assert created["lifecycle"] == "draft"
-                    assert created["revision"] == 1
-                    assert len(created["rooms"]) == 2
-
-                    fetched = await workflow_get(workflow_id=wf_id)
-                    assert fetched["id"] == wf_id
-
-                    updated = await workflow_update_spec(
-                        workflow_id=wf_id,
-                        expected_revision=1,
-                        patch={"title": "Incident Response (Co-Designed)"},
+            with tenant_scope(TENANT_ZERO_ID):
+                async with tenant_session(session_factory, TENANT_ZERO_ID) as session:
+                    owner, buddy = await _create_owner_and_agent(
+                        session, "buddy", can_manage_agents=True
                     )
-                    assert updated["revision"] == 2
-                    assert updated["title"] == "Incident Response (Co-Designed)"
-
-                    # Stale revision rejected.
-                    with pytest.raises(ValueError, match="modified concurrently"):
-                        await workflow_update_spec(
-                            workflow_id=wf_id,
-                            expected_revision=1,
-                            patch={"title": "Stale"},
-                        )
-
-                    # Read-only ceiling on datadog blocks write tier.
-                    with pytest.raises(ValueError, match="ceiling"):
-                        await workflow_set_connector(
-                            workflow_id=wf_id,
-                            room_key="incident",
-                            service="datadog",
-                            tier="write",
-                        )
-
-                    # Inject sandbox chatter, a threaded reply, and a tool-activity item,
-                    # and verify `workflow_get` exposes accurate `thread_root_id`, `event_id`,
-                    # and `sandbox_tool_traces` before sweeping.
-                    ev = await wf_service.inject_sandbox_event(
+                    low_priv = await add_agent(
                         session,
-                        workflow_id=wf_id,
-                        user=owner,
-                        room_key="triage",
-                        body="Test chatter",
+                        name=f"lowpriv-{uuid.uuid4().hex[:6]}",
+                        owner_id=owner.id,
                     )
-                    triage_room_id = created["rooms"][0]["room_id"]
-                    triage_row = await session.get(Room, triage_room_id)
-                    assert triage_row is not None
-                    reply_event_id = new_event_id()
-                    reply_msg = message_row(
-                        room_id=triage_room_id,
-                        event_id=reply_event_id,
-                        sender_id="@reviewer:test.local",
-                        sender_client_id=None,
-                        sender_name="pr-reviewer",
-                        event_type="m.room.message",
-                        content={
-                            "msgtype": "m.text",
-                            "body": "Threaded reply",
-                            "m.relates_to": {
-                                "rel_type": "m.thread",
-                                "event_id": ev.event_id,
-                            },
-                        },
-                        client_txn_id=None,
-                    )
-                    routed = await wf_service._router.store(
+                    wf_managed = await add_agent(
                         session,
-                        tenant_id=TENANT_ZERO_ID,
-                        room_id=triage_room_id,
-                        transport_room_id=triage_row.transport_room_id,
-                        message=reply_msg,
-                        attachments=[],
+                        name=f"wfowned-{uuid.uuid4().hex[:6]}",
+                        owner_id=owner.id,
                     )
-                    session.add(
-                        AgentSessionActivityItem(
-                            tenant_id=TENANT_ZERO_ID,
-                            agent_id=buddy.id,
-                            session_id="sess-1",
-                            turn_id="turn-1",
-                            item_id="item-1",
-                            kind="tool-activity",
-                            revision=1,
-                            status="completed",
-                            title="github.get_pull_request",
-                            text="GET /repos/org/repo/pulls/1",
-                            room_id=triage_room_id,
-                            thread_id=ev.event_id,
-                            occurred_at=datetime.now(UTC),
-                        )
-                    )
+                    wf_managed.can_manage_agents = True
+                    wf_managed.metadata_ = {"workflow_owner": {"workflow_id": "wf-x"}}
                     await session.commit()
-                    routed.committed()
 
-                    inspected = await workflow_get(workflow_id=wf_id)
-                    triage_msgs = inspected["sandbox_conversations"]["triage"]
-                    assert len(triage_msgs) == 2
-                    assert triage_msgs[0]["event_id"] == ev.event_id
-                    assert triage_msgs[0]["thread_root_id"] is None
-                    assert triage_msgs[1]["event_id"] == reply_event_id
-                    assert triage_msgs[1]["thread_root_id"] == ev.event_id
-
-                    # Agent adds a reaction via the new `add_reaction` MCP tool
-                    # (using a Slack shortcode) and `workflow_get` surfaces it
-                    # as a normalized Unicode emoji on the original message.
-                    from switch_core.bridges.collaboration.reactions import (
-                        to_slack_shortcode,
-                        to_unicode_emoji,
-                    )
-
-                    assert to_slack_shortcode("🔵") == "large_blue_circle"
-                    assert to_slack_shortcode("🟡") == "large_yellow_circle"
-                    assert to_slack_shortcode("🔴") == "red_circle"
-                    assert to_unicode_emoji(":large_blue_circle:") == "🔵"
-
-                    rx_ctx = CallContext(
-                        agent_id=buddy.id,
-                        session_key="buddy-sess-rx",
-                        session=CallerSession(
-                            id="sess-rx",
-                            host_id="host-rx",
-                            room_id=triage_room_id,
-                            epoch=1,
-                            placed_by_controller=False,
-                        ),
-                    )
-                    with call_context(rx_ctx):
-                        rx_res = await add_reaction(
-                            message_id=ev.event_id, emoji="large_blue_circle"
+                    # Low-privilege agent (can_manage_agents=False) is refused.
+                    with call_context(
+                        CallContext(
+                            agent_id=low_priv.id, session_key="lp-sess", session=None
                         )
-                        assert rx_res["emoji"] == "🔵"
-                        assert rx_res["target_event_id"] == ev.event_id
-                        assert rx_res["already_reacted"] is False
-                        # Calling again is idempotent.
-                        rx_dup = await add_reaction(message_id=ev.event_id, emoji="🔵")
-                        assert rx_dup["already_reacted"] is True
+                    ):
+                        with pytest.raises(PermissionError, match="not allowed"):
+                            await workflow_create_draft(spec=_two_room_spec_dict())
 
-                    inspected_rx = await workflow_get(workflow_id=wf_id)
-                    root_rx = inspected_rx["sandbox_conversations"]["triage"][0][
-                        "reactions"
-                    ]
-                    assert root_rx == [
-                        {"emoji": "🔵", "count": 1, "senders": [buddy.name]}
-                    ]
-
-                    # Agent can remove a previous reaction and replace it (e.g. 🔵 -> 🔴).
-                    with call_context(rx_ctx):
-                        rm_res = await remove_reaction(
-                            message_id=ev.event_id, emoji="🔵"
+                    # Workflow-managed agent is refused even with can_manage_agents=True.
+                    with call_context(
+                        CallContext(
+                            agent_id=wf_managed.id, session_key="wf-sess", session=None
                         )
-                        assert rm_res["emoji"] == "🔵"
-                        assert rm_res["removed"] is True
-                        # Idempotent when already removed.
-                        rm_again = await remove_reaction(
-                            message_id=ev.event_id, emoji=":large_blue_circle:"
-                        )
-                        assert rm_again["removed"] is False
-                        rx_red = await add_reaction(message_id=ev.event_id, emoji="🔴")
-                        assert rx_red["emoji"] == "🔴"
-                        assert rx_red["already_reacted"] is False
-
-                    inspected_rx2 = await workflow_get(workflow_id=wf_id)
-                    root_rx2 = inspected_rx2["sandbox_conversations"]["triage"][0][
-                        "reactions"
-                    ]
-                    assert root_rx2 == [
-                        {"emoji": "🔴", "count": 1, "senders": [buddy.name]}
-                    ]
-
-                    triage_tools = inspected["sandbox_tool_traces"]["triage"]
-                    assert len(triage_tools) == 1
-                    assert triage_tools[0]["tool"] == "github.get_pull_request"
-                    assert triage_tools[0]["thread_id"] == ev.event_id
-
-                    swept = await workflow_sweep_sandbox(workflow_id=wf_id)
-                    assert swept["messages_deleted"] == 3
-
-                    # Promote refused while pagerduty/notion are unconnected.
-                    with pytest.raises(ValueError, match="Connect required service"):
-                        await workflow_promote(workflow_id=wf_id)
+                    ):
+                        with pytest.raises(PermissionError, match="Workflow-managed"):
+                            await workflow_create_draft(spec=_two_room_spec_dict())
 
                     await _connect_service(
-                        session, owner.id, "pagerduty", consent="read"
+                        session, owner.id, "datadog", consent="read"
                     )
-                    await _connect_service(session, owner.id, "notion", consent="write")
 
-                    promoted = await workflow_promote(workflow_id=wf_id)
-                    assert promoted["workflow"]["lifecycle"] == "live"
-                    assert set(promoted["kickoffs_posted"]) == {"triage", "incident"}
-
-                    # Live sweep refused via Buddy tool.
-                    with pytest.raises(ValueError, match="Cannot sweep live workflow"):
-                        await workflow_sweep_sandbox(workflow_id=wf_id)
-
-                    # Verify DB room state flipped in-place to live.
-                    session.expire_all()
-                    triage_room = await session.get(
-                        Room, promoted["workflow"]["rooms"][0]["room_id"]
+                    ctx = CallContext(
+                        agent_id=buddy.id, session_key="buddy-sess", session=None
                     )
-                    assert triage_room is not None
-                    assert triage_room.is_sandbox is False
+                    with call_context(ctx):
+                        created = await workflow_create_draft(
+                            spec=_two_room_spec_dict()
+                        )
+                        wf_id = created["id"]
+                        assert created["lifecycle"] == "draft"
+                        assert created["revision"] == 1
+                        assert len(created["rooms"]) == 2
+
+                        fetched = await workflow_get(workflow_id=wf_id)
+                        assert fetched["id"] == wf_id
+
+                        updated = await workflow_update_spec(
+                            workflow_id=wf_id,
+                            expected_revision=1,
+                            patch={"title": "Incident Response (Co-Designed)"},
+                        )
+                        assert updated["revision"] == 2
+                        assert updated["title"] == "Incident Response (Co-Designed)"
+
+                        # Stale revision rejected.
+                        with pytest.raises(ValueError, match="modified concurrently"):
+                            await workflow_update_spec(
+                                workflow_id=wf_id,
+                                expected_revision=1,
+                                patch={"title": "Stale"},
+                            )
+
+                        # Read-only ceiling on datadog blocks write tier.
+                        with pytest.raises(ValueError, match="ceiling"):
+                            await workflow_set_connector(
+                                workflow_id=wf_id,
+                                room_key="incident",
+                                service="datadog",
+                                tier="write",
+                            )
+
+                        # Inject sandbox chatter via MCP tool, a threaded reply,
+                        # and a tool-activity item, and verify `workflow_get` exposes
+                        # accurate `thread_root_id`, `event_id`, and `sandbox_tool_traces`.
+                        ev_dict = await workflow_inject_sandbox_event(
+                            workflow_id=wf_id,
+                            room_key="triage",
+                            body="Test chatter",
+                        )
+                        ev_event_id = ev_dict["event_id"]
+                        triage_room_id = created["rooms"][0]["room_id"]
+                        triage_row = await session.get(Room, triage_room_id)
+                        assert triage_row is not None
+                        reply_event_id = new_event_id()
+                        reply_msg = message_row(
+                            room_id=triage_room_id,
+                            event_id=reply_event_id,
+                            sender_id="@reviewer:test.local",
+                            sender_client_id=None,
+                            sender_name="pr-reviewer",
+                            event_type="m.room.message",
+                            content={
+                                "msgtype": "m.text",
+                                "body": "Threaded reply",
+                                "m.relates_to": {
+                                    "rel_type": "m.thread",
+                                    "event_id": ev_event_id,
+                                },
+                            },
+                            client_txn_id=None,
+                        )
+                        routed = await wf_service._router.store(
+                            session,
+                            tenant_id=TENANT_ZERO_ID,
+                            room_id=triage_room_id,
+                            transport_room_id=triage_row.transport_room_id,
+                            message=reply_msg,
+                            attachments=[],
+                        )
+                        session.add(
+                            AgentSessionActivityItem(
+                                tenant_id=TENANT_ZERO_ID,
+                                agent_id=buddy.id,
+                                session_id="sess-1",
+                                turn_id="turn-1",
+                                item_id="item-1",
+                                kind="tool-activity",
+                                revision=1,
+                                status="completed",
+                                title="github.get_pull_request",
+                                text="GET /repos/org/repo/pulls/1",
+                                room_id=triage_room_id,
+                                thread_id=ev_event_id,
+                                occurred_at=datetime.now(UTC),
+                            )
+                        )
+                        await session.commit()
+                        routed.committed()
+
+                        inspected = await workflow_get(workflow_id=wf_id)
+                        triage_msgs = inspected["sandbox_conversations"]["triage"]
+                        assert len(triage_msgs) == 2
+                        assert triage_msgs[0]["event_id"] == ev_event_id
+                        assert triage_msgs[0]["thread_root_id"] is None
+                        assert triage_msgs[1]["event_id"] == reply_event_id
+                        assert triage_msgs[1]["thread_root_id"] == ev_event_id
+
+                        from switch_core.bridges.collaboration.reactions import (
+                            to_slack_shortcode,
+                            to_unicode_emoji,
+                        )
+
+                        assert to_slack_shortcode("🔵") == "large_blue_circle"
+                        assert to_slack_shortcode("🟡") == "large_yellow_circle"
+                        assert to_slack_shortcode("🔴") == "red_circle"
+                        assert to_unicode_emoji(":large_blue_circle:") == "🔵"
+
+                        rx_ctx = CallContext(
+                            agent_id=buddy.id,
+                            session_key="buddy-sess-rx",
+                            session=CallerSession(
+                                id="sess-rx",
+                                host_id="host-rx",
+                                room_id=triage_room_id,
+                                epoch=1,
+                                placed_by_controller=False,
+                            ),
+                        )
+                        with call_context(rx_ctx):
+                            rx_res = await add_reaction(
+                                message_id=ev_event_id, emoji="large_blue_circle"
+                            )
+                            assert rx_res["emoji"] == "🔵"
+                            assert rx_res["target_event_id"] == ev_event_id
+                            assert rx_res["already_reacted"] is False
+                            rx_dup = await add_reaction(
+                                message_id=ev_event_id, emoji="🔵"
+                            )
+                            assert rx_dup["already_reacted"] is True
+
+                        inspected_rx = await workflow_get(workflow_id=wf_id)
+                        root_rx = inspected_rx["sandbox_conversations"]["triage"][0][
+                            "reactions"
+                        ]
+                        assert root_rx == [
+                            {"emoji": "🔵", "count": 1, "senders": [buddy.name]}
+                        ]
+
+                        with call_context(rx_ctx):
+                            rm_res = await remove_reaction(
+                                message_id=ev_event_id, emoji="🔵"
+                            )
+                            assert rm_res["emoji"] == "🔵"
+                            assert rm_res["removed"] is True
+                            rm_again = await remove_reaction(
+                                message_id=ev_event_id, emoji=":large_blue_circle:"
+                            )
+                            assert rm_again["removed"] is False
+                            rx_red = await add_reaction(
+                                message_id=ev_event_id, emoji="🔴"
+                            )
+                            assert rx_red["emoji"] == "🔴"
+                            assert rx_red["already_reacted"] is False
+
+                        inspected_rx2 = await workflow_get(workflow_id=wf_id)
+                        root_rx2 = inspected_rx2["sandbox_conversations"]["triage"][0][
+                            "reactions"
+                        ]
+                        assert root_rx2 == [
+                            {"emoji": "🔴", "count": 1, "senders": [buddy.name]}
+                        ]
+
+                        triage_tools = inspected["sandbox_tool_traces"]["triage"]
+                        assert len(triage_tools) == 1
+                        assert triage_tools[0]["tool"] == "github.get_pull_request"
+                        assert triage_tools[0]["thread_id"] == ev_event_id
+
+                        swept = await workflow_sweep_sandbox(workflow_id=wf_id)
+                        # ev + threaded reply + m.reaction.removed + 🔴 m.reaction
+                        assert swept["messages_deleted"] == 4
+
+                        # Human promotion via WorkflowService: refused while unconnected.
+                        from switch_core.workflows.service import (
+                            WorkflowPromoteBlockedError,
+                        )
+
+                        with pytest.raises(
+                            WorkflowPromoteBlockedError, match="Connect required service"
+                        ):
+                            await wf_service.promote(
+                                session, workflow_id=wf_id, user=owner
+                            )
+
+                        await _connect_service(
+                            session, owner.id, "pagerduty", consent="read"
+                        )
+                        await _connect_service(
+                            session, owner.id, "notion", consent="write"
+                        )
+
+                        promoted = await wf_service.promote(
+                            session, workflow_id=wf_id, user=owner
+                        )
+                        assert promoted.workflow.lifecycle == "live"
+                        assert set(promoted.kickoffs_posted) == {"triage", "incident"}
+
+                        # Live sweep refused via Buddy tool.
+                        with pytest.raises(
+                            ValueError, match="Cannot sweep live workflow"
+                        ):
+                            await workflow_sweep_sandbox(workflow_id=wf_id)
+
+                        # Verify DB room state flipped in-place to live.
+                        session.expire_all()
+                        triage_room = await session.get(
+                            Room, promoted.workflow.rooms[0].room_id
+                        )
+                        assert triage_room is not None
+                        assert triage_room.is_sandbox is False
+        finally:
+            disable_workflow_operations()

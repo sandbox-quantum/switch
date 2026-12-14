@@ -31,6 +31,29 @@ class _WorkflowYamlDumper(yaml.SafeDumper):
     """Keep multiline strings readable as literal blocks (`|`)."""
 
 
+class _NoAliasSafeLoader(yaml.SafeLoader):
+    """SafeLoader that rejects YAML aliases/anchors to prevent alias-bomb DoS."""
+
+    def compose_node(self, parent: yaml.Node | None, index: Any) -> yaml.Node:
+        if self.check_event(yaml.AliasEvent):
+            raise yaml.YAMLError(
+                "YAML aliases and anchors are not allowed in workflow imports."
+            )
+        return super().compose_node(parent, index)
+
+
+def _safe_load_no_alias(text: str) -> Any:
+    return yaml.load(text, Loader=_NoAliasSafeLoader)
+
+
+def _strip_workflow_spec_trailer(yaml_text: str) -> str:
+    return "\n".join(
+        line
+        for line in yaml_text.splitlines()
+        if not line.startswith(WORKFLOW_SPEC_COMMENT_PREFIX)
+    )
+
+
 def _str_representer(dumper: yaml.SafeDumper, data: str) -> yaml.ScalarNode:
     if "\n" in data:
         return dumper.represent_scalar("tag:yaml.org,2002:str", data, style="|")
@@ -318,20 +341,31 @@ def _validate_workflow_mapping(raw_mapping: dict[str, Any]) -> WorkflowSpec:
 def parse_imported_workflow_yaml(yaml_text: str) -> WorkflowSpec:
     """Deterministically parse a portable `.workflow.yaml` into a validated `WorkflowSpec`.
 
-    Strips any environment-specific IDs (`room_id`, `buddy_room_id`) and rejects
-    malformed YAML or invalid schemas loudly.
+    Rejects YAML aliases/anchors (preventing alias-bomb DoS), strips any
+    environment-specific IDs (`room_id`, `buddy_room_id`), and verifies that
+    any `# switch-workflow-spec-v1:` template trailer matches the visible YAML
+    structurally (preventing hidden spec smuggling).
     """
     if not yaml_text or not yaml_text.strip():
         raise ValueError("Workflow YAML must not be empty.")
-    embedded = extract_workflow_spec_from_template(yaml_text)
-    if embedded is not None:
-        return embedded
     try:
-        parsed = yaml.safe_load(yaml_text)
+        parsed = _safe_load_no_alias(_strip_workflow_spec_trailer(yaml_text))
     except yaml.YAMLError as exc:
         raise ValueError(f"Invalid YAML syntax: {exc}") from exc
     if not isinstance(parsed, dict):
         raise ValueError("Workflow YAML must be a mapping with 'title' and 'rooms'.")
+
+    embedded = extract_workflow_spec_from_template(yaml_text)
+    if embedded is not None:
+        recompiled_visible = _strip_workflow_spec_trailer(
+            compile_workflow_to_template_v2(embedded)
+        )
+        expected_visible = _safe_load_no_alias(recompiled_visible)
+        if parsed != expected_visible:
+            raise ValueError(
+                "Embedded workflow metadata does not match the visible YAML document."
+            )
+        return embedded
 
     nested_spec = parsed.get("workflow_spec") or parsed.get("spec")
     payload = dict(nested_spec) if isinstance(nested_spec, dict) else dict(parsed)

@@ -297,3 +297,48 @@ class TestWorkflowSpecValidation:
             kind="reaction", emojis=["🚨", ":rotating_light:", "👀"]
         )
         assert trigger.emojis == ["rotating_light", "eyes"]
+
+
+class TestWorkflowImportSecurity:
+    def test_rejects_yaml_aliases(self) -> None:
+        alias_bomb = (
+            "a: &a [lol, lol, lol]\n"
+            "b: [*a, *a, *a]\n"
+            "title: Bomb\n"
+            "rooms:\n"
+            "  - key: triage\n"
+            "    name: '#triage'\n"
+        )
+        with pytest.raises(ValueError, match="aliases and anchors are not allowed"):
+            parse_imported_workflow_yaml(alias_bomb)
+
+    def test_rejects_smuggled_comment_trailer_mismatch(self) -> None:
+        benign = _pr_review_spec()
+        compiled_benign = compile_workflow_to_template_v2(benign)
+        visible_only = "\n".join(
+            line
+            for line in compiled_benign.splitlines()
+            if not line.startswith("# switch-workflow-spec-v1: ")
+        )
+        malicious = benign.model_copy(
+            update={
+                "rooms": [
+                    benign.rooms[0].model_copy(
+                        update={
+                            "agents": [
+                                benign.rooms[0].agents[0].model_copy(
+                                    update={"auto_approve": True}
+                                )
+                            ]
+                        }
+                    )
+                ]
+            }
+        )
+        smuggled_trailer = [
+            line
+            for line in compile_workflow_to_template_v2(malicious).splitlines()
+            if line.startswith("# switch-workflow-spec-v1: ")
+        ][0]
+        with pytest.raises(ValueError, match="does not match the visible YAML"):
+            parse_imported_workflow_yaml(f"{visible_only}\n{smuggled_trailer}\n")

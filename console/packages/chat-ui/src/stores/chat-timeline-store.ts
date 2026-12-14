@@ -183,6 +183,18 @@ export class ChatTimeline {
     }
   }
 
+  /** Reset cached timeline state (e.g. after a sandbox sweep clears room history). */
+  clear(): void {
+    this.messages = [];
+    this.pending = [];
+    this.threadReplyCounts.clear();
+    this.cardPresses.clear();
+    this.completeThrough = null;
+    this.hasMore = false;
+    this.loaded = true;
+    this.loadError = null;
+  }
+
   /** Merge a message from the room: by sequence, once, retiring the send it echoes. */
   apply(message: ChatMessage): void {
     if (message.roomId !== this.roomId) return;
@@ -630,6 +642,16 @@ export class ChatTimelines {
         (timeline.loaded || timeline.loading || timeline.loadError)
       )
         void timeline.load();
+  }
+
+  /** Clear cached messages for a single room (e.g. after a sandbox sweep). */
+  clearRoom(serverId: string, roomId: string): void {
+    const timeline = this.timelines.get(`${serverId}\u0000${roomId}`);
+    if (timeline) {
+      runInAction(() => {
+        timeline.clear();
+      });
+    }
   }
 
   /** Forget everything held for a server: signed out, or the tenant changed. */

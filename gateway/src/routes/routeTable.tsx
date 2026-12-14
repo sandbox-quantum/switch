@@ -13,6 +13,7 @@ import {
   everyone,
   organizationAdmins,
   organizationAdminsOnly,
+  workflowsFeature,
   workspaceAdmins,
 } from "../data/capabilities";
 import type { SettingsArea } from "../data/settingsLanding";
@@ -204,8 +205,8 @@ export const ROUTES: readonly AppRoute[] = [
   page("/resources/skills/:id", everyone, <SkillDetailPage />),
   page("/resources/packages/:id", everyone, <PackageDetailPage />),
   redirect("/resources/templates/:id", "/templates/:id"),
-  page("/workflows", everyone, <WorkflowsPage />),
-  page("/workflows/:workflowId", everyone, <WorkflowsPage />),
+  page("/workflows", workflowsFeature, <WorkflowsPage />),
+  page("/workflows/:workflowId", workflowsFeature, <WorkflowsPage />),
   page("/templates", everyone, <TemplatesPage />),
   page("/templates/:id", everyone, <TemplateDetailPage />),
 

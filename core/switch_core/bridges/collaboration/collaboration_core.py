@@ -4098,7 +4098,11 @@ class CollaborationCore:
                         ),
                         None,
                     )
-                    if target is not None:
+                    if (
+                        target is not None
+                        and bool(target.is_sandbox) == bool(room.is_sandbox)
+                        and target.archived_at is None
+                    ):
                         handoff_targets.append(
                             (target.id, target.transport_room_id, h.reaction, h.label)
                         )
@@ -4134,32 +4138,37 @@ class CollaborationCore:
                 },
             )
 
+        admin_actor = self._admin_actor(tenant_id) if handoff_targets else None
         for target_room_id, target_transport_id, rx_name, label in handoff_targets:
-            target_actor = await self._ensure_human_in_room(
-                external_user_id=event.sender_id,
-                external_username=sender_name,
-                room_id=target_room_id,
-                transport_room_id=target_transport_id,
-            )
-            if target_actor is None:
+            # Post deterministic reaction handoffs as Switch's system actor
+            # rather than calling `_ensure_human_in_room` on the target room so
+            # an external user in a public channel is never silently granted
+            # `ClientRoom` membership in a private target room.
+            if admin_actor is None:
+                logger.warning(
+                    "Skipping workflow reaction handoff from %s to %s: no admin actor.",
+                    room_id,
+                    target_room_id,
+                )
                 continue
             correlation_id = f"rx:{event.message_ref}:{rx_name}"
             summary = source_preview or f"Triggered by :{rx_name}: reaction ({label})."
             handoff_body = (
                 f"[Handoff from {room_name}]\n"
                 f"{summary}\n\n"
-                f"(correlation_id={correlation_id}, hop=0/2)"
+                f"(correlation_id={correlation_id}, hop=1/2)"
             )
-            await target_actor.send_message(
+            await admin_actor.send_message(
                 target_transport_id,
                 handoff_body,
                 format="markdown",
                 metered=True,
                 extra_content={
                     WORKFLOW_HANDOFF_KEY: True,
-                    "correlation_id": correlation_id,
-                    "source_room_id": room_id,
-                    "hop_depth": 0,
+                    "handoff_correlation_id": correlation_id,
+                    "handoff_source_room_id": room_id,
+                    "handoff_target_room_id": target_room_id,
+                    "handoff_hop_depth": 1,
                 },
             )
 

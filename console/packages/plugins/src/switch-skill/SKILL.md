@@ -1830,7 +1830,6 @@ Every Switch tool you call in normal operation, one line each.
 - `workflow_set_connector` — set a room's connector tier (`off`, `read`, `write`, `destructive`) bounded by its connection ceiling.
 - `workflow_inject_sandbox_event` — inject a simulated test message (and optional reaction) into a workflow's sandbox room to test triggers and agent replies.
 - `workflow_sweep_sandbox` — clear test chatter from a workflow's sandbox rooms (refused on live rooms).
-- `workflow_promote` — verify connectors, sweep sandbox chatter, promote rooms live, and post kickoffs.
 - `unlink_rooms` — remove one.
 - `list_room_schedules` — a room's timed messages to its agents.
 - `create_room_schedule` — set one up, posted as you.

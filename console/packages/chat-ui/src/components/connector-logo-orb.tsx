@@ -314,6 +314,9 @@ export function ConnectorLogoOrb({
             zIndex: 50,
             width: 304,
             maxWidth: "calc(100vw - 32px)",
+            maxHeight: "min(460px, calc(100vh - 110px))",
+            overflowY: "auto",
+            overscrollBehavior: "contain",
             padding: 14,
             borderRadius: 14,
             border: "1px solid var(--sw-border, rgba(27,24,23,0.14))",
@@ -521,7 +524,10 @@ export function ConnectorLogoOrb({
                     {selectedItems.length > 0 && (
                       <button
                         type="button"
-                        onClick={() => setSelectedItems([])}
+                        onClick={() => {
+                          setSelectedItems([]);
+                          onChangeScope?.("");
+                        }}
                         style={{
                           border: "none",
                           background: "transparent",
@@ -542,7 +548,7 @@ export function ConnectorLogoOrb({
                       display: "flex",
                       flexDirection: "column",
                       gap: 6,
-                      maxHeight: 200,
+                      maxHeight: 165,
                       overflowY: "auto",
                       overscrollBehavior: "contain",
                       paddingRight: 2,
@@ -606,15 +612,13 @@ export function ConnectorLogoOrb({
                                   checked={checked}
                                   disabled={otherGroupLocked}
                                   onChange={(e) => {
-                                    if (e.target.checked) {
-                                      setSelectedItems((prev) =>
-                                        prev.includes(item.label) ? prev : [...prev, item.label],
-                                      );
-                                    } else {
-                                      setSelectedItems((prev) =>
-                                        prev.filter((v) => v !== item.label),
-                                      );
-                                    }
+                                    const next = e.target.checked
+                                      ? selectedItems.includes(item.label)
+                                        ? selectedItems
+                                        : [...selectedItems, item.label]
+                                      : selectedItems.filter((v) => v !== item.label);
+                                    setSelectedItems(next);
+                                    onChangeScope?.(next.join(", "));
                                   }}
                                 />
                                 <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>

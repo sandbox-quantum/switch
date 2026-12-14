@@ -937,8 +937,14 @@ async def add_reaction(message_id: str, emoji: str) -> dict[str, Any]:
     agent_id = get_agent_id()
     room_id = await require_connected_room()
     display_emoji = to_unicode_emoji(emoji)
-    if not display_emoji:
-        raise ValueError("emoji must not be empty.")
+    if (
+        not display_emoji
+        or len(display_emoji) > 64
+        or any(ord(ch) < 32 for ch in display_emoji)
+    ):
+        raise ValueError(
+            "emoji must be a non-empty string up to 64 characters with no control characters."
+        )
     target_ref = message_id.strip()
     if not target_ref:
         raise ValueError("message_id must not be empty.")
@@ -1131,8 +1137,14 @@ async def remove_reaction(
     agent_id = get_agent_id()
     room_id = await require_connected_room()
     display_emoji = to_unicode_emoji(emoji)
-    if not display_emoji:
-        raise ValueError("emoji must not be empty.")
+    if (
+        not display_emoji
+        or len(display_emoji) > 64
+        or any(ord(ch) < 32 for ch in display_emoji)
+    ):
+        raise ValueError(
+            "emoji must be a non-empty string up to 64 characters with no control characters."
+        )
     target_ref = message_id.strip()
     if not target_ref:
         raise ValueError("message_id must not be empty.")
@@ -1219,6 +1231,7 @@ async def remove_reaction(
                 external_post_id = mapping.external_post_id
 
         removed = False
+        routed_rm = None
         if matching_ids:
             await session.execute(
                 delete(Message).where(
@@ -1226,7 +1239,37 @@ async def remove_reaction(
                     Message.id.in_(matching_ids),
                 )
             )
+            router = protocol.message_router
+            if router is not None:
+                from switch_core.messages.row import message_row, new_event_id
+
+                rm_msg = message_row(
+                    room_id=room.id,
+                    event_id=new_event_id(),
+                    sender_id=client.transport_user_id,
+                    sender_client_id=client.id,
+                    sender_name=agent.display_name or agent.name,
+                    event_type="m.reaction.removed",
+                    content={
+                        "m.relates_to": {
+                            "rel_type": "m.annotation",
+                            "event_id": target_event_id,
+                            "key": display_emoji,
+                        }
+                    },
+                    client_txn_id=None,
+                )
+                routed_rm = await router.store(
+                    session,
+                    tenant_id=tenant_id,
+                    room_id=room.id,
+                    transport_room_id=room.transport_room_id,
+                    message=rm_msg,
+                    attachments=[],
+                )
             await session.commit()
+            if routed_rm is not None:
+                routed_rm.committed()
             removed = True
 
         bridge_id = room.bridge_id

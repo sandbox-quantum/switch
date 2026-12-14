@@ -158,6 +158,29 @@ export default function WorkflowsPage() {
   const [sandboxRoomKey, setSandboxRoomKey] = useState<string>("");
   const [overflowRoomsOpen, setOverflowRoomsOpen] = useState(false);
   const [actionsMenuOpen, setActionsMenuOpen] = useState(false);
+  const [toolbarWidth, setToolbarWidth] = useState<number>(() =>
+    typeof window !== "undefined" ? window.innerWidth : 1200,
+  );
+
+  useEffect(() => {
+    const target = topBarSlot;
+    if (!target || typeof ResizeObserver === "undefined") {
+      if (typeof window === "undefined") return;
+      const onResize = () =>
+        setToolbarWidth(target ? Math.max(360, window.innerWidth - 520) : window.innerWidth);
+      onResize();
+      window.addEventListener("resize", onResize);
+      return () => window.removeEventListener("resize", onResize);
+    }
+    const updateWidth = () => {
+      const w = target.getBoundingClientRect().width;
+      if (w > 0) setToolbarWidth(w);
+    };
+    updateWidth();
+    const ro = new ResizeObserver(updateWidth);
+    ro.observe(target);
+    return () => ro.disconnect();
+  }, [topBarSlot]);
   const [sandboxInput, setSandboxInput] = useState("");
   const [sandboxEntries, setSandboxEntries] = useState<SandboxEntry[]>([]);
   const [activeHandoffKey, setActiveHandoffKey] = useState<string | null>(null);
@@ -836,11 +859,17 @@ export default function WorkflowsPage() {
       await sweepWorkflowSandbox(active.id);
       setSandboxEntries([]);
       setActiveHandoffKey(null);
-      const refreshed = await getWorkflow(active.id);
-      setActive(refreshed);
       if (web) {
+        for (const room of active.rooms) {
+          if (room.room_id) {
+            web.chats.timelines.clearRoom(WEB_SERVER_ID, room.room_id);
+          }
+        }
         web.chats.timelines.reload(WEB_SERVER_ID);
       }
+      const refreshed = await getWorkflow(active.id);
+      setActive(refreshed);
+      showToast({ message: "Sandbox messages cleared" });
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not sweep sandbox.");
     } finally {
@@ -913,7 +942,13 @@ export default function WorkflowsPage() {
     setBusy(true);
     setError(null);
     try {
-      const live = await applyWorkflowForkToLive(active.id);
+      const parentSummary = active.parent_workflow_id
+        ? workflows.find((w) => w.id === active.parent_workflow_id)
+        : undefined;
+      const live = await applyWorkflowForkToLive(
+        active.id,
+        parentSummary?.revision,
+      );
       setActive(live);
       setPaneMode("board");
       await refreshList();
@@ -1770,6 +1805,9 @@ export default function WorkflowsPage() {
     r.connectors.filter((c) => c.tier !== "off").map((c) => ({ roomKey: r.key, ...c })),
   );
 
+  const compactToolbar = toolbarWidth < 760;
+  const tightToolbar = toolbarWidth < 600;
+
   // Adaptive top room switcher (1A): 1 room = plain label; 2–3 = direct pills; 4+ = 2 pills + clean room-only overflow menu.
   const renderCenterAnchor = () => {
     if (paneMode === "board" || !selectedSandboxRoom) {
@@ -1808,19 +1846,31 @@ export default function WorkflowsPage() {
 
     if (allRooms.length === 1) {
       return (
-        <span style={{ fontSize: 14, fontWeight: 600, letterSpacing: "-0.01em" }}>
+        <span
+          style={{
+            fontSize: 13.5,
+            fontWeight: 600,
+            letterSpacing: "-0.01em",
+            whiteSpace: "nowrap",
+            overflow: "hidden",
+            textOverflow: "ellipsis",
+            maxWidth: "100%",
+          }}
+        >
           {selectedSandboxRoom.name}
         </span>
       );
     }
 
-    const isDirect = allRooms.length <= 3;
+    const isDirect = !compactToolbar && allRooms.length <= 3;
     const primaryTwo = allRooms.slice(0, 2);
-    const visibleRooms = isDirect
-      ? allRooms
-      : primaryTwo.some((r) => r.key === selectedSandboxRoom.key)
-        ? primaryTwo
-        : [primaryTwo[0], selectedSandboxRoom];
+    const visibleRooms = compactToolbar
+      ? [selectedSandboxRoom]
+      : isDirect
+        ? allRooms
+        : primaryTwo.some((r) => r.key === selectedSandboxRoom.key)
+          ? primaryTwo
+          : [primaryTwo[0], selectedSandboxRoom];
     const overflowCount = allRooms.length - visibleRooms.length;
 
     return (
@@ -1982,26 +2032,30 @@ export default function WorkflowsPage() {
   const studioToolbarContent = (
     <div
       style={{
-        display: "grid",
-        gridTemplateColumns: "auto minmax(140px, 1fr) auto",
+        display: "flex",
         alignItems: "center",
-        gap: 8,
+        justifyContent: "space-between",
+        gap: 6,
         width: "100%",
         minWidth: 0,
       }}
     >
       {/* Left: Quiet Back Link + Segmented Mode Pill */}
-      <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
+      <div style={{ display: "flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
         <button
           type="button"
           aria-label="Back to Workflows"
+          title="Back to Workflows"
           onClick={() => {
             setActive(null);
             navigate("/workflows");
           }}
-          style={backLinkStyle}
+          style={{
+            ...backLinkStyle,
+            padding: tightToolbar ? "0 4px" : backLinkStyle.padding,
+          }}
         >
-          <ChevronLeft size={15} aria-hidden /> Workflows
+          <ChevronLeft size={15} aria-hidden /> {!tightToolbar && "Workflows"}
         </button>
 
         <div
@@ -2040,20 +2094,29 @@ export default function WorkflowsPage() {
               }}
               style={segmentedTabStyle(paneMode === "sandbox")}
             >
-              Sandbox Room
+              {compactToolbar ? "Sandbox" : "Sandbox Room"}
             </button>
           )}
         </div>
       </div>
 
-      {/* Center: Adaptive Room Pills (in Sandbox) or Workflow Title (in Board) */}
-      <div style={{ display: "flex", alignItems: "center", justifyContent: "center", minWidth: 0 }}>
-        {renderCenterAnchor()}
+      {/* Center: Adaptive Room Pills (in Sandbox) or Workflow Title (in Board, hidden when compact since Board shows h1) */}
+      <div
+        style={{
+          flex: "1 1 0",
+          minWidth: 0,
+          overflow: paneMode === "board" ? "hidden" : "visible",
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "center",
+        }}
+      >
+        {paneMode === "board" && compactToolbar ? null : renderCenterAnchor()}
       </div>
 
       {/* Right: Quiet YAML (Board only) + Overflow Menu + Primary CTA + Switch Buddy Toggle */}
       <div style={{ display: "flex", alignItems: "center", justifyContent: "flex-end", gap: 5, flexShrink: 0 }}>
-        {paneMode === "board" && undoStack.length > 0 && (
+        {paneMode === "board" && !compactToolbar && undoStack.length > 0 && (
           <button
             type="button"
             disabled={busy}
@@ -2065,7 +2128,7 @@ export default function WorkflowsPage() {
           </button>
         )}
 
-        {paneMode === "board" && (
+        {paneMode === "board" && !tightToolbar && (
           <button
             type="button"
             onClick={() => setShowYaml((prev) => !prev)}
@@ -2157,6 +2220,19 @@ export default function WorkflowsPage() {
               >
                 <Copy size={13} aria-hidden /> Duplicate to new draft
               </button>
+              {paneMode === "board" && tightToolbar && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setActionsMenuOpen(false);
+                    setShowYaml((prev) => !prev);
+                  }}
+                  style={menuItemStyle}
+                >
+                  <Code size={13} aria-hidden /> {showYaml ? "Hide YAML" : "View YAML"}
+                </button>
+              )}
               <button
                 type="button"
                 role="menuitem"
@@ -2204,13 +2280,14 @@ export default function WorkflowsPage() {
         {active.lifecycle === "draft" && (
           <button
             type="button"
+            aria-label="Clean up & Go Live"
             onClick={() => {
               setGoLiveError(null);
               setGoLiveOpen(true);
             }}
             style={solidBtnStyle}
           >
-            <Sparkles size={13} aria-hidden /> Clean up &amp; Go Live
+            <Sparkles size={13} aria-hidden /> {compactToolbar ? "Go Live" : "Clean up & Go Live"}
           </button>
         )}
 
@@ -2672,6 +2749,7 @@ export default function WorkflowsPage() {
                         textTransform: "uppercase",
                         color: "var(--sw-warning, #b45309)",
                         whiteSpace: "nowrap",
+                        flexShrink: 0,
                       }}
                     >
                       <span
@@ -3154,7 +3232,7 @@ export default function WorkflowsPage() {
                 autoFocus
                 value={saveTemplateName}
                 onChange={(e) => setSaveTemplateName(e.target.value)}
-                placeholder="e.g. Flint TPM Daily Digest"
+                placeholder="e.g. Daily Triage Digest"
                 style={{
                   height: 36,
                   borderRadius: 10,

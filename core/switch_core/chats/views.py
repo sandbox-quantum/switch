@@ -220,13 +220,17 @@ async def reactions_for_events(
     """Aggregate ``m.reaction`` rows in ``room_id`` for each target ``event_id``."""
     if not event_ids:
         return {}
+    from switch_core.db.models import require_tenant_id
+
     rows = (
         await session.execute(
             select(Message, Client.user_id)
             .outerjoin(Client, Client.id == Message.sender_client_id)
             .where(
+                Message.tenant_id == require_tenant_id(),
                 Message.room_id == room_id,
                 Message.event_type == "m.reaction",
+                Message.content["m.relates_to"]["event_id"].astext.in_(event_ids),
             )
             .order_by(Message.seq.asc())
         )

@@ -12,12 +12,15 @@ export const SWITCH_CLOUD = "switch_cloud";
  *  the served providers list already leaves them out without it; this is for
  *  what the dashboard shows of a provider a device reports. */
 export const ADDITIONAL_AGENT_PROVIDERS = "additional_agent_providers";
+/** Switch Workflows: visual Board + Sandbox Room studio (`/workflows`). */
+export const WORKFLOWS = "workflows";
 
 const KNOWN = [
   AGENT_MANAGEMENT,
   HOSTED_AGENTS,
   SWITCH_CLOUD,
   ADDITIONAL_AGENT_PROVIDERS,
+  WORKFLOWS,
 ] as const;
 
 export type FeatureFlagKey = (typeof KNOWN)[number];

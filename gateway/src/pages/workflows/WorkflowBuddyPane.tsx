@@ -77,7 +77,7 @@ function buildBuddyPrompt(workflow: WorkflowDetailView, userText: string): strin
     workflow.title === "Untitled Workflow";
   const lines = [
     `I am designing Switch workflow "${workflow.title}" (workflow_id: ${workflow.id}, lifecycle: ${workflow.lifecycle}, revision: ${workflow.revision}).`,
-    `You have the Switch workflow MCP tools: workflow_get (which also returns recent sandbox_conversations), workflow_update_spec, workflow_set_connector, workflow_inject_sandbox_event, workflow_sweep_sandbox, and workflow_promote.`,
+    `You have the Switch workflow MCP tools: workflow_get (which also returns recent sandbox_conversations), workflow_update_spec, workflow_set_connector, workflow_inject_sandbox_event, and workflow_sweep_sandbox. Promotion to live is performed by the user via "Clean up & Go Live".`,
   ];
   if (isFreshBlank) {
     lines.push(

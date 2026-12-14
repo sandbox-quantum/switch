@@ -33,6 +33,7 @@ from fastapi import (
     UploadFile,
 )
 from fastapi.responses import JSONResponse, StreamingResponse
+from pydantic import Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from switch_core.body_limit import PartTooLarge, read_part
@@ -694,7 +695,7 @@ async def press_card(
 
 
 class ToggleReactionRequest(CamelModel):
-    emoji: str
+    emoji: str = Field(min_length=1, max_length=64)
 
 
 class ToggleReactionResponse(CamelModel):
@@ -1195,12 +1196,15 @@ async def _page(
     if room is None:
         # Deleted since its rows were read: the next pass untracks it.
         return Page(frames=(), last_seq=None, full=False)
-    # If any newly written rows are reactions (`m.reaction`), also re-emit their
-    # target message(s) so connected chat timelines refresh reaction pills live.
+    # If any newly written rows are reactions (`m.reaction` or `m.reaction.removed`),
+    # also re-emit their target message(s) so connected chat timelines refresh
+    # reaction pills live on both addition and removal.
     reaction_targets: list[str] = []
     seen_event_ids = {r.transport_event_id for r in rows}
     for row in rows:
-        if row.event_type != "m.reaction" or not isinstance(row.content, dict):
+        if row.event_type not in ("m.reaction", "m.reaction.removed") or not isinstance(
+            row.content, dict
+        ):
             continue
         rel = row.content.get("m.relates_to")
         if (
