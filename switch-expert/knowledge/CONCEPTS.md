@@ -209,7 +209,18 @@ unavailable is worse than silence. If someone asks directly, one line, then move
 
 A **skill** is a reusable `SKILL.md` playbook you write once under **Resources → Skills** (in
 Switch Console or the web dashboard) and attach to any of your managed agents on the agent's
-**Skills** tab. Skills are private to you, never touch your working directory or global
-`~/.claude` / `~/.codex` folders, and load natively per Switch session (Claude Code via a
-session-only plugin, Codex and OpenCode via isolated provider homes, and other providers via
-Switch's `read_skill` tool). Changes take effect from the agent's next session.
+**Skills** tab. Skills never touch your working directory or global `~/.claude` / `~/.codex`
+folders, and load natively per Switch session (Claude Code via a session-only plugin, Codex
+and OpenCode via isolated provider homes, and other providers via Switch's `read_skill`
+tool). Changes take effect from the agent's next session.
+
+A skill is private until its owner **shares** it with the workspace, on the skill's page.
+Everyone in the workspace can then see it and attach it to their own managed agents. Only
+the owner can change it, and every change they save reaches all the agents that have it,
+other people's included, with nothing to approve: a skill's text and any scripts in it run
+on those agents. To change someone else's skill, **Duplicate to my Library**: the copy is
+yours and private, and gets none of their updates.
+
+When the owner makes the skill private again, deletes it, or leaves the workspace, other
+people's agents that have it keep a read-only copy of the version they had. It gets no more
+updates, even if the skill is shared again, and once detached it can't be attached again.

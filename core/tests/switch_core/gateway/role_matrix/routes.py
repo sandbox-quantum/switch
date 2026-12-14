@@ -228,12 +228,12 @@ ROUTES: dict[str, Case] = {
         f"{G}/skills/{{skill}}",
         owner(),
         json={"description": "Updated matrix skill."},
-        why="Skills are private to their owner; others are told 404.",
+        why="Only its owner changes or deletes a skill, shared or not; others are told 404.",
     ),
     "DELETE /gateway/skills/{skill_id}": delete(
         f"{G}/skills/{{skill}}",
         owner(),
-        "Skills are private to their owner; others are told 404.",
+        "Only its owner changes or deletes a skill, shared or not; others are told 404.",
     ),
     "GET /gateway/skills/limits": get(
         f"{G}/skills/limits",
@@ -250,7 +250,7 @@ ROUTES: dict[str, Case] = {
         f"{G}/skills/{{skill}}/reimport",
         owner(ok=415),
         json={"not": "multipart"},
-        why="Skills are private to their owner; others are told 404, while the owner reaches content-type validation (415).",
+        why="Only its owner re-imports a skill, shared or not; others are told 404, while the owner reaches content-type validation (415).",
     ),
     "POST /gateway/agents/register": post(
         f"{G}/agents/register",
