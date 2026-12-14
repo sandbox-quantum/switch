@@ -24,7 +24,8 @@ fails when a change breaks it:
   profile, a read-only root filesystem with emptyDirs where it writes, and no
   ServiceAccount token, since nothing in it calls the Kubernetes API. The
   optional decision service is held to the last alone: its model server's
-  root filesystem stays writable, and llama.cpp's upstream image runs as root;
+  root filesystem stays writable, and llama.cpp's upstream image runs as root.
+  The optional Signal daemon is held to all of it;
 * the in-cluster Postgres admits only the release's own clients, and
   switch-core and the gateway admit only who `networkPolicy.ingressFrom`
   names once it names anyone;
@@ -56,7 +57,9 @@ BASE = "deploy/remote/helm/render-check-values.yaml"
 RELEASE = "rel"
 NGINX_CONF = Path("deploy/shared_resources/gateway-nginx.conf")
 OPTIONAL = "deploy/remote/helm/render-check-optional-values.yaml"
-DOCKERFILES = sorted(Path("deploy/shared_resources/images").glob("Dockerfile.*"))
+DOCKERFILES = sorted(Path("deploy/shared_resources/images").glob("Dockerfile.*")) + [
+    Path("deploy/shared_resources/signal-cli/Dockerfile")
+]
 STANDALONE_COMPOSE = Path("deploy/local/standalone-docker-compose.yml")
 DEV_COMPOSE = Path("deploy/local/docker-compose.yml")
 WORKFLOWS = sorted(Path(".github/workflows").glob("*.yml"))
@@ -68,6 +71,7 @@ FIRST_PARTY = {
     "gateway",
     "switch-decision",
     "switch-decision-strands",
+    "switch-signal-cli",
 }
 PINNED = re.compile(
     r"^[a-z0-9][a-z0-9._/-]*:(?P<tag>[A-Za-z0-9][A-Za-z0-9._-]*)@sha256:[0-9a-f]{64}$"
@@ -269,12 +273,14 @@ WRITABLE = {
     "create-runtime-role": {"/tmp"},
     "gateway": {"/tmp", "/var/cache/nginx"},
     "postgresql": {"/tmp", "/var/run/postgresql", "/var/lib/postgresql/data"},
+    "signal": {"/tmp", "/var/lib/signal-cli"},
 }
 # The images the chart runs as the user they declare (`USER` in their Dockerfile).
 IMAGE_USERS = {
-    "switch-core": "Dockerfile.switch",
-    "migrate": "Dockerfile.switch",
-    "gateway": "Dockerfile.gateway",
+    "switch-core": Path("deploy/shared_resources/images/Dockerfile.switch"),
+    "migrate": Path("deploy/shared_resources/images/Dockerfile.switch"),
+    "gateway": Path("deploy/shared_resources/images/Dockerfile.gateway"),
+    "signal": Path("deploy/shared_resources/signal-cli/Dockerfile"),
 }
 
 
@@ -304,12 +310,8 @@ def policies(docs: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
     }
 
 
-def image_user(dockerfile: str) -> tuple[int, int]:
-    users = re.findall(
-        r"^USER (\d+):(\d+)$",
-        (Path("deploy/shared_resources/images") / dockerfile).read_text(),
-        re.M,
-    )
+def image_user(dockerfile: Path) -> tuple[int, int]:
+    users = re.findall(r"^USER (\d+):(\d+)$", dockerfile.read_text(), re.M)
     assert len(users) == 1, f"{dockerfile} declares no single numeric USER"
     return int(users[0][0]), int(users[0][1])
 
@@ -370,6 +372,7 @@ def test_every_pod_runs_unprivileged() -> None:
         "create-runtime-role",
         "teams-listener-test",
         "decision",
+        "signal",
     }
     assert expected <= seen, f"never rendered: {sorted(expected - seen)}"
 
@@ -420,11 +423,12 @@ def test_what_serves_the_outside_admits_only_who_ingress_from_names() -> None:
     assert found["gateway"]["ingress"] == [
         {"from": outside, "ports": [{"protocol": "TCP", "port": 3000}]}
     ]
-    # Off: none of the chart's own, the decision service's (its own switch) aside.
+    # Off: none of the chart's own, the decision service's and the Signal
+    # daemon's (each its own switch) aside.
     off = policies(
         render("-f", OPTIONAL, *INGRESS_FROM, "--set", "networkPolicy.enabled=false")
     )
-    assert set(off) == {"decision"}, off
+    assert set(off) == {"decision", "signal"}, off
 
 
 # The standalone stack's services that serve people and agents off this

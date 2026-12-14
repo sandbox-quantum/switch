@@ -285,7 +285,42 @@ services:
       decision-model-strands:
         condition: service_healthy
 
+  # ── Signal daemon (the official Signal app) ─────────────────────────────────
+  # The `signal` profile: signal-cli behind its token proxy, built from
+  # deploy/shared_resources/signal-cli, keeping the linked accounts in the
+  # `signal-data` volume.
+  #   docker compose -f deploy/local/docker-compose.yml --project-directory . \
+  #     --profile signal up -d --build signal
+  # switch-core runs on the host, so the token proxy is published on loopback
+  # (signal-cli itself never is), and .env points switch-core at it with the
+  # token the proxy requires (see .env.example, "Signal"):
+  #   SIGNAL_DAEMON_URL=http://localhost:8240
+  #   SIGNAL_DAEMON_SECRET=<openssl rand -hex 32>
+  # The daemon refuses to start without that token. The image is linux/amd64
+  # only (libsignal ships no Linux arm64 library); on Apple silicon it runs
+  # under Rosetta. /tmp allows executables: libsignal unpacks its native
+  # library there at start.
+  signal:
+    build:
+      context: deploy/shared_resources/signal-cli
+    image: switch-signal-cli:local
+    platform: linux/amd64
+    profiles: ["signal"]
+    ports:
+      - "127.0.0.1:${SIGNAL_PORT:-8240}:8080"
+    environment:
+      SIGNAL_CLI_TOKEN: ${SIGNAL_DAEMON_SECRET:-}
+    read_only: true
+    tmpfs:
+      - /tmp:exec
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    volumes:
+      - signal-data:/var/lib/signal-cli
+
 volumes:
   pgdata:
   decision-models:
   decision-hf:
+  signal-data:

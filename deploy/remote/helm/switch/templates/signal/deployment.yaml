@@ -1,0 +1,84 @@
+{{- if .Values.signal.enabled }}
+{{- $s := .Values.signal }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "switch.signalHost" . }}
+  labels:
+    {{- include "switch.labels" . | nindent 4 }}
+    {{- include "switch.signalSelectorLabels" . | nindent 4 }}
+spec:
+  # One daemon, always: the volume holds each linked account's keys, and a
+  # second pod on it would be a second copy of the same linked device. The old
+  # pod lets go of the ReadWriteOnce volume before the new one starts.
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "switch.signalSelectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "switch.labels" . | nindent 8 }}
+        {{- include "switch.signalSelectorLabels" . | nindent 8 }}
+    spec:
+      {{- if .Values.global.imagePullSecrets }}
+      {{- include "switch.imagePullSecrets" . | nindent 6 }}
+      {{- end }}
+      automountServiceAccountToken: false
+      securityContext:
+        {{- toYaml $s.podSecurityContext | nindent 8 }}
+      {{- with $s.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $s.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: signal
+          image: {{ include "switch.image" (dict "global" .Values.global "image" $s.image) }}
+          imagePullPolicy: {{ include "switch.imagePullPolicy" (dict "policy" $s.imagePullPolicy "image" $s.image) }}
+          ports:
+            - name: http
+              containerPort: 8080
+              protocol: TCP
+          env:
+            # Required on every request but /healthz; switch-core sends it.
+            - name: SIGNAL_CLI_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "switch.signalTokenSecret" . }}
+                  key: {{ $s.token.existingSecretKey }}
+          # /healthz is the token proxy's own answer. The container exits as
+          # soon as signal-cli or the proxy stops, so a running container is
+          # both.
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 20
+          securityContext:
+            {{- toYaml $s.securityContext | nindent 12 }}
+          resources:
+            {{- toYaml $s.resources | nindent 12 }}
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/signal-cli
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: {{ include "switch.signalHost" . }}-data
+        - name: tmp
+          emptyDir: {}
+{{- end }}

@@ -218,6 +218,7 @@ jobs:
               - 'scripts/pin_chart_images.py'
               - 'scripts/release_charts.sh'
               - 'scripts/check_chart_decision.py'
+              - 'scripts/check_chart_signal.py'
               - 'scripts/check_chart_sign_in.py'
               - '.github/workflows/switch-release.yml'
             # What the deployment files promise about hardening (the gateway's
@@ -669,6 +670,12 @@ jobs:
         # Off renders nothing; on runs it, points switch-core at it and admits
         # only switch-core; an endpoint elsewhere is wired without it.
         run: python3 scripts/check_chart_decision.py
+
+      - name: The Signal daemon renders as configured
+        # Off renders nothing; on runs one pod on a kept volume, points
+        # switch-core at it and admits only switch-core; a daemon elsewhere is
+        # wired without it, and both at once fails the render.
+        run: python3 scripts/check_chart_signal.py
 
       - name: Sign-in settings render as configured
         # WorkOS mode signs in through AuthKit with the password form off by

@@ -146,15 +146,16 @@ serves, plus the release's own pods that call it, and nothing else. Without
 stricter policy of your own in the namespace.
 
 Policies need a CNI that enforces them. Without one they are accepted and
-ignored. The decision service has its own (`decision.networkPolicy`).
+ignored. The decision service and the Signal daemon have their own
+(`decision.networkPolicy`, `signal.networkPolicy`).
 
 ---
 
 ## Pods run unprivileged
 
 Every pod runs as a non-root user: the one its image runs as. switch-core runs
-as 10001, the gateway's nginx as 101 and Postgres as 70 (the Alpine image's
-`postgres`). Every pod also has privilege escalation off, every capability
+as 10001, the gateway's nginx as 101, Postgres as 70 (the Alpine image's
+`postgres`) and the optional Signal daemon as 10001. Every pod also has privilege escalation off, every capability
 dropped, the runtime's default seccomp profile and a read-only root
 filesystem, with emptyDirs where the process writes. No pod mounts a
 ServiceAccount token: nothing in the chart calls the Kubernetes API. Workload
@@ -528,6 +529,82 @@ and `breakerCooloffSeconds` set `DECISION_BREAKER_FAILURES` and
 that many decisions in a row fail (defaults 5 and 300 s). To turn auto-route
 off for the whole server during an incident, run `switch-auto-route off` in a
 switch-core pod; see `docs/old/decision-routing.md`.
+
+## Signal and its daemon
+
+Signal has no bot API. Switch reaches it through signal-cli, a program that
+acts as a linked device of a Signal account, the way Signal Desktop does. The
+official Signal app is one signal-cli daemon per server, holding every
+workspace's linked account. The chart can run it:
+
+```yaml
+signal:
+  enabled: true
+```
+
+With `signal.enabled` the chart renders one Deployment of the
+`switch-signal-cli` image, a ClusterIP Service on port 8080, a PVC for its
+data, a NetworkPolicy that admits only this release's switch-core pods, and a
+Secret holding its token. It sets `SIGNAL_DAEMON_URL` and
+`SIGNAL_DAEMON_SECRET` on switch-core, which is what offers the official
+Signal app to every workspace.
+
+- **The image.** signal-cli's JVM build, unmodified, runs on a Java 25
+  runtime (Eclipse Temurin) on 127.0.0.1 inside the pod, and Caddy in front
+  of it on 8080 is the only way in. The release builds the image and pins it
+  by digest like the chart's other first-party images. It ships signal-cli's
+  GPL-3.0 and libsignal's AGPL-3.0 texts under `/usr/share/licenses`, with a
+  `SOURCES` file naming the exact source of each, and the Java runtime's
+  under `/opt/java/openjdk/legal`.
+- **The token.** The proxy refuses every request without
+  `Authorization: Bearer <token>` (`SIGNAL_CLI_TOKEN`), except `/healthz`,
+  which it answers itself for the probes; switch-core sends it
+  (`SIGNAL_DAEMON_SECRET`). It is the daemon's whole access control: whoever
+  holds it can read and send as every linked account. The chart generates it
+  into the Secret `<release>-signal-token` on the first install, and reads it
+  back with `lookup` on every upgrade, so it stays the same. `helm template`
+  renders a new value each time; apply its output directly only with
+  `signal.token.existingSecret`. To manage the token yourself, put 32 or more
+  letters, digits and `. _ ~ + / -` in a Secret of your own and name it in
+  `signal.token.existingSecret` (entry `signal.token.existingSecretKey`,
+  `token` by default); the chart then renders no Secret. Rotating it: change
+  the Secret and restart both the signal and switch-core pods.
+- **One replica, always.** The volume holds each linked account's keys, and
+  a second pod would be a second copy of the same linked device, so the
+  Deployment runs one pod and upgrades with `Recreate`: Signal is unavailable
+  for the minute the pod restarts, and messages wait on Signal's servers
+  meanwhile.
+- **The volume** (`signal.persistence`, 5Gi) holds every linked account's
+  keys, sessions and contacts, and downloaded attachments, which are deleted an
+  hour after download. It carries `helm.sh/resource-policy: keep`, so
+  uninstalling the release leaves it; deleting it unlinks every workspace,
+  and each has to link its phone again. signal-cli keeps the keys in plain
+  files, so give it a storage class that encrypts at rest. Don't back it up:
+  a backup is a second copy of every key, and a restored one is stale.
+- **amd64 only.** libsignal, which signal-cli bundles, ships no Linux arm64
+  library. `signal.nodeSelector` is `kubernetes.io/arch: amd64` by default.
+  Any x86_64 CPU will do.
+- **Pods run unprivileged.** The pod runs as the image's user, 10001, with a
+  read-only root filesystem, emptyDir `/tmp`, every capability dropped and no
+  ServiceAccount token, like the rest of the chart. `fsGroup` gives it the
+  volume. libsignal and SQLite unpack their native libraries (about 220 MB)
+  into `/tmp` at start, so it needs to allow executables; an emptyDir does.
+- **The NetworkPolicy** needs a CNI that enforces it; where none does, the
+  token still keeps other pods out. Egress stays open: signal-cli connects to
+  Signal's servers. Turn the policy off with
+  `signal.networkPolicy.enabled: false`.
+
+To use a daemon run elsewhere instead (the same image, run by you), leave
+`signal.enabled` off and set `switchCore.signal.daemonUrl` to its address and
+`switchCore.signal.daemonSecret.existingSecret` to a Secret holding its token
+(key `existingSecretKey`, default `token`). Set both or neither. Setting
+`signal.enabled` and either of them is refused at render time. With neither,
+the official Signal app is not offered, and a workspace can still connect a
+daemon of its own.
+
+The pre-upgrade migration Job gets neither setting: it runs before the
+release's objects exist, so on the upgrade that turns `signal.enabled` on the
+token Secret is not there yet, and migrating needs no daemon.
 
 ## Creation quotas
 
