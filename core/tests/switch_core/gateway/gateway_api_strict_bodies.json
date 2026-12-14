@@ -75,6 +75,42 @@
       "organization",
       "redirect_url"
     ],
+    "switch_core.gateway.custom_connectors.AddressBody": [
+      "url"
+    ],
+    "switch_core.gateway.custom_connectors.CreateBody": [
+      "api_key",
+      "audience",
+      "auth_type",
+      "category",
+      "description",
+      "header_name",
+      "header_prefix",
+      "icon_data_url",
+      "links",
+      "name",
+      "url"
+    ],
+    "switch_core.gateway.custom_connectors.Links": [
+      "documentation",
+      "privacy",
+      "support"
+    ],
+    "switch_core.gateway.custom_connectors.PatchBody": [
+      "audience",
+      "category",
+      "description",
+      "icon_data_url",
+      "links",
+      "name"
+    ],
+    "switch_core.gateway.custom_connectors.TestBody": [
+      "api_key",
+      "auth_type",
+      "header_name",
+      "header_prefix",
+      "url"
+    ],
     "switch_core.gateway.github_connections.CompleteFlow": [
       "code",
       "completion_secret"
@@ -111,7 +147,6 @@
       "model",
       "name",
       "provider",
-      "skills",
       "slot"
     ],
     "switch_core.gateway.rooms.TemplateConnectionBody": [
@@ -122,7 +157,6 @@
     "switch_core.gateway.rooms.TemplateDocumentRunBody": [
       "filled",
       "inputs",
-      "skill_resolutions",
       "template",
       "template_id",
       "template_name"
@@ -130,8 +164,6 @@
     "switch_core.gateway.rooms.TemplateRunBody": [
       "agents",
       "inputs",
-      "skill_resolutions",
-      "template_id",
       "template_name",
       "yaml"
     ],
@@ -230,14 +262,6 @@
       "files",
       "slug",
       "title"
-    ],
-    "switch_core.gateway.skills.SkillsGitHubImportToggleRequest": [
-      "github_import_enabled"
-    ],
-    "switch_core.gateway.templates.TemplatePreviewRequest": [
-      "filled",
-      "inputs",
-      "template"
     ],
     "switch_core.gateway.workspace_services.SwitchBody": [
       "enabled"

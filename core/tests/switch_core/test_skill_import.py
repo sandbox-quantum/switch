@@ -1,28 +1,38 @@
-"""Tests for skill file allowlist, cross-OS path hardening, and archive/GitHub import."""
+"""Tests for skill file allowlist, scripts, limits, cross-OS path hardening, and zip/folder import."""
 
 from __future__ import annotations
 
+import asyncio
 import io
 import stat
-import tarfile
+import struct
+import threading
+import unicodedata
 import zipfile
 
-import httpx
 import pytest
 
+from switch_core import skill_import
 from switch_core.skill_import import (
-    MAX_IMPORT_ARCHIVE_MEMBERS,
-    MAX_IMPORT_DECOMPRESSED_BYTES,
     SkillImportError,
     extract_folder_upload,
-    import_from_github,
     import_from_zip,
-    parse_github_url,
+)
+from switch_core.skill_limits import (
+    DEFAULT_SKILL_LIMITS,
+    SkillLimits,
+    set_skill_limits,
 )
 from switch_core.skill_validation import (
     compute_skill_bundle_sha256,
+    render_skill_markdown,
+    validate_skill_content,
     validate_skill_files,
+    validate_skill_total_bytes,
 )
+
+MAX_IMPORT_ARCHIVE_MEMBERS = DEFAULT_SKILL_LIMITS.max_import_archive_members
+MAX_IMPORT_DECOMPRESSED_BYTES = DEFAULT_SKILL_LIMITS.max_import_decompressed_bytes
 
 
 def _make_zip(entries: list[tuple[str, bytes | str]]) -> bytes:
@@ -33,21 +43,10 @@ def _make_zip(entries: list[tuple[str, bytes | str]]) -> bytes:
     return buf.getvalue()
 
 
-def _make_tar_gz(entries: list[tuple[str, bytes | str]]) -> bytes:
-    buf = io.BytesIO()
-    with tarfile.open(fileobj=buf, mode="w:gz") as tf:
-        for name, data in entries:
-            raw = data.encode("utf-8") if isinstance(data, str) else data
-            info = tarfile.TarInfo(name=name)
-            info.size = len(raw)
-            tf.addfile(info, io.BytesIO(raw))
-    return buf.getvalue()
-
-
 SKILL_MD = "---\nname: release-checklist\ndescription: Steps for a release.\n---\n\n# Release checklist\n\nCheck CI.\n"
 
 
-def test_allowlist_and_cross_os_path_hardening() -> None:
+def test_allowlist_scripts_and_cross_os_path_hardening() -> None:
     ok = validate_skill_files(
         {
             "references/steps.md": "# Steps",
@@ -55,18 +54,26 @@ def test_allowlist_and_cross_os_path_hardening() -> None:
             "README": "Readme",
             "data/sample.json": "{}",
             "schema/api.graphql": "type Query { ok: Boolean }",
+            "scripts/run.sh": "#!/bin/sh\necho hi\n",
+            "scripts/check.py": "#!/usr/bin/env python3\nprint(1)\n",
+            "scripts/build.js": "console.log('ok');\n",
+            "scripts/setup.ps1": "Write-Host 'ok'\n",
         }
     )
     assert ok is not None
     assert "LICENSE" in ok
+    assert "scripts/run.sh" in ok
+    assert "scripts/check.py" in ok
+    assert "scripts/build.js" in ok
+    assert "scripts/setup.ps1" in ok
 
     for bad_path in [
         "page.html",
         "icon.svg",
+        "photo.png",
         "style.css",
         ".env.example",
         ".github/ci.yml",
-        "scripts/run.py",
         "CON.txt",
         "aux.md",
         "bad?.md",
@@ -74,6 +81,9 @@ def test_allowlist_and_cross_os_path_hardening() -> None:
         "dir /a.md",
         "dir/end.",
         "skill.md",
+        "SKILL.md/x.md",
+        "skill.md/nested/a.txt",
+        "../escape.md",
     ]:
         with pytest.raises(ValueError):
             validate_skill_files({bad_path: "x"})
@@ -82,20 +92,59 @@ def test_allowlist_and_cross_os_path_hardening() -> None:
     with pytest.raises(ValueError, match="capitals"):
         validate_skill_files({"Guide.md": "a", "guide.md": "b"})
 
+    # Unicode NFC vs NFD duplicate refusal
+    nfc = unicodedata.normalize("NFC", "café.md")
+    nfd = unicodedata.normalize("NFD", "café.md")
+    assert nfc != nfd
+    with pytest.raises(ValueError, match="capitals|accents"):
+        validate_skill_files({nfc: "a", nfd: "b"})
+
+    # Casefold collision refusal (straße vs STRASSE)
+    with pytest.raises(ValueError, match="capitals|accents"):
+        validate_skill_files({"straße.md": "a", "STRASSE.md": "b"})
+
     # File/folder prefix collision refusal
     with pytest.raises(ValueError, match="already a folder"):
         validate_skill_files({"README": "a", "README/sub.md": "b"})
 
 
+def test_centralized_skill_limits_are_configurable() -> None:
+    try:
+        set_skill_limits(
+            SkillLimits(
+                upload_max_bytes=1024,
+                max_skill_bytes=128,
+                max_file_bytes=64,
+                max_total_bytes=160,
+                max_extra_files=2,
+                max_skills_per_agent=3,
+            )
+        )
+        with pytest.raises(ValueError, match="128 bytes"):
+            validate_skill_content("a" * 129)
+        with pytest.raises(ValueError, match="64 bytes"):
+            validate_skill_files({"a.md": "x" * 65})
+        with pytest.raises(ValueError, match="2 extra files"):
+            validate_skill_files({"a.md": "1", "b.md": "2", "c.md": "3"})
+        with pytest.raises(ValueError, match="160 bytes"):
+            validate_skill_total_bytes("a" * 100, {"a.md": "b" * 70})
+    finally:
+        set_skill_limits(DEFAULT_SKILL_LIMITS)
+
+
 @pytest.mark.asyncio
-async def test_zip_import_skips_disallowed_hidden_and_os_invalid() -> None:
+async def test_zip_import_allows_scripts_and_skips_disallowed_hidden_and_os_invalid() -> (
+    None
+):
     raw = _make_zip(
         [
             ("my-skill/SKILL.md", SKILL_MD),
             ("my-skill/references/guide.md", "# Guide"),
             ("my-skill/LICENSE", "MIT"),
-            ("my-skill/scripts/run.py", "print(1)"),
+            ("my-skill/scripts/run.py", "print(1)\n"),
+            ("my-skill/scripts/deploy.sh", "#!/bin/sh\necho ok\n"),
             ("my-skill/page.html", "<html></html>"),
+            ("my-skill/logo.png", b"\x89PNG\r\n\x1a\n\x00"),
             ("my-skill/.github/workflows/ci.yml", "name: ci"),
             ("my-skill/CON.txt", "reserved"),
             ("my-skill/binary.txt", b"\xff\xfe\x00"),
@@ -104,17 +153,48 @@ async def test_zip_import_skips_disallowed_hidden_and_os_invalid() -> None:
     bundle = await import_from_zip(raw, fallback_name="my-skill")
     assert bundle.slug == "release-checklist"
     assert bundle.title == "Release checklist"
-    assert set(bundle.files.keys()) == {"references/guide.md", "LICENSE"}
+    assert set(bundle.files.keys()) == {
+        "references/guide.md",
+        "LICENSE",
+        "scripts/run.py",
+        "scripts/deploy.sh",
+    }
     skipped_map = {s.path: s.reason for s in bundle.skipped_files}
-    assert skipped_map["scripts/run.py"] == "not a text file type skills allow"
-    assert skipped_map["page.html"] == "not a text file type skills allow"
+    assert skipped_map["page.html"] == "not a text or script file type skills allow"
+    assert skipped_map["logo.png"] == "not a text or script file type skills allow"
     assert skipped_map[".github/"] == "hidden folder"
     assert skipped_map["CON.txt"] == "name not allowed on every computer"
     assert skipped_map["binary.txt"] == "not plain text"
 
 
 @pytest.mark.asyncio
-async def test_zip_import_refuses_collisions_and_unsafe_archives() -> None:
+async def test_import_rejects_unusual_frontmatter_and_accepts_bom() -> None:
+    # UTF-8 BOM accepted
+    bom_zip = _make_zip([("SKILL.md", "\ufeff" + SKILL_MD)])
+    bundle = await import_from_zip(bom_zip)
+    assert bundle.slug == "release-checklist"
+    assert not bundle.content.startswith("\ufeff")
+
+    # Flow mapping, indented keys, unindented list after description, and complex `?` key refused
+    bad_headers = [
+        "---\n{name: bad-flow, description: nope}\n---\n# Hi\n",
+        "---\n  name: indented\n  description: nope\n---\n# Hi\n",
+        "---\nname: bad-list\ndescription:\n- a\n- b\n---\n# Hi\n",
+        "---\n? name\n: other\ndescription: nope\n---\n# Hi\n",
+    ]
+    for bad in bad_headers:
+        with pytest.raises(ValueError):
+            render_skill_markdown("test-slug", "desc", bad)
+        with pytest.raises(SkillImportError) as exc:
+            await import_from_zip(_make_zip([("SKILL.md", bad)]))
+        assert exc.value.status_code == 422
+        assert exc.value.error_code == "invalid_skill_md"
+
+
+@pytest.mark.asyncio
+async def test_zip_import_refuses_collisions_skill_md_prefix_and_unsafe_archives() -> (
+    None
+):
     # Case-insensitive collision
     raw_collision = _make_zip(
         [("SKILL.md", SKILL_MD), ("Guide.md", "a"), ("guide.md", "b")]
@@ -122,6 +202,12 @@ async def test_zip_import_refuses_collisions_and_unsafe_archives() -> None:
     with pytest.raises(SkillImportError) as exc:
         await import_from_zip(raw_collision)
     assert exc.value.error_code == "path_collision"
+
+    # SKILL.md/x.md prefix collision
+    raw_skill_dir = _make_zip([("SKILL.md", SKILL_MD), ("SKILL.md/x.md", "nested")])
+    with pytest.raises(SkillImportError) as exc_sd:
+        await import_from_zip(raw_skill_dir)
+    assert exc_sd.value.error_code == "path_collision"
 
     # Path traversal
     raw_traversal = _make_zip([("SKILL.md", SKILL_MD), ("../escape.md", "x")])
@@ -139,7 +225,7 @@ async def test_zip_import_refuses_collisions_and_unsafe_archives() -> None:
         await import_from_zip(buf.getvalue())
     assert exc_sym.value.error_code == "symlink_not_allowed"
 
-    # Too many members
+    # Too many members (EOCD pre-check refuses before parsing central directory)
     many = [("SKILL.md", SKILL_MD)] + [
         (f"f{i}.txt", "x") for i in range(MAX_IMPORT_ARCHIVE_MEMBERS + 1)
     ]
@@ -149,8 +235,104 @@ async def test_zip_import_refuses_collisions_and_unsafe_archives() -> None:
 
 
 @pytest.mark.asyncio
+async def test_zip_eocd_member_count_refused_before_zipfile_open(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Minimal fake EOCD record claiming 60,000 entries (signature PK\x05\x06).
+    fake_eocd = struct.pack(
+        "<4sHHHHIIH",
+        b"PK\x05\x06",
+        0,
+        0,
+        60_000,
+        60_000,
+        0,
+        0,
+        0,
+    )
+    called_zipfile = False
+
+    def _boom(*_args: object, **_kwargs: object) -> object:
+        nonlocal called_zipfile
+        called_zipfile = True
+        raise AssertionError("ZipFile should not be opened when EOCD exceeds limit")
+
+    monkeypatch.setattr(zipfile, "ZipFile", _boom)
+    with pytest.raises(SkillImportError) as exc:
+        await import_from_zip(fake_eocd)
+    assert exc.value.error_code == "archive_too_large"
+    assert not called_zipfile
+
+    # Forged EOCD claiming 1 entry while central directory actually has 5,005 records
+    cd_record = (
+        b"PK\x01\x02" + b"\x00" * 42
+    )  # 46-byte record with 0-len name/extra/comment
+    cd = cd_record * 5_005
+    forged_eocd = struct.pack(
+        "<4sHHHHIIH",
+        b"PK\x05\x06",
+        0,
+        0,
+        1,
+        1,  # lied!
+        len(cd),
+        0,  # cd starts at offset 0
+        0,
+    )
+    with pytest.raises(SkillImportError) as exc2:
+        await import_from_zip(cd + forged_eocd)
+    assert exc2.value.error_code == "archive_too_large"
+    assert not called_zipfile
+
+
+@pytest.mark.asyncio
+async def test_import_slot_limit_holds_when_caller_cancels(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    started = threading.Event()
+    release = threading.Event()
+    active_count = 0
+    lock = threading.Lock()
+    max_slots = DEFAULT_SKILL_LIMITS.max_concurrent_imports
+
+    def _slow_unpack(stream: object, *, fallback_name: str = "x") -> object:
+        nonlocal active_count
+        with lock:
+            active_count += 1
+            if active_count == max_slots:
+                started.set()
+        release.wait(timeout=5)
+        with lock:
+            active_count -= 1
+        return extract_folder_upload([("SKILL.md", SKILL_MD.encode())])
+
+    monkeypatch.setattr(skill_import, "_unpack_zip_stream_sync", _slow_unpack)
+    tasks = [asyncio.create_task(import_from_zip(b"pk")) for _ in range(max_slots)]
+    try:
+        await asyncio.to_thread(started.wait, 5.0)
+        assert started.is_set()
+        # Cancel every caller (simulating disconnecting HTTP clients).
+        for t in tasks:
+            t.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+        # Slots MUST still be held while the worker threads are running -> 429!
+        with pytest.raises(SkillImportError) as exc:
+            await import_from_zip(b"pk")
+        assert exc.value.status_code == 429
+        assert exc.value.error_code == "import_busy"
+    finally:
+        release.set()
+        # Wait until worker threads finish and release their semaphore slots.
+        for _ in range(50):
+            with lock:
+                if active_count == 0:
+                    break
+            await asyncio.sleep(0.02)
+
+
+@pytest.mark.asyncio
 async def test_zip_import_aborts_on_decompressed_bomb() -> None:
-    # Highly compressible >50 MB payload (small compressed zip, exceeds decompressed cap).
     bomb = b"A" * (MAX_IMPORT_DECOMPRESSED_BYTES + 1024)
     raw = _make_zip([("SKILL.md", SKILL_MD), ("big.txt", bomb)])
     with pytest.raises(SkillImportError) as exc:
@@ -158,130 +340,35 @@ async def test_zip_import_aborts_on_decompressed_bomb() -> None:
     assert exc.value.error_code == "archive_too_large"
 
 
-def test_parse_github_url_validation() -> None:
-    assert parse_github_url("https://github.com/acme/playbooks").kind == "root"
-    assert (
-        parse_github_url(
-            "https://www.github.com/acme/playbooks?tab=readme-ov-file#readme"
-        ).kind
-        == "root"
-    )
-    assert (
-        parse_github_url(
-            "https://github.com/acme/playbooks/tree/main/skills/a#top"
-        ).kind
-        == "tree"
-    )
-    assert (
-        parse_github_url(
-            "https://github.com/acme/playbooks/blob/main/skills/a/SKILL.md?plain=1"
-        ).kind
-        == "blob"
-    )
-
-    for bad in [
-        "http://github.com/acme/repo",
-        "https://user:pass@github.com/acme/repo",
-        "https://github.com:443/acme/repo",
-        "https://gitlab.com/acme/repo",
-        "https://github.com/acme/repo/tree/main/../etc",
-        "https://github.com/acme/repo/tree/main%2Ffoo",
-        "https://github.com/acme/repo/blob/main/README.md",
-    ]:
-        with pytest.raises(SkillImportError):
-            parse_github_url(bad)
-
-
-@pytest.mark.asyncio
-async def test_github_import_resolves_slash_ref_and_canonical_url() -> None:
-    tar_bytes = _make_tar_gz(
-        [
-            ("playbooks-abc/skills/release/SKILL.md", SKILL_MD),
-            ("playbooks-abc/skills/release/notes.md", "# Notes"),
-            ("playbooks-abc/skills/release/scripts/x.sh", "echo hi"),
-        ]
-    )
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        if request.method == "HEAD":
-            # Ref is `release/v2`, so `release` alone returns 404, `release/v2` returns 200.
-            if request.url.path.endswith("/tar.gz/release"):
-                return httpx.Response(404)
-            if request.url.path.endswith("/tar.gz/release/v2"):
-                return httpx.Response(200)
-            return httpx.Response(404)
-        if request.method == "GET" and request.url.path.endswith("/tar.gz/release/v2"):
-            return httpx.Response(200, content=tar_bytes)
-        return httpx.Response(404)
-
-    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-        bundle = await import_from_github(
-            "https://github.com/acme/playbooks/tree/release/v2/skills/release",
-            client_override=client,
-        )
-    assert bundle.slug == "release-checklist"
-    assert bundle.source_url == (
-        "https://github.com/acme/playbooks/tree/release/v2/skills/release"
-    )
-    assert bundle.source_kind == "github"
-    assert list(bundle.files.keys()) == ["notes.md"]
-    assert len(bundle.skipped_files) == 1
-    assert bundle.skipped_files[0].path == "scripts/x.sh"
-
-
-@pytest.mark.asyncio
-async def test_github_import_multi_skill_candidates_and_connect_error() -> None:
-    tar_bytes = _make_tar_gz(
-        [
-            ("repo-1/skills/alpha/SKILL.md", SKILL_MD),
-            ("repo-1/skills/beta/SKILL.md", SKILL_MD),
-        ]
-    )
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        if request.method == "GET" and request.url.path.endswith("/tar.gz/HEAD"):
-            return httpx.Response(200, content=tar_bytes)
-        return httpx.Response(404)
-
-    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-        with pytest.raises(SkillImportError) as exc:
-            await import_from_github(
-                "https://github.com/acme/repo", client_override=client
-            )
-    assert exc.value.error_code == "multiple_skills_found"
-    assert exc.value.candidate_paths == ["skills/alpha", "skills/beta"]
-
-    def failing_handler(request: httpx.Request) -> httpx.Response:
-        raise httpx.ConnectError("network unreachable")
-
-    async with httpx.AsyncClient(
-        transport=httpx.MockTransport(failing_handler)
-    ) as client:
-        with pytest.raises(SkillImportError) as exc_net:
-            await import_from_github(
-                "https://github.com/acme/repo", client_override=client
-            )
-    assert exc_net.value.status_code == 502
-    assert "upload a zip or folder instead" in exc_net.value.message.lower()
-
-
 def test_folder_upload_and_bundle_hash() -> None:
     bundle = extract_folder_upload(
         [
             ("my-folder/SKILL.md", SKILL_MD.encode()),
             ("my-folder/refs/a.md", b"# A"),
+            ("my-folder/scripts/go.sh", b"#!/bin/sh\necho hi\n"),
         ],
         fallback_name="my-folder",
     )
     assert bundle.source_kind == "folder"
+    assert "scripts/go.sh" in bundle.files
     h1 = compute_skill_bundle_sha256(bundle.content, bundle.files)
     h2 = compute_skill_bundle_sha256(bundle.content, {"refs/a.md": "# A\n"})
     assert h1 != h2
 
+    # Multi-skill folder returns candidate_paths
+    with pytest.raises(SkillImportError) as exc:
+        extract_folder_upload(
+            [
+                ("skills/alpha/SKILL.md", SKILL_MD.encode()),
+                ("skills/beta/SKILL.md", SKILL_MD.encode()),
+            ]
+        )
+    assert exc.value.error_code == "multiple_skills_found"
+    assert exc.value.candidate_paths == ["alpha", "beta"]
+
 
 @pytest.mark.asyncio
 async def test_macos_finder_zip_bom_and_bad_input_errors() -> None:
-    # Mac Finder zip with __MACOSX/, top-level .DS_Store, inner .DS_Store, and UTF-8 BOM.
     bom_skill = "\ufeff" + SKILL_MD
     mac_zip = _make_zip(
         [
@@ -289,6 +376,7 @@ async def test_macos_finder_zip_bom_and_bad_input_errors() -> None:
             (".DS_Store", b"bud1"),
             ("my-skill/SKILL.md", bom_skill),
             ("my-skill/.DS_Store", b"bud1"),
+            ("my-skill/.env", b"SECRET=1"),
             ("my-skill/notes.md", "# Notes"),
         ]
     )
@@ -296,11 +384,8 @@ async def test_macos_finder_zip_bom_and_bad_input_errors() -> None:
     assert bundle.slug == "release-checklist"
     assert list(bundle.files.keys()) == ["notes.md"]
     assert not bundle.content.startswith("\ufeff")
-    assert {s.path: s.reason for s in bundle.skipped_files} == {
-        ".DS_Store": "hidden file"
-    }
+    assert {s.path: s.reason for s in bundle.skipped_files} == {".env": "hidden file"}
 
-    # Lone candidate inside nested wrapper folder is picked automatically for zips.
     nested_zip = _make_zip(
         [
             ("outer/README.md", "# Repo"),
@@ -312,37 +397,121 @@ async def test_macos_finder_zip_bom_and_bad_input_errors() -> None:
     assert nested_bundle.slug == "release-checklist"
     assert list(nested_bundle.files.keys()) == ["ref.md"]
 
-    # Over-1024-char description becomes SkillImportError, never 500.
     long_desc = f"---\nname: ok-slug\ndescription: {'x' * 1100}\n---\n# Hi\n"
     with pytest.raises(SkillImportError) as exc_desc:
         await import_from_zip(_make_zip([("SKILL.md", long_desc)]))
-    assert exc_desc.value.status_code == 400
+    assert exc_desc.value.status_code == 422
 
 
 @pytest.mark.asyncio
-async def test_github_subpath_ignores_large_sibling_files() -> None:
-    # Sibling folder has >50 MB uncompressed, but target subpath is tiny -> succeeds!
-    huge_sibling = b"Z" * (MAX_IMPORT_DECOMPRESSED_BYTES + 4096)
-    tar_bytes = _make_tar_gz(
-        [
-            ("repo-sha/other-huge/data.txt", huge_sibling),
-            ("repo-sha/skills/tiny/SKILL.md", SKILL_MD),
-            ("repo-sha/skills/tiny/ref.md", "# Tiny"),
-        ]
+async def test_per_caller_import_slot_returns_429_without_blocking_others() -> None:
+    skill_import.acquire_import_slot(caller_id="caller-a")
+    try:
+        with pytest.raises(SkillImportError) as exc:
+            skill_import.acquire_import_slot(caller_id="caller-a")
+        assert exc.value.status_code == 429
+        assert exc.value.error_code == "import_busy"
+
+        # Another caller can still acquire a slot.
+        skill_import.acquire_import_slot(caller_id="caller-b")
+        skill_import.release_import_slot(caller_id="caller-b")
+    finally:
+        skill_import.release_import_slot(caller_id="caller-a")
+
+
+@pytest.mark.asyncio
+async def test_queued_import_cancellation_does_not_leak_slots() -> None:
+    from concurrent.futures import ThreadPoolExecutor
+
+    loop = asyncio.get_running_loop()
+    blocker = threading.Event()
+    started = threading.Event()
+    max_slots = DEFAULT_SKILL_LIMITS.max_concurrent_imports
+
+    # Single-worker executor so all 4 tasks queue behind one running blocker.
+    small_pool = ThreadPoolExecutor(max_workers=1)
+    prev_executor = getattr(loop, "_default_executor", None)
+    loop.set_default_executor(small_pool)
+    try:
+
+        def _hold() -> None:
+            started.set()
+            blocker.wait(timeout=5)
+
+        hold_fut = loop.run_in_executor(None, _hold)
+        await asyncio.to_thread(started.wait, 5.0)
+
+        tasks = []
+        for i in range(max_slots):
+            cid = f"queued-{i}"
+            skill_import.acquire_import_slot(caller_id=cid)
+            tasks.append(
+                asyncio.create_task(
+                    skill_import.run_in_held_import_slot(lambda: "ok", caller_id=cid)
+                )
+            )
+        await asyncio.sleep(0.02)
+        for t in tasks:
+            t.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+        # Every single slot must have been released back to the pool.
+        for i in range(max_slots):
+            skill_import.acquire_import_slot(caller_id=f"fresh-{i}")
+        for i in range(max_slots):
+            skill_import.release_import_slot(caller_id=f"fresh-{i}")
+    finally:
+        blocker.set()
+        await hold_fut
+        if prev_executor is not None:
+            loop.set_default_executor(prev_executor)
+        else:
+            loop._default_executor = None  # type: ignore[attr-defined]
+        small_pool.shutdown(wait=True)
+
+
+@pytest.mark.asyncio
+async def test_crafted_zip_cd_mismatch_offset_past_eof_and_corrupt_lzma_return_422(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # 1. Central directory offset past EOF -> 422 before zipfile touches it.
+    called_zipfile = False
+    orig_zipfile = zipfile.ZipFile
+
+    def _spy_zipfile(*args: object, **kwargs: object) -> zipfile.ZipFile:
+        nonlocal called_zipfile
+        called_zipfile = True
+        return orig_zipfile(*args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(zipfile, "ZipFile", _spy_zipfile)
+    bad_offset_eocd = struct.pack(
+        "<4sHHHHIIH", b"PK\x05\x06", 0, 0, 1, 1, 46, 999_999, 0
     )
+    with pytest.raises(SkillImportError) as exc_off:
+        await import_from_zip(bad_offset_eocd)
+    assert exc_off.value.status_code == 422
+    assert not called_zipfile
 
-    def handler(request: httpx.Request) -> httpx.Response:
-        if request.method == "HEAD" and request.url.path.endswith("/tar.gz/main"):
-            return httpx.Response(200)
-        if request.method == "GET" and request.url.path.endswith("/tar.gz/main"):
-            return httpx.Response(200, content=tar_bytes)
-        return httpx.Response(404)
+    # 2. Forged 0xFFFFFFFF without valid zip64 locator -> 422 before zipfile touches it.
+    forged_z64 = struct.pack(
+        "<4sHHHHIIH", b"PK\x05\x06", 0, 0, 1, 1, 0xFFFFFFFF, 0xFFFFFFFF, 0
+    )
+    with pytest.raises(SkillImportError) as exc_z64:
+        await import_from_zip(forged_z64)
+    assert exc_z64.value.status_code == 422
+    assert not called_zipfile
 
-    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-        bundle = await import_from_github(
-            "https://www.github.com/acme/repo/tree/main/skills/tiny?tab=readme#top",
-            client_override=client,
-        )
-    assert bundle.slug == "release-checklist"
-    assert list(bundle.files.keys()) == ["ref.md"]
-    assert bundle.source_url == "https://github.com/acme/repo/tree/main/skills/tiny"
+    # 3. Corrupt LZMA member -> 422 (not 500 LZMAError).
+    monkeypatch.setattr(zipfile, "ZipFile", orig_zipfile)
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_LZMA) as zf:
+        zf.writestr("SKILL.md", SKILL_MD)
+    raw = bytearray(buf.getvalue())
+    # Corrupt the compressed payload right after the local file header.
+    lh_fname_len, lh_extra_len = struct.unpack_from("<HH", raw, 26)
+    data_start = 30 + lh_fname_len + lh_extra_len
+    raw[data_start : data_start + 8] = b"\xff\x00\xff\x00\xff\x00\xff\x00"
+    with pytest.raises(SkillImportError) as exc_lzma:
+        await import_from_zip(bytes(raw))
+    assert exc_lzma.value.status_code == 422
+    assert exc_lzma.value.error_code == "invalid_archive"

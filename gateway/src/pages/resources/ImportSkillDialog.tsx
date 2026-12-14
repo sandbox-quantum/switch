@@ -3,18 +3,18 @@ import {
   Alert,
   Box,
   Button,
+  Chip,
   Dialog,
   DialogActions,
   DialogContent,
   DialogTitle,
-  Divider,
   Link,
   Stack,
-  TextField,
   Typography,
 } from "@mui/material";
 import { useEffect, useRef, useState } from "react";
 import {
+  ApiError,
   type SkillDetail,
   type SkillImportConfirmation,
   type SkillImportPreviewFile,
@@ -22,26 +22,23 @@ import {
   type SkillReimportConfirmation,
   type SkillReimportResult,
   type WebSkillImportSource,
-  type WorkspaceSkillsSettings,
   importSkill,
-  loadWorkspaceSkillsSettings,
   reimportSkill,
 } from "../../data/api";
 import { MONO_SX } from "../../theme/format";
 import {
-  MAX_ZIP_UPLOAD_BYTES,
   filterWebFolderFiles,
   formatSkillApiError,
   formatSkillBytes,
+  isExecutableSkillFile,
   readDroppedWebFolder,
-  splitTrustBlockedError,
 } from "./skillFiles";
+import { useSkillLimits } from "./useSkillLimits";
 
 interface ReimportTarget {
   id: string;
   title: string;
   slug: string;
-  sourceUrl?: string | null;
 }
 
 interface Props {
@@ -52,32 +49,76 @@ interface Props {
   onReimported?: (result: SkillReimportResult) => void;
 }
 
-function sourceDisplayLabel(
-  source: WebSkillImportSource | null,
-  sourceUrl?: string | null,
-): string {
-  if (sourceUrl) return sourceUrl.replace(/^https?:\/\//, "");
+function sourceDisplayLabel(source: WebSkillImportSource | null): string {
   if (!source) return "";
-  if (source.kind === "github") return source.url.replace(/^https?:\/\//, "");
   if (source.kind === "zip") return source.file.name;
   return source.folderName;
 }
 
-function ErrorAlert({ message }: { message: string }) {
-  const trust = splitTrustBlockedError(message);
+class LocalSourceChangedError extends Error {
+  constructor() {
+    super(
+      "The selected skill files changed since the preview. Choose the file or folder again to review an updated preview.",
+    );
+    this.name = "LocalSourceChangedError";
+  }
+}
+
+/** Probe selected browser File handles before sending confirm so a file
+ * modified on disk after selection (which otherwise causes Chromium's
+ * ERR_UPLOAD_FILE_CHANGED -> TypeError: Failed to fetch) surfaces a clear
+ * preview-changed message instead of a raw network failure. */
+async function assertSourceReadable(source: WebSkillImportSource): Promise<void> {
+  const files = source.kind === "zip" ? [source.file] : source.entries.map((e) => e.file);
+  for (const file of files) {
+    if (typeof file.slice !== "function") continue;
+    try {
+      await file.slice(0, 1).arrayBuffer();
+    } catch {
+      throw new LocalSourceChangedError();
+    }
+  }
+}
+
+function isLocalSourceChangedFailure(err: unknown): boolean {
+  if (err instanceof LocalSourceChangedError) return true;
+  if (err instanceof DOMException && err.name === "NotReadableError") return true;
+  return false;
+}
+
+function extractCandidatePaths(err: unknown): string[] {
+  if (err instanceof ApiError && err.detail && typeof err.detail === "object") {
+    const raw = (err.detail as { candidate_paths?: unknown }).candidate_paths;
+    if (Array.isArray(raw)) {
+      return raw.filter((p): p is string => typeof p === "string");
+    }
+  }
+  return [];
+}
+
+function isPreviewChangedError(err: unknown): boolean {
+  if (err instanceof ApiError && err.detail && typeof err.detail === "object") {
+    return (err.detail as { error_code?: unknown }).error_code === "preview_changed";
+  }
+  return false;
+}
+
+function ErrorAlert({
+  message,
+  candidatePaths = [],
+}: {
+  message: string;
+  candidatePaths?: string[];
+}) {
   return (
     <Alert severity="error">
-      {trust ? (
-        <>
-          <strong>{trust.headline}</strong>
-          {trust.body ? (
-            <Typography variant="body2" sx={{ mt: 0.5 }}>
-              {trust.body}
-            </Typography>
-          ) : null}
-        </>
-      ) : (
-        message
+      <Typography variant="body2">{message}</Typography>
+      {candidatePaths.length > 0 && (
+        <Box component="ul" sx={{ mt: 0.75, mb: 0, pl: 2.5, ...MONO_SX, fontSize: 12 }}>
+          {candidatePaths.map((p) => (
+            <li key={p}>{p}</li>
+          ))}
+        </Box>
       )}
     </Alert>
   );
@@ -156,6 +197,15 @@ function PreviewFileList({
             <Typography variant="caption" noWrap sx={MONO_SX}>
               {f.path}
             </Typography>
+            {(f.runnable || isExecutableSkillFile(f.path)) && (
+              <Chip
+                label="Runnable"
+                size="small"
+                color="warning"
+                variant="outlined"
+                sx={{ height: 18, fontSize: "0.68rem" }}
+              />
+            )}
           </Stack>
           <Typography variant="caption" sx={{ color: "text.secondary" }}>
             {formatSkillBytes(f.size_bytes)}
@@ -176,16 +226,12 @@ export default function ImportSkillDialog({
   const [target, setTarget] = useState<ReimportTarget | null>(reimportTarget ?? null);
   const isReimport = target !== null;
 
-  const [settings, setSettings] = useState<WorkspaceSkillsSettings | null>(null);
-  const [settingsError, setSettingsError] = useState<string | null>(null);
-  const [source, setSource] = useState<WebSkillImportSource | null>(
-    reimportTarget?.sourceUrl ? { kind: "github", url: reimportTarget.sourceUrl } : null,
-  );
-  const [githubUrl, setGithubUrl] = useState(reimportTarget?.sourceUrl ?? "");
+  const [source, setSource] = useState<WebSkillImportSource | null>(null);
   const [busy, setBusy] = useState(false);
   const [savingStep2, setSavingStep2] = useState(false);
   const [dragOver, setDragOver] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [candidatePaths, setCandidatePaths] = useState<string[]>([]);
   const [importPreview, setImportPreview] = useState<SkillImportConfirmation | null>(null);
   const [reimportPreview, setReimportPreview] = useState<SkillReimportConfirmation | null>(null);
   const [showAllSkipped, setShowAllSkipped] = useState(false);
@@ -218,53 +264,28 @@ export default function ImportSkillDialog({
     onClose();
   };
 
-  useEffect(() => {
-    if (!open) return;
-    let active = true;
-    setSettingsError(null);
-    loadWorkspaceSkillsSettings()
-      .then((s) => {
-        if (active) setSettings(s);
-      })
-      .catch((err) => {
-        if (active) {
-          setSettingsError(
-            formatSkillApiError(err, "Could not load workspace GitHub import settings."),
-          );
-        }
-      });
-    return () => {
-      active = false;
-    };
-  }, [open]);
-
-  const serverFlagOn = settings?.server_flag_enabled === true;
-  const orgOn = settings?.org_github_import_enabled !== false;
-  const wsOn = settings?.workspace_github_import_enabled !== false;
-  const githubAvailable = serverFlagOn && orgOn && wsOn;
-
-  const effectiveSource: WebSkillImportSource | null =
-    source && source.kind !== "github"
-      ? source
-      : githubAvailable && githubUrl.trim()
-        ? { kind: "github", url: githubUrl.trim() }
-        : null;
+  const limits = useSkillLimits(open);
+  const effectiveSource: WebSkillImportSource | null = source;
 
   const handleZipPicked = (fileList: FileList | null) => {
     const file = fileList?.[0];
     if (!file) return;
-    if (file.size > MAX_ZIP_UPLOAD_BYTES) {
-      setError("That zip is too big to upload (more than 25 MB, or more than 5,000 files).");
+    if (file.size > limits.uploadMaxBytes) {
+      setError(
+        `That zip is too big to upload (more than ${formatSkillBytes(limits.uploadMaxBytes)}).`,
+      );
+      setCandidatePaths([]);
       return;
     }
     setSource({ kind: "zip", file });
     setError(null);
+    setCandidatePaths([]);
   };
 
   const handleFolderPicked = (fileList: FileList | null) => {
     if (!fileList || fileList.length === 0) return;
     try {
-      const filtered = filterWebFolderFiles(Array.from(fileList));
+      const filtered = filterWebFolderFiles(Array.from(fileList), undefined, limits);
       setSource({
         kind: "folder",
         folderName: filtered.folderName,
@@ -272,8 +293,10 @@ export default function ImportSkillDialog({
         skippedFiles: filtered.skippedFiles,
       });
       setError(null);
+      setCandidatePaths([]);
     } catch (err) {
       setError(formatSkillApiError(err, "Could not read folder."));
+      setCandidatePaths([]);
     }
   };
 
@@ -282,7 +305,7 @@ export default function ImportSkillDialog({
     setDragOver(false);
     try {
       if (e.dataTransfer.items && e.dataTransfer.items.length > 0) {
-        const walked = await readDroppedWebFolder(e.dataTransfer.items);
+        const walked = await readDroppedWebFolder(e.dataTransfer.items, limits);
         if (walked) {
           if (closedRef.current) return;
           setSource({
@@ -320,6 +343,7 @@ export default function ImportSkillDialog({
     const ctrl = nextAbortController();
     setBusy(true);
     setError(null);
+    setCandidatePaths([]);
     try {
       if (isReimport && target) {
         const res = await reimportSkill(target.id, effectiveSource, {
@@ -351,6 +375,7 @@ export default function ImportSkillDialog({
     } catch (err) {
       if (closedRef.current || ctrl.signal.aborted) return;
       setError(formatSkillApiError(err, "Could not read that skill."));
+      setCandidatePaths(extractCandidatePaths(err));
     } finally {
       if (!closedRef.current && abortRef.current === ctrl) {
         setBusy(false);
@@ -373,7 +398,6 @@ export default function ImportSkillDialog({
         id: existingId,
         title: importPreview?.title || existingSlug,
         slug: existingSlug,
-        sourceUrl: importPreview?.source_url,
       });
       setImportPreview(null);
       setShowAllSkipped(false);
@@ -391,15 +415,18 @@ export default function ImportSkillDialog({
   };
 
   const handleConfirmImport = async () => {
-    if (!effectiveSource) return;
+    if (!effectiveSource || !importPreview) return;
     const ctrl = nextAbortController();
     setBusy(true);
     setSavingStep2(true);
     setError(null);
     try {
+      await assertSourceReadable(effectiveSource);
       const res = await importSkill(effectiveSource, {
         preview: false,
+        confirm: true,
         confirmSkipped: true,
+        previewSha256: importPreview.preview_sha256,
         signal: ctrl.signal,
       });
       if (closedRef.current || ctrl.signal.aborted) return;
@@ -409,7 +436,16 @@ export default function ImportSkillDialog({
       }
     } catch (err) {
       if (closedRef.current || ctrl.signal.aborted) return;
-      setError(formatSkillApiError(err, "Could not import skill."));
+      if (isLocalSourceChangedFailure(err)) {
+        setImportPreview(null);
+        setSource(null);
+        setError(new LocalSourceChangedError().message);
+      } else if (isPreviewChangedError(err)) {
+        setImportPreview(null);
+        setError(formatSkillApiError(err, "Could not import skill."));
+      } else {
+        setError(formatSkillApiError(err, "Could not import skill."));
+      }
     } finally {
       if (!closedRef.current && abortRef.current === ctrl) {
         setBusy(false);
@@ -419,14 +455,16 @@ export default function ImportSkillDialog({
   };
 
   const handleConfirmReimport = async () => {
-    if (!effectiveSource || !target) return;
+    if (!effectiveSource || !target || !reimportPreview) return;
     const ctrl = nextAbortController();
     setBusy(true);
     setSavingStep2(true);
     setError(null);
     try {
+      await assertSourceReadable(effectiveSource);
       const res = await reimportSkill(target.id, effectiveSource, {
         confirm: true,
+        previewSha256: reimportPreview.preview_sha256,
         signal: ctrl.signal,
       });
       if (closedRef.current || ctrl.signal.aborted) return;
@@ -436,7 +474,16 @@ export default function ImportSkillDialog({
       }
     } catch (err) {
       if (closedRef.current || ctrl.signal.aborted) return;
-      setError(formatSkillApiError(err, "Could not replace skill."));
+      if (isLocalSourceChangedFailure(err)) {
+        setReimportPreview(null);
+        setSource(null);
+        setError(new LocalSourceChangedError().message);
+      } else if (isPreviewChangedError(err)) {
+        setReimportPreview(null);
+        setError(formatSkillApiError(err, "Could not replace skill."));
+      } else {
+        setError(formatSkillApiError(err, "Could not replace skill."));
+      }
     } finally {
       if (!closedRef.current && abortRef.current === ctrl) {
         setBusy(false);
@@ -455,9 +502,7 @@ export default function ImportSkillDialog({
           <DialogContent>
             <Stack spacing={2} sx={{ pt: 0.5 }}>
               <Typography variant="body2" sx={{ color: "text.secondary" }}>
-                {githubAvailable
-                  ? "Switch keeps a copy. It remembers where it came from, but never updates by itself."
-                  : "Switch keeps a copy of the files."}
+                Switch keeps a copy of the files (up to {formatSkillBytes(limits.uploadMaxBytes)}).
               </Typography>
 
               <Box
@@ -498,7 +543,7 @@ export default function ImportSkillDialog({
                     choose a zip
                   </Link>
                 </Typography>
-                {source && source.kind !== "github" && (
+                {source && (
                   <Typography variant="caption" sx={{ ...MONO_SX, display: "block", mt: 1 }}>
                     Selected: {sourceDisplayLabel(source)}
                   </Typography>
@@ -520,43 +565,7 @@ export default function ImportSkillDialog({
                 />
               </Box>
 
-              {settingsError && <Alert severity="error">{settingsError}</Alert>}
-
-              {serverFlagOn && !orgOn && (
-                <Typography variant="caption" sx={{ color: "text.secondary" }}>
-                  Importing from GitHub is turned off for your organization.
-                </Typography>
-              )}
-              {serverFlagOn && orgOn && !wsOn && (
-                <Typography variant="caption" sx={{ color: "text.secondary" }}>
-                  Importing from GitHub is turned off for this workspace.
-                </Typography>
-              )}
-
-              {githubAvailable && (
-                <>
-                  <Divider>
-                    <Typography variant="caption" sx={{ color: "text.secondary" }}>
-                      or
-                    </Typography>
-                  </Divider>
-                  <TextField
-                    label="GitHub link"
-                    placeholder="https://github.com/…"
-                    helperText="A public repo, a folder in one, or a single SKILL.md."
-                    value={githubUrl}
-                    onChange={(e) => {
-                      setGithubUrl(e.target.value);
-                      setSource(null);
-                      setError(null);
-                    }}
-                    fullWidth
-                    slotProps={{ htmlInput: { style: { fontFamily: "monospace" } } }}
-                  />
-                </>
-              )}
-
-              {error && <ErrorAlert message={error} />}
+              {error && <ErrorAlert message={error} candidatePaths={candidatePaths} />}
             </Stack>
           </DialogContent>
           <DialogActions>
@@ -566,11 +575,7 @@ export default function ImportSkillDialog({
               disabled={busy || !effectiveSource}
               onClick={() => void handleContinue()}
             >
-              {busy
-                ? effectiveSource?.kind === "github"
-                  ? "Fetching from GitHub…"
-                  : "Reading files…"
-                : "Continue"}
+              {busy ? "Reading files…" : "Continue"}
             </Button>
           </DialogActions>
         </>
@@ -580,7 +585,7 @@ export default function ImportSkillDialog({
           <DialogContent>
             <Stack spacing={2}>
               <Typography variant="caption" sx={{ color: "text.secondary" }}>
-                From {sourceDisplayLabel(effectiveSource, importPreview.source_url)}
+                From {sourceDisplayLabel(effectiveSource)}
               </Typography>
 
               <Box sx={{ border: 1, borderColor: "divider", borderRadius: 1, p: 1.5 }}>
@@ -677,7 +682,7 @@ export default function ImportSkillDialog({
               <Typography variant="body2" sx={{ color: "text.secondary" }}>
                 All its files will be replaced with the {reimportPreview.file_count}{" "}
                 {reimportPreview.file_count === 1 ? "file" : "files"} from{" "}
-                {sourceDisplayLabel(effectiveSource, reimportPreview.source_url)}.
+                {sourceDisplayLabel(effectiveSource)}.
               </Typography>
 
               {reimportPreview.edited_since_import && (

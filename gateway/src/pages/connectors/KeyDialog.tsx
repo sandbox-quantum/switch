@@ -60,7 +60,7 @@ export default function KeyDialog({
       <DialogContent>
         <Stack spacing={2}>
           <DialogContentText>
-            Switch checks them with {connection.publisher ?? connection.name} before saving, and
+            Switch checks them with {(connection.custom ? null : connection.publisher) ?? connection.name} before saving, and
             never shows them back.
             {form.help_url && (
               <>

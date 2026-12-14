@@ -275,7 +275,10 @@ async def set_workspace_service(
             detail=organization_locked(entry.definition.name, switch.enabled),
         )
     await STORE.set_enabled(session, service, body.enabled, user.id)
-    issued_for_it = (ServiceTokenIssuance.service == service,)
+    issued_for_it = (
+        ServiceTokenIssuance.tenant_id == require_tenant_id(),
+        ServiceTokenIssuance.service == service,
+    )
     if not body.enabled:
         await broker.queue_revocation(session, *issued_for_it)
     await record_audit_event(
@@ -335,7 +338,10 @@ async def clear_workspace_service(
     switch = (await STORE.switches(session, [service], organizations=organizations))[
         service
     ]
-    issued_for_it = (ServiceTokenIssuance.service == service,)
+    issued_for_it = (
+        ServiceTokenIssuance.tenant_id == require_tenant_id(),
+        ServiceTokenIssuance.service == service,
+    )
     if not switch.enabled:
         await broker.queue_revocation(session, *issued_for_it)
     await record_audit_event(

@@ -1,7 +1,7 @@
 import {
-  formatSkillApiError,
+  DEFAULT_SKILL_LIMITS,
   formatSkillBytes,
-  splitTrustBlockedError,
+  isExecutableSkillFile,
 } from '@switch-console/chat-ui/model/skill-files';
 import { Button } from '@switch-console/chat-ui/primitives/button';
 import {
@@ -15,6 +15,7 @@ import { useQuery } from '@tanstack/react-query';
 import { AlertTriangle, Check, Minus, Upload } from 'lucide-react';
 import { useRef, useState } from 'react';
 import { getDraggedFilePaths, hasDraggedFiles } from '@renderer/lib/drag-files';
+import { failureText } from '@renderer/lib/errors/describe-failure';
 import { rpc } from '@renderer/lib/ipc';
 import type {
   LibrarySkillDetail,
@@ -25,27 +26,52 @@ import type {
   SkillReimportConfirmation,
   SkillReimportResult,
 } from '@shared/core/switch-servers/skills';
+import { RpcError } from '@shared/lib/ipc/rpc-error';
 
-function sourceDisplayLabel(source: SkillImportSource | null, sourceUrl?: string | null): string {
-  if (sourceUrl) return sourceUrl.replace(/^https?:\/\//, '');
+function sourceDisplayLabel(source: SkillImportSource | null): string {
   if (!source) return '';
-  if (source.kind === 'github') return source.url.replace(/^https?:\/\//, '');
   const raw = source.kind === 'zip' ? source.filePath : source.dirPath;
   const parts = raw.split(/[\\/]/).filter(Boolean);
   return parts[parts.length - 1] ?? raw;
 }
 
-function ErrorCallout({ message }: { message: string }) {
-  const trust = splitTrustBlockedError(message);
+function extractCandidatePaths(err: unknown): string[] {
+  if (!(err instanceof RpcError)) return [];
+  const body = err.stringField('body');
+  if (!body) return [];
+  try {
+    const parsed = JSON.parse(body) as { detail?: { candidate_paths?: unknown } };
+    const paths = parsed.detail?.candidate_paths;
+    if (Array.isArray(paths)) {
+      return paths.filter((p): p is string => typeof p === 'string');
+    }
+  } catch {
+    // ignore non-JSON bodies
+  }
+  return [];
+}
+
+function isPreviewChangedError(err: unknown): boolean {
+  if (!(err instanceof RpcError)) return false;
+  return err.stringField('code') === 'preview_changed';
+}
+
+function ErrorCallout({
+  message,
+  candidatePaths = [],
+}: {
+  message: string;
+  candidatePaths?: string[];
+}) {
   return (
     <div className="rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-xs text-destructive">
-      {trust ? (
-        <>
-          <p className="font-semibold">{trust.headline}</p>
-          {trust.body && <p className="mt-1">{trust.body}</p>}
-        </>
-      ) : (
-        message
+      <p>{message}</p>
+      {candidatePaths.length > 0 && (
+        <ul className="mt-1.5 list-disc pl-4 font-mono text-[11px]">
+          {candidatePaths.map((p) => (
+            <li key={p}>{p}</li>
+          ))}
+        </ul>
       )}
     </div>
   );
@@ -90,6 +116,11 @@ function PreviewFileList({
           <span className="flex min-w-0 items-center gap-1.5 font-mono text-foreground">
             <Check className="size-3.5 shrink-0 text-emerald-600" />
             <span className="truncate">{f.path}</span>
+            {(f.runnable || isExecutableSkillFile(f.path)) && (
+              <span className="shrink-0 rounded bg-amber-500/15 px-1.5 py-0.5 font-sans text-[10px] font-medium text-amber-800 dark:text-amber-200">
+                Runnable
+              </span>
+            )}
           </span>
           <span className="text-muted-foreground shrink-0">{formatSkillBytes(f.sizeBytes)}</span>
         </div>
@@ -110,7 +141,6 @@ export function SkillImportDialog({
     id: string;
     title: string;
     slug: string;
-    sourceUrl: string | null;
   } | null;
   onClose: () => void;
   onImported?: (skill: LibrarySkillDetail) => void;
@@ -119,25 +149,18 @@ export function SkillImportDialog({
   const [target, setTarget] = useState(reimportTarget ?? null);
   const isReimport = target !== null;
 
-  const settingsQuery = useQuery({
-    queryKey: ['skills-settings', workspaceId],
-    queryFn: () => rpc.workspaces.getWorkspaceSkillsSettings({ workspaceId }),
+  const limitsQuery = useQuery({
+    queryKey: ['skills-limits', workspaceId],
+    queryFn: () => rpc.workspaces.getSkillLimits({ workspaceId }),
   });
+  const limits = limitsQuery.data ?? DEFAULT_SKILL_LIMITS;
 
-  const settings = settingsQuery.data;
-  const serverFlagOn = settings?.serverFlagEnabled === true;
-  const orgOn = settings?.orgGithubImportEnabled !== false;
-  const wsOn = settings?.workspaceGithubImportEnabled !== false;
-  const githubAvailable = serverFlagOn && orgOn && wsOn;
-
-  const [source, setSource] = useState<SkillImportSource | null>(
-    target?.sourceUrl ? { kind: 'github', url: target.sourceUrl } : null
-  );
-  const [githubUrl, setGithubUrl] = useState(target?.sourceUrl ?? '');
+  const [source, setSource] = useState<SkillImportSource | null>(null);
   const [busy, setBusy] = useState(false);
   const [savingStep2, setSavingStep2] = useState(false);
   const [dragOver, setDragOver] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [candidatePaths, setCandidatePaths] = useState<string[]>([]);
   const [importPreview, setImportPreview] = useState<SkillImportConfirmation | null>(null);
   const [reimportPreview, setReimportPreview] = useState<SkillReimportConfirmation | null>(null);
   const [showAllSkipped, setShowAllSkipped] = useState(false);
@@ -160,12 +183,7 @@ export function SkillImportDialog({
     onClose();
   };
 
-  const effectiveSource: SkillImportSource | null =
-    source && source.kind !== 'github'
-      ? source
-      : githubAvailable && githubUrl.trim()
-        ? { kind: 'github', url: githubUrl.trim() }
-        : null;
+  const effectiveSource: SkillImportSource | null = source;
 
   const handleChooseFolder = async () => {
     const dirPath = await rpc.workspaces.pickSkillFolder();
@@ -203,6 +221,7 @@ export function SkillImportDialog({
     const reqId = ++reqIdRef.current;
     setBusy(true);
     setError(null);
+    setCandidatePaths([]);
     try {
       if (isReimport && target) {
         const outcome = await rpc.workspaces.reimportSkill({
@@ -210,6 +229,7 @@ export function SkillImportDialog({
           skillId: target.id,
           source: effectiveSource,
           confirm: false,
+          limits,
         });
         if (closedRef.current || reqIdRef.current !== reqId) return;
         if (outcome.kind === 'confirmation') {
@@ -224,6 +244,7 @@ export function SkillImportDialog({
           workspaceId,
           source: effectiveSource,
           preview: true,
+          limits,
         });
         if (closedRef.current || reqIdRef.current !== reqId) return;
         if (outcome.kind === 'confirmation') {
@@ -236,7 +257,8 @@ export function SkillImportDialog({
       }
     } catch (err) {
       if (closedRef.current || reqIdRef.current !== reqId) return;
-      setError(formatSkillApiError(err, 'Could not read that skill.'));
+      setError(failureText(err, 'Could not read that skill.'));
+      setCandidatePaths(extractCandidatePaths(err));
     } finally {
       if (!closedRef.current && reqIdRef.current === reqId) {
         setBusy(false);
@@ -249,19 +271,20 @@ export function SkillImportDialog({
     const reqId = ++reqIdRef.current;
     setBusy(true);
     setError(null);
+    setCandidatePaths([]);
     try {
       const outcome = await rpc.workspaces.reimportSkill({
         workspaceId,
         skillId: existingSkillId,
         source: effectiveSource,
         confirm: false,
+        limits,
       });
       if (closedRef.current || reqIdRef.current !== reqId) return;
       setTarget({
         id: existingSkillId,
         title: importPreview?.title || existingSlug,
         slug: existingSlug,
-        sourceUrl: importPreview?.sourceUrl ?? null,
       });
       setImportPreview(null);
       setShowAllSkipped(false);
@@ -270,7 +293,7 @@ export function SkillImportDialog({
       }
     } catch (err) {
       if (closedRef.current || reqIdRef.current !== reqId) return;
-      setError(formatSkillApiError(err, 'Could not prepare re-import.'));
+      setError(failureText(err, 'Could not prepare re-import.'));
     } finally {
       if (!closedRef.current && reqIdRef.current === reqId) {
         setBusy(false);
@@ -279,7 +302,7 @@ export function SkillImportDialog({
   };
 
   const handleConfirmImport = async () => {
-    if (!effectiveSource) return;
+    if (!effectiveSource || !importPreview) return;
     const reqId = ++reqIdRef.current;
     setBusy(true);
     setSavingStep2(true);
@@ -289,7 +312,10 @@ export function SkillImportDialog({
         workspaceId,
         source: effectiveSource,
         preview: false,
+        confirm: true,
         confirmSkipped: true,
+        previewSha256: importPreview.previewSha256,
+        limits,
       });
       if (closedRef.current || reqIdRef.current !== reqId) return;
       if (outcome.kind === 'created') {
@@ -298,7 +324,10 @@ export function SkillImportDialog({
       }
     } catch (err) {
       if (closedRef.current || reqIdRef.current !== reqId) return;
-      setError(formatSkillApiError(err, 'Could not import skill.'));
+      if (isPreviewChangedError(err)) {
+        setImportPreview(null);
+      }
+      setError(failureText(err, 'Could not import skill.'));
     } finally {
       if (!closedRef.current && reqIdRef.current === reqId) {
         setBusy(false);
@@ -308,7 +337,7 @@ export function SkillImportDialog({
   };
 
   const handleConfirmReimport = async () => {
-    if (!effectiveSource || !target) return;
+    if (!effectiveSource || !target || !reimportPreview) return;
     const reqId = ++reqIdRef.current;
     setBusy(true);
     setSavingStep2(true);
@@ -319,6 +348,8 @@ export function SkillImportDialog({
         skillId: target.id,
         source: effectiveSource,
         confirm: true,
+        previewSha256: reimportPreview.previewSha256,
+        limits,
       });
       if (closedRef.current || reqIdRef.current !== reqId) return;
       if (outcome.kind === 'updated') {
@@ -327,7 +358,10 @@ export function SkillImportDialog({
       }
     } catch (err) {
       if (closedRef.current || reqIdRef.current !== reqId) return;
-      setError(formatSkillApiError(err, 'Could not replace skill.'));
+      if (isPreviewChangedError(err)) {
+        setReimportPreview(null);
+      }
+      setError(failureText(err, 'Could not replace skill.'));
     } finally {
       if (!closedRef.current && reqIdRef.current === reqId) {
         setBusy(false);
@@ -354,9 +388,7 @@ export function SkillImportDialog({
                 {isReimport ? `Re-import "${target.title}"` : 'Import a skill'}
               </DialogTitle>
               <DialogDescription>
-                {githubAvailable
-                  ? 'Switch keeps a copy. It remembers where it came from, but never updates by itself.'
-                  : 'Switch keeps a copy of the files.'}
+                Switch keeps a copy of the files (up to {formatSkillBytes(limits.uploadMaxBytes)}).
               </DialogDescription>
             </DialogHeader>
             <div className="flex flex-col gap-4 overflow-y-auto px-6 pb-5">
@@ -393,62 +425,14 @@ export function SkillImportDialog({
                     choose a zip
                   </button>
                 </div>
-                {source && source.kind !== 'github' && (
+                {source && (
                   <p className="bg-muted mt-1 rounded px-2 py-0.5 font-mono text-xs text-foreground">
                     Selected: {sourceDisplayLabel(source)}
                   </p>
                 )}
               </div>
 
-              {settingsQuery.isError && (
-                <ErrorCallout
-                  message={formatSkillApiError(
-                    settingsQuery.error,
-                    'Could not load workspace GitHub import settings.'
-                  )}
-                />
-              )}
-
-              {serverFlagOn && !orgOn && (
-                <p className="text-muted-foreground text-xs">
-                  Importing from GitHub is turned off for your organization.
-                </p>
-              )}
-              {serverFlagOn && orgOn && !wsOn && (
-                <p className="text-muted-foreground text-xs">
-                  Importing from GitHub is turned off for this workspace.
-                </p>
-              )}
-
-              {githubAvailable && (
-                <>
-                  <div className="flex items-center gap-3 text-xs text-foreground-muted">
-                    <div className="h-px flex-1 bg-border" />
-                    <span>or</span>
-                    <div className="h-px flex-1 bg-border" />
-                  </div>
-
-                  <label className="flex flex-col gap-1.5 text-xs font-medium text-foreground">
-                    GitHub link
-                    <input
-                      type="url"
-                      value={githubUrl}
-                      placeholder="https://github.com/…"
-                      onChange={(e) => {
-                        setGithubUrl(e.target.value);
-                        setSource(null);
-                        setError(null);
-                      }}
-                      className="border-input rounded-md border bg-background px-3 py-2 font-mono text-xs text-foreground"
-                    />
-                    <span className="text-muted-foreground font-normal">
-                      A public repo, a folder in one, or a single SKILL.md.
-                    </span>
-                  </label>
-                </>
-              )}
-
-              {error && <ErrorCallout message={error} />}
+              {error && <ErrorCallout message={error} candidatePaths={candidatePaths} />}
 
               <div className="flex justify-end gap-2 pt-1">
                 <Button type="button" variant="outline" size="sm" onClick={handleClose}>
@@ -460,11 +444,7 @@ export function SkillImportDialog({
                   disabled={busy || !effectiveSource}
                   onClick={() => void handleContinue()}
                 >
-                  {busy
-                    ? effectiveSource?.kind === 'github'
-                      ? 'Fetching from GitHub…'
-                      : 'Reading files…'
-                    : 'Continue'}
+                  {busy ? 'Reading files…' : 'Continue'}
                 </Button>
               </div>
             </div>
@@ -477,7 +457,7 @@ export function SkillImportDialog({
             >
               <DialogTitle>Import &quot;{importPreview.suggestedSlug}&quot;</DialogTitle>
               <DialogDescription className="truncate">
-                From {sourceDisplayLabel(effectiveSource, importPreview.sourceUrl)}
+                From {sourceDisplayLabel(effectiveSource)}
               </DialogDescription>
             </DialogHeader>
             <div className="flex min-h-0 flex-1 flex-col gap-4 px-6 pb-5">
@@ -576,7 +556,7 @@ export function SkillImportDialog({
               <DialogDescription>
                 All its files will be replaced with the {reimportPreview.fileCount}{' '}
                 {reimportPreview.fileCount === 1 ? 'file' : 'files'} from{' '}
-                {sourceDisplayLabel(effectiveSource, reimportPreview.sourceUrl)}.
+                {sourceDisplayLabel(effectiveSource)}.
               </DialogDescription>
             </DialogHeader>
             <div className="flex min-h-0 flex-1 flex-col gap-4 px-6 pb-5">

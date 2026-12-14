@@ -4,30 +4,30 @@
  */
 
 import {
+  DEFAULT_SKILL_LIMITS,
+  formatSkillBytes,
+  hasRootOrWrapperSkillMd,
   isAllowedSkillFileName,
-  MAX_FOLDER_UPLOAD_BYTES,
   MAX_FOLDER_WALK_ENTRIES,
-  MAX_SKILL_EXTRA_FILES,
+  type SkillLimits,
   type SkillLocallySkippedFile,
 } from "@switch-console/chat-ui/model/skill-files";
 
 export {
   ALLOWED_SKILL_EXTENSIONLESS_NAMES,
   ALLOWED_SKILL_FILE_EXTENSIONS,
+  DEFAULT_SKILL_LIMITS,
   formatSkillApiError,
   formatSkillBytes,
   getFileExtension,
+  hasRootOrWrapperSkillMd,
   isAllowedSkillFileName,
-  MAX_FOLDER_UPLOAD_BYTES,
+  isExecutableSkillFile,
   MAX_FOLDER_WALK_ENTRIES,
-  MAX_SKILL_BYTES,
-  MAX_SKILL_EXTRA_FILES,
-  MAX_SKILL_TOTAL_BYTES,
-  MAX_ZIP_UPLOAD_BYTES,
   SCRIPT_SKILL_FILE_EXTENSIONS,
-  splitTrustBlockedError,
   utf8ByteLength,
   validateCompanionFilePath,
+  type SkillLimits,
   type SkillLocallySkippedFile,
 } from "@switch-console/chat-ui/model/skill-files";
 
@@ -54,6 +54,7 @@ type WebFolderInput = File | WebFolderPickEntry;
 export function filterWebFolderFiles(
   items: readonly WebFolderInput[],
   explicitFolderName?: string,
+  limits: SkillLimits = DEFAULT_SKILL_LIMITS,
 ): WebFolderFilterResult {
   const entries: WebFolderPickEntry[] = [];
   const skippedFiles: SkillLocallySkippedFile[] = [];
@@ -98,21 +99,23 @@ export function filterWebFolderFiles(
 
     const rel = innerParts.join("/");
     const basename = innerParts[innerParts.length - 1];
-    const isMain = rel.toLowerCase() === "skill.md";
+    const isMain =
+      rel.toLowerCase() === "skill.md" ||
+      (innerParts.length === 2 && innerParts[1].toLowerCase() === "skill.md");
     if (!isMain && !isAllowedSkillFileName(basename)) {
-      skippedFiles.push({ path: rel, reason: "not a text file type skills allow" });
+      skippedFiles.push({ path: rel, reason: "not a text or script file type skills allow" });
       continue;
     }
-    if (!isMain && companionCount >= MAX_SKILL_EXTRA_FILES) {
+    if (!isMain && companionCount >= limits.maxExtraFiles) {
       skippedFiles.push({
         path: rel,
-        reason: `over the ${MAX_SKILL_EXTRA_FILES} companion file limit`,
+        reason: `over the ${limits.maxExtraFiles} companion file limit`,
       });
       continue;
     }
-    if (totalBytes + file.size > MAX_FOLDER_UPLOAD_BYTES) {
+    if (totalBytes + file.size > limits.uploadMaxBytes) {
       throw new Error(
-        "That folder is too big to upload (more than 512 KB of skill files).",
+        `That folder is too big to upload (more than ${formatSkillBytes(limits.uploadMaxBytes)}).`,
       );
     }
     totalBytes += file.size;
@@ -122,7 +125,7 @@ export function filterWebFolderFiles(
     entries.push({ path: rel, file });
   }
 
-  if (entries.length === 0) {
+  if (entries.length === 0 || !hasRootOrWrapperSkillMd(entries.map((e) => e.path))) {
     throw new Error("There's no SKILL.md in that folder.");
   }
 
@@ -172,6 +175,7 @@ function readFileFromEntry(entry: WebkitEntry): Promise<File> {
  */
 export async function readDroppedWebFolder(
   items: DataTransferItemList,
+  limits: SkillLimits = DEFAULT_SKILL_LIMITS,
 ): Promise<WebFolderFilterResult | null> {
   let rootDir: WebkitEntry | null = null;
   for (let i = 0; i < items.length; i += 1) {
@@ -218,7 +222,7 @@ export async function readDroppedWebFolder(
   }
 
   await walk(rootDir, "");
-  const filtered = filterWebFolderFiles(collected, rootDir.name || "imported-skill");
+  const filtered = filterWebFolderFiles(collected, rootDir.name || "imported-skill", limits);
   return {
     ...filtered,
     skippedFiles: [...skippedHidden, ...filtered.skippedFiles],

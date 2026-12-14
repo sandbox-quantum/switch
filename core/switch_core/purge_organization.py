@@ -100,6 +100,7 @@ from switch_core.config import SwitchConfig
 from switch_core.connections.organization_apps import OrganizationApps
 from switch_core.connections.registry import ClientRegistration
 from switch_core.db.engine import (
+    connection_name,
     create_engine_from_config,
     create_session_factory,
     create_unpooled_engine,
@@ -351,7 +352,7 @@ def _print_trust(plan: PurgePlan, trust: TrustErasure) -> None:
             "An earlier run deleted the organization with its Switch Trust "
             "settings, so there is nothing left to send a deletion with. If it "
             "connected a policy, ask Switch Trust to delete these "
-            f"{len(trust.left_by_hand)} session(s):"
+            f"{len(trust.left_by_hand)} room session(s):"
         )
         for session_id in trust.left_by_hand:
             print(f"    - {session_id}")
@@ -368,7 +369,7 @@ def _print_trust(plan: PurgePlan, trust: TrustErasure) -> None:
         )
         print(
             f"  Switch Trust: {trust.deleted + trust.deleted_earlier} of "
-            f"{len(plan.trust_sessions)} session(s) deleted{earlier}."
+            f"{len(plan.trust_sessions)} room session(s) deleted{earlier}."
         )
         for session_id, error in trust.failed:
             print(f"  ERROR: Switch Trust session {session_id}: {error}")
@@ -406,7 +407,7 @@ async def _print_dry_run_elsewhere(
     if trust_configured:
         print(
             "\nSwitch Trust: before anything in Switch is deleted, delete what it "
-            f"holds for {len(plan.trust_sessions)} session(s), with the "
+            f"holds for {len(plan.trust_sessions)} room session(s), with the "
             "organization's own policy settings. If any deletion fails, nothing "
             "in Switch is deleted and the purge exits 1."
         )
@@ -414,7 +415,7 @@ async def _print_dry_run_elsewhere(
         print(
             "\nSwitch Trust: the organization's settings went with it in an "
             "earlier run, so this tool can no longer delete anything there. Of "
-            f"its {len(plan.trust_sessions)} session(s), any an earlier "
+            f"its {len(plan.trust_sessions)} room session(s), any an earlier "
             "run did not delete there will be listed for a person to have "
             "deleted, and the purge exits 4."
         )
@@ -503,7 +504,8 @@ async def _run(config: SwitchConfig, arguments: argparse.Namespace) -> int:
     if arguments.include_default_workspace and not arguments.export:
         print("--include-default-workspace goes with --export only", file=sys.stderr)
         return 2
-    engine = create_engine_from_config(config)
+    process_id = f"organization-purge-{uuid.uuid4().hex[:8]}"
+    engine = create_engine_from_config(config, connection_name(process_id, "pool"))
     try:
         # The service broker finds a workspace's sign-ins through the
         # tenant-isolation policies alone, so on a connection they don't
@@ -523,8 +525,8 @@ async def _run(config: SwitchConfig, arguments: argparse.Namespace) -> int:
     announcer = Announcer(session_factory)
     signals = SignalBus(
         session_factory,
-        lambda: create_unpooled_engine(config),
-        process_id=f"organization-purge-{uuid.uuid4().hex[:8]}",
+        lambda: create_unpooled_engine(config, connection_name(process_id, "signals")),
+        process_id=process_id,
         announcer=announcer,
     )
     await announcer.start()

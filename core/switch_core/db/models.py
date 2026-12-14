@@ -133,9 +133,6 @@ class Organization(Base):
         Text, unique=True, nullable=True
     )
     customer_id: Mapped[str | None] = mapped_column(Text, unique=True, nullable=True)
-    skills_github_import_enabled: Mapped[bool] = mapped_column(
-        Boolean, server_default="true", nullable=False, default=True
-    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
@@ -217,9 +214,6 @@ class Tenant(Base):
     # (`WorkspaceServiceSetting`) is on.
     services_on_by_default: Mapped[bool] = mapped_column(
         Boolean, server_default="true", nullable=False
-    )
-    skills_github_import_enabled: Mapped[bool] = mapped_column(
-        Boolean, server_default="true", nullable=False, default=True
     )
     # Nullable until every process writes it: a release from before
     # organizations creates workspaces without one.
@@ -1630,28 +1624,12 @@ class Skill(TenantScoped, Base):
     __tablename__ = "user_skills"
     __table_args__ = (
         Index("ix_user_skills_tenant_id", "tenant_id"),
-        Index("ix_user_skills_saved_by_agent_id", "saved_by_agent_id"),
-        Index(
-            "uq_user_skills_tenant_owner_template_key",
-            "tenant_id",
-            "owner_id",
-            "template_id",
-            "template_skill_key",
-            unique=True,
-            postgresql_where=text("template_id IS NOT NULL"),
-        ),
         UniqueConstraint("id", "tenant_id", name="uq_user_skills_id_tenant"),
         UniqueConstraint(
             "tenant_id",
             "owner_id",
             "slug",
             name="uq_user_skills_tenant_owner_slug",
-        ),
-        ForeignKeyConstraint(
-            ["tenant_id", "saved_by_agent_id"],
-            ["agents.tenant_id", "agents.id"],
-            name="fk_user_skills_saved_by_agent",
-            ondelete="SET NULL (saved_by_agent_id)",
         ),
     )
 
@@ -1660,20 +1638,10 @@ class Skill(TenantScoped, Base):
     title: Mapped[str] = mapped_column(Text, nullable=False)
     description: Mapped[str] = mapped_column(Text, nullable=False, server_default="")
     owner_id: Mapped[str] = mapped_column(Text, ForeignKey("users.id"), nullable=False)
-    source_url: Mapped[str | None] = mapped_column(Text, nullable=True)
     source_kind: Mapped[str | None] = mapped_column(Text, nullable=True)
     imported_content_sha256: Mapped[str | None] = mapped_column(Text, nullable=True)
     imported_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
-    )
-    trust_status: Mapped[str | None] = mapped_column(Text, nullable=True)
-    trust_note: Mapped[str | None] = mapped_column(Text, nullable=True)
-    saved_by_agent_id: Mapped[str | None] = mapped_column(Text, nullable=True)
-    template_id: Mapped[str | None] = mapped_column(Text, nullable=True)
-    template_skill_key: Mapped[str | None] = mapped_column(Text, nullable=True)
-    template_content_sha256: Mapped[str | None] = mapped_column(Text, nullable=True)
-    template_update_available: Mapped[bool] = mapped_column(
-        Boolean, nullable=False, default=False, server_default=text("false")
     )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
@@ -4091,8 +4059,16 @@ class AgentEventRow(TenantScoped, Base):
     type: Mapped[str] = mapped_column(Text, nullable=False)
     payload: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
     notifiable: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    # `clock_timestamp()`, not `now()`, which is when the transaction began. A
+    # transaction that began earlier can number its event later, so with `now()`
+    # a higher `seq` could be older than a lower one. `expire` deletes by
+    # `created_at` and `check_cursor` takes everything numbered below what it
+    # kept to be gone, so that could delete the higher and keep the lower, and a
+    # resuming reader would skip the lower without being told. The numbering
+    # transaction holds the agent's head row until it commits, so each event is
+    # inserted after every lower one.
     created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.now(), nullable=False
+        DateTime(timezone=True), server_default=func.clock_timestamp(), nullable=False
     )
 
 
@@ -5956,6 +5932,69 @@ class ServiceConnection(TenantScoped, Base):
     method: Mapped[str] = mapped_column(
         Text, nullable=False, server_default=text("'oauth'")
     )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        onupdate=func.now(),
+        nullable=False,
+    )
+
+
+class CustomConnector(TenantScoped, Base):
+    """A remote MCP server someone in a workspace added as a connector of
+    its own, beside the catalog's (`connections/custom.py`).
+
+    `slug` (`custom-` and eight hex digits) is unique across the deployment,
+    so it stands for the connector wherever a catalog slug does: connections,
+    grants and sign-in flows name it in their free-text `service`. `audience`
+    is `personal` (only `owner_id` sees and uses it) or `workspace` (every
+    member, each with their own connection). `url` and `auth_type` are fixed
+    for the connector's life; `header_name` and `header_prefix` are where an
+    `api_key` connector's key goes. `icon` is a small raster image, checked to
+    be what `icon_mime` says, served inline. Goes with the person who added it.
+    """
+
+    __tablename__ = "custom_connectors"
+    __table_args__ = (
+        PrimaryKeyConstraint("tenant_id", "slug"),
+        UniqueConstraint("slug", name="uq_custom_connectors_slug"),
+        CheckConstraint(
+            "audience IN ('personal', 'workspace')",
+            name="ck_custom_connectors_audience",
+        ),
+        CheckConstraint(
+            "auth_type IN ('oauth', 'api_key', 'none')",
+            name="ck_custom_connectors_auth_type",
+        ),
+        CheckConstraint(
+            "(auth_type = 'api_key') = (header_name IS NOT NULL)",
+            name="ck_custom_connectors_header",
+        ),
+        CheckConstraint(
+            "(icon IS NULL) = (icon_mime IS NULL)", name="ck_custom_connectors_icon"
+        ),
+    )
+
+    slug: Mapped[str] = mapped_column(Text, nullable=False)
+    owner_id: Mapped[str] = mapped_column(
+        Text,
+        ForeignKey("users.id", name="fk_custom_connectors_owner", ondelete="CASCADE"),
+        nullable=False,
+    )
+    audience: Mapped[str] = mapped_column(Text, nullable=False)
+    url: Mapped[str] = mapped_column(Text, nullable=False)
+    name: Mapped[str] = mapped_column(Text, nullable=False)
+    description: Mapped[str] = mapped_column(Text, nullable=False)
+    category: Mapped[str | None] = mapped_column(Text, nullable=True)
+    auth_type: Mapped[str] = mapped_column(Text, nullable=False)
+    header_name: Mapped[str | None] = mapped_column(Text, nullable=True)
+    header_prefix: Mapped[str | None] = mapped_column(Text, nullable=True)
+    links: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
+    icon: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
+    icon_mime: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )

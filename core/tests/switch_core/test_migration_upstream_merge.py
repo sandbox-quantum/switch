@@ -139,7 +139,9 @@ _AFTER_SEVENTEENTH = (
     "9d4e7f12b801",  # skills MVP tables
     "bd4f29bd588b",  # Google products take Google Workspace's settings
     "a9c4e1f7b2d3",  # room_agents.settings
-    "c2e4a8b1d903",  # skills phase 2 PR 1 columns and GitHub import switches
+    "b61ac7cab64b",  # agent_events.created_at is when the event was inserted
+    "82b2eb7cd84f",  # custom_connectors
+    "c2e4a8b1d903",  # skills phase 2 PR 1 provenance columns
     "d5f1c3a8e204",  # user_skills.imported_at
     "e7a2b4c9f106",
     "f8b3c5d0a217",  # skills phase 2 PR 2 agent provenance and template columns

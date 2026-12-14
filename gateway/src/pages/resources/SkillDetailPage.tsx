@@ -10,7 +10,6 @@ import {
   DialogContent,
   DialogTitle,
   Divider,
-  Link,
   Stack,
   TextField,
   Typography,
@@ -35,15 +34,23 @@ import SkillFilesEditor, {
   webRowsFromFilesMap,
 } from "./SkillFilesEditor";
 import {
-  MAX_SKILL_BYTES,
   formatSkillApiError,
-  splitTrustBlockedError,
+  formatSkillBytes,
   utf8ByteLength,
 } from "./skillFiles";
+import { useSkillLimits } from "./useSkillLimits";
+
+function filesMapsEqual(a: Record<string, string>, b: Record<string, string>): boolean {
+  const keysA = Object.keys(a);
+  const keysB = Object.keys(b);
+  if (keysA.length !== keysB.length) return false;
+  return keysA.every((k) => Object.prototype.hasOwnProperty.call(b, k) && a[k] === b[k]);
+}
 
 export default function SkillDetailPage() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
+  const limits = useSkillLimits();
   const [skill, setSkill] = useState<SkillDetail | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -89,10 +96,31 @@ export default function SkillDetailPage() {
   const nameError = validateSkillNameInput(slug);
   const descriptionError = validateSkillDescriptionInput(description);
   const mainBytes = utf8ByteLength(content);
-  const mainTooBig = mainBytes > MAX_SKILL_BYTES;
-  const filesHaveErrors = hasWebCompanionFileErrors(fileRows, content);
+  const syncedSkillContent = (() => {
+    if (!skill) return null;
+    let next = skill.content;
+    if (slug.trim()) next = setFrontmatterKeyInPlace(next, "name", slug.trim());
+    if (description.trim()) {
+      next = setFrontmatterKeyInPlace(next, "description", description.trim());
+    }
+    return next;
+  })();
+  const contentUnchanged =
+    skill !== null && (content === skill.content || content === syncedSkillContent);
+  const mainTooBig = !contentUnchanged && mainBytes > limits.maxSkillBytes;
+  const filesHaveErrors = hasWebCompanionFileErrors(fileRows, content, limits, skill?.files);
   const formValid =
     !nameError && !descriptionError && Boolean(content.trim()) && !mainTooBig && !filesHaveErrors;
+  const hasNetChanges =
+    skill !== null &&
+    (title !== skill.title ||
+      slug !== skill.slug ||
+      description !== skill.description ||
+      content !== skill.content ||
+      !filesMapsEqual(webFilesMapFromRows(fileRows), skill.files ?? {}));
+  useEffect(() => {
+    setDirty(hasNetChanges);
+  }, [hasNetChanges]);
 
   const handleSlugChange = (next: string) => {
     setSlug(next);
@@ -136,13 +164,23 @@ export default function SkillDetailPage() {
     setSaved(false);
     setSaving(true);
     try {
-      const updated = await updateSkill(id, {
-        slug: slug.trim(),
-        title: title.trim() || slug.trim(),
-        description: description.trim(),
-        content,
-        files: webFilesMapFromRows(fileRows),
-      });
+      const nextSlug = slug.trim();
+      const nextTitle = title.trim() || nextSlug;
+      const nextDesc = description.trim();
+      const nextFiles = webFilesMapFromRows(fileRows);
+      const patch: {
+        slug?: string;
+        title?: string;
+        description?: string;
+        content?: string;
+        files?: Record<string, string>;
+      } = {};
+      if (!skill || nextSlug !== skill.slug) patch.slug = nextSlug;
+      if (!skill || nextTitle !== skill.title) patch.title = nextTitle;
+      if (!skill || nextDesc !== skill.description) patch.description = nextDesc;
+      if (!contentUnchanged) patch.content = content;
+      if (!skill || !filesMapsEqual(nextFiles, skill.files ?? {})) patch.files = nextFiles;
+      const updated = await updateSkill(id, patch);
       setSkill(updated);
       setTitle(updated.title);
       setSlug(updated.slug);
@@ -257,76 +295,16 @@ export default function SkillDetailPage() {
           }
         />
         <Typography variant="caption" sx={{ color: "text.secondary" }}>
-          Private skill
-          {skill.saved_by_agent_name ? (
-            <>
-              {" "}
-              · Saved by {skill.saved_by_agent_name} · {formatDateTime(skill.updated_at)}
-            </>
-          ) : (
-            <>
-              {" "}
-              · Updated {formatDateTime(skill.updated_at)}
-              {skill.source_url && (
-                <>
-                  {" "}
-                  · Imported from{" "}
-                  <Link href={skill.source_url} target="_blank" rel="noreferrer" underline="hover">
-                    {skill.source_url.replace(/^https?:\/\//, "")}
-                  </Link>
-                  {skill.imported_at ? ` on ${new Date(skill.imported_at).toLocaleDateString()}` : ""}
-                </>
-              )}
-            </>
-          )}
+          Private skill · Updated {formatDateTime(skill.updated_at)}
         </Typography>
       </Box>
 
-      {skill.trust_status === "alerted" && (
-        <Alert severity="warning">
-          <strong>Switch Trust flagged this skill when it was saved.</strong>{" "}
-          {skill.trust_note ? `${skill.trust_note}. ` : ""}It&apos;s saved and agents can use it.
-        </Alert>
-      )}
-      {skill.trust_status === "errored" && (
-        <Box
-          role="status"
-          sx={{
-            border: 1,
-            borderColor: "divider",
-            borderRadius: 1,
-            bgcolor: "action.hover",
-            px: 2,
-            py: 1.25,
-          }}
-        >
-          <Typography variant="body2" sx={{ color: "text.secondary" }}>
-            Switch Trust couldn&apos;t fully check this skill when it was saved. It&apos;s saved as
-            is.
-          </Typography>
-        </Box>
-      )}
-
       <form onSubmit={handleSave}>
         <Stack spacing={2.5}>
-          {saveError && (
-            <Alert severity="error">
-              {(() => {
-                const trust = splitTrustBlockedError(saveError);
-                if (!trust) return saveError;
-                return (
-                  <>
-                    <strong>{trust.headline}</strong>
-                    {trust.body ? (
-                      <Typography variant="body2" sx={{ mt: 0.5 }}>
-                        {trust.body}
-                      </Typography>
-                    ) : null}
-                  </>
-                );
-              })()}
-            </Alert>
+          {skill.delivery_warning && (
+            <Alert severity="warning">{skill.delivery_warning}</Alert>
           )}
+          {saveError && <Alert severity="error">{saveError}</Alert>}
           <Stack direction={{ xs: "column", sm: "row" }} spacing={2}>
             <TextField
               label="Title (optional)"
@@ -366,8 +344,8 @@ export default function SkillDetailPage() {
             error={mainTooBig}
             helperText={
               mainTooBig
-                ? `SKILL.md is ${Math.ceil(mainBytes / 1024)} KB. It can be up to 64 KB: move some detail into another file.`
-                : "Up to 64 KB."
+                ? `SKILL.md is ${formatSkillBytes(mainBytes)}. It can be up to ${formatSkillBytes(limits.maxSkillBytes)}: move some detail into another file.`
+                : `Up to ${formatSkillBytes(limits.maxSkillBytes)}.`
             }
             multiline
             minRows={14}
@@ -378,10 +356,11 @@ export default function SkillDetailPage() {
           <SkillFilesEditor
             rows={fileRows}
             mainContent={content}
+            limits={limits}
+            unchangedFiles={skill.files}
             disabled={saving}
             onChange={(next) => {
               setFileRows(next);
-              setDirty(true);
               setSaved(false);
             }}
           />
@@ -513,7 +492,6 @@ export default function SkillDetailPage() {
             id: skill.id,
             title: skill.title,
             slug: skill.slug,
-            sourceUrl: skill.source_url,
           }}
           onClose={() => setReimportOpen(false)}
           onReimported={() => {

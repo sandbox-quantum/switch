@@ -27,6 +27,7 @@ from switch_core.bridges.agent.app import create_agent_bridge_app
 from switch_core.bridges.agent.dependencies import get_protocol, get_telemetry
 from switch_core.bridges.agent.protocol.event_buffer import EventBuffer
 from switch_core.keys import Keyring
+from switch_core.skill_limits import DEFAULT_SKILL_LIMITS
 from switch_core.telemetry.pseudonyms import Pseudonyms
 from switch_core.telemetry.service import TelemetryService
 from switch_core.telemetry.sink import NullSink
@@ -81,6 +82,7 @@ def _config() -> Any:
         agent_open_limit = 8
         request_max_bytes = 4 * 1024 * 1024
         upload_max_bytes = 64 * 1024 * 1024
+        skill_limits = DEFAULT_SKILL_LIMITS
         keyring = Keyring.parse("test:" + "x" * 40, legacy_secret=None)
         oauth_issuer_url = None
         oauth_audience = None

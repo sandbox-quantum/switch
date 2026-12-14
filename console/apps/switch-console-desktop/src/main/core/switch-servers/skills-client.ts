@@ -1,6 +1,9 @@
-import { readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
-import { MAX_ZIP_UPLOAD_BYTES } from '@switch-console/chat-ui/model/skill-files';
+import {
+  DEFAULT_SKILL_LIMITS,
+  formatSkillBytes,
+  type SkillLimits,
+} from '@switch-console/chat-ui/model/skill-files';
 import type {
   LibrarySkillChanges,
   LibrarySkillDetail,
@@ -12,11 +15,11 @@ import type {
   SkillReimportConfirmation,
   SkillReimportOutcome,
   SkillReimportResult,
-  WorkspaceSkillsSettings,
 } from '@shared/core/switch-servers/skills';
 import type { SwitchServer } from '@shared/core/switch-servers/switch-servers';
 import { gatewayFetch } from './gateway-client';
-import { readSkillFolderSafe } from './skill-folder-reader';
+import { readRegularFileNoFollow, readSkillFolderSafe } from './skill-folder-reader';
+import { confineUserSkillPath } from './skill-fs-picker';
 
 type SkillSummaryJson = {
   id: string;
@@ -27,14 +30,9 @@ type SkillSummaryJson = {
   owner_name?: string | null;
   attached_agents_count?: number;
   file_count?: number;
-  source_url?: string | null;
   source_kind?: string | null;
   imported_at?: string | null;
-  trust_status?: 'clean' | 'alerted' | 'errored' | null;
-  trust_note?: string | null;
-  saved_by_agent_id?: string | null;
-  saved_by_agent_name?: string | null;
-  template_id?: string | null;
+  delivery_warning?: string | null;
   created_at: string;
   updated_at: string;
 };
@@ -51,38 +49,39 @@ type SkillDetailJson = SkillSummaryJson & {
   }[];
 };
 
-type WorkspaceSkillsSettingsJson = {
-  github_import_enabled: boolean;
-  workspace_github_import_enabled: boolean;
-  org_github_import_enabled: boolean;
-  server_flag_enabled: boolean;
-  organization_name?: string | null;
+type SkillLimitsJson = {
+  upload_max_bytes: number;
+  max_skill_bytes: number;
+  max_file_bytes: number;
+  max_total_bytes: number;
+  max_extra_files: number;
+  max_skills_per_agent: number;
 };
 
 type ImportConfirmationJson = {
   requires_confirmation: true;
+  preview_sha256: string;
   slug: string;
   suggested_slug: string;
   existing_skill_id?: string | null;
   title: string;
   description: string;
-  source_url?: string | null;
   source_kind: string;
-  files: { path: string; size_bytes: number }[];
+  files: { path: string; size_bytes: number; runnable?: boolean }[];
   total_size_bytes: number;
   skipped_files?: { path: string; reason: string }[];
 };
 
 type ReimportConfirmationJson = {
   requires_confirmation: true;
+  preview_sha256: string;
   skill_id: string;
   slug: string;
   title: string;
-  source_url?: string | null;
   source_kind: string;
   file_count: number;
   total_size_bytes: number;
-  files: { path: string; size_bytes: number }[];
+  files: { path: string; size_bytes: number; runnable?: boolean }[];
   diff: { changed: number; added: number; removed: number };
   skipped_files?: { path: string; reason: string }[];
   renamed_from?: string | null;
@@ -112,14 +111,9 @@ function mapSummary(r: SkillSummaryJson): LibrarySkillSummary {
     ownerName: r.owner_name ?? null,
     attachedAgentsCount: r.attached_agents_count ?? 0,
     fileCount: r.file_count ?? 1,
-    sourceUrl: r.source_url ?? null,
     sourceKind: r.source_kind ?? null,
     importedAt: r.imported_at ?? null,
-    trustStatus: r.trust_status ?? null,
-    trustNote: r.trust_note ?? null,
-    savedByAgentId: r.saved_by_agent_id ?? null,
-    savedByAgentName: r.saved_by_agent_name ?? null,
-    templateId: r.template_id ?? null,
+    deliveryWarning: r.delivery_warning ?? null,
     createdAt: r.created_at,
     updatedAt: r.updated_at,
   };
@@ -143,14 +137,18 @@ function mapDetail(r: SkillDetailJson): LibrarySkillDetail {
 function mapImportConfirmation(r: ImportConfirmationJson): SkillImportConfirmation {
   return {
     requiresConfirmation: true,
+    previewSha256: r.preview_sha256,
     slug: r.slug,
     suggestedSlug: r.suggested_slug,
     existingSkillId: r.existing_skill_id ?? null,
     title: r.title,
     description: r.description,
-    sourceUrl: r.source_url ?? null,
     sourceKind: r.source_kind,
-    files: r.files.map((f) => ({ path: f.path, sizeBytes: f.size_bytes })),
+    files: r.files.map((f) => ({
+      path: f.path,
+      sizeBytes: f.size_bytes,
+      runnable: f.runnable === true,
+    })),
     totalSizeBytes: r.total_size_bytes,
     skippedFiles: r.skipped_files ?? [],
   };
@@ -159,14 +157,18 @@ function mapImportConfirmation(r: ImportConfirmationJson): SkillImportConfirmati
 function mapReimportConfirmation(r: ReimportConfirmationJson): SkillReimportConfirmation {
   return {
     requiresConfirmation: true,
+    previewSha256: r.preview_sha256,
     skillId: r.skill_id,
     slug: r.slug,
     title: r.title,
-    sourceUrl: r.source_url ?? null,
     sourceKind: r.source_kind,
     fileCount: r.file_count,
     totalSizeBytes: r.total_size_bytes,
-    files: r.files.map((f) => ({ path: f.path, sizeBytes: f.size_bytes })),
+    files: r.files.map((f) => ({
+      path: f.path,
+      sizeBytes: f.size_bytes,
+      runnable: f.runnable === true,
+    })),
     diff: r.diff,
     skippedFiles: r.skipped_files ?? [],
     renamedFrom: r.renamed_from ?? null,
@@ -179,6 +181,23 @@ function mapReimportConfirmation(r: ReimportConfirmationJson): SkillReimportConf
       controllerSupportsSkills: a.controller_supports_skills ?? null,
     })),
   };
+}
+
+export async function fetchSkillLimits(server: SwitchServer): Promise<SkillLimits> {
+  try {
+    const res = await gatewayFetch(server, '/skills/limits', { authenticated: true });
+    const r = (await res.json()) as SkillLimitsJson;
+    return {
+      uploadMaxBytes: r.upload_max_bytes,
+      maxSkillBytes: r.max_skill_bytes,
+      maxFileBytes: r.max_file_bytes,
+      maxTotalBytes: r.max_total_bytes,
+      maxExtraFiles: r.max_extra_files,
+      maxSkillsPerAgent: r.max_skills_per_agent,
+    };
+  } catch {
+    return DEFAULT_SKILL_LIMITS;
+  }
 }
 
 export async function fetchSkills(server: SwitchServer): Promise<LibrarySkillSummary[]> {
@@ -194,20 +213,6 @@ export async function fetchSkill(
     authenticated: true,
   });
   return mapDetail((await res.json()) as SkillDetailJson);
-}
-
-export async function fetchWorkspaceSkillsSettings(
-  server: SwitchServer
-): Promise<WorkspaceSkillsSettings> {
-  const res = await gatewayFetch(server, '/skills/settings', { authenticated: true });
-  const r = (await res.json()) as WorkspaceSkillsSettingsJson;
-  return {
-    githubImportEnabled: r.github_import_enabled,
-    workspaceGithubImportEnabled: r.workspace_github_import_enabled,
-    orgGithubImportEnabled: r.org_github_import_enabled,
-    serverFlagEnabled: r.server_flag_enabled,
-    organizationName: r.organization_name ?? null,
-  };
 }
 
 export async function createSkill(
@@ -257,25 +262,30 @@ export async function deleteSkill(server: SwitchServer, skillId: string): Promis
 }
 
 async function buildImportFormData(
-  source: Exclude<SkillImportSource, { kind: 'github' }>,
-  fields: Record<string, string>
+  source: SkillImportSource,
+  fields: Record<string, string>,
+  limits: SkillLimits
 ): Promise<FormData> {
   const form = new FormData();
   for (const [k, v] of Object.entries(fields)) {
     form.append(k, v);
   }
   if (source.kind === 'zip') {
-    const st = await stat(source.filePath);
-    if (st.size > MAX_ZIP_UPLOAD_BYTES) {
-      throw new Error('That zip is too big to upload (more than 25 MB, or more than 5,000 files).');
-    }
-    const raw = await readFile(source.filePath);
-    const filename = path.basename(source.filePath);
+    const confinedZip = await confineUserSkillPath(source.filePath, {
+      kind: 'zip',
+      allowPickedZip: true,
+    });
+    const tooLargeMessage = `That zip is too big to upload (more than ${formatSkillBytes(limits.uploadMaxBytes)}).`;
+    const raw = await readRegularFileNoFollow(confinedZip, {
+      maxBytes: limits.uploadMaxBytes,
+      tooLargeMessage,
+    });
+    const filename = path.basename(confinedZip);
     form.append('file', new Blob([new Uint8Array(raw)], { type: 'application/zip' }), filename);
     return form;
   }
 
-  const folder = await readSkillFolderSafe(source.dirPath);
+  const folder = await readSkillFolderSafe(source.dirPath, { limits });
   form.append('folder_name', folder.folderName);
   if (folder.skippedFiles.length > 0) {
     form.append('locally_skipped', JSON.stringify(folder.skippedFiles));
@@ -296,33 +306,29 @@ export async function importSkill(
   params: {
     source: SkillImportSource;
     preview?: boolean;
+    confirm?: boolean;
     confirmSkipped?: boolean;
+    previewSha256?: string;
+    limits?: SkillLimits;
   }
 ): Promise<SkillImportOutcome> {
-  let res: Response;
-  if (params.source.kind === 'github') {
-    res = await gatewayFetch(server, '/skills/import', {
-      method: 'POST',
-      authenticated: true,
-      long: true,
-      body: {
-        url: params.source.url,
-        preview: params.preview === true,
-        confirm_skipped: params.confirmSkipped === true,
-      },
-    });
-  } else {
-    const form = await buildImportFormData(params.source, {
+  const limits = params.limits ?? (await fetchSkillLimits(server));
+  const form = await buildImportFormData(
+    params.source,
+    {
       ...(params.preview ? { preview: 'true' } : {}),
+      ...(params.confirm ? { confirm: 'true' } : {}),
       ...(params.confirmSkipped ? { confirm_skipped: 'true' } : {}),
-    });
-    res = await gatewayFetch(server, '/skills/import', {
-      method: 'POST',
-      authenticated: true,
-      long: true,
-      formData: form,
-    });
-  }
+      ...(params.previewSha256 ? { preview_sha256: params.previewSha256 } : {}),
+    },
+    limits
+  );
+  const res = await gatewayFetch(server, '/skills/import', {
+    method: 'POST',
+    authenticated: true,
+    long: true,
+    formData: form,
+  });
   const data = (await res.json()) as ImportConfirmationJson | SkillDetailJson;
   if ('requires_confirmation' in data && data.requires_confirmation) {
     return { kind: 'confirmation', confirmation: mapImportConfirmation(data) };
@@ -336,31 +342,26 @@ export async function reimportSkill(
   params: {
     source: SkillImportSource;
     confirm?: boolean;
+    previewSha256?: string;
+    limits?: SkillLimits;
   }
 ): Promise<SkillReimportOutcome> {
+  const limits = params.limits ?? (await fetchSkillLimits(server));
   const endpoint = `/skills/${encodeURIComponent(skillId)}/reimport`;
-  let res: Response;
-  if (params.source.kind === 'github') {
-    res = await gatewayFetch(server, endpoint, {
-      method: 'POST',
-      authenticated: true,
-      long: true,
-      body: {
-        url: params.source.url,
-        confirm: params.confirm === true,
-      },
-    });
-  } else {
-    const form = await buildImportFormData(params.source, {
+  const form = await buildImportFormData(
+    params.source,
+    {
       confirm: params.confirm ? 'true' : 'false',
-    });
-    res = await gatewayFetch(server, endpoint, {
-      method: 'POST',
-      authenticated: true,
-      long: true,
-      formData: form,
-    });
-  }
+      ...(params.previewSha256 ? { preview_sha256: params.previewSha256 } : {}),
+    },
+    limits
+  );
+  const res = await gatewayFetch(server, endpoint, {
+    method: 'POST',
+    authenticated: true,
+    long: true,
+    formData: form,
+  });
   const data = (await res.json()) as ReimportConfirmationJson | ReimportResultJson;
   if ('requires_confirmation' in data && data.requires_confirmation) {
     return { kind: 'confirmation', confirmation: mapReimportConfirmation(data) };

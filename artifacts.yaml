@@ -301,9 +301,13 @@ contracts:
     # `StartWebFlow`). A client sends it only for an entry whose
     # `connect_levels` the server listed, which a server without it never does.
     #
-    # Revision 16 adds Library skill import/re-import routes, source/trust/
-    # edited_since_import fields on skills, and dedicated workspace/org GitHub
-    # skill-import settings (`SkillsGitHubImportToggleRequest`).
+    # Revision 16 adds custom connectors: inspecting and testing an address
+    # (`AddressBody`, `TestBody`), and adding and changing one (`CreateBody`,
+    # `PatchBody`, with its `Links`).
+    #
+    # Revision 17 adds Library skill import/re-import routes (with preview_sha256
+    # confirmation), configurable skill limits (`GET /skills/limits`), and
+    # source_kind/edited_since_import/delivery_warning fields on skills.
     #
     # Revision 17 adds agent skill provenance & template update fields on skills,
     # template skill preview (`POST /gateway/templates/{template_id}/preview`),

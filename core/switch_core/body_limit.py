@@ -28,18 +28,19 @@ from starlette.datastructures import UploadFile
 from starlette.exceptions import HTTPException
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from switch_core.skill_limits import get_skill_limits
+
 logger = logging.getLogger(__name__)
 
 _UPLOAD_ROUTES = (
     re.compile(r"^/agents/[^/]+/rooms/[^/]+/media$"),
     re.compile(r"^/gateway/chats/[^/]+/attachments$"),
 )
-# Skill import / re-import accept up to a 25 MB zip archive (plus multipart framing).
+# Skill import / re-import accept up to `SkillLimits.upload_max_bytes` (plus multipart framing).
 _SKILL_IMPORT_ROUTES = (
     re.compile(r"^/gateway/skills/import$"),
     re.compile(r"^/gateway/skills/[^/]+/reimport$"),
 )
-SKILL_IMPORT_BODY_MAX_BYTES = 26 * 1024 * 1024
 # Controllers read refusals from the management error envelope; everything
 # else on this app reads FastAPI's `detail`.
 _MANAGEMENT_PREFIX = "/v1/management/"
@@ -89,11 +90,17 @@ def is_skill_import_route(method: str, path: str) -> bool:
 
 class BodyLimit:
     def __init__(
-        self, app: ASGIApp, *, request_max_bytes: int, upload_max_bytes: int
+        self,
+        app: ASGIApp,
+        *,
+        request_max_bytes: int,
+        upload_max_bytes: int,
+        skill_import_max_bytes: int | None = None,
     ) -> None:
         self.app = app
         self._request_max_bytes = request_max_bytes
         self._upload_max_bytes = upload_max_bytes
+        self._skill_import_max_bytes = skill_import_max_bytes
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
@@ -104,7 +111,12 @@ class BodyLimit:
         if is_upload_route(method, path):
             limit = self._upload_max_bytes
         elif is_skill_import_route(method, path):
-            limit = max(self._request_max_bytes, SKILL_IMPORT_BODY_MAX_BYTES)
+            configured = (
+                self._skill_import_max_bytes
+                if self._skill_import_max_bytes is not None
+                else get_skill_limits().import_body_max_bytes
+            )
+            limit = max(self._request_max_bytes, configured)
         else:
             limit = self._request_max_bytes
         declared = _content_length(scope)

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from typing import Any
 
 from sqlalchemy import select
@@ -18,11 +19,14 @@ from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.agent_definition_store import AgentDefinitionStore
 from switch_core.db.stores.agent_store import AgentStore
 from switch_core.db.stores.skill_store import SKILL_MAIN_PATH, SkillStore
+from switch_core.feature_flags import skills_enabled
 from switch_core.skill_validation import (
     extract_frontmatter_description,
+    log_unrenderable_skill_once,
     merge_assignment_skills,
     normalize_skill_file_path,
     render_skill_markdown,
+    render_skill_markdown_cached,
     validate_skill_content,
     validate_skill_description,
     validate_skill_files,
@@ -40,6 +44,7 @@ from switch_core.trust.skills import SkillTrustBlockedError, check_skill_bundle_
 _SKILL_STORE = SkillStore()
 _AGENT_STORE = AgentStore()
 _DEFINITION_STORE = AgentDefinitionStore()
+_logger = logging.getLogger(__name__)
 
 
 async def _load_caller_agent(session: AsyncSession, agent_id: str) -> Agent:
@@ -165,19 +170,37 @@ async def read_skill(name: str, path: str | None = None) -> dict[str, Any]:
             if def_row is not None and isinstance(def_row.definition, dict)
             else []
         )
-        bundles = (await _SKILL_STORE.list_bundles_for_agents(session, [agent_id])).get(
-            agent_id, []
+        # Library skills only when the deployment has skills on; a template's
+        # own skills (switch-buddy's) are read either way.
+        bundles = (
+            (await _SKILL_STORE.list_bundles_for_agents(session, [agent_id])).get(
+                agent_id, []
+            )
+            if skills_enabled(protocol.config.feature_flags)
+            else []
         )
-        wire_attached = [
-            {
-                "name": b.skill.slug,
-                "content": render_skill_markdown(
+        wire_attached: list[dict[str, Any]] = []
+        for b in bundles:
+            try:
+                rendered = render_skill_markdown_cached(
                     b.skill.slug, b.skill.description, b.content
-                ),
-                **({"files": dict(b.files)} if b.files else {}),
-            }
-            for b in bundles
-        ]
+                )
+            except Exception as exc:
+                log_unrenderable_skill_once(
+                    "read_skill",
+                    b.skill.id,
+                    b.skill.slug,
+                    b.skill.updated_at,
+                    exc,
+                )
+                continue
+            wire_attached.append(
+                {
+                    "name": b.skill.slug,
+                    "content": rendered,
+                    **({"files": dict(b.files)} if b.files else {}),
+                }
+            )
         merged = merge_assignment_skills(base_skills, wire_attached)
         for entry in merged:
             if not isinstance(entry, dict) or entry.get("name") != slug:

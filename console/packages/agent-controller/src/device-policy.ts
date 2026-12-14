@@ -276,7 +276,8 @@ export function howToAllow(
   return `Allow it on this device: Switch Console asks, or run \`${controllerCommand()} allow ${shellQuoted(agentId)} ${flag}${dataDirFlag}\`.`;
 }
 
-function shellQuoted(value: string): string {
+/** `value` as one word of a POSIX shell command. */
+export function shellQuoted(value: string): string {
   return `'${value.replaceAll("'", "'\\''")}'`;
 }
 

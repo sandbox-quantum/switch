@@ -49,6 +49,7 @@ def _adapter(connected: set[str] | None = None) -> tuple[MattermostAdapter, list
     adapter._admin_user_id = _SWITCH_ADMIN
     adapter._admin_bot_id = _SWITCH_BOT
     adapter._bridge_bot_ids.add(_SWITCH_BOT)
+    adapter.set_hold_check(lambda: True)
     adapter.set_member_sync_hooks(
         bridged_channels=lambda: connected or set(), request_sync=lambda ids: None
     )

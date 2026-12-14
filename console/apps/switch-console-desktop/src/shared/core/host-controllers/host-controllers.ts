@@ -16,6 +16,8 @@ export type HostControllerEnrollment = {
   workspaceId: string;
   supervision: HostSupervision;
   enrolledAt: string;
+  /** Its data directory on the host, as `~/…` or absolute. */
+  dataDir: string;
 };
 
 export type HostControllerPhase =

@@ -133,7 +133,7 @@ export function kiroKeyTestReadiness(result: {
   if (/service error/i.test(said))
     return readiness(
       'unauthenticated',
-      `Kiro did not take the KIRO_API_KEY it was given (kiro-cli: ${said}). Give it a key from app.kiro.dev (paid Kiro plans only), or run ${KIRO_LOGIN} on this device to sign in.`
+      `Kiro didn't accept the API key it was given (kiro-cli: ${said}). Give it a key from app.kiro.dev (paid Kiro plans only).`
     );
   return readiness(
     'unknown',

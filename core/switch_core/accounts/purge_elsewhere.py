@@ -140,9 +140,9 @@ class PurgeElsewhere:
         )
 
     async def erase_at_trust(self, plan: PurgePlan, request: str) -> TrustErasure:
-        """Have Switch Trust delete every session of the plan (rooms and
-        per-workspace skill sessions), and record it. Call before the purge
-        deletes anything, and go on to delete only when nothing is in `failed`."""
+        """Have Switch Trust delete every room session of the plan, and
+        record it. Call before the purge deletes anything, and go on to
+        delete only when nothing is in `failed`."""
         erasure = TrustErasure(configured=False)
         erased: list[str] = []
         eraser = self.trust
@@ -218,7 +218,7 @@ class PurgeElsewhere:
             return
         logger.warning(
             "Organization %s's Switch Trust settings were deleted with it by an "
-            "earlier run; %d session(s) it may have left at Switch Trust "
+            "earlier run; %d room session(s) it may have left at Switch Trust "
             "can no longer be deleted by the purge",
             plan.organization_id,
             len(erasure.left_by_hand),

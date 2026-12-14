@@ -952,6 +952,32 @@ nothing on an AuthKit sign-in's button: shown as the dashboard's own default. */
 - name: FEATURE_FLAGS_ENABLED
   value: {{ join "," . | quote }}
 {{- end }}
+{{- with .Values.switchCore.skills }}
+{{- if ne (toString .uploadMaxBytes) "" }}
+- name: SKILL_UPLOAD_MAX_BYTES
+  value: {{ include "switch.skillLimitInt" (dict "name" "switchCore.skills.uploadMaxBytes" "value" .uploadMaxBytes "min" 1) | quote }}
+{{- end }}
+{{- if ne (toString .maxSkillBytes) "" }}
+- name: SKILL_MAX_BYTES
+  value: {{ include "switch.skillLimitInt" (dict "name" "switchCore.skills.maxSkillBytes" "value" .maxSkillBytes "min" 1) | quote }}
+{{- end }}
+{{- if ne (toString .maxFileBytes) "" }}
+- name: SKILL_MAX_FILE_BYTES
+  value: {{ include "switch.skillLimitInt" (dict "name" "switchCore.skills.maxFileBytes" "value" .maxFileBytes "min" 1) | quote }}
+{{- end }}
+{{- if ne (toString .maxTotalBytes) "" }}
+- name: SKILL_MAX_TOTAL_BYTES
+  value: {{ include "switch.skillLimitInt" (dict "name" "switchCore.skills.maxTotalBytes" "value" .maxTotalBytes "min" 1) | quote }}
+{{- end }}
+{{- if ne (toString .maxExtraFiles) "" }}
+- name: SKILL_MAX_EXTRA_FILES
+  value: {{ include "switch.skillLimitInt" (dict "name" "switchCore.skills.maxExtraFiles" "value" .maxExtraFiles "min" 0) | quote }}
+{{- end }}
+{{- if ne (toString .maxSkillsPerAgent) "" }}
+- name: SKILL_MAX_PER_AGENT
+  value: {{ include "switch.skillLimitInt" (dict "name" "switchCore.skills.maxSkillsPerAgent" "value" .maxSkillsPerAgent "min" 1) | quote }}
+{{- end }}
+{{- end }}
 {{- with .Values.switchCore.disabledServices }}
 - name: DISABLED_SERVICES
   value: {{ toJson . | quote }}
@@ -1435,4 +1461,42 @@ organizations kept in WorkOS alike.
 - name: WORKOS_CLIENT_ID
   value: {{ . | quote }}
 {{- end }}
+{{- end }}
+
+{{/*
+Validate and render a switchCore.skills.* integer limit without Go float64
+scientific notation. Refuses non-numeric strings (e.g. "10m", "abc"),
+fractional floats, and values below `min`.
+*/}}
+{{- define "switch.skillLimitInt" -}}
+{{- $v := .value -}}
+{{- $name := .name -}}
+{{- $min := int64 .min -}}
+{{- if kindIs "string" $v -}}
+  {{- if not (regexMatch "^[0-9]+$" $v) -}}
+    {{- fail (printf "%s must be a plain integer (got %q)" $name $v) -}}
+  {{- end -}}
+{{- else if not (or (kindIs "int" $v) (kindIs "int64" $v) (kindIs "float64" $v)) -}}
+  {{- fail (printf "%s must be an integer (got %T)" $name $v) -}}
+{{- end -}}
+{{- $n := int64 $v -}}
+{{- if and (kindIs "float64" $v) (ne (float64 $n) $v) -}}
+  {{- fail (printf "%s must be a whole integer (got %v)" $name $v) -}}
+{{- end -}}
+{{- if lt $n $min -}}
+  {{- fail (printf "%s must be at least %d (got %d)" $name $min $n) -}}
+{{- end -}}
+{{- printf "%d" $n -}}
+{{- end }}
+
+{{/*
+Proxy body size (e.g. "26m") derived from switchCore.skills.uploadMaxBytes:
+ceil(uploadMaxBytes / 1 MiB) + 1 MiB for multipart framing.
+*/}}
+{{- define "switch.skillsProxyBodySize" -}}
+{{- $skills := .Values.switchCore.skills | default dict -}}
+{{- $raw := $skills.uploadMaxBytes | default 26214400 -}}
+{{- $bytes := int64 (include "switch.skillLimitInt" (dict "name" "switchCore.skills.uploadMaxBytes" "value" $raw "min" 1)) -}}
+{{- $mib := add (div (add $bytes 1048575) 1048576) 1 -}}
+{{- printf "%dm" $mib -}}
 {{- end }}

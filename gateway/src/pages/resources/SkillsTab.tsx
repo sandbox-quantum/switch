@@ -1,5 +1,5 @@
 import { Upload } from "lucide-react";
-import { Box, Button, Link as MuiLink, Typography } from "@mui/material";
+import { Box, Button, Chip, Link as MuiLink, Stack, Typography } from "@mui/material";
 import { useMemo } from "react";
 import { Link as RouterLink, useNavigate } from "react-router";
 import DataTable, { type TableColumn, TableEmptyState } from "../../components/DataTable";
@@ -37,16 +37,27 @@ export default function SkillsTab({ refreshKey, onImport }: Props) {
         minWidth: 200,
         renderCell: ({ row }) => (
           <Box sx={{ display: "flex", flexDirection: "column", justifyContent: "center", height: "100%", lineHeight: 1.3 }}>
-            <MuiLink
-              component={RouterLink}
-              to={skillPath(row)}
-              underline="hover"
-              color="inherit"
-              sx={{ fontWeight: 500 }}
-              onClick={(e) => e.stopPropagation()}
-            >
-              {row.title}
-            </MuiLink>
+            <Stack direction="row" spacing={1} sx={{ alignItems: "center" }}>
+              <MuiLink
+                component={RouterLink}
+                to={skillPath(row)}
+                underline="hover"
+                color="inherit"
+                sx={{ fontWeight: 500 }}
+                onClick={(e) => e.stopPropagation()}
+              >
+                {row.title}
+              </MuiLink>
+              {row.delivery_warning && (
+                <Chip
+                  label="Header error"
+                  size="small"
+                  color="warning"
+                  variant="outlined"
+                  sx={{ height: 18, fontSize: "0.68rem" }}
+                />
+              )}
+            </Stack>
             <Typography variant="caption" sx={{ ...MONO_SX, color: "text.secondary", display: "block" }}>
               {row.slug}
             </Typography>

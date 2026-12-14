@@ -2,6 +2,8 @@
  * Library skills stored in Switch and attached to managed agents.
  */
 
+export type { SkillLimits } from '@switch-console/chat-ui/model/skill-files';
+
 export type LibrarySkillAttachedAgent = {
   id: string;
   name: string;
@@ -18,14 +20,9 @@ export type LibrarySkillSummary = {
   ownerName: string | null;
   attachedAgentsCount: number;
   fileCount: number;
-  sourceUrl: string | null;
   sourceKind: string | null;
   importedAt: string | null;
-  trustStatus: 'clean' | 'alerted' | 'errored' | null;
-  trustNote: string | null;
-  savedByAgentId: string | null;
-  savedByAgentName: string | null;
-  templateId: string | null;
+  deliveryWarning?: string | null;
   createdAt: string;
   updatedAt: string;
 };
@@ -47,14 +44,6 @@ export type LibrarySkillInput = {
 
 export type LibrarySkillChanges = Partial<LibrarySkillInput>;
 
-export type WorkspaceSkillsSettings = {
-  githubImportEnabled: boolean;
-  workspaceGithubImportEnabled: boolean;
-  orgGithubImportEnabled: boolean;
-  serverFlagEnabled: boolean;
-  organizationName: string | null;
-};
-
 export type SkillImportSkippedFile = {
   path: string;
   reason: string;
@@ -63,6 +52,7 @@ export type SkillImportSkippedFile = {
 export type SkillImportPreviewFile = {
   path: string;
   sizeBytes: number;
+  runnable?: boolean;
 };
 
 export type SkillReimportDiff = {
@@ -73,12 +63,12 @@ export type SkillReimportDiff = {
 
 export type SkillImportConfirmation = {
   requiresConfirmation: true;
+  previewSha256: string;
   slug: string;
   suggestedSlug: string;
   existingSkillId: string | null;
   title: string;
   description: string;
-  sourceUrl: string | null;
   sourceKind: string;
   files: SkillImportPreviewFile[];
   totalSizeBytes: number;
@@ -87,10 +77,10 @@ export type SkillImportConfirmation = {
 
 export type SkillReimportConfirmation = {
   requiresConfirmation: true;
+  previewSha256: string;
   skillId: string;
   slug: string;
   title: string;
-  sourceUrl: string | null;
   sourceKind: string;
   fileCount: number;
   totalSizeBytes: number;
@@ -110,7 +100,6 @@ export type SkillReimportResult = LibrarySkillDetail & {
 };
 
 export type SkillImportSource =
-  | { kind: 'github'; url: string }
   | { kind: 'zip'; filePath: string }
   | { kind: 'folder'; dirPath: string };
 
@@ -121,9 +110,3 @@ export type SkillImportOutcome =
 export type SkillReimportOutcome =
   | { kind: 'confirmation'; confirmation: SkillReimportConfirmation }
   | { kind: 'updated'; result: SkillReimportResult };
-
-export type {
-  TemplateAgentSkillPlan,
-  TemplateSkillPlanRow,
-  TemplateSkillPlanStatus,
-} from '@switch-console/chat-ui/client/templates-client';

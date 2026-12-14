@@ -19,7 +19,7 @@ from datetime import datetime
 from enum import StrEnum
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from switch_core.db.audit_history_ddl import WORKSPACE_DELETED_ACTION
@@ -113,7 +113,6 @@ class AuditAction(StrEnum):
     AGENT_DELETED = "agent.deleted"
     WORKSPACE_SERVICE_ENABLED = "workspace_service.enabled"
     WORKSPACE_SERVICE_DISABLED = "workspace_service.disabled"
-    WORKSPACE_SKILLS_GITHUB_IMPORT_CHANGED = "workspace_skills.github_import_changed"
     SKILL_SAVED_BY_AGENT = "skill.saved_by_agent"
     SKILL_ATTACHED_BY_AGENT = "skill.attached_by_agent"
     SKILL_DETACHED_BY_AGENT = "skill.detached_by_agent"
@@ -245,7 +244,6 @@ class OrganizationAuditAction(StrEnum):
     # act as one of its admins. No longer recorded: kept so the events
     # recorded before can still be read.
     DIRECTORY_SIGN_IN = "organization.directory_sign_in"
-    SKILLS_GITHUB_IMPORT_CHANGED = "organization.skills_github_import_changed"
 
 
 class OrganizationIssueKind(StrEnum):
@@ -452,6 +450,32 @@ async def record_audit_event(
         organization_id=None,
     )
     return event
+
+
+async def seconds_since_last(
+    session: AsyncSession, *, action: AuditAction, target_id: str
+) -> float | None:
+    """How long ago `action` was last recorded on `target_id` in the bound
+    tenant, by the database's clock, or None if it never was.
+
+    Takes a lock on the pair until the caller's transaction ends, so two
+    requests asking at once are answered one after the other and the second
+    sees the event the first recorded."""
+    await session.execute(
+        select(
+            func.pg_advisory_xact_lock(
+                func.hashtextextended(f"{action.value}:{target_id}", 0)
+            )
+        )
+    )
+    seconds = await session.scalar(
+        select(
+            func.extract(
+                "epoch", func.clock_timestamp() - func.max(AuditEvent.occurred_at)
+            )
+        ).where(AuditEvent.action == action.value, AuditEvent.target_id == target_id)
+    )
+    return None if seconds is None else float(seconds)
 
 
 async def record_organization_audit_event(
