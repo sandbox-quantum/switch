@@ -15,7 +15,7 @@ import sys
 from collections import defaultdict
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
 import asyncpg
@@ -23,6 +23,9 @@ import asyncpg
 ORPHANED_TURN_TEXT = (
     "Ended by Switch: the agent's session went away before this turn finished."
 )
+# `answer_approval` checks `_past(expires_at)` before stamping `answered_at = datetime.now(UTC)`,
+# so an answer accepted right at the deadline can be stamped moments after `expires_at`.
+EXPIRY_TOLERANCE = timedelta(seconds=1)
 
 CHECKS: list[tuple[str, Callable[[ActivityHistory], list[str]]]] = []
 
@@ -55,6 +58,7 @@ class ActivityItem:
     text: str
     message_id: str | None
     delivery: str | None
+    occurred_at: datetime
     created_at: datetime
     updated_at: datetime
 
@@ -90,7 +94,7 @@ async def load(connection: asyncpg.Connection, tag: str | None) -> ActivityHisto
             for row in await connection.fetch(
                 "SELECT i.agent_id, i.session_id, i.turn_id, i.item_id, i.kind, "
                 "i.revision, i.status, i.text, i.message_id, i.delivery, "
-                "i.created_at, i.updated_at "
+                "i.occurred_at, i.created_at, i.updated_at "
                 "FROM session_activity_items i "
                 "JOIN agents a ON a.id = i.agent_id "
                 "WHERE $1::text IS NULL OR starts_with(a.name, $1) "
@@ -137,10 +141,12 @@ async def load(connection: asyncpg.Connection, tag: str | None) -> ActivityHisto
 
 
 @checks("steering.order-preserved")
-def steered_no_duplicates(history: ActivityHistory) -> list[str]:
-    """Within a turn, no `message_id` is steered more than once."""
+def steered_order_and_no_duplicates(history: ActivityHistory) -> list[str]:
+    """Within a turn, steered messages have no duplicate `message_id` and keep
+    non-decreasing `occurred_at` in `created_at` arrival order."""
     found = []
     seen: dict[tuple[str, str, str], set[str]] = defaultdict(set)
+    last_occurred: dict[tuple[str, str, str], tuple[str, datetime]] = {}
     for item in history.items:
         if (
             item.kind == "user-message"
@@ -155,24 +161,14 @@ def steered_no_duplicates(history: ActivityHistory) -> list[str]:
                 )
             else:
                 seen[key].add(item.message_id)
-    return found
-
-
-@checks("session.item-revision-monotonic")
-def item_revision_well_formed(history: ActivityHistory) -> list[str]:
-    """Every stored item has a non-negative revision and `updated_at >= created_at`."""
-    found = []
-    for item in history.items:
-        if item.revision < 0:
-            found.append(
-                f"item {item.item_id} of turn {item.turn_id}: negative revision "
-                f"{item.revision}"
-            )
-        if item.updated_at < item.created_at:
-            found.append(
-                f"item {item.item_id} of turn {item.turn_id}: updated_at "
-                f"({item.updated_at}) precedes created_at ({item.created_at})"
-            )
+            prev = last_occurred.get(key)
+            if prev is not None and item.occurred_at < prev[1]:
+                found.append(
+                    f"turn {item.turn_id} of agent {item.agent_id}: steered "
+                    f"message {item.message_id} ({item.occurred_at}) arrived "
+                    f"out of order after {prev[0]} ({prev[1]})"
+                )
+            last_occurred[key] = (item.message_id, item.occurred_at)
     return found
 
 
@@ -228,7 +224,7 @@ def approval_settlement_consistent(history: ActivityHistory) -> list[str]:
             if (
                 req.expires_at is not None
                 and req.answered_at is not None
-                and req.answered_at > req.expires_at
+                and req.answered_at > req.expires_at + EXPIRY_TOLERANCE
             ):
                 found.append(
                     f"request {req.request_id}: answered after expires_at "

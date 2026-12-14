@@ -19,10 +19,8 @@ async function statusOf(call: () => Promise<unknown>): Promise<[number, string]>
  *
  * @property steering.capability-respected
  * @property steering.order-preserved
- * @property steering.turn-end-race-no-loss
  * @property steering.work-markers-cleared
  * @property session.item-revision-monotonic
- * @property session.turn-ended-terminal
  * @property session.contract-strict-no-provider-leak
  * @property session.approval-authz
  * @property session.approval-single-settlement

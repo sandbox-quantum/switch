@@ -417,6 +417,15 @@ module mutant_steer_without_capability {
   ).* from "./steering"
 }
 
+module mutant_steer_with_open_approval {
+  import steering(
+    TURNS = Set(1), MESSAGES = Set(1, 2), ITEMS = Set(1),
+    APPROVALS = Set(1), ACTORS = Set(1), ALLOWED = Set(1),
+    CAN_STEER = true, QUIET_BOUND = 2, APPROVAL_TTL = 2,
+    MAX_REV = 1, MAX_CLOCK = 2, BUGS = Set("steer-with-open-approval")
+  ).* from "./steering"
+}
+
 module mutant_duplicate_steer {
   import steering(
     TURNS = Set(1), MESSAGES = Set(1, 2), ITEMS = Set(1),

@@ -224,9 +224,14 @@ def test_clean_session_activity_history_passes(postgres_schema: str) -> None:
             "FROM session_activity_items WHERE item_id = 'msg-1' LIMIT 1",
         ),
         (
-            "session.item-revision-monotonic",
-            "UPDATE session_activity_items SET updated_at = created_at - interval '1 minute' "
-            "WHERE item_id = 'msg-1'",
+            "steering.order-preserved",
+            "INSERT INTO session_activity_items "
+            "(tenant_id, agent_id, session_id, turn_id, item_id, kind, subagent, "
+            "revision, status, title, text, message_id, delivery, occurred_at, created_at) "
+            "SELECT tenant_id, agent_id, session_id, turn_id, 'msg-2', kind, "
+            "subagent, revision, status, title, text, 'm-steer-0', delivery, "
+            "occurred_at - interval '1 minute', created_at + interval '1 second' "
+            "FROM session_activity_items WHERE item_id = 'msg-1' LIMIT 1",
         ),
         (
             "session.orphaned-turn-reaped-only-offline",

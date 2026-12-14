@@ -13,65 +13,66 @@ from switch_core.sessions.contract import (
     parse_host_event,
 )
 
+_KNOWN_KEYS = frozenset(
+    {
+        "contractVersion",
+        "eventId",
+        "sessionId",
+        "epoch",
+        "hostSequence",
+        "occurredAt",
+        "body",
+        "type",
+        "turnId",
+        "status",
+        "commandId",
+        "item",
+        "itemId",
+        "revision",
+        "kind",
+        "subagent",
+        "title",
+        "text",
+        "attachments",
+        "origin",
+        "delivery",
+        "usage",
+        "errorKind",
+    }
+)
+
 _EXTRA_KEY = st.text(
     alphabet=st.characters(categories=("Ll", "Lu", "Nd"), include_characters="_"),
     min_size=1,
     max_size=24,
-).filter(
-    lambda k: (
-        k
-        not in {
-            "v",
-            "eventId",
-            "sessionId",
-            "epoch",
-            "seq",
-            "ts",
-            "body",
-            "type",
-            "turnId",
-            "itemId",
-            "revision",
-            "kind",
-            "subagent",
-            "status",
-            "title",
-            "text",
-            "attachments",
-            "origin",
-            "delivery",
-            "commandId",
-            "usage",
-            "errorKind",
-        }
-    )
-)
+).filter(lambda k: k not in _KNOWN_KEYS)
 
 
 def _base_turn_event() -> dict[str, object]:
     return {
-        "v": 1,
-        "eventId": "ev-1",
-        "sessionId": "sess-1",
-        "epoch": 1,
-        "seq": 1,
-        "ts": "2026-01-01T00:00:00Z",
+        "contractVersion": 1,
+        "eventId": "event-1",
+        "sessionId": "session-1",
+        "epoch": "epoch-1",
+        "hostSequence": 1,
+        "occurredAt": "2026-01-01T00:00:00Z",
         "body": {
             "type": "turn.upsert",
             "turnId": "turn-1",
             "status": "running",
+            "commandId": "cmd-1",
         },
     }
 
 
 def _base_item_event() -> dict[str, object]:
     return {
-        "v": 1,
-        "eventId": "ev-2",
-        "sessionId": "sess-1",
-        "epoch": 1,
-        "seq": 2,
-        "ts": "2026-01-01T00:00:00Z",
+        "contractVersion": 1,
+        "eventId": "event-2",
+        "sessionId": "session-1",
+        "epoch": "epoch-1",
+        "hostSequence": 2,
+        "occurredAt": "2026-01-01T00:00:00Z",
         "body": {
             "type": "item.upsert",
             "item": {
@@ -90,6 +91,12 @@ def _base_item_event() -> dict[str, object]:
     }
 
 
+def test_base_frames_are_valid_before_mutation() -> None:
+    """Guard against vacuous rejection tests: both base frames must validate."""
+    assert parse_host_event(_base_turn_event()).event_id == "event-1"
+    assert parse_host_event(_base_item_event()).event_id == "event-2"
+
+
 @pytest.mark.property("session.contract-strict-no-provider-leak")
 @given(
     extra_key=_EXTRA_KEY,
@@ -101,22 +108,26 @@ def test_unknown_provider_keys_are_always_rejected(
 ) -> None:
     if where == "envelope":
         payload = _base_turn_event()
+        parse_host_event(payload)
         payload[extra_key] = extra_val
     elif where == "turn_body":
         payload = _base_turn_event()
+        parse_host_event(payload)
         body = dict(payload["body"])  # type: ignore[arg-type]
         body[extra_key] = extra_val
         payload["body"] = body
     else:
         payload = _base_item_event()
+        parse_host_event(payload)
         body = dict(payload["body"])  # type: ignore[arg-type]
         item = dict(body["item"])
         item[extra_key] = extra_val
         body["item"] = item
         payload["body"] = body
 
-    with pytest.raises(ValidationError):
+    with pytest.raises(ValidationError) as exc_info:
         parse_host_event(payload)
+    assert any(err["type"] == "extra_forbidden" for err in exc_info.value.errors())
 
 
 @pytest.mark.property("session.contract-strict-no-provider-leak")
@@ -125,6 +136,7 @@ def test_payloads_exceeding_max_event_bytes_are_always_rejected(
     extra_bytes: int,
 ) -> None:
     payload = _base_item_event()
+    parse_host_event(payload)
     body = dict(payload["body"])  # type: ignore[arg-type]
     item = dict(body["item"])
     item["text"] = "x" * (MAX_EVENT_BYTES + extra_bytes)

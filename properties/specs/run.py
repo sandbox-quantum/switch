@@ -139,6 +139,7 @@ MUTANTS = [
     ("mutant_fail_bind_keeps_pool", "ClaimSettles"),
     ("mutant_deleted_box_never_named", "ClaimSettles"),
     ("mutant_steer_without_capability", "CapabilityRespected"),
+    ("mutant_steer_with_open_approval", "CapabilityRespected"),
     ("mutant_duplicate_steer", "OrderPreserved"),
     ("mutant_reverse_steer_order", "OrderPreserved"),
     ("mutant_drop_on_turn_end_race", "TurnEndRaceNoLoss"),

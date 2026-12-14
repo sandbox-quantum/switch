@@ -16,6 +16,7 @@ from sqlalchemy import insert, text, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
 
+import switch_core.box_cluster as box_cluster_mod
 from switch_core.addressing import AddressingPolicy, owner_only_policy
 from switch_core.db.models import (
     TENANT_ZERO_ID,
@@ -59,7 +60,7 @@ def _session_factory(url: str) -> tuple[Any, async_sessionmaker[AsyncSession]]:
 async def _seed_agent_and_room(
     factory: async_sessionmaker[AsyncSession],
     *,
-    policy: AddressingPolicy | None = None,
+    policy: AddressingPolicy | None,
 ) -> tuple[str, str, str, str]:
     """Create owner, stranger, agent, and room; return (agent_id, room_id, owner_id, stranger_id)."""
     suffix = uuid.uuid4().hex[:8]
@@ -159,7 +160,9 @@ def test_steered_order_capability_and_work_markers(
         engine, factory = _session_factory(postgres_schema)
         try:
             with tenant_scope(TENANT_ZERO_ID):
-                agent_id, room_id, _, _ = await _seed_agent_and_room(factory)
+                agent_id, room_id, _, _ = await _seed_agent_and_room(
+                    factory, policy=None
+                )
                 service = AgentSessionActivityService(factory, None)
                 session_id = f"sess-{uuid.uuid4().hex[:6]}"
                 turn_id = f"turn-{uuid.uuid4().hex[:6]}"
@@ -293,7 +296,7 @@ def test_item_revision_monotonic_and_turn_ended_terminal(
     terminal: str,
 ) -> None:
     with pytest.MonkeyPatch.context() as mp:
-        mp.setenv("SWITCH_BOX_CLUSTER", "1")
+        mp.setattr(box_cluster_mod, "_process_on", True)
         _run_async(_run_revision_and_terminal(postgres_schema, revisions, terminal))
 
 
@@ -305,7 +308,7 @@ async def _run_revision_and_terminal(
     engine, factory = _session_factory(postgres_schema)
     try:
         with tenant_scope(TENANT_ZERO_ID):
-            agent_id, room_id, _, _ = await _seed_agent_and_room(factory)
+            agent_id, room_id, _, _ = await _seed_agent_and_room(factory, policy=None)
             service = AgentSessionActivityService(factory, None)
             session_id = f"sess-{uuid.uuid4().hex[:6]}"
             turn_id = f"turn-{uuid.uuid4().hex[:6]}"
@@ -407,7 +410,9 @@ def test_orphaned_turn_reaped_only_when_offline_and_quiet(
         engine, factory = _session_factory(postgres_schema)
         try:
             with tenant_scope(TENANT_ZERO_ID):
-                agent_id, room_id, _, _ = await _seed_agent_and_room(factory)
+                agent_id, room_id, _, _ = await _seed_agent_and_room(
+                    factory, policy=None
+                )
                 service = AgentSessionActivityService(factory, None)
                 session_id = f"sess-{uuid.uuid4().hex[:6]}"
                 turn_id = f"turn-{uuid.uuid4().hex[:6]}"

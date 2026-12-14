@@ -34,7 +34,9 @@ properties:
     spec: steering.qnt::TurnEndRaceNoLoss
     levels: [model, code, system]
     owner: platform
-    status: checked
+    status: proposed
+    gaps:
+      system: requires driving a real session host through a concurrent turn-end and steer race
   - id: steering.work-markers-cleared
     title: Steered work markers clear on every terminal turn outcome
     statement: >
@@ -71,7 +73,9 @@ properties:
     spec: steering.qnt::TurnEndedTerminal
     levels: [model, code, system]
     owner: platform
-    status: checked
+    status: proposed
+    gaps:
+      system: terminal turn fencing in report_item is enabled only on a box-cluster deployment, not the ephemeral fast lane
   - id: session.orphaned-turn-reaped-only-offline
     title: Orphaned turns are reaped only when offline and past the quiet bound
     statement: >

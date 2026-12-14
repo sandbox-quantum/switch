@@ -29,6 +29,7 @@ module steering {
     turn: int,      // 0 when not attached to a turn
     delivery: str,  // "" | "steered" | "queued"
     arrival: int,
+    steered_with_open_approval: bool,
   }
 
   type Approval = {
@@ -82,7 +83,13 @@ module steering {
   }
 
   pure val EMPTY_ITEM: ItemState = { rev: 0, regressed: false }
-  pure val EMPTY_MSG: MsgState = { state: "unsent", turn: 0, delivery: "", arrival: 0 }
+  pure val EMPTY_MSG: MsgState = {
+    state: "unsent",
+    turn: 0,
+    delivery: "",
+    arrival: 0,
+    steered_with_open_approval: false,
+  }
   pure val EMPTY_APPROVAL: Approval = {
     turn: 0,
     state: "none",
@@ -132,6 +139,7 @@ module steering {
           turn: t,
           delivery: msg.delivery,
           arrival: if (msg.arrival > 0) msg.arrival else s.next_arrival,
+          steered_with_open_approval: msg.steered_with_open_approval,
         }),
         next_arrival: if (msg.arrival > 0) s.next_arrival else s.next_arrival + 1,
       },
@@ -145,7 +153,7 @@ module steering {
     val msg = s.messages.get(m)
     val open_req = has_open_approval(s, t)
     val may_steer =
-      (s.can_steer and not(open_req))
+      (s.can_steer and (not(open_req) or BUGS.contains("steer-with-open-approval")))
         or BUGS.contains("steer-without-capability")
     val already = turn.steered.indices().exists(i => turn.steered.nth(i) == m)
     val next_steered =
@@ -171,6 +179,7 @@ module steering {
             turn: t,
             delivery: "steered",
             arrival: s.next_arrival,
+            steered_with_open_approval: open_req,
           }),
           next_arrival: s.next_arrival + 1,
         }
@@ -181,6 +190,7 @@ module steering {
             turn: 0,
             delivery: "queued",
             arrival: s.next_arrival,
+            steered_with_open_approval: false,
           }),
           next_arrival: s.next_arrival + 1,
         },
@@ -203,6 +213,7 @@ module steering {
             turn: 0,
             delivery: "",
             arrival: s.next_arrival,
+            steered_with_open_approval: false,
           }),
           next_arrival: s.next_arrival + 1,
         }
@@ -217,6 +228,7 @@ module steering {
             turn: t,
             delivery: "steered",
             arrival: s.next_arrival,
+            steered_with_open_approval: false,
           }),
           next_arrival: s.next_arrival + 1,
         }
@@ -227,6 +239,7 @@ module steering {
             turn: 0,
             delivery: "queued",
             arrival: s.next_arrival,
+            steered_with_open_approval: false,
           }),
           next_arrival: s.next_arrival + 1,
         },
@@ -422,9 +435,12 @@ module steering {
   }
 
   /// @property steering.capability-respected
-  /// No message is delivered as "steered" unless the host supports steering.
+  /// No message is delivered as "steered" unless the host supports steering
+  /// and the turn has no open approval request.
   val CapabilityRespected = MESSAGES.forall(m =>
-    s.messages.get(m).delivery == "steered" implies s.can_steer)
+    s.messages.get(m).delivery == "steered" implies (
+      s.can_steer and not(s.messages.get(m).steered_with_open_approval)
+    ))
 
   /// @property steering.order-preserved
   /// Every turn's steered messages are strictly increasing in arrival order
