@@ -1208,6 +1208,20 @@ class PlatformAdapter(ABC):
     def adapter_state(self) -> Mapping[str, object]:
         return self._adapter_state
 
+    def observe_adapter_state(self, state: Mapping[str, object] | None) -> None:
+        """The bridge's stored state as a request just read it with the row.
+
+        Only the copy that listens saves the state, and a quiet copy is
+        handed it once, at start: this is how a quiet copy catches up, so
+        what it answers from the state (`attention`) is what the listening
+        copy would say. It only replaces what the quiet copy remembers;
+        nothing is saved. The listening copy ignores it: the row holds what
+        that copy saved, and its memory is never behind the row.
+        """
+        if self._listening:
+            return
+        self._adapter_state = dict(state or {})
+
     def set_adapter_state_persister(
         self, persist: Callable[[dict[str, object]], Awaitable[None]]
     ) -> None:

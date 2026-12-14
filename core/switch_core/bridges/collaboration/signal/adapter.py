@@ -490,10 +490,16 @@ class SignalAdapter(PlatformAdapter):
     async def attention(self) -> str | None:
         found = [
             self._attentions[kind]
-            for kind in ("pre_v5", "no_daemon", "link_again", "captcha", "confirm")
+            for kind in ("pre_v5", "no_daemon", "link_again", "captcha")
             if kind in self._attentions
         ]
-        overdue = self._confirmation_overdue()
+        awaited = self._awaited_confirmation()
+        if awaited is not None:
+            found.append(
+                f"Confirm this Signal account from its phone: send "
+                f"{awaited['code']} to Note to Self in Signal."
+            )
+        overdue = self._confirmation_overdue(awaited)
         if (
             "link_again" not in self._attentions
             and overdue is None
@@ -513,7 +519,8 @@ class SignalAdapter(PlatformAdapter):
         again."""
         if "link_again" in self._attentions:
             return "link_again"
-        if self._confirmation_overdue() is None and await self._server_lost_account():
+        overdue = self._confirmation_overdue(self._awaited_confirmation())
+        if overdue is None and await self._server_lost_account():
             return "link_again"
         return None
 
@@ -754,10 +761,7 @@ class SignalAdapter(PlatformAdapter):
             and stored.get("account") == self._aci
             and isinstance(stored.get("code"), str)
         ):
-            if stored.get("confirmed_at"):
-                self._confirmed = True
-                return
-            self._ask_for(str(stored["code"]))
+            self._confirmed = bool(stored.get("confirmed_at"))
             return
         code = f"{secrets.randbelow(1_000_000):06d}"
         await self._save_state(
@@ -768,24 +772,31 @@ class SignalAdapter(PlatformAdapter):
                 "confirmed_at": None,
             }
         )
-        self._ask_for(code)
 
-    def _ask_for(self, code: str) -> None:
-        self._confirmed = False
-        self._attentions["confirm"] = (
-            f"Confirm this Signal account from its phone: send {code} to Note "
-            "to Self in Signal."
-        )
-
-    def _confirmation_overdue(self) -> str | None:
-        if self._confirmed or not self._config.shared:
+    def _awaited_confirmation(self) -> Mapping[str, object] | None:
+        """The stored confirmation this account still waits on: a code the
+        phone hasn't sent yet. None once it has, before a code is made, and
+        for a connection from an earlier release, which waits on something
+        else. Read from `adapter_state`, never this copy's memory, so a
+        quiet copy handed the stored state (`observe_adapter_state`) says
+        what the listening copy says."""
+        if self._config.pre_v5 or self._aci is None:
             return None
         stored = self.adapter_state.get("confirmation")
-        if not isinstance(stored, Mapping) or stored.get("confirmed_at"):
+        if (
+            not isinstance(stored, Mapping)
+            or stored.get("account") != self._aci
+            or not isinstance(stored.get("code"), str)
+            or stored.get("confirmed_at")
+        ):
             return None
-        issued = stored.get("issued_at")
+        return stored
+
+    def _confirmation_overdue(self, awaited: Mapping[str, object] | None) -> str | None:
+        if awaited is None or not self._config.shared:
+            return None
         try:
-            issued_at = datetime.fromisoformat(str(issued))
+            issued_at = datetime.fromisoformat(str(awaited.get("issued_at")))
         except ValueError:
             return None
         if datetime.now(UTC) - issued_at < CONFIRMATION_DEADLINE:
@@ -815,7 +826,6 @@ class SignalAdapter(PlatformAdapter):
             confirmation={**stored, "confirmed_at": datetime.now(UTC).isoformat()}
         )
         self._confirmed = True
-        self._attentions.pop("confirm", None)
         logger.info("Signal account %s confirmed from its phone", self._aci)
         self._schedule_sweep()
 

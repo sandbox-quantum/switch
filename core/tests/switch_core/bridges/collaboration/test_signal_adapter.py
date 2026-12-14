@@ -10,6 +10,7 @@ import logging
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -54,6 +55,7 @@ from switch_core.bridges.collaboration.signal.sends import (
     SignalThrottled,
 )
 from switch_core.db.models import ApprovalRequest
+from switch_core.gateway.collaborations import _attention, _attention_action
 from switch_core.outbound import OutboundPolicy
 from switch_core.session_activity.cards import approval_request
 from switch_core.sessions.contract import DecidedBy
@@ -1365,6 +1367,95 @@ class TestCards:
         holder.fake.deliver(ACCOUNT, holder.fake.message(STRANGER, None, pollVote=vote))
         await until(lambda: holder.interactions)
         assert holder.interactions[0].value == "ptok"
+
+
+class _OneBridge:
+    """The lifecycle as the gateway asks it, running one bridge's adapter."""
+
+    def __init__(self, adapter: SignalAdapter) -> None:
+        self._adapter = adapter
+
+    def get_adapter(self, bridge_id: str) -> SignalAdapter:
+        return self._adapter
+
+
+class TestQuietCopy:
+    """The gateway asks whichever process serves the request, which may run
+    the bridge quietly: what it says is read from the row, as the holder
+    last saved it."""
+
+    async def test_a_quiet_copy_says_what_the_holder_says(
+        self, running: Open, fake: FakeSignalCli
+    ) -> None:
+        quiet = await running(config=shared_config(), state={}, listening=False)
+        holder = await running(config=shared_config(), state={})
+        row = SimpleNamespace(id="bridge-1", adapter_state=holder.saved[-1])
+        confirmation = holder.saved[-1]["confirmation"]
+        assert isinstance(confirmation, dict)
+        code = confirmation["code"]
+
+        note = await _attention(row, _OneBridge(quiet.adapter))  # type: ignore[arg-type]
+        assert note == await holder.adapter.attention()
+        assert note == (
+            f"Confirm this Signal account from its phone: send {code} to Note to "
+            "Self in Signal."
+        )
+
+        fake.deliver(ACCOUNT, fake.note_to_self(ACCOUNT, code))
+        await until(lambda: holder.adapter._confirmed)
+        unconfirmed_row = row
+        row = SimpleNamespace(id="bridge-1", adapter_state=holder.saved[-1])
+        assert await _attention(row, _OneBridge(quiet.adapter)) is None  # type: ignore[arg-type]
+
+        # The holder's own memory is what the row was saved from: an older
+        # row read by a slow request never takes it back.
+        assert (
+            await _attention(unconfirmed_row, _OneBridge(holder.adapter))  # type: ignore[arg-type]
+            is None
+        )
+        assert holder.adapter._confirmed
+        await quiet.adapter.stop()
+        assert quiet.saved == []
+
+    async def test_a_quiet_copy_started_unconfirmed_is_not_overdue_once_confirmed(
+        self, running: Open, fake: FakeSignalCli
+    ) -> None:
+        issued = (datetime.now(UTC) - timedelta(hours=25)).isoformat()
+        unconfirmed: dict[str, object] = {
+            "confirmation": {
+                "code": "654321",
+                "account": ACCOUNT,
+                "issued_at": issued,
+                "confirmed_at": None,
+            }
+        }
+        lost = False
+
+        async def relink_needed(tenant_id: str, aci: str) -> bool:
+            return lost
+
+        quiet = await running(
+            config=shared_config(), state=unconfirmed, listening=False
+        )
+        quiet.adapter.set_tenant_id("t-1")
+        quiet.adapter.set_relink_check(relink_needed)
+        holder = await running(config=shared_config(), state=unconfirmed)
+        fake.deliver(ACCOUNT, fake.note_to_self(ACCOUNT, "654321"))
+        await until(lambda: holder.adapter._confirmed)
+        row = SimpleNamespace(id="bridge-1", adapter_state=holder.saved[-1])
+        lifecycle = _OneBridge(quiet.adapter)
+
+        assert await _attention(row, lifecycle) is None  # type: ignore[arg-type]
+        assert await _attention_action(row, lifecycle) is None  # type: ignore[arg-type]
+
+        lost = True
+        quiet.adapter._relink_asked_at = None
+        assert await _attention_action(row, lifecycle) == "link_again"  # type: ignore[arg-type]
+        note = await _attention(row, lifecycle)  # type: ignore[arg-type]
+        assert note is not None and "Link it again from its phone" in note
+        assert "within a day" not in note
+        await quiet.adapter.stop()
+        assert quiet.saved == []
 
 
 class TestPeopleAndChannels:
