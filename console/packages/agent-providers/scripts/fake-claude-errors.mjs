@@ -227,7 +227,7 @@ function argValue(name) {
 const sessionId = argValue('--session-id') ?? argValue('--resume') ?? randomUUID();
 const cwd = process.cwd();
 let initSent = false;
-let costSoFar = 0;
+const costSoFar = 0;
 
 function sendInit() {
   write({

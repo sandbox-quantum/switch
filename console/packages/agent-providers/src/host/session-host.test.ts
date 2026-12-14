@@ -1955,6 +1955,19 @@ it('tells the room a failed turn with nothing to show failed, and why', async ()
   });
 });
 
+it('does not blame the provider for the host’s own failure', async () => {
+  const reply = vi.fn(async (_reply: RoomReply) => {});
+  const { host, adapter } = await startReplying(reply);
+  vi.mocked(adapter.sendTurn).mockRejectedValueOnce(
+    new Error('connect ECONNREFUSED 127.0.0.1:8000')
+  );
+  await host.command(roomMessage('local', null));
+  await until(() => expect(reply).toHaveBeenCalledOnce());
+  expect(reply.mock.calls[0]![0].body).toBe(
+    'I finished without replying. The turn failed:\n> Error: connect ECONNREFUSED 127.0.0.1:8000'
+  );
+});
+
 it('tells the room a turn that never reached the provider failed', async () => {
   const reply = vi.fn(async (_reply: RoomReply) => {});
   const { host, adapter } = await startReplying(reply);

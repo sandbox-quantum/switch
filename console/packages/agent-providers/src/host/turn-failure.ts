@@ -370,14 +370,19 @@ export function explainTurnFailure(input: {
   const text = input.message?.trim() ?? '';
   const error = readProviderError(text);
   const pattern = patternOf(error, input.errorKind, input.usageLimit);
-  if (pattern === null)
-    return { pattern: null, headline: null, providerMessage: null, raw: text || null };
+  if (pattern === null) return unexplainedFailure(text);
   return {
     pattern,
     headline: headlineFor(pattern, input.provider, text, input.usageLimit),
     providerMessage: error.message.trim() || null,
     raw: error.exact ? null : text,
   };
+}
+
+/** A failure shown as it came, with no headline: one that did not come from the provider. */
+export function unexplainedFailure(message: string | null): TurnFailure {
+  const text = message?.trim() ?? '';
+  return { pattern: null, headline: null, providerMessage: null, raw: text || null };
 }
 
 /**

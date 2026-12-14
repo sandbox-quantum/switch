@@ -42,6 +42,7 @@ import { TURN_ERROR_KINDS, type TurnErrorKind, turnErrorKind } from './turn-erro
 import {
   cap,
   explainTurnFailure,
+  unexplainedFailure,
   failureDetails,
   rawError,
   type TurnFailure,
@@ -1581,7 +1582,9 @@ export class HostedSession {
         code: 'TURN_FAILED',
         message: String(error),
       });
-      await this.replyIfUnposted(command.commandId, 'error', String(error), null, null);
+      // The host's own failure (staging attachments, starting the turn), not
+      // an answer from the provider: shown as it came, never explained as one.
+      await this.replyIfUnposted(command.commandId, 'error', String(error), null, null, 'host');
       this.activeTurn = null;
       void this.runNext().catch((error: unknown) => this.fail(error));
     }
@@ -1731,7 +1734,8 @@ export class HostedSession {
     outcome: TurnOutcome,
     detail: string | null,
     usageLimit: UsageLimit | null,
-    errorKind: TurnErrorKind | null
+    errorKind: TurnErrorKind | null,
+    source: 'provider' | 'host'
   ): Promise<void> {
     const posted = this.postedTurns.delete(turnId);
     const acted = this.actedTurns.delete(turnId);
@@ -1748,7 +1752,10 @@ export class HostedSession {
     // A turn whose every post was refused ended in silence as far as the room
     // could tell: it is told that, once, unless the turn failed and says so already.
     const provider = this.config.session.provider;
-    const failure = explainTurnFailure({ provider, message: detail, errorKind, usageLimit });
+    const failure =
+      source === 'provider'
+        ? explainTurnFailure({ provider, message: detail, errorKind, usageLimit })
+        : unexplainedFailure(detail);
     const body =
       usageLimit !== null
         ? usageLimitReply(failure, provider)
@@ -1922,7 +1929,8 @@ export class HostedSession {
         event.outcome,
         event.message ?? null,
         event.usageLimit ?? null,
-        event.errorKind ?? null
+        event.errorKind ?? null,
+        'provider'
       );
       this.activeTurn = null;
       void this.runNext().catch((error: unknown) => this.fail(error));
