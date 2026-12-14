@@ -143,6 +143,7 @@ _AFTER_SEVENTEENTH = (
     "d5f1c3a8e204",  # user_skills.imported_at
     "e7a2b4c9f106",
     "f8b3c5d0a217",  # skills phase 2 PR 2 agent provenance and template columns
+    "c7e4a2b91f38",  # skills phase 2 PR 3 daily usage rollups
 )
 _HEAD = _AFTER_SEVENTEENTH[-1]
 _EIGHTH_MAIN_MERGE = "97c1c62e3ca3"

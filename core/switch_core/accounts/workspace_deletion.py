@@ -138,6 +138,7 @@ WORKSPACE_TABLES: dict[str, Handling] = {
     "service_grants": "deleted",
     "service_token_issuances": "deleted",
     "session_activity_items": "deleted",
+    "skill_usage_daily": "deleted",
     "steered_message_marks": "deleted",
     "support_requests": "deleted",
     "tasks": "deleted",
