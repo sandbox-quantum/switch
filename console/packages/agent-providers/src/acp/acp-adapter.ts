@@ -198,6 +198,12 @@ interface State {
    * `mcpServerOf` placed on a server, by id.
    */
   mcpToolCalls: Map<string, AcpToolCall>;
+  /**
+   * Every kind and file each tool call this turn has named across its
+   * announcement and updates, by id: an update or a permission request may
+   * leave out what the call named before (`readsOnlySkills`).
+   */
+  toolCallsNamed: Map<string, NamedByToolCall>;
   prompt: AcpPromptCapabilities;
   configOptions: AcpConfigOption[];
   models: ModelChoice[];
@@ -374,6 +380,7 @@ export class AcpAdapter implements ProviderAdapter {
         Object.keys(input.mcpServers).filter((name) => !input.connectorMcpServers.includes(name))
       ),
       mcpToolCalls: new Map(),
+      toolCallsNamed: new Map(),
       prompt: {},
       configOptions: [],
       models: [],
@@ -622,6 +629,7 @@ export class AcpAdapter implements ProviderAdapter {
     state.usage = [];
     state.items.clear();
     state.mcpToolCalls.clear();
+    state.toolCallsNamed.clear();
     this.emit(state, { type: 'turn.started', turnId: input.turnId });
     this.emit(state, { type: 'session.state.changed', status: 'running' });
     this.settle(state, input.turnId, this.run(state, input));
@@ -1123,7 +1131,11 @@ export class AcpAdapter implements ProviderAdapter {
       ((server !== undefined && state.autoApprovedMcpNames.has(server)) ||
         state.runtimeMode === 'full-access' ||
         (state.runtimeMode === 'auto-accept-edits' && kind === 'edit') ||
-        (kind === 'read' && readsOnlySkills(state.skillsDir, toolCall)))
+        (kind === 'read' &&
+          readsOnlySkills(
+            state.skillsDir,
+            namedBy(toolCall, kind, state.toolCallsNamed.get(toolCall.toolCallId))
+          )))
     )
       return { outcome: { outcome: 'selected', optionId: once.optionId } };
     const options: Array<{ decision: ApprovalDecision; label: string; response: unknown }> = [];
@@ -1314,6 +1326,10 @@ export class AcpAdapter implements ProviderAdapter {
     const kind = this.hooks.toolKind?.(update) ?? update.kind;
     const server = this.hooks.mcpServerOf?.(update, state.mcpNames);
     if (server !== undefined) state.mcpToolCalls.set(update.toolCallId, update);
+    state.toolCallsNamed.set(
+      update.toolCallId,
+      namedBy(update, kind, state.toolCallsNamed.get(update.toolCallId))
+    );
     const text = (update.content ?? [])
       .map((part) =>
         part.type === 'diff' ? `${part.path}\n${part.newText ?? ''}` : (part.content?.text ?? '')
@@ -1544,22 +1560,50 @@ export function createAcpAdapter(hooks: AcpProviderHooks, options: AcpAdapterOpt
   return new AcpAdapter(hooks, options);
 }
 
+/** What one tool call has named so far: its kinds, its locations, and the path-like strings in its input. */
+interface NamedByToolCall {
+  kinds: Set<string | undefined>;
+  locations: Set<string>;
+  inputPaths: Set<string>;
+}
+
+/** `before`, plus what `call` names. Nothing a call named is ever forgotten. */
+function namedBy(
+  call: AcpToolCall,
+  kind: string | undefined,
+  before: NamedByToolCall | undefined
+): NamedByToolCall {
+  const named: NamedByToolCall = {
+    kinds: new Set(before?.kinds),
+    locations: new Set(before?.locations),
+    inputPaths: new Set(before?.inputPaths),
+  };
+  named.kinds.add(kind);
+  for (const location of call.locations ?? [])
+    named.locations.add(typeof location?.path === 'string' ? location.path : '');
+  const visit = (value: unknown): void => {
+    if (typeof value === 'string') {
+      if (value.includes('/') || value.includes('\\')) named.inputPaths.add(value);
+    } else if (Array.isArray(value)) value.forEach(visit);
+    else if (value && typeof value === 'object') Object.values(value).forEach(visit);
+  };
+  visit(call.rawInput);
+  return named;
+}
+
 /**
  * Whether a read the agent asks about touches nothing but files in the
- * session's skills folder, which Switch wrote for it to read: every location
- * the call names is an absolute path whose real location is inside the folder
- * (`pathScope`, which counts a file with more than one hard link as outside).
+ * session's skills folder, which Switch wrote for it to read. Everything the
+ * call has named, in its announcement, its updates and the request, counts:
+ * it has only ever been a read (or said no kind), it named at least one
+ * location, and every location and every path-like string in its input is an
+ * absolute path whose real location is inside the folder (`pathScope`, which
+ * counts a file with more than one hard link as outside). Anything else asks.
  */
-function readsOnlySkills(skillsDir: string | null, toolCall: AcpToolCall): boolean {
-  const locations = toolCall.locations ?? [];
-  return (
-    skillsDir !== null &&
-    locations.length > 0 &&
-    locations.every(
-      ({ path }) =>
-        typeof path === 'string' &&
-        isAbsolute(path) &&
-        pathScope(path, { cwd: skillsDir, env: {} }).scope === 'workspace'
-    )
+function readsOnlySkills(skillsDir: string | null, named: NamedByToolCall): boolean {
+  if (skillsDir === null || named.locations.size === 0) return false;
+  if ([...named.kinds].some((kind) => kind !== undefined && kind !== 'read')) return false;
+  return [...named.locations, ...named.inputPaths].every(
+    (path) => isAbsolute(path) && pathScope(path, { cwd: skillsDir, env: {} }).scope === 'workspace'
   );
 }

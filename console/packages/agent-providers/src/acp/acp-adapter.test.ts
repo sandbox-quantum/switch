@@ -385,13 +385,35 @@ it('allows a read of nothing but files in the session’s skills folder, and ask
     [83, 'read', []],
     [84, 'edit', [join(skills, 'zebra-facts', 'SKILL.md')]],
   ];
+  // Announced with a file outside the folder, then asked about with the skill alone.
+  server.notify('session/update', {
+    sessionId: 'native',
+    update: {
+      sessionUpdate: 'tool_call',
+      toolCallId: 'call-85',
+      kind: 'read',
+      status: 'pending',
+      locations: [
+        { path: join(skills, 'zebra-facts', 'SKILL.md') },
+        { path: join(root, 'secret.txt') },
+      ],
+    },
+  });
+  asks.push([85, 'read', [join(skills, 'zebra-facts', 'SKILL.md')]]);
+  asks.push([86, 'read', [join(skills, 'zebra-facts', 'SKILL.md')]]);
   for (const [id, kind, paths] of asks)
     server.send({
       id,
       method: 'session/request_permission',
       params: {
         sessionId: 'native',
-        toolCall: { toolCallId: `call-${id}`, kind, locations: paths.map((path) => ({ path })) },
+        toolCall: {
+          toolCallId: `call-${id}`,
+          kind,
+          locations: paths.map((path) => ({ path })),
+          // A path in the input the locations leave out.
+          ...(id === 86 && { rawInput: { path: join(root, 'secret.txt') } }),
+        },
         options: [{ optionId: 'once', name: 'Allow once', kind: 'allow_once' }],
       },
     });
@@ -399,7 +421,7 @@ it('allows a read of nothing but files in the session’s skills folder, and ask
   expect(server.received.find((m) => m.id === 80)?.result).toEqual({
     outcome: { outcome: 'selected', optionId: 'once' },
   });
-  expect(events.filter((e) => e.type === 'request.opened')).toHaveLength(4);
+  expect(events.filter((e) => e.type === 'request.opened')).toHaveLength(6);
   await rm(root, { recursive: true, force: true });
 });
 
