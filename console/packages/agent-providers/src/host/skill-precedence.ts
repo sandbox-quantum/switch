@@ -1,18 +1,20 @@
 import { stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { codexSourceHome } from '../codex/home';
 import { RESERVED_SKILL_NAMES, type ManagedSkill } from './managed-skills';
 
 /**
  * Where a provider finds skills of its own that can share a name with a
- * Switch skill. `repo` are folders in the session's working directory, read
- * as they are; `home` are the person's own, each `hidden` where the session's
- * home leaves out an entry Switch writes a skill of the same name for (Codex's
- * and OpenCode's own skills folders, linked in one entry at a time), so the
- * agent never sees theirs.
+ * Switch skill. `repo` are folders relative to each directory from `cwd` up
+ * to the root of the git repository it is in (only `cwd` when it is in none),
+ * nearest first; `home` are the person's own, each `hidden` where the
+ * session's home leaves out an entry Switch writes a skill of the same name
+ * for (Codex's and OpenCode's own skills folders, linked in one entry at a
+ * time), so the agent never sees theirs.
  */
 export interface SkillFolders {
+  cwd: string;
   repo: string[];
   home: Array<{ dir: string; hidden: boolean }>;
 }
@@ -37,8 +39,8 @@ function configuredHome(
 
 /**
  * The skill folders `provider` reads besides Switch's, for the session started
- * in `cwd`. Only that folder is looked at, not its parents or a repository the
- * agent moves into later.
+ * in `cwd`: its repository's from there up to the git root, not a repository
+ * the agent moves into later.
  */
 export function skillFolders(
   provider: string,
@@ -47,111 +49,132 @@ export function skillFolders(
 ): SkillFolders {
   const home = env.HOME || homedir();
   const agents = join(home, '.agents', 'skills');
-  const repo = (...dirs: string[]) => dirs.map((dir) => join(cwd, dir, 'skills'));
-  switch (provider) {
-    case 'claude':
-      return {
-        repo: repo('.claude'),
-        home: [{ dir: join(home, '.claude', 'skills'), hidden: false }],
-      };
-    case 'codex':
-      return {
-        repo: repo('.agents', '.codex'),
-        home: [
-          { dir: join(codexSourceHome(env), 'skills'), hidden: true },
-          { dir: agents, hidden: false },
-        ],
-      };
-    case 'opencode': {
-      const config = join(env.XDG_CONFIG_HOME || join(home, '.config'), 'opencode', 'skills');
-      return {
-        repo: [...repo('.opencode', '.claude', '.agents'), join(cwd, '.opencode', 'skill')],
-        home: [
-          { dir: config, hidden: true },
-          // OpenCode 1.18 reads these directly and parses every skill file at
-          // once, so either copy of a duplicate name can win
-          // (packages/opencode/src/skill/index.ts: discoverSkills, then
-          // `add` with `concurrency: "unbounded"`).
-          { dir: agents, hidden: false },
-          { dir: join(home, '.claude', 'skills'), hidden: false },
-        ],
-      };
+  const repo = (...dirs: string[]) => dirs.map((dir) => join(dir, 'skills'));
+  const folders = ((): Omit<SkillFolders, 'cwd'> => {
+    switch (provider) {
+      case 'claude':
+        return {
+          repo: repo('.claude'),
+          home: [{ dir: join(home, '.claude', 'skills'), hidden: false }],
+        };
+      case 'codex':
+        return {
+          repo: repo('.agents', '.codex'),
+          home: [
+            { dir: join(codexSourceHome(env), 'skills'), hidden: true },
+            { dir: agents, hidden: false },
+          ],
+        };
+      case 'opencode': {
+        const config = join(env.XDG_CONFIG_HOME || join(home, '.config'), 'opencode', 'skills');
+        return {
+          repo: [...repo('.opencode', '.claude', '.agents'), join('.opencode', 'skill')],
+          home: [
+            { dir: config, hidden: true },
+            // OpenCode 1.18 reads these directly and parses every skill file at
+            // once, so either copy of a duplicate name can win
+            // (packages/opencode/src/skill/index.ts: discoverSkills, then
+            // `add` with `concurrency: "unbounded"`).
+            { dir: agents, hidden: false },
+            { dir: join(home, '.claude', 'skills'), hidden: false },
+          ],
+        };
+      }
+      case 'copilot':
+        // Copilot reads the person's own before COPILOT_SKILLS_DIRS, so a home
+        // copy wins there; the agent is told to use the Switch one.
+        return {
+          repo: repo('.github', '.agents', '.claude'),
+          home: [
+            { dir: join(env.COPILOT_HOME || join(home, '.copilot'), 'skills'), hidden: false },
+            { dir: agents, hidden: false },
+          ],
+        };
+      case 'junie':
+        return {
+          repo: repo('.junie', '.agents'),
+          home: [
+            { dir: join(env.JUNIE_HOME || join(home, '.junie'), 'skills'), hidden: false },
+            { dir: agents, hidden: false },
+          ],
+        };
+      case 'mistral-vibe':
+        return {
+          repo: repo('.vibe', '.agents'),
+          home: [
+            { dir: join(env.VIBE_HOME || join(home, '.vibe'), 'skills'), hidden: false },
+            { dir: agents, hidden: false },
+          ],
+        };
+      case 'qwen':
+        return {
+          repo: repo('.qwen', '.agents'),
+          home: [
+            {
+              dir: join(configuredHome(env.QWEN_HOME, join(home, '.qwen'), cwd, home), 'skills'),
+              hidden: false,
+            },
+            { dir: agents, hidden: false },
+          ],
+        };
+      case 'deepseek-harness':
+        return {
+          repo: repo('.dsh', '.agents'),
+          home: [
+            {
+              dir: join(configuredHome(env.DSH_HOME, join(home, '.dsh'), cwd, home), 'skills'),
+              hidden: false,
+            },
+            {
+              dir: join(
+                configuredHome(env.DSH_AGENTS_HOME, join(home, '.agents'), cwd, home),
+                'skills'
+              ),
+              hidden: false,
+            },
+          ],
+        };
+      case 'antigravity':
+        return {
+          repo: repo('.agents', '.agent'),
+          home: [
+            { dir: agents, hidden: false },
+            { dir: join(home, '.gemini', 'config', 'skills'), hidden: false },
+          ],
+        };
+      case 'pi':
+        return {
+          repo: repo('.pi', '.agents'),
+          home: [
+            {
+              dir: join(env.PI_CODING_AGENT_DIR || join(home, '.pi', 'agent'), 'skills'),
+              hidden: false,
+            },
+            { dir: agents, hidden: false },
+          ],
+        };
+      default:
+        return { repo: repo('.agents'), home: [{ dir: agents, hidden: false }] };
     }
-    case 'copilot':
-      // Copilot reads the person's own before COPILOT_SKILLS_DIRS, so a home
-      // copy wins there; the agent is told to use the Switch one.
-      return {
-        repo: repo('.github', '.agents', '.claude'),
-        home: [
-          { dir: join(env.COPILOT_HOME || join(home, '.copilot'), 'skills'), hidden: false },
-          { dir: agents, hidden: false },
-        ],
-      };
-    case 'junie':
-      return {
-        repo: repo('.junie', '.agents'),
-        home: [
-          { dir: join(env.JUNIE_HOME || join(home, '.junie'), 'skills'), hidden: false },
-          { dir: agents, hidden: false },
-        ],
-      };
-    case 'mistral-vibe':
-      return {
-        repo: repo('.vibe', '.agents'),
-        home: [
-          { dir: join(env.VIBE_HOME || join(home, '.vibe'), 'skills'), hidden: false },
-          { dir: agents, hidden: false },
-        ],
-      };
-    case 'qwen':
-      return {
-        repo: repo('.qwen', '.agents'),
-        home: [
-          {
-            dir: join(configuredHome(env.QWEN_HOME, join(home, '.qwen'), cwd, home), 'skills'),
-            hidden: false,
-          },
-          { dir: agents, hidden: false },
-        ],
-      };
-    case 'deepseek-harness':
-      return {
-        repo: repo('.dsh', '.agents'),
-        home: [
-          {
-            dir: join(configuredHome(env.DSH_HOME, join(home, '.dsh'), cwd, home), 'skills'),
-            hidden: false,
-          },
-          {
-            dir: join(
-              configuredHome(env.DSH_AGENTS_HOME, join(home, '.agents'), cwd, home),
-              'skills'
-            ),
-            hidden: false,
-          },
-        ],
-      };
-    case 'antigravity':
-      return {
-        repo: repo('.agents', '.agent'),
-        home: [
-          { dir: agents, hidden: false },
-          { dir: join(home, '.gemini', 'config', 'skills'), hidden: false },
-        ],
-      };
-    case 'pi':
-      return {
-        repo: repo('.pi', '.agents'),
-        home: [
-          {
-            dir: join(env.PI_CODING_AGENT_DIR || join(home, '.pi', 'agent'), 'skills'),
-            hidden: false,
-          },
-          { dir: agents, hidden: false },
-        ],
-      };
-    default:
-      return { repo: repo('.agents'), home: [{ dir: agents, hidden: false }] };
+  })();
+  return { cwd, ...folders };
+}
+
+/** The directories from `cwd` up to its git repository's root, nearest first; only `cwd` outside a repository. */
+async function repositoryLevels(cwd: string): Promise<string[]> {
+  const levels: string[] = [];
+  for (let dir = resolve(cwd); ;) {
+    levels.push(dir);
+    if (
+      await stat(join(dir, '.git')).then(
+        () => true,
+        () => false
+      )
+    )
+      return levels;
+    const parent = dirname(dir);
+    if (parent === dir) return [resolve(cwd)];
+    dir = parent;
   }
 }
 
@@ -188,13 +211,17 @@ export async function applySkillPrecedence(
   log: (message: string) => void = console.warn
 ): Promise<SkillPrecedence> {
   const result: SkillPrecedence = { skills: [], repo: [], home: [] };
+  const levels = await repositoryLevels(folders.cwd);
+  const repoDirs = levels.flatMap((level) => folders.repo.map((dir) => join(level, dir)));
   for (const skill of skills) {
-    if (RESERVED_SKILL_NAMES.has(skill.name)) {
+    // A connection's skill has a name of Switch's own (`connectionSkill`),
+    // which nothing of the person's can stand in for.
+    if (RESERVED_SKILL_NAMES.has(skill.name) || skill.fromConnection) {
       result.skills.push(skill);
       continue;
     }
     let inRepo: string | undefined;
-    for (const dir of folders.repo)
+    for (const dir of repoDirs)
       if (await hasSkill(dir, skill.name)) {
         inRepo = dir;
         break;
@@ -228,24 +255,26 @@ export async function applySkillPrecedence(
 
 /**
  * What the agent is told about the clashes, or null for none. `switchSkill`
- * gives the absolute path of Switch's SKILL.md for a name: a person's
- * same-name skill can win where the CLI loads skills by name, so the agent is
- * told to read Switch's file rather than load that name. The person's own
- * paths are not shown.
+ * says how to reach Switch's copy of a name: its namespaced name where the
+ * CLI keeps Switch's skills apart (Claude's `switch-skills:<name>`), else the
+ * absolute path of its SKILL.md, since a person's same-name skill can win
+ * where the CLI loads skills by name. The person's own paths are not shown.
  */
 export function skillPrecedenceContext(
   precedence: SkillPrecedence,
-  switchSkill: (name: string) => string
+  switchSkill: (name: string) => { name: string } | { path: string }
 ): string | null {
   const lines = [
     ...precedence.repo.map(
       ({ name, path }) =>
         `- This repository has its own skill ${name} (\`${path}\`), so the Switch skill ${name} isn't loaded. Use the repository's.`
     ),
-    ...precedence.home.map(
-      ({ name }) =>
-        `- You have your own skill named ${name}, as does Switch. Use Switch's: open \`${switchSkill(name)}\` with your file-read tool, rather than loading ${name} with a skill tool, which may give you your own.`
-    ),
+    ...precedence.home.map(({ name }) => {
+      const reach = switchSkill(name);
+      return 'name' in reach
+        ? `- You have your own skill named ${name}, as does Switch. Use Switch's, \`${reach.name}\`.`
+        : `- You have your own skill named ${name}, as does Switch. Use Switch's: open \`${reach.path}\` with your file-read tool, rather than loading ${name} with a skill tool, which may give you your own.`;
+    }),
   ];
   return lines.length ? ['## Skills with the same name', '', ...lines].join('\n') : null;
 }

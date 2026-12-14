@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { chmod, lstat, mkdir, readdir, realpath, rm } from 'node:fs/promises';
 import { dirname, isAbsolute, join, posix } from 'node:path';
+import { isMap, parseDocument } from 'yaml';
 import { z } from 'zod';
 import { dirMode, fileMode } from './host-permissions';
 import { removeTree, writeFileReplacing } from './replace-file';
@@ -33,30 +34,57 @@ export interface ManagedSkill {
   content: string;
   /** Optional extra files relative to the skill folder (e.g. `templates/checklist.md`). */
   files?: Record<string, string> | undefined;
+  /** A connection's skill (`connectionSkill`), which the same-name rule leaves alone. */
+  fromConnection?: true;
+}
+
+/**
+ * A connection's skill as the session gets it: named `switch-<service>`, in
+ * its folder and its frontmatter, so no skill of the person's or the
+ * repository's, nor one attached to the agent under the service's name, can
+ * stand in for it (`applySkillPrecedence` leaves it alone). Its name is kept
+ * where the prefix would make it too long for a skill name.
+ */
+export function connectionSkill(skill: ManagedSkill): ManagedSkill {
+  const name = `switch-${skill.name}`;
+  if (!SKILL_NAME_RE.test(name)) return { ...skill, fromConnection: true };
+  return { ...skill, name, content: withSkillName(skill.content, name), fromConnection: true };
+}
+
+/** `content` with its frontmatter `name` set to `name` (frontmatter added when it has none). */
+function withSkillName(content: string, name: string): string {
+  const match = content.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/);
+  if (!match) return `---\nname: ${name}\n---\n\n${content}`;
+  const frontmatter = parseDocument(match[1]!);
+  if (frontmatter.errors.length || !isMap(frontmatter.contents)) return content;
+  frontmatter.set('name', name);
+  return `---\n${frontmatter.toString().trimEnd()}\n---\n${content.slice(match[0].length)}`;
 }
 
 /**
  * The skills one session gets: the agent's own (its template's and the ones
- * attached to it), then the skills of its service grants (GitHub's, say). A
- * grant skill with the same name as one of the agent's is dropped, since
- * attaching a skill is the owner's choice for this agent, and `onClash` is told
- * the name (never the content).
+ * attached to it), then the skills of its service grants (GitHub's, say),
+ * each under a name of Switch's own (`connectionSkill`), so attaching a skill
+ * named after a service never takes the connection's away. An attached skill
+ * that has that very name gives way to the connection's, and `onClash` is
+ * told the name (never the content).
  */
 export function sessionSkills(
   agentSkills: readonly ManagedSkill[],
   serviceSkills: readonly ManagedSkill[],
   onClash: (name: string) => void = (name) =>
     console.warn(
-      `The agent has its own skill named ${JSON.stringify(name)}, so the skill of the service grant with that name is left out.`
+      `The agent has its own skill named ${JSON.stringify(name)}, which a connection's skill is named, so the agent's is left out.`
     )
 ): ManagedSkill[] {
-  const names = new Set(agentSkills.map((skill) => skill.name));
-  const granted = serviceSkills.filter((skill) => {
+  const granted = serviceSkills.map(connectionSkill);
+  const names = new Set(granted.map((skill) => skill.name));
+  const own = agentSkills.filter((skill) => {
     if (!names.has(skill.name)) return true;
     onClash(skill.name);
     return false;
   });
-  return [...agentSkills, ...granted];
+  return [...own, ...granted];
 }
 
 /** Reject empty, absolute, backslash, parent-traversing, trailing-slash, colon, or `SKILL.md`-colliding paths. */
@@ -91,7 +119,8 @@ export function isSafeSkillFilePath(relPath: string): boolean {
 export async function writeSkillBundle(dir: string, skill: ManagedSkill): Promise<void> {
   await mkdir(dir, { recursive: true });
   // Read-only, so an agent whose workspace includes the folder (Antigravity's
-  // `--add-dir`) cannot change Switch's skills without asking.
+  // `--add-dir`) can't edit Switch's skill files in place without asking. The
+  // folders stay writable, for Switch's own rewrite and cleanup.
   await writeFileReplacing(join(dir, 'SKILL.md'), skill.content, fileMode(0o444));
   if (!skill.files) return;
   for (const [relPath, content] of Object.entries(skill.files)) {

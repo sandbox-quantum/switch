@@ -7,6 +7,7 @@ import { parseDocument, stringify } from 'yaml';
 import { createAcpAdapter, type AcpAdapter } from '../acp/acp-adapter';
 import type { AcpAdapterOptions, AcpLaunch, AcpLaunchInput, AcpProviderHooks } from '../acp/hooks';
 import type { AcpToolCall } from '../acp/protocol';
+import { cliOutput } from '../cli-flag';
 import type { ItemType } from '../events';
 import { sessionFilesDir } from '../host/managed-skills';
 import { writeFileReplacing } from '../host/replace-file';
@@ -693,6 +694,12 @@ export const deepseekHarnessAcp: AcpProviderHooks = {
   },
   launch: dshLaunch,
   nativeSkillsDir: true,
+  // `customSkillDirs` is known for the versions Switch verifies its gate with;
+  // any other version gets the list, full access included.
+  nativeSkillsDirUsable: async (env, binaryPath) => {
+    const printed = await cliOutput(binaryPath, ['--version'], env);
+    return DSH_GATE_VERSIONS.includes(printed?.trim().split(/\s+/).at(-1) ?? '');
+  },
   loginCommand: DSH_LOGIN,
   inheritEnv: [KEY, 'DEEPSEEK_BASE_URL', 'DSH_HOME', DSH_LOGIN_ROUTE],
   // `dsh web` serves its Web UI until stopped, so it never ends under Console's

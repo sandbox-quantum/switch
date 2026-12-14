@@ -19,6 +19,7 @@ import {
   sessionSkills,
 } from './managed-skills';
 import { type HostedCredential, hostedCredentialSchema } from './provider-login';
+import { sweepRemovals } from './replace-file';
 import { roomConnectionSchema } from './room-inbox';
 import { startSchema } from './server';
 import { grantedSkills, readServiceGrants, type ServiceGrant } from './service-access';
@@ -244,6 +245,7 @@ export async function prepareSharedConfig(
     // Every provider's files go under `provider-home`. Only the session root
     // is trusted: a link planted there is replaced before anything is written.
     const providerHome = await realDirectoryUnder(root, ['provider-home']);
+    await sweepRemovals(providerHome);
     if (config.start.provider === 'codex') {
       const sourceHome = codexSourceHome(input.env);
       const prepared = await prepareCodexSessionHome({
@@ -286,21 +288,29 @@ export async function prepareSharedConfig(
         const native =
           runtime.nativeSkillsDir === true &&
           ((await runtime.nativeSkillsDirUsable?.(
-            input.env,
+            // As the launch runs it, self-update off included.
+            withSelfUpdateOff(provider, input.env),
             providerBinary(provider, execution.binaryPath),
             prepared.dir
           )) ??
             true);
         if (native) nativeSkillsDir = true;
-        else fallbackSkillsContext = buildFallbackSkillsContext(prepared.written);
+        // Until native delivery is seen working live for the CLI, the list
+        // comes too.
+        if (!native || !runtime.nativeSkillsLiveChecked)
+          fallbackSkillsContext = buildFallbackSkillsContext(prepared.written);
       }
     }
     // OpenCode's notes come with its home (`prepareOpencodeHome`), which
     // knows where it writes Switch's copies.
     // A home clash always has a copy written, so `switchSkills` is set then.
-    const clashes = skillPrecedenceContext(precedence, (name) =>
-      join(switchSkills ?? '', name, 'SKILL.md')
-    );
+    // Claude keeps Switch's skills apart under their plugin's name.
+    const clashes = skillPrecedenceContext(precedence, (name) => {
+      if (provider === 'claude') return { name: `switch-skills:${name}` };
+      if (switchSkills === null)
+        throw new Error(`No Switch copy of the skill ${name} was written.`);
+      return { path: join(switchSkills, name, 'SKILL.md') };
+    });
     input.systemContext = [
       execution.context,
       ...(fallbackSkillsContext ? [fallbackSkillsContext] : []),

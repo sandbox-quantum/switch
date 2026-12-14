@@ -13,7 +13,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { codexHomeNotAbsolute } from '../codex/home';
-import { PROVIDER_RUNTIMES } from '../providers/registry';
+import { PROVIDER_RUNTIMES, providerRuntime } from '../providers/registry';
 import {
   executionEnvironment,
   prepareSharedConfig,
@@ -30,6 +30,9 @@ vi.mock('../cli-flag', () => ({
     cliAsked.push([binaryPath, ...args]);
     return cliHasTheFlag;
   },
+  cliVersionAtLeast: async () => cliHasTheFlag,
+  // A DeepSeek Harness version Switch verifies.
+  cliOutput: async () => (cliHasTheFlag ? 'dsh 0.2.2-rc.5' : null),
 }));
 
 const NO_SERVICES = { grants: [], unavailable: null };
@@ -475,6 +478,9 @@ describe('the skills of the agent’s service grants', () => {
     name: 'github',
     content: '---\nname: github\ndescription: d\n---\n\n# GitHub\n\nUse gh.\n',
   };
+  // As the session writes it: under a name of Switch's own (`connectionSkill`).
+  const GITHUB_SKILL_FILE =
+    '---\nname: switch-github\ndescription: d\n---\n\n# GitHub\n\nUse gh.\n';
   const GITHUB_GRANT = {
     service: 'github',
     access: 'read' as const,
@@ -565,8 +571,8 @@ describe('the skills of the agent’s service grants', () => {
       );
       expect(claude.input.systemContext).toBe('Switch skill text');
       const [pluginDir] = claude.input.pluginDirs ?? [];
-      expect(await readFile(join(pluginDir!, 'skills', 'github', 'SKILL.md'), 'utf8')).toBe(
-        GITHUB_SKILL.content
+      expect(await readFile(join(pluginDir!, 'skills', 'switch-github', 'SKILL.md'), 'utf8')).toBe(
+        GITHUB_SKILL_FILE
       );
       const codex = await prepareSharedConfig(
         root,
@@ -579,8 +585,11 @@ describe('the skills of the agent’s service grants', () => {
       );
       expect(codex.input.systemContext).toBe('Switch skill text');
       expect(
-        await readFile(join(codex.input.env.CODEX_HOME!, 'skills', 'github', 'SKILL.md'), 'utf8')
-      ).toBe(GITHUB_SKILL.content);
+        await readFile(
+          join(codex.input.env.CODEX_HOME!, 'skills', 'switch-github', 'SKILL.md'),
+          'utf8'
+        )
+      ).toBe(GITHUB_SKILL_FILE);
       const opencode = await prepareSharedConfig(
         root,
         await configFor(root, 'opencode'),
@@ -602,12 +611,15 @@ describe('the skills of the agent’s service grants', () => {
         {},
         NO_REDACTIONS
       );
-      const skillFile = join(cursor.input.skillsDir!, 'github', 'SKILL.md');
-      expect(await readFile(skillFile, 'utf8')).toBe(GITHUB_SKILL.content);
+      const skillFile = join(cursor.input.skillsDir!, 'switch-github', 'SKILL.md');
+      expect(await readFile(skillFile, 'utf8')).toBe(GITHUB_SKILL_FILE);
       expect(cursor.input.systemContext).toContain(`(\`${skillFile}\`)`);
       expect(cursor.input.systemContext).not.toContain('Use gh.');
       // One that loads that folder as its own skills gets it with no index.
       expect(NATIVE_SKILLS_DIR).toContain('pi');
+      expect(
+        NATIVE_SKILLS_DIR.filter((id) => providerRuntime(id).nativeSkillsLiveChecked).sort()
+      ).toEqual(['antigravity', 'pi']);
       for (const provider of NATIVE_SKILLS_DIR) {
         const native = await prepareSharedConfig(
           root,
@@ -620,11 +632,14 @@ describe('the skills of the agent’s service grants', () => {
         );
         expect(native.input.skillsDir!.startsWith(cursor.input.skillsDir!), provider).toBe(true);
         expect(
-          await readFile(join(native.input.skillsDir!, 'github', 'SKILL.md'), 'utf8'),
+          await readFile(join(native.input.skillsDir!, 'switch-github', 'SKILL.md'), 'utf8'),
           provider
-        ).toBe(GITHUB_SKILL.content);
-        expect(native.input.systemContext, provider).toBe('Switch skill text');
+        ).toBe(GITHUB_SKILL_FILE);
         expect(native.input.nativeSkillsDir, provider).toBe(true);
+        // The list comes too until native delivery is seen working live.
+        if (providerRuntime(provider).nativeSkillsLiveChecked)
+          expect(native.input.systemContext, provider).toBe('Switch skill text');
+        else expect(native.input.systemContext, provider).toContain('Available Switch skills');
       }
       // An older Pi, without `--skill`, is given the list and no flag.
       cliHasTheFlag = false;
@@ -650,37 +665,28 @@ describe('the skills of the agent’s service grants', () => {
     }
   });
 
-  it('leave out a skill the repository has its own of, and tell the agent', async () => {
+  it('follow one rule for same-name skills: the repository’s first, then Switch’s, never a connection’s replaced', async () => {
     const root = await mkdtemp(join(tmpdir(), 'shared-config-test-'));
     try {
-      await mkdir(join(root, '.claude', 'skills', 'github'), { recursive: true });
-      await writeFile(join(root, '.claude', 'skills', 'github', 'SKILL.md'), '# Ours');
-      const claude = await prepareSharedConfig(
-        root,
-        await configFor(root, 'claude'),
-        runtime,
-        { grants: [GITHUB_GRANT], unavailable: null },
-        null,
-        {},
-        NO_REDACTIONS
-      );
-      expect(claude.input.pluginDirs).toBeUndefined();
-      expect(claude.input.systemContext).toContain(
-        `This repository has its own skill github (\`${join(root, '.claude', 'skills', 'github', 'SKILL.md')}\`), so the Switch skill github isn't loaded.`
-      );
-    } finally {
-      await rm(root, { recursive: true, force: true });
-    }
-  });
-
-  it('point the agent at Switch’s copy where the person has a skill of the same name', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'shared-config-test-'));
-    try {
+      // The agent starts in a subfolder of a repository with skills of its own.
+      const repo = join(root, 'repo');
+      const cwd = join(repo, 'packages', 'app');
+      await mkdir(join(repo, '.git'), { recursive: true });
+      await mkdir(cwd, { recursive: true });
+      for (const name of ['deploy', 'github']) {
+        await mkdir(join(repo, '.claude', 'skills', name), { recursive: true });
+        await writeFile(join(repo, '.claude', 'skills', name, 'SKILL.md'), '# Ours');
+      }
       const home = join(root, 'home');
-      await mkdir(join(home, '.claude', 'skills', 'github'), { recursive: true });
-      await writeFile(join(home, '.claude', 'skills', 'github', 'SKILL.md'), '# Mine');
+      await mkdir(join(home, '.claude', 'skills', 'notes'), { recursive: true });
+      await writeFile(join(home, '.claude', 'skills', 'notes', 'SKILL.md'), '# Mine');
       const config = await configFor(root, 'claude');
+      config.start.input.cwd = cwd;
       config.start.input.env.HOME = home;
+      config.execution!.skills = [
+        { name: 'deploy', content: '# Attached deploy' },
+        { name: 'notes', content: '# Attached notes' },
+      ];
       const claude = await prepareSharedConfig(
         root,
         config,
@@ -690,11 +696,14 @@ describe('the skills of the agent’s service grants', () => {
         {},
         NO_REDACTIONS
       );
-      const switchCopy = join(claude.input.pluginDirs![0]!, 'skills', 'github', 'SKILL.md');
+      const skills = join(claude.input.pluginDirs![0]!, 'skills');
+      expect((await readdir(skills)).sort()).toEqual(['notes', 'switch-github']);
       expect(claude.input.systemContext).toContain(
-        `open \`${switchCopy}\` with your file-read tool`
+        `This repository has its own skill deploy (\`${join(repo, '.claude', 'skills', 'deploy', 'SKILL.md')}\`), so the Switch skill deploy isn't loaded.`
       );
+      expect(claude.input.systemContext).toContain("Use Switch's, `switch-skills:notes`.");
       expect(claude.input.systemContext).not.toContain(home);
+      expect(claude.input.systemContext).not.toContain('skill github');
     } finally {
       await rm(root, { recursive: true, force: true });
     }

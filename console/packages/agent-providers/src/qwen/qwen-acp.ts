@@ -2,6 +2,7 @@ import { posix, win32 } from 'node:path';
 import { acpInitialize, createAcpAdapter, type AcpAdapter } from '../acp/acp-adapter';
 import type { AcpAdapterOptions, AcpProviderHooks, AcpSessionContext } from '../acp/hooks';
 import type { AcpPermissionRequest, AcpSessionResult, AcpToolCall } from '../acp/protocol';
+import { cliVersionAtLeast } from '../cli-flag';
 import type { UserInputQuestion } from '../events';
 import { readiness, type ProviderReadiness, type SignInCheckInput } from '../readiness';
 import { JsonRpcError, noopLogger, StdioJsonRpcClient } from '../transport/stdio-json-rpc';
@@ -164,7 +165,11 @@ export const qwenAcp: AcpProviderHooks = {
     return { command: binaryPath, args: ['--acp'], env: { ...env, ...defaults } };
   },
   nativeSkillsDir: true,
-  nativeSkillsDirUsable: qwenSkillsUsable,
+  // `skills.directories` from 0.26.1 (documented there), and only where the
+  // machine's defaults can be read (`qwenSkillsUsable`).
+  nativeSkillsDirUsable: async (env, binaryPath) =>
+    (await cliVersionAtLeast(binaryPath, ['--version'], '0.26.1', env)) &&
+    (await qwenSkillsUsable(env)),
   loginCommand: QWEN_LOGIN,
   terminalLogin: true,
   // Qwen reads its provider settings from QWEN_HOME (default ~/.qwen), and

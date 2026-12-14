@@ -148,6 +148,13 @@ export interface AcpProviderHooks {
    */
   nativeSkillsDir?: boolean;
   /**
+   * Native delivery has been seen working live through Switch for this CLI.
+   * Until it has, the context lists the skills as well
+   * (`buildFallbackSkillsContext`), so a CLI that ignores the folder still
+   * shows them.
+   */
+  nativeSkillsLiveChecked?: boolean;
+  /**
    * Whether this session can have `nativeSkillsDir` after all, for a provider
    * whose way in can be unusable on a machine: an older CLI without the
    * option (`cliHasFlag`), Qwen Code's system defaults unreadable, a folder

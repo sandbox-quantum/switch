@@ -83,6 +83,7 @@ export const antigravityAcp: AcpProviderHooks = {
   steersRunningTurn: (binaryPath) => !isLegacyAntigravityRuntime(binaryPath),
   launch: antigravityLaunch,
   nativeSkillsDir: true,
+  nativeSkillsLiveChecked: true,
   skillsDirLayout: ['.agents', 'skills'],
   // Only an `agy acp` whose help names `--add-dir` (an older one would not
   // start); the retired `antigravity-acp` gets the index.

@@ -13,7 +13,7 @@ import {
   writeSkillBundle,
 } from '../host/managed-skills';
 import { linkHomeAsset, linkSkills, optionalText } from '../host/provider-home';
-import { removeTree, writeFileReplacing } from '../host/replace-file';
+import { removeTree, sweepRemovals, writeFileReplacing } from '../host/replace-file';
 import type { CodexSandboxMode } from './protocol';
 
 /**
@@ -130,6 +130,7 @@ async function syncCodexManagedSkills(
       .filter((skill) => SKILL_NAME_RE.test(skill.name) && !RESERVED_SKILL_NAMES.has(skill.name))
       .map((skill) => skill.name)
   );
+  await sweepRemovals(skillsDir);
   await linkSkills(join(sourceHome, 'skills'), skillsDir, writing);
   if (skills.length === 0) {
     await rm(markerPath, { force: true });

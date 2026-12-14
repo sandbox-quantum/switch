@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { chmod, lstat, readdir, rename, rm, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 
 /** What Windows answers while another process has the file open. */
@@ -60,8 +60,9 @@ export async function removeTree(path: string): Promise<void> {
   // are made writable can't be at a place this walk reaches. A link at `path`
   // itself moves as a link.
   // Where it can't be moved (Windows refuses while a file in it is open),
-  // it is removed where it is.
-  let doomed = `${path}.${randomUUID()}.removing`;
+  // it is removed where it is. The moved name is a dot name no CLI loads as a
+  // skill, and `sweepRemovals` clears one a crash left behind.
+  let doomed = join(dirname(path), `${REMOVING_PREFIX}${randomUUID()}`);
   try {
     await rename(path, doomed);
   } catch (error) {
@@ -70,6 +71,15 @@ export async function removeTree(path: string): Promise<void> {
   }
   if (process.platform === 'win32') await makeWritable(doomed);
   await rm(doomed, { recursive: true, force: true });
+}
+
+const REMOVING_PREFIX = '.switch-removing-';
+
+/** Removes what an interrupted `removeTree` left in `dir`. */
+export async function sweepRemovals(dir: string): Promise<void> {
+  const entries = await readdir(dir).catch(() => [] as string[]);
+  for (const entry of entries)
+    if (entry.startsWith(REMOVING_PREFIX)) await removeTree(join(dir, entry));
 }
 
 async function makeWritable(path: string): Promise<void> {

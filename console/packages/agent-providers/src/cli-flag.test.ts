@@ -2,7 +2,7 @@ import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, it } from 'vitest';
-import { cliHasFlag } from './cli-flag';
+import { cliHasFlag, cliVersionAtLeast } from './cli-flag';
 import { commandOnPath } from './provider-process';
 
 const roots: string[] = [];
@@ -26,8 +26,8 @@ it.skipIf(process.platform === 'win32')(
     expect(await cliHasFlag(cli, ['--help'], '--skill', {})).toBe(true);
     expect(await cliHasFlag(cli, ['--help'], '--skill-location', {})).toBe(false);
     expect(await cliHasFlag(join(root, 'missing'), ['--help'], '--skill', {})).toBe(false);
-    // Asked once per binary, arguments and option.
-    expect((await readFile(calls, 'utf8')).trim().split('\n')).toHaveLength(2);
+    // Asked once per binary and arguments.
+    expect((await readFile(calls, 'utf8')).trim().split('\n')).toHaveLength(1);
   }
 );
 
@@ -62,3 +62,23 @@ it('finds a CLI on Windows the way its launch does, through Path and PATHEXT', a
   );
   expect(found).toBe('C:\\tools\\agy.CMD');
 });
+
+it.skipIf(process.platform === 'win32')(
+  'compares the version a CLI prints with a minimum, an unknown one counting as too old',
+  async () => {
+    const root = await mkdtemp(join(tmpdir(), 'cli-flag-'));
+    roots.push(root);
+    for (const [name, printed] of [
+      ['vibe-acp', 'vibe-acp 3.2.3'],
+      ['old-cli', '1.0.99'],
+      ['odd-cli', 'version unknown'],
+    ] as const) {
+      await writeFile(join(root, name), `#!/bin/sh\necho '${printed}'\n`);
+      await chmod(join(root, name), 0o755);
+    }
+    const env = { PATH: root };
+    expect(await cliVersionAtLeast('vibe-acp', ['--version'], '3.1.3', env)).toBe(true);
+    expect(await cliVersionAtLeast('old-cli', ['--version'], '1.0.107', env)).toBe(false);
+    expect(await cliVersionAtLeast('odd-cli', ['--version'], '0.0.1', env)).toBe(false);
+  }
+);

@@ -137,9 +137,9 @@ export async function prepareOpencodeHome(
     }
     // What the agent is told about same-name skills, as an instructions file
     // OpenCode loads with its own: only this home knows where Switch's copies are.
-    const clashes = skillPrecedenceContext(precedence, (name) =>
-      join(configHome, MANAGED_SKILLS_DIRNAME, name, 'SKILL.md')
-    );
+    const clashes = skillPrecedenceContext(precedence, (name) => ({
+      path: join(configHome, MANAGED_SKILLS_DIRNAME, name, 'SKILL.md'),
+    }));
     if (clashes) {
       const notes = join(target, 'switch-skill-clashes.md');
       await writeFile(notes, clashes, { mode: 0o600 });

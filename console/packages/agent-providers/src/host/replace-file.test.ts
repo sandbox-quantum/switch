@@ -2,7 +2,7 @@ import { lstat, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, it } from 'vitest';
-import { removeTree, writeFileReplacing } from './replace-file';
+import { removeTree, sweepRemovals, writeFileReplacing } from './replace-file';
 
 const roots: string[] = [];
 afterEach(async () => {
@@ -69,3 +69,12 @@ it.skipIf(process.platform === 'win32')(
     expect(await readFile(join(root, 'elsewhere', 'keep.txt'), 'utf8')).toBe('theirs');
   }
 );
+
+it('clears what an interrupted removal left, under a name no CLI loads as a skill', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'replace-file-'));
+  roots.push(root);
+  await mkdir(join(root, '.switch-removing-1234', 'zebra'), { recursive: true });
+  await mkdir(join(root, 'zebra'));
+  await sweepRemovals(root);
+  expect(await readdir(root)).toEqual(['zebra']);
+});

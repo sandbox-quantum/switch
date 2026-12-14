@@ -6,6 +6,7 @@ import { answerFormElicitations, FORM_ELICITATION_CAPABILITIES } from '../acp/el
 import type { AcpAdapterOptions, AcpProviderHooks } from '../acp/hooks';
 import type { AcpSessionModes, AcpToolCall } from '../acp/protocol';
 import type { RuntimeMode } from '../adapter';
+import { cliVersionAtLeast } from '../cli-flag';
 import { execProvider } from '../provider-process';
 import {
   commandOutputs,
@@ -242,6 +243,10 @@ export const mistralVibeAcp: AcpProviderHooks = {
     },
   }),
   nativeSkillsDir: true,
+  // `VIBE_SKILL_PATHS` from 3.1.3 (its changelog's `VIBE_*` settings and
+  // `skill_paths`); an older Vibe gets the list.
+  nativeSkillsDirUsable: (env, binaryPath) =>
+    cliVersionAtLeast(binaryPath, ['--version'], '3.1.3', vibeEnvironment(env)),
   loginCommand: MISTRAL_VIBE_LOGIN,
   terminalLogin: true,
   // Vibe's `enable_update_checks` and `enable_auto_update`, through its

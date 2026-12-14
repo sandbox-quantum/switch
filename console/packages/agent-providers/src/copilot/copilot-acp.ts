@@ -2,6 +2,7 @@ import { createAcpAdapter, type AcpAdapter } from '../acp/acp-adapter';
 import type { AcpAdapterOptions, AcpProviderHooks } from '../acp/hooks';
 import type { AcpConfigOption } from '../acp/protocol';
 import type { RuntimeMode } from '../adapter';
+import { cliVersionAtLeast } from '../cli-flag';
 import { explainCopilotFailure } from './org-policy';
 import { checkCopilotSignIn, COPILOT_LOGIN, verifyCopilotSignIn } from './sign-in';
 
@@ -65,9 +66,12 @@ export const copilotAcp: AcpProviderHooks = {
   }),
   nativeSkillsDir: true,
   // COPILOT_SKILLS_DIRS is split at commas, so a folder with one in its path
-  // would be misread: the context lists the skills instead.
-  nativeSkillsDirUsable: (_env, _binaryPath, skillsDir) =>
-    Promise.resolve(!skillsDir.includes(',')),
+  // would be misread, and a Copilot older than 1.0.107 (the first release
+  // whose changelog names the variable) may ignore it: the context lists the
+  // skills instead.
+  nativeSkillsDirUsable: async (env, binaryPath, skillsDir) =>
+    !skillsDir.includes(',') &&
+    (await cliVersionAtLeast(binaryPath, ['--version'], '1.0.107', env)),
   loginCommand: COPILOT_LOGIN,
   deviceLoginCommand: `${COPILOT_LOGIN} --device-code`,
   // The variables `copilot help environment` lists for signing in and for a

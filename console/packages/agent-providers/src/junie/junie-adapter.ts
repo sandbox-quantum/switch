@@ -449,9 +449,15 @@ export const junieAcp: AcpProviderHooks = {
     env: withJunieHome(env, process.platform),
   }),
   nativeSkillsDir: true,
-  // Only a Junie whose help names `--skill-location`: an older one would not start.
+  // Only a Junie whose help names `--skill-location`: an older one would not
+  // start. Asked as it is launched, so the check itself updates nothing.
   nativeSkillsDirUsable: (env, binaryPath) =>
-    cliHasFlag(binaryPath, ['--help'], '--skill-location', env),
+    cliHasFlag(
+      binaryPath,
+      ['--skip-update-check', '--help'],
+      '--skill-location',
+      withJunieHome(env, process.platform)
+    ),
   loginCommand: JUNIE_LOGIN,
   terminalLogin: true,
   // The same as `--skip-update-check`: Junie otherwise downloads a newer build

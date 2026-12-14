@@ -134,6 +134,8 @@ export interface ProviderRuntime extends ProviderSupport {
    * Claude, Codex and OpenCode have skills folders of their own instead.
    */
   nativeSkillsDir?: boolean;
+  /** See `AcpProviderHooks.nativeSkillsLiveChecked`. */
+  nativeSkillsLiveChecked?: boolean;
   /** See `AcpProviderHooks.nativeSkillsDirUsable`. */
   nativeSkillsDirUsable?(
     env: Record<string, string>,
@@ -257,6 +259,7 @@ export function acpProviderRuntime(
     ...(hooks.agentEnvironment ? { agentEnvironment: hooks.agentEnvironment } : {}),
     unsupportedPlatforms: hooks.unsupportedPlatforms ?? {},
     ...(hooks.nativeSkillsDir ? { nativeSkillsDir: true } : {}),
+    ...(hooks.nativeSkillsLiveChecked ? { nativeSkillsLiveChecked: true } : {}),
     ...(hooks.nativeSkillsDirUsable ? { nativeSkillsDirUsable: hooks.nativeSkillsDirUsable } : {}),
     ...(hooks.skillsDirLayout ? { skillsDirLayout: hooks.skillsDirLayout } : {}),
     defaultBinary: hooks.defaultBinary,
@@ -358,6 +361,7 @@ export const PROVIDER_RUNTIMES: readonly ProviderRuntime[] = [
     // `--skill <folder>` (pi/pi-adapter.ts), only for a Pi whose help names
     // it (Pi has had it since 0.50): an older one would not start.
     nativeSkillsDir: true,
+    nativeSkillsLiveChecked: true,
     nativeSkillsDirUsable: (env, binaryPath) => cliHasFlag(binaryPath, ['--help'], '--skill', env),
     // No sign-in command is offered: Pi's `/login` offers a Claude Pro or Max
     // subscription. Pi signs in with a model provider's key or AWS credentials.

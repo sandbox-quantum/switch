@@ -296,21 +296,36 @@ describe('managed-skills', () => {
     }
   );
 
-  it('adds grant skills after the agent’s own, leaving out a grant skill whose name the agent already has', () => {
+  it('adds connection skills under a name of Switch’s own, which an attached skill gives way to', () => {
     const clashes: string[] = [];
     const skills = sessionSkills(
-      [{ name: 'github', content: 'attached' }],
       [
-        { name: 'github', content: 'granted' },
-        { name: 'linear', content: 'granted' },
+        { name: 'github', content: 'attached' },
+        { name: 'switch-linear', content: 'attached' },
+      ],
+      [
+        {
+          name: 'github',
+          content: '---\nname: github\ndescription: "Use gh: carefully"\n---\n\n# GitHub\n',
+        },
+        { name: 'linear', content: '# Linear\n' },
       ],
       (name) => clashes.push(name)
     );
     expect(skills).toEqual([
       { name: 'github', content: 'attached' },
-      { name: 'linear', content: 'granted' },
+      {
+        name: 'switch-github',
+        content: '---\nname: switch-github\ndescription: "Use gh: carefully"\n---\n\n# GitHub\n',
+        fromConnection: true,
+      },
+      {
+        name: 'switch-linear',
+        content: '---\nname: switch-linear\n---\n\n# Linear\n',
+        fromConnection: true,
+      },
     ]);
-    expect(clashes).toEqual(['github']);
+    expect(clashes).toEqual(['switch-linear']);
   });
 
   it('accepts null, undefined, empty, or omitted files in managedSkillSchema', () => {
