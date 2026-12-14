@@ -11,7 +11,7 @@ properties:
     formality: semi-formal
     levels: [model, code, system]
     owner: platform
-    status: proposed
+    status: checked
     notes: >
       Security-relevant: a box another person can enroll on or reach runs
       their agents with someone else's logins. Core takes the tenant from the
@@ -51,7 +51,7 @@ properties:
     formality: semi-formal
     levels: [code, system]
     owner: platform
-    status: proposed
+    status: checked
     notes: >
       `users.hosted_deleting_at` is set under the claims lock
       (`accounts/deletion.py`), and every claim refuses an owner being deleted
@@ -88,7 +88,7 @@ properties:
     formality: semi-formal
     levels: [model, code, system]
     owner: platform
-    status: proposed
+    status: checked
     notes: >
       Held by the partial unique indexes on `cloud_machines`
       (`uq_cloud_machine_owner_box`, `uq_cloud_machine_owner_vm`), by the pool
@@ -133,7 +133,7 @@ properties:
     formality: semi-formal
     levels: [model, code, system]
     owner: platform
-    status: proposed
+    status: checked
     notes: >
       `reaper.reapable` reads the pool, box and owner lists and the
       namespace's annotation; the remover checks the annotation and Core's
@@ -218,7 +218,7 @@ properties:
     formality: semi-formal
     levels: [code, system]
     owner: platform
-    status: proposed
+    status: checked
     notes: >
       `hosted_update_machine.py` drives Core's half: messages starting turns
       the controller reports only later, the update sweep's stops, and the
@@ -249,7 +249,7 @@ properties:
     formality: semi-formal
     levels: [model, system]
     owner: platform
-    status: proposed
+    status: checked
     notes: >
       The lifecycle sweep (`gateway/hosted_sweep.py`) is owned work on one
       Core process at a time, so it rests on `replica.ownership-eventual`.
@@ -277,7 +277,7 @@ properties:
     formality: semi-formal
     levels: [code, system]
     owner: platform
-    status: proposed
+    status: checked
     notes: >
       `visibility/hosted_migration.py`: freeze, snapshot, flip, hold, copy,
       release, with a row lock and an advisory lock per person and two

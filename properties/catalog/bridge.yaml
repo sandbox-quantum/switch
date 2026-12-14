@@ -8,7 +8,7 @@ properties:
     formality: semi-formal
     levels: [code, system]
     owner: platform
-    status: proposed
+    status: checked
     notes: >
       `bridges/collaboration/collaboration_core.py` (`_post_source` for posts
       coming in, `_claim_outbound` for messages going out) and
