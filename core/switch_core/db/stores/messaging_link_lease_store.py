@@ -110,6 +110,17 @@ class MessagingLinkLeaseStore:
         )
         return released.scalar_one_or_none() is not None
 
+    async def delete_lapsed(self, session: AsyncSession) -> list[str]:
+        """Remove every lease past its expiry, whose holder stopped renewing
+        it; the daemons they were for. A lapsed lease is free to take
+        already, so this only tidies."""
+        deleted = await session.scalars(
+            delete(MessagingLinkLease)
+            .where(MessagingLinkLease.expires_at <= func.now())
+            .returning(MessagingLinkLease.daemon)
+        )
+        return list(deleted)
+
     async def get(
         self, session: AsyncSession, daemon: str
     ) -> MessagingLinkLease | None:

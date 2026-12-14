@@ -474,6 +474,26 @@ counts linked organizations whose workspace setup failed, by `stage`:
 mirror's full check. `switch.workos.link_failed` counts WorkOS organizations
 that sign-in could not read or link. What each means is in `docs/old/workos-directory.md`.
 
+## The official Signal app's daemon
+
+On a server with `SIGNAL_DAEMON_URL` set, one process at a time runs the
+daemon's upkeep (`bridges/collaboration/signal/upkeep.py`) every few minutes
+and reports `switch.signal.daemon.reachable`: 1 when the daemon answered its
+last health check, 0 when it did not. While it reads 0 no workspace on the
+official Signal app sends or receives, which is what the monitor is for. While
+the daemon answers it also reports `switch.signal.accounts.missing`, the
+installed accounts the daemon did not list. One missing at one check may be an
+account whose files failed to load as the daemon started: the log names it,
+and the daemon's own log says why. Still missing at the next check, its
+workspace is told to link it again. No other process reports either, so no
+reading means nobody runs the upkeep; read them with max.
+
+`switch.signal.accounts.deleted` counts accounts the upkeep deleted from the
+daemon, by `reason`: `abandoned_link` for one a link made that never became an
+install, `unconfirmed` for one its phone never confirmed in time. It deletes at
+most a few in a pass, and a pass that would delete more deletes none and logs
+an error.
+
 ## Data retention and erasure
 
 Each process runs the retention pass (hourly) and the erasure queue (every few
