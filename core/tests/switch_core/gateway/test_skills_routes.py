@@ -808,8 +808,12 @@ def _gateway_client(
     *,
     user_ref: list[User],
     tenant_id_ref: list[str] | None = None,
+    feature_flags_enabled: str = "skills",
 ) -> httpx.AsyncClient:
-    config = _config(gateway_public_url="http://test")
+    config = _config(
+        gateway_public_url="http://test",
+        feature_flags_enabled=feature_flags_enabled,
+    )
     gw: Any = create_gateway_app(
         agent_store=_AGENT_STORE,
         room_store=MagicMock(),
@@ -1159,7 +1163,10 @@ class TestSkillsPhase2RealApp:
             )
 
         init_operations_protocol(
-            SimpleNamespace(session_factory=session_factory)  # type: ignore[arg-type]
+            SimpleNamespace(
+                session_factory=session_factory,
+                config=SimpleNamespace(feature_flags={"skills": True}),
+            )  # type: ignore[arg-type]
         )
         with call_context(
             CallContext(agent_id=agent.id, session_key=None, session=None)
@@ -1271,7 +1278,10 @@ class TestSkillsPhase2RealApp:
             skill_id = created.skill.id
 
         init_operations_protocol(
-            SimpleNamespace(session_factory=session_factory)  # type: ignore[arg-type]
+            SimpleNamespace(
+                session_factory=session_factory,
+                config=SimpleNamespace(feature_flags={"skills": True}),
+            )  # type: ignore[arg-type]
         )
         with call_context(
             CallContext(agent_id=agent.id, session_key=None, session=None)
@@ -1355,3 +1365,32 @@ class TestSkillsPhase2RealApp:
                     )
                     assert r_imp.status_code == 422, r_imp.text
                     assert bad_path in r_imp.text
+
+    async def test_pr1_skill_routes_return_404_when_skills_flag_off(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        async with session_factory() as session:
+            alice = await add_user(session, name="alice-flag-off")
+            await session.commit()
+
+        async with _gateway_client(
+            session_factory,
+            user_ref=[alice],
+            feature_flags_enabled="",
+        ) as client:
+            assert (await client.get("/gateway/skills/limits")).status_code == 404
+            z = _zip_bytes([("SKILL.md", "---\nname: off-test\n---\n# Hi\n")])
+            assert (
+                await client.post(
+                    "/gateway/skills/import",
+                    data={"preview": "true"},
+                    files={"file": ("s.zip", z, "application/zip")},
+                )
+            ).status_code == 404
+            assert (
+                await client.post(
+                    "/gateway/skills/00000000-0000-0000-0000-000000000001/reimport",
+                    data={"preview": "true"},
+                    files={"file": ("s.zip", z, "application/zip")},
+                )
+            ).status_code == 404
