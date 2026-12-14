@@ -50,7 +50,7 @@ export function pathScope(
 }
 
 /** Whether `target` is `root` or inside it. */
-export function isWithin(root: string, target: string, ops = pathFor(root)): boolean {
+export function isWithin(root: string, target: string, ops: PathOps = pathFor(root)): boolean {
   const path = ops.relative(root, target);
   return (
     path === '' ||
