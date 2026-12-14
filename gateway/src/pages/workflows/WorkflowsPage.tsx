@@ -2559,15 +2559,28 @@ export default function WorkflowsPage() {
                 renderConnectorLogo={renderConnectorLogo}
                 onSetConnectorTier={isArchived ? undefined : handleSetConnectorTier}
                 onRemoveConnector={isArchived ? undefined : handleRemoveConnector}
-                onConnectService={(slug) => navigate(`/connectors/${slug}`)}
-                onManageRoomAgents={(roomKey) => {
+                onConnectService={(slug) =>
+                  navigate(`/connectors/${slug}`, {
+                    state: {
+                      back: {
+                        label: active.title,
+                        to: `/workflows/${active.id}`,
+                      },
+                    },
+                  })
+                }
+                getRoomAgentAction={(roomKey) => {
                   const roomView = active.rooms.find((r) => r.key === roomKey);
                   const firstAgentId = roomView?.agent_ids?.[0];
-                  if (firstAgentId) {
-                    navigate(`/chats/agents/${encodeURIComponent(firstAgentId)}?section=connectors`);
-                  } else {
-                    navigate("/agents");
-                  }
+                  if (!firstAgentId) return null;
+                  const agentName = roomView?.agent_names?.[0];
+                  return {
+                    label: agentName ? `@${agentName} permissions` : "Agent permissions",
+                    onClick: () =>
+                      navigate(
+                        `/chats/agents/${encodeURIComponent(firstAgentId)}?section=connectors`,
+                      ),
+                  };
                 }}
                 loadConnectorResources={listConnectorResources}
                 onUpdateRoom={isArchived ? undefined : handleUpdateRoom}

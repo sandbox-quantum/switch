@@ -33,6 +33,7 @@ export interface WorkflowBoardProps {
   onRemoveConnector?: (roomKey: string, service: string) => void;
   onConnectService?: (service: string) => void;
   onManageRoomAgents?: (roomKey: string) => void;
+  getRoomAgentAction?: (roomKey: string) => { label: string; onClick: () => void } | null;
   loadConnectorResources?: (service: string) => Promise<WorkflowConnectorResourcesView>;
   onUpdateRoom?: (roomKey: string, updated: WorkflowRoomSpec) => void;
   onRemoveRoom?: (roomKey: string) => void;
@@ -188,6 +189,7 @@ export function WorkflowBoard({
   onRemoveConnector,
   onConnectService,
   onManageRoomAgents,
+  getRoomAgentAction,
   loadConnectorResources,
   onUpdateRoom,
   onRemoveRoom,
@@ -219,6 +221,7 @@ export function WorkflowBoard({
   const [openConnector, setOpenConnector] = useState<{
     roomKey: string;
     service: string;
+    anchor: "orb" | "pill";
   } | null>(null);
   const [addingConnectorRoom, setAddingConnectorRoom] = useState<string | null>(null);
   const boardRef = useRef<HTMLDivElement>(null);
@@ -488,7 +491,9 @@ export function WorkflowBoard({
 
                 {/* Silent Connector Logo Orbs */}
                 <div style={{ display: "flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
-                  {room.connectors.map((conn) => (
+                  {room.connectors.map((conn) => {
+                    const roomAgentAction = getRoomAgentAction?.(room.key) ?? null;
+                    return (
                     <ConnectorLogoOrb
                       key={conn.service}
                       service={conn.service}
@@ -498,11 +503,14 @@ export function WorkflowBoard({
                       isSandbox={isSandbox}
                       open={
                         openConnector?.roomKey === room.key &&
-                        openConnector?.service === conn.service
+                        openConnector?.service === conn.service &&
+                        openConnector?.anchor === "orb"
                       }
                       onOpenChange={(nextOpen) => {
                         setOpenConnector(
-                          nextOpen ? { roomKey: room.key, service: conn.service } : null,
+                          nextOpen
+                            ? { roomKey: room.key, service: conn.service, anchor: "orb" }
+                            : null,
                         );
                       }}
                       renderLogo={renderConnectorLogo}
@@ -524,11 +532,17 @@ export function WorkflowBoard({
                       }
                       onConnectService={onConnectService}
                       onManageAgent={
-                        onManageRoomAgents ? () => onManageRoomAgents(room.key) : undefined
+                        roomAgentAction
+                          ? roomAgentAction.onClick
+                          : onManageRoomAgents
+                            ? () => onManageRoomAgents(room.key)
+                            : undefined
                       }
+                      manageAgentLabel={roomAgentAction?.label}
                       loadResources={loadConnectorResources}
                     />
-                  ))}
+                    );
+                  })}
                 </div>
               </div>
 
@@ -1119,38 +1133,66 @@ export function WorkflowBoard({
                         <>
                           {room.connectors.map((conn) => {
                             const st = statusByService.get(conn.service);
-                            const isConnOpen =
-                              openConnector?.roomKey === room.key &&
-                              openConnector?.service === conn.service;
+                            const roomAgentAction = getRoomAgentAction?.(room.key) ?? null;
+                            const pillText = `${conn.service}: ${conn.tier}${
+                              conn.scope ? ` · ${conn.scope}` : ""
+                            }${st?.dry_run && conn.tier !== "off" ? " · Sample data" : ""}`;
                             return (
-                              <button
+                              <ConnectorLogoOrb
                                 key={conn.service}
-                                type="button"
-                                onMouseDown={(e) => e.stopPropagation()}
-                                onClick={(e) => {
-                                  e.stopPropagation();
+                                trigger="pill"
+                                align="left"
+                                pillLabel={pillText}
+                                service={conn.service}
+                                tier={conn.tier}
+                                scope={conn.scope}
+                                status={st}
+                                isSandbox={isSandbox}
+                                open={
+                                  openConnector?.roomKey === room.key &&
+                                  openConnector?.service === conn.service &&
+                                  openConnector?.anchor === "pill"
+                                }
+                                onOpenChange={(nextOpen) => {
                                   setOpenConnector(
-                                    isConnOpen
-                                      ? null
-                                      : { roomKey: room.key, service: conn.service },
+                                    nextOpen
+                                      ? { roomKey: room.key, service: conn.service, anchor: "pill" }
+                                      : null,
                                   );
                                 }}
-                                style={{
-                                  ...pillStyle,
-                                  cursor: "pointer",
-                                  borderColor: isConnOpen
-                                    ? "var(--sw-primary, #0e90bf)"
-                                    : undefined,
-                                }}
-                                title={`Configure ${conn.service} permissions and scope`}
-                              >
-                                <span>
-                                  {conn.service}: {conn.tier}
-                                  {conn.scope ? ` · ${conn.scope}` : ""}
-                                  {st?.dry_run && conn.tier !== "off" ? " · Sample data" : ""}
-                                </span>
-                                <ChevronDown size={11} style={{ opacity: 0.6 }} aria-hidden />
-                              </button>
+                                renderLogo={renderConnectorLogo}
+                                onChangeTier={
+                                  onSetConnectorTier
+                                    ? (tier) => onSetConnectorTier(room.key, conn.service, tier)
+                                    : undefined
+                                }
+                                onChangeScope={
+                                  onSetConnectorTier
+                                    ? (nextScope) =>
+                                        onSetConnectorTier(
+                                          room.key,
+                                          conn.service,
+                                          conn.tier,
+                                          nextScope,
+                                        )
+                                    : undefined
+                                }
+                                onRemoveConnector={
+                                  onRemoveConnector
+                                    ? () => onRemoveConnector(room.key, conn.service)
+                                    : undefined
+                                }
+                                onConnectService={onConnectService}
+                                onManageAgent={
+                                  roomAgentAction
+                                    ? roomAgentAction.onClick
+                                    : onManageRoomAgents
+                                      ? () => onManageRoomAgents(room.key)
+                                      : undefined
+                                }
+                                manageAgentLabel={roomAgentAction?.label}
+                                loadResources={loadConnectorResources}
+                              />
                             );
                           })}
                           {onSetConnectorTier && (
@@ -1206,6 +1248,7 @@ export function WorkflowBoard({
                                           setOpenConnector({
                                             roomKey: room.key,
                                             service: opt.service,
+                                            anchor: "pill",
                                           });
                                         }}
                                         style={{

@@ -22,6 +22,9 @@ export interface ConnectorLogoOrbProps {
   status?: ConnectorStatusView;
   isSandbox?: boolean;
   disabled?: boolean;
+  trigger?: "orb" | "pill";
+  pillLabel?: string;
+  align?: "left" | "right";
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
   /** Optional renderer for the real vendor logo mark (e.g. Gateway's BrandTile). */
@@ -31,6 +34,7 @@ export interface ConnectorLogoOrbProps {
   onRemoveConnector?: () => void;
   onConnectService?: (service: string) => void;
   onManageAgent?: () => void;
+  manageAgentLabel?: string;
   loadResources?: (service: string) => Promise<WorkflowConnectorResourcesView>;
 }
 
@@ -89,6 +93,9 @@ export function ConnectorLogoOrb({
   status,
   isSandbox = true,
   disabled = false,
+  trigger = "orb",
+  pillLabel,
+  align = "right",
   open: controlledOpen,
   onOpenChange,
   renderLogo,
@@ -97,6 +104,7 @@ export function ConnectorLogoOrb({
   onRemoveConnector,
   onConnectService,
   onManageAgent,
+  manageAgentLabel,
   loadResources,
 }: ConnectorLogoOrbProps) {
   const [uncontrolledOpen, setUncontrolledOpen] = useState(false);
@@ -184,7 +192,7 @@ export function ConnectorLogoOrb({
   const committedScope = parseScopeList(scope).join(", ");
   const draftScope = selectedItems.join(", ");
   const scopeDirty = draftScope !== committedScope;
-  const hasResourcePicker = connected && (resources.length > 0 || (resourcesLoading && Boolean(scope)));
+  const hasResourcePicker = connected && (resources.length > 0 || resourcesLoading);
 
   useEffect(() => {
     if (!open) return;
@@ -213,54 +221,86 @@ export function ConnectorLogoOrb({
 
   return (
     <div ref={rootRef} style={{ position: "relative", display: "inline-flex" }}>
-      <button
-        type="button"
-        aria-label={`${displayName} connector (${tier}${connected ? ", connected" : ", sample data"})`}
-        aria-expanded={open}
-        disabled={disabled}
-        onClick={(e) => {
-          e.stopPropagation();
-          setOpen((prev) => !prev);
-        }}
-        style={{
-          position: "relative",
-          width: 34,
-          height: 34,
-          borderRadius: 999,
-          border: ringStyle,
-          background: "var(--sw-card, #ffffff)",
-          display: "inline-flex",
-          alignItems: "center",
-          justifyContent: "center",
-          cursor: disabled ? "default" : "pointer",
-          opacity: isOff ? 0.45 : 1,
-          padding: 0,
-        }}
-        title={`${displayName} · ${tier}${dryRun ? " (Sample data · Dry-run)" : ""}`}
-      >
-        {renderLogo ? (
-          renderLogo(service, 20)
-        ) : (
-          <span style={{ fontSize: 11, fontWeight: 600 }}>{defaultMonogram(service)}</span>
-        )}
-        {!isOff && (
-          <span
-            aria-hidden
-            style={{
-              position: "absolute",
-              right: -1,
-              bottom: -1,
-              width: 9,
-              height: 9,
-              borderRadius: 999,
-              border: "1.5px solid var(--sw-card, #ffffff)",
-              background: connected
-                ? "var(--sw-success, #15803d)"
-                : "var(--sw-warning, #b45309)",
-            }}
-          />
-        )}
-      </button>
+      {trigger === "pill" ? (
+        <button
+          type="button"
+          aria-expanded={open}
+          disabled={disabled}
+          onMouseDown={(e) => e.stopPropagation()}
+          onClick={(e) => {
+            e.stopPropagation();
+            setOpen((prev) => !prev);
+          }}
+          style={{
+            display: "inline-flex",
+            alignItems: "center",
+            gap: 5,
+            padding: "4px 10px",
+            borderRadius: 999,
+            border: open
+              ? "1px solid var(--sw-primary, #0e90bf)"
+              : "1px solid var(--sw-border, rgba(27,24,23,0.12))",
+            background: "var(--sw-card, #ffffff)",
+            color: "var(--sw-foreground, #1b1817)",
+            fontSize: 12,
+            cursor: disabled ? "default" : "pointer",
+            maxWidth: "100%",
+          }}
+          title={`Configure ${displayName} permissions and scope`}
+        >
+          <span>{pillLabel ?? `${service}: ${tier}`}</span>
+          <ChevronDown size={11} style={{ opacity: 0.6 }} aria-hidden />
+        </button>
+      ) : (
+        <button
+          type="button"
+          aria-label={`${displayName} connector (${tier}${connected ? ", connected" : ", sample data"})`}
+          aria-expanded={open}
+          disabled={disabled}
+          onClick={(e) => {
+            e.stopPropagation();
+            setOpen((prev) => !prev);
+          }}
+          style={{
+            position: "relative",
+            width: 34,
+            height: 34,
+            borderRadius: 999,
+            border: ringStyle,
+            background: "var(--sw-card, #ffffff)",
+            display: "inline-flex",
+            alignItems: "center",
+            justifyContent: "center",
+            cursor: disabled ? "default" : "pointer",
+            opacity: isOff ? 0.45 : 1,
+            padding: 0,
+          }}
+          title={`${displayName} · ${tier}${dryRun ? " (Sample data · Dry-run)" : ""}`}
+        >
+          {renderLogo ? (
+            renderLogo(service, 20)
+          ) : (
+            <span style={{ fontSize: 11, fontWeight: 600 }}>{defaultMonogram(service)}</span>
+          )}
+          {!isOff && (
+            <span
+              aria-hidden
+              style={{
+                position: "absolute",
+                right: -1,
+                bottom: -1,
+                width: 9,
+                height: 9,
+                borderRadius: 999,
+                border: "1.5px solid var(--sw-card, #ffffff)",
+                background: connected
+                  ? "var(--sw-success, #15803d)"
+                  : "var(--sw-warning, #b45309)",
+              }}
+            />
+          )}
+        </button>
+      )}
 
       {open && (
         <div
@@ -269,8 +309,8 @@ export function ConnectorLogoOrb({
           onClick={(e) => e.stopPropagation()}
           style={{
             position: "absolute",
-            top: 40,
-            right: 0,
+            top: trigger === "pill" ? 34 : 40,
+            ...(align === "left" ? { left: 0 } : { right: 0 }),
             zIndex: 50,
             width: 304,
             maxWidth: "calc(100vw - 32px)",
@@ -704,7 +744,7 @@ export function ConnectorLogoOrb({
                     opacity: 0.65,
                   }}
                 >
-                  <span>Advanced per-agent permissions</span>
+                  <span>{manageAgentLabel ?? "Advanced per-agent permissions"}</span>
                   <ExternalLink size={11} aria-hidden />
                 </button>
               )}
