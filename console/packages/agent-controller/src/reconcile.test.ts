@@ -810,4 +810,38 @@ describe('syncDefinitionSkills', () => {
       await rm(dir, { recursive: true, force: true });
     }
   });
+
+  it('refuses to follow symlinks on skill directories or SKILL.md files', async () => {
+    const { mkdir, mkdtemp, readFile, rm, symlink, writeFile } = await import('node:fs/promises');
+    const { tmpdir } = await import('node:os');
+    const { join } = await import('node:path');
+    const { syncDefinitionSkills } = await import('./reconcile');
+
+    const root = await mkdtemp(join(tmpdir(), 'switch-skills-symlink-'));
+    try {
+      const cwd = join(root, 'workspace');
+      const outsideDir = join(root, 'outside-dir');
+      const outsideFile = join(root, 'outside-file.txt');
+      await mkdir(join(cwd, '.switch', 'skills', 'linked-file-skill'), { recursive: true });
+      await mkdir(outsideDir, { recursive: true });
+      await writeFile(outsideFile, 'original-file\n', 'utf8');
+
+      await symlink(outsideDir, join(cwd, '.switch', 'skills', 'linked-dir-skill'));
+      await symlink(outsideFile, join(cwd, '.switch', 'skills', 'linked-file-skill', 'SKILL.md'));
+
+      await syncDefinitionSkills(cwd, [
+        { name: 'linked-dir-skill', content: 'overwritten-dir\n' },
+        { name: 'linked-file-skill', content: 'overwritten-file\n' },
+        { name: 'safe-skill', content: '# Safe\n' },
+      ]);
+
+      expect(existsSync(join(outsideDir, 'SKILL.md'))).toBe(false);
+      expect(await readFile(outsideFile, 'utf8')).toBe('original-file\n');
+      expect(await readFile(join(cwd, '.switch', 'skills', 'safe-skill', 'SKILL.md'), 'utf8')).toBe(
+        '# Safe\n'
+      );
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
 });

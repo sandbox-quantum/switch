@@ -435,9 +435,44 @@ class SlackConnectionConfig(BridgeConnectionConfig):
 
 # Where Slack serves private files from, commercial and GovSlack.
 _SLACK_FILE_DOMAINS = ("slack.com", "slack-gov.com")
+_SLACK_FILE_DOMAIN_SUFFIXES = (".slack.com", ".slack-gov.com")
 _SLACK_FILE_HOST_RE = re.compile(
-    r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$"
+    r"^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*(?:slack\.com|slack-gov\.com)$"
 )
+
+
+def _is_slack_file_host(host: str) -> bool:
+    """Whether `host` is a valid Slack file domain or subdomain."""
+    normalized = host.lower().removesuffix(".")
+    return bool(
+        _SLACK_FILE_HOST_RE.fullmatch(normalized)
+        and (
+            normalized in _SLACK_FILE_DOMAINS
+            or normalized.endswith(_SLACK_FILE_DOMAIN_SUFFIXES)
+        )
+    )
+
+
+def _validate_slack_file_url(url: str) -> None:
+    """Refuse any URL whose host is not Slack's own private file service."""
+    try:
+        parts = urlsplit(url)
+        port = parts.port
+    except ValueError as exc:
+        raise ValueError(f"{url!r} is not a Slack file URL") from exc
+    host = parts.hostname or ""
+    if (
+        "\\" in url
+        or any(ch.isspace() or ord(ch) < 0x20 for ch in url)
+        or parts.scheme != "https"
+        or port not in (None, 443)
+        or "@" in parts.netloc
+        or parts.username
+        or parts.password
+        or not _is_slack_file_host(host)
+    ):
+        raise ValueError(f"{url!r} is not a Slack file URL")
+
 
 # A turn whose end never arrives — the agent died, the session was dropped —
 # leaves its stream open with nothing to close it. Far more than this many at
@@ -557,6 +592,9 @@ _SLACK_AUTH_ERROR_CODES = frozenset(
 )
 
 
+# A Markdown link's destination: no space, and parentheses only in balanced
+# pairs, as in an encyclopedia's `Mercury_(planet)`.
+_LINK_DESTINATION = r"(?:[^()\s]|\([^()\s]*\))+"
 # Slack's error codes for a send that sending again will not change: the
 # channel is gone or closed to the app, the message itself is refused, or the
 # app may not post. https://api.slack.com/methods/chat.postMessage#errors
@@ -2701,8 +2739,9 @@ class SlackAdapter(PlatformAdapter):
         # speaking, not an agent. message_type is available for future
         # per-type tweaks (e.g. richer self-mention guidance).
         if not self._web_client:
-            logger.error("Cannot post admin message: Slack client not connected")
-            return None
+            raise BridgeOperationError(
+                "Cannot post an admin message: the Slack client is not connected"
+            )
 
         thread_ts: str | None = None
         if thread_root_id:
@@ -4575,13 +4614,26 @@ class SlackAdapter(PlatformAdapter):
         pick the agent from autocomplete. The group is empty, so rendering the
         mention notifies nobody. Unknown names are left as plain text."""
 
-        def _replace(match: re.Match[str]) -> str:
-            username = match.group(1)
+        def _mention(username: str) -> str | None:
             user_id = self._username_to_id.get(username.casefold())
             if user_id:
                 return f"<@{user_id}>"
             group_id = self._agent_group_ids.get(username.casefold())
-            return f"<!subteam^{group_id}>" if group_id else match.group(0)
+            return f"<!subteam^{group_id}>" if group_id else None
+
+        def _replace(match: re.Match[str]) -> str:
+            # A name may hold `.`, `-` and `_`, but one ending a sentence is
+            # punctuation: "thanks @alice." mentions alice.
+            username = match.group(1)
+            trailing = ""
+            while username:
+                mention = _mention(username)
+                if mention is not None:
+                    return mention + trailing
+                if username[-1] not in "._-":
+                    break
+                username, trailing = username[:-1], username[-1] + trailing
+            return match.group(0)
 
         return sub_outside_inline_code(
             r"@([A-Za-z0-9][A-Za-z0-9._-]*)", _replace, content
@@ -5461,27 +5513,7 @@ class SlackAdapter(PlatformAdapter):
         and the URL is read out of an event rather than built here.
         """
         url = file.source
-        try:
-            parts = urlsplit(url)
-            port = parts.port
-        except ValueError as exc:
-            raise ValueError(f"{url!r} is not a Slack file URL") from exc
-        host = (parts.hostname or "").lower().rstrip(".")
-        if (
-            "\\" in url
-            or any(ch.isspace() or ord(ch) < 0x20 for ch in url)
-            or parts.scheme != "https"
-            or port not in (None, 443)
-            or "@" in parts.netloc
-            or parts.username
-            or parts.password
-            or not _SLACK_FILE_HOST_RE.fullmatch(host)
-            or not any(
-                host == domain or host.endswith(f".{domain}")
-                for domain in _SLACK_FILE_DOMAINS
-            )
-        ):
-            raise ValueError(f"{url!r} is not a Slack file URL")
+        _validate_slack_file_url(url)
         async with (
             httpx.AsyncClient(follow_redirects=False) as client,
             client.stream(
@@ -5696,7 +5728,8 @@ class SlackAdapter(PlatformAdapter):
         # command escapes its text — as `<@U123|username>`. Accept the optional
         # `|label` so escaped slash-command mentions (including the bridge bot's
         # own id, used as its room alias) resolve the same as message mentions.
-        message = re.sub(r"<@(U[A-Z0-9]+)(?:\|[^>]+)?>", _replace_mention, message)
+        # `U…` ids, and `W…` ones on an Enterprise Grid org.
+        message = re.sub(r"<@([UW][A-Z0-9]+)(?:\|[^>]+)?>", _replace_mention, message)
         return self._translate_usergroup_mentions(message)
 
     def _translate_usergroup_mentions(self, message: str) -> str:
@@ -5763,8 +5796,8 @@ class SlackAdapter(PlatformAdapter):
         text = re.sub(r"^#{1,6}\s+(.+)$", _convert_heading, text, flags=re.MULTILINE)
         text = re.sub(r"\*\*(.+?)\*\*", r"*\1*", text)
         text = re.sub(r"~~(.+?)~~", r"~\1~", text)
-        text = re.sub(r"!\[([^\]]*)\]\(([^)]+)\)", r"<\2|\1>", text)
-        text = re.sub(r"\[([^\]]+)\]\(([^)]+)\)", r"<\2|\1>", text)
+        text = re.sub(rf"!\[([^\]]*)\]\(({_LINK_DESTINATION})\)", r"<\2|\1>", text)
+        text = re.sub(rf"\[([^\]]+)\]\(({_LINK_DESTINATION})\)", r"<\2|\1>", text)
         text = re.sub(r"^[-*_]{3,}\s*$", "───", text, flags=re.MULTILINE)
 
         for i, block in enumerate(code_blocks):

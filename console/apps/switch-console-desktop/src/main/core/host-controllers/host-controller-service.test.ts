@@ -19,6 +19,7 @@ import {
 
 const HOST = 'build-box';
 const SERVER = 'server-1';
+const DATA_DIR = `~/.local/state/switch/agent-controller/console-${SERVER}`;
 const WORKSPACE = 'workspace-1';
 const HASH = 'a'.repeat(64);
 
@@ -26,7 +27,9 @@ type Host = {
   node: string;
   present: boolean;
   systemd: boolean;
-  enroll: { ok: true; controllerId: string | null } | { ok: false; reason: string };
+  enroll:
+    | { ok: true; controllerId: string | null; dataDir: string }
+    | { ok: false; reason: string };
   failStart: boolean;
   running: boolean;
   unreachable: boolean;
@@ -156,7 +159,7 @@ beforeEach(() => {
     node: '22.14.0',
     present: false,
     systemd: true,
-    enroll: { ok: true, controllerId: 'controller-7' },
+    enroll: { ok: true, controllerId: 'controller-7', dataDir: DATA_DIR },
     failStart: false,
     running: false,
     unreachable: false,
@@ -207,6 +210,14 @@ describe('making an SSH host a machine', () => {
       sharedHost: '/home/ada/.local/state/switch/sdk-host/shared-host-b.mjs',
     });
     expect(events.length).toBeGreaterThan(0);
+  });
+
+  it('keeps the folder the controller says it enrolled in', async () => {
+    const beside = `/home/ada/.local/state/switch/agent-controller/console-${SERVER}/workspace-controllers/ws-2`;
+    host.enroll = { ok: true, controllerId: 'controller-7', dataDir: beside };
+    await new HostControllerService(deps()).enable(HOST, SERVER, WORKSPACE);
+    expect(records.get(`${HOST}|${SERVER}`)).toMatchObject({ dataDir: beside });
+    expect(String(options.start!.unitText)).toContain(`"${beside}"`);
   });
 
   it('runs it detached where systemd cannot outlive the SSH session', async () => {
@@ -339,7 +350,7 @@ describe('enrolling a host again that Switch no longer knows', () => {
     });
     await service.enable(HOST, SERVER, WORKSPACE);
     calls = [];
-    host.enroll = { ok: true, controllerId: 'controller-8' };
+    host.enroll = { ok: true, controllerId: 'controller-8', dataDir: DATA_DIR };
     await service.enrollAgain(HOST, SERVER);
     expect(calls.slice(0, 2)).toEqual(['stop', 'forget']);
     expect(calls).not.toContain('revoke');
@@ -361,7 +372,7 @@ describe('enrolling a host again that Switch no longer knows', () => {
       },
     });
     await service.enable(HOST, SERVER, WORKSPACE);
-    host.enroll = { ok: true, controllerId: 'controller-9' };
+    host.enroll = { ok: true, controllerId: 'controller-9', dataDir: DATA_DIR };
     await service.enrollAgain(HOST, SERVER);
     expect(records.get(`${HOST}|${SERVER}`)?.controllerId).toBe('controller-9');
   });

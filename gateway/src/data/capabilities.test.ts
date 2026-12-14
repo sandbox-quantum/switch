@@ -59,6 +59,7 @@ describe("featureFlagsFrom", () => {
       switch_cloud: false,
       additional_agent_providers: false,
       custom_connectors: false,
+      skills: false,
     });
   });
 });

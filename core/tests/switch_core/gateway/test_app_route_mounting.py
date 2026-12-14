@@ -108,3 +108,13 @@ def test_custom_connector_routes_are_mounted_only_with_their_flag() -> None:
 
     assert not {p for p in paths() if p.startswith("/custom-connectors")}
     assert "/custom-connectors" in paths(feature_flags_enabled=CUSTOM_CONNECTORS)
+
+
+def test_the_skills_routes_are_mounted_only_with_the_skills_flag() -> None:
+    def paths(app: object) -> set[str]:
+        return {route.path for route in app.routes}  # type: ignore[attr-defined]
+
+    assert "/skills" not in paths(_app())
+    assert "/agents/{agent_id}/skills" not in paths(_app())
+    on = paths(_app(feature_flags_enabled="skills"))
+    assert {"/skills", "/agents/{agent_id}/skills"} <= on

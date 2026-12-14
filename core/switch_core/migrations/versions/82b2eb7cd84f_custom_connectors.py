@@ -18,7 +18,7 @@ they stood when this migration was written.
 Expand only: a release from before this revision never reads the new table.
 
 Revision ID: 82b2eb7cd84f
-Revises: a9c4e1f7b2d3
+Revises: b61ac7cab64b
 Create Date: 2026-12-10 12:00:00.000000
 
 """
@@ -30,7 +30,7 @@ from alembic import op
 from sqlalchemy.dialects import postgresql
 
 revision: str = "82b2eb7cd84f"
-down_revision: str | None = "a9c4e1f7b2d3"
+down_revision: str | None = "b61ac7cab64b"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 expand_only: bool = True

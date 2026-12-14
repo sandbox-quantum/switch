@@ -21,6 +21,7 @@ export const CONSOLE_FEATURE_FLAGS = [
   'grok_build',
   'decision_routing',
   'custom_connectors',
+  'skills',
 ] as const;
 
 export type FeatureFlagKey = (typeof CONSOLE_FEATURE_FLAGS)[number];

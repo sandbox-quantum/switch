@@ -711,8 +711,9 @@ switchCore:
   # Matrix, Rocket.Chat, Webex), additional_agent_providers (DeepSeek
   # Harness, Pi, GitHub Copilot, Kiro, Mistral Vibe, Goose, Qwen Code, Factory
   # Droid, Cline, Junie, Hermes Agent), grok_build (the cursor provider as
-  # Grok Build, which Cursor became), custom_connectors (people add their own
-  # remote MCP servers as connectors) and hosted_awake_budgets (hosted agents v2).
+  # Grok Build, which Cursor became), skills (the skills Library and attaching
+  # skills to agents), custom_connectors (people add their own remote MCP
+  # servers as connectors) and hosted_awake_budgets (hosted agents v2).
   # agent_chats, group_chats, agent_management, service_connections,
   # follow_the_conversation, decision_routing, switch_buddy,
   # buddy_slack_handoff, organization_connector_apps and gateway_chats are

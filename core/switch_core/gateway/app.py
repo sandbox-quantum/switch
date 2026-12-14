@@ -37,7 +37,7 @@ from switch_core.db.stores.room_store import RoomStore
 from switch_core.db.stores.template_store import TemplateStore
 from switch_core.db.stores.usage_store import UsageStore
 from switch_core.db.stores.user_store import UserStore
-from switch_core.feature_flags import CUSTOM_CONNECTORS
+from switch_core.feature_flags import CUSTOM_CONNECTORS, skills_enabled
 from switch_core.gateway.admission import GatewayAdmission, controller_bearers
 from switch_core.gateway.agent_key_rotation import router as agent_key_rotation_router
 from switch_core.gateway.agent_sessions import router as agent_sessions_router
@@ -380,7 +380,8 @@ def create_gateway_app(
     app.include_router(room_schedules_router, tags=["room-schedules"])
     app.include_router(room_links_router, tags=["linked-rooms"])
     app.include_router(documents_router, tags=["documents"])
-    app.include_router(skills_router, tags=["skills"])
+    if skills_enabled(config.feature_flags):
+        app.include_router(skills_router, tags=["skills"])
     app.include_router(packages_router, tags=["packages"])
     app.include_router(templates_router, tags=["templates"])
     app.include_router(ownership_router, tags=["ownership"])

@@ -3820,6 +3820,7 @@ class ServiceBroker:
         """
         await self._store.bump_grant(session, agent_id, service)
         conditions = (
+            ServiceTokenIssuance.tenant_id == require_tenant_id(),
             ServiceTokenIssuance.agent_id == agent_id,
             ServiceTokenIssuance.service == service,
         )
@@ -3830,7 +3831,10 @@ class ServiceBroker:
         """Queue the live tokens matching `conditions`, in the caller's
         transaction, for an access change the broker does not make itself."""
         await self._store.queue_revocation(
-            session, ServiceTokenIssuance.revoke_requested.is_(False), *conditions
+            session,
+            ServiceTokenIssuance.tenant_id == require_tenant_id(),
+            ServiceTokenIssuance.revoke_requested.is_(False),
+            *conditions,
         )
 
     async def _agent_names(
@@ -4393,7 +4397,11 @@ class ServiceBroker:
         reconnect failed to revoke, which can still be valid; that reconnect
         already warned about it.
         """
-        pending = await self.revoke_pending(session, conditions)
+        scoped = (
+            ServiceTokenIssuance.tenant_id == require_tenant_id(),
+            *conditions,
+        )
+        pending = await self.revoke_pending(session, scoped)
         warnings = [ACCESS_WARNING] if pending else []
         unrevocable = sorted(
             slug
@@ -4406,9 +4414,7 @@ class ServiceBroker:
             async with tenant_session(
                 self._session_factory, require_tenant_id()
             ) as own:
-                withdrawn = await self._store.withdrawn_until(
-                    own, unrevocable, conditions
-                )
+                withdrawn = await self._store.withdrawn_until(own, unrevocable, scoped)
                 await own.commit()
         except Exception as error:
             logger.error(
@@ -4503,6 +4509,10 @@ class ServiceBroker:
             await session.commit()
             return 0, False
         tenant_id = require_tenant_id()
+        scoped = (
+            ServiceTokenIssuance.tenant_id == tenant_id,
+            *conditions,
+        )
         now = datetime.now(UTC)
         await session.execute(text("SET LOCAL lock_timeout = '2s'"))
         await session.execute(
@@ -4519,12 +4529,13 @@ class ServiceBroker:
         if switched_off:
             await self._store.queue_revocation(
                 session,
+                ServiceTokenIssuance.tenant_id == tenant_id,
                 ServiceTokenIssuance.revoke_requested.is_(False),
                 ServiceTokenIssuance.service.in_(switched_off),
             )
         until = now + REVOCATION_CLAIM
         rows = await self._store.claim_revocations(
-            session, conditions, now=now, until=until, limit=REVOCATION_BATCH
+            session, scoped, now=now, until=until, limit=REVOCATION_BATCH
         )
         claimed = [(row.id, row.service, row.encrypted_token) for row in rows]
         # Once per service, before the revocations run side by side. An
@@ -4569,7 +4580,7 @@ class ServiceBroker:
             revoked_ids=revoked,
             until=until,
         )
-        pending = await self._store.revocation_pending(session, conditions)
+        pending = await self._store.revocation_pending(session, scoped)
         await session.commit()
         return len(revoked), pending
 
