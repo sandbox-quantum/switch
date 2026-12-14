@@ -133,6 +133,8 @@ export interface ProviderRuntime extends ProviderSupport {
    * Claude, Codex and OpenCode have skills folders of their own instead.
    */
   nativeSkillsDir?: boolean;
+  /** See `AcpProviderHooks.nativeSkillsDirUsable`. */
+  nativeSkillsDirUsable?(env: Record<string, string>): Promise<boolean>;
   /**
    * Whether a new agent on this provider starts in auto mode. False where
    * nothing reviews an action before it runs in auto mode: room text reaches
@@ -243,6 +245,7 @@ export function acpProviderRuntime(
     ...(hooks.agentEnvironment ? { agentEnvironment: hooks.agentEnvironment } : {}),
     unsupportedPlatforms: hooks.unsupportedPlatforms ?? {},
     ...(hooks.nativeSkillsDir ? { nativeSkillsDir: true } : {}),
+    ...(hooks.nativeSkillsDirUsable ? { nativeSkillsDirUsable: hooks.nativeSkillsDirUsable } : {}),
     createAdapter: ({ binaryPath, logger }: ProviderRuntimeOptions) =>
       createAcpAdapter(hooks, { binaryPath, logger }),
     checkSignIn: (input: SignInCheckInput) => checkAcpSignIn(hooks, input),

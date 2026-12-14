@@ -273,8 +273,11 @@ export async function prepareSharedConfig(
       if (prepared) {
         skillsDir = prepared.dir;
         // One that loads the folder as its own skills needs no index of them.
-        if (!providerRuntime(provider).nativeSkillsDir)
-          fallbackSkillsContext = buildFallbackSkillsContext(prepared.written);
+        const runtime = providerRuntime(provider);
+        const native =
+          runtime.nativeSkillsDir === true &&
+          ((await runtime.nativeSkillsDirUsable?.(input.env)) ?? true);
+        if (!native) fallbackSkillsContext = buildFallbackSkillsContext(prepared.written);
       }
     }
     const clashes = skillPrecedenceContext(

@@ -1,6 +1,6 @@
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { afterEach, expect, it } from 'vitest';
 import { applySkillPrecedence, skillFolders, skillPrecedenceContext } from './skill-precedence';
 
@@ -77,6 +77,17 @@ it('tells the agent about a copy it can see, even when another of the person’s
   );
   expect(precedence.home).toEqual([
     { name: 'notes', path: join(home, '.agents', 'skills', 'notes', 'SKILL.md') },
+  ]);
+});
+
+it('reads a relative or ~ home the way Qwen Code and DeepSeek Harness do', () => {
+  const env = { HOME: '/home/a', QWEN_HOME: 'state/qwen', DSH_HOME: '~/dsh', DSH_AGENTS_HOME: '~' };
+  expect(skillFolders('qwen', '/repo', env).home[0]!.dir).toBe(
+    resolve('/repo', 'state', 'qwen', 'skills')
+  );
+  expect(skillFolders('deepseek-harness', '/repo', env).home.map((folder) => folder.dir)).toEqual([
+    join('/home/a', 'dsh', 'skills'),
+    join('/home/a', 'skills'),
   ]);
 });
 

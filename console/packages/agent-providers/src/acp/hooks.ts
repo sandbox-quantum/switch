@@ -148,6 +148,12 @@ export interface AcpProviderHooks {
    */
   nativeSkillsDir?: boolean;
   /**
+   * Whether this session can have `nativeSkillsDir` after all, for a provider
+   * whose way in can be unusable on a machine (Qwen Code's system defaults).
+   * When it says no, the context lists the skills instead.
+   */
+  nativeSkillsDirUsable?(env: Record<string, string>): Promise<boolean>;
+  /**
    * The agent ignores the MCP servers a client sends in `session/new` and
    * reads its own configuration instead, so `launch` writes the session's
    * servers there. `session/new` is then sent an empty list, and the

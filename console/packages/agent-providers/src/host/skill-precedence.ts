@@ -1,6 +1,6 @@
 import { stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { codexSourceHome } from '../codex/home';
 import { RESERVED_SKILL_NAMES, type ManagedSkill } from './managed-skills';
 
@@ -15,6 +15,24 @@ import { RESERVED_SKILL_NAMES, type ManagedSkill } from './managed-skills';
 export interface SkillFolders {
   repo: string[];
   home: Array<{ dir: string; hidden: boolean }>;
+}
+
+/**
+ * A home folder a CLI is given in a variable, read as Qwen Code and DeepSeek
+ * Harness read theirs: `~` and `~/…` from the person's home, a relative path
+ * from the working directory. `fallback` when the variable is unset.
+ */
+function configuredHome(
+  value: string | undefined,
+  fallback: string,
+  cwd: string,
+  home: string
+): string {
+  const configured = value?.trim();
+  if (!configured) return fallback;
+  if (configured === '~') return home;
+  if (/^~[/\\]/.test(configured)) return join(home, configured.slice(2));
+  return resolve(cwd, configured);
 }
 
 /**
@@ -86,7 +104,10 @@ export function skillFolders(
       return {
         repo: repo('.qwen', '.agents'),
         home: [
-          { dir: join(env.QWEN_HOME || join(home, '.qwen'), 'skills'), hidden: false },
+          {
+            dir: join(configuredHome(env.QWEN_HOME, join(home, '.qwen'), cwd, home), 'skills'),
+            hidden: false,
+          },
           { dir: agents, hidden: false },
         ],
       };
@@ -94,8 +115,17 @@ export function skillFolders(
       return {
         repo: repo('.dsh', '.agents'),
         home: [
-          { dir: join(env.DSH_HOME || join(home, '.dsh'), 'skills'), hidden: false },
-          { dir: join(env.DSH_AGENTS_HOME || join(home, '.agents'), 'skills'), hidden: false },
+          {
+            dir: join(configuredHome(env.DSH_HOME, join(home, '.dsh'), cwd, home), 'skills'),
+            hidden: false,
+          },
+          {
+            dir: join(
+              configuredHome(env.DSH_AGENTS_HOME, join(home, '.agents'), cwd, home),
+              'skills'
+            ),
+            hidden: false,
+          },
         ],
       };
     case 'pi':
