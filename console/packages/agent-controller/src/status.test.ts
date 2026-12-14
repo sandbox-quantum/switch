@@ -14,6 +14,7 @@ import { ControllerApiError } from './api';
 import type { LoginCheck, LoginVerdict } from './box/login-check';
 import type { RestState } from './box/rest';
 import { type LogFields, type Logger, silentLogger } from './log';
+import { withInstallBinDirs } from './login-path';
 import { BOX_PROVIDERS, offeredOnBox, providersFor } from './providers';
 import { type AgentObservation, emptyObservation } from './runtime';
 import {
@@ -28,6 +29,7 @@ import {
   awakeSessions,
   mapAgentProcess,
   noSessionMidTurn,
+  MISSING_PROVIDER_TTL_MS,
   PathProviderLocator,
   PROVIDER_TTL_MS,
   providerStatusFrom,
@@ -39,6 +41,7 @@ import {
   statusFingerprint,
   toolStatuses,
   sessionStateOf,
+  STALE_SLACK_MS,
   unusableLoginMessage,
 } from './status';
 import { type AgentRow, ControllerStore } from './store';
@@ -437,7 +440,8 @@ describe('ProviderStatuses', () => {
     expect(runtime.probes).toBe(PROVIDERS - 1);
     expect(changes).toBe(PROVIDERS);
     expect(statuses.snapshot().find((s) => s.provider === 'cursor')?.installed).toBe(false);
-    clock += PROVIDER_TTL_MS - 1;
+    clock += PROVIDER_TTL_MS - STALE_SLACK_MS - 1;
+    // The CLI not found was looked for again meanwhile; the others were not checked.
     await statuses.refreshStale();
     expect(runtime.probes).toBe(PROVIDERS - 1);
     clock += 1;
@@ -448,6 +452,109 @@ describe('ProviderStatuses', () => {
     await statuses.check('claude');
     expect(changes).toBe(PROVIDERS + 1);
     expect(statuses.snapshot().find((s) => s.provider === 'claude')?.auth).toBe('missing');
+  });
+
+  it('looks again within about a minute for a CLI it did not find, checking nothing else', async () => {
+    let clock = NOW;
+    const runtime = new FakeRuntime();
+    const locator = new FakeLocator();
+    const located: string[] = [];
+    const locate = locator.locate.bind(locator);
+    locator.locate = (provider) => {
+      located.push(provider);
+      return locate(provider);
+    };
+    locator.missing.add('goose');
+    const statuses = new ProviderStatuses({
+      providers: REGISTERED_PROVIDERS,
+      box: false,
+      locator,
+      runtime,
+      sealed: null,
+      probeCwd: '/tmp',
+      now: () => clock,
+      log: silentLogger,
+      onChange: () => {},
+    });
+    await statuses.refreshStale();
+    const goose = () => statuses.snapshot().find((s) => s.provider === 'goose');
+    expect(goose()?.installed).toBe(false);
+    located.length = 0;
+    // Swept every few seconds, as the status poll does: nothing is due yet.
+    for (let at = 5_000; at < MISSING_PROVIDER_TTL_MS - STALE_SLACK_MS; at += 5_000) {
+      clock = NOW + at;
+      await statuses.refreshStale();
+    }
+    expect(located).toEqual([]);
+    // Installed meanwhile: the next sweep after its check expires finds it.
+    locator.missing.delete('goose');
+    clock = NOW + MISSING_PROVIDER_TTL_MS - STALE_SLACK_MS;
+    await statuses.refreshStale();
+    expect(located).toEqual(['goose']);
+    expect(MISSING_PROVIDER_TTL_MS).toBeLessThanOrEqual(65_000);
+    expect(goose()).toMatchObject({ installed: true, version: '1.2.3' });
+    // Found, it is checked as every other: not again before the ten-minute TTL.
+    const probes = runtime.probes;
+    clock += MISSING_PROVIDER_TTL_MS;
+    await statuses.refreshStale();
+    expect(runtime.probes).toBe(probes);
+  });
+
+  it('finds a CLI installed into ~/.local/bin created since start, on the next sweep', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'controller-late-bin-'));
+    try {
+      const home = join(root, 'home');
+      const bin = join(home, '.local', 'bin');
+      let clock = NOW;
+      // The PATH this process was started with lacks ~/.local/bin, which does not exist yet.
+      const startPath = join(root, 'usr-bin');
+      const statuses = new ProviderStatuses({
+        providers: ['goose'],
+        box: false,
+        locator: new PathProviderLocator(
+          () => withInstallBinDirs(startPath, home),
+          join(root, 'probe-home')
+        ),
+        runtime: new FakeRuntime(),
+        sealed: null,
+        probeCwd: root,
+        now: () => clock,
+        log: silentLogger,
+        onChange: () => {},
+      });
+      await statuses.refreshStale();
+      const goose = () => statuses.snapshot().find((s) => s.provider === 'goose');
+      expect(goose()?.installed).toBe(false);
+      mkdirSync(bin, { recursive: true });
+      await writeNodeCli(bin, 'goose', 'console.log("1.62.0")');
+      clock = NOW + MISSING_PROVIDER_TTL_MS - STALE_SLACK_MS;
+      await statuses.refreshStale();
+      expect(goose()).toMatchObject({ installed: true, version: '1.62.0' });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('checks again on a sweep that runs a moment before the ten minutes are up', async () => {
+    let clock = NOW;
+    const runtime = new FakeRuntime();
+    const statuses = new ProviderStatuses({
+      providers: REGISTERED_PROVIDERS,
+      box: false,
+      locator: new FakeLocator(),
+      runtime,
+      sealed: null,
+      probeCwd: '/tmp',
+      now: () => clock,
+      log: silentLogger,
+      onChange: () => {},
+    });
+    await statuses.refreshStale();
+    expect(runtime.probes).toBe(PROVIDERS);
+    // A ten-minute timer that fires a second early still finds every check due.
+    clock += PROVIDER_TTL_MS - 1_000;
+    await statuses.refreshStale();
+    expect(runtime.probes).toBe(2 * PROVIDERS);
   });
 
   it('says where each checked CLI was found, for the recheck log', async () => {
@@ -886,7 +993,7 @@ describe('ProviderStatuses with logins given to the machine', () => {
       expect(runtime.loginProbeVerifies).toEqual([true, false]);
     });
 
-    it('keeps a given login its test refused as not working on periodic checks, until a new one is given', async () => {
+    it('keeps a given login its test refused as not accepted on periodic checks, until a new one is given', async () => {
       const runtime = new FakeRuntime();
       runtime.readiness = { status: 'unauthenticated', message: 'Not signed in.', models: [] };
       runtime.loginReadiness = {
@@ -896,16 +1003,22 @@ describe('ProviderStatuses with logins given to the machine', () => {
       };
       answer = sealedAnswer('sk-ant-bad', 1, 'api-key', 'claude');
       const statuses = build(runtime);
+      const refused =
+        'The claude login given to this machine was not accepted: Claude Code could not answer a test prompt ("Invalid API key").';
+      // Never signed in here: not accepted, not expired.
       expect(await statuses.check('claude', { verify: true })).toMatchObject({
-        auth: 'expired',
+        auth: 'missing',
         auth_source: 'sealed',
+        reason: 'provider_login_missing',
+        auth_problem: refused,
       });
+      // What the provider.login operation fails with, which the give form takes as refused.
+      expect(statuses.loginProblem('claude')).toEqual({ code: 'login_rejected', message: refused });
       // The CLI's own check takes the key as given.
       runtime.loginReadiness = { status: 'authenticated', message: 'Signed in.', models: [] };
       expect(await statuses.check('claude')).toMatchObject({
-        auth: 'expired',
-        auth_problem:
-          'The claude login given to this machine does not sign in: Claude Code could not answer a test prompt ("Invalid API key").',
+        auth: 'missing',
+        auth_problem: refused,
       });
       expect(await statuses.givenLogin('claude')).toBeNull();
       answer = sealedAnswer('sk-ant-good', 2, 'api-key', 'claude');
@@ -1232,9 +1345,9 @@ describe('ProviderStatuses with logins given to the machine', () => {
       const statuses = buildBox(runtime, async () => verdict);
       const status = await statuses.check('opencode', { verify: true });
       expect(status).toMatchObject({
-        auth: 'expired',
+        auth: 'missing',
         auth_source: 'sealed',
-        reason: 'provider_login_expired',
+        reason: 'provider_login_missing',
         auth_problem: message,
       });
       expect(statuses.loginProblem('opencode')).toEqual({ code: 'login_rejected', message });
@@ -1269,9 +1382,9 @@ describe('ProviderStatuses with logins given to the machine', () => {
       const { statuses } = vertexBox(['rejected']);
       const status = await statuses.check('claude', { verify: true });
       expect(status).toMatchObject({
-        auth: 'expired',
+        auth: 'missing',
         auth_source: 'sealed',
-        reason: 'provider_login_expired',
+        reason: 'provider_login_missing',
         auth_problem: "Google didn't accept this key.",
       });
       expect(statuses.loginProblem('claude')).toEqual({
@@ -1283,6 +1396,17 @@ describe('ProviderStatuses with logins given to the machine', () => {
       const reported = JSON.stringify(status) + JSON.stringify(statuses.loginProblem('claude'));
       expect(reported).not.toContain('PRIVATE KEY');
       expect(reported).not.toContain('acme-ai');
+    });
+
+    it('reports a key Google took before and refuses now as expired', async () => {
+      const { statuses } = vertexBox(['ok', 'rejected']);
+      await statuses.check('claude', { verify: true });
+      expect(await statuses.check('claude', { verify: true })).toMatchObject({
+        auth: 'expired',
+        auth_source: 'sealed',
+        reason: 'provider_login_expired',
+        auth_problem: "Google didn't accept this key.",
+      });
     });
 
     it('says "not checked", never ok, when Google cannot be reached, and tries again', async () => {
@@ -1397,6 +1521,8 @@ describe('ProviderStatuses with logins given to the machine', () => {
     expect(statuses.loginProblem('claude')?.code).toBe('provider_login_missing');
 
     answer = sealedAnswer('sk-ant-oat-expired');
+    runtime.loginReadiness = { status: 'authenticated', message: 'Signed in.', models: [] };
+    expect(await statuses.check('claude')).toMatchObject({ auth: 'ok', auth_source: 'sealed' });
     runtime.loginReadiness = { status: 'unauthenticated', message: 'Token expired.', models: [] };
     const expired = await statuses.check('claude');
     expect(expired).toMatchObject({
@@ -1442,6 +1568,25 @@ describe('ProviderStatuses with logins given to the machine', () => {
     expect(runtime.loginProbes).toHaveLength(3);
     expect(await statuses.check('claude')).toMatchObject({ auth: 'ok', auth_source: 'sealed' });
     expect(statuses.hasUnchecked()).toBe(false);
+  });
+
+  it('leaves a given login whose sign-in check didn’t run to its next use, not to every sweep', async () => {
+    const runtime = new FakeRuntime();
+    runtime.readiness = { status: 'unauthenticated', message: '', models: [] };
+    runtime.loginReadiness = { status: 'unknown', message: 'not linked', models: [] };
+    answer = sealedAnswer(vertexCredentialFixture(), 2, 'vertex');
+    const statuses = buildBox(runtime);
+    await statuses.check('claude');
+    expect(statuses.hasUnchecked()).toBe(true);
+    // The first sweep checks every provider never checked; the next, run
+    // seconds later by the status poll, finds nothing due.
+    await statuses.refreshStale();
+    const probes = runtime.loginProbes.length;
+    await statuses.refreshStale();
+    expect(runtime.loginProbes).toHaveLength(probes);
+    // Its next use checks it again at once.
+    await statuses.givenLogin('claude');
+    expect(runtime.loginProbes).toHaveLength(probes + 1);
   });
 
   it('with box mode off, reads a sign-in check that did not run as before: expired', async () => {
@@ -1516,19 +1661,42 @@ describe('ProviderStatuses with logins given to the machine', () => {
     expect(statuses.hasUnchecked()).toBe(false);
   });
 
-  it('still marks a given login expired when its sign-in check runs and fails', async () => {
+  it('still marks a given login that signed in expired when its sign-in check runs and fails', async () => {
     const runtime = new FakeRuntime();
     runtime.readiness = { status: 'unauthenticated', message: '', models: [] };
-    runtime.loginReadiness = { status: 'unauthenticated', message: 'Token expired.', models: [] };
+    runtime.loginReadiness = { status: 'authenticated', message: 'Signed in.', models: [] };
     answer = sealedAnswer('sk-ant-oat-expired');
     const statuses = build(runtime);
+    await statuses.check('claude');
+    runtime.loginReadiness = { status: 'unauthenticated', message: 'Token expired.', models: [] };
     expect(await statuses.check('claude')).toMatchObject({
       auth: 'expired',
       reason: 'provider_login_expired',
     });
-    // Cached as before: no second probe within the TTL.
+    expect(statuses.loginProblem('claude')?.code).toBe('provider_login_expired');
+    // Cached as before: no further probe within the TTL.
     expect(await statuses.givenLogin('claude')).toBeNull();
-    expect(runtime.loginProbes).toHaveLength(1);
+    expect(runtime.loginProbes).toHaveLength(2);
+  });
+
+  it('says a given login that never signed in here was not accepted, and one it can’t confirm is kept as before', async () => {
+    const runtime = new FakeRuntime();
+    runtime.readiness = { status: 'unauthenticated', message: '', models: [] };
+    runtime.loginReadiness = { status: 'unauthenticated', message: 'Bad token.', models: [] };
+    answer = sealedAnswer('sk-ant-oat-bad');
+    const statuses = build(runtime);
+    expect(await statuses.check('claude', { verify: true })).toMatchObject({
+      auth: 'missing',
+      auth_source: 'sealed',
+      reason: 'provider_login_missing',
+      auth_problem: 'The claude login given to this machine was not accepted: Bad token.',
+    });
+    expect(statuses.loginProblem('claude')?.code).toBe('login_rejected');
+    // A test that could not tell is not a refusal.
+    answer = sealedAnswer('sk-ant-oat-unsure', 2);
+    runtime.loginReadiness = { status: 'unconfirmed', message: 'Could not tell.', models: [] };
+    await statuses.check('claude', { verify: true });
+    expect(statuses.loginProblem('claude')?.code).toBe('provider_login_expired');
   });
 
   it('keeps the login it holds while Switch cannot be asked', async () => {
@@ -1680,6 +1848,37 @@ describe('the version of a CLI whose launcher keeps its builds under the home it
     }
   });
 
+  it('is read for Hermes with HERMES_HOME under the real home, where it finds its environment', async () => {
+    // Hermes refuses to start unless its environment is under HERMES_HOME, else ~/.hermes.
+    await writeNodeCli(
+      dir,
+      'hermes',
+      `const { existsSync } = require('node:fs');
+       const { join } = require('node:path');
+       const home = process.env.HERMES_HOME || join(process.env.HOME, '.hermes');
+       if (!existsSync(join(home, 'hermes-agent'))) {
+         console.error('Hermes is not installed in ' + home);
+         process.exit(1);
+       }
+       console.log('Hermes Agent v1.0.0 (' + home + ')');`
+    );
+    const home = join(dir, 'home');
+    mkdirSync(join(home, '.hermes', 'hermes-agent'), { recursive: true });
+    const previous = { HOME: process.env.HOME, HERMES_HOME: process.env.HERMES_HOME };
+    process.env.HOME = home;
+    delete process.env.HERMES_HOME;
+    try {
+      const located = await new PathProviderLocator(() => dir, join(dir, 'probe-home')).locate(
+        'hermes'
+      );
+      expect(located).toMatchObject({ version: '1.0.0', versionProblem: null });
+    } finally {
+      process.env.HOME = previous.HOME;
+      if (previous.HERMES_HOME === undefined) delete process.env.HERMES_HOME;
+      else process.env.HERMES_HOME = previous.HERMES_HOME;
+    }
+  });
+
   it('keeps a JUNIE_DATA the controller was started with', async () => {
     await junieShim();
     const data = join(dir, 'elsewhere');
@@ -1815,6 +2014,7 @@ describe('StatusCollector', () => {
         deviceId: null,
         version: '0.1.0',
         updatedBy: 'self',
+        supervised: false,
         now: () => NOW,
         meminfo: async () => null,
       });
@@ -1872,6 +2072,7 @@ describe('StatusCollector', () => {
         deviceId: null,
         version: '0.1.0',
         updatedBy: 'self',
+        supervised: false,
         now: () => NOW,
         meminfo,
       });
@@ -1921,6 +2122,7 @@ describe('StatusCollector', () => {
         deviceId: null,
         version: '0.1.0',
         updatedBy: 'self',
+        supervised: false,
         now: () => NOW,
         cpuPercent,
       });
@@ -1934,6 +2136,53 @@ describe('StatusCollector', () => {
     expect(statusFingerprint(read)).toBe(statusFingerprint(none));
     const tooHigh = { ...read, seq: 1, machine: { ...read.machine, cpu_used_percent: 100.5 } };
     expect(statusReportSchema.safeParse(tooHigh).success).toBe(false);
+  });
+
+  it('lists restarting among what it can do only when something starts it again', async () => {
+    const runtime = new FakeRuntime();
+    const providers = new ProviderStatuses({
+      providers: REGISTERED_PROVIDERS,
+      box: false,
+      locator: new FakeLocator(),
+      runtime,
+      sealed: null,
+      probeCwd: dir,
+      now: () => NOW,
+      log: silentLogger,
+      onChange: () => {},
+    });
+    const features = async (supervised: boolean) => {
+      const report = await new StatusCollector({
+        context: () => ({ dataDir: dir, workspaces: join(dir, 'workspaces'), policy: null }),
+        box: false,
+        store,
+        runtime,
+        providers,
+        tools: async () => [],
+        attached: () => true,
+        dataDir: dir,
+        workspacesDir: join(dir, 'workspaces'),
+        deviceId: null,
+        version: '0.1.0',
+        updatedBy: 'self',
+        supervised,
+        now: () => NOW,
+      }).collect({ revision: 1, agents: [] });
+      expect(statusReportSchema.safeParse({ ...report, seq: 1 }).success).toBe(true);
+      return report.controller.features;
+    };
+    // Run by Switch Console or as a service.
+    expect(await features(true)).toEqual([
+      'provider.login.browser',
+      'skills.isolated',
+      'controller.restart',
+    ]);
+    // Run by hand: it refuses a restart, so says it can't.
+    expect(await features(false)).toEqual([
+      'provider.login.browser',
+      'skills.isolated',
+      'controller.unsupervised',
+    ]);
   });
 
   it('builds a report the protocol accepts, keeping since across reports', async () => {
@@ -1967,6 +2216,7 @@ describe('StatusCollector', () => {
       deviceId: 'd'.repeat(64),
       version: '0.1.0',
       updatedBy: 'self',
+      supervised: false,
       now: () => clock,
     });
     store.recordApplied('agent-1', 2, '2026-01-01T11:00:00Z');
@@ -1981,7 +2231,7 @@ describe('StatusCollector', () => {
       assignment_revision: 7,
       updated_by: 'self',
       started_at: '2026-01-01T12:00:00.000Z',
-      features: ['provider.login.browser', 'skills.isolated'],
+      features: ['provider.login.browser', 'skills.isolated', 'controller.unsupervised'],
     });
     expect(first.providers.map((p) => p.provider)).toEqual(['claude']);
     expect(first.tools).toEqual([
@@ -2081,6 +2331,7 @@ describe('StatusCollector', () => {
       deviceId: 'd'.repeat(64),
       version: '0.1.0',
       updatedBy: 'self',
+      supervised: false,
       now: () => clock,
     });
     store.recordApplied('agent-1', 2, '2026-01-01T11:00:00Z');
@@ -2095,7 +2346,7 @@ describe('StatusCollector', () => {
       assignment_revision: 7,
       updated_by: 'self',
       started_at: '2026-01-01T12:00:00.000Z',
-      features: ['provider.login.browser', 'skills.isolated'],
+      features: ['provider.login.browser', 'skills.isolated', 'controller.unsupervised'],
     });
     expect(first.providers.map((p) => p.provider)).toEqual(['claude']);
     expect(first.tools).toEqual([
@@ -2260,6 +2511,7 @@ describe('StatusCollector', () => {
       deviceId: null,
       version: '0.1.0',
       updatedBy: 'self',
+      supervised: false,
       now: () => NOW,
     });
     store.recordApplied('agent-1', 2, '2026-01-01T11:00:00Z');
@@ -2576,6 +2828,7 @@ describe('a resting agent', () => {
         deviceId: null,
         version: '0.1.0',
         updatedBy: 'self',
+        supervised: false,
         now: () => NOW,
       });
       store.recordApplied('agent-1', 2, '2026-01-01T11:00:00Z');
