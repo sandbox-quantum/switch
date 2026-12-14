@@ -1,857 +1,1362 @@
-"""The Signal adapter: its config, formatting, and what it sends to and reads
-from a signal-cli daemon, mocked at the HTTP transport."""
+"""The Signal adapter against a fake signal-cli daemon, in both modes:
+`own_connection` (a daemon the workspace runs, through the guarded client)
+and `shared` (the server's daemon, handed over by the installer)."""
 
 from __future__ import annotations
 
 import asyncio
 import base64
-import json
 import logging
-from collections.abc import Iterator
+from collections.abc import AsyncIterator, Awaitable, Callable
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
-import httpx
 import pytest
-from pydantic import ValidationError
 
-from switch_core.bridges.collaboration.adapter import RequestCard, RichContentFailed
-from switch_core.bridges.collaboration.models import (
-    BridgeCredentialError,
-    BridgeOperationError,
-    ChannelCreationUnsupported,
-    InboundCommand,
-    InboundMessage,
+from switch_core.bridges.collaboration.adapter import (
+    ActivityMarkRefused,
+    ChannelNotBindable,
+    RequestCard,
 )
-from switch_core.bridges.collaboration.platforms import PLATFORMS
-from switch_core.bridges.collaboration.session.renderers import RequestReference
-from switch_core.bridges.collaboration.signal import adapter as signal_adapter
+from switch_core.bridges.collaboration.models import (
+    BridgeOperationError,
+    DirectPrompt,
+    InboundAppJoin,
+    InboundChannelRemoved,
+    InboundCommand,
+    InboundInteraction,
+    InboundMessage,
+    InboundMessageDeleted,
+    InboundMessageEdited,
+    InboundReaction,
+    InboundUserJoin,
+    InboundUserLeave,
+    OutboundAttachment,
+    PendingFile,
+)
+from switch_core.bridges.collaboration.session.renderers import (
+    RequestReference,
+    position_action,
+)
+from switch_core.bridges.collaboration.signal import daemon as daemon_module
 from switch_core.bridges.collaboration.signal.adapter import (
-    MAX_MESSAGE,
     SignalAdapter,
     SignalConnectionConfig,
-    SignalRpcError,
-    split_message,
-    to_signal_text,
 )
-from switch_core.outbound import GuardedAsyncClient, OutboundPolicy, OutboundURLRefused
+from switch_core.bridges.collaboration.signal.daemon import SignalDaemonError
+from switch_core.bridges.collaboration.signal.formatting import (
+    MENTION_MARK,
+    utf16_len,
+)
+from switch_core.bridges.collaboration.signal.sends import (
+    SignalRefused,
+    SignalThrottled,
+)
+from switch_core.db.models import ApprovalRequest
+from switch_core.outbound import OutboundPolicy
+from switch_core.session_activity.cards import approval_request
+from switch_core.sessions.contract import DecidedBy
 
 from .agent_senders import every_sender_an_agent
-from .session_fixtures import open_request
+from .signal_fakes import DAEMON_URL, FakeSignalCli
 
-DAEMON = "http://localhost:8080"
-ACCOUNT = "+15550000001"
-ALICE = "+919812345678"
-ALICE_UUID = "0f6c2a1e-3b4d-4e5f-8a9b-0c1d2e3f4a5b"
-STRANGER = "+447700900123"
-GROUP = "Zm9vYmFyZ3JvdXA="
+ACCOUNT = "0b6c1a52-1d3c-4f0e-9a51-6f1b2a3c4d5e"
+NUMBER = "+15550100001"
+ALICE = "aaaaaaaa-1111-4111-8111-111111111111"
+ALICE_NUMBER = "+15550100002"
+BOB = "bbbbbbbb-2222-4222-8222-222222222222"
+STRANGER = "cccccccc-3333-4333-8333-333333333333"
+GROUP = "dGVhbS1ncm91cC1vbmU="
+GROUP_CHANNEL = f"group.{GROUP}"
 
 
-def _config(**overrides: Any) -> SignalConnectionConfig:
-    values: dict[str, Any] = {
-        "daemon_url": DAEMON,
-        "account": ACCOUNT,
-        "allowed_senders": f"{ALICE}, {ACCOUNT}",
-        "default_agent": "claude",
+class FastSignalAdapter(SignalAdapter):
+    typing_every_seconds = 0.01
+    typing_gives_up_seconds = 5.0
+    position_save_seconds = 0.02
+    stale_notice_after_seconds = 0.01
+    group_sweep_after_seconds = 0.01
+    first_backoff_seconds = 0.01
+    max_backoff_seconds = 0.02
+
+
+def confirmed_state() -> dict[str, object]:
+    now = datetime.now(UTC).isoformat()
+    return {
+        "confirmation": {
+            "code": "123456",
+            "account": ACCOUNT,
+            "issued_at": now,
+            "confirmed_at": now,
+        }
     }
-    values.update(overrides)
-    return SignalConnectionConfig.model_validate(values)
 
 
-class Daemon:
-    """signal-cli's HTTP daemon, as far as the adapter calls it."""
+def own_config(fake: FakeSignalCli, account: str = NUMBER) -> dict[str, object]:
+    return {
+        "event_delivery": "own_connection",
+        "daemon_url": DAEMON_URL,
+        "daemon_secret": fake.secret,
+        "account": account,
+    }
 
-    def __init__(self) -> None:
-        self.calls: list[dict[str, Any]] = []
-        self.events_requests: list[httpx.Request] = []
-        self.policies: list[OutboundPolicy] = []
-        self.accounts = [{"number": ACCOUNT}]
-        self.error: dict[str, Any] | None = None
-        self.status = 200
-        self.check_status = 200
-        self.stream = b""
-        self.attachment = base64.b64encode(b"hello file").decode()
-        self.next_ts = 1_700_000_000_000
 
-    def handler(self, request: httpx.Request) -> httpx.Response:
-        if request.url.path == "/api/v1/check":
-            return httpx.Response(self.check_status)
-        if request.url.path == "/api/v1/events":
-            self.events_requests.append(request)
-            return httpx.Response(
-                200, content=self.stream, headers={"content-type": "text/event-stream"}
-            )
-        assert request.url.path == "/api/v1/rpc"
-        body = json.loads(request.content)
-        self.calls.append(body)
-        if self.status != 200:
-            return httpx.Response(self.status, text="broken")
-        if self.error:
-            return httpx.Response(
-                200, json={"jsonrpc": "2.0", "id": body["id"], "error": self.error}
-            )
-        method = body["method"]
-        result: Any = {}
-        if method == "listAccounts":
-            result = self.accounts
-        elif method == "send":
-            self.next_ts += 1
-            result = {"timestamp": self.next_ts, "results": [{"type": "SUCCESS"}]}
-        elif method == "getAttachment":
-            result = {"data": self.attachment}
-        return httpx.Response(
-            200, json={"jsonrpc": "2.0", "id": body["id"], "result": result}
-        )
+def shared_config(number: str | None = NUMBER) -> dict[str, object]:
+    return {"event_delivery": "shared", "account": ACCOUNT, "number": number}
 
-    def sent(self, method: str = "send") -> list[dict[str, Any]]:
-        return [c["params"] for c in self.calls if c["method"] == method]
+
+@dataclass
+class Bridge:
+    adapter: FastSignalAdapter
+    fake: FakeSignalCli
+    bridged: set[str]
+    linked: set[str]
+    holds: bool = True
+    messages: list[InboundMessage] = field(default_factory=list)
+    commands: list[InboundCommand] = field(default_factory=list)
+    app_joins: list[InboundAppJoin] = field(default_factory=list)
+    user_joins: list[InboundUserJoin] = field(default_factory=list)
+    leaves: list[InboundUserLeave] = field(default_factory=list)
+    interactions: list[InboundInteraction] = field(default_factory=list)
+    renames: list[tuple[str, str, str]] = field(default_factory=list)
+    removed: list[InboundChannelRemoved] = field(default_factory=list)
+    deleted: list[InboundMessageDeleted] = field(default_factory=list)
+    edited: list[InboundMessageEdited] = field(default_factory=list)
+    reactions: list[InboundReaction] = field(default_factory=list)
+    saved: list[dict[str, object]] = field(default_factory=list)
+    relayed: list[dict[str, str]] = field(default_factory=list)
+
+    def texts(self) -> list[str]:
+        return [str(p.get("message")) for p in self.fake.sent("send")]
+
+
+async def until(condition: Callable[[], object], timeout: float = 2.0) -> None:
+    async def wait() -> None:
+        while not condition():
+            await asyncio.sleep(0.005)
+
+    await asyncio.wait_for(wait(), timeout)
+
+
+def recorder(into: list[Any]) -> Callable[[Any], Awaitable[None]]:
+    async def record(item: Any) -> None:
+        into.append(item)
+
+    return record
+
+
+async def connect(
+    fake: FakeSignalCli,
+    *,
+    config: dict[str, object] | None = None,
+    state: dict[str, object] | None = None,
+    bridged: tuple[str, ...] = (),
+    linked: tuple[str, ...] = (ALICE,),
+    listening: bool = True,
+    attach: bool = True,
+) -> Bridge:
+    """A started adapter wired as the bridge core wires it, on `fake`.
+    Own mode unless `config` says otherwise; confirmed unless `state` does."""
+    config = own_config(fake) if config is None else config
+    adapter = FastSignalAdapter(config=SignalConnectionConfig.model_validate(config))
+    b = Bridge(adapter=adapter, fake=fake, bridged=set(bridged), linked=set(linked))
+    if config.get("event_delivery") == "shared" and attach:
+        adapter.attach_shared_connection(fake.daemon())
+    adapter.set_listening(listening)
+    adapter.set_hold_check(lambda: b.holds)
+    adapter.set_outbound_policy(OutboundPolicy.parse("signal-cli.test"))
+
+    async def linked_member(aci: str) -> bool:
+        return aci in b.linked
+
+    async def renamed(channel_id: str, old: str, new: str) -> None:
+        b.renames.append((channel_id, old, new))
+
+    adapter.set_linked_member_check(linked_member)
+    adapter.set_adapter_state(confirmed_state() if state is None else state)
+    adapter.set_adapter_state_persister(recorder(b.saved))
+    adapter.set_member_sync_hooks(
+        bridged_channels=lambda: b.bridged, request_sync=lambda ids: None
+    )
+    adapter.set_interaction_handler(recorder(b.interactions))
+    adapter.set_user_left_handler(recorder(b.leaves))
+    adapter.set_channel_rename_handler(renamed)
+    adapter.set_takeback_handlers(
+        on_message_deleted=recorder(b.deleted),
+        on_message_edited=recorder(b.edited),
+        on_channel_removed=recorder(b.removed),
+    )
+    adapter.set_reaction_handler(recorder(b.reactions))
+    adapter.set_holder_relay(b.relayed.append)
+    every_sender_an_agent(adapter)
+    await adapter.start(
+        on_message=recorder(b.messages),
+        on_command=recorder(b.commands),
+        on_agent_joined=recorder([]),
+        on_user_joined=recorder(b.user_joins),
+        on_app_joined=recorder(b.app_joins),
+    )
+    if listening and adapter._session is not None:
+        await until(lambda: fake.connected(ACCOUNT))
+    return b
 
 
 @pytest.fixture
-def daemon(monkeypatch: pytest.MonkeyPatch) -> Iterator[Daemon]:
-    fake = Daemon()
-
-    def client(policy: OutboundPolicy, **kwargs: Any) -> httpx.AsyncClient:
-        fake.policies.append(policy)
-        return httpx.AsyncClient(transport=httpx.MockTransport(fake.handler), **kwargs)
-
-    monkeypatch.setattr(signal_adapter, "guarded_async_client", client)
-    yield fake
-
-
-class Heard:
-    def __init__(self) -> None:
-        self.messages: list[InboundMessage] = []
-        self.commands: list[InboundCommand] = []
-
-    async def message(self, m: InboundMessage) -> None:
-        self.messages.append(m)
-
-    async def command(self, c: InboundCommand) -> None:
-        self.commands.append(c)
+def fake(monkeypatch: pytest.MonkeyPatch) -> FakeSignalCli:
+    """The daemon, with the account on it. An own connection's guarded
+    client is pointed at it."""
+    fake = FakeSignalCli()
+    fake.add_account(ACCOUNT, NUMBER)
+    monkeypatch.setattr(
+        daemon_module,
+        "guarded_async_client",
+        lambda policy, **kwargs: fake.client(**kwargs),
+    )
+    return fake
 
 
-async def _ignore(_: Any) -> None:
-    return None
+@pytest.fixture
+def numberless(fake: FakeSignalCli) -> FakeSignalCli:
+    """The same daemon, its account made without a phone number."""
+    fake.accounts[ACCOUNT].number = None
+    return fake
 
 
-async def _started(
-    listening: bool = False, **overrides: Any
-) -> tuple[SignalAdapter, Heard]:
-    adapter = SignalAdapter(config=_config(**overrides))
-    every_sender_an_agent(adapter)
-    adapter.set_outbound_policy(OutboundPolicy.parse(""))
-    adapter.set_listening(listening)
-    heard = Heard()
-    await adapter.start(heard.message, heard.command, _ignore, _ignore, _ignore)
-    return adapter, heard
+Open = Callable[..., Awaitable[Bridge]]
 
 
-def _received(
-    text: str | None = "hi",
-    *,
-    source: str = ALICE,
-    ts: int = 1_699_999_999_000,
-    group: str | None = None,
-    **data: Any,
-) -> dict[str, Any]:
-    message: dict[str, Any] = {"timestamp": ts, "message": text, **data}
-    if group:
-        message["groupInfo"] = {"groupId": group, "type": "DELIVER"}
-    return {
-        "jsonrpc": "2.0",
-        "method": "receive",
-        "params": {
-            "account": ACCOUNT,
-            "envelope": {
-                "source": source,
-                "sourceNumber": source,
-                "sourceUuid": ALICE_UUID if source == ALICE else None,
-                "sourceName": "Alice" if source == ALICE else "Someone",
-                "timestamp": ts,
-                "dataMessage": message,
-            },
-        },
-    }
+@pytest.fixture
+async def running(fake: FakeSignalCli) -> AsyncIterator[Open]:
+    opened: list[Bridge] = []
+
+    async def open_bridge(**kwargs: Any) -> Bridge:
+        b = await connect(fake, **kwargs)
+        opened.append(b)
+        return b
+
+    yield open_bridge
+    for b in opened:
+        await b.adapter.stop()
 
 
-def _synced(
-    text: str,
-    destination: str,
-    *,
-    ts: int = 1_699_999_999_500,
-    group: str | None = None,
-) -> dict[str, Any]:
-    sent: dict[str, Any] = {
-        "timestamp": ts,
-        "message": text,
-        "destinationNumber": destination,
-    }
-    if group:
-        sent = {"timestamp": ts, "message": text, "groupInfo": {"groupId": group}}
-    return {
-        "envelope": {
-            "source": ACCOUNT,
-            "sourceNumber": ACCOUNT,
-            "sourceName": "Me",
-            "timestamp": ts,
-            "syncMessage": {"sentMessage": sent},
+def request_row(
+    *labels: str,
+    kind: str = "approval",
+    multi: bool = False,
+    state: str = "open",
+    answer: str | None = None,
+) -> ApprovalRequest:
+    options = [{"id": f"o{i}", "label": label} for i, label in enumerate(labels)]
+    return ApprovalRequest(
+        agent_id="agent",
+        session_id="session",
+        request_id="req-1",
+        turn_id="turn-1",
+        kind=kind,
+        title="Write the file?",
+        detail=None,
+        options=[{**o, "decision": "accept"} for o in options]
+        if kind == "approval"
+        else [],
+        questions=[]
+        if kind == "approval"
+        else [
+            {
+                "id": "q1",
+                "title": "Colour",
+                "prompt": "Which colour should it be?",
+                "options": [{**o, "description": None} for o in options],
+                "multi_select": multi,
+                "allow_custom_answer": False,
+            }
+        ],
+        state=state,
+        answer=answer,
+        answers=None,
+        expires_at=None,
+    )
+
+
+def card(*labels: str, kind: str = "approval", multi: bool = False) -> RequestCard:
+    return RequestCard(
+        approval_request(request_row(*labels, kind=kind, multi=multi), None),
+        RequestReference(token="tok", handle="A1"),
+    )
+
+
+def settled_card() -> RequestCard:
+    row = request_row("Allow", "Deny", state="answered", answer="o0")
+    return RequestCard(
+        approval_request(
+            row, DecidedBy(actor_id="Ada", surface="signal", command_id="c-1")
+        ),
+        RequestReference(token="tok", handle="A1"),
+        responder_external_id=ALICE,
+    )
+
+
+def timestamp_of(ref: str) -> int:
+    return int(ref.split(":", 1)[0])
+
+
+class TestDeclarations:
+    def test_signal_is_a_buddy_chat_platform(self) -> None:
+        assert SignalAdapter.direct_chats_are_buddy_chats
+        assert SignalAdapter.private_notice_delivery == "direct_message"
+        assert SignalAdapter.rooms_only_for_linked_members
+        assert SignalAdapter.lobby_notice_every_seconds == 86_400
+        assert SignalAdapter.lobby_notices_per_day == 20
+        assert SignalAdapter.persists_adapter_state
+        assert SignalAdapter.draws_session_activity
+        assert not SignalAdapter.edits_messages
+        assert SignalAdapter.docs_slug is None
+
+    @pytest.mark.parametrize(
+        "config",
+        [
+            {"event_delivery": "own_connection", "account": NUMBER},
+            {"event_delivery": "shared", "account": ACCOUNT, "number": NUMBER},
+        ],
+    )
+    def test_the_instructions_name_the_number(self, config: dict[str, object]) -> None:
+        link = SignalAdapter.link_code_instructions("1234", config)
+        assert link == (
+            "Send `!link-account 1234` from that Signal account to this "
+            f"connection's Signal number, {NUMBER}, in a direct chat with it."
+        )
+        assert NUMBER in SignalAdapter.unlink_account_instructions("ada", config)
+
+    @pytest.mark.parametrize(
+        "config",
+        [
+            {"event_delivery": "own_connection", "account": ACCOUNT},
+            {"event_delivery": "shared", "account": ACCOUNT, "number": None},
+        ],
+    )
+    def test_a_numberless_accounts_instructions_name_no_number(
+        self, config: dict[str, object]
+    ) -> None:
+        link = SignalAdapter.link_code_instructions("1234", config)
+        unlink = SignalAdapter.unlink_account_instructions("ada", config)
+        for text in (link, unlink):
+            assert "your team's Signal account for Switch" in text
+            assert "+" not in text and ACCOUNT not in text
+
+
+class TestInbound:
+    async def test_a_direct_message_is_known_by_aci_never_by_number(
+        self, running: Open
+    ) -> None:
+        b = await running()
+        envelope = b.fake.message(ALICE, "hello")
+        envelope.update(source=ALICE_NUMBER, sourceNumber=ALICE_NUMBER)
+        b.fake.deliver(ACCOUNT, envelope)
+        await until(lambda: b.messages)
+        message = b.messages[0]
+        assert message.channel_id == ALICE
+        assert message.sender_id == ALICE
+        assert message.channel_type == "lobby"
+        assert message.sender_name == "AliceExample_aaaaaaaa"
+        assert message.message_ref == f"{envelope['timestamp']}:{ALICE}"
+        assert "0100002" not in message.model_dump_json()
+
+    async def test_a_profile_name_that_is_a_number_becomes_a_tag(
+        self, running: Open
+    ) -> None:
+        b = await running()
+        b.fake.deliver(ACCOUNT, b.fake.message(ALICE, "hi", name="+1 555 0100 002"))
+        await until(lambda: b.messages)
+        assert b.messages[0].sender_name == "signal_aaaaaaaa"
+        assert b.messages[0].channel_name == "signal_aaaaaaaa"
+        label = b.adapter.known_user_label(ALICE, "signal_aaaaaaaa")
+        assert label.display_name == "Signal user (no profile name)"
+
+    async def test_a_command(self, running: Open) -> None:
+        b = await running()
+        b.fake.deliver(ACCOUNT, b.fake.message(STRANGER, "!link-account 4321"))
+        await until(lambda: b.commands)
+        command = b.commands[0]
+        assert (command.command, command.args) == ("link-account", "4321")
+        assert (command.channel_id, command.channel_type) == (STRANGER, "lobby")
+
+    async def test_mentions_and_quotes(self, running: Open) -> None:
+        b = await running()
+        b.fake.deliver(
+            ACCOUNT,
+            b.fake.message(
+                ALICE,
+                f"{MENTION_MARK} please",
+                mentions=[{"name": "", "uuid": ACCOUNT, "start": 0, "length": 1}],
+                quote={"id": 77, "authorUuid": ACCOUNT, "text": "earlier"},
+            ),
+        )
+        await until(lambda: b.messages)
+        message = b.messages[0]
+        assert message.content == "@Switch please"
+        assert message.self_mention_token == ACCOUNT
+        assert message.root_id == f"77:{ACCOUNT}"
+        assert message.replies_to_app
+
+    async def test_what_the_phone_itself_sends_is_ignored(self, running: Open) -> None:
+        b = await running()
+        b.fake.deliver(ACCOUNT, b.fake.note_to_self(ACCOUNT, "my shopping list"))
+        b.fake.deliver(ACCOUNT, b.fake.message(ALICE, "after"))
+        await until(lambda: b.messages)
+        assert [m.content for m in b.messages] == ["after"]
+
+    async def test_an_event_for_another_account_is_dropped_loudly(
+        self, running: Open, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        b = await running()
+        with caplog.at_level(logging.ERROR):
+            b.fake.deliver_raw(
+                ACCOUNT,
+                {
+                    "account": "+15550100099",
+                    "envelope": b.fake.message(ALICE, "not ours"),
+                },
+            )
+            b.fake.deliver(ACCOUNT, b.fake.message(ALICE, "ours"))
+            await until(lambda: b.messages)
+        assert [m.content for m in b.messages] == ["ours"]
+        assert "another account" in caplog.text
+
+    async def test_events_are_dropped_once_the_bridge_is_not_surely_held(
+        self, running: Open
+    ) -> None:
+        b = await running()
+        b.holds = False
+        b.fake.deliver(ACCOUNT, b.fake.message(ALICE, "dropped"))
+        await asyncio.sleep(0.05)
+        assert b.messages == []
+        b.holds = True
+        b.fake.deliver(ACCOUNT, b.fake.message(ALICE, "kept"))
+        await until(lambda: b.messages)
+        assert [m.content for m in b.messages] == ["kept"]
+
+    async def test_messages_a_week_old_are_dropped_and_counted_once(
+        self, running: Open
+    ) -> None:
+        b = await running(bridged=(ALICE,))
+        old = int((datetime.now(UTC) - timedelta(days=8)).timestamp() * 1000)
+        b.fake.deliver(ACCOUNT, b.fake.message(ALICE, "one", timestamp=old))
+        b.fake.deliver(ACCOUNT, b.fake.message(ALICE, "two", timestamp=old + 1))
+        await until(lambda: b.texts())
+        await asyncio.sleep(0.05)
+        assert b.messages == []
+        (notice,) = b.texts()
+        assert "2 messages sent here more than 7 days ago" in notice
+
+    async def test_edits_deletes_and_reactions_are_reported(
+        self, running: Open
+    ) -> None:
+        b = await running(bridged=(GROUP_CHANNEL,))
+        f = b.fake
+        f.group(ACCOUNT, GROUP, members=[ALICE, BOB])
+        edit = f.message(ALICE, None)
+        edit["dataMessage"] = None
+        edit["editMessage"] = {
+            "targetSentTimestamp": 10,
+            "dataMessage": {"timestamp": 11, "message": "fixed"},
         }
-    }
-
-
-# ── Registration and config ──────────────────────────────────────────────────
-
-
-def test_signal_is_registered() -> None:
-    keys = {p.key: p for p in PLATFORMS}
-    assert keys["signal"].adapter is SignalAdapter
-    assert keys["signal"].config is SignalConnectionConfig
-    assert SignalAdapter.display_name == "Signal"
-    assert SignalAdapter.keeps_quiet_unless_listening is True
-    assert SignalAdapter.supports_channel_creation is False
-    assert SignalAdapter.supports_directory_search is False
-    assert SignalAdapter.supports_activity_reactions is True
-
-
-def test_config_normalises_its_fields() -> None:
-    config = _config(
-        daemon_url=" http://127.0.0.1:8080/ ",
-        allowed_senders=f"{ALICE}\n{ALICE_UUID}",
-        default_agent="@claude",
-    )
-    assert config.daemon_url == "http://127.0.0.1:8080"
-    assert config.allowed_senders == f"{ALICE}, {ALICE_UUID}"
-    assert config.allowed == {ALICE, ALICE_UUID}
-    assert config.default_agent == "claude"
-    assert _config(default_agent="  ").default_agent is None
-
-
-@pytest.mark.parametrize(
-    ("field", "value", "says"),
-    [
-        ("daemon_url", "localhost:8080", "http://host:port"),
-        ("daemon_url", "ftp://localhost", "http://host:port"),
-        ("daemon_url", "http://localhost:8080/api/v1/rpc", "without /api/v1"),
-        ("account", "15550000001", "E.164"),
-        ("account", "+1 555 000", "E.164"),
-        ("allowed_senders", " , ", "at least one"),
-        ("allowed_senders", f"{ALICE}, bob", "bob"),
-    ],
-)
-def test_config_refuses_what_it_cannot_use(field: str, value: str, says: str) -> None:
-    with pytest.raises(ValidationError, match=says):
-        _config(**{field: value})
-
-
-def test_one_connection_per_account() -> None:
-    assert (
-        SignalAdapter.exclusive_resource({"account": ACCOUNT})
-        == f"Signal account {ACCOUNT}"
-    )
-    assert SignalAdapter.exclusive_resource({}) is None
-
-
-def test_outbound_urls_name_the_daemon() -> None:
-    assert SignalAdapter.outbound_urls({"daemon_url": DAEMON}) == [DAEMON]
-    assert SignalAdapter.outbound_urls({}) == []
-
-
-# ── Credentials ──────────────────────────────────────────────────────────────
-
-
-async def test_verify_credentials_accepts_a_daemon_serving_the_account(
-    daemon: Daemon,
-) -> None:
-    await SignalAdapter.verify_credentials(
-        _config().model_dump(), outbound_policy=OutboundPolicy.parse("")
-    )
-    assert daemon.calls[0]["method"] == "listAccounts"
-
-
-async def test_verify_credentials_refuses_an_account_the_daemon_lacks(
-    daemon: Daemon,
-) -> None:
-    daemon.accounts = [{"number": "+15559999999"}]
-    with pytest.raises(BridgeCredentialError, match="not registered or linked"):
-        await SignalAdapter.verify_credentials(
-            _config().model_dump(), outbound_policy=OutboundPolicy.parse("")
+        f.deliver(ACCOUNT, edit)
+        f.deliver(ACCOUNT, f.message(ALICE, None, remoteDelete={"timestamp": 12}))
+        f.deliver(
+            ACCOUNT,
+            f.message(
+                ALICE,
+                None,
+                group_id=GROUP,
+                adminDelete={"targetAuthorUuid": BOB, "targetSentTimestamp": 13},
+            ),
         )
-
-
-async def test_verify_credentials_refuses_something_else_on_the_port(
-    daemon: Daemon,
-) -> None:
-    daemon.check_status = 404
-    with pytest.raises(BridgeCredentialError, match="--http"):
-        await SignalAdapter.verify_credentials(
-            _config().model_dump(), outbound_policy=OutboundPolicy.parse("")
+        f.deliver(
+            ACCOUNT,
+            f.message(
+                ALICE,
+                None,
+                reaction={
+                    "emoji": "👍",
+                    "targetAuthorUuid": ACCOUNT,
+                    "targetSentTimestamp": 14,
+                    "isRemove": False,
+                },
+            ),
         )
-
-
-async def test_verify_credentials_explains_a_single_account_daemon(
-    daemon: Daemon,
-) -> None:
-    daemon.error = {"code": -32601, "message": "Method not implemented"}
-    with pytest.raises(BridgeCredentialError, match="without -a"):
-        await SignalAdapter.verify_credentials(
-            _config().model_dump(), outbound_policy=OutboundPolicy.parse("")
+        await until(lambda: b.reactions)
+        assert [(e.channel_id, e.message_ref, e.content) for e in b.edited] == [
+            (ALICE, f"10:{ALICE}", "fixed")
+        ]
+        assert [(d.channel_id, d.message_ref) for d in b.deleted] == [
+            (ALICE, f"12:{ALICE}"),
+            (GROUP_CHANNEL, f"13:{BOB}"),
+        ]
+        reaction = b.reactions[0]
+        assert (reaction.message_ref, reaction.reaction, reaction.added) == (
+            f"14:{ACCOUNT}",
+            "👍",
+            True,
         )
+        assert b.messages == []
 
-
-async def test_verify_credentials_explains_no_daemon(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    def refuse(request: httpx.Request) -> httpx.Response:
-        raise httpx.ConnectError("refused", request=request)
-
-    monkeypatch.setattr(
-        signal_adapter,
-        "guarded_async_client",
-        lambda policy, **kwargs: httpx.AsyncClient(
-            transport=httpx.MockTransport(refuse), **kwargs
-        ),
-    )
-    with pytest.raises(BridgeCredentialError, match="No signal-cli daemon"):
-        await SignalAdapter.verify_credentials(
-            _config().model_dump(), outbound_policy=OutboundPolicy.parse("")
+    async def test_what_is_not_relayed_and_what_says_so(self, running: Open) -> None:
+        b = await running()
+        f = b.fake
+        f.deliver(ACCOUNT, f.message(ALICE, "secret photo", viewOnce=True))
+        for _ in range(2):
+            call = f.message(ALICE, None)
+            call["dataMessage"] = None
+            call["callMessage"] = {"offerMessage": {"id": 1}}
+            f.deliver(ACCOUNT, call)
+        f.deliver(
+            ACCOUNT, f.message(ALICE, None, pinMessage={"targetSentTimestamp": 1})
         )
-
-
-async def test_verify_credentials_explains_a_daemon_refusing_the_call(
-    daemon: Daemon,
-) -> None:
-    daemon.status = 500
-    with pytest.raises(
-        BridgeCredentialError, match="refused to list its accounts"
-    ) as caught:
-        await SignalAdapter.verify_credentials(
-            _config().model_dump(), outbound_policy=OutboundPolicy.parse("")
+        story = f.message(ALICE, None)
+        story["dataMessage"] = None
+        story["storyMessage"] = {"textAttachment": {"text": "x"}}
+        f.deliver(ACCOUNT, story)
+        f.deliver(
+            ACCOUNT, f.message(ALICE, None, sticker={"packId": "p", "stickerId": 1})
         )
-    assert "broken" not in str(caught.value)
+        await until(lambda: b.messages)
+        assert [m.content for m in b.messages] == ["(sticker)"]
+        texts = b.texts()
+        assert sum("view-once" in t for t in texts) == 1
+        assert sum("can't take calls" in t for t in texts) == 1
+        assert len(texts) == 2
 
+    async def test_a_disappearing_chat_is_told_once(self, running: Open) -> None:
+        b = await running()
+        b.fake.deliver(ACCOUNT, b.fake.message(ALICE, "one", expiresInSeconds=3600))
+        b.fake.deliver(ACCOUNT, b.fake.message(ALICE, "two", expiresInSeconds=3600))
+        await until(lambda: len(b.messages) == 2)
+        assert sum("disappearing messages" in t for t in b.texts()) == 1
+        assert b.adapter.adapter_state["disappearing_told"] == [ALICE]
 
-async def test_verify_credentials_explains_a_daemon_that_stops_answering(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    def check_then_drop(request: httpx.Request) -> httpx.Response:
-        if request.url.path == "/api/v1/check":
-            return httpx.Response(200)
-        raise httpx.ReadError("gone", request=request)
-
-    monkeypatch.setattr(
-        signal_adapter,
-        "guarded_async_client",
-        lambda policy, **kwargs: httpx.AsyncClient(
-            transport=httpx.MockTransport(check_then_drop), **kwargs
-        ),
-    )
-    with pytest.raises(BridgeCredentialError, match="stopped answering"):
-        await SignalAdapter.verify_credentials(
-            _config().model_dump(), outbound_policy=OutboundPolicy.parse("")
+    async def test_files_are_fetched_later_and_only_by_a_strict_id(
+        self, running: Open
+    ) -> None:
+        b = await running()
+        b.fake.accounts[ACCOUNT].attachments["Ab12Cd34Ef56.png"] = b"\x89PNG"
+        b.fake.deliver(
+            ACCOUNT,
+            b.fake.message(
+                ALICE,
+                "files",
+                attachments=[
+                    {"contentType": "text/x-signal-plain", "id": "LongText0001.txt"},
+                    {
+                        "contentType": "image/png",
+                        "id": "Ab12Cd34Ef56.png",
+                        "filename": "../../etc/a.png",
+                        "size": 4,
+                    },
+                    {
+                        "contentType": "image/png",
+                        "id": "../../../etc/passwd",
+                        "size": 4,
+                    },
+                ],
+            ),
         )
+        await until(lambda: b.messages)
+        message = b.messages[0]
+        assert [(p.filename, p.source) for p in message.pending_files] == [
+            ("a.png", "Ab12Cd34Ef56.png")
+        ]
+        assert len(message.attachment_failures) == 1
+        fetched = await b.adapter.download_inbound_file(message.pending_files[0])
+        assert fetched.data == b"\x89PNG"
+        with pytest.raises(ValueError, match="not a signal-cli attachment id"):
+            await b.adapter.download_inbound_file(
+                PendingFile(filename="x", mimetype="image/png", size=1, source="../x")
+            )
+        assert b.fake.sent("getAttachment") == [
+            {"id": "Ab12Cd34Ef56.png", "account": ACCOUNT}
+        ]
 
 
-async def test_verification_connects_through_the_policy_it_is_given(
-    daemon: Daemon,
-) -> None:
-    policy = OutboundPolicy.parse("10.0.0.0/8")
-    await SignalAdapter.verify_credentials(
-        _config().model_dump(), outbound_policy=policy
-    )
-    assert daemon.policies == [policy, policy]
-
-
-@pytest.mark.parametrize(
-    "daemon_url",
-    ["http://169.254.169.254", "http://127.0.0.1:8080"],
-)
-async def test_verification_refuses_a_daemon_the_policy_does_not_allow(
-    daemon_url: str,
-) -> None:
-    with pytest.raises(BridgeCredentialError, match="Switch may not connect"):
-        await SignalAdapter.verify_credentials(
-            {**_config().model_dump(), "daemon_url": daemon_url},
-            outbound_policy=OutboundPolicy.parse(""),
+class TestConfirmation:
+    async def test_nothing_is_relayed_until_the_phone_sends_the_code(
+        self, running: Open
+    ) -> None:
+        b = await running(state={})
+        confirmation = b.saved[-1]["confirmation"]
+        assert isinstance(confirmation, dict)
+        code = confirmation["code"]
+        assert len(code) == 6 and code.isdigit()
+        assert confirmation["account"] == ACCOUNT
+        assert confirmation["confirmed_at"] is None
+        assert await b.adapter.attention() == (
+            f"Confirm this Signal account from its phone: send {code} to Note to "
+            "Self in Signal."
         )
+        wrong = "111111" if code == "000000" else "000000"
+        b.fake.deliver(ACCOUNT, b.fake.message(ALICE, "while unconfirmed"))
+        b.fake.deliver(ACCOUNT, b.fake.note_to_self(ACCOUNT, wrong))
+        b.fake.deliver(ACCOUNT, b.fake.note_to_self(ACCOUNT, f" {code} "))
+        await until(lambda: b.adapter._confirmed)
+        assert b.messages == [] and b.adapter._handles == {}
+        assert await b.adapter.attention() is None
+        stored = b.adapter.adapter_state["confirmation"]
+        assert isinstance(stored, dict) and stored["confirmed_at"]
+        b.fake.deliver(ACCOUNT, b.fake.message(ALICE, "now relayed"))
+        await until(lambda: b.messages)
+        assert [m.content for m in b.messages] == ["now relayed"]
+        assert b.texts() == []
 
+    async def test_a_confirmation_of_another_account_does_not_count(
+        self, running: Open
+    ) -> None:
+        state = confirmed_state()
+        state["confirmation"] = {**state["confirmation"], "account": BOB}  # type: ignore[dict-item]
+        b = await running(state=state)
+        assert not b.adapter._confirmed
+        assert "Confirm this Signal account" in (await b.adapter.attention() or "")
 
-async def test_verification_refuses_when_rpc_address_is_blocked(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    def check_then_refuse(request: httpx.Request) -> httpx.Response:
-        if request.url.path == "/api/v1/check":
-            return httpx.Response(200)
-        raise OutboundURLRefused("daemon resolved to 169.254.169.254")
+    async def test_a_shared_account_unconfirmed_after_a_day_says_so(
+        self, running: Open
+    ) -> None:
+        issued = (datetime.now(UTC) - timedelta(hours=25)).isoformat()
+        state: dict[str, object] = {
+            "confirmation": {
+                "code": "654321",
+                "account": ACCOUNT,
+                "issued_at": issued,
+                "confirmed_at": None,
+            }
+        }
+        b = await running(config=shared_config(), state=state)
+        attention = await b.adapter.attention() or ""
+        assert "send 654321 to Note to Self" in attention
+        assert "wasn't confirmed from its phone within a day" in attention
 
-    monkeypatch.setattr(
-        signal_adapter,
-        "guarded_async_client",
-        lambda policy, **kwargs: httpx.AsyncClient(
-            transport=httpx.MockTransport(check_then_refuse), **kwargs
-        ),
-    )
-    with pytest.raises(BridgeCredentialError, match="Switch may not connect"):
-        await SignalAdapter.verify_credentials(
-            _config().model_dump(), outbound_policy=OutboundPolicy.parse("")
+    async def test_a_connection_from_an_earlier_release_stays_paused(
+        self, running: Open, fake: FakeSignalCli
+    ) -> None:
+        b = await running(
+            config={
+                "daemon_url": DAEMON_URL,
+                "account": NUMBER,
+                "allowed_senders": [ALICE_NUMBER],
+            }
         )
-
-
-def test_the_client_is_held_to_the_outbound_policy() -> None:
-    policy = OutboundPolicy.parse("10.0.0.0/8")
-    client = SignalAdapter._client(_config(), policy)
-    assert isinstance(client, GuardedAsyncClient)
-    assert client.policy is policy
-
-
-async def test_the_client_refuses_a_link_local_daemon() -> None:
-    config = _config(daemon_url="http://169.254.169.254")
-    async with SignalAdapter._client(config, OutboundPolicy.parse("")) as client:
-        with pytest.raises(OutboundURLRefused):
-            await client.get("/api/v1/check")
-
-
-def test_classify_failure() -> None:
-    request = httpx.Request("POST", DAEMON)
-    assert (
-        SignalAdapter.classify_failure(httpx.ConnectError("x", request=request))
-        == "network"
-    )
-    assert SignalAdapter.classify_failure(SignalRpcError(-1, "x")) == "platform_error"
-    assert SignalAdapter.classify_failure(ValueError("x")) is None
-
-
-# ── Formatting ───────────────────────────────────────────────────────────────
-
-
-def test_markdown_becomes_text_styles() -> None:
-    text, styles = to_signal_text("**claude:** a *b* `c` ~~d~~")
-    assert text == "claude: a b c d"
-    assert styles == ["0:7:BOLD", "10:1:ITALIC", "12:1:MONOSPACE", "14:1:STRIKETHROUGH"]
-
-
-def test_style_offsets_count_utf16_units() -> None:
-    text, styles = to_signal_text("😀 **hi**")
-    assert text == "😀 hi"
-    assert styles == ["3:2:BOLD"]
-
-
-def test_code_is_left_alone() -> None:
-    text, styles = to_signal_text(
-        "```py\nx = a**b**c\n```\nthen `snake_case_name` and **done**"
-    )
-    assert text == "x = a**b**c\nthen snake_case_name and done"
-    assert styles == ["0:11:MONOSPACE", "17:15:MONOSPACE", "37:4:BOLD"]
-
-
-def test_headings_and_links_are_written_plainly() -> None:
-    text, styles = to_signal_text("## Plan\nSee [the docs](https://example.com).")
-    assert text == "Plan\nSee the docs (https://example.com)."
-    assert styles == []
-
-
-def test_split_message_cuts_at_boundaries() -> None:
-    para = "word " * 300
-    pieces = split_message(f"{para}\n\n{para}")
-    assert all(len(p) <= MAX_MESSAGE for p in pieces)
-    assert len(pieces) == 2
-    assert split_message("x" * (MAX_MESSAGE + 5)) == ["x" * MAX_MESSAGE, "xxxxx"]
-
-
-# ── Inbound ──────────────────────────────────────────────────────────────────
-
-
-async def test_a_direct_message_reaches_the_room() -> None:
-    adapter, heard = await _started()
-    await adapter.handle_event(_received("hello there"))
-    [message] = heard.messages
-    assert message.channel_id == ALICE
-    assert message.channel_type == "direct"
-    assert message.sender_id == ALICE
-    assert message.sender_name == "Alice"
-    assert message.content == "hello there"
-    assert message.message_ref == f"1699999999000:{ALICE}"
-    assert message.root_id is None
-
-
-async def test_a_group_message_lands_in_the_groups_room() -> None:
-    adapter, heard = await _started()
-    await adapter.handle_event(_received("hi all", group=GROUP))
-    [message] = heard.messages
-    assert message.channel_id == f"group.{GROUP}"
-    assert message.channel_type == "channel_private"
-    assert await adapter.get_channel_type(message.channel_id) == "channel_private"
-    assert await adapter.get_channel_type(ALICE) == "direct"
-
-
-async def test_a_quote_is_a_reply_in_the_quoted_messages_thread() -> None:
-    adapter, heard = await _started()
-    quote = {"id": 1_699_000_000_000, "authorNumber": ACCOUNT, "text": "earlier"}
-    await adapter.handle_event(_received("following up", quote=quote))
-    assert heard.messages[0].root_id == f"1699000000000:{ACCOUNT}"
-
-
-async def test_mentions_are_written_back_as_names() -> None:
-    adapter, heard = await _started()
-    mention = {"name": "Bob", "number": "+15551112222", "start": 3, "length": 1}
-    await adapter.handle_event(_received("hi ￼, look", mentions=[mention]))
-    assert heard.messages[0].content == "hi @Bob, look"
-
-
-async def test_strangers_are_ignored() -> None:
-    adapter, heard = await _started()
-    await adapter.handle_event(_received("let me in", source=STRANGER))
-    assert heard.messages == []
-    assert heard.commands == []
-
-
-async def test_a_sender_can_be_allowed_by_account_id() -> None:
-    adapter, heard = await _started(allowed_senders=ALICE_UUID)
-    await adapter.handle_event(_received("hi"))
-    assert len(heard.messages) == 1
-
-
-async def test_bang_commands_become_commands() -> None:
-    adapter, heard = await _started()
-    await adapter.handle_event(_received("!invite-agent  claude "))
-    [command] = heard.commands
-    assert command.command == "invite-agent"
-    assert command.args == "claude"
-    assert command.channel_id == ALICE
-    assert heard.messages == []
-
-
-@pytest.mark.parametrize("text", ["!!!", "! look", "!123", "!"])
-async def test_a_bang_that_is_not_a_command_is_a_message(text: str) -> None:
-    adapter, heard = await _started()
-    await adapter.handle_event(_received(text))
-    assert heard.commands == []
-    assert [m.content for m in heard.messages] == [text]
-
-
-async def test_a_bang_message_with_an_attachment_keeps_the_attachment(
-    daemon: Daemon,
-) -> None:
-    adapter, heard = await _started()
-    item = {"id": "a1", "filename": "shot.png", "contentType": "image/png", "size": 10}
-    await adapter.handle_event(_received("!look at this", attachments=[item]))
-    assert heard.commands == []
-    [message] = heard.messages
-    assert message.content == "!look at this"
-    assert [a.filename for a in message.attachments] == ["shot.png"]
-
-
-async def test_receipts_and_typing_are_ignored() -> None:
-    adapter, heard = await _started()
-    await adapter.handle_event(
-        {"envelope": {"source": ALICE, "receiptMessage": {"isRead": True}}}
-    )
-    await adapter.handle_event(
-        {"envelope": {"source": ALICE, "typingMessage": {"action": "STARTED"}}}
-    )
-    await adapter.handle_event({"nonsense": True})
-    assert heard.messages == []
-
-
-async def test_note_to_self_from_the_owners_phone_reaches_the_room() -> None:
-    adapter, heard = await _started()
-    await adapter.handle_event(_synced("hello agent", ACCOUNT))
-    [message] = heard.messages
-    assert message.channel_id == ACCOUNT
-    assert message.sender_id == ACCOUNT
-    assert message.message_ref == f"1699999999500:{ACCOUNT}"
-
-
-async def test_what_the_owner_writes_to_others_stays_private() -> None:
-    adapter, heard = await _started()
-    await adapter.handle_event(_synced("dinner at 8?", STRANGER))
-    await adapter.handle_event(_synced("hi family", "", group=GROUP))
-    assert heard.messages == []
-    # A chat with someone on the allow-list does reach Switch.
-    await adapter.handle_event(_synced("over to you", ALICE))
-    assert [m.channel_id for m in heard.messages] == [ALICE]
-
-
-async def test_the_owner_is_ignored_unless_allowed() -> None:
-    adapter, heard = await _started(allowed_senders=ALICE)
-    await adapter.handle_event(_synced("hello agent", ACCOUNT))
-    assert heard.messages == []
-
-
-async def test_attachments_are_downloaded(daemon: Daemon) -> None:
-    adapter, heard = await _started()
-    item = {
-        "id": "att1.png",
-        "filename": "photo.png",
-        "contentType": "image/png",
-        "size": 10,
-    }
-    await adapter.handle_event(_received("look", attachments=[item]))
-    [message] = heard.messages
-    [attachment] = message.attachments
-    assert attachment.filename == "photo.png"
-    assert attachment.mimetype == "image/png"
-    assert attachment.data == b"hello file"
-    assert daemon.sent("getAttachment") == [
-        {"account": ACCOUNT, "id": "att1.png", "recipient": [ALICE]}
-    ]
-
-
-async def test_oversized_or_unfetchable_attachments_are_reported(
-    daemon: Daemon,
-) -> None:
-    adapter, heard = await _started()
-    huge = {
-        "id": "big",
-        "filename": "big.mov",
-        "contentType": "video/quicktime",
-        "size": 10**10,
-    }
-    await adapter.handle_event(_received(None, attachments=[huge]))
-    daemon.error = {"code": -1, "message": "gone"}
-    gone = {
-        "id": "gone",
-        "filename": "gone.pdf",
-        "contentType": "application/pdf",
-        "size": 5,
-    }
-    await adapter.handle_event(_received(None, ts=2, attachments=[gone]))
-    failures = [f for m in heard.messages for f in m.attachment_failures]
-    assert [f.filename for f in failures] == ["big.mov", "gone.pdf"]
-    assert "larger" in failures[0].reason
-    assert failures[1].reason == "Switch couldn't download it from Signal"
-
-
-@pytest.mark.parametrize("returned", [None, "", "not base64!"])
-async def test_an_attachment_without_usable_data_is_reported(
-    daemon: Daemon, returned: str | None
-) -> None:
-    adapter, heard = await _started()
-    daemon.attachment = returned  # type: ignore[assignment]
-    item = {"id": "a1", "filename": "x.bin", "size": 5}
-    await adapter.handle_event(_received("file", attachments=[item]))
-    [message] = heard.messages
-    assert message.attachments == []
-    assert [f.filename for f in message.attachment_failures] == ["x.bin"]
-
-
-# ── The event stream ─────────────────────────────────────────────────────────
-
-
-def _sse(*events: tuple[str, dict[str, Any]]) -> bytes:
-    out = ": keep-alive\n\n"
-    for event_id, payload in events:
-        out += f"id: {event_id}\nevent: receive\ndata: {json.dumps(payload)}\n\n"
-    return out.encode()
-
-
-async def test_the_event_stream_is_read_and_resumed(daemon: Daemon) -> None:
-    daemon.stream = _sse(("7", _received("one")), ("8", _received("two", ts=2)))
-    adapter = SignalAdapter(config=_config())
-    every_sender_an_agent(adapter)
-    adapter.set_outbound_policy(OutboundPolicy.parse(""))
-    events = [e async for e in adapter._events()]
-    assert [e["params"]["envelope"]["dataMessage"]["message"] for e in events] == [
-        "one",
-        "two",
-    ]
-    assert daemon.events_requests[0].url.params["account"] == ACCOUNT
-    assert "last-event-id" not in daemon.events_requests[0].headers
-    _ = [e async for e in adapter._events()]
-    assert daemon.events_requests[1].headers["last-event-id"] == "8"
-
-
-async def test_a_listening_adapter_delivers_from_the_stream(daemon: Daemon) -> None:
-    daemon.stream = _sse(("1", _received("streamed")))
-    adapter, heard = await _started(listening=True)
-    for _ in range(100):
-        if heard.messages:
-            break
-        await asyncio.sleep(0.01)
-    await adapter.stop()
-    assert heard.messages[0].content == "streamed"
-
-
-async def test_a_refused_daemon_stops_the_listener_instead_of_retrying(
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    adapter = SignalAdapter(config=_config(daemon_url="http://localhost:8080"))
-    adapter.set_outbound_policy(OutboundPolicy.parse(""))
-    with caplog.at_level(logging.ERROR):
-        await asyncio.wait_for(adapter._listen(), timeout=5)
-    assert "OUTBOUND_ALLOWED_PRIVATE_HOSTS" in caplog.text
-
-
-async def test_a_quiet_adapter_opens_no_stream(daemon: Daemon) -> None:
-    adapter, _ = await _started(listening=False)
-    await asyncio.sleep(0.02)
-    await adapter.stop()
-    assert daemon.events_requests == []
-
-
-# ── Outbound ─────────────────────────────────────────────────────────────────
-
-
-async def test_send_message_names_the_agent_and_styles_the_text(daemon: Daemon) -> None:
-    adapter, _ = await _started()
-    ref = await adapter.send_message(ALICE, "claude", "Done: **3** files")
-    [params] = daemon.sent()
-    assert params == {
-        "account": ACCOUNT,
-        "recipient": [ALICE],
-        "message": "claude: Done: 3 files",
-        "textStyle": ["0:7:BOLD", "14:1:BOLD"],
-    }
-    assert ref == f"{daemon.next_ts}:{ACCOUNT}"
-
-
-async def test_send_message_to_a_group_quotes_the_thread_root(daemon: Daemon) -> None:
-    adapter, _ = await _started()
-    await adapter.send_message(
-        f"group.{GROUP}", "claude", "on it", f"1699000000000:{ALICE}"
-    )
-    [params] = daemon.sent()
-    assert params["groupId"] == GROUP
-    assert "recipient" not in params
-    assert params["quoteTimestamp"] == 1_699_000_000_000
-    assert params["quoteAuthor"] == ALICE
-
-
-async def test_a_long_reply_goes_as_several_messages(daemon: Daemon) -> None:
-    adapter, _ = await _started()
-    first_ts = daemon.next_ts + 1
-    ref = await adapter.send_message(ALICE, "claude", "word " * 900, "1:" + ALICE)
-    sent = daemon.sent()
-    assert len(sent) == 3
-    assert all(len(p["message"]) <= MAX_MESSAGE for p in sent)
-    assert "quoteTimestamp" in sent[0]
-    assert "quoteTimestamp" not in sent[1]
-    assert ref == f"{first_ts}:{ACCOUNT}"
-
-
-async def test_update_message_edits_the_accounts_own_message(daemon: Daemon) -> None:
-    adapter, _ = await _started()
-    await adapter.update_message(ALICE, f"1700000000123:{ACCOUNT}", "now *better*")
-    await adapter.update_message(ALICE, f"1700000000123:{ALICE}", "not mine")
-    [params] = daemon.sent()
-    assert params["editTimestamp"] == 1_700_000_000_123
-    assert params["message"] == "now better"
-    assert params["textStyle"] == ["4:6:ITALIC"]
-
-
-async def test_a_redraw_keeps_the_agents_name(daemon: Daemon) -> None:
-    adapter, _ = await _started()
-    card = RequestCard(open_request(), RequestReference(token="tok-1", handle="R7"))
-    await adapter.update_rich(ALICE, "helper", f"1700000000123:{ACCOUNT}", card, None)
-    [params] = daemon.sent()
-    assert params["editTimestamp"] == 1_700_000_000_123
-    assert params["message"].startswith("helper: ")
-    assert params["textStyle"][0] == "0:7:BOLD"
-
-
-async def test_a_redraw_signal_refuses_is_reported(daemon: Daemon) -> None:
-    adapter, _ = await _started()
-    daemon.error = {"code": -1, "message": "too old"}
-    card = RequestCard(open_request(), RequestReference(token="tok-1", handle="R7"))
-    with pytest.raises(RichContentFailed, match="too old"):
-        await adapter.update_rich(
-            ALICE, "helper", f"1700000000123:{ACCOUNT}", card, None
+        assert "Disconnect it and connect Signal again" in (
+            await b.adapter.attention() or ""
         )
+        assert fake.stream_requests == [] and fake.calls == []
+        with pytest.raises(SignalRefused) as refused:
+            await b.adapter.send_message(ALICE, "helper", "hi")
+        assert SignalAdapter.classify_refusal(refused.value) == "bounded"
 
 
-async def test_an_edit_too_long_for_one_message_is_cut_visibly(
-    daemon: Daemon, caplog: pytest.LogCaptureFixture
-) -> None:
-    adapter, _ = await _started()
-    with caplog.at_level(logging.WARNING):
-        await adapter.update_message(ALICE, f"1700000000123:{ACCOUNT}", "word " * 900)
-    [params] = daemon.sent()
-    assert len(params["message"]) <= MAX_MESSAGE
-    assert params["message"].endswith("too long to edit in one Signal message)")
-    assert "longer than one message" in caplog.text
+class TestStream:
+    async def test_the_position_is_saved_and_resumed_from(
+        self, running: Open, fake: FakeSignalCli
+    ) -> None:
+        b = await running()
+        for text in ("one", "two", "three"):
+            fake.deliver(ACCOUNT, fake.message(ALICE, text))
+        await until(lambda: len(b.messages) == 3)
+        await until(
+            lambda: (
+                b.adapter.adapter_state.get("last_event_id") == b.adapter._last_event_id
+            )
+        )
+        position = b.adapter.adapter_state["last_event_id"]
+        assert isinstance(position, str)
+        assert len(fake.stream_requests) == 1
+        assert "last-event-id" not in fake.stream_requests[0].headers
+
+        await fake.drop_streams()
+        await until(lambda: len(fake.stream_requests) == 2)
+        resumed = fake.stream_requests[-1]
+        assert resumed.headers["last-event-id"] == position
+        assert resumed.url.params["account"] == ACCOUNT
+        await until(lambda: fake.connected(ACCOUNT))
+        assert len(b.messages) == 3
+
+        await b.adapter.stop()
+        again = await connect(fake, state=dict(b.adapter.adapter_state))
+        try:
+            assert fake.stream_requests[-1].headers["last-event-id"] == position
+        finally:
+            await again.adapter.stop()
+
+    async def test_what_arrives_while_disconnected_is_not_lost(
+        self, running: Open, fake: FakeSignalCli
+    ) -> None:
+        b = await running()
+        await fake.drop_streams()
+        fake.deliver(ACCOUNT, fake.message(ALICE, "while away"))
+        await until(lambda: b.messages)
+        assert [m.content for m in b.messages] == ["while away"]
+
+    async def test_the_position_is_saved_only_while_held(self, running: Open) -> None:
+        b = await running()
+        b.holds = False
+        before = len(b.saved)
+        b.adapter._note_position("later-99")
+        await asyncio.sleep(0.05)
+        await b.adapter.stop()
+        assert len(b.saved) == before
+
+    async def test_an_unreachable_daemon_is_retried(
+        self, running: Open, fake: FakeSignalCli
+    ) -> None:
+        b = await running()
+        fake.unreachable = True
+        await fake.drop_streams()
+        await asyncio.sleep(0.05)
+        fake.unreachable = False
+        fake.deliver(ACCOUNT, fake.message(ALICE, "back"))
+        await until(lambda: b.messages)
+        assert [m.content for m in b.messages] == ["back"]
 
 
-async def test_delete_message_deletes_for_everyone(daemon: Daemon) -> None:
-    adapter, _ = await _started()
-    await adapter.delete_message(f"group.{GROUP}", f"1700000000123:{ACCOUNT}")
-    await adapter.delete_message(ALICE, f"1700000000123:{ALICE}")
-    assert daemon.sent("remoteDelete") == [
-        {"account": ACCOUNT, "targetTimestamp": 1_700_000_000_123, "groupId": GROUP}
-    ]
+class TestSending:
+    async def test_an_agents_message_is_signed_mentions_by_aci_and_quotes(
+        self, running: Open
+    ) -> None:
+        b = await running()
+        b.adapter.prime_mention_targets({"Bob_bbbbbbbb": BOB, "Phone": ALICE_NUMBER})
+        ref = await b.adapter.send_message(
+            ALICE, "helper", "Hi 😀 @Bob_bbbbbbbb, **done**", f"5:{ALICE}"
+        )
+        params = b.fake.sent()[-1]
+        message = params["message"]
+        assert params["account"] == ACCOUNT
+        assert params["recipient"] == [ALICE]
+        assert "helper" in message and "**" not in message
+        start = utf16_len(message[: message.index(MENTION_MARK)])
+        assert params["mention"] == [f"{start}:1:{BOB}"]
+        assert params["textStyle"]
+        assert (params["quoteTimestamp"], params["quoteAuthor"]) == (5, ALICE)
+        assert ref is not None and ref.endswith(f":{ACCOUNT}")
 
+    async def test_a_group_send_that_missed_someone_says_so_once(
+        self, running: Open
+    ) -> None:
+        b = await running(bridged=(GROUP_CHANNEL,))
+        b.fake.group(ACCOUNT, GROUP, members=[ALICE, BOB])
+        partial = {
+            "timestamp": 50,
+            "results": [
+                {
+                    "recipientAddress": {"uuid": ALICE, "number": ALICE_NUMBER},
+                    "type": "SUCCESS",
+                },
+                {
+                    "recipientAddress": {"uuid": BOB, "number": "+15550100003"},
+                    "type": "UNREGISTERED_FAILURE",
+                },
+            ],
+        }
+        b.fake.answer("send", result=partial)
+        await b.adapter.send_message(GROUP_CHANNEL, "helper", "first")
+        b.fake.answer("send", result=partial)
+        await b.adapter.send_message(GROUP_CHANNEL, "helper", "second")
+        assert [t for t in b.texts() if "didn't reach" in t] == [
+            "⚠️ That message didn't reach 1 person in this group: Signal "
+            "couldn't deliver it to them."
+        ]
+        assert all("0100003" not in t for t in b.texts())
 
-async def test_working_reaction_goes_on_and_comes_off(daemon: Daemon) -> None:
-    adapter, _ = await _started()
-    ref = f"1699999999000:{ALICE}"
-    await adapter.mark_activity(
-        f"group.{GROUP}", ref, agent_name="claude", mark="working", on=True
+    async def test_an_unregistered_recipient_is_refused_for_good(
+        self, running: Open
+    ) -> None:
+        b = await running()
+        b.fake.answer(
+            "send",
+            error=(
+                -1,
+                "Failed to send message",
+                {
+                    "response": {
+                        "timestamp": 1,
+                        "results": [
+                            {
+                                "recipientAddress": {
+                                    "uuid": ALICE,
+                                    "number": ALICE_NUMBER,
+                                },
+                                "type": "UNREGISTERED_FAILURE",
+                            }
+                        ],
+                    }
+                },
+            ),
+        )
+        with pytest.raises(SignalRefused) as refused:
+            await b.adapter.send_message(ALICE, "helper", "hi")
+        assert SignalAdapter.classify_refusal(refused.value) == "permanent"
+        assert not SignalAdapter.refused_as_gone(refused.value)
+
+    @pytest.mark.parametrize(
+        ("mode", "who"),
+        [("own", "on your signal-cli daemon"), ("shared", "server's operator")],
     )
-    await adapter.mark_activity(
-        f"group.{GROUP}", ref, agent_name="claude", mark="working", on=False
-    )
-    await adapter.mark_activity(ALICE, ref, agent_name="claude", mark="queued", on=True)
-    assert daemon.sent("sendReaction") == [
-        {
-            "account": ACCOUNT,
+    async def test_a_captcha_is_an_attention_naming_the_command(
+        self, running: Open, fake: FakeSignalCli, mode: str, who: str
+    ) -> None:
+        b = await running(config=own_config(fake) if mode == "own" else shared_config())
+        fake.answer(
+            "send",
+            error=(
+                -5,
+                "Failed to send message due to rate limiting",
+                {
+                    "response": {
+                        "timestamp": 1,
+                        "results": [
+                            {
+                                "recipientAddress": {"uuid": ALICE},
+                                "type": "RATE_LIMIT_FAILURE",
+                                "token": "challenge-1",
+                                "retryAfterSeconds": 90,
+                            }
+                        ],
+                    }
+                },
+            ),
+        )
+        with pytest.raises(SignalThrottled) as throttled:
+            await b.adapter.send_message(ALICE, "helper", "hi")
+        assert throttled.value.retry_after == 90
+        attention = await b.adapter.attention() or ""
+        assert "submitRateLimitChallenge --challenge challenge-1" in attention
+        assert who in attention
+        await b.adapter.send_message(ALICE, "helper", "solved")
+        assert await b.adapter.attention() is None
+
+    async def test_a_group_the_account_left_is_gone(self, running: Open) -> None:
+        b = await running(bridged=(GROUP_CHANNEL,))
+        b.fake.group(ACCOUNT, GROUP, members=[ALICE], member=False)
+        with pytest.raises(SignalRefused) as refused:
+            await b.adapter.send_message(GROUP_CHANNEL, "helper", "hi")
+        assert SignalAdapter.refused_as_gone(refused.value)
+        assert SignalAdapter.gone_for_certain(refused.value)
+        assert SignalAdapter.classify_refusal(refused.value) == "permanent"
+        assert await b.adapter.confirm_gone(GROUP_CHANNEL, refused.value)
+
+    async def test_an_announcement_only_group_is_a_bounded_refusal(
+        self, running: Open
+    ) -> None:
+        b = await running(bridged=(GROUP_CHANNEL,))
+        b.fake.answer(
+            "send",
+            error=(
+                -1,
+                f"User is not allowed to send message to group: Team ({GROUP})",
+                None,
+            ),
+        )
+        with pytest.raises(SignalRefused) as refused:
+            await b.adapter.send_message(GROUP_CHANNEL, "helper", "hi")
+        assert SignalAdapter.classify_refusal(refused.value) == "bounded"
+        assert "admin" in refused.value.reason
+
+    async def test_a_chat_named_by_a_phone_number_is_refused(
+        self, running: Open
+    ) -> None:
+        b = await running()
+        with pytest.raises(SignalRefused, match="not named by an ACI"):
+            await b.adapter.send_message(ALICE_NUMBER, "helper", "hi")
+        assert b.fake.sent() == []
+
+    async def test_a_daemon_that_cannot_be_reached_is_waited_out(
+        self, running: Open
+    ) -> None:
+        b = await running()
+        b.fake.unreachable = True
+        with pytest.raises(SignalThrottled):
+            await b.adapter.send_message(ALICE, "helper", "hi")
+
+    async def test_files_go_in_one_message_as_data_addresses(
+        self, running: Open
+    ) -> None:
+        b = await running()
+        await b.adapter.send_attachments(
+            ALICE,
+            "helper",
+            [
+                OutboundAttachment(
+                    filename="../report;x.pdf", mimetype="application/pdf", data=b"%PDF"
+                ),
+                OutboundAttachment(
+                    filename="chart.png", mimetype="image/png", data=b"png"
+                ),
+            ],
+            caption="Two files",
+        )
+        (params,) = b.fake.sent()
+        assert params["attachment"] == [
+            "data:application/pdf;filename=report_x.pdf;base64,"
+            + base64.b64encode(b"%PDF").decode(),
+            "data:image/png;filename=chart.png;base64,"
+            + base64.b64encode(b"png").decode(),
+        ]
+        assert "Two files" in params["message"]
+
+    async def test_a_private_notice_goes_to_the_persons_direct_chat(
+        self, running: Open
+    ) -> None:
+        b = await running()
+        await b.adapter.notify_privately(
+            channel_id=GROUP_CHANNEL,
+            channel_name="Team",
+            user_id=ALICE,
+            content="Link your account first.",
+            thread_root_id=f"3:{ALICE}",
+        )
+        (params,) = b.fake.sent()
+        assert params["recipient"] == [ALICE]
+        assert (
+            params["message"] == "About your message in Team: Link your account first."
+        )
+        assert "quoteTimestamp" not in params
+
+
+class TestGroups:
+    async def test_a_linked_member_adding_the_account_makes_a_room(
+        self, running: Open
+    ) -> None:
+        b = await running()
+        b.fake.group(ACCOUNT, GROUP, members=[ALICE, BOB], name="Launch")
+        b.fake.deliver(
+            ACCOUNT, b.fake.message(ALICE, None, group_id=GROUP, group_type="UPDATE")
+        )
+        await until(lambda: b.app_joins)
+        join = b.app_joins[0]
+        assert (join.channel_id, join.channel_name, join.added_by_external_user_id) == (
+            GROUP_CHANNEL,
+            "Launch",
+            ALICE,
+        )
+        b.fake.deliver(ACCOUNT, b.fake.message(BOB, "hello team", group_id=GROUP))
+        await until(lambda: b.messages)
+        assert b.messages[0].channel_type == "channel_private"
+        assert b.messages[0].channel_name == "Launch"
+        assert b.fake.sent("quitGroup") == []
+
+    async def test_a_stranger_adding_the_account_is_left(self, running: Open) -> None:
+        b = await running()
+        b.fake.group(ACCOUNT, GROUP, members=[STRANGER])
+        b.fake.deliver(
+            ACCOUNT, b.fake.message(STRANGER, None, group_id=GROUP, group_type="UPDATE")
+        )
+        await until(lambda: b.fake.sent("quitGroup"))
+        assert b.app_joins == []
+
+    async def test_an_invite_from_a_linked_member_is_accepted(
+        self, running: Open
+    ) -> None:
+        b = await running()
+        b.fake.group(ACCOUNT, GROUP, members=[ALICE], pending=[ACCOUNT], member=False)
+        b.fake.deliver(
+            ACCOUNT, b.fake.message(ALICE, None, group_id=GROUP, group_type="UPDATE")
+        )
+        await until(lambda: b.app_joins)
+        assert b.fake.sent("updateGroup") == [{"groupId": GROUP, "account": ACCOUNT}]
+
+    async def test_an_invite_from_a_stranger_is_declined(self, running: Open) -> None:
+        b = await running()
+        b.fake.group(
+            ACCOUNT, GROUP, members=[STRANGER], pending=[ACCOUNT], member=False
+        )
+        b.fake.deliver(
+            ACCOUNT, b.fake.message(STRANGER, None, group_id=GROUP, group_type="UPDATE")
+        )
+        await until(lambda: b.fake.sent("quitGroup"))
+        assert b.fake.sent("updateGroup") == [] and b.app_joins == []
+
+    async def test_a_message_in_a_group_nobody_brought_it_into_is_not_relayed(
+        self, running: Open
+    ) -> None:
+        b = await running()
+        b.fake.group(ACCOUNT, GROUP, members=[ALICE])
+        b.fake.deliver(ACCOUNT, b.fake.message(ALICE, "hello?", group_id=GROUP))
+        await until(lambda: b.fake.sent("quitGroup"))
+        assert b.messages == []
+
+    async def test_groups_with_no_room_are_left_at_start(
+        self, running: Open, fake: FakeSignalCli
+    ) -> None:
+        fake.group(ACCOUNT, GROUP, members=[ALICE])
+        fake.group(ACCOUNT, "b3RoZXI=", members=[ALICE])
+        fake.group(
+            ACCOUNT, "aW52aXRl", members=[ALICE], pending=[ACCOUNT], member=False
+        )
+        b = await running(bridged=(GROUP_CHANNEL,))
+        await until(lambda: b.fake.sent("quitGroup"))
+        await asyncio.sleep(0.05)
+        assert [p["groupId"] for p in b.fake.sent("quitGroup")] == ["b3RoZXI="]
+
+    async def test_a_bridged_groups_members_name_and_removal(
+        self, running: Open
+    ) -> None:
+        b = await running(bridged=(GROUP_CHANNEL,))
+        f = b.fake
+        f.group(ACCOUNT, GROUP, members=[ALICE], name="Team")
+        f.deliver(ACCOUNT, f.message(ALICE, "hi", group_id=GROUP))
+        await until(lambda: b.messages)
+
+        f.group(ACCOUNT, GROUP, members=[ALICE, BOB], name="Team two")
+        f.deliver(ACCOUNT, f.message(ALICE, None, group_id=GROUP, group_type="UPDATE"))
+        await until(lambda: b.user_joins and b.renames)
+        assert [j.external_user_id for j in b.user_joins] == [BOB]
+        assert b.renames == [(GROUP_CHANNEL, "Team", "Team two")]
+
+        f.group(ACCOUNT, GROUP, members=[ALICE], name="Team two")
+        f.deliver(ACCOUNT, f.message(ALICE, None, group_id=GROUP, group_type="UPDATE"))
+        await until(lambda: b.leaves)
+        assert [left.external_user_id for left in b.leaves] == [BOB]
+
+        f.group(ACCOUNT, GROUP, members=[ALICE], name="Team two", member=False)
+        f.deliver(ACCOUNT, f.message(ALICE, None, group_id=GROUP, group_type="UPDATE"))
+        await until(lambda: b.removed)
+        assert b.removed == [
+            InboundChannelRemoved(channel_id=GROUP_CHANNEL, deleted=False)
+        ]
+
+
+class TestWorking:
+    async def test_typing_is_kept_up_while_the_turn_is_open(
+        self, running: Open
+    ) -> None:
+        b = await running()
+        ref = f"100:{ALICE}"
+        await b.adapter.mark_activity(
+            ALICE, ref, agent_name="helper", mark="working", on=True
+        )
+        await until(lambda: len(b.fake.sent("sendTyping")) >= 3)
+        reaction = b.fake.sent("sendReaction")[-1]
+        assert reaction == {
+            "recipient": [ALICE],
             "emoji": "👀",
             "targetAuthor": ALICE,
-            "targetTimestamp": 1_699_999_999_000,
-            "remove": remove,
-            "groupId": GROUP,
+            "targetTimestamp": 100,
+            "remove": False,
+            "account": ACCOUNT,
         }
-        for remove in (False, True)
-    ]
+        assert b.fake.sent("sendReceipt") == [
+            {
+                "recipient": ALICE,
+                "targetTimestamp": [100],
+                "type": "read",
+                "account": ACCOUNT,
+            }
+        ]
+        await b.adapter.mark_activity(
+            ALICE, ref, agent_name="helper", mark="working", on=False
+        )
+        assert b.fake.sent("sendTyping")[-1]["stop"] is True
+        assert b.fake.sent("sendReaction")[-1]["remove"] is True
+        count = len(b.fake.sent("sendTyping"))
+        await asyncio.sleep(0.05)
+        assert len(b.fake.sent("sendTyping")) == count
+
+    async def test_a_ref_that_is_not_signals_is_refused(self, running: Open) -> None:
+        b = await running()
+        with pytest.raises(ActivityMarkRefused):
+            await b.adapter.mark_activity(
+                ALICE, "nope", agent_name="helper", mark="working", on=True
+            )
 
 
-async def test_notify_working_shows_typing(daemon: Daemon) -> None:
-    adapter, _ = await _started()
-    await adapter.notify_working(ALICE, "claude", None)
-    assert daemon.sent("sendTyping") == [
-        {"account": ACCOUNT, "stop": False, "recipient": [ALICE]}
-    ]
+class TestCards:
+    async def test_a_single_choice_is_text_then_a_poll_and_a_vote_answers_it(
+        self, running: Open
+    ) -> None:
+        b = await running()
+        ref = await b.adapter.post_rich(ALICE, "helper", card("Allow", "Deny"))
+        (text,) = b.texts()
+        assert "Write the file?" in text and "Allow" in text
+        (poll,) = b.fake.sent("sendPollCreate")
+        assert poll["question"] == "Write the file?"
+        assert poll["option"] == ["1. Allow", "2. Deny"]
+        assert poll["noMulti"] is True
+        assert ref.endswith(f":{ACCOUNT}")
 
+        vote = {
+            "authorUuid": ACCOUNT,
+            "targetSentTimestamp": timestamp_of(ref),
+            "optionIndexes": [],
+            "voteCount": 1,
+        }
+        b.fake.deliver(ACCOUNT, b.fake.message(ALICE, None, pollVote=vote))
+        b.fake.deliver(
+            ACCOUNT,
+            b.fake.message(
+                ALICE, None, pollVote={**vote, "optionIndexes": [1], "voteCount": 2}
+            ),
+        )
+        await until(lambda: b.interactions)
+        await asyncio.sleep(0.02)
+        (pressed,) = b.interactions
+        assert (
+            pressed.action_id,
+            pressed.value,
+            pressed.picked,
+            pressed.message_ref,
+        ) == (
+            position_action(2),
+            "tok",
+            ["2"],
+            ref,
+        )
 
-async def test_send_typing_starts_and_stops(daemon: Daemon) -> None:
-    adapter, _ = await _started()
-    await adapter.send_typing(ALICE, "claude", True)
-    await adapter.send_typing(ALICE, "claude", False)
-    assert [p["stop"] for p in daemon.sent("sendTyping")] == [False, True]
-    daemon.error = {"code": -1, "message": "nope"}
-    await adapter.send_typing(ALICE, "claude", True)  # never raises
+    async def test_the_outcome_is_said_and_the_poll_closed(self, running: Open) -> None:
+        b = await running()
+        ref = await b.adapter.post_rich(ALICE, "helper", card("Allow", "Deny"))
+        await b.adapter.post_request_outcome(ALICE, "helper", settled_card(), ref, None)
+        assert b.fake.sent()[-1]["quoteTimestamp"] == timestamp_of(ref)
+        assert b.fake.sent("sendPollTerminate") == [
+            {
+                "recipient": [ALICE],
+                "pollTimestamp": timestamp_of(ref),
+                "account": ACCOUNT,
+            }
+        ]
 
-
-async def test_send_attachment_uploads_a_data_uri(daemon: Daemon) -> None:
-    adapter, _ = await _started()
-    ref = await adapter.send_attachment(
-        ALICE, "claude", "re;port.txt", "text/plain", b"abc", caption="here"
+    @pytest.mark.parametrize(
+        "drawn",
+        [
+            card("Red", "Green", kind="questions", multi=True),
+            card(*[f"Option {i}" for i in range(11)]),
+            card("Only one"),
+        ],
+        ids=["multi-select", "eleven-options", "one-option"],
     )
-    [params] = daemon.sent()
-    assert params["attachments"] == ["data:text/plain;filename=re_port.txt;base64,YWJj"]
-    assert params["message"] == "claude: here"
-    assert ref is not None
+    async def test_what_a_poll_cannot_answer_stays_numbered_text(
+        self, running: Open, drawn: RequestCard
+    ) -> None:
+        b = await running()
+        await b.adapter.post_rich(ALICE, "helper", drawn)
+        assert b.fake.sent("sendPollCreate") == []
+        assert len(b.texts()) == 1
+
+    async def test_polls_in_direct_chats_can_be_switched_off(
+        self, running: Open, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(FastSignalAdapter, "POLLS_IN_DIRECT_CHATS", False)
+        b = await running(bridged=(GROUP_CHANNEL,))
+        b.fake.group(ACCOUNT, GROUP, members=[ALICE])
+        await b.adapter.post_rich(ALICE, "helper", card("Allow", "Deny"))
+        assert b.fake.sent("sendPollCreate") == []
+        await b.adapter.post_rich(GROUP_CHANNEL, "helper", card("Allow", "Deny"))
+        assert b.fake.sent("sendPollCreate")[-1]["groupId"] == GROUP
+
+    async def test_a_direct_prompt_is_a_poll_settled_with_a_reply(
+        self, running: Open
+    ) -> None:
+        b = await running()
+        assert b.adapter.direct_prompt_unavailable() is None
+        ref = await b.adapter.send_direct_prompt(
+            STRANGER,
+            DirectPrompt(
+                text="Is this you?", token="ptok", labels=("12", "34", "None")
+            ),
+        )
+        assert b.fake.sent("sendPollCreate")[-1]["option"] == [
+            "1. 12",
+            "2. 34",
+            "3. None",
+        ]
+        assert b.adapter.direct_prompt_link(ref) == f"https://signal.me/#p/{NUMBER}"
+        await b.adapter.settle_direct_prompt(ref, "Linked.")
+        assert b.fake.sent()[-1]["message"] == "Linked."
+        assert b.fake.sent()[-1]["quoteTimestamp"] == timestamp_of(ref)
+        assert len(b.fake.sent("sendPollTerminate")) == 1
+
+    async def test_a_quiet_copys_poll_is_handed_to_the_holder(
+        self, running: Open
+    ) -> None:
+        b = await running(listening=False)
+        ref = await b.adapter.send_direct_prompt(
+            STRANGER,
+            DirectPrompt(text="Is this you?", token="ptok", labels=("12", "34")),
+        )
+        assert b.relayed == [
+            {"kind": "signal_poll", "ref": ref, "token": "ptok", "channel": STRANGER}
+        ]
+        assert b.fake.stream_requests == []
+
+        holder = await running()
+        await holder.adapter.receive_relayed(b.relayed[0])
+        vote = {
+            "authorUuid": ACCOUNT,
+            "targetSentTimestamp": timestamp_of(ref),
+            "optionIndexes": [0],
+        }
+        holder.fake.deliver(ACCOUNT, holder.fake.message(STRANGER, None, pollVote=vote))
+        await until(lambda: holder.interactions)
+        assert holder.interactions[0].value == "ptok"
 
 
-async def test_an_rpc_error_is_an_operation_error(daemon: Daemon) -> None:
-    adapter, _ = await _started()
-    daemon.error = {"code": -1, "message": "Unregistered user"}
-    with pytest.raises(BridgeOperationError, match="Unregistered user"):
-        await adapter.send_message(ALICE, "claude", "hi")
-    daemon.error = None
-    daemon.status = 500
-    with pytest.raises(BridgeOperationError, match="500") as caught:
-        await adapter.send_message(ALICE, "claude", "hi")
-    assert "broken" not in str(caught.value)
+class TestPeopleAndChannels:
+    async def test_the_phones_contacts_are_never_greeted(
+        self, running: Open, fake: FakeSignalCli
+    ) -> None:
+        fake.accounts[ACCOUNT].contacts = [{"number": ALICE_NUMBER, "uuid": ALICE}]
+        b = await running()
+        assert not await b.adapter.may_greet(ALICE)
+        assert await b.adapter.may_greet(STRANGER)
+
+    async def test_nobody_is_greeted_when_the_contacts_cannot_be_read(
+        self, running: Open
+    ) -> None:
+        b = await running()
+        await until(lambda: b.fake.sent("listContacts"))
+        b.adapter._contacts = None
+        b.fake.answer("listContacts", error=(-3, "IO error", None))
+        assert not await b.adapter.may_greet(STRANGER)
+
+    async def test_only_a_group_the_account_is_in_can_be_bound(
+        self, running: Open
+    ) -> None:
+        b = await running()
+        with pytest.raises(ChannelNotBindable):
+            await b.adapter.require_bindable_channel(ALICE)
+        with pytest.raises(ChannelNotBindable):
+            await b.adapter.require_bindable_channel(GROUP_CHANNEL)
+        b.fake.group(ACCOUNT, GROUP, members=[ALICE])
+        await b.adapter.require_bindable_channel(GROUP_CHANNEL)
+
+    async def test_the_lobby_hello_points_at_linking(self, running: Open) -> None:
+        b = await running()
+        assert "isn't linked to your Switch account" in b.adapter.lobby_notice("start")
+        assert await b.adapter.home_deeplink() == f"https://signal.me/#p/{NUMBER}"
 
 
-# ── Conversations ────────────────────────────────────────────────────────────
+class TestHealth:
+    async def test_an_own_daemon_that_lost_the_account_asks_to_link_again(
+        self, running: Open
+    ) -> None:
+        b = await running()
+        b.fake.answer("send", error=(-32602, "Specified account does not exist", None))
+        with pytest.raises(SignalDaemonError):
+            await b.adapter.send_message(ALICE, "helper", "hi")
+        assert "Link the phone to the daemon again" in (
+            await b.adapter.attention() or ""
+        )
+
+    async def test_an_own_daemon_without_the_account_at_start_waits_for_it(
+        self, running: Open, fake: FakeSignalCli
+    ) -> None:
+        account = fake.accounts.pop(ACCOUNT)
+        b = await running()
+        assert b.adapter._session is None
+        assert "Link the phone to the daemon again" in (
+            await b.adapter.attention() or ""
+        )
+        assert fake.stream_requests == []
+        fake.accounts[ACCOUNT] = account
+        await until(lambda: fake.connected(ACCOUNT))
+        assert await b.adapter.attention() is None
+
+    async def test_a_shared_daemons_outage_is_not_the_workspaces(
+        self, running: Open, fake: FakeSignalCli
+    ) -> None:
+        fake.answer("listAccounts", result=[])
+        b = await running(config=shared_config())
+        assert await b.adapter.attention() is None
+        fake.answer("send", error=(-32602, "Specified account does not exist", None))
+        with pytest.raises(SignalDaemonError):
+            await b.adapter.send_message(ALICE, "helper", "hi")
+        assert await b.adapter.attention() is None
+
+    async def test_a_shared_connection_needs_the_servers_daemon(
+        self, fake: FakeSignalCli
+    ) -> None:
+        with pytest.raises(BridgeOperationError, match="server's Signal daemon"):
+            await connect(fake, config=shared_config(), attach=False)
+
+    async def test_only_a_shared_connection_takes_the_servers_daemon(
+        self, fake: FakeSignalCli
+    ) -> None:
+        adapter = SignalAdapter(
+            config=SignalConnectionConfig.model_validate(own_config(fake))
+        )
+        with pytest.raises(ValueError):
+            adapter.attach_shared_connection(fake.daemon())
+
+    async def test_withdrawing_a_shared_connection_deletes_its_account(
+        self, running: Open, fake: FakeSignalCli
+    ) -> None:
+        b = await running(config=shared_config())
+        await b.adapter.withdraw()
+        assert fake.sent("deleteLocalAccountData") == [
+            {"ignoreRegistered": True, "account": ACCOUNT}
+        ]
+        assert ACCOUNT not in fake.accounts
+
+    async def test_withdrawing_an_own_connection_leaves_its_account(
+        self, running: Open, fake: FakeSignalCli
+    ) -> None:
+        b = await running()
+        await b.adapter.withdraw()
+        assert fake.sent("deleteLocalAccountData") == []
 
 
-async def test_conversations_start_on_signal() -> None:
-    adapter, _ = await _started()
-    with pytest.raises(ChannelCreationUnsupported):
-        await adapter.create_channel("room", "topic")
-    assert await adapter.add_users_to_channel(ALICE, ["bob"], ["+15551112222"]) == [
-        "+15551112222"
-    ]
-    assert await adapter.get_channel_agent_names(ALICE) == ["claude"]
-    no_default, _ = await _started(default_agent=None)
-    assert await no_default.get_channel_agent_names(ALICE) == []
+class TestNumberless:
+    @pytest.mark.parametrize("mode", ["own", "shared"])
+    async def test_a_numberless_account_streams_and_sends_by_its_aci(
+        self, running: Open, numberless: FakeSignalCli, mode: str
+    ) -> None:
+        config = (
+            own_config(numberless, ACCOUNT.replace("-", "").upper())
+            if mode == "own"
+            else shared_config(None)
+        )
+        b = await running(config=config)
+        assert numberless.stream_requests[-1].url.params["account"] == ACCOUNT
+        numberless.deliver(ACCOUNT, numberless.message(ALICE, "hello"))
+        await until(lambda: b.messages)
+        assert b.messages[0].channel_id == ALICE
+        ref = await b.adapter.send_message(ALICE, "helper", "hi")
+        assert ref is not None and ref.endswith(f":{ACCOUNT}")
+        assert numberless.sent()[-1]["account"] == ACCOUNT
+        assert await b.adapter.home_deeplink() is None
+        assert b.adapter.direct_prompt_link(ref) is None
+
+    async def test_a_numberless_account_is_confirmed_by_its_aci(
+        self, running: Open, numberless: FakeSignalCli
+    ) -> None:
+        b = await running(config=shared_config(None), state={})
+        confirmation = b.saved[-1]["confirmation"]
+        assert isinstance(confirmation, dict)
+        numberless.deliver(
+            ACCOUNT, numberless.note_to_self(ACCOUNT, confirmation["code"])
+        )
+        await until(lambda: b.adapter._confirmed)
+
+    async def test_a_numberless_accounts_captcha_names_it_by_aci(
+        self, running: Open, numberless: FakeSignalCli
+    ) -> None:
+        b = await running(config=own_config(numberless, ACCOUNT))
+        numberless.answer(
+            "send",
+            error=(
+                -5,
+                "rate limited",
+                {
+                    "response": {
+                        "timestamp": 1,
+                        "results": [
+                            {
+                                "recipientAddress": {"uuid": ALICE},
+                                "type": "RATE_LIMIT_FAILURE",
+                                "token": "t-1",
+                            }
+                        ],
+                    }
+                },
+            ),
+        )
+        with pytest.raises(SignalThrottled):
+            await b.adapter.send_message(ALICE, "helper", "hi")
+        assert f"signal-cli -a {ACCOUNT} submitRateLimitChallenge" in (
+            await b.adapter.attention() or ""
+        )

@@ -1,21 +1,31 @@
-"""Signal, through a signal-cli daemon the operator runs and registers.
+"""Signal, through signal-cli's HTTP daemon.
 
-Signal has no bot API, so Switch talks to signal-cli's HTTP daemon
-(`signal-cli daemon --http`): JSON-RPC calls on `/api/v1/rpc` to send, and a
-Server-Sent Events stream on `/api/v1/events` that delivers what the account
-receives. The daemon holds the account's keys; Switch holds none.
+Signal has no bot API. signal-cli acts as a linked device of a phone that
+holds a Signal account, and Switch talks to it over HTTP (`daemon.py`): one
+event stream per account, JSON-RPC calls to send. The daemon holds the keys.
 
-Shaped by what Signal is:
+Two modes (`SignalConnectionConfig.event_delivery`):
 
-- **One account for every agent.** Each reply opens with the agent's name.
-- **No threads.** A reply that quotes a message is treated as a reply in that
-  message's thread, and an agent's reply in a thread quotes the thread's root.
-- **One reader per account.** The event stream is opened only by the
-  switch-core process holding the bridge (`keeps_quiet_unless_listening`);
-  every process can still send, since a send is a plain HTTP call.
-- **A private account can be linked.** signal-cli can be linked to an existing
-  phone as a second device, so only the conversations of the people on the
-  connection's allow-list reach Switch.
+- `shared`: the official app, on the server's own daemon, handed over by the
+  installer (`attach_shared_connection`).
+- `own_connection`: a daemon the workspace runs, reached through the guarded
+  client.
+
+Who reaches Switch, as on WhatsApp:
+
+- A direct chat is the buddy chat of whoever linked that Signal account; a
+  stranger gets the lobby hello at most once a day, and never anyone in the
+  phone's own synced contacts.
+- A group becomes a room only when a linked member adds the account to it.
+  Any other group it finds itself in, it leaves.
+
+Nothing is relayed until the phone confirms the connection, by sending the
+code Switch shows to Note to Self (`adapter_state["confirmation"]`): someone
+who links a personal Signal by mistake would otherwise hand Switch every
+message they get. Messages typed on the phone are ignored after that.
+
+People are known by their ACI. A person's phone number is never shown to a
+room or an agent: they are named by their profile name, or a short tag.
 """
 
 from __future__ import annotations
@@ -24,368 +34,284 @@ import asyncio
 import base64
 import binascii
 import contextlib
-import itertools
-import json
 import logging
+import mimetypes
 import re
-from collections.abc import AsyncIterator, Awaitable, Callable
-from typing import Any, ClassVar
-from urllib.parse import urlsplit
+import secrets
+import time
+from collections import OrderedDict
+from collections.abc import Awaitable, Callable, Coroutine, Mapping
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+from typing import Any, ClassVar, Literal
 
 import httpx
-from pydantic import Field, field_validator
 
 from switch_core.bridges.collaboration.adapter import (
+    UNSENT_HTTPX_ERRORS,
     ActivityMark,
+    ActivityMarkRefused,
     AgentIdentity,
+    ChannelNotBindable,
+    MessagePartlySent,
     PlatformAdapter,
+    PrivateNoticeRefused,
+    RefusalKind,
+    RequestCard,
     RichContent,
     RichContentFailed,
+    RichContentThrottled,
+    TurnActivity,
 )
+from switch_core.bridges.collaboration.agent_marks import agent_marker
+from switch_core.bridges.collaboration.inbound_files import too_large
 from switch_core.bridges.collaboration.models import (
     Attachment,
     AttachmentFailure,
-    BridgeConnectionConfig,
     BridgeCredentialError,
+    BridgeErrorKind,
     BridgeOperationError,
     ChannelCreationUnsupported,
     ChannelType,
     CreatedChannel,
+    DirectMessageUnavailable,
+    DirectPrompt,
     FailureReason,
     InboundAgentJoin,
     InboundAppJoin,
     InboundCommand,
+    InboundInteraction,
     InboundMessage,
     InboundUserJoin,
+    InboundUserLeave,
+    KnownUserLabel,
+    OutboundAttachment,
+    PendingFile,
+    PrivateNoticeDelivery,
 )
-from switch_core.outbound import (
-    OutboundPolicy,
-    OutboundURLRefused,
-    guarded_async_client,
+from switch_core.bridges.collaboration.session.renderers import (
+    Control,
+    numbered_label,
+    offered_controls,
+    position_action,
 )
+from switch_core.bridges.collaboration.session.renderers.neutral import (
+    render_request,
+)
+from switch_core.bridges.collaboration.signal.config import (
+    ACI,
+    E164,
+    SignalConnectionConfig,
+    check_own_daemon,
+    claimed_daemon,
+    editable_keys,
+    find_account,
+)
+from switch_core.bridges.collaboration.signal.daemon import (
+    INVALID_PARAMS,
+    SignalAccountSession,
+    SignalDaemon,
+    SignalDaemonError,
+    SignalDaemonUnauthorized,
+    SignalEvent,
+    normalize_aci,
+)
+from switch_core.bridges.collaboration.signal.formatting import (
+    fit_utf16,
+    mark_mentions,
+    place_mentions,
+    split_message,
+    to_signal_text,
+    utf16_len,
+    write_mentions,
+)
+from switch_core.bridges.collaboration.signal.sends import (
+    TRANSIENT_RETRY_AFTER,
+    RecipientResult,
+    SignalRefused,
+    SignalThrottled,
+    read_send_result,
+    redact_numbers,
+    refusal_of,
+)
+from switch_core.outbound import OutboundPolicy, OutboundURLRefused
+from switch_core.sessions.contract import ApprovalContent
+
+__all__ = ["SignalAdapter", "SignalConnectionConfig"]
 
 logger = logging.getLogger(__name__)
 
-_E164 = re.compile(r"^\+[1-9][0-9]{6,14}$")
-_UUID = re.compile(
-    r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
-)
-
-#: A group's channel id is this prefix and the group's base64 id; anything
-#: else is the other party of a direct conversation.
+#: A group's channel id is this prefix and the group's id; any other channel
+#: is a direct chat, named by the other person's ACI.
 GROUP_PREFIX = "group."
 
-#: The reaction an agent's work is shown with.
-WORKING_EMOJI = "👀"
+#: Past this a body goes as several messages. signal-cli already sends a body
+#: over Signal's own 2000 characters as a long-text attachment, which Signal's
+#: apps show whole, so only a very long one is split.
+MAX_MESSAGE = 30_000
 
-#: Signal clients send a longer body as a file; stay under it.
-MAX_MESSAGE = 2000
+#: Signal's limit on one attachment.
+MAX_ATTACHMENT_BYTES = 100 * 1024 * 1024
 
-#: Ends an edit cut short: an edit cannot grow into a second message.
-_TRUNCATED = "\n\n_… (cut: too long to edit in one Signal message)_"
+#: Signal's limits on a poll, in UTF-16 code units, checked by signal-cli.
+POLL_QUESTION_LIMIT = 200
+POLL_OPTION_LIMIT = 100
+POLL_OPTIONS = range(2, 11)
 
-#: Signal marks where a mention sat in the text with this character.
-_MENTION_MARK = "￼"
+_WORKING_REACTION = "\U0001f440"
 
-#: A command: `!`, a name starting with a letter, and its arguments. Anything
-#: else that starts with `!` (`!!!`, `! look`) is an ordinary message.
+#: Messages sent longer ago than this when they arrive are not relayed: a
+#: backlog after a long stop, which no agent should start answering now.
+_STALE_AFTER = timedelta(days=7)
+
+#: How long a confirmation code waits for the phone before a shared
+#: connection says so.
+_CONFIRMATION_DEADLINE = timedelta(hours=24)
+
 _COMMAND = re.compile(r"^!([A-Za-z][\w-]*)(?:\s+(.*))?$", re.DOTALL)
+#: signal-cli's attachment ids: random letters and digits, and an extension.
+_ATTACHMENT_ID = re.compile(r"^[A-Za-z0-9_-]{8,64}(\.[A-Za-z0-9]{1,16})?$")
+_MIMETYPE = re.compile(r"^[A-Za-z0-9][\w.+-]{0,63}/[A-Za-z0-9][\w.+-]{0,127}$")
+_UNSAFE_FILENAME = re.compile(r"[\x00-\x1f\x7f/\\;,:\"<>|?*]")
+_PHONE_LIKE = re.compile(r"^[\s+()\d.-]*\d[\s+()\d.-]*$")
 
-#: How long to wait before reopening a dropped event stream, at most.
-_MAX_BACKOFF = 30.0
+#: The long-text attachment a Signal app sends a long body as; signal-cli
+#: puts its text in the message already.
+_LONG_TEXT = "text/x-signal-plain"
 
+_ASTERISK_OPERATOR = "∗"
 
-def _identifiers(raw: str) -> list[str]:
-    return [p for p in (part.strip() for part in re.split(r"[,\s]+", raw)) if p]
+#: Kept bounded: anyone may write to the number.
+_PEOPLE_KEPT = 10_000
+_REFS_KEPT = 512
+_TOLD_KEPT = 1_000
 
-
-class SignalConnectionConfig(BridgeConnectionConfig):
-    daemon_url: str = Field(
-        title="signal-cli daemon address",
-        description=(
-            "Where `signal-cli daemon --http` listens, e.g. http://localhost:8080. "
-            "Keep it on localhost or a private network: the daemon has no login."
-        ),
-    )
-    account: str = Field(
-        title="Signal account",
-        description="The phone number signal-cli is registered or linked as, e.g. +15551234567.",
-    )
-    allowed_senders: str = Field(
-        title="Allowed people",
-        description=(
-            "Whose messages reach Switch: phone numbers (E.164) or Signal account "
-            "ids, comma separated. Messages from anyone else are ignored. If "
-            "signal-cli is linked to your own phone, add your own number to "
-            "talk to agents from it."
-        ),
-    )
-    default_agent: str | None = Field(
-        default=None,
-        title="Agent that answers",
-        description=(
-            "The agent added to each new conversation. Leave empty to add agents "
-            "yourself with !invite-agent."
-        ),
-    )
-
-    @field_validator("daemon_url")
-    @classmethod
-    def _daemon_url(cls, value: str) -> str:
-        value = value.strip().rstrip("/")
-        parts = urlsplit(value)
-        if parts.scheme not in ("http", "https") or not parts.hostname:
-            raise ValueError(
-                "write the address as http://host:port, e.g. http://localhost:8080"
-            )
-        if parts.path or parts.query or parts.fragment:
-            raise ValueError(
-                "give only the daemon's address, without /api/v1/... after it"
-            )
-        if parts.username is not None or parts.password is not None:
-            raise ValueError("daemon_url must not carry a username or password")
-        try:
-            parts.port
-        except ValueError as exc:
-            raise ValueError(f"daemon_url has an invalid port: {exc}") from exc
-        return value
-
-    @field_validator("account")
-    @classmethod
-    def _account(cls, value: str) -> str:
-        value = value.strip()
-        if not _E164.fullmatch(value):
-            raise ValueError("write the number in E.164 form, e.g. +15551234567")
-        return value
-
-    @field_validator("allowed_senders")
-    @classmethod
-    def _allowed_senders(cls, value: str) -> str:
-        ids = _identifiers(value)
-        if not ids:
-            raise ValueError("list at least one person whose messages may reach Switch")
-        bad = [i for i in ids if not (_E164.fullmatch(i) or _UUID.fullmatch(i))]
-        if bad:
-            raise ValueError(
-                f"not a phone number in E.164 form or a Signal account id: {', '.join(bad)}"
-            )
-        return ", ".join(ids)
-
-    @field_validator("default_agent")
-    @classmethod
-    def _default_agent(cls, value: str | None) -> str | None:
-        if value is None:
-            return None
-        value = value.strip().lstrip("@")
-        return value or None
-
-    @property
-    def allowed(self) -> frozenset[str]:
-        return frozenset(i.lower() for i in _identifiers(self.allowed_senders))
+_ReceiptKind = Literal["read", "viewed"]
 
 
-# ── Formatting: Switch Markdown as Signal text styles ──────────────────────
-
-_STYLE_PATTERNS: list[tuple[re.Pattern[str], str]] = [
-    (re.compile(r"```[^\n]*\n(.*?)\n?```", re.DOTALL), "MONOSPACE"),
-    (re.compile(r"`([^`\n]+)`"), "MONOSPACE"),
-    (re.compile(r"\*\*([^*\n]+)\*\*"), "BOLD"),
-    (re.compile(r"__([^_\n]+)__"), "BOLD"),
-    (re.compile(r"~~([^~\n]+)~~"), "STRIKETHROUGH"),
-    (re.compile(r"(?<![\w*])\*([^*\n]+)\*(?![\w*])"), "ITALIC"),
-    (re.compile(r"(?<!\w)_([^_\n]+)_(?!\w)"), "ITALIC"),
-]
+@dataclass
+class _Group:
+    name: str
+    members: set[str]
+    member: bool
+    pending: bool
 
 
-def _utf16_len(text: str) -> int:
-    return len(text.encode("utf-16-le")) // 2
+@dataclass
+class _Poll:
+    token: str
+    channel_id: str
 
 
-def to_signal_text(markdown: str) -> tuple[str, list[str]]:
-    """Switch Markdown as Signal's plain text and its `textStyle` ranges.
-
-    Signal draws bold, italic, monospace and strikethrough as ranges over the
-    text, counted in UTF-16 code units (an emoji is two), as
-    `start:length:STYLE`. Markers are stripped and each run they marked
-    becomes a range; anything else (headings, links) is written plainly.
-    """
-    text = re.sub(r"^#{1,6}\s+", "", markdown, flags=re.MULTILINE)
-    text = re.sub(r"!?\[([^\]]+)\]\((\S+?)\)", r"\1 (\2)", text)
-    text = re.sub(r"\n{3,}", "\n\n", text)
-    # Strip the earliest marked run, one at a time, moving the ranges already
-    # found to where their text now sits. Each pass shortens the text.
-    spans: list[tuple[int, int, str]] = []  # (start, end) in str indices
-    while True:
-        found: tuple[re.Match[str], str] | None = None
-        for pattern, style in _STYLE_PATTERNS:
-            for match in pattern.finditer(text):
-                # Nothing is styled inside code.
-                if any(
-                    s <= match.start() < e for s, e, st in spans if st == "MONOSPACE"
-                ):
-                    continue
-                if found is None or match.start() < found[0].start():
-                    found = (match, style)
-                break
-        if found is None:
-            break
-        match, style = found
-        opening = match.start(1) - match.start()
-        closing = match.end() - match.end(1)
-        inner = match.group(1)
-        moved: list[tuple[int, int, str]] = []
-        for s, e, st in spans:
-            if s >= match.end():
-                s, e = s - opening - closing, e - opening - closing
-            elif s >= match.start(1) and e <= match.end(1):
-                s, e = s - opening, e - opening
-            elif s <= match.start() and e >= match.end():
-                e -= opening + closing
-            moved.append((s, e, st))
-        spans = [*moved, (match.start(), match.start() + len(inner), style)]
-        text = text[: match.start()] + inner + text[match.end() :]
-    styles = [
-        f"{_utf16_len(text[:s])}:{_utf16_len(text[s:e])}:{st}"
-        for s, e, st in sorted(spans)
-        if e > s and e <= len(text)
-    ]
-    return text, styles
-
-
-def split_message(text: str, limit: int = MAX_MESSAGE) -> list[str]:
-    """`text` in pieces of at most `limit`, cut at the latest paragraph,
-    line, sentence or word boundary."""
-    pieces: list[str] = []
-    rest = text
-    while len(rest) > limit:
-        window = rest[:limit]
-        cut = -1
-        for boundary in ("\n\n", "\n", ". ", " "):
-            found = window.rfind(boundary)
-            if found > limit // 2:
-                cut = found + len(boundary)
-                break
-        if cut <= 0:
-            cut = limit
-        pieces.append(rest[:cut].rstrip())
-        rest = rest[cut:].lstrip()
-    if rest:
-        pieces.append(rest)
-    return pieces
-
-
-def message_ref(timestamp: int | str, author: str) -> str:
-    """How Signal names a message: its author and its sent timestamp."""
-    return f"{timestamp}:{author}"
-
-
-def _parse_ref(ref: str) -> tuple[int, str]:
-    timestamp, _, author = ref.partition(":")
-    return int(timestamp), author
-
-
-class SignalRpcError(Exception):
-    """signal-cli answered a call with a JSON-RPC error."""
-
-    def __init__(self, code: int, message: str) -> None:
-        super().__init__(f"{message} (code {code})")
-        self.code = code
-        self.message = message
+@dataclass
+class _Typing:
+    refs: set[str] = field(default_factory=set)
+    task: asyncio.Task[None] | None = None
 
 
 class SignalAdapter(PlatformAdapter):
     display_name: ClassVar[str] = "Signal"
-
-    # One account for every agent, and Signal has no channel the bot can make
-    # without knowing everyone's number, nor any directory to search.
+    docs_slug: ClassVar[str | None] = None
     supports_channel_creation: ClassVar[bool] = False
+    supports_private_channels: ClassVar[bool] = False
+    #: One reader per account: the stream is opened only where the bridge is
+    #: held. Every process can send.
+    keeps_quiet_unless_listening: ClassVar[bool] = True
+    private_notice_delivery: ClassVar[PrivateNoticeDelivery] = "direct_message"
     supports_directory_search: ClassVar[bool] = False
     renders_custom_url_schemes: ClassVar[bool] = False
-    # Only one reader of the account's messages: the process holding the bridge.
-    keeps_quiet_unless_listening: ClassVar[bool] = True
-    # A Signal group notifies its members of every message.
+    draws_session_activity: ClassVar[bool] = True
+    #: Signal's apps cap edits of one message at ten, which a turn outruns.
+    edits_messages: ClassVar[bool] = False
+    direct_chats_are_buddy_chats: ClassVar[bool] = True
+    separate_attention_slot: ClassVar[bool] = True
+    notifies_only_by_mention: ClassVar[bool] = False
     every_message_notifies_members: ClassVar[bool] = True
-    # The account reacts 👀 to the message being worked on; every agent shares it.
     supports_activity_reactions: ClassVar[bool] = True
+    activity_reactions_per_agent: ClassVar[bool] = False
+    rooms_only_for_linked_members: ClassVar[bool] = True
+    lobby_notice_every_seconds: ClassVar[float] = 86_400.0
+    lobby_notices_per_day: ClassVar[int | None] = 20
+    persists_adapter_state: ClassVar[bool] = True
+
+    #: Whether a single-choice card in a direct chat is a poll, as it is in a
+    #: group, or numbered text only.
+    POLLS_IN_DIRECT_CHATS: ClassVar[bool] = True
+
+    #: How often the typing indicator is sent again while a turn is open, and
+    #: when it is given up on.
+    typing_every_seconds: ClassVar[float] = 10.0
+    typing_gives_up_seconds: ClassVar[float] = 900.0
+    #: How often the stream position is saved, at most.
+    position_save_seconds: ClassVar[float] = 5.0
+    #: How long a run of too-old messages is counted before the chat is told.
+    stale_notice_after_seconds: ClassVar[float] = 5.0
+    #: How long unbridged groups are left alone after the stream opens, so a
+    #: replayed add is heard before the sweep.
+    group_sweep_after_seconds: ClassVar[float] = 30.0
+    #: How long the account's synced contacts are trusted before asked again.
+    contacts_fresh_seconds: ClassVar[float] = 600.0
+    #: The wait before the stream is opened again, doubling to the most.
+    first_backoff_seconds: ClassVar[float] = 1.0
+    max_backoff_seconds: ClassVar[float] = 30.0
 
     def __init__(self, *, config: SignalConnectionConfig) -> None:
         super().__init__()
-        self.config = config
-        self._ids = itertools.count(1)
+        self._config = config
+        self._daemon: SignalDaemon | None = None
+        self._session: SignalAccountSession | None = None
+        self._aci: str | None = None
+        self._number: str | None = config.number
+        self._confirmed = False
+        self._confirmation_loaded = False
         self._listener: asyncio.Task[None] | None = None
-        self._last_event_id: str | None = None
-        self._on_message: Callable[[InboundMessage], Awaitable[None]] | None = None
-        self._on_command: Callable[[InboundCommand], Awaitable[None]] | None = None
+        self._tasks: set[asyncio.Task[None]] = set()
+        # What a workspace admin has to do, by kind (`attention`).
+        self._attentions: dict[str, str] = {}
+        # Each person's handle by ACI, and back, for mentions both ways.
+        self._handles: OrderedDict[str, str] = OrderedDict()
+        self._people: OrderedDict[str, str] = OrderedDict()
+        self._contacts: set[str] | None = None
+        self._contacts_at = 0.0
+        self._groups: dict[str, _Group] = {}
+        # Groups a linked member brought the account into on this run, whose
+        # rooms the core may not have made yet.
+        self._admitted: set[str] = set()
+        self._left: set[str] = set()
+        self._polls: OrderedDict[str, _Poll] = OrderedDict()
+        self._further_refs: OrderedDict[str, list[str]] = OrderedDict()
+        self._typing: dict[str, _Typing] = {}
+        self._partial_told: dict[tuple[str, frozenset[str]], float] = {}
+        self._calls_told: dict[str, float] = {}
+        self._stale: dict[str, int] = {}
+        self._last_event_id: str | None = self._stored_position()
+        self._saved_event_id = self._last_event_id
+        self._saved_at = 0.0
+        self._position_task: asyncio.Task[None] | None = None
+        self._swept = False
 
-    # ── signal-cli's JSON-RPC ───────────────────────────────────────────────
+    # ── Declarations ─────────────────────────────────────────────────────────
 
     @classmethod
-    def _client(
-        cls,
-        config: SignalConnectionConfig,
-        outbound_policy: OutboundPolicy,
-        *,
-        timeout: float | None = 30.0,
-    ) -> httpx.AsyncClient:
-        return guarded_async_client(
-            outbound_policy, base_url=config.daemon_url, timeout=timeout
-        )
+    def claimed_workspace(cls, connection_config: dict[str, object]) -> str | None:
+        """An own connection claims its daemon's address, never the account:
+        a daemon the workspace runs proves nothing about accounts, and a
+        claim on one would let a fake daemon squat it. A shared connection
+        claims nothing here; its install row is the claim."""
+        return claimed_daemon(SignalConnectionConfig.model_validate(connection_config))
 
     @classmethod
-    async def _rpc_with(
-        cls,
-        config: SignalConnectionConfig,
-        method: str,
-        params: dict[str, Any],
-        call_id: int = 1,
-        *,
-        outbound_policy: OutboundPolicy,
-    ) -> Any:
-        body = {
-            "jsonrpc": "2.0",
-            "method": method,
-            "id": call_id,
-            "params": {"account": config.account, **params},
-        }
-        async with cls._client(config, outbound_policy) as client:
-            response = await client.post("/api/v1/rpc", json=body)
-        if response.status_code >= 400:
-            raise BridgeOperationError(
-                f"signal-cli refused {method} ({response.status_code})"
-            )
-        try:
-            answer = response.json()
-        except ValueError as exc:
-            raise BridgeOperationError(
-                f"signal-cli answered {method} ({response.status_code}) with something "
-                "that is not JSON"
-            ) from exc
-        if not isinstance(answer, dict):
-            raise BridgeOperationError(
-                f"signal-cli answered {method} with something that is not a JSON object"
-            )
-        if answer.get("error"):
-            error = answer["error"]
-            if isinstance(error, dict):
-                raise SignalRpcError(
-                    int(error.get("code", 0)), str(error.get("message", ""))
-                )
-            raise SignalRpcError(0, str(error))
-        return answer.get("result")
+    def outbound_urls(cls, connection_config: dict[str, object]) -> list[str]:
+        config = SignalConnectionConfig.model_validate(connection_config)
+        return [config.daemon_url] if config.daemon_url and not config.shared else []
 
-    async def _rpc(self, method: str, params: dict[str, Any]) -> Any:
-        try:
-            return await self._rpc_with(
-                self.config,
-                method,
-                params,
-                next(self._ids),
-                outbound_policy=self.outbound_policy,
-            )
-        except SignalRpcError as exc:
-            raise BridgeOperationError(
-                f"Signal refused {method}: {exc.message}"
-            ) from exc
+    @classmethod
+    def editable_config_keys(
+        cls, connection_config: Mapping[str, object]
+    ) -> frozenset[str] | None:
+        """None of a shared connection's: they point the server's daemon at an
+        account. All of an own one's, which are re-checked on edit."""
+        return editable_keys(connection_config)
 
     @classmethod
     async def verify_credentials(
@@ -394,76 +320,180 @@ class SignalAdapter(PlatformAdapter):
         *,
         outbound_policy: OutboundPolicy,
     ) -> None:
+        """For an own connection: the daemon is reachable and allowed, runs a
+        recent enough multi-account signal-cli, and has the account, which
+        resolves to an ACI. A shared connection's daemon is server config,
+        checked by the installer."""
         config = SignalConnectionConfig.model_validate(connection_config)
-        try:
-            async with cls._client(config, outbound_policy, timeout=10.0) as client:
-                check = await client.get("/api/v1/check")
-        except OutboundURLRefused as exc:
+        if config.shared:
+            return
+        assert config.daemon_url is not None
+        check = await check_own_daemon(
+            config.daemon_url, config.daemon_secret, outbound_policy
+        )
+        found = find_account(check.accounts, config.account)
+        if found is None:
             raise BridgeCredentialError(
-                f"Switch may not connect to the signal-cli daemon at {config.daemon_url}: {exc}"
-            ) from exc
-        except httpx.TransportError as exc:
-            raise BridgeCredentialError(
-                f"No signal-cli daemon answers at {config.daemon_url}. Start it with "
-                "`signal-cli daemon --http`, and check the address."
-            ) from exc
-        if check.status_code != 200:
-            raise BridgeCredentialError(
-                f"{config.daemon_url} answered {check.status_code}: is it a signal-cli "
-                "daemon started with --http?"
+                f"That daemon has no Signal account {config.account} "
+                f"({len(check.accounts)} account(s) on it). Link the phone to "
+                "the daemon first, or enter an account it has."
             )
-        try:
-            accounts = await cls._rpc_with(
-                config, "listAccounts", {}, outbound_policy=outbound_policy
+        if not ACI.fullmatch(found.aci):
+            raise BridgeCredentialError(
+                f"The daemon gave no valid ACI for {config.account}, so Switch "
+                "can't tell its messages apart. Link the account again."
             )
-        except OutboundURLRefused as exc:
-            raise BridgeCredentialError(
-                f"Switch may not connect to the signal-cli daemon at {config.daemon_url}: {exc}"
-            ) from exc
-        except SignalRpcError as exc:
-            raise BridgeCredentialError(
-                "The daemon would not list its accounts. Start it without -a "
-                f"(`signal-cli daemon --http`) so it serves every account: {exc.message}"
-            ) from exc
-        except BridgeOperationError as exc:
-            raise BridgeCredentialError(
-                f"The signal-cli daemon at {config.daemon_url} refused to list its "
-                f"accounts: {exc}"
-            ) from exc
-        except httpx.TransportError as exc:
-            raise BridgeCredentialError(
-                f"The signal-cli daemon at {config.daemon_url} stopped answering while "
-                "listing its accounts. Check that it is still running."
-            ) from exc
-        numbers = {
-            str(a.get("number")) for a in (accounts or []) if isinstance(a, dict)
-        }
-        if config.account not in numbers:
-            raise BridgeCredentialError(
-                f"{config.account} is not registered or linked in this signal-cli "
-                "daemon. Register it (signal-cli register) or link it (signal-cli link) first."
-            )
-
-    @classmethod
-    def exclusive_resource(cls, connection_config: dict[str, object]) -> str | None:
-        """One connection per Signal account: two would each read its messages."""
-        account = connection_config.get("account")
-        return f"Signal account {account}" if account else None
-
-    @classmethod
-    def outbound_urls(cls, connection_config: dict[str, object]) -> list[str]:
-        url = connection_config.get("daemon_url")
-        return [str(url)] if url else []
 
     @classmethod
     def classify_failure(cls, exc: BaseException) -> FailureReason | None:
-        if isinstance(exc, httpx.TransportError):
+        if isinstance(exc, SignalDaemonUnauthorized):
+            return "auth_failed"
+        if isinstance(exc, SignalDaemonError):
+            return "platform_error"
+        if isinstance(exc, httpx.RequestError):
             return "network"
-        if isinstance(exc, SignalRpcError):
+        return None
+
+    @classmethod
+    def classify_error(cls, exc: BaseException) -> BridgeErrorKind | None:
+        if isinstance(exc, SignalDaemonUnauthorized):
+            return "auth"
+        if isinstance(exc, SignalThrottled):
+            return "rate_limited"
+        if isinstance(exc, SignalRefused):
+            return "not_found" if exc.gone else "forbidden"
+        if isinstance(exc, SignalDaemonError):
             return "platform_error"
         return None
 
-    # ── Lifecycle ───────────────────────────────────────────────────────────
+    @classmethod
+    def classify_refusal(cls, exc: BaseException) -> RefusalKind:
+        """An unregistered recipient or a group the account is out of is
+        "permanent", so the room isn't held retrying it; an announcement-only
+        group "bounded"; a rate limit or a failure on the way "transient"."""
+        seen: BaseException | None = exc
+        while seen is not None:
+            if isinstance(seen, RichContentThrottled | SignalThrottled):
+                return "transient"
+            if isinstance(seen, SignalRefused):
+                return seen.kind
+            seen = seen.__cause__
+        return "transient"
+
+    @classmethod
+    def refused_as_gone(cls, exc: BaseException) -> bool:
+        return _refusal_in(exc, lambda refused: refused.gone)
+
+    @classmethod
+    def gone_for_certain(cls, exc: BaseException) -> bool:
+        """signal-cli says so only for a group the account has left, was
+        removed from, or never knew."""
+        return _refusal_in(exc, lambda refused: refused.gone)
+
+    async def confirm_gone(self, channel_id: str, exc: BaseException) -> bool:
+        """Ask signal-cli again whether the account is in the group."""
+        group_id = _group_id(channel_id)
+        if group_id is None:
+            return True
+        try:
+            info = await self._group_info(group_id)
+        except (SignalDaemonError, httpx.HTTPError) as error:
+            logger.warning(
+                "Could not ask signal-cli whether Signal group %s is gone (%s); "
+                "taking the refusal at its word",
+                channel_id,
+                error,
+            )
+            return True
+        return info is None or not info.member
+
+    def is_placeholder_username(self, username: str) -> bool:
+        return (
+            username.startswith("signal_")
+            or _PHONE_LIKE.fullmatch(username) is not None
+        )
+
+    def known_user_label(
+        self, external_user_id: str, external_username: str
+    ) -> KnownUserLabel:
+        """A person by the name their handle was made from, never by their
+        number: the account search is seen by the whole workspace."""
+        stem = re.sub(r"_[0-9a-f]{8}$", "", external_username)
+        if not stem or self.is_placeholder_username(external_username):
+            return KnownUserLabel(
+                display_name="Signal user (no profile name)", has_handle=False
+            )
+        return KnownUserLabel(display_name=stem, has_handle=False)
+
+    @classmethod
+    def link_code_instructions(
+        cls, code: str, connection_config: Mapping[str, object]
+    ) -> str:
+        command = cls.typed_command("link-account", code, connection_config)
+        return (
+            f"Send `{command}` from that Signal account to "
+            f"{_number_named(connection_config)}, in a direct chat with it."
+        )
+
+    @classmethod
+    def unlink_account_instructions(
+        cls, name: str, connection_config: Mapping[str, object]
+    ) -> str:
+        command = cls.typed_command("unlink-account", name, connection_config)
+        return (
+            f"send `{command}` from this account in your Signal chat with "
+            f"{_number_named(connection_config)}"
+        )
+
+    def lobby_notice(self, command: str) -> str:
+        settings = (
+            f"[link it in Switch]({self.gateway_public_url.rstrip('/')}"
+            "/settings/messaging-apps)"
+            if self.gateway_public_url
+            else "link it in Switch, under Settings → Messaging apps"
+        )
+        return (
+            "👋 Hi, I'm Switch. Write here and your switch-buddy answers. If "
+            f"this Signal account isn't linked to your Switch account yet, "
+            f"{settings} first."
+        )
+
+    def render_app_mention(self, token: str) -> str:
+        return "@Switch"
+
+    async def may_greet(self, external_user_id: str) -> bool:
+        """Never the phone's own contacts: they know its owner, and a hello
+        from a bot on their friend's number is the last thing they expect.
+        When the contacts can't be read, nobody is greeted."""
+        contacts = await self._synced_contacts()
+        if contacts is None:
+            return False
+        return external_user_id not in contacts
+
+    async def attention(self) -> str | None:
+        found = [
+            self._attentions[kind]
+            for kind in ("pre_v5", "link_again", "captcha", "confirm")
+            if kind in self._attentions
+        ]
+        overdue = self._confirmation_overdue()
+        if overdue is not None:
+            found.append(overdue)
+        return " ".join(found) if found else None
+
+    # ── Lifecycle ────────────────────────────────────────────────────────────
+
+    def attach_shared_connection(self, connection: Any) -> None:
+        """The server's daemon, for a connection on the official app. Before
+        `start`, from the installer's bridge-starting listener."""
+        if not self._config.shared:
+            raise ValueError(
+                "Only a connection on the official Signal app runs on the "
+                "server's daemon"
+            )
+        if not isinstance(connection, SignalDaemon):
+            raise TypeError(f"Not a Signal daemon: {type(connection).__name__}")
+        self._daemon = connection
 
     async def start(
         self,
@@ -473,294 +503,1081 @@ class SignalAdapter(PlatformAdapter):
         on_user_joined: Callable[[InboundUserJoin], Awaitable[None]],
         on_app_joined: Callable[[InboundAppJoin], Awaitable[None]],
     ) -> None:
+        """Resolve the account, then, where the bridge is held, open its
+        stream.
+
+        A connection stored by an earlier release does not run at all: it
+        was set up to link someone's own phone, guarded by an allow-list
+        this release no longer has, and without that list it would answer
+        every personal contact. It waits, with an attention, for an admin to
+        connect Signal again."""
         self._on_message = on_message
         self._on_command = on_command
-        if self._listening:
-            self._listener = asyncio.create_task(self._listen(), name="signal-events")
+        self._on_agent_joined = on_agent_joined
+        self._on_user_joined = on_user_joined
+        self._on_app_joined = on_app_joined
+        if self._config.pre_v5:
+            self._attentions["pre_v5"] = (
+                "Signal connections changed: Switch now needs a Signal number "
+                "kept for it, confirmed from its phone, and no longer uses an "
+                "allow-list. This connection was set up before that and is "
+                "paused. Disconnect it and connect Signal again."
+            )
+            logger.error(
+                "Signal connection set up by an earlier release is paused until "
+                "it is connected again"
+            )
+            return
+        if self._config.shared:
+            if self._daemon is None:
+                raise BridgeOperationError(
+                    "This Signal connection runs on the server's Signal daemon, "
+                    "and none was handed to it. Check SIGNAL_DAEMON_URL and "
+                    "SIGNAL_DAEMON_SECRET."
+                )
+        else:
+            assert self._config.daemon_url is not None
+            try:
+                self._daemon = SignalDaemon.for_workspace(
+                    self._config.daemon_url,
+                    self._config.daemon_secret,
+                    self.outbound_policy,
+                )
+            except ValueError as exc:
+                raise BridgeCredentialError(str(exc)) from exc
+        resolved = await self._resolve_account()
+        if not self._listening:
+            return
+        if resolved:
+            await self._load_confirmation()
+        self._listener = asyncio.create_task(self._listen())
 
     async def stop(self) -> None:
-        if self._listener is not None:
-            self._listener.cancel()
-            with contextlib.suppress(asyncio.CancelledError, Exception):
-                await self._listener
-            self._listener = None
+        for task in [self._listener, self._position_task, *self._tasks]:
+            if task is not None:
+                task.cancel()
+        for typing in self._typing.values():
+            if typing.task is not None:
+                typing.task.cancel()
+        for task in [self._listener, *self._tasks]:
+            if task is not None:
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await task
+        self._listener = None
+        self._typing.clear()
+        await self._save_position()
+        if self._daemon is not None and not self._config.shared:
+            await self._daemon.aclose()
+
+    async def withdraw(self) -> None:
+        """A shared connection's account is deleted from the server's daemon:
+        its keys, sessions and messages. An own connection's daemon is the
+        workspace's, and the account on it is left as it is."""
+        if not self._config.shared or self._daemon is None:
+            return
+        await self._daemon.delete_local_account_data(self._aci or self._config.account)
+
+    async def _resolve_account(self) -> bool:
+        """Find the account on the daemon. False, with an attention, when an
+        own connection's daemon no longer has it; a shared connection's
+        outage is the operator's, so it is logged and the configured ACI
+        used."""
+        assert self._daemon is not None
+        try:
+            accounts = await self._daemon.list_accounts()
+        except SignalDaemonError as exc:
+            if not self._config.shared:
+                raise
+            logger.error(
+                "The server's Signal daemon would not list its accounts (%s); "
+                "going on with account %s as configured",
+                exc,
+                self._config.account,
+            )
+            self._use_account(self._config.account, self._config.number)
+            return True
+        found = find_account(accounts, self._config.account)
+        if found is None:
+            if self._config.shared:
+                logger.error(
+                    "The server's Signal daemon does not have account %s; its "
+                    "operator is told by the health check",
+                    self._config.account,
+                )
+                self._use_account(self._config.account, self._config.number)
+                return True
+            self._account_missing()
+            return False
+        self._attentions.pop("link_again", None)
+        self._use_account(found.aci, found.number or self._config.number)
+        return True
+
+    def _use_account(self, aci: str, number: str | None) -> None:
+        assert self._daemon is not None
+        self._aci = normalize_aci(aci) or aci
+        self._number = number
+        self._session = self._daemon.for_account(self._aci)
+
+    def _account_missing(self) -> None:
+        """An own connection's daemon has lost the account: unlinked from the
+        phone, or its files gone."""
+        if self._config.shared:
+            logger.error(
+                "The server's Signal daemon says account %s does not exist; its "
+                "operator is told by the health check",
+                self._aci or self._config.account,
+            )
+            return
+        self._attentions["link_again"] = (
+            f"Your signal-cli daemon no longer has the Signal account "
+            f"{self._config.account}: it was unlinked from the phone, or its "
+            "data is gone. Link the phone to the daemon again (Signal → "
+            "Settings → Linked devices), then restart this connection."
+        )
+        logger.warning(
+            "Own signal-cli daemon no longer has account %s", self._config.account
+        )
+
+    # ── The confirmation ─────────────────────────────────────────────────────
+
+    async def _load_confirmation(self) -> None:
+        """Run if the phone confirmed this account; otherwise make a code for
+        it to send, and stay paused until it does."""
+        self._confirmation_loaded = True
+        stored = self.adapter_state.get("confirmation")
+        if (
+            isinstance(stored, Mapping)
+            and stored.get("account") == self._aci
+            and isinstance(stored.get("code"), str)
+        ):
+            if stored.get("confirmed_at"):
+                self._confirmed = True
+                return
+            self._ask_for(str(stored["code"]))
+            return
+        code = f"{secrets.randbelow(1_000_000):06d}"
+        await self._save_state(
+            confirmation={
+                "code": code,
+                "account": self._aci,
+                "issued_at": datetime.now(UTC).isoformat(),
+                "confirmed_at": None,
+            }
+        )
+        self._ask_for(code)
+
+    def _ask_for(self, code: str) -> None:
+        self._confirmed = False
+        self._attentions["confirm"] = (
+            f"Confirm this Signal account from its phone: send {code} to Note "
+            "to Self in Signal."
+        )
+
+    def _confirmation_overdue(self) -> str | None:
+        if self._confirmed or not self._config.shared:
+            return None
+        stored = self.adapter_state.get("confirmation")
+        if not isinstance(stored, Mapping) or stored.get("confirmed_at"):
+            return None
+        issued = stored.get("issued_at")
+        try:
+            issued_at = datetime.fromisoformat(str(issued))
+        except ValueError:
+            return None
+        if datetime.now(UTC) - issued_at < _CONFIRMATION_DEADLINE:
+            return None
+        return (
+            "This Signal account wasn't confirmed from its phone within a day, "
+            "so Switch will delete its copy of the account. Disconnect Signal "
+            "and connect it again to start over."
+        )
+
+    async def _confirm_if_code(self, sent: Mapping[str, object]) -> None:
+        """A message the phone sent to itself carrying the code confirms it."""
+        if self._confirmed:
+            return
+        destination = sent.get("destinationUuid") or sent.get("destination")
+        if not isinstance(destination, str) or (
+            normalize_aci(destination) or destination
+        ) not in (self._aci, self._number):
+            return
+        stored = self.adapter_state.get("confirmation")
+        if not isinstance(stored, Mapping) or stored.get("account") != self._aci:
+            return
+        text = sent.get("message")
+        if not isinstance(text, str) or text.strip() != stored.get("code"):
+            return
+        await self._save_state(
+            confirmation={**stored, "confirmed_at": datetime.now(UTC).isoformat()}
+        )
+        self._confirmed = True
+        self._attentions.pop("confirm", None)
+        logger.info("Signal account %s confirmed from its phone", self._aci)
+        self._schedule_sweep()
+
+    # ── The stream ───────────────────────────────────────────────────────────
 
     async def _listen(self) -> None:
-        """Keep the event stream open, reopening it after a drop."""
-        backoff = 1.0
+        """Hold the account's stream open, reconnecting with backoff, from
+        after the last event handled."""
+        backoff = self.first_backoff_seconds
         while True:
             try:
-                async for event in self._events():
-                    backoff = 1.0
+                if self._session is None and not await self._resolve_account():
+                    await asyncio.sleep(backoff)
+                    backoff = min(backoff * 2, self.max_backoff_seconds * 10)
+                    continue
+                assert self._session is not None
+                if not self._confirmation_loaded:
+                    await self._load_confirmation()
+                if self._confirmed:
+                    self._schedule_sweep()
+                async for event in self._session.events(self._last_event_id):
+                    backoff = self.first_backoff_seconds
+                    if not self.still_holds():
+                        logger.warning(
+                            "Dropping Signal event %s: this process no longer "
+                            "surely holds the bridge",
+                            event.id,
+                        )
+                        continue
                     try:
-                        await self.handle_event(event)
+                        await self._handle_event(event)
                     except Exception:
-                        logger.exception("Could not handle a Signal event")
+                        logger.exception("Failed to handle Signal event %s", event.id)
+                    self._note_position(event.id)
+                logger.warning("Signal event stream ended; reconnecting")
             except asyncio.CancelledError:
                 raise
-            except OutboundURLRefused as exc:
-                logger.error(
-                    "Switch may not connect to the signal-cli daemon at %s, so this "
-                    "Signal connection receives nothing: %s",
-                    self.config.daemon_url,
-                    exc,
-                )
-                return
-            except Exception as exc:
-                logger.warning(
-                    "Signal event stream dropped (%s); reopening", type(exc).__name__
-                )
+            except SignalDaemonError as exc:
+                if exc.code == 400 and not self._config.shared:
+                    self._account_missing()
+                    self._session = None
+                logger.warning("Signal event stream failed: %s", exc)
+            except (httpx.HTTPError, OutboundURLRefused) as exc:
+                logger.warning("Signal event stream dropped: %r", exc)
             await asyncio.sleep(backoff)
-            backoff = min(backoff * 2, _MAX_BACKOFF)
+            backoff = min(backoff * 2, self.max_backoff_seconds)
 
-    async def _events(self) -> AsyncIterator[dict[str, Any]]:
-        """One connection's worth of events from `/api/v1/events`.
+    def _stored_position(self) -> str | None:
+        position = self.adapter_state.get("last_event_id")
+        return position if isinstance(position, str) else None
 
-        Sends `Last-Event-ID` when reopening, so a daemon that keeps recent
-        events can replay what this process missed; a replay is harmless,
-        since a message's ref is the same on every delivery.
-        """
-        headers = {"Accept": "text/event-stream"}
-        if self._last_event_id:
-            headers["Last-Event-ID"] = self._last_event_id
-        async with self._client(
-            self.config, self.outbound_policy, timeout=None
-        ) as client:
-            async with client.stream(
-                "GET",
-                "/api/v1/events",
-                params={"account": self.config.account},
-                headers=headers,
-            ) as response:
-                if response.status_code != 200:
-                    raise BridgeOperationError(
-                        f"signal-cli events answered {response.status_code}"
-                    )
-                data: list[str] = []
-                event_id: str | None = None
-                async for line in response.aiter_lines():
-                    if line == "":
-                        if data:
-                            if event_id:
-                                self._last_event_id = event_id
-                            try:
-                                yield json.loads("\n".join(data))
-                            except ValueError:
-                                logger.warning("Skipped an unreadable Signal event")
-                        data, event_id = [], None
-                        continue
-                    if line.startswith(":"):
-                        continue  # keep-alive
-                    field, _, value = line.partition(":")
-                    value = value.removeprefix(" ")
-                    if field == "data":
-                        data.append(value)
-                    elif field == "id":
-                        event_id = value
+    def set_adapter_state(self, state: Mapping[str, object] | None) -> None:
+        super().set_adapter_state(state)
+        self._last_event_id = self._stored_position()
+        self._saved_event_id = self._last_event_id
 
-    # ── Inbound ─────────────────────────────────────────────────────────────
-
-    async def handle_event(self, event: dict[str, Any]) -> None:
-        """One `receive` event: a message for the account, from anyone or from
-        the account's own phone (a sync of what it sent)."""
-        params = event.get("params", event)
-        envelope = params.get("envelope")
-        if not isinstance(envelope, dict):
+    def _note_position(self, event_id: str | None) -> None:
+        if event_id is None:
             return
-        source = str(
-            envelope.get("sourceNumber")
-            or envelope.get("source")
-            or envelope.get("sourceUuid")
-            or ""
-        )
-        source_uuid = str(envelope.get("sourceUuid") or "")
-        sender_name = str(envelope.get("sourceName") or source)
-
-        data = envelope.get("dataMessage")
-        sync = (envelope.get("syncMessage") or {}).get("sentMessage")
-        if isinstance(data, dict) and (
-            data.get("message") is not None or data.get("attachments")
-        ):
-            message = data
-            group = (data.get("groupInfo") or {}).get("groupId")
-            channel_id = f"{GROUP_PREFIX}{group}" if group else source
-            author = source
-        elif isinstance(sync, dict):
-            # Written on the account's own phone and synced to this device.
-            message = sync
-            source = self.config.account
-            source_uuid = ""
-            sender_name = str(envelope.get("sourceName") or self.config.account)
-            group = (sync.get("groupInfo") or {}).get("groupId")
-            destination = str(
-                sync.get("destinationNumber")
-                or sync.get("destination")
-                or sync.get("destinationUuid")
-                or ""
+        self._last_event_id = event_id
+        if self._position_task is None or self._position_task.done():
+            wait = max(
+                0.0, self.position_save_seconds - (time.monotonic() - self._saved_at)
             )
-            # What the owner writes elsewhere stays theirs: only their Note to
-            # Self, and their chats with people on the allow-list, reach Switch.
-            if group or not destination:
-                return
-            if (
-                destination != self.config.account
-                and destination.lower() not in self.config.allowed
-            ):
-                return
-            channel_id = destination
-            author = self.config.account
-        else:
-            return  # receipts, typing, reactions: nothing for a room
+            self._position_task = asyncio.create_task(self._save_position_after(wait))
 
+    async def _save_position_after(self, wait: float) -> None:
+        await asyncio.sleep(wait)
+        await self._save_position()
+
+    async def _save_position(self) -> None:
+        if self._last_event_id == self._saved_event_id:
+            return
+        if self._holds is None or not self.still_holds():
+            return
+        position = self._last_event_id
+        try:
+            await self._save_state(last_event_id=position)
+        except Exception:
+            logger.exception("Could not save the Signal stream position")
+            return
+        self._saved_event_id = position
+        self._saved_at = time.monotonic()
+
+    async def _save_state(self, **changes: object) -> None:
+        state = dict(self.adapter_state)
+        state.update(changes)
+        await self.save_adapter_state(state)
+
+    # ── Events ───────────────────────────────────────────────────────────────
+
+    async def _handle_event(self, event: SignalEvent) -> None:
+        account = normalize_aci(event.account) or event.account
+        if account not in (self._aci, self._number):
+            logger.error(
+                "Dropping a Signal event for another account on the stream of "
+                "%s: signal-cli should never send one",
+                self._aci,
+            )
+            return
+        if event.exception is not None:
+            logger.warning(
+                "signal-cli could not read a message for %s: %s",
+                self._aci,
+                event.exception.get("type") or "unknown error",
+            )
+            return
+        envelope = event.envelope
+        if envelope is None:
+            return
+        raw_source = envelope.get("sourceUuid")
+        source = normalize_aci(raw_source) if isinstance(raw_source, str) else None
+        if source is None:
+            return
+        if source == self._aci:
+            sync = envelope.get("syncMessage")
+            sent = sync.get("sentMessage") if isinstance(sync, Mapping) else None
+            if isinstance(sent, Mapping):
+                await self._confirm_if_code(sent)
+            return
+        if not self._confirmed:
+            return
+        data = envelope.get("dataMessage")
+        if isinstance(data, Mapping):
+            await self._on_data(envelope, data, source)
+            return
+        edit = envelope.get("editMessage")
+        if isinstance(edit, Mapping):
+            await self._on_edit(edit, source)
+            return
+        call = envelope.get("callMessage")
+        if isinstance(call, Mapping) and call.get("offerMessage") is not None:
+            await self._tell_caller(source)
+
+    async def _on_data(
+        self, envelope: Mapping[str, object], data: Mapping[str, object], source: str
+    ) -> None:
+        group = data.get("groupInfo")
+        group_id = group.get("groupId") if isinstance(group, Mapping) else None
+        channel_id = (
+            f"{GROUP_PREFIX}{group_id}" if isinstance(group_id, str) else source
+        )
+        if isinstance(group, Mapping) and isinstance(group_id, str):
+            if group.get("type") == "UPDATE":
+                await self._group_changed(group_id, source)
+            elif not await self._group_admitted(group_id, source):
+                return
+            if group_id in self._left or not self._is_known_channel(channel_id):
+                return
+        timestamp = data.get("timestamp") or envelope.get("timestamp")
+        if not isinstance(timestamp, int):
+            return
+        ref = f"{timestamp}:{source}"
+        name = _profile_name(envelope.get("sourceName"))
+        handle = self._remember(source, name)
+
+        if _sent_at(timestamp) < datetime.now(UTC) - _STALE_AFTER:
+            if _has_content(data):
+                self._count_stale(channel_id)
+            return
+        if _expires(data):
+            await self._tell_disappearing(channel_id)
+        if data.get("isExpirationUpdate"):
+            return
+        reaction = data.get("reaction")
+        if isinstance(reaction, Mapping):
+            await self._relay_reaction(channel_id, source, reaction)
+            return
+        deleted = data.get("remoteDelete")
+        if isinstance(deleted, Mapping):
+            target = deleted.get("timestamp") or deleted.get("targetTimestamp")
+            if isinstance(target, int):
+                await self.report_message_deleted(channel_id, f"{target}:{source}")
+            return
+        admin_delete = data.get("adminDelete")
+        if isinstance(admin_delete, Mapping):
+            await self._on_admin_delete(channel_id, admin_delete)
+            return
+        vote = data.get("pollVote")
+        if isinstance(vote, Mapping):
+            await self._on_vote(channel_id, source, handle, name, vote)
+            return
         if (
-            source.lower() not in self.config.allowed
-            and source_uuid.lower() not in self.config.allowed
+            data.get("pinMessage") is not None
+            or data.get("unpinMessage") is not None
+            or isinstance(data.get("pollTerminate"), Mapping)
         ):
-            logger.info("Ignored a Signal message from someone not on the allow-list")
+            return
+        if data.get("viewOnce"):
+            await self._reply_quietly(
+                source,
+                "Switch doesn't relay view-once messages, so the agents didn't "
+                "see that one. Send it as an ordinary message instead.",
+                ref,
+            )
+            return
+        if not _has_content(data) and not data.get("message"):
             return
 
-        timestamp = message.get("timestamp") or envelope.get("timestamp")
-        ref = message_ref(str(timestamp), author)
-        text = self._with_mentions(
-            str(message.get("message") or ""), message.get("mentions") or []
+        text = self._text_of(data)
+        channel_type: ChannelType = "channel_private" if group_id else "lobby"
+        channel_name = (
+            self._groups[group_id].name
+            if isinstance(group_id, str) and group_id in self._groups
+            else (group.get("groupName") if isinstance(group, Mapping) else None)
         )
-        channel_type: ChannelType = "channel_private" if group else "direct"
-        root_id = self._quote_ref(message.get("quote"))
-
-        attachment_items = message.get("attachments") or []
-        command = _COMMAND.match(text.strip())
-        if command and not attachment_items and self._on_command is not None:
+        if not isinstance(group_id, str):
+            channel_name = name or handle
+        quote = data.get("quote")
+        root_id = _quote_ref(quote)
+        parsed = _parse_command(text.strip()) if not data.get("attachments") else None
+        if parsed is not None and self._on_command is not None:
+            command, args = parsed
             await self._on_command(
                 InboundCommand(
                     channel_id=channel_id,
                     channel_type=channel_type,
                     sender_id=source,
-                    sender_name=sender_name,
-                    command=command.group(1),
-                    args=(command.group(2) or "").strip(),
+                    sender_name=handle,
+                    command=command,
+                    args=args,
                     message_ref=ref,
                     root_id=root_id,
+                    channel_name=channel_name
+                    if isinstance(channel_name, str)
+                    else None,
                 )
             )
             return
         if self._on_message is None:
+            logger.error("Signal message arrived before the bridge started; dropped")
             return
-        attachments, failures = await self._fetch_attachments(
-            attachment_items, channel_id
+        pending, failures = _pending_files(data)
+        mentions = data.get("mentions")
+        mentioned = isinstance(mentions, list) and any(
+            isinstance(m, Mapping) and str(m.get("uuid", "")).lower() == self._aci
+            for m in mentions
         )
         await self._on_message(
             InboundMessage(
                 channel_id=channel_id,
                 channel_type=channel_type,
                 sender_id=source,
-                sender_name=sender_name,
+                sender_name=handle,
                 content=text,
                 message_ref=ref,
                 root_id=root_id,
-                attachments=attachments,
+                channel_name=channel_name if isinstance(channel_name, str) else None,
+                pending_files=pending,
                 attachment_failures=failures,
+                self_mention_token=self._aci if mentioned else None,
+                replies_to_app=isinstance(quote, Mapping)
+                and str(quote.get("authorUuid", "")).lower() == self._aci,
             )
         )
 
-    @staticmethod
-    def _with_mentions(text: str, mentions: list[dict[str, Any]]) -> str:
-        """Signal's mention marks written back as `@name`."""
-        for mention in sorted(mentions, key=lambda m: -int(m.get("start", 0))):
-            start, length = int(mention.get("start", 0)), int(mention.get("length", 1))
-            name = (
-                mention.get("name")
-                or mention.get("number")
-                or mention.get("uuid")
-                or "someone"
+    def _text_of(self, data: Mapping[str, object]) -> str:
+        text = data.get("message")
+        body = text if isinstance(text, str) else ""
+        mentions = data.get("mentions")
+        if isinstance(mentions, list) and body:
+            body = write_mentions(
+                body,
+                [m for m in mentions if isinstance(m, Mapping)],
+                self._mention_name,
             )
-            # Offsets are UTF-16 units; convert to a str index.
-            index, units = 0, 0
-            while index < len(text) and units < start:
-                units += 2 if ord(text[index]) > 0xFFFF else 1
-                index += 1
-            if text[index : index + length] == _MENTION_MARK * length:
-                text = f"{text[:index]}@{name}{text[index + length :]}"
-        return text
+        if isinstance(data.get("sticker"), Mapping):
+            body = f"{body}\n(sticker)" if body else "(sticker)"
+        poll = data.get("pollCreate")
+        if isinstance(poll, Mapping):
+            raw = poll.get("options")
+            options = [str(o) for o in raw if o] if isinstance(raw, list) else []
+            listed = "\n".join(f"{i}. {o}" for i, o in enumerate(options, start=1))
+            body = f"📊 {poll.get('question') or 'Poll'}\n{listed}".strip()
+        return body
 
-    @staticmethod
-    def _quote_ref(quote: Any) -> str | None:
-        if not isinstance(quote, dict) or quote.get("id") is None:
+    def _mention_name(self, aci: str | None) -> str:
+        if aci is not None and aci.lower() == self._aci:
+            return "Switch"
+        if aci is not None and aci.lower() in self._handles:
+            return self._handles[aci.lower()]
+        return "someone"
+
+    async def _on_edit(self, edit: Mapping[str, object], source: str) -> None:
+        target = edit.get("targetSentTimestamp")
+        data = edit.get("dataMessage")
+        if not isinstance(target, int) or not isinstance(data, Mapping):
+            return
+        group = data.get("groupInfo")
+        group_id = group.get("groupId") if isinstance(group, Mapping) else None
+        channel_id = (
+            f"{GROUP_PREFIX}{group_id}" if isinstance(group_id, str) else source
+        )
+        if not self._is_known_channel(channel_id):
+            return
+        await self.report_message_edited(
+            channel_id, f"{target}:{source}", self._text_of(data)
+        )
+
+    async def _relay_reaction(
+        self, channel_id: str, source: str, reaction: Mapping[str, object]
+    ) -> None:
+        """For usage telemetry only."""
+        author = reaction.get("targetAuthorUuid")
+        target = reaction.get("targetSentTimestamp")
+        emoji = reaction.get("emoji")
+        if not isinstance(author, str) or not isinstance(target, int) or not emoji:
+            return
+        await self.report_reaction(
+            channel_id,
+            f"{target}:{author.lower()}",
+            sender_id=source,
+            reaction=str(emoji),
+            custom=False,
+            added=not reaction.get("isRemove"),
+        )
+
+    async def _on_admin_delete(
+        self, channel_id: str, delete: Mapping[str, object]
+    ) -> None:
+        """A group admin deleted someone's message for everyone."""
+        author = delete.get("targetAuthorUuid")
+        target = delete.get("targetSentTimestamp") or delete.get("targetTimestamp")
+        if isinstance(author, str) and isinstance(target, int):
+            await self.report_message_deleted(channel_id, f"{target}:{author.lower()}")
+
+    async def _on_vote(
+        self,
+        channel_id: str,
+        source: str,
+        handle: str,
+        name: str | None,
+        vote: Mapping[str, object],
+    ) -> None:
+        """A vote on one of this account's polls answers its card, as a tap
+        on a button would. The first choice counts; taking a vote back says
+        nothing."""
+        author = vote.get("authorUuid")
+        target = vote.get("targetSentTimestamp")
+        indexes = vote.get("optionIndexes")
+        if not isinstance(author, str) or author.lower() != self._aci:
+            return
+        if not isinstance(target, int) or not isinstance(indexes, list) or not indexes:
+            return
+        index = indexes[0]
+        if not isinstance(index, int) or index < 0:
+            return
+        poll_ref = f"{target}:{self._aci}"
+        poll = self._polls.get(poll_ref)
+        if poll is not None and poll.channel_id != channel_id:
+            logger.warning(
+                "Ignoring a vote on Signal poll %s from another chat", poll_ref
+            )
+            return
+        if self._on_interaction is None:
+            logger.error("Signal vote arrived before the bridge started; dropped")
+            return
+        position = index + 1
+        await self._on_interaction(
+            InboundInteraction(
+                channel_id=channel_id,
+                sender_id=source,
+                sender_name=handle,
+                sender_display_name=name or handle,
+                action_id=position_action(position),
+                value=poll.token if poll is not None else "",
+                picked=[str(position)],
+                message_ref=poll_ref,
+                thread_ref=poll_ref,
+                interaction_id=f"{poll_ref}:{source}:{vote.get('voteCount')}",
+            )
+        )
+
+    async def _tell_caller(self, source: str) -> None:
+        now = time.monotonic()
+        if now - self._calls_told.get(source, -86_400.0) < 86_400.0:
+            return
+        self._calls_told[source] = now
+        await self._reply_quietly(
+            source,
+            "Agents can't take calls on Signal. Send a message instead.",
+            None,
+        )
+
+    async def _tell_disappearing(self, channel_id: str) -> None:
+        told = self.adapter_state.get("disappearing_told")
+        told_list = (
+            [c for c in told if isinstance(c, str)] if isinstance(told, list) else []
+        )
+        if channel_id in told_list or not self._is_known_channel(channel_id):
+            return
+        await self._reply_quietly(
+            channel_id,
+            "This chat has disappearing messages on. Switch keeps a copy of "
+            "what's relayed to it, so those messages don't disappear from "
+            "Switch.",
+            None,
+        )
+        try:
+            await self._save_state(
+                disappearing_told=[*told_list, channel_id][-_TOLD_KEPT:]
+            )
+        except Exception:
+            logger.exception(
+                "Could not remember that Signal chat %s was told", channel_id
+            )
+
+    def _count_stale(self, channel_id: str) -> None:
+        self._stale[channel_id] = self._stale.get(channel_id, 0) + 1
+        if self._stale[channel_id] == 1:
+            self._spawn(self._tell_stale(channel_id))
+
+    async def _tell_stale(self, channel_id: str) -> None:
+        await asyncio.sleep(self.stale_notice_after_seconds)
+        count = self._stale.pop(channel_id, 0)
+        if not count or not self._is_bridged(channel_id):
+            return
+        try:
+            await self.admin_message(
+                channel_id,
+                f"{count} message{'' if count == 1 else 's'} sent here more than "
+                "7 days ago arrived only now, and weren't relayed to Switch. "
+                "Send again anything that still needs an answer.",
+            )
+        except Exception:
+            logger.exception(
+                "Could not tell Signal chat %s that %d old messages weren't relayed",
+                channel_id,
+                count,
+            )
+
+    def _spawn(self, work: Coroutine[Any, Any, None]) -> None:
+        task = asyncio.create_task(work)
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+
+    def _is_known_channel(self, channel_id: str) -> bool:
+        """Whether a group's messages are relayed: one bridged, or brought in
+        by a linked member on this run. Every direct chat is."""
+        group_id = _group_id(channel_id)
+        if group_id is None:
+            return True
+        return group_id in self._admitted or self._is_bridged(channel_id)
+
+    def _is_bridged(self, channel_id: str) -> bool:
+        if self._bridged_channels is None:
+            raise RuntimeError(
+                "The Signal adapter was started without the core's bridged "
+                "channels (set_member_sync_hooks), so it can't tell a group "
+                "it belongs in from one to leave"
+            )
+        return channel_id in self._bridged_channel_ids()
+
+    # ── Groups ───────────────────────────────────────────────────────────────
+
+    async def _group_info(self, group_id: str) -> _Group | None:
+        assert self._session is not None
+        result = await self._session.call("listGroups", {"groupId": [group_id]})
+        if not isinstance(result, list):
             return None
-        author = (
-            quote.get("authorNumber") or quote.get("author") or quote.get("authorUuid")
-        )
-        return message_ref(str(quote["id"]), str(author)) if author else None
+        for item in result:
+            if isinstance(item, Mapping) and item.get("id") == group_id:
+                return self._read_group(item)
+        return None
 
-    async def _fetch_attachments(
-        self, attachments: list[dict[str, Any]], channel_id: str
-    ) -> tuple[list[Attachment], list[AttachmentFailure]]:
-        fetched: list[Attachment] = []
-        failures: list[AttachmentFailure] = []
-        for item in attachments:
-            name = str(item.get("filename") or item.get("id") or "attachment")
-            size = int(item.get("size") or 0)
-            if size > self._max_attachment_bytes:
-                failures.append(
-                    AttachmentFailure.too_large(name, self._max_attachment_bytes)
-                )
-                continue
-            try:
-                result = await self._rpc(
-                    "getAttachment", {"id": item.get("id"), **self._target(channel_id)}
-                )
-                encoded = result.get("data") if isinstance(result, dict) else result
-                if not isinstance(encoded, str) or not encoded:
-                    raise BridgeOperationError(
-                        "signal-cli returned no data for the attachment"
+    def _read_group(self, item: Mapping[str, object]) -> _Group:
+        members = _uuids(item.get("members"))
+        pending = _uuids(item.get("pendingMembers"))
+        return _Group(
+            name=str(item.get("name") or "Signal group"),
+            members=members - {self._aci or ""},
+            member=bool(item.get("isMember")) and self._aci in members,
+            pending=self._aci in pending,
+        )
+
+    async def _group_changed(self, group_id: str, source: str) -> None:
+        """A group update: the account added, invited or removed, or the
+        group's members or name changed."""
+        channel_id = f"{GROUP_PREFIX}{group_id}"
+        info = await self._group_info(group_id)
+        if info is None:
+            return
+        if info.pending and not info.member:
+            if await self.is_linked_member(source):
+                assert self._session is not None
+                await self._session.call("updateGroup", {"groupId": group_id})
+                info = await self._group_info(group_id)
+                if info is None or not info.member:
+                    logger.error(
+                        "Accepted the invite to Signal group %s, and signal-cli "
+                        "still says the account is not in it",
+                        channel_id,
                     )
-                data = base64.b64decode(encoded, validate=True)
+                    return
+            else:
+                await self._leave(group_id, "invited by someone who isn't linked")
+                return
+        previous = self._groups.get(group_id)
+        if not info.member:
+            self._groups.pop(group_id, None)
+            self._admitted.discard(group_id)
+            if group_id not in self._left and self._is_bridged(channel_id):
+                self._left.add(group_id)
+                await self.report_channel_removed(channel_id, deleted=False)
+            return
+        self._left.discard(group_id)
+        if group_id not in self._admitted and not self._is_bridged(channel_id):
+            if not await self.is_linked_member(source):
+                await self._leave(group_id, "added by someone who isn't linked")
+                return
+            self._admitted.add(group_id)
+            self._groups[group_id] = info
+            if self._on_app_joined is not None:
+                await self._on_app_joined(
+                    InboundAppJoin(
+                        channel_id=channel_id,
+                        channel_type="channel_private",
+                        channel_name=info.name,
+                        added_by_external_user_id=source,
+                    )
+                )
+            return
+        self._groups[group_id] = info
+        if previous is None:
+            return
+        if previous.name != info.name and self._on_channel_named is not None:
+            await self._on_channel_named(channel_id, previous.name, info.name)
+        for joined in sorted(info.members - previous.members):
+            if self._on_user_joined is not None:
+                await self._on_user_joined(
+                    InboundUserJoin(
+                        channel_id=channel_id,
+                        channel_type="channel_private",
+                        external_user_id=joined,
+                        external_username=self._handles.get(joined) or _tag(joined),
+                        channel_name=info.name,
+                    )
+                )
+        for left in sorted(previous.members - info.members):
+            await self._user_left(
+                InboundUserLeave(
+                    channel_id=channel_id,
+                    external_user_id=left,
+                    external_username=self._handles.get(left),
+                )
+            )
+
+    async def _group_admitted(self, group_id: str, source: str) -> bool:
+        """Whether a message in a group is to be relayed; a group the account
+        is in without a linked member bringing it in is left."""
+        channel_id = f"{GROUP_PREFIX}{group_id}"
+        if group_id in self._admitted or self._is_bridged(channel_id):
+            if group_id not in self._groups:
+                info = await self._group_info(group_id)
+                if info is not None and info.member:
+                    self._groups[group_id] = info
+            return True
+        await self._leave(group_id, "no linked member brought Switch into it")
+        return False
+
+    async def _leave(self, group_id: str, why: str) -> None:
+        assert self._session is not None
+        logger.warning("Leaving Signal group %s: %s", group_id, why)
+        self._admitted.discard(group_id)
+        self._groups.pop(group_id, None)
+        try:
+            await self._session.call("quitGroup", {"groupId": group_id})
+        except SignalDaemonError as exc:
+            logger.error("Could not leave Signal group %s: %s", group_id, exc)
+
+    def _schedule_sweep(self) -> None:
+        if self._swept:
+            return
+        self._swept = True
+        self._spawn(self._sweep_groups())
+
+    async def _sweep_groups(self) -> None:
+        """Leave every group the account is in that no room is for, once any
+        replayed adds have been heard; and learn the bridged ones' members."""
+        await asyncio.sleep(self.group_sweep_after_seconds)
+        assert self._session is not None
+        try:
+            result = await self._session.call("listGroups", {})
+        except (SignalDaemonError, httpx.HTTPError) as exc:
+            logger.error("Could not list the Signal account's groups: %s", exc)
+            return
+        for item in result if isinstance(result, list) else []:
+            if not isinstance(item, Mapping) or not isinstance(item.get("id"), str):
+                continue
+            group_id = str(item["id"])
+            info = self._read_group(item)
+            if not info.member:
+                continue
+            if group_id in self._admitted or self._is_bridged(
+                f"{GROUP_PREFIX}{group_id}"
+            ):
+                self._groups.setdefault(group_id, info)
+                continue
+            await self._leave(group_id, "found at start with no room for it")
+        await self._synced_contacts()
+
+    # ── People ───────────────────────────────────────────────────────────────
+
+    def _remember(self, aci: str, name: str | None) -> str:
+        handle = _handle(name, aci)
+        previous = self._handles.pop(aci, None)
+        if previous is not None and previous != handle:
+            self._people.pop(previous, None)
+        self._handles[aci] = handle
+        self._people[handle] = aci
+        while len(self._handles) > _PEOPLE_KEPT:
+            _, dropped = self._handles.popitem(last=False)
+            self._people.pop(dropped, None)
+        return handle
+
+    async def _synced_contacts(self) -> set[str] | None:
+        if (
+            self._contacts is not None
+            and time.monotonic() - self._contacts_at < self.contacts_fresh_seconds
+        ):
+            return self._contacts
+        if self._session is None:
+            return None
+        try:
+            result = await self._session.call("listContacts", {})
+        except (SignalDaemonError, httpx.HTTPError) as exc:
+            logger.warning("Could not read the Signal account's contacts: %s", exc)
+            return self._contacts
+        self._contacts = _uuids(result)
+        self._contacts_at = time.monotonic()
+        return self._contacts
+
+    def prime_mention_targets(self, targets: dict[str, str]) -> None:
+        for handle, user_id in targets.items():
+            if ACI.fullmatch(user_id) and handle not in self._people:
+                self._people[handle] = user_id.lower()
+
+    # ── Sending ──────────────────────────────────────────────────────────────
+
+    def _account_session(self) -> SignalAccountSession:
+        if self._config.pre_v5:
+            raise SignalRefused(
+                "This Signal connection was set up by an earlier release",
+                reason=(
+                    "this Signal connection has to be connected again before "
+                    "it sends anything."
+                ),
+                channel_reachable=False,
+                kind="bounded",
+                gone=False,
+            )
+        if self._session is None:
+            raise BridgeOperationError(
+                "This Signal connection hasn't found its account on the daemon yet"
+            )
+        return self._session
+
+    async def _call(self, method: str, params: Mapping[str, object]) -> object:
+        try:
+            return await self._account_session().call(method, params)
+        except SignalDaemonError as exc:
+            if exc.code == INVALID_PARAMS:
+                self._account_missing()
+            raise
+
+    def _target(self, channel_id: str) -> dict[str, object]:
+        group_id = _group_id(channel_id)
+        if group_id is not None:
+            return {"groupId": group_id}
+        if not ACI.fullmatch(channel_id):
+            raise SignalRefused(
+                f"Signal chat {channel_id} is not named by an ACI",
+                reason=(
+                    "this chat was linked by phone number by an earlier release. "
+                    "The person's next message makes them a chat of their own."
+                ),
+                channel_reachable=False,
+                kind="permanent",
+                gone=False,
+            )
+        return {"recipient": [channel_id.lower()]}
+
+    def _ref(self, timestamp: int) -> str:
+        return f"{timestamp}:{self._aci}"
+
+    async def _send_once(
+        self,
+        channel_id: str,
+        method: str,
+        params: Mapping[str, object],
+        what: str,
+    ) -> int:
+        """One send-like call; returns its timestamp. A refusal is raised as
+        `SignalRefused`, a wait as `SignalThrottled`."""
+        try:
+            result = await self._call(method, {**self._target(channel_id), **params})
+        except SignalDaemonError as exc:
+            refusal = refusal_of(
+                exc, group=_group_id(channel_id) is not None, what=what
+            )
+            if isinstance(refusal, SignalThrottled) and refusal.captcha_token:
+                self._captcha(refusal.captcha_token)
+            if refusal is exc:
+                raise
+            raise refusal from exc
+        except UNSENT_HTTPX_ERRORS as exc:
+            raise SignalThrottled(
+                f"Couldn't reach the Signal daemon to send {what}: {exc!r}",
+                retry_after=TRANSIENT_RETRY_AFTER,
+                captcha_token=None,
+            ) from exc
+        try:
+            sent = read_send_result(result)
+        except ValueError as exc:
+            raise BridgeOperationError(str(exc)) from exc
+        failed = sent.failed
+        token = next((r.token for r in failed if r.token), None)
+        if token:
+            self._captcha(token)
+        else:
+            self._attentions.pop("captcha", None)
+        if failed and _group_id(channel_id) is not None:
+            await self._note_partial(channel_id, failed)
+        return sent.timestamp
+
+    def _captcha(self, token: str) -> None:
+        if self._config.shared:
+            self._attentions["captcha"] = (
+                "Signal wants a captcha solved before this account sends more "
+                "messages. Ask this server's operator to solve it: they open "
+                "https://signalcaptchas.org/challenge/generate.html, then run "
+                f"`signal-cli -a {self._aci} submitRateLimitChallenge --challenge "
+                f"{token} --captcha <the signalcaptcha:// link>` on the server's "
+                "Signal daemon."
+            )
+        else:
+            self._attentions["captcha"] = (
+                "Signal wants a captcha solved before this account sends more "
+                "messages. Open https://signalcaptchas.org/challenge/generate.html, "
+                "solve it, copy the signalcaptcha:// link, then on your signal-cli "
+                f"daemon run `signal-cli -a {self._number or self._aci} "
+                f"submitRateLimitChallenge --challenge {token} --captcha <the link>`."
+            )
+        logger.error("Signal wants a captcha for account %s", self._aci)
+
+    async def _note_partial(
+        self, channel_id: str, failed: list[RecipientResult]
+    ) -> None:
+        """Say once, in the group, that a message missed some of its members.
+        Never who: their numbers are theirs."""
+        key = (channel_id, frozenset(r.aci or "?" for r in failed))
+        now = time.monotonic()
+        if now - self._partial_told.get(key, -86_400.0) < 86_400.0:
+            return
+        self._partial_told[key] = now
+        count = len(failed)
+        try:
+            await self._send_once(
+                channel_id,
+                "send",
+                {
+                    "message": (
+                        f"⚠️ That message didn't reach {count} "
+                        f"{'person' if count == 1 else 'people'} in this group: "
+                        "Signal couldn't deliver it to them."
+                    )
+                },
+                "a notice",
+            )
+        except (
+            SignalRefused,
+            SignalThrottled,
+            SignalDaemonError,
+            httpx.HTTPError,
+        ) as exc:
+            logger.warning(
+                "Could not tell Signal group %s a message missed %d members: %s",
+                channel_id,
+                count,
+                exc,
+            )
+
+    def _message_params(
+        self, body: str, thread_root_id: str | None
+    ) -> dict[str, object]:
+        marked, acis = mark_mentions(body, self._people)
+        text, styles = to_signal_text(marked)
+        params: dict[str, object] = {"message": text}
+        if styles:
+            params["textStyle"] = styles
+        mentions = place_mentions(text, acis)
+        if mentions:
+            params["mention"] = mentions
+        params.update(_quote(thread_root_id))
+        return params
+
+    async def _send_text(
+        self,
+        channel_id: str,
+        body: str,
+        thread_root_id: str | None,
+        *,
+        attachments: list[str] | None = None,
+    ) -> str:
+        """Send Markdown `body` in as many messages as it takes, returning the
+        first's ref. Once the first is out, a later part that fails leaves
+        what went out and raises `MessagePartlySent`."""
+        chunks = split_message(body, MAX_MESSAGE) or [""]
+        params = self._message_params(chunks[0], thread_root_id)
+        if attachments:
+            params["attachment"] = attachments
+        first = self._ref(
+            await self._send_once(channel_id, "send", params, "a message")
+        )
+        further: list[str] = []
+        for index, chunk in enumerate(chunks[1:], start=1):
+            try:
+                ts = await self._send_once(
+                    channel_id, "send", self._message_params(chunk, None), "a message"
+                )
             except (
-                BridgeOperationError,
-                OutboundURLRefused,
-                binascii.Error,
+                SignalRefused,
+                SignalThrottled,
+                SignalDaemonError,
                 httpx.TransportError,
             ) as exc:
-                logger.warning("Could not download Signal attachment %s: %s", name, exc)
-                failures.append(AttachmentFailure.not_downloaded(name, "Signal"))
-                continue
-            if len(data) > self._max_attachment_bytes:
-                failures.append(
-                    AttachmentFailure.too_large(name, self._max_attachment_bytes)
+                logger.error(
+                    "Failed to send part %d of %d to Signal chat %s: %s",
+                    index + 1,
+                    len(chunks),
+                    channel_id,
+                    exc,
                 )
-                continue
-            fetched.append(
-                Attachment(
-                    filename=name,
-                    mimetype=str(item.get("contentType") or "application/octet-stream"),
-                    data=data,
-                )
-            )
-        return fetched, failures
+                raise MessagePartlySent(
+                    platform="Signal",
+                    first_ref=first,
+                    delivered=index,
+                    total=len(chunks),
+                ) from exc
+            further.append(self._ref(ts))
+        if further:
+            self._further_refs[first] = further
+            while len(self._further_refs) > _REFS_KEPT:
+                self._further_refs.popitem(last=False)
+        return first
 
-    # ── Outbound ────────────────────────────────────────────────────────────
+    def take_further_refs(self, message_ref: str) -> list[str]:
+        return self._further_refs.pop(message_ref, [])
 
-    def _target(self, channel_id: str) -> dict[str, Any]:
-        if channel_id.startswith(GROUP_PREFIX):
-            return {"groupId": channel_id.removeprefix(GROUP_PREFIX)}
-        return {"recipient": [channel_id]}
-
-    async def _send(self, channel_id: str, params: dict[str, Any]) -> str:
-        result = await self._rpc("send", {**self._target(channel_id), **params})
-        timestamp = result.get("timestamp") if isinstance(result, dict) else None
-        if timestamp is None:
-            raise BridgeOperationError(
-                "signal-cli did not say when the message was sent"
-            )
-        return message_ref(str(timestamp), self.config.account)
-
-    def _quote(self, thread_root_id: str | None) -> dict[str, Any]:
-        if not thread_root_id:
-            return {}
+    async def _reply_quietly(
+        self, channel_id: str, markdown: str, quoting: str | None
+    ) -> None:
+        """Send `markdown` as Switch; a failure is logged, not raised: this
+        answers something a person did, which has been dealt with either
+        way."""
         try:
-            timestamp, author = _parse_ref(thread_root_id)
-        except ValueError:
-            return {}
-        return {"quoteTimestamp": timestamp, "quoteAuthor": author}
+            await self._send_text(channel_id, markdown, quoting)
+        except (
+            SignalRefused,
+            SignalThrottled,
+            SignalDaemonError,
+            MessagePartlySent,
+            BridgeOperationError,
+            httpx.HTTPError,
+        ) as exc:
+            logger.warning("Could not reply in Signal chat %s: %s", channel_id, exc)
 
     async def send_message(
         self,
@@ -771,141 +1588,58 @@ class SignalAdapter(PlatformAdapter):
         *,
         room_wide_mention: bool = False,
     ) -> str | None:
-        """Send as the account, the agent's name in bold at the start.
-
-        A reply in a thread quotes the thread's root. A long reply goes as
-        several messages; the ref is the first one's.
-        """
-        body = (
-            f"**{(await self.agent_rendering(sender_name)).body_label}:** {content}"
-            if sender_name
-            else content
+        """One account posts for every agent, so the agent's name heads the
+        body. A reply under a thread quotes the thread's root."""
+        agent = await self.agent_rendering(sender_name)
+        return await self._send_text(
+            channel_id,
+            _attribute(sender_name, agent.body_label, content),
+            thread_root_id,
         )
-        first: str | None = None
-        for index, piece in enumerate(split_message(body)):
-            text, styles = to_signal_text(piece)
-            params: dict[str, Any] = {"message": text}
-            if styles:
-                params["textStyle"] = styles
-            if index == 0:
-                params.update(self._quote(thread_root_id))
-            ref = await self._send(channel_id, params)
-            first = first or ref
-        return first
 
-    async def update_message(
-        self, channel_id: str, message_ref: str, new_content: str
-    ) -> None:
-        """Edit one of the account's own messages (Signal allows it for a day).
-
-        `new_content` is written as given. The agent's name is not passed
-        here, so a caller that knows it goes through `update_rich`, which puts
-        the name back at the head.
-        """
-        await self._edit(channel_id, message_ref, new_content)
-
-    async def update_rich(
+    async def admin_message(
         self,
         channel_id: str,
-        agent_name: str,
-        message_ref: str,
-        content: RichContent,
+        content: str,
+        thread_root_id: str | None = None,
+        *,
+        message_type: str | None = None,
+        drawn: str | None = None,
+    ) -> str | None:
+        return await self._send_text(
+            channel_id,
+            self._admin_body(self.translate_outbound(content), drawn),
+            thread_root_id,
+        )
+
+    async def notify_privately(
+        self,
+        *,
+        channel_id: str,
+        channel_name: str | None,
+        user_id: str,
+        content: str,
         thread_root_id: str | None,
     ) -> None:
-        """Redraw a card or a turn with the agent's name at its head again.
-
-        Every agent shares the account, so the name is part of the message: an
-        edit without it would no longer say who is speaking.
-        """
-        text = self.rich_fallback_text(content)
-        try:
-            label = (await self.agent_rendering(agent_name)).body_label
-            await self._edit(channel_id, message_ref, f"**{label}:** {text}")
-        except Exception as error:
-            raise RichContentFailed(
-                f"Signal could not update message {message_ref} in {channel_id}: {error}",
-                text=text,
-            ) from error
-
-    async def _edit(self, channel_id: str, message_ref: str, body: str) -> None:
-        """Replace the text of one of the account's own messages.
-
-        An edit cannot become several messages, so a body longer than one is
-        cut, and the cut is marked in the message and logged.
-        """
-        timestamp, author = _parse_ref(message_ref)
-        if author != self.config.account:
-            return
-        pieces = split_message(body, MAX_MESSAGE - len(_TRUNCATED))
-        if len(pieces) > 1:
-            logger.warning(
-                "Signal edit of %s in %s is longer than one message (%d characters); "
-                "sending the first %d",
-                message_ref,
-                channel_id,
-                len(body),
-                len(pieces[0]),
-            )
-            body = pieces[0] + _TRUNCATED
-        text, styles = to_signal_text(body)
-        params: dict[str, Any] = {"message": text, "editTimestamp": timestamp}
-        if styles:
-            params["textStyle"] = styles
-        await self._send(channel_id, params)
-
-    async def delete_message(self, channel_id: str, message_ref: str) -> None:
-        """Delete one of the account's own messages for everyone."""
-        timestamp, author = _parse_ref(message_ref)
-        if author != self.config.account:
-            return
-        await self._rpc(
-            "remoteDelete", {"targetTimestamp": timestamp, **self._target(channel_id)}
+        """A message in the person's direct chat with the account, quoting
+        theirs when it was there."""
+        where = (
+            f"About your message in {channel_name}: "
+            if _group_id(channel_id) is not None and channel_name
+            else ""
         )
-
-    async def send_typing(
-        self, channel_id: str, sender_name: str, is_typing: bool
-    ) -> None:
         try:
-            await self._rpc(
-                "sendTyping", {"stop": not is_typing, **self._target(channel_id)}
+            await self._send_text(
+                user_id,
+                where + self.translate_outbound(content),
+                thread_root_id if channel_id == user_id else None,
             )
-        except BridgeOperationError:
-            logger.debug("Signal refused a typing indicator", exc_info=True)
-
-    async def notify_working(
-        self, channel_id: str, agent_name: str, thread_root_id: str | None
-    ) -> None:
-        await self.send_typing(channel_id, agent_name, True)
-
-    async def mark_activity(
-        self,
-        channel_id: str,
-        message_ref: str,
-        *,
-        agent_name: str,
-        mark: ActivityMark,
-        on: bool,
-        force: bool = False,
-    ) -> None:
-        """React 👀 to the message being worked on, or take the reaction back.
-
-        One mark between every agent, since they share the account. Signal
-        keeps one reaction per account per message, so adding it again, or
-        removing one that is not there, changes nothing.
-        """
-        if mark != "working":
-            return
-        timestamp, author = _parse_ref(message_ref)
-        await self._rpc(
-            "sendReaction",
-            {
-                "emoji": WORKING_EMOJI,
-                "targetAuthor": author,
-                "targetTimestamp": timestamp,
-                "remove": not on,
-                **self._target(channel_id),
-            },
-        )
+        except SignalRefused as refused:
+            raise PrivateNoticeRefused(refused.reason) from refused
+        except MessagePartlySent as partial:
+            logger.error(
+                "A notice to Signal chat %s was sent in part: %s", user_id, partial
+            )
 
     async def send_attachment(
         self,
@@ -917,30 +1651,461 @@ class SignalAdapter(PlatformAdapter):
         caption: str | None = None,
         thread_root_id: str | None = None,
     ) -> str | None:
-        """Send the file itself, as a data URI signal-cli uploads."""
-        if len(data) > self._max_attachment_bytes:
-            return await self.send_message(
-                channel_id,
-                sender_name,
-                f"_{filename} is too large to send on Signal._",
-                thread_root_id,
-            )
-        safe_name = re.sub(r"[;,]", "_", filename)
-        uri = f"data:{mimetype};filename={safe_name};base64,{base64.b64encode(data).decode()}"
-        label = (await self.agent_rendering(sender_name)).body_label
-        text, styles = to_signal_text(
-            f"**{label}:** {caption}" if caption else f"**{label}**"
+        return await self.send_attachments(
+            channel_id,
+            sender_name,
+            [OutboundAttachment(filename=filename, mimetype=mimetype, data=data)],
+            caption,
+            thread_root_id,
         )
-        params: dict[str, Any] = {
-            "message": text,
-            "attachments": [uri],
-            **self._quote(thread_root_id),
-        }
-        if styles:
-            params["textStyle"] = styles
-        return await self._send(channel_id, params)
 
-    # ── Conversations ───────────────────────────────────────────────────────
+    async def send_attachments(
+        self,
+        channel_id: str,
+        sender_name: str,
+        files: list[OutboundAttachment],
+        caption: str | None = None,
+        thread_root_id: str | None = None,
+    ) -> str | None:
+        """Every file in one message, as data addresses this adapter builds,
+        so signal-cli reads nothing from its own disk. A file over Signal's
+        limit is named in the caption instead."""
+        sendable = [f for f in files if len(f.data) <= MAX_ATTACHMENT_BYTES]
+        notes = [
+            "_sent an attachment that couldn't be relayed:_ "
+            f"{self.escape_label_for_body(f.filename)} (over Signal's 100 MB limit)"
+            for f in files
+            if len(f.data) > MAX_ATTACHMENT_BYTES
+        ]
+        agent = await self.agent_rendering(sender_name)
+        text = "\n".join(
+            part
+            for part in (self.translate_outbound(caption) if caption else "", *notes)
+            if part
+        )
+        body = _attribute(sender_name, agent.body_label, text)
+        return await self._send_text(
+            channel_id,
+            body,
+            thread_root_id,
+            attachments=[_data_uri(f) for f in sendable],
+        )
+
+    async def update_message(
+        self, channel_id: str, message_ref: str, new_content: str
+    ) -> None:
+        raise NotImplementedError(
+            f"Signal messages are not edited here ({message_ref} in {channel_id}): "
+            "edits_messages is False"
+        )
+
+    async def delete_message(self, channel_id: str, message_ref: str) -> None:
+        raise NotImplementedError(
+            f"Signal messages are not deleted here ({message_ref} in {channel_id}): "
+            "edits_messages is False"
+        )
+
+    async def update_rich(
+        self,
+        channel_id: str,
+        agent_name: str,
+        message_ref: str,
+        content: RichContent,
+        thread_root_id: str | None,
+    ) -> None:
+        raise NotImplementedError(
+            f"Signal cannot redraw message {message_ref} in {channel_id}: "
+            "edits_messages is False"
+        )
+
+    # ── Working indicators ───────────────────────────────────────────────────
+
+    async def send_typing(
+        self, channel_id: str, sender_name: str, is_typing: bool
+    ) -> None:
+        await self._send_typing(channel_id, stop=not is_typing)
+
+    async def _send_typing(self, channel_id: str, *, stop: bool) -> None:
+        try:
+            await self._call("sendTyping", {**self._target(channel_id), "stop": stop})
+        except (
+            SignalRefused,
+            SignalDaemonError,
+            BridgeOperationError,
+            httpx.HTTPError,
+        ) as exc:
+            logger.debug("Could not send typing to Signal chat %s: %s", channel_id, exc)
+
+    async def notify_working(
+        self, channel_id: str, agent_name: str, thread_root_id: str | None
+    ) -> None:
+        self._keep_typing(channel_id)
+
+    def _keep_typing(self, channel_id: str) -> None:
+        typing = self._typing.setdefault(channel_id, _Typing())
+        if typing.task is None or typing.task.done():
+            typing.task = asyncio.create_task(self._typing_loop(channel_id))
+
+    async def _typing_loop(self, channel_id: str) -> None:
+        """Signal's typing indicator lasts about 15 seconds, so it is sent
+        again while the turn is open, and given up on after a while."""
+        started = time.monotonic()
+        while time.monotonic() - started < self.typing_gives_up_seconds:
+            await self._send_typing(channel_id, stop=False)
+            await asyncio.sleep(self.typing_every_seconds)
+        self._typing.pop(channel_id, None)
+
+    async def _stop_typing(self, channel_id: str) -> None:
+        typing = self._typing.pop(channel_id, None)
+        if typing is not None and typing.task is not None:
+            typing.task.cancel()
+        await self._send_typing(channel_id, stop=True)
+
+    async def mark_activity(
+        self,
+        channel_id: str,
+        message_ref: str,
+        *,
+        agent_name: str,
+        mark: ActivityMark,
+        on: bool,
+        force: bool = False,
+    ) -> None:
+        """👀 on the message being worked on, with a read receipt and the
+        typing indicator; taken off after, and the indicator stopped once no
+        turn in the chat is open."""
+        parsed = _parse_ref(message_ref)
+        if parsed is None:
+            raise ActivityMarkRefused(
+                f"Cannot mark {message_ref}: it is not a Signal message ref"
+            )
+        timestamp, author = parsed
+        if mark == "working":
+            if on:
+                self._typing.setdefault(channel_id, _Typing()).refs.add(message_ref)
+                self._keep_typing(channel_id)
+            else:
+                typing = self._typing.get(channel_id)
+                if typing is not None:
+                    typing.refs.discard(message_ref)
+                    if not typing.refs:
+                        await self._stop_typing(channel_id)
+        if mark != "working":
+            return
+        try:
+            await self._call(
+                "sendReaction",
+                {
+                    **self._target(channel_id),
+                    "emoji": _WORKING_REACTION,
+                    "targetAuthor": author,
+                    "targetTimestamp": timestamp,
+                    "remove": not on,
+                },
+            )
+        except (SignalDaemonError, SignalRefused) as exc:
+            raise ActivityMarkRefused(
+                f"signal-cli would not {'add' if on else 'remove'} the working "
+                f"reaction on {message_ref}: {redact_numbers(str(exc))}"
+            ) from exc
+        if on:
+            await self._send_receipt(author, timestamp, "read")
+
+    async def _send_receipt(
+        self, author: str, timestamp: int, kind: _ReceiptKind
+    ) -> None:
+        try:
+            await self._call(
+                "sendReceipt",
+                {"recipient": author, "targetTimestamp": [timestamp], "type": kind},
+            )
+        except (SignalDaemonError, BridgeOperationError, httpx.HTTPError) as exc:
+            logger.debug("Could not send a Signal read receipt: %s", exc)
+
+    # ── Cards ────────────────────────────────────────────────────────────────
+
+    def rich_fallback_limit(self) -> int:
+        return MAX_MESSAGE
+
+    async def post_rich(
+        self,
+        channel_id: str,
+        agent_name: str,
+        content: RichContent,
+        thread_root_id: str | None = None,
+    ) -> str:
+        """A request card as text, and for a single choice Signal can show as
+        a poll, the poll under it: the poll is the card's post, so a vote
+        answers it. Typing the option's number answers it either way."""
+        if isinstance(content, TurnActivity) and not content.status_only:
+            raise ValueError(
+                f"Signal draws no message for turn {content.turn.turn_id}: it "
+                "cannot edit one as the turn moves (edits_messages is False)"
+            )
+        agent = await self.agent_rendering(agent_name)
+        if isinstance(content, RequestCard):
+            poll = self._poll_for(content, channel_id)
+            if poll is not None:
+                question, options = poll
+                drawn = render_request(
+                    content.request,
+                    content.reference,
+                    escape=self._rich_escape,
+                    limit=MAX_MESSAGE - 200,
+                    markup=self.rich_markup(),
+                    responder=None,
+                    unavailable_reason=content.unavailable_reason,
+                    control_label_limit=None,
+                    tick_menu=False,
+                )
+                if drawn.answerable:
+                    text_ref = await self._post_rich_text(
+                        channel_id,
+                        _attribute(agent_name, agent.body_label, drawn.text),
+                        thread_root_id,
+                        fallback=self.rich_fallback_text(content),
+                    )
+                    try:
+                        return await self._send_poll(
+                            channel_id, question, options, content.reference.token
+                        )
+                    except (
+                        SignalRefused,
+                        SignalThrottled,
+                        SignalDaemonError,
+                        BridgeOperationError,
+                        httpx.TransportError,
+                    ) as exc:
+                        logger.error(
+                            "The poll for card %s didn't reach Signal chat %s, so "
+                            "it is answered by typing: %s",
+                            content.reference.handle,
+                            channel_id,
+                            exc,
+                        )
+                        return text_ref
+        text = self.rich_fallback_text(content)
+        return await self._post_rich_text(
+            channel_id,
+            _attribute(agent_name, agent.body_label, text),
+            thread_root_id,
+            fallback=text,
+        )
+
+    def _poll_for(
+        self, card: RequestCard, channel_id: str
+    ) -> tuple[str, list[str]] | None:
+        """The poll a card is drawn as, or None for numbered text only: no
+        interaction handler, a form one choice cannot answer, too few or too
+        many options, or a direct chat while polls there are off."""
+        if self._on_interaction is None:
+            return None
+        if _group_id(channel_id) is None and not self.POLLS_IN_DIRECT_CHATS:
+            return None
+        controls: list[Control] = offered_controls(card.request)
+        if len(controls) not in POLL_OPTIONS:
+            return None
+        content = card.request.content
+        if isinstance(content, ApprovalContent):
+            question = content.title
+        else:
+            asked = content.questions[0]
+            question = asked.prompt or asked.title or content.title
+        options = [
+            fit_utf16(numbered_label(c, POLL_OPTION_LIMIT), POLL_OPTION_LIMIT)
+            for c in controls
+        ]
+        return fit_utf16(question.strip() or "Choose one", POLL_QUESTION_LIMIT), options
+
+    async def _send_poll(
+        self, channel_id: str, question: str, options: list[str], token: str
+    ) -> str:
+        if utf16_len(question) > POLL_QUESTION_LIMIT or any(
+            utf16_len(o) > POLL_OPTION_LIMIT for o in options
+        ):
+            raise ValueError("A Signal poll's question or option is over its limit")
+        ts = await self._send_once(
+            channel_id,
+            "sendPollCreate",
+            {"question": question, "option": options, "noMulti": True},
+            "a poll",
+        )
+        ref = self._ref(ts)
+        self._remember_poll(ref, _Poll(token=token, channel_id=channel_id))
+        if not self._listening:
+            self._hand_to_holder(
+                {
+                    "kind": "signal_poll",
+                    "ref": ref,
+                    "token": token,
+                    "channel": channel_id,
+                }
+            )
+        return ref
+
+    def _remember_poll(self, ref: str, poll: _Poll) -> None:
+        self._polls[ref] = poll
+        while len(self._polls) > _REFS_KEPT:
+            self._polls.popitem(last=False)
+
+    async def receive_relayed(self, request: Mapping[str, str]) -> None:
+        """A poll a quiet copy sent, so a vote on it here finds its token."""
+        if request.get("kind") != "signal_poll":
+            await super().receive_relayed(request)
+            return
+        self._remember_poll(
+            request["ref"], _Poll(token=request["token"], channel_id=request["channel"])
+        )
+
+    async def _post_rich_text(
+        self,
+        channel_id: str,
+        body: str,
+        thread_root_id: str | None,
+        *,
+        fallback: str,
+    ) -> str:
+        try:
+            return await self._send_text(channel_id, body, thread_root_id)
+        except MessagePartlySent as partial:
+            logger.error(
+                "A card in Signal chat %s was sent in part: %s", channel_id, partial
+            )
+            return partial.first_ref
+        except SignalRefused as refused:
+            raise RichContentFailed(
+                f"Signal refused the message in chat {channel_id}: {refused}",
+                text=fallback,
+            ) from refused
+        except SignalThrottled as busy:
+            raise RichContentThrottled(
+                retry_after=busy.retry_after, text=fallback
+            ) from busy
+
+    async def post_request_outcome(
+        self,
+        channel_id: str,
+        agent_name: str,
+        card: RequestCard,
+        card_ref: str,
+        thread_root_id: str | None,
+    ) -> str:
+        """The outcome under the card, then its poll closed, so nobody votes
+        on a settled question."""
+        ref = await super().post_request_outcome(
+            channel_id, agent_name, card, card_ref, thread_root_id
+        )
+        await self._close_poll(channel_id, card_ref)
+        return ref
+
+    async def _close_poll(self, channel_id: str, poll_ref: str) -> None:
+        if self._polls.pop(poll_ref, None) is None:
+            return
+        parsed = _parse_ref(poll_ref)
+        if parsed is None:
+            return
+        try:
+            await self._send_once(
+                channel_id,
+                "sendPollTerminate",
+                {"pollTimestamp": parsed[0]},
+                "a poll's end",
+            )
+        except (
+            SignalRefused,
+            SignalThrottled,
+            SignalDaemonError,
+            BridgeOperationError,
+            httpx.HTTPError,
+        ) as exc:
+            logger.warning("Could not close Signal poll %s: %s", poll_ref, exc)
+
+    def responder_label(self, channel_id: str, external_user_id: str) -> str | None:
+        return "you" if external_user_id == channel_id else None
+
+    async def tell_actor(
+        self,
+        channel_id: str,
+        actor_ref: str,
+        actor_name: str,
+        thread_ref: str | None,
+        text: str,
+    ) -> None:
+        """Quoting the card they answered. A direct chat is theirs alone; in
+        a group the notice names whose answer it was."""
+        notice = self.escape_label_for_body(text)
+        if _group_id(channel_id) is not None:
+            notice = f"{self.escape_label_for_body(actor_name)}: {notice}"
+        try:
+            await self._reply_quietly(channel_id, notice, thread_ref)
+        except Exception:
+            logger.warning(
+                "Could not tell %s in Signal chat %s that their answer did not "
+                "land. The notice was: %s",
+                actor_ref,
+                channel_id,
+                text,
+                exc_info=True,
+            )
+
+    # ── Direct prompts ───────────────────────────────────────────────────────
+
+    def direct_prompt_unavailable(self) -> str | None:
+        return None
+
+    async def send_direct_prompt(
+        self, external_user_id: str, prompt: DirectPrompt
+    ) -> str:
+        """The prompt's text, then a poll of its numbers in the person's direct
+        chat; the poll is what a vote names."""
+        options = [
+            fit_utf16(f"{i}. {label}", POLL_OPTION_LIMIT)
+            for i, label in enumerate(prompt.labels, start=1)
+        ]
+        if len(options) not in POLL_OPTIONS:
+            raise DirectMessageUnavailable(
+                "That prompt doesn't fit a Signal poll. Use the code instead."
+            )
+        try:
+            await self._send_text(
+                external_user_id, self.translate_outbound(prompt.text), None
+            )
+            return await self._send_poll(
+                external_user_id,
+                fit_utf16("Choose your number", POLL_QUESTION_LIMIT),
+                options,
+                prompt.token,
+            )
+        except (
+            SignalRefused,
+            SignalThrottled,
+            SignalDaemonError,
+            MessagePartlySent,
+        ) as exc:
+            raise DirectMessageUnavailable(
+                f"Switch couldn't message that Signal account ({exc}). Use the "
+                "code instead."
+            ) from exc
+
+    def direct_prompt_link(self, message_ref: str) -> str | None:
+        return self._chat_link()
+
+    async def settle_direct_prompt(self, message_ref: str, text: str) -> None:
+        poll = self._polls.get(message_ref)
+        if poll is None:
+            logger.warning(
+                "Cannot reply to Signal prompt %s: it isn't known here. It was "
+                "answered: %s",
+                message_ref,
+                text,
+            )
+            return
+        await self._reply_quietly(
+            poll.channel_id, self.translate_outbound(text), message_ref
+        )
+        await self._close_poll(poll.channel_id, message_ref)
+
+    # ── Channels and identity ────────────────────────────────────────────────
 
     async def create_channel(
         self,
@@ -951,18 +2116,43 @@ class SignalAdapter(PlatformAdapter):
         owner_external_id: str | None = None,
     ) -> CreatedChannel:
         raise ChannelCreationUnsupported(
-            "Signal conversations start on Signal: add the account to a group, or "
-            "message it, and the room appears."
+            "Switch can't create a Signal group: a linked member adds Switch's "
+            "number to one, and its room is made then."
         )
 
     async def get_channel_type(self, channel_id: str) -> ChannelType:
-        return "channel_private" if channel_id.startswith(GROUP_PREFIX) else "direct"
+        return "channel_private" if _group_id(channel_id) is not None else "lobby"
+
+    async def home_deeplink(self) -> str | None:
+        return self._chat_link()
+
+    def _chat_link(self) -> str | None:
+        if self._number is None:
+            return None
+        return f"https://signal.me/#p/{self._number}"
+
+    async def require_bindable_channel(self, channel_id: str) -> None:
+        """A direct chat gets its room when its person writes, once they are
+        linked; bound by hand, a stranger would be handed another room's
+        agents. A group must be one the account is in."""
+        group_id = _group_id(channel_id)
+        if group_id is None:
+            raise ChannelNotBindable(
+                "A Signal direct chat gets its room when the person writes to "
+                "Switch's number, once their Signal account is linked. It can't "
+                "be linked to a room by its id."
+            )
+        info = await self._group_info(group_id)
+        if info is None or not info.member:
+            raise ChannelNotBindable(
+                "Switch's Signal account isn't in that group. A linked member "
+                "adds it to the group, and the room is made then."
+            )
 
     async def add_agents_to_channel(
         self, channel_id: str, agent_names: list[str]
     ) -> None:
-        # Agents share the one account; there is no membership to change.
-        return None
+        """Nothing: every agent speaks as the one account."""
 
     async def add_users_to_channel(
         self,
@@ -970,23 +2160,238 @@ class SignalAdapter(PlatformAdapter):
         user_names: list[str],
         user_external_ids: list[str],
     ) -> list[str]:
-        # Adding people to a group is done on Signal, by its members.
+        """Switch adds nobody to a Signal chat; people are added on the phone."""
         return list(user_external_ids)
 
     async def create_agent_identity(self, agent: AgentIdentity) -> None:
-        return None
+        """Nothing: agents have no identity of their own on Signal."""
 
     async def remove_agent_identity(self, agent: AgentIdentity) -> None:
-        return None
+        """Nothing: agents have no identity of their own on Signal."""
 
     async def get_channel_agent_names(self, channel_id: str) -> list[str]:
-        return [self.config.default_agent] if self.config.default_agent else []
+        return []
 
-    # ── Markup ──────────────────────────────────────────────────────────────
+    # ── Files ────────────────────────────────────────────────────────────────
+
+    async def download_inbound_file(self, file: PendingFile) -> Attachment:
+        if not _ATTACHMENT_ID.fullmatch(file.source):
+            raise ValueError(f"{file.source!r} is not a signal-cli attachment id")
+        cap = self._max_attachment_bytes
+        if file.size is not None and file.size > cap:
+            raise too_large(file.size, cap)
+        result = await self._call("getAttachment", {"id": file.source})
+        encoded = result.get("data") if isinstance(result, Mapping) else None
+        if not isinstance(encoded, str) or not encoded:
+            raise BridgeOperationError("signal-cli returned no data for the attachment")
+        try:
+            data = base64.b64decode(encoded, validate=True)
+        except binascii.Error as exc:
+            raise BridgeOperationError(
+                "signal-cli returned an attachment that isn't base64"
+            ) from exc
+        if len(data) > cap:
+            raise too_large(len(data), cap)
+        return Attachment(filename=file.filename, mimetype=file.mimetype, data=data)
+
+    # ── Markup ───────────────────────────────────────────────────────────────
 
     def _render_outbound(self, content: str) -> str:
-        # Kept as Markdown: `send_message` turns it into Signal's text styles.
+        """Kept as Markdown: a send turns it into Signal's text styles."""
         return content
 
     def translate_inbound(self, raw_message: str) -> str:
         return raw_message
+
+
+def _refusal_in(exc: BaseException, test: Callable[[SignalRefused], bool]) -> bool:
+    seen: BaseException | None = exc
+    while seen is not None:
+        if isinstance(seen, SignalRefused):
+            return test(seen)
+        seen = seen.__cause__
+    return False
+
+
+def _group_id(channel_id: str) -> str | None:
+    if channel_id.startswith(GROUP_PREFIX):
+        return channel_id.removeprefix(GROUP_PREFIX)
+    return None
+
+
+def _number_named(connection_config: Mapping[str, object]) -> str:
+    """Where people write to reach Switch: the connection's own number, which
+    is the team's. An account made without a phone number, or one entered by
+    its ACI, has none to give, and signal-cli says nothing of its username,
+    so it is named without one."""
+    number = connection_config.get("number")
+    if connection_config.get("event_delivery") != "shared":
+        account = connection_config.get("account")
+        number = (
+            account if isinstance(account, str) and E164.fullmatch(account) else None
+        )
+    if isinstance(number, str) and E164.fullmatch(number):
+        return f"this connection's Signal number, {number}"
+    return "your team's Signal account for Switch"
+
+
+def _attribute(sender_name: str, label: str, content: str) -> str:
+    """The agent's mark and name at the head of the body: one account posts
+    for every agent. A star in the name would end the bold early, so it is
+    drawn as the asterisk operator."""
+    name = f"{agent_marker(sender_name)} **{label.replace('*', _ASTERISK_OPERATOR)}**"
+    if not content:
+        return name
+    return f"{name}\n{content}" if "\n" in content else f"{name}: {content}"
+
+
+def _profile_name(raw: object) -> str | None:
+    """A person's Signal name, or None where there is none or it is a phone
+    number, which is never shown."""
+    if not isinstance(raw, str):
+        return None
+    name = raw.strip()
+    if not name or _PHONE_LIKE.fullmatch(name):
+        return None
+    return name
+
+
+def _tag(aci: str) -> str:
+    return f"signal_{aci.replace('-', '')[:8].lower()}"
+
+
+def _handle(name: str | None, aci: str) -> str:
+    """The handle a person is filed under: their name joined up, then the
+    first characters of their ACI, which keeps two people of one name apart
+    and a name from being an agent's."""
+    stem = re.sub(r"\W", "", name or "")
+    tag = aci.replace("-", "")[:8].lower()
+    return f"{stem}_{tag}" if stem else f"signal_{tag}"
+
+
+def _parse_ref(ref: str) -> tuple[int, str] | None:
+    timestamp, _, author = ref.partition(":")
+    if not timestamp.isdigit() or not ACI.fullmatch(author):
+        return None
+    return int(timestamp), author.lower()
+
+
+def _quote(thread_root_id: str | None) -> dict[str, object]:
+    parsed = _parse_ref(thread_root_id) if thread_root_id else None
+    if parsed is None:
+        return {}
+    return {"quoteTimestamp": parsed[0], "quoteAuthor": parsed[1]}
+
+
+def _quote_ref(quote: object) -> str | None:
+    if not isinstance(quote, Mapping):
+        return None
+    timestamp = quote.get("id")
+    author = quote.get("authorUuid")
+    if not isinstance(timestamp, int) or not isinstance(author, str) or not author:
+        return None
+    return f"{timestamp}:{author.lower()}"
+
+
+def _parse_command(text: str) -> tuple[str, str] | None:
+    command = _COMMAND.match(text)
+    if command is None:
+        return None
+    return command.group(1), (command.group(2) or "").strip()
+
+
+def _sent_at(timestamp: int) -> datetime:
+    return datetime.fromtimestamp(timestamp / 1000, UTC)
+
+
+def _expires(data: Mapping[str, object]) -> bool:
+    seconds = data.get("expiresInSeconds")
+    return isinstance(seconds, int) and seconds > 0
+
+
+def _has_content(data: Mapping[str, object]) -> bool:
+    return bool(
+        data.get("message")
+        or data.get("attachments")
+        or data.get("sticker")
+        or data.get("pollCreate")
+    )
+
+
+def _pending_files(
+    data: Mapping[str, object],
+) -> tuple[list[PendingFile], list[AttachmentFailure]]:
+    pending: list[PendingFile] = []
+    failures: list[AttachmentFailure] = []
+    for item in data.get("attachments") or []:  # type: ignore[attr-defined]
+        if not isinstance(item, Mapping):
+            continue
+        mimetype = _safe_mimetype(item.get("contentType"))
+        if mimetype == _LONG_TEXT:
+            continue
+        attachment_id = item.get("id")
+        filename = _safe_filename(item.get("filename"), attachment_id, mimetype)
+        if not isinstance(attachment_id, str) or not _ATTACHMENT_ID.fullmatch(
+            attachment_id
+        ):
+            failures.append(
+                AttachmentFailure(
+                    filename=filename,
+                    reason="Signal gave it no id Switch could fetch it by",
+                )
+            )
+            continue
+        size = item.get("size")
+        pending.append(
+            PendingFile(
+                filename=filename,
+                mimetype=mimetype,
+                size=size if isinstance(size, int) else None,
+                source=attachment_id,
+            )
+        )
+    return pending, failures
+
+
+def _safe_mimetype(raw: object) -> str:
+    if isinstance(raw, str):
+        bare = raw.split(";", 1)[0].strip().lower()
+        if _MIMETYPE.fullmatch(bare):
+            return bare
+    return "application/octet-stream"
+
+
+def _safe_filename(raw: object, attachment_id: object, mimetype: str) -> str:
+    """A filename with nothing in it that could name a path, break a data
+    address, or hide in a log line."""
+    name = ""
+    if isinstance(raw, str):
+        name = re.split(r"[/\\]", raw)[-1]
+        name = _UNSAFE_FILENAME.sub("_", name).strip(" .")[:120]
+    if name:
+        return name
+    stem = (
+        _UNSAFE_FILENAME.sub("_", attachment_id.split(".", 1)[0])[:16]
+        if isinstance(attachment_id, str)
+        else "file"
+    )
+    extension = mimetypes.guess_extension(mimetype) or ""
+    return f"{mimetype.split('/', 1)[0]}_{stem}{extension}"
+
+
+def _uuids(raw: object) -> set[str]:
+    """The ACIs of a list of signal-cli people (members, contacts)."""
+    if not isinstance(raw, list):
+        return set()
+    return {
+        str(item["uuid"]).lower()
+        for item in raw
+        if isinstance(item, Mapping) and item.get("uuid")
+    }
+
+
+def _data_uri(file: OutboundAttachment) -> str:
+    mimetype = _safe_mimetype(file.mimetype)
+    filename = _safe_filename(file.filename, None, mimetype)
+    encoded = base64.b64encode(file.data).decode("ascii")
+    return f"data:{mimetype};filename={filename};base64,{encoded}"
