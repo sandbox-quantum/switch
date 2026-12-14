@@ -9,6 +9,8 @@ import os
 import socket
 import sqlite3
 import stat
+import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -548,10 +550,30 @@ def test_each_side_refuses_the_wrong_identity() -> None:
 
 
 def _main_write(disk: dict, raw: bytes, monkeypatch: pytest.MonkeyPatch) -> tuple[int, Path]:
+    """The writer's entry point, with a reader on the other end of a real FIFO saying hello and then sending `raw`."""
     manifest = disk["tmp"] / "manifest.json"
     manifest.write_text(json.dumps(disk["manifest"]))
     stream = disk["tmp"] / "stream"
-    stream.write_bytes(raw)
+    os.mkfifo(stream, 0o600)
+
+    def reader() -> None:
+        try:
+            out = migration_copy._open_stream(stream, 5)
+        except (BrokenPipeError, CopyRefused):
+            return  # the writer refused before reading: what it reports is the test's
+        try:
+            out.write(raw)
+            out.flush()
+        except BrokenPipeError:
+            pass  # the writer stopped reading part-way
+        finally:
+            try:
+                out.close()
+            except BrokenPipeError:
+                pass
+
+    thread = threading.Thread(target=reader, daemon=True)
+    thread.start()
     log = disk["tmp"] / "termination-log"
     code = migration_copy.main(
         [
@@ -571,6 +593,10 @@ def _main_write(disk: dict, raw: bytes, monkeypatch: pytest.MonkeyPatch) -> tupl
         check_identity=False,
         check_network=lambda _extra: None,
     )
+    if thread.is_alive():
+        # A writer that refused before opening the FIFO: open it here so the reader's own open returns.
+        os.close(os.open(stream, os.O_RDONLY | os.O_NONBLOCK))
+    thread.join(timeout=10)
     return code, log
 
 
@@ -613,8 +639,6 @@ def test_a_broken_stream_is_reported_as_a_failed_copy(
 
 def test_the_two_containers_meet_through_a_fifo(disk: dict) -> None:
     """Both entry points, as the Job runs them: the writer makes the FIFO and reads it; the reader waits for it."""
-    import threading
-
     manifest = disk["tmp"] / "manifest.json"
     manifest.write_text(json.dumps(disk["manifest"]))
     shared = disk["tmp"] / "shared"
@@ -949,8 +973,6 @@ def test_a_writer_that_can_reach_the_network_writes_nothing(disk: dict) -> None:
 
 
 def test_a_reader_that_can_reach_the_network_reads_nothing_and_tells_the_writer(disk: dict) -> None:
-    import threading
-
     manifest = disk["tmp"] / "manifest.json"
     manifest.write_text(json.dumps(disk["manifest"]))
     stream = disk["tmp"] / "stream"
@@ -959,6 +981,7 @@ def test_a_reader_that_can_reach_the_network_reads_nothing_and_tells_the_writer(
 
     def writer() -> None:
         with open(stream, "rb") as raw:
+            received.append(migration_copy._receive(raw))
             received.append(migration_copy._receive(raw))
 
     thread = threading.Thread(target=writer)
@@ -992,10 +1015,128 @@ def test_a_reader_that_can_reach_the_network_reads_nothing_and_tells_the_writer(
         migration_copy.read = original  # type: ignore[assignment]
     thread.join(timeout=10)
     assert code == 1
-    assert received == [{"t": "refused", "code": "network_open"}]
+    assert received == [migration_copy.HELLO, {"t": "refused", "code": "network_open"}]
 
 
 def test_a_slash_27_like_pilots_is_probed_address_by_address(tmp_path: Path) -> None:
     egress = {**EGRESS, "server": {"cidrs": ["192.0.2.0/27"], "port": 443}}
     probes = migration_copy.network_probes(ENV, _resolv(tmp_path), json.dumps(egress).encode())
     assert sum(p.kind == "server" for p in probes) == 32
+
+
+def test_the_reader_opens_the_writers_fifo_without_creating_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`O_CREAT` on a FIFO another user owns in a sticky, world-writable directory (the shared `emptyDir`) is refused
+    even to root under `fs.protected_fifos`: the reader must open the writer's FIFO as it is."""
+    stream = tmp_path / "stream"
+    os.mkfifo(stream, 0o600)
+    flags: list[int] = []
+    real_open = os.open
+
+    def recording_open(path, mode, *args, **kwargs):  # noqa: ANN001, ANN202
+        if Path(path) == stream:
+            flags.append(mode)
+        return real_open(path, mode, *args, **kwargs)
+
+    monkeypatch.setattr(migration_copy.os, "open", recording_open)
+    received: list[bytes] = []
+    thread = threading.Thread(target=lambda: received.append(stream.read_bytes()))
+    thread.start()
+    with migration_copy._open_stream(stream, 10) as out:
+        out.write(b"ok")
+    thread.join(timeout=10)
+    hello = json.dumps(migration_copy.HELLO, separators=(",", ":")).encode()
+    assert received == [len(hello).to_bytes(4, "big") + hello + b"ok"]
+    assert flags and not flags[0] & os.O_CREAT and flags[0] & os.O_NOFOLLOW
+
+
+def test_the_reader_refuses_a_stream_that_isnt_a_fifo(tmp_path: Path) -> None:
+    plain = tmp_path / "stream"
+    plain.write_bytes(b"")
+    with pytest.raises(CopyRefused, match="isn't a FIFO"):
+        migration_copy._open_stream(plain, 10)
+    target = tmp_path / "elsewhere"
+    os.mkfifo(target, 0o600)
+    link = tmp_path / "link"
+    link.symlink_to(target)
+    with pytest.raises(OSError):
+        migration_copy._open_stream(link, 10)
+
+
+def test_a_writer_whose_reader_never_connects_refuses_within_the_connect_wait(
+    tmp_path: Path,
+) -> None:
+    stream = tmp_path / "stream"
+    os.mkfifo(stream, 0o600)
+    started = time.monotonic()
+    with pytest.raises(CopyRefused, match="never connected"):
+        migration_copy._open_stream_for_reading(stream, 0.3)
+    assert time.monotonic() - started < 5
+
+
+def test_a_reader_slow_to_plan_is_not_cut_off_once_it_has_said_hello(tmp_path: Path) -> None:
+    """The reader says hello on opening, before planning the copy: the writer's wait ends there, however long the
+    plan then takes."""
+    stream = tmp_path / "stream"
+    os.mkfifo(stream, 0o600)
+
+    def reader() -> None:
+        with migration_copy._open_stream(stream, 10) as out:
+            time.sleep(1.0)  # planning, longer than the writer's connect wait
+            migration_copy._send(out, {"t": "totals"})
+
+    thread = threading.Thread(target=reader)
+    thread.start()
+    with migration_copy._open_stream_for_reading(stream, 0.3) as raw:
+        assert migration_copy._receive(raw) == {"t": "totals"}
+    thread.join(timeout=10)
+
+
+def test_a_reader_whose_writer_is_gone_refuses_within_the_connect_wait(tmp_path: Path) -> None:
+    """A FIFO left behind by a writer that gave up or died: the reader ends with `copy_failed` after the connect wait,
+    not at the Job's deadline."""
+    stream = tmp_path / "stream"
+    os.mkfifo(stream, 0o600)
+    started = time.monotonic()
+    with pytest.raises(CopyRefused, match="never opened"):
+        migration_copy._open_stream(stream, 0.3)
+    assert time.monotonic() - started < 5
+
+
+def test_a_writer_refuses_a_stream_that_doesnt_start_with_hello(tmp_path: Path) -> None:
+    stream = tmp_path / "stream"
+    os.mkfifo(stream, 0o600)
+
+    def impostor() -> None:
+        with open(stream, "wb") as out:
+            migration_copy._send(out, {"t": "totals"})
+
+    thread = threading.Thread(target=impostor)
+    thread.start()
+    with pytest.raises(migration_copy.StreamError, match="hello"):
+        migration_copy._open_stream_for_reading(stream, 5)
+    thread.join(timeout=10)
+
+
+def test_the_writer_fails_fast_when_its_reader_never_comes(
+    disk: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A reader that died before opening the FIFO: the writer's run ends with `copy_failed` after the connect wait,
+    not at the Job's deadline, and writes nothing."""
+    monkeypatch.setattr(migration_copy, "STREAM_CONNECT_S", 0.3)
+    manifest = disk["tmp"] / "manifest.json"
+    manifest.write_text(json.dumps(disk["manifest"]))
+    log = disk["tmp"] / "writer-log"
+    code = migration_copy.main(
+        ["write", "--manifest", str(manifest), "--target", str(disk["target"]),
+         "--stream", str(disk["tmp"] / "stream"), "--step", "held"],
+        termination_log=log,
+        box_uid=ME,
+        free_bytes=lambda _fd: 1 << 50,
+        check_identity=False,
+        check_network=lambda _extra: None,
+    )  # fmt: skip
+    assert code == 1
+    assert json.loads(log.read_text()) == {"refused": "copy_failed"}
+    assert list(disk["target"].iterdir()) == []

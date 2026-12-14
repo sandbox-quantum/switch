@@ -31,6 +31,8 @@ def _consumer(raises: Exception) -> WorkspaceConsumer:
         handle_outbound_media=handle_outbound_media,
         log_scope=contextlib.nullcontext,
     )
+    consumer._held = {}
+    consumer._workers = {}
     return consumer
 
 

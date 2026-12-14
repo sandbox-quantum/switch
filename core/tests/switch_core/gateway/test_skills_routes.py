@@ -558,7 +558,10 @@ class TestSkillsCRUDAndAttachments:
             await session.commit()
 
             init_operations_protocol(
-                SimpleNamespace(session_factory=session_factory)  # type: ignore[arg-type]
+                SimpleNamespace(  # type: ignore[arg-type]
+                    session_factory=session_factory,
+                    config=SimpleNamespace(feature_flags={"skills": True}),
+                )
             )
             with call_context(
                 CallContext(agent_id=agent.id, session_key=None, session=None)
@@ -584,6 +587,20 @@ class TestSkillsCRUDAndAttachments:
                     await read_skill("release-checklist", "../secret.txt")
                 with pytest.raises(ValueError, match="not attached"):
                     await read_skill("nonexistent-skill")
+
+            # With the `skills` flag off, only the template's skill is served.
+            init_operations_protocol(
+                SimpleNamespace(  # type: ignore[arg-type]
+                    session_factory=session_factory,
+                    config=SimpleNamespace(feature_flags={}),
+                )
+            )
+            with call_context(
+                CallContext(agent_id=agent.id, session_key=None, session=None)
+            ):
+                assert "# Built-in" in (await read_skill("builtin-guide"))["content"]
+                with pytest.raises(ValueError, match="not attached"):
+                    await read_skill("release-checklist")
 
     async def test_binary_file_rejected_and_concurrent_blob_delete_preserved(
         self, session_factory: async_sessionmaker[AsyncSession]
