@@ -506,6 +506,10 @@ class AddressingResolver:
                 ),
                 owner_user_id=agent.owner_id,
             )
+        elif principal.kind == "platform" and relay_failure_about(content) == agent.id:
+            # Switch telling the agent its own message went undelivered asks
+            # nothing of it on anyone's authority, so no policy is in the way.
+            allowed = True
         elif policy.is_open() and principal.kind != "platform":
             allowed = True
         else:

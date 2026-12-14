@@ -25,6 +25,7 @@ from switch_core.organization_directory import (
 )
 from switch_core.outbound import OutboundHostUnresolved, OutboundURLRefused
 from switch_core.workos_directory import (
+    REMOVED_FROM_ORGANIZATION,
     EventCursorRejected,
     WorkOSDirectory,
     WorkOSRefused,
@@ -1207,3 +1208,86 @@ class TestCountingOtherOrgAdmins:
             )
             is None
         )
+
+
+class TestJoiningByLink:
+    """Only memberships of the linked organization count when redeeming an
+    organization invite link, whatever other organizations WorkOS lists."""
+
+    @staticmethod
+    def _handler(
+        joiner_memberships: list[dict[str, object]],
+        created: list[dict[str, object]],
+    ):
+        def handler(request: httpx.Request) -> httpx.Response:
+            assert request.url.path == "/user_management/organization_memberships"
+            if request.method == "POST":
+                body = json.loads(request.content)
+                created.append(body)
+                return httpx.Response(201, json={"id": "om_new", **body})
+            if request.url.params["user_id"] == "user_maker":
+                return httpx.Response(
+                    200,
+                    json={
+                        "data": [
+                            {
+                                "id": "om_maker",
+                                "organization_id": "org_a",
+                                "role": {"slug": "org_admin"},
+                                "status": "active",
+                            }
+                        ]
+                    },
+                )
+            return httpx.Response(200, json={"data": joiner_memberships})
+
+        return handler
+
+    @pytest.mark.parametrize("other_status", ["active", "inactive", "pending"])
+    async def test_a_membership_of_another_organization_listed_is_ignored(
+        self, other_status: str
+    ) -> None:
+        created: list[dict[str, object]] = []
+        directory = _directory(
+            self._handler(
+                [
+                    {
+                        "id": "om_b",
+                        "organization_id": "org_b",
+                        "role": {"slug": "viewer"},
+                        "status": other_status,
+                    }
+                ],
+                created,
+            )
+        )
+
+        await directory.join_by_link(LINKED, "user_bea", "user_maker")  # type: ignore[arg-type]
+
+        assert created == [
+            {
+                "user_id": "user_bea",
+                "organization_id": "org_a",
+                "role_slug": "viewer",
+            }
+        ]
+
+    async def test_an_inactive_membership_of_the_organization_is_refused(self) -> None:
+        created: list[dict[str, object]] = []
+        directory = _directory(
+            self._handler(
+                [
+                    {
+                        "id": "om_a",
+                        "organization_id": "org_a",
+                        "role": {"slug": "viewer"},
+                        "status": "inactive",
+                    }
+                ],
+                created,
+            )
+        )
+
+        with pytest.raises(DirectoryRefusal, match=REMOVED_FROM_ORGANIZATION):
+            await directory.join_by_link(LINKED, "user_bea", "user_maker")  # type: ignore[arg-type]
+        assert created == []

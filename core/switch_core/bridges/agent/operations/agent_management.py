@@ -169,7 +169,7 @@ async def management_permission() -> Permitted | str:
                 f"Agent {agent.name}'s owner no longer exists, so it cannot "
                 "manage agents."
             )
-    tenant_id = require_tenant_id()
+    tenant_id = current_tenant_id() or agent.tenant_id or require_tenant_id()
     if not _workspace_allowed(tenant_id):
         return WORKSPACE_NOT_ENABLED_MESSAGE
     return Permitted(tenant_id=tenant_id, owner=owner)
