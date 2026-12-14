@@ -413,6 +413,11 @@ def _compose_and_verify_frontmatter(
     _check_frontmatter_bounds(raw_header)
     limits = get_skill_limits()
     try:
+        for event in yaml.parse(raw_header, Loader=_YAML_LOADER):
+            if isinstance(event, yaml.AliasEvent) or getattr(event, "anchor", None):
+                raise ValueError(
+                    "SKILL.md frontmatter cannot use YAML anchors or aliases"
+                )
         node = yaml.compose(raw_header, Loader=_YAML_LOADER)
     except (yaml.YAMLError, RecursionError) as exc:
         raise ValueError(f"Invalid YAML frontmatter in SKILL.md: {exc}") from exc
@@ -429,6 +434,7 @@ def _compose_and_verify_frontmatter(
 
     scalars: dict[str, str] = {}
     seen_keys: set[str] = set()
+    visited: set[int] = set()
     stack: list[tuple[yaml.Node, int]] = [(node, 1)]
     while stack:
         current, cur_depth = stack.pop()
@@ -437,6 +443,10 @@ def _compose_and_verify_frontmatter(
                 f"SKILL.md frontmatter nesting is too deep "
                 f"(maximum {limits.max_frontmatter_depth} levels)"
             )
+        node_id = id(current)
+        if node_id in visited:
+            continue
+        visited.add(node_id)
         if isinstance(current, yaml.MappingNode):
             for key_node, val_node in current.value:
                 if current is node:

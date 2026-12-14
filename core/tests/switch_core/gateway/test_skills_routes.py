@@ -1586,3 +1586,118 @@ class TestSkillsPhase2RealApp:
             SkillLimits(max_total_bytes=4 * 1024 * 1024).validate(
                 request_max_bytes=4 * 1024 * 1024
             )
+
+    async def test_yaml_anchor_and_alias_bombs_rejected_fast_through_routes(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        import time
+
+        def _make_alias_bomb(levels: int, fanout: int) -> str:
+            lines = ["---", "name: bomb-skill", "description: test", "a0: &a0 x"]
+            for i in range(1, levels + 1):
+                refs = ", ".join(f"*a{i - 1}" for _ in range(fanout))
+                lines.append(f"a{i}: &a{i} [{refs}]")
+            lines.extend(["---", "", "# Body", ""])
+            return "\n".join(lines)
+
+        shapes = [
+            ("small-273b", _make_alias_bomb(6, 6)),
+            ("medium-337b", _make_alias_bomb(8, 6)),
+            ("large-1800b", _make_alias_bomb(15, 20)),
+        ]
+
+        async with session_factory() as session:
+            alice = await add_user(session, name="alice-alias")
+            agent = await add_agent(session, name="alias-bot", owner_id=alice.id)
+            await session.commit()
+
+        async with _gateway_client(session_factory, user_ref=[alice]) as client:
+            # Legitimate skill with & and * inside a quoted string still succeeds.
+            r_ok = await client.post(
+                "/gateway/skills",
+                json={
+                    "slug": "normal-ampersand",
+                    "description": "use &foo and *bar",
+                    "content": '---\nname: normal-ampersand\ndescription: "use &foo and *bar"\n---\n\n# OK\n',
+                },
+            )
+            assert r_ok.status_code == 201, r_ok.text
+            skill_id = r_ok.json()["id"]
+
+            for label, payload in shapes:
+                t0 = time.perf_counter()
+                r_create = await client.post(
+                    "/gateway/skills",
+                    json={"slug": "bomb-skill", "content": payload},
+                )
+                elapsed_create = time.perf_counter() - t0
+                assert r_create.status_code == 422, (label, r_create.text)
+                assert "anchors or aliases" in r_create.text
+                assert elapsed_create < 1.0, (label, elapsed_create)
+
+                t0 = time.perf_counter()
+                r_patch = await client.patch(
+                    f"/gateway/skills/{skill_id}",
+                    json={"content": payload},
+                )
+                elapsed_patch = time.perf_counter() - t0
+                assert r_patch.status_code == 422, (label, r_patch.text)
+                assert "anchors or aliases" in r_patch.text
+                assert elapsed_patch < 1.0, (label, elapsed_patch)
+
+            # Import preview route also rejects alias bomb fast.
+            bomb_zip = _zip_bytes([("SKILL.md", shapes[1][1])])
+            t0 = time.perf_counter()
+            r_imp = await client.post(
+                "/gateway/skills/import",
+                files={"file": ("bomb.zip", bomb_zip, "application/zip")},
+            )
+            assert r_imp.status_code == 422, r_imp.text
+            assert "anchors or aliases" in r_imp.text
+            assert (time.perf_counter() - t0) < 1.0
+
+        # Legacy DB row with alias bomb does not stall cold list, detail, or read_skill.
+        async with session_factory() as session:
+            legacy_row = Skill(
+                slug="legacy-alias-bomb",
+                title="Legacy Alias Bomb",
+                description="legacy",
+                owner_id=alice.id,
+            )
+            legacy = await _SKILL_STORE.create_with_files(
+                session,
+                legacy_row,
+                content=shapes[1][1],
+                files={},
+            )
+            await session.commit()
+            await attach_skill_to_agent(
+                agent.id,
+                legacy.skill.id,
+                alice,
+                session,
+                _AGENT_STORE,
+                _SKILL_STORE,
+            )
+
+        async with _gateway_client(session_factory, user_ref=[alice]) as client:
+            t0 = time.perf_counter()
+            r_list = await client.get("/gateway/skills")
+            assert r_list.status_code == 200
+            assert (time.perf_counter() - t0) < 1.0
+            listed = next(s for s in r_list.json() if s["slug"] == "legacy-alias-bomb")
+            assert listed["delivery_warning"]
+
+        init_operations_protocol(
+            SimpleNamespace(
+                session_factory=session_factory,
+                config=SimpleNamespace(feature_flags={"skills": True}),
+            )  # type: ignore[arg-type]
+        )
+        t0 = time.perf_counter()
+        with call_context(
+            CallContext(agent_id=agent.id, session_key=None, session=None)
+        ):
+            with pytest.raises(ValueError, match="not attached"):
+                await read_skill("legacy-alias-bomb")
+        assert (time.perf_counter() - t0) < 1.0
