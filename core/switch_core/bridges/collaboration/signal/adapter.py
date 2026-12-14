@@ -647,7 +647,7 @@ class SignalAdapter(PlatformAdapter):
         for typing in self._typing.values():
             if typing.task is not None:
                 typing.task.cancel()
-        for task in [self._listener, *self._tasks]:
+        for task in [self._listener, self._position_task, *self._tasks]:
             if task is not None:
                 with contextlib.suppress(asyncio.CancelledError, Exception):
                     await task
@@ -883,13 +883,24 @@ class SignalAdapter(PlatformAdapter):
             self._position_task = asyncio.create_task(self._save_position_after(wait))
 
     async def _save_position_after(self, wait: float) -> None:
+        """Save the position after `wait`, and again, `position_save_seconds`
+        apart, for as long as it moved on while the last save was under way:
+        an event noted then found this task running and started no other."""
         await asyncio.sleep(wait)
-        await self._save_position()
+        while self._position_unsaved():
+            await self._save_position()
+            if self._position_unsaved():
+                await asyncio.sleep(self.position_save_seconds)
+
+    def _position_unsaved(self) -> bool:
+        return (
+            self._last_event_id != self._saved_event_id
+            and self._holds is not None
+            and self.still_holds()
+        )
 
     async def _save_position(self) -> None:
-        if self._last_event_id == self._saved_event_id:
-            return
-        if self._holds is None or not self.still_holds():
+        if not self._position_unsaved():
             return
         position = self._last_event_id
         try:
@@ -901,9 +912,7 @@ class SignalAdapter(PlatformAdapter):
         self._saved_at = time.monotonic()
 
     async def _save_state(self, **changes: object) -> None:
-        state = dict(self.adapter_state)
-        state.update(changes)
-        await self.save_adapter_state(state)
+        await self.update_adapter_state(changes)
 
     # ── Events ───────────────────────────────────────────────────────────────
 

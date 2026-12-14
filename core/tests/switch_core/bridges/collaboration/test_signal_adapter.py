@@ -146,6 +146,32 @@ def recorder(into: list[Any]) -> Callable[[Any], Awaitable[None]]:
     return record
 
 
+@dataclass
+class SlowStore:
+    """A persister whose first save waits for `opened`, as a slow database
+    would; each save is recorded as it lands."""
+
+    landed: list[dict[str, object]] = field(default_factory=list)
+    entered: asyncio.Event = field(default_factory=asyncio.Event)
+    opened: asyncio.Event = field(default_factory=asyncio.Event)
+    calls: int = 0
+    in_flight: int = 0
+    most_in_flight: int = 0
+
+    async def __call__(self, state: dict[str, object]) -> None:
+        self.calls += 1
+        first = self.calls == 1
+        self.in_flight += 1
+        self.most_in_flight = max(self.most_in_flight, self.in_flight)
+        try:
+            if first:
+                self.entered.set()
+                await self.opened.wait()
+            self.landed.append(state)
+        finally:
+            self.in_flight -= 1
+
+
 async def connect(
     fake: FakeSignalCli,
     *,
@@ -761,6 +787,68 @@ class TestStream:
         await asyncio.sleep(0.05)
         await b.adapter.stop()
         assert len(b.saved) == before
+
+    async def test_a_position_save_under_way_cannot_undo_the_confirmation(
+        self, running: Open, fake: FakeSignalCli
+    ) -> None:
+        b = await running(state={})
+        confirmation = b.adapter.adapter_state["confirmation"]
+        assert isinstance(confirmation, dict)
+        store = SlowStore()
+        b.adapter.set_adapter_state_persister(store)
+        fake.deliver(ACCOUNT, fake.message(ALICE, "while unconfirmed"))
+        await asyncio.wait_for(store.entered.wait(), 2.0)
+        fake.deliver(ACCOUNT, fake.note_to_self(ACCOUNT, confirmation["code"]))
+        await asyncio.sleep(0.05)
+
+        store.opened.set()
+        await until(lambda: b.adapter._confirmed)
+        await until(
+            lambda: (
+                store.landed
+                and store.landed[-1].get("last_event_id") == b.adapter._last_event_id
+            )
+        )
+
+        assert store.most_in_flight == 1
+        confirmed = [
+            bool(state["confirmation"]["confirmed_at"])  # type: ignore[index]
+            for state in store.landed
+        ]
+        assert confirmed[-1] and confirmed == sorted(confirmed)
+        assert dict(b.adapter.adapter_state) == store.landed[-1]
+
+    async def test_a_position_noted_during_a_save_is_saved_after_it(
+        self, running: Open, fake: FakeSignalCli
+    ) -> None:
+        b = await running()
+        store = SlowStore()
+        b.adapter.set_adapter_state_persister(store)
+        fake.deliver(ACCOUNT, fake.message(ALICE, "one"))
+        await asyncio.wait_for(store.entered.wait(), 2.0)
+        fake.deliver(ACCOUNT, fake.message(ALICE, "two"))
+        await until(lambda: len(b.messages) == 2)
+        last = b.adapter._last_event_id
+
+        store.opened.set()
+
+        await until(
+            lambda: store.landed and store.landed[-1].get("last_event_id") == last
+        )
+
+    async def test_a_state_the_persister_refused_is_not_kept(
+        self, running: Open
+    ) -> None:
+        b = await running()
+        before = dict(b.adapter.adapter_state)
+
+        async def refuse(state: dict[str, object]) -> None:
+            raise RuntimeError("this process no longer holds the bridge")
+
+        b.adapter.set_adapter_state_persister(refuse)
+        with pytest.raises(RuntimeError, match="no longer holds"):
+            await b.adapter.update_adapter_state({"disappearing_told": [ALICE]})
+        assert dict(b.adapter.adapter_state) == before
 
     async def test_an_unreachable_daemon_is_retried(
         self, running: Open, fake: FakeSignalCli
