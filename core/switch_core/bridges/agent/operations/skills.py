@@ -39,7 +39,6 @@ from switch_core.db.stores.agent_definition_store import AgentDefinitionStore
 from switch_core.db.stores.agent_store import AgentStore
 from switch_core.db.stores.skill_store import SKILL_MAIN_PATH, SkillStore
 from switch_core.feature_flags import skills_enabled
-from switch_core.management.schemas import supports_isolated_skills
 from switch_core.skill_validation import (
     extract_frontmatter_description,
     log_unrenderable_skill_once,
@@ -64,6 +63,7 @@ from switch_core.skills_service import (
 #: `attach_skill`, `detach_skill`). Enabled only when the `skills` feature flag
 #: is on; `read_skill` stays always registered for built-in template skills.
 SKILL_LIBRARY_OPERATIONS = "skills"
+_ISOLATED_SKILLS_FEATURE = "skills.isolated"
 
 _SKILL_STORE = SkillStore()
 _AGENT_STORE = AgentStore()
@@ -234,7 +234,10 @@ async def _controller_needs_update_warning(
     ).one_or_none()
     if row is None or row[0] is None:
         return None
-    if supports_isolated_skills(row[1]):
+    controller = row[1]
+    if controller is not None and _ISOLATED_SKILLS_FEATURE in (
+        controller.features or []
+    ):
         return None
     return (
         "Attached, but this agent's machine needs a Switch Console update "
