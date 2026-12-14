@@ -3943,8 +3943,12 @@ class DiscordAdapter(PlatformAdapter):
         life of the turn and refused every time, so it is reported once and
         the turn goes on without the mark.
         """
-        _, message_id = self._parse_message_ref(message_ref)
-        if not message_id:
+        # Only a `channel:message` pair of ids names a Discord message. A
+        # button press is relayed under a reference of its own
+        # (`<card>#press:<button>:<sender>`) with no message behind it; raising
+        # on one would have the publisher retry it for good.
+        location_id, message_id = self._parse_message_ref(message_ref)
+        if not (location_id.isdigit() and message_id.isdigit()):
             logger.warning(
                 "Cannot mark %s: not a Discord message reference.",
                 message_ref,
