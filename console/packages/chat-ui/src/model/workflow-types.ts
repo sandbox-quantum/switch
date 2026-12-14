@@ -127,6 +127,7 @@ export interface WorkflowRoomView {
   channel_type?: string | null;
   message_count: number;
   agent_count?: number;
+  agent_ids?: string[];
   agent_names?: string[];
   granted_connectors?: string[];
 }

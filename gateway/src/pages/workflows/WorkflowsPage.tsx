@@ -129,6 +129,7 @@ export default function WorkflowsPage() {
 
   const [workflows, setWorkflows] = useState<WorkflowSummaryView[]>([]);
   const [listTab, setListTab] = useState<"active" | "drafts" | "archived">("active");
+  const [confirmPermanentDeleteId, setConfirmPermanentDeleteId] = useState<string | null>(null);
   const [starters, setStarters] = useState<readonly WorkflowStarter[]>(WORKFLOW_STARTERS);
   const [active, setActive] = useState<WorkflowDetailView | null>(null);
   const [loading, setLoading] = useState(true);
@@ -586,6 +587,7 @@ export default function WorkflowsPage() {
     if (busy) return;
     setBusy(true);
     setError(null);
+    setConfirmPermanentDeleteId(null);
     try {
       const restored = await restoreWorkflow(wfId);
       await refreshList();
@@ -598,6 +600,26 @@ export default function WorkflowsPage() {
       showToast({ message: `Restored "${restored.title}" as a draft` });
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not restore workflow.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handlePermanentDelete = async (wf: { id: string; title: string }) => {
+    if (busy) return;
+    setBusy(true);
+    setError(null);
+    setConfirmPermanentDeleteId(null);
+    try {
+      await archiveWorkflow(wf.id, true);
+      if (active?.id === wf.id) {
+        setActive(null);
+        navigate("/workflows");
+      }
+      await refreshList();
+      showToast({ message: `Permanently deleted "${wf.title}"` });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not permanently delete workflow.");
     } finally {
       setBusy(false);
     }
@@ -1359,7 +1381,7 @@ export default function WorkflowsPage() {
                                   onClick={(e) => {
                                     e.stopPropagation();
                                     if (room.room_id) {
-                                      navigate(`/chats/${room.room_id}`);
+                                      navigate(`/chats/rooms/${room.room_id}`);
                                     }
                                   }}
                                   style={{
@@ -1405,14 +1427,58 @@ export default function WorkflowsPage() {
                           }}
                         >
                           {isWfArchived ? (
-                            <button
-                              type="button"
-                              disabled={busy}
-                              onClick={() => void handleRestoreArchived(wf.id, false)}
-                              style={{ ...solidBtnStyle, height: 28, padding: "0 12px" }}
-                            >
-                              Restore
-                            </button>
+                            confirmPermanentDeleteId === wf.id ? (
+                              <>
+                                <button
+                                  type="button"
+                                  disabled={busy}
+                                  onClick={() => setConfirmPermanentDeleteId(null)}
+                                  style={{ ...quietBtnStyle, height: 28, padding: "0 10px" }}
+                                >
+                                  Cancel
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={busy}
+                                  onClick={() => void handlePermanentDelete(wf)}
+                                  style={{
+                                    ...solidBtnStyle,
+                                    height: 28,
+                                    padding: "0 12px",
+                                    background: "var(--sw-destructive, #dc2626)",
+                                    color: "#ffffff",
+                                  }}
+                                >
+                                  Confirm delete
+                                </button>
+                              </>
+                            ) : (
+                              <>
+                                <button
+                                  type="button"
+                                  disabled={busy}
+                                  onClick={() => void handleRestoreArchived(wf.id, false)}
+                                  style={{ ...solidBtnStyle, height: 28, padding: "0 12px" }}
+                                >
+                                  Restore
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={busy}
+                                  aria-label={`Delete ${wf.title} permanently`}
+                                  title="Delete permanently"
+                                  onClick={() => setConfirmPermanentDeleteId(wf.id)}
+                                  style={{
+                                    ...quietBtnStyle,
+                                    height: 28,
+                                    padding: "0 10px",
+                                    color: "var(--sw-destructive, #dc2626)",
+                                  }}
+                                >
+                                  <Trash2 size={12} aria-hidden /> Delete
+                                </button>
+                              </>
+                            )
                           ) : (
                             <>
                               <button
@@ -2072,7 +2138,7 @@ export default function WorkflowsPage() {
             {active.rooms[0]?.room_id && (
               <button
                 type="button"
-                onClick={() => navigate(`/chats/${active.rooms[0].room_id}`)}
+                onClick={() => navigate(`/chats/rooms/${active.rooms[0].room_id}`)}
                 style={quietBtnStyle}
               >
                 Open Live Room →
@@ -2357,6 +2423,30 @@ export default function WorkflowsPage() {
                 </div>
               )}
 
+              {!isArchived &&
+                active.source_template_id === "custom-prompt" &&
+                active.revision === 1 &&
+                active.title === "New Workflow" && (
+                  <div
+                    role="status"
+                    style={{
+                      marginBottom: 14,
+                      padding: "11px 14px",
+                      borderRadius: 12,
+                      border: "1px solid var(--sw-border)",
+                      background: "var(--sw-muted)",
+                      fontSize: 12.5,
+                      lineHeight: 1.5,
+                    }}
+                  >
+                    <strong>Shaping your workflow from your requirements.</strong>{" "}
+                    <span style={{ opacity: 0.75 }}>
+                      Switch Buddy on the right will update this board with rooms, agents, and
+                      access as you align — or edit this blank board directly.
+                    </span>
+                  </div>
+                )}
+
               <WorkflowBoard
                 spec={active.spec}
                 connectors={active.connectors}
@@ -2366,7 +2456,15 @@ export default function WorkflowsPage() {
                 onSetConnectorTier={isArchived ? undefined : handleSetConnectorTier}
                 onRemoveConnector={isArchived ? undefined : handleRemoveConnector}
                 onConnectService={(slug) => navigate(`/connectors/${slug}`)}
-                onManageRoomAgents={() => navigate("/agents")}
+                onManageRoomAgents={(roomKey) => {
+                  const roomView = active.rooms.find((r) => r.key === roomKey);
+                  const firstAgentId = roomView?.agent_ids?.[0];
+                  if (firstAgentId) {
+                    navigate(`/chats/agents/${encodeURIComponent(firstAgentId)}?section=connectors`);
+                  } else {
+                    navigate("/agents");
+                  }
+                }}
                 loadConnectorResources={listConnectorResources}
                 onUpdateRoom={isArchived ? undefined : handleUpdateRoom}
                 onRemoveRoom={isArchived ? undefined : handleRemoveRoom}

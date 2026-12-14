@@ -98,8 +98,12 @@ export async function patchWorkflow(
   return parseOrThrow<WorkflowDetailView>(res);
 }
 
-export async function archiveWorkflow(workflowId: string): Promise<WorkflowSummaryView> {
-  const res = await gatewayFetch(`${BASE}/${encodeURIComponent(workflowId)}`, {
+export async function archiveWorkflow(
+  workflowId: string,
+  permanent = false,
+): Promise<WorkflowSummaryView> {
+  const qs = permanent ? "?permanent=true" : "";
+  const res = await gatewayFetch(`${BASE}/${encodeURIComponent(workflowId)}${qs}`, {
     method: "DELETE",
   });
   return parseOrThrow<WorkflowSummaryView>(res);

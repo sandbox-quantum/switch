@@ -933,4 +933,127 @@ describe("WorkflowsPage (Spotlight Canvas)", () => {
       });
     });
   });
+
+  it("opens connector popover from the Access row pill and allows adding a new connector via + Connector", async () => {
+    const detail = makeDetail();
+    let addedService: string | null = null;
+
+    fetchMock.mockImplementation(async (input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = init?.method ?? "GET";
+      if (url === "/gateway/workflows/starters" && method === "GET") return jsonResponse(API_STARTERS);
+      if ((url === "/gateway/workflows?include_archived=true" || url === "/gateway/workflows") && method === "GET") {
+        return jsonResponse([makeSummary(detail)]);
+      }
+      if (url === "/gateway/workflows/wf-1" && method === "GET") return jsonResponse(detail);
+      if (url.startsWith("/gateway/workflows/connectors/") && method === "GET") {
+        return jsonResponse({ service: "pagerduty", resource_kind: "account", items: [] });
+      }
+      if (url === "/gateway/workflows/wf-1/rooms/triage/connectors/linear" && method === "PUT") {
+        addedService = "linear";
+        return jsonResponse(detail);
+      }
+      throw new Error(`Unexpected fetch: ${method} ${url}`);
+    });
+
+    renderWorkflows("/workflows/wf-1");
+
+    // Clicking the Access row pill opens the exact same popover as the corner orb.
+    const accessPill = await screen.findByRole("button", { name: /pagerduty: read/i });
+    fireEvent.click(accessPill);
+    expect(await screen.findByRole("dialog", { name: /PagerDuty access settings/i })).toBeTruthy();
+
+    // Clicking + Connector lets you attach a new connector directly from the Board.
+    const addConnBtn = screen.getByRole("button", { name: /^Connector$/i });
+    fireEvent.click(addConnBtn);
+    const picker = await screen.findByRole("dialog", { name: /Add connector to room/i });
+    fireEvent.click(within(picker).getByRole("button", { name: /Linear/i }));
+
+    await waitFor(() => {
+      expect(addedService).toBe("linear");
+    });
+  });
+
+  it("starts a clean blank New Workflow canvas when typing a custom prompt containing 'program'", async () => {
+    let createdPayload: { spec: { title: string; rooms: { name: string; connectors: unknown[] }[] } } | null = null;
+
+    fetchMock.mockImplementation(async (input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = init?.method ?? "GET";
+      if (url === "/gateway/workflows/starters" && method === "GET") return jsonResponse(API_STARTERS);
+      if ((url === "/gateway/workflows?include_archived=true" || url === "/gateway/workflows") && method === "GET") {
+        return jsonResponse([]);
+      }
+      if (url === "/gateway/workflows" && method === "POST") {
+        createdPayload = JSON.parse(String(init?.body ?? "{}"));
+        return jsonResponse(
+          makeDetail({
+            id: "wf-custom",
+            title: "New Workflow",
+            source_template_id: "custom-prompt",
+            spec: {
+              ...WORKFLOW_STARTERS[2].spec,
+              title: "New Workflow",
+            },
+            connectors: [],
+          }),
+          201,
+        );
+      }
+      throw new Error(`Unexpected fetch: ${method} ${url}`);
+    });
+
+    renderWorkflows("/workflows");
+
+    const input = await screen.findByPlaceholderText(/escalate SEV-1/i);
+    fireEvent.change(input, {
+      target: { value: "I am a technical program manager organizing weekly status digests." },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /Start workflow draft/i }));
+
+    await waitFor(() => {
+      expect(createdPayload).not.toBeNull();
+    });
+    expect(createdPayload!.spec.title).toBe("New Workflow");
+    expect(createdPayload!.spec.rooms[0].name).toBe("#workflow-room");
+    expect(createdPayload!.spec.rooms[0].connectors).toEqual([]);
+    expect(await screen.findByText(/Shaping your workflow from your requirements\./i)).toBeTruthy();
+  });
+
+  it("permanently deletes an archived workflow after inline confirmation", async () => {
+    const archivedDraft = makeDetail({
+      id: "wf-arch-del",
+      title: "Retired Draft",
+      lifecycle: "archived",
+      parent_workflow_id: null,
+    });
+    let deletedPermanently = false;
+
+    fetchMock.mockImplementation(async (input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = init?.method ?? "GET";
+      if (url === "/gateway/workflows/starters" && method === "GET") return jsonResponse(API_STARTERS);
+      if ((url === "/gateway/workflows?include_archived=true" || url === "/gateway/workflows") && method === "GET") {
+        return jsonResponse(deletedPermanently ? [] : [makeSummary(archivedDraft)]);
+      }
+      if (url === "/gateway/workflows/wf-arch-del?permanent=true" && method === "DELETE") {
+        deletedPermanently = true;
+        return jsonResponse(makeSummary(archivedDraft));
+      }
+      throw new Error(`Unexpected fetch: ${method} ${url}`);
+    });
+
+    renderWorkflows("/workflows");
+
+    const archivedTab = await screen.findByRole("tab", { name: /Archived \(1\)/i });
+    fireEvent.click(archivedTab);
+    expect(await screen.findByText("Retired Draft")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: /Delete Retired Draft permanently/i }));
+    fireEvent.click(await screen.findByRole("button", { name: /Confirm delete/i }));
+
+    await waitFor(() => {
+      expect(deletedPermanently).toBe(true);
+    });
+  });
 });

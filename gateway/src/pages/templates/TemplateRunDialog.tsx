@@ -18,6 +18,7 @@ import { useNavigate } from "react-router";
 import { createTemplatesClient } from "@switch-console/chat-ui/client/templates-client";
 import { gatewayFetch } from "../../data/gatewayFetch";
 import { fetchTemplateContent } from "../../data/api";
+import { importWorkflowYaml } from "../../data/workflowsApi";
 import { useBridges } from "../../data/hooks";
 
 const templatesClient = createTemplatesClient({
@@ -122,6 +123,24 @@ export default function TemplateRunDialog({
   const booleanValue = (param: ParamDef): boolean =>
     typeof inputs[param.name] === "boolean" ? (inputs[param.name] as boolean) : param.default === "true";
 
+  const isWorkflowTemplate = templateContent.includes("# switch-workflow-spec-v1:");
+
+  const handleOpenInWorkflowStudio = async () => {
+    if (!templateContent) return;
+    setRunning(true);
+    setError(null);
+    try {
+      const created = await importWorkflowYaml(templateContent);
+      onClose();
+      navigate(`/workflows/${encodeURIComponent(created.id)}`);
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : "Could not open template in Workflow Studio",
+      );
+      setRunning(false);
+    }
+  };
+
   const handleRun = async () => {
     const trimmedInputs: Record<string, string | boolean> = {};
     for (const [key, value] of Object.entries(inputs)) {
@@ -178,6 +197,25 @@ export default function TemplateRunDialog({
           </Stack>
         ) : (
           <>
+            {isWorkflowTemplate && (
+              <Alert
+                severity="info"
+                sx={{ mb: 2, alignItems: "center" }}
+                action={
+                  <Button
+                    color="inherit"
+                    size="small"
+                    variant="outlined"
+                    disabled={running}
+                    onClick={() => void handleOpenInWorkflowStudio()}
+                  >
+                    Open in Workflow Studio →
+                  </Button>
+                }
+              >
+                This is a Switch Workflow template — open it in Workflow Studio to test in Sandbox and pick connectors before going live.
+              </Alert>
+            )}
             {error && (
               <Alert severity="error" sx={{ mb: 2 }}>
                 {error}

@@ -22,6 +22,8 @@ export interface ConnectorLogoOrbProps {
   status?: ConnectorStatusView;
   isSandbox?: boolean;
   disabled?: boolean;
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
   /** Optional renderer for the real vendor logo mark (e.g. Gateway's BrandTile). */
   renderLogo?: (service: string, size: number) => ReactNode;
   onChangeTier?: (tier: ConnectorTier) => void;
@@ -87,6 +89,8 @@ export function ConnectorLogoOrb({
   status,
   isSandbox = true,
   disabled = false,
+  open: controlledOpen,
+  onOpenChange,
   renderLogo,
   onChangeTier,
   onChangeScope,
@@ -95,7 +99,15 @@ export function ConnectorLogoOrb({
   onManageAgent,
   loadResources,
 }: ConnectorLogoOrbProps) {
-  const [open, setOpen] = useState(false);
+  const [uncontrolledOpen, setUncontrolledOpen] = useState(false);
+  const open = controlledOpen ?? uncontrolledOpen;
+  const setOpen = (next: boolean | ((prev: boolean) => boolean)) => {
+    const resolved = typeof next === "function" ? next(open) : next;
+    if (controlledOpen === undefined) {
+      setUncontrolledOpen(resolved);
+    }
+    onOpenChange?.(resolved);
+  };
   const [scopeExpanded, setScopeExpanded] = useState(false);
   const [scopeSearch, setScopeSearch] = useState("");
   const [selectedItems, setSelectedItems] = useState<string[]>(() => parseScopeList(scope));

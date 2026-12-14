@@ -71,12 +71,24 @@ function writeStoredBuddyRoomId(workflowId: string, roomId: string | null): void
 }
 
 function buildBuddyPrompt(workflow: WorkflowDetailView, userText: string): string {
-  return [
+  const isFreshBlank =
+    workflow.source_template_id === "custom-prompt" ||
+    workflow.title === "New Workflow" ||
+    workflow.title === "Untitled Workflow";
+  const lines = [
     `I am designing Switch workflow "${workflow.title}" (workflow_id: ${workflow.id}, lifecycle: ${workflow.lifecycle}, revision: ${workflow.revision}).`,
     `You have the Switch workflow MCP tools: workflow_get (which also returns recent sandbox_conversations), workflow_update_spec, workflow_set_connector, workflow_inject_sandbox_event, workflow_sweep_sandbox, and workflow_promote.`,
+  ];
+  if (isFreshBlank) {
+    lines.push(
+      `This started from a blank custom canvas (placeholder title "${workflow.title}" and room "#workflow-room"). When updating the draft via workflow_update_spec, replace placeholder names with a crisp 2-5 word workflow title and real rooms, agents, triggers, skills, and connectors matching my requirements.`,
+    );
+  }
+  lines.push(
     `Please inspect this workflow with workflow_get and help with my request directly so the live board updates:`,
     userText,
-  ].join("\n\n");
+  );
+  return lines.join("\n\n");
 }
 
 function buildSelfCheckPrompt(workflow: WorkflowDetailView): string {

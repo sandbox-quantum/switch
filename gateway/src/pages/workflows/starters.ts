@@ -258,20 +258,10 @@ handoffs: []
 
 export function buildSpecFromPrompt(prompt: string): WorkflowSpec {
   const clean = prompt.trim();
-  const title = clean.length > 52 ? `${clean.slice(0, 49)}...` : clean || "Custom Workflow";
-  const lower = clean.toLowerCase();
-  const wantsIncident =
-    lower.includes("incident") || lower.includes("pagerduty") || lower.includes("alert");
-  if (wantsIncident) {
-    return { ...WORKFLOW_STARTERS[0].spec, title };
-  }
-  const wantsPr = lower.includes("pr") || lower.includes("pull request") || lower.includes("github");
-  if (wantsPr) {
-    return { ...WORKFLOW_STARTERS[1].spec, title };
-  }
   return {
     ...WORKFLOW_STARTERS[2].spec,
-    title,
+    title: "New Workflow",
+    description: clean,
     rooms: [
       {
         ...WORKFLOW_STARTERS[2].spec.rooms[0],

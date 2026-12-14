@@ -27,7 +27,7 @@ from switch_core.gateway.auth import (
     get_tenant_is_admin,
 )
 from switch_core.gateway.dependencies import get_protocol, get_session
-from switch_core.management.dependencies import get_management
+from switch_core.management.dependencies import get_management, get_management_optional
 from switch_core.management.service import ManagementService
 from switch_core.workflows.compiler import parse_imported_workflow_yaml
 from switch_core.workflows.models import (
@@ -61,13 +61,22 @@ def get_optional_service_broker(request: Request) -> ServiceBroker | None:
 
 
 def get_optional_management(request: Request) -> ManagementService | None:
-    mgmt = getattr(request.app.state, "management", None)
-    return mgmt if isinstance(mgmt, ManagementService) else None
+    mgmt = get_management_optional()
+    if isinstance(mgmt, ManagementService):
+        return mgmt
+    fallback = getattr(request.app.state, "management", None)
+    return fallback if isinstance(fallback, ManagementService) else None
 
 
 def get_optional_protocol(request: Request) -> AgentCore | None:
-    proto = getattr(request.app.state, "protocol", None)
-    return proto if isinstance(proto, AgentCore) else None
+    try:
+        proto = get_protocol()
+        if isinstance(proto, AgentCore):
+            return proto
+    except KeyError:
+        pass
+    fallback = getattr(request.app.state, "protocol", None)
+    return fallback if isinstance(fallback, AgentCore) else None
 
 
 def workflow_error_response(_request: Request, exc: Exception) -> JSONResponse:
@@ -283,7 +292,16 @@ async def archive_workflow(
     service: Annotated[WorkflowService, Depends(get_workflow_service)],
     management: Annotated[ManagementService | None, Depends(get_optional_management)],
     protocol: Annotated[AgentCore | None, Depends(get_optional_protocol)],
+    permanent: bool = Query(default=False),
 ) -> WorkflowSummaryView:
+    if permanent:
+        return await service.delete_archived_workflow(
+            session,
+            workflow_id=workflow_id,
+            user=user,
+            management=management,
+            protocol=protocol,
+        )
     return await service.archive_workflow(
         session,
         workflow_id=workflow_id,

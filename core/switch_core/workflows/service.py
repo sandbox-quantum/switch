@@ -1525,6 +1525,58 @@ class WorkflowService:
         self._publish_change(require_tenant_id(), user.id)
         return self._summary_view(refreshed)
 
+    async def delete_archived_workflow(
+        self,
+        session: AsyncSession,
+        *,
+        workflow_id: str,
+        user: User,
+        management: Any = None,
+        protocol: Any = None,
+    ) -> WorkflowSummaryView:
+        """Permanently delete an archived workflow and detach/sweep its sandbox rooms."""
+        draft = await self._require_owned(session, workflow_id, user.id)
+        if draft.lifecycle != "archived":
+            raise WorkflowStateError(
+                "Archive this workflow before deleting it permanently."
+            )
+        summary = self._summary_view(draft)
+
+        # Clean up any lingering sandbox agents first.
+        await self._cleanup_workflow_agents(
+            session,
+            workflow_id=draft.id,
+            user=user,
+            management=management,
+            protocol=protocol,
+            sandbox_only=True,
+        )
+
+        rooms = await self._workflows.list_workflow_rooms(session, draft.id)
+        sandbox_rooms = [r for r in rooms if r.is_sandbox]
+        if sandbox_rooms:
+            await self._sweep_rooms_in_tx(session, sandbox_rooms)
+
+        tenant_id = require_tenant_id()
+        # Detach any rooms or child forks pointing to this workflow before deleting it.
+        await session.execute(
+            update(Room)
+            .where(Room.tenant_id == tenant_id, Room.workflow_id == draft.id)
+            .values(workflow_id=None)
+        )
+        await session.execute(
+            update(WorkflowDraft)
+            .where(
+                WorkflowDraft.tenant_id == tenant_id,
+                WorkflowDraft.parent_workflow_id == draft.id,
+            )
+            .values(parent_workflow_id=None)
+        )
+        await self._workflows.delete(session, draft.id)
+        await session.commit()
+        self._publish_change(tenant_id, user.id)
+        return summary
+
     async def restore_workflow(
         self,
         session: AsyncSession,
@@ -2095,6 +2147,7 @@ class WorkflowService:
                         channel_type=row.channel_type,
                         message_count=counts_by_room.get(row.id, 0),
                         agent_count=len(joined_names),
+                        agent_ids=agent_ids_by_room.get(row.id, []),
                         agent_names=joined_names,
                         granted_connectors=grants_by_room.get(row.id, []),
                     )

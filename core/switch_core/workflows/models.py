@@ -270,6 +270,7 @@ class WorkflowRoomView(BaseModel):
     channel_type: str | None = None
     message_count: int = 0
     agent_count: int = 0
+    agent_ids: list[str] = Field(default_factory=list)
     agent_names: list[str] = Field(default_factory=list)
     granted_connectors: list[str] = Field(default_factory=list)
 

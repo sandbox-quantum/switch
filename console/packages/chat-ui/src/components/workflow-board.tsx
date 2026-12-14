@@ -13,10 +13,19 @@ import { ConnectorLogoOrb } from "./connector-logo-orb";
 import { HandoffPill } from "./handoff-pill";
 
 const PROVIDERS = ["claude", "codex", "antigravity", "gemini"] as const;
+const DEFAULT_CONNECTOR_OPTIONS: readonly { service: string; label: string }[] = [
+  { service: "github", label: "GitHub" },
+  { service: "linear", label: "Linear" },
+  { service: "notion", label: "Notion" },
+  { service: "pagerduty", label: "PagerDuty" },
+  { service: "datadog", label: "Datadog" },
+  { service: "sentry", label: "Sentry" },
+];
 
 export interface WorkflowBoardProps {
   spec: WorkflowSpec;
   connectors?: readonly ConnectorStatusView[];
+  availableConnectors?: readonly { service: string; label?: string }[];
   isSandbox?: boolean;
   activeHandoffKey?: string | null;
   renderConnectorLogo?: (service: string, size: number) => ReactNode;
@@ -171,6 +180,7 @@ function renderSkillOverrideValue(value: unknown): ReactNode {
 export function WorkflowBoard({
   spec,
   connectors = [],
+  availableConnectors,
   isSandbox = true,
   activeHandoffKey = null,
   renderConnectorLogo,
@@ -204,10 +214,15 @@ export function WorkflowBoard({
   } | null>(null);
   const [addingSkillRoom, setAddingSkillRoom] = useState<string | null>(null);
   const [newSkillId, setNewSkillId] = useState("");
+  const [openConnector, setOpenConnector] = useState<{
+    roomKey: string;
+    service: string;
+  } | null>(null);
+  const [addingConnectorRoom, setAddingConnectorRoom] = useState<string | null>(null);
   const boardRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    if (!editingAgent && !editingSkill && !previewDoc) return;
+    if (!editingAgent && !editingSkill && !previewDoc && !addingConnectorRoom) return;
     const onDown = (event: MouseEvent) => {
       const target = event.target as HTMLElement | null;
       if (target?.closest?.('[role="dialog"]')) return;
@@ -216,6 +231,7 @@ export function WorkflowBoard({
       setEditingSkillJson(false);
       setSkillJsonError(null);
       setPreviewDoc(null);
+      setAddingConnectorRoom(null);
     };
     const onKey = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
@@ -224,6 +240,7 @@ export function WorkflowBoard({
         setEditingSkillJson(false);
         setSkillJsonError(null);
         setPreviewDoc(null);
+        setAddingConnectorRoom(null);
       }
     };
     document.addEventListener("mousedown", onDown);
@@ -232,7 +249,12 @@ export function WorkflowBoard({
       document.removeEventListener("mousedown", onDown);
       document.removeEventListener("keydown", onKey);
     };
-  }, [editingAgent, editingSkill, previewDoc]);
+  }, [editingAgent, editingSkill, previewDoc, addingConnectorRoom]);
+
+  const connectorChoices =
+    availableConnectors && availableConnectors.length > 0
+      ? availableConnectors
+      : DEFAULT_CONNECTOR_OPTIONS;
 
   const statusByService = new Map(connectors.map((c) => [c.service, c]));
 
@@ -402,6 +424,15 @@ export function WorkflowBoard({
                       scope={conn.scope}
                       status={statusByService.get(conn.service)}
                       isSandbox={isSandbox}
+                      open={
+                        openConnector?.roomKey === room.key &&
+                        openConnector?.service === conn.service
+                      }
+                      onOpenChange={(nextOpen) => {
+                        setOpenConnector(
+                          nextOpen ? { roomKey: room.key, service: conn.service } : null,
+                        );
+                      }}
                       renderLogo={renderConnectorLogo}
                       onChangeTier={
                         onSetConnectorTier
@@ -992,19 +1023,134 @@ export function WorkflowBoard({
                   <div style={rowStyle}>
                     <span style={rowLabelStyle}>Access</span>
                     <div style={rowValueStyle}>
-                      {room.connectors.length === 0 ? (
+                      {room.connectors.length === 0 && !onSetConnectorTier ? (
                         <span style={{ fontSize: 12.5, opacity: 0.6 }}>No connectors attached</span>
                       ) : (
-                        room.connectors.map((conn) => {
-                          const st = statusByService.get(conn.service);
-                          return (
-                            <span key={conn.service} style={{ ...pillStyle, cursor: "default" }}>
-                              {conn.service}: {conn.tier}
-                              {conn.scope ? ` · ${conn.scope}` : ""}
-                              {st?.dry_run && conn.tier !== "off" ? " · Sample data" : ""}
-                            </span>
-                          );
-                        })
+                        <>
+                          {room.connectors.map((conn) => {
+                            const st = statusByService.get(conn.service);
+                            const isConnOpen =
+                              openConnector?.roomKey === room.key &&
+                              openConnector?.service === conn.service;
+                            return (
+                              <button
+                                key={conn.service}
+                                type="button"
+                                onMouseDown={(e) => e.stopPropagation()}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setOpenConnector(
+                                    isConnOpen
+                                      ? null
+                                      : { roomKey: room.key, service: conn.service },
+                                  );
+                                }}
+                                style={{
+                                  ...pillStyle,
+                                  cursor: "pointer",
+                                  borderColor: isConnOpen
+                                    ? "var(--sw-primary, #0e90bf)"
+                                    : undefined,
+                                }}
+                                title={`Configure ${conn.service} permissions and scope`}
+                              >
+                                <span>
+                                  {conn.service}: {conn.tier}
+                                  {conn.scope ? ` · ${conn.scope}` : ""}
+                                  {st?.dry_run && conn.tier !== "off" ? " · Sample data" : ""}
+                                </span>
+                                <ChevronDown size={11} style={{ opacity: 0.6 }} aria-hidden />
+                              </button>
+                            );
+                          })}
+                          {onSetConnectorTier && (
+                            <div style={{ position: "relative" }}>
+                              <button
+                                type="button"
+                                onMouseDown={(e) => e.stopPropagation()}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setAddingConnectorRoom((prev) =>
+                                    prev === room.key ? null : room.key,
+                                  );
+                                }}
+                                style={addPillStyle}
+                              >
+                                <Plus size={11} aria-hidden /> Connector
+                              </button>
+                              {addingConnectorRoom === room.key && (
+                                <div
+                                  role="dialog"
+                                  aria-label="Add connector to room"
+                                  onMouseDown={(e) => e.stopPropagation()}
+                                  onClick={(e) => e.stopPropagation()}
+                                  style={{
+                                    position: "absolute",
+                                    top: 32,
+                                    left: 0,
+                                    zIndex: 45,
+                                    minWidth: 190,
+                                    padding: 6,
+                                    borderRadius: 12,
+                                    border: "1px solid var(--sw-border, rgba(27,24,23,0.14))",
+                                    background: "var(--sw-popover, #ffffff)",
+                                    color: "var(--sw-popover-foreground, #1b1817)",
+                                    boxShadow: "0 14px 36px rgba(27, 24, 23, 0.16)",
+                                    display: "flex",
+                                    flexDirection: "column",
+                                    gap: 2,
+                                  }}
+                                >
+                                  {connectorChoices
+                                    .filter(
+                                      (opt) =>
+                                        !room.connectors.some((c) => c.service === opt.service),
+                                    )
+                                    .map((opt) => (
+                                      <button
+                                        key={opt.service}
+                                        type="button"
+                                        onClick={() => {
+                                          setAddingConnectorRoom(null);
+                                          onSetConnectorTier(room.key, opt.service, "read");
+                                          setOpenConnector({
+                                            roomKey: room.key,
+                                            service: opt.service,
+                                          });
+                                        }}
+                                        style={{
+                                          display: "flex",
+                                          alignItems: "center",
+                                          gap: 8,
+                                          width: "100%",
+                                          padding: "6px 8px",
+                                          border: "none",
+                                          borderRadius: 8,
+                                          background: "transparent",
+                                          color: "inherit",
+                                          fontSize: 12.5,
+                                          textAlign: "left",
+                                          cursor: "pointer",
+                                        }}
+                                      >
+                                        {renderConnectorLogo
+                                          ? renderConnectorLogo(opt.service, 16)
+                                          : null}
+                                        <span>{opt.label ?? opt.service}</span>
+                                      </button>
+                                    ))}
+                                  {connectorChoices.every((opt) =>
+                                    room.connectors.some((c) => c.service === opt.service),
+                                  ) && (
+                                    <div style={{ padding: "6px 8px", fontSize: 11.5, opacity: 0.65 }}>
+                                      All listed connectors attached.
+                                    </div>
+                                  )}
+                                </div>
+                              )}
+                            </div>
+                          )}
+                        </>
                       )}
                     </div>
                   </div>
