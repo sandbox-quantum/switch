@@ -26,12 +26,20 @@ from switch_core.bridges.agent.operations.turn_asker import (
     turn_asker,
 )
 from switch_core.db.audit import AuditAction, record_audit_event
-from switch_core.db.models import Agent, AgentDefinition, Skill, User, require_tenant_id
+from switch_core.db.models import (
+    Agent,
+    AgentController,
+    AgentDefinition,
+    Skill,
+    User,
+    require_tenant_id,
+)
 from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.agent_definition_store import AgentDefinitionStore
 from switch_core.db.stores.agent_store import AgentStore
 from switch_core.db.stores.skill_store import SKILL_MAIN_PATH, SkillStore
 from switch_core.feature_flags import skills_enabled
+from switch_core.management.schemas import supports_isolated_skills
 from switch_core.skill_validation import (
     extract_frontmatter_description,
     log_unrenderable_skill_once,
@@ -106,7 +114,16 @@ async def _require_owner_turn(
             "skills, and this request isn't only theirs: someone else's message "
             "is part of it. The agent's owner has to ask."
         )
-    if asker == "unknown" and await others_can_address(session, agent):
+    if asker in ("unknown", "stale") and await others_can_address(session, agent):
+        if asker == "stale":
+            raise PermissionError(
+                f"Agent {agent.name} takes requests from people other than its "
+                "owner, and a turn in progress has been running for over 30 "
+                "minutes so Switch couldn't confirm this request is its "
+                f"owner's; it cannot {action} skills. The agent's owner can "
+                "try again when the current turn ends, or make the agent "
+                "answer only them."
+            )
         raise PermissionError(
             f"Agent {agent.name} takes requests from people other than its "
             "owner, and Switch couldn't confirm this request is its owner's, "
@@ -117,10 +134,20 @@ async def _require_owner_turn(
         await open_agent_it_answers(
             protocol.agent_store, session, agent, owner_id=owner.id
         )
-        if asker == "unknown"
+        if asker in ("unknown", "stale")
         else None
     )
     if relay is not None:
+        if asker == "stale":
+            raise PermissionError(
+                f"Agent {agent.name} takes requests from its owner's other "
+                f"agents, and one of them, {relay}, takes requests from other "
+                "people, and a turn in progress has been running for over 30 "
+                "minutes so Switch couldn't confirm the requester; it cannot "
+                f"{action} skills. The agent's owner can try again when the "
+                f"current turn ends, or make {relay} answer only its owner "
+                "(or its owner and their agents)."
+            )
         raise PermissionError(
             f"Agent {agent.name} takes requests from its owner's other agents, "
             f"and one of them, {relay}, takes requests from other people, so "
@@ -183,6 +210,36 @@ async def _resolve_target_agent(
     if not owned_matches:
         raise ValueError(f"Managed agent {wanted!r} not found for your owner.")
     return owned_matches[0]
+
+
+async def _controller_needs_update_warning(
+    session: AsyncSession, target_agent_id: str
+) -> str | None:
+    """Return a warning when `target_agent_id` runs on a controller that lacks
+    `skills.isolated` (so Library skills will not be delivered until updated)."""
+    tenant_id = require_tenant_id()
+    row = (
+        await session.execute(
+            select(AgentDefinition.controller_id, AgentController)
+            .outerjoin(
+                AgentController,
+                (AgentController.id == AgentDefinition.controller_id)
+                & (AgentController.tenant_id == AgentDefinition.tenant_id),
+            )
+            .where(
+                AgentDefinition.tenant_id == tenant_id,
+                AgentDefinition.agent_id == target_agent_id,
+            )
+        )
+    ).one_or_none()
+    if row is None or row[0] is None:
+        return None
+    if supports_isolated_skills(row[1]):
+        return None
+    return (
+        "Attached, but this agent's machine needs a Switch Console update "
+        "before it can use it."
+    )
 
 
 async def _bump_and_nudge(
@@ -463,6 +520,9 @@ async def save_skill(
         existing = await _SKILL_STORE.get_by_owner_slug(session, owner_id, slug)
         existing_attached_ids: list[str] = []
         if existing is not None:
+            existing = await _SKILL_STORE.get(session, existing.id, for_update=True)
+            if existing is None:
+                raise ValueError(f"Skill {slug!r} changed concurrently; try again.")
             attached_now = await _SKILL_STORE.list_skill_agents(session, existing.id)
             existing_attached_ids = [a.id for a in attached_now]
             other_agents = [a for a in attached_now if a.id != agent_id]
@@ -626,6 +686,7 @@ async def attach_skill(name: str, agent_name: str | None = None) -> dict[str, An
         if skill is None:
             raise ValueError(f"Skill {slug!r} not found in your owner's Library.")
 
+        warning = await _controller_needs_update_warning(session, target.id)
         added = await attach_skill_to_agent_checked(
             session,
             target.id,
@@ -634,7 +695,7 @@ async def attach_skill(name: str, agent_name: str | None = None) -> dict[str, An
             definition_store=_DEFINITION_STORE,
         )
         if not added:
-            return {
+            result: dict[str, Any] = {
                 "skill_id": skill.id,
                 "name": skill.slug,
                 "agent_id": target.id,
@@ -642,6 +703,9 @@ async def attach_skill(name: str, agent_name: str | None = None) -> dict[str, An
                 "attached": True,
                 "already_attached": True,
             }
+            if warning is not None:
+                result["warning"] = warning
+            return result
 
         revisions = await _bump_and_nudge(session, [target.id])
         await record_audit_event(
@@ -663,13 +727,16 @@ async def attach_skill(name: str, agent_name: str | None = None) -> dict[str, An
         if revisions:
             nudge_after_commit(revisions)
 
-        return {
+        result = {
             "skill_id": skill.id,
             "name": skill.slug,
             "agent_id": target.id,
             "agent_name": target.name,
             "attached": True,
         }
+        if warning is not None:
+            result["warning"] = warning
+        return result
 
 
 @gated_operation(SKILL_LIBRARY_OPERATIONS)

@@ -231,7 +231,17 @@ async def invite_to_workspace(
                 "invitation themselves, or to invite people from Switch "
                 "Console's Invite people."
             )
-        if asker == "unknown" and await others_can_address(session, agent):
+        if asker in ("unknown", "stale") and await others_can_address(session, agent):
+            if asker == "stale":
+                raise PermissionError(
+                    f"Agent {agent.name} takes requests from people other than its "
+                    "owner, and a turn in progress has been running for over 30 "
+                    "minutes so Switch couldn't confirm this request is its "
+                    "owner's; it may not invite people to the workspace. Its "
+                    "owner can try again when the current turn ends, invite "
+                    "people from Switch Console's Invite people, or make the "
+                    "agent answer only them."
+                )
             raise PermissionError(
                 f"Agent {agent.name} takes requests from people other than its "
                 "owner, and Switch couldn't confirm this request is its "
@@ -242,10 +252,21 @@ async def invite_to_workspace(
             )
         relay = (
             await open_agent_it_answers(protocol.agent_store, session, agent)
-            if asker == "unknown"
+            if asker in ("unknown", "stale")
             else None
         )
         if relay is not None:
+            if asker == "stale":
+                raise PermissionError(
+                    f"Agent {agent.name} takes requests from its owner's other "
+                    f"agents, and one of them, {relay}, takes requests from "
+                    "other people, and a turn in progress has been running for "
+                    "over 30 minutes so Switch couldn't confirm the requester; "
+                    "it may not invite people to the workspace. Its owner can "
+                    f"try again when the current turn ends, make {relay} "
+                    "answer only its owner (or its owner and their agents), or "
+                    "invite people from Switch Console's Invite people."
+                )
             raise PermissionError(
                 f"Agent {agent.name} takes requests from its owner's other "
                 f"agents, and one of them, {relay}, takes requests from other "

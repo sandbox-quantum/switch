@@ -53,8 +53,9 @@ async def turn_asker(session: AsyncSession, agent: Agent, owner_id: str) -> str:
     If any under-way turn in scope has been unchanged for `TURN_STALE` (a
     long-running turn whose own row has not moved, or a host that died
     mid-turn before `session_activity`'s orphan sweep ended it), this returns
-    "unknown" rather than dropping that turn and judging by the remaining
-    turns alone."""
+    "stale" (treated as unknown/fail-closed by callers, with wording tailored
+    to a turn still in progress) rather than dropping that turn and judging by
+    the remaining turns alone."""
     caller = caller_session()
     if caller is None:
         return "unknown"
@@ -82,8 +83,10 @@ async def turn_asker(session: AsyncSession, agent: Agent, owner_id: str) -> str:
             )
         )
     ).all()
-    if not turns or any(is_stale for _, _, is_stale in turns):
+    if not turns:
         return "unknown"
+    if any(is_stale for _, _, is_stale in turns):
+        return "stale"
     message_ids = set(
         await session.scalars(
             select(rows.message_id).where(
@@ -102,7 +105,8 @@ async def turn_asker(session: AsyncSession, agent: Agent, owner_id: str) -> str:
     messages = (
         await session.execute(
             select(Message.sender_id, Message.content).where(
-                Message.transport_event_id.in_(message_ids)
+                Message.tenant_id == tenant_id,
+                Message.transport_event_id.in_(message_ids),
             )
         )
     ).all()

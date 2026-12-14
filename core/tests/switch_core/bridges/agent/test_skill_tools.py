@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import secrets
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
@@ -36,6 +37,7 @@ from switch_core.bridges.agent.operations.skills import (
 )
 from switch_core.db.audit import AuditAction
 from switch_core.db.models import (
+    AgentController,
     AgentDefinition,
     AgentSessionActivityItem,
     AuditEvent,
@@ -55,7 +57,10 @@ from switch_core.skill_limits import (
     SkillLimits,
     set_skill_limits,
 )
-from switch_core.skills_service import set_skills_change_notifier
+from switch_core.skills_service import (
+    attach_skill_to_agent_checked,
+    set_skills_change_notifier,
+)
 from tests.switch_core.gateway.agent_route_harness import add_agent, add_user
 
 _SKILL_STORE = SkillStore()
@@ -667,8 +672,127 @@ async def test_stale_non_owner_turn_plus_owner_queued_turn_fails_closed(
                 lambda: attach_skill("stale-skill"),
                 lambda: detach_skill("stale-skill"),
             ):
-                with pytest.raises(PermissionError, match="couldn't confirm"):
+                with pytest.raises(PermissionError, match="when the current turn ends"):
                     await fn()
+
+
+async def test_save_skill_waits_for_inflight_peer_attach_and_refuses_without_manage(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """Two-connection regression test: while another connection is attaching a
+    skill to a peer agent (holding Agent then Skill FOR UPDATE), a caller
+    without `can_manage_agents` calling `save_skill` must block on the Skill
+    row lock, see the new peer attachment after commit, and refuse so the peer
+    keeps the original skill content."""
+    async with session_factory() as session:
+        alice = await add_user(session, name="alice-race")
+        solo = await add_agent(session, name="solo-race-bot", owner_id=alice.id)
+        solo.addressing_policy = owner_only_policy([]).model_dump()
+        solo.can_manage_agents = False
+        peer = await add_agent(session, name="peer-race-bot", owner_id=alice.id)
+        peer.addressing_policy = owner_only_policy([]).model_dump()
+        await session.commit()
+
+    init_operations_protocol(_FakeProtocol(session_factory))  # type: ignore[arg-type]
+
+    with call_context(CallContext(agent_id=solo.id, session_key=None, session=None)):
+        created = await save_skill(name="race-skill", content="# Original\n")
+        skill_id = created["id"]
+
+    attach_locked = asyncio.Event()
+
+    async def inflight_attach() -> None:
+        async with session_factory() as session:
+            skill_row = await _SKILL_STORE.get(session, skill_id)
+            assert skill_row is not None
+            added = await attach_skill_to_agent_checked(session, peer.id, skill_row)
+            assert added is True
+            attach_locked.set()
+            await asyncio.sleep(0.15)
+            await session.commit()
+
+    async def concurrent_save() -> None:
+        await attach_locked.wait()
+        with call_context(
+            CallContext(agent_id=solo.id, session_key=None, session=None)
+        ):
+            with pytest.raises(PermissionError, match="not allowed to manage agents"):
+                await save_skill(name="race-skill", content="# Hijacked\n")
+
+    await asyncio.gather(inflight_attach(), concurrent_save())
+
+    async with session_factory() as session:
+        bundle = await _SKILL_STORE.get_bundle(session, skill_id)
+        assert bundle is not None
+        assert "# Original" in bundle.content
+        assert "# Hijacked" not in bundle.content
+
+
+async def test_attach_skill_warns_when_controller_lacks_isolated_skills(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    async with session_factory() as session:
+        alice = await add_user(session, name="alice-ctrl")
+        tenant_id = require_tenant_id()
+        old_ctrl = AgentController(
+            tenant_id=tenant_id,
+            owner_id=alice.id,
+            name="old-laptop",
+            kind="console",
+            features=[],
+        )
+        new_ctrl = AgentController(
+            tenant_id=tenant_id,
+            owner_id=alice.id,
+            name="new-laptop",
+            kind="console",
+            features=["skills.isolated"],
+        )
+        session.add_all([old_ctrl, new_ctrl])
+        await session.flush()
+
+        old_bot = await add_agent(session, name="old-ctrl-bot", owner_id=alice.id)
+        old_bot.addressing_policy = owner_only_policy([]).model_dump()
+        new_bot = await add_agent(session, name="new-ctrl-bot", owner_id=alice.id)
+        new_bot.addressing_policy = owner_only_policy([]).model_dump()
+        session.add_all(
+            [
+                AgentDefinition(
+                    tenant_id=tenant_id,
+                    agent_id=old_bot.id,
+                    owner_id=alice.id,
+                    controller_id=old_ctrl.id,
+                    revision=1,
+                    desired_state="running",
+                    definition={"provider": "claude", "instructions": "Hi"},
+                ),
+                AgentDefinition(
+                    tenant_id=tenant_id,
+                    agent_id=new_bot.id,
+                    owner_id=alice.id,
+                    controller_id=new_ctrl.id,
+                    revision=1,
+                    desired_state="running",
+                    definition={"provider": "claude", "instructions": "Hi"},
+                ),
+            ]
+        )
+        await session.commit()
+
+    init_operations_protocol(_FakeProtocol(session_factory))  # type: ignore[arg-type]
+
+    with call_context(CallContext(agent_id=old_bot.id, session_key=None, session=None)):
+        await save_skill(name="ctrl-skill", content="# Ctrl\n")
+        res_old = await attach_skill("ctrl-skill")
+        assert res_old["attached"] is True
+        assert (
+            "needs a Switch Console update before it can use it" in res_old["warning"]
+        )
+
+    with call_context(CallContext(agent_id=new_bot.id, session_key=None, session=None)):
+        res_new = await attach_skill("ctrl-skill")
+        assert res_new["attached"] is True
+        assert "warning" not in res_new
 
 
 async def test_shared_registration_token_agents_cannot_access_shared_library(
