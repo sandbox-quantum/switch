@@ -212,7 +212,8 @@ Switch Console or the web dashboard) and attach to any of your managed agents on
 **Skills** tab. Skills never touch your working directory or global `~/.claude` / `~/.codex`
 folders, and load natively per Switch session (Claude Code via a session-only plugin, Codex
 and OpenCode via isolated provider homes, and other providers via Switch's `read_skill`
-tool). Changes take effect from the agent's next session.
+tool). Changes reach the agent from its next message; a conversation already under way
+carries on.
 
 A skill is private until its owner **shares** it with the workspace, on the skill's page.
 Everyone in the workspace can then see it and attach it to their own managed agents. Only
