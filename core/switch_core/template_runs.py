@@ -860,9 +860,11 @@ class TemplateAgents:
                     await self.undone(created, "the run was cancelled")
                 raise
             except Exception as error:
-                raise await self.undone(
-                    created, f"creating {plan.name} failed: {_reason(error)}"
-                ) from error
+                with anyio.CancelScope(shield=True):
+                    undone = await self.undone(
+                        created, f"creating {plan.name} failed: {_reason(error)}"
+                    )
+                raise undone from error
         if after_create is not None:
             try:
                 await after_create(created)
@@ -871,9 +873,11 @@ class TemplateAgents:
                     await self.undone(created, "the run was cancelled")
                 raise
             except Exception as error:
-                raise await self.undone(
-                    created, f"attaching skills failed: {_reason(error)}"
-                ) from error
+                with anyio.CancelScope(shield=True):
+                    undone = await self.undone(
+                        created, f"attaching skills failed: {_reason(error)}"
+                    )
+                raise undone from error
             try:
                 for created_agent in created:
                     await self._management.update_managed_agent(
@@ -899,10 +903,23 @@ class TemplateAgents:
                     await self.undone(created, "the run was cancelled")
                 raise
             except Exception as error:
-                raise await self.undone(
-                    created, f"starting agents failed: {_reason(error)}"
-                ) from error
-        return await self._listening(tenant_id, created)
+                with anyio.CancelScope(shield=True):
+                    undone = await self.undone(
+                        created, f"starting agents failed: {_reason(error)}"
+                    )
+                raise undone from error
+        try:
+            return await self._listening(tenant_id, created)
+        except asyncio.CancelledError:
+            with anyio.CancelScope(shield=True):
+                await self.undone(created, "the run was cancelled")
+            raise
+        except Exception as error:
+            with anyio.CancelScope(shield=True):
+                undone = await self.undone(
+                    created, f"waiting for agents failed: {_reason(error)}"
+                )
+            raise undone from error
 
     async def _listening(
         self, tenant_id: str, created: list[CreatedAgent]

@@ -36,6 +36,7 @@ from switch_core.skill_validation import (
     render_skill_markdown,
 )
 from switch_core.template_installs import agent_fields, fingerprint, render_plans
+from switch_core.template_runs import TemplateAgents
 from switch_core.template_skills import (
     compute_template_skill_sha256,
     format_template_sha,
@@ -653,6 +654,7 @@ resources:
 async def test_anyio_cancel_scope_during_room_creation_undoes_agents_and_skills(
     harness: Harness,
     http: httpx.AsyncClient,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     owner = await add_member(harness.session_factory, "grace")
     controller = await enroll_console(harness, http, owner, name="grace-box")
@@ -730,3 +732,53 @@ resources:
         )
     assert leftover_agent is None
     assert leftover_skill is None
+
+    # Also cancel during the listening wait inside TemplateAgents.create -> must undo agent + skill
+    listen_scope_holder: list[anyio.CancelScope] = []
+
+    async def cancelling_listening(self, tenant_id, created):
+        listen_scope_holder[0].cancel()
+        await anyio.sleep(0)
+        raise AssertionError("should have been cancelled")
+
+    monkeypatch.setattr(TemplateAgents, "_listening", cancelling_listening)
+    listen_doc = """version: 2
+resources:
+  helper:
+    type: agent
+    name: cancel-listen-bot
+    instructions: Help.
+    provider: claude
+    machine: grace-box
+    directory: "{$agents_dir}/{helper.name}"
+    addressing: owner
+    skills:
+      - name: cancel-listen-skill
+        title: Cancel Listen Skill
+        description: Must be undone on cancel during listening
+        content: "# Cancel Listen\\n"
+"""
+    with anyio.CancelScope() as listen_scope:
+        listen_scope_holder.append(listen_scope)
+        await http.post(
+            "/gateway/rooms/from-template-document",
+            json={
+                "template": listen_doc,
+                "template_name": "cancel-listen-pack",
+                "inputs": {},
+            },
+            cookies=cookies_for(owner),
+        )
+    assert listen_scope.cancelled_caught
+
+    async with harness.session_factory() as session:
+        listen_agent = (
+            await session.execute(
+                select(Agent).where(Agent.name == "cancel-listen-bot")
+            )
+        ).scalar_one_or_none()
+        listen_skill = await _SKILL_STORE.get_by_owner_slug(
+            session, owner.id, "cancel-listen-skill"
+        )
+    assert listen_agent is None
+    assert listen_skill is None
