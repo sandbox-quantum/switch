@@ -56,6 +56,7 @@ function openSkill(id = "s1") {
     { initialEntries: [`/resources/skills/${id}`] },
   );
   render(<RouterProvider router={router} />);
+  return router;
 }
 
 const accessSelect = () => screen.getByRole("combobox", { name: /^Access/ });
@@ -121,8 +122,9 @@ describe("a skill's page, for its owner", () => {
 
 describe("a skill's page, for everyone else", () => {
   it("shows a shared skill read-only, and opens the copy a duplicate makes", async () => {
+    const warning = "This skill is skipped at delivery: no description.";
     answer({
-      "GET /skills/s1": [200, theirs()],
+      "GET /skills/s1": [200, theirs({ delivery_warning: warning })],
       "POST /skills/s1/duplicate": [200, skill({ id: "s2", slug: "release-notes-copy" })],
       "GET /skills/s2": [200, skill({ id: "s2", slug: "release-notes-copy" })],
     });
@@ -133,6 +135,8 @@ describe("a skill's page, for everyone else", () => {
     expect(screen.queryByRole("button", { name: "Delete" })).toBeNull();
     expect(shortName().readOnly).toBe(true);
     screen.getByRole("button", { name: "Attach to agent…" });
+    // They can't fix it, but it is why their agent may not load the skill.
+    screen.getByText(warning);
 
     fireEvent.click(screen.getByRole("button", { name: "Duplicate to my Library" }));
     // The copy is the viewer's own: it opens editable, and says what it gave up.
@@ -140,6 +144,27 @@ describe("a skill's page, for everyone else", () => {
       'Duplicated to your Library. "Release notes" is now yours and private. It won\'t get Ada Lovelace\'s updates.',
     );
     expect(shortName().value).toBe("release-notes-copy");
+    save();
+  });
+
+  it("keeps showing the skill it moved on to when the one before answers late", async () => {
+    let answerFirst = (_: Response) => {};
+    const first = new Promise<Response>((resolve) => (answerFirst = resolve));
+    const body = (value: SkillDetail) => new Response(JSON.stringify(value), { status: 200 });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) =>
+        String(input).includes("/skills/s1") ? first : body(skill({ id: "s2", slug: "triage" })),
+      ),
+    );
+    const router = openSkill();
+    await router.navigate("/resources/skills/s2");
+    await waitFor(() => expect(shortName().value).toBe("triage"));
+
+    answerFirst(body(theirs()));
+    await first;
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(shortName().value).toBe("triage");
     save();
   });
 
@@ -224,6 +249,25 @@ describe("an agent's Skills section", () => {
     expect(calls.some((call) => call.method === "DELETE")).toBe(false);
     fireEvent.click(within(dialog).getByRole("button", { name: "Detach" }));
     await waitFor(() => expect(calls.some((call) => call.method === "DELETE" && call.path === "/agents/a1/skills/k1")).toBe(true));
+  });
+
+  it("says nothing about the agent's skills until they have loaded", async () => {
+    answer({
+      "GET /agents/a1/skills": [[500, { detail: "Server error" }], [200, []]],
+      "GET /skills": [200, []],
+    });
+    render(
+      <MemoryRouter>
+        <AgentSkillsSection agentId="a1" agentName="Scout" />
+      </MemoryRouter>,
+    );
+
+    const retry = await screen.findByRole("button", { name: "Retry" });
+    // "None attached" would be a guess.
+    expect(screen.queryByText(/^No skills/)).toBeNull();
+    fireEvent.click(retry);
+    await screen.findByText(/^No skills to attach yet\./);
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
   });
 
   it("says a skill stopped being shared while it sat in the picker, and stops offering it", async () => {

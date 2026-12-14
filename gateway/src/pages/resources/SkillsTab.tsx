@@ -10,7 +10,7 @@ import {
   TextField,
   Typography,
 } from "@mui/material";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Link as RouterLink, useNavigate } from "react-router";
 import DataTable, { type FilterOption, type TableColumn, TableEmptyState } from "../../components/DataTable";
 import { type SkillSummary, loadSkills } from "../../data/api";
@@ -85,8 +85,14 @@ function EmptyState({ onImport }: { onImport?: () => void }) {
  */
 function SkillRows({ rows, onImport }: { rows: SkillSummary[]; onImport?: () => void }) {
   const [query, setQuery] = useState("");
-  const [owner, setOwner] = useState("");
+  const [pickedOwner, setOwner] = useState("");
   const owners = useMemo(() => ownerOptions(rows), [rows]);
+  // An owner whose last skill left the list on a refresh can't stay picked:
+  // the list would be empty under a filter that names nobody.
+  const owner = owners.some((option) => option.value === pickedOwner) ? pickedOwner : "";
+  useEffect(() => {
+    if (owner !== pickedOwner) setOwner("");
+  }, [owner, pickedOwner]);
   const needle = query.trim().toLocaleLowerCase();
   const shown = rows
     .filter((row) => !owner || row.owner_id === owner)

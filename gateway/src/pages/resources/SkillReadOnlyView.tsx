@@ -145,6 +145,8 @@ export default function SkillReadOnlyView({ skill, fromAgent, onGone, onChanged 
       {error && <Alert severity="error">{error}</Alert>}
 
       <Stack spacing={2.5}>
+        {/* The viewer can't fix it, but it is why their agent may not load the skill. */}
+        {skill.delivery_warning && <Alert severity="warning">{skill.delivery_warning}</Alert>}
         <Stack direction={{ xs: "column", sm: "row" }} spacing={2}>
           <TextField label="Title" value={skill.title} fullWidth slotProps={READ_ONLY} />
           <TextField

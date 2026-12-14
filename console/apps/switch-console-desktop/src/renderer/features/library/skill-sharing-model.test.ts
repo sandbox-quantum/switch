@@ -7,6 +7,7 @@ import {
   keptRowText,
   othersText,
   skillOwnerName,
+  skillOwnerSearchText,
   skillWhen,
   stoppedSharingText,
 } from './skill-sharing-model';
@@ -39,6 +40,11 @@ describe('skill sharing words', () => {
       'a former member'
     );
     expect(skillOwnerName({ ownerName: null, ownerInWorkspace: true })).toBe('a former member');
+    // Search reads the same words, so a name the card hides can't be found by it.
+    const theirs = { ownerName: 'Ada Lovelace', ownerInWorkspace: true, canEdit: false };
+    expect(skillOwnerSearchText(theirs)).toBe('ada lovelace');
+    expect(skillOwnerSearchText({ ...theirs, ownerInWorkspace: false })).toBe('a former member');
+    expect(skillOwnerSearchText({ ...theirs, canEdit: true })).toBe('you');
   });
 
   it("counts other people's agents without naming them", () => {

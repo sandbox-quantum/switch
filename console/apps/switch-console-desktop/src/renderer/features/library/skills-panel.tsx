@@ -71,6 +71,7 @@ import {
   othersText,
   skillDate,
   skillOwnerName,
+  skillOwnerSearchText,
 } from './skill-sharing-model';
 import {
   deleteQuestion,
@@ -258,7 +259,8 @@ export function SkillsPanel({
         (s) =>
           s.title.toLowerCase().includes(q) ||
           s.slug.toLowerCase().includes(q) ||
-          s.description.toLowerCase().includes(q)
+          s.description.toLowerCase().includes(q) ||
+          (sharing && skillOwnerSearchText(s).includes(q))
       )
     : skills;
 

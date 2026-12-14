@@ -41,6 +41,14 @@ export function skillOwnerName(owner: Owned): string {
   return owner.ownerInWorkspace && owner.ownerName ? owner.ownerName : 'a former member';
 }
 
+/**
+ * What a search of the list reads for whose a skill is: "you" for your own, as
+ * its card says, and otherwise only the name the card shows.
+ */
+export function skillOwnerSearchText(skill: Owned & { canEdit: boolean }): string {
+  return (skill.canEdit ? 'you' : skillOwnerName(skill)).toLowerCase();
+}
+
 const capitalised = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
 
 export const agentsText = (count: number) => (count === 1 ? '1 agent' : `${count} agents`);

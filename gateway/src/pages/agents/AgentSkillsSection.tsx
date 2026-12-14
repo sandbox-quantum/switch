@@ -179,6 +179,9 @@ export default function AgentSkillsSection({ agentId, agentName, managedAgent }:
     }
   };
 
+  // Until a load has succeeded there is nothing to say about the agent's skills:
+  // "none attached" would be a guess.
+  const loaded = attached !== null;
   const attachedList = attached ?? [];
   const attachedIds = new Set(attachedList.map((s) => s.id));
   const attachedNames = new Set(attachedList.map((s) => s.slug));
@@ -198,7 +201,20 @@ export default function AgentSkillsSection({ agentId, agentName, managedAgent }:
         its next message.
       </Typography>
 
-      {error && <Alert severity="error">{error}</Alert>}
+      {error && (
+        <Alert
+          severity="error"
+          action={
+            !loaded && !loading ? (
+              <Button color="inherit" size="small" onClick={() => void refresh()}>
+                Retry
+              </Button>
+            ) : undefined
+          }
+        >
+          {error}
+        </Alert>
+      )}
 
       {!loading &&
       managedAgent?.controller_id &&
@@ -222,7 +238,7 @@ export default function AgentSkillsSection({ agentId, agentName, managedAgent }:
         <Box sx={{ py: 2 }}>
           <CircularProgress size={20} />
         </Box>
-      ) : (
+      ) : !loaded ? null : (
         <>
           {available.length > 0 ? (
             <Stack

@@ -14,7 +14,7 @@ import {
   TextField,
   Typography,
 } from "@mui/material";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useBlocker, useLocation, useNavigate, useParams } from "react-router";
 import { AccessSelect } from "../../components/AccessControls";
 import ConfirmDialog from "../../components/ConfirmDialog";
@@ -123,14 +123,20 @@ export default function SkillDetailPage() {
   const [reimportOpen, setReimportOpen] = useState(false);
   const [reimportUnsavedOpen, setReimportUnsavedOpen] = useState(false);
 
+  // The page stays mounted when a duplicate opens its copy, so an answer about
+  // the skill it showed before can arrive late. Only the latest load is taken.
+  const requestSeqRef = useRef(0);
+
   const fetchDetail = useCallback(async () => {
     if (!id) return;
+    const seq = ++requestSeqRef.current;
     setLoading(true);
     setError(null);
     setGone(false);
     setAccessError(null);
     try {
       const data = await loadSkill(id);
+      if (seq !== requestSeqRef.current) return;
       setSkill(data);
       setTitle(data.title);
       setSlug(data.slug);
@@ -139,24 +145,39 @@ export default function SkillDetailPage() {
       setFileRows(webRowsFromFilesMap(data.files ?? {}));
       setDirty(false);
     } catch (err) {
+      if (seq !== requestSeqRef.current) return;
       if (isSkillGone(err)) setGone(true);
       else setError(err instanceof Error ? err.message : "Could not load skill.");
     } finally {
-      setLoading(false);
+      if (seq === requestSeqRef.current) setLoading(false);
     }
   }, [id]);
 
   useEffect(() => {
+    // Another skill starts clean: nothing said or asked about the last one carries over.
+    setSkill(null);
+    setSaving(false);
+    setSaved(false);
+    setSaveError(null);
+    setAsked(null);
+    setAskOpen(false);
+    setAccessBusy(false);
+    setDeleting(false);
+    setReimportOpen(false);
+    setReimportUnsavedOpen(false);
     void fetchDetail();
   }, [fetchDetail]);
 
   /** Which of the viewer's agents have a skill they can't edit, read again in place. */
   const refreshAgents = async () => {
     if (!id) return;
+    // Dropped if the page has started loading again since, for this skill or another.
+    const seq = requestSeqRef.current;
     try {
-      setSkill(await loadSkill(id));
+      const data = await loadSkill(id);
+      if (seq === requestSeqRef.current) setSkill(data);
     } catch (err) {
-      if (isSkillGone(err)) setGone(true);
+      if (seq === requestSeqRef.current && isSkillGone(err)) setGone(true);
     }
   };
 
