@@ -90,6 +90,37 @@ decision-up mode="cpu":
 decision-down:
     docker compose -f deploy/local/docker-compose.yml --project-directory . --profile decision --profile decision-gpu --profile decision-strands-gpu stop decision decision-model decision-model-gpu decision-strands decision-model-strands
 
+# Built from deploy/shared_resources/signal-cli: signal-cli behind its token
+# proxy. linux/amd64, so it runs under Rosetta on Apple silicon.
+# docs/messaging-platforms/signal.md.
+# Start the Signal daemon for the official Signal app (needs SIGNAL_DAEMON_SECRET)
+signal-up:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if [ -z "${SIGNAL_DAEMON_SECRET:-}" ]; then
+      echo "Set SIGNAL_DAEMON_SECRET in .env first (openssl rand -hex 32)." >&2
+      exit 2
+    fi
+    docker compose -f deploy/local/docker-compose.yml --project-directory . --profile signal up -d --build signal
+    port="${SIGNAL_PORT:-8240}"
+    for _ in $(seq 1 60); do
+      if curl -fsS "http://localhost:$port/healthz" >/dev/null 2>&1; then
+        echo "Signal daemon: http://localhost:$port"
+        echo "Point switch-core at it in .env, then restart 'just run':"
+        echo "  SIGNAL_DAEMON_URL=http://localhost:$port"
+        echo "  FEATURE_FLAGS_ENABLED=signal_messaging (plus any you had)"
+        exit 0
+      fi
+      sleep 1
+    done
+    echo "The Signal daemon didn't answer on :$port within a minute:" >&2
+    docker compose -f deploy/local/docker-compose.yml --project-directory . --profile signal logs --tail 40 signal >&2
+    exit 1
+
+# Stop the Signal daemon; its linked accounts stay in the signal-data volume
+signal-down:
+    docker compose -f deploy/local/docker-compose.yml --project-directory . --profile signal stop signal
+
 # ── Run switch-core locally ────────────────────────────────────────────────────
 # The Python project lives in core/; `--project core` selects that environment
 # while keeping the repo root as the working directory. Tool configs are passed explicitly since the repo root no longer
