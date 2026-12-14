@@ -1,0 +1,122 @@
+import { z } from 'zod';
+import type {
+  DeviceLink,
+  DeviceLinkStart,
+  DeviceLinkStarted,
+  OwnDaemon,
+  SignalDaemonChecked,
+} from '../contracts/switch-servers';
+
+/**
+ * The wire shapes of linking a device (`/gateway/messaging-apps/{platform}/links`)
+ * and of checking a workspace's own signal-cli daemon, read the same way by
+ * Console and the dashboard.
+ */
+
+const accountJson = z.object({ number: z.string().nullable(), aci: z.string() });
+
+const startedJson = z.object({
+  id: z.string(),
+  qr_svg: z.string().min(1),
+  expires_at: z.string(),
+});
+
+const linkJson = z.object({
+  id: z.string(),
+  status: z.enum(['waiting_for_scan', 'linked', 'failed', 'expired', 'cancelled']),
+  expires_at: z.string(),
+  error: z.string().nullable(),
+  account: accountJson.nullable(),
+  bridge_id: z.string().nullable(),
+  confirmation: z.object({ code: z.string(), confirmed: z.boolean() }).nullable(),
+});
+
+const checkedJson = z.object({ version: z.string(), accounts: z.array(accountJson) });
+
+/** The body that starts a link: none for the server's own app, the daemon for a workspace's own. */
+export function deviceLinkBody(ownDaemon: OwnDaemon | null): Record<string, unknown> {
+  if (ownDaemon === null) return {};
+  return {
+    own_daemon: { daemon_url: ownDaemon.daemonUrl, daemon_secret: ownDaemon.daemonSecret },
+  };
+}
+
+/** The 201 that starts a link. Throws on a body that is not one. */
+export function deviceLinkStartedFromJson(json: unknown): DeviceLinkStarted {
+  const body = startedJson.parse(json);
+  return { id: body.id, qrSvg: body.qr_svg, expiresAt: body.expires_at };
+}
+
+/** A link's state. Throws on a body that is not one, a status it does not know included. */
+export function deviceLinkFromJson(json: unknown): DeviceLink {
+  const body = linkJson.parse(json);
+  return {
+    id: body.id,
+    status: body.status,
+    expiresAt: body.expires_at,
+    error: body.error,
+    account: body.account,
+    bridgeId: body.bridge_id,
+    confirmation: body.confirmation,
+  };
+}
+
+/** What a workspace's own daemon said about itself. Throws on a body that is not that. */
+export function signalDaemonCheckedFromJson(json: unknown): SignalDaemonChecked {
+  return checkedJson.parse(json);
+}
+
+/** The FastAPI refusal's sentence, from `detail` as a string or a structured `detail.message`. */
+function refusalMessage(body: unknown): string | null {
+  if (body === null || typeof body !== 'object') return null;
+  const detail = (body as { detail?: unknown }).detail;
+  if (typeof detail === 'string') return detail;
+  if (detail !== null && typeof detail === 'object') {
+    const message = (detail as { message?: unknown }).message;
+    if (typeof message === 'string') return message;
+  }
+  return null;
+}
+
+/** `retry_after_seconds` beside `detail`, or inside a structured one. */
+function retryAfterSeconds(body: unknown): number | null {
+  if (body === null || typeof body !== 'object') return null;
+  const top = (body as { retry_after_seconds?: unknown }).retry_after_seconds;
+  if (typeof top === 'number' && Number.isFinite(top)) return Math.max(0, Math.ceil(top));
+  const detail = (body as { detail?: unknown }).detail;
+  if (detail !== null && typeof detail === 'object') {
+    const inner = (detail as { retry_after_seconds?: unknown }).retry_after_seconds;
+    if (typeof inner === 'number' && Number.isFinite(inner)) return Math.max(0, Math.ceil(inner));
+  }
+  return null;
+}
+
+/**
+ * A refusal to start a link that the person can act on, from its status and
+ * parsed body; null for any other failure, which the caller raises as it
+ * raises any other.
+ */
+export function deviceLinkRefusal(status: number, body: unknown): DeviceLinkStart | null {
+  const message = refusalMessage(body);
+  if (status === 409) {
+    return {
+      kind: 'busy',
+      message: message ?? 'Another link is under way, so a new one could not start.',
+      retryAfterSeconds: retryAfterSeconds(body),
+    };
+  }
+  if (status === 429) {
+    return {
+      kind: 'rate-limited',
+      message: message ?? 'Too many links were started in the last hour.',
+      retryAfterSeconds: retryAfterSeconds(body),
+    };
+  }
+  if (status === 422 || status === 502) {
+    return {
+      kind: 'refused',
+      message: message ?? `The server could not start a link (${status}).`,
+    };
+  }
+  return null;
+}

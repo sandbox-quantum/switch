@@ -887,6 +887,8 @@ export type MessagingApps = {
   /** Platforms installed with a consent screen. Empty for anyone but an admin. */
   installable: string[];
   claimable: ClaimablePlatform[];
+  /** Platforms linked as a device of the team's phone (Signal). Empty for anyone but an admin. */
+  linkable: string[];
 };
 
 /**

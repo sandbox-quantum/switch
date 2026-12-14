@@ -28,9 +28,20 @@ vi.mock("../../data/AuthContext", () => ({ useAuth: vi.fn() }));
 /** Stands in for the connect dialog: each button is an app it reports added,
  * by install or by details entered, which reach the page the same way. */
 vi.mock("../collaborations/RegisterMessagingAppDialog", () => ({
-  default: ({ open, onSuccess, onClose }: { open: boolean; onSuccess: (app: unknown) => void; onClose: () => void }) =>
+  default: ({
+    open,
+    initialType,
+    onSuccess,
+    onClose,
+  }: {
+    open: boolean;
+    initialType: string;
+    onSuccess: (app: unknown) => void;
+    onClose: () => void;
+  }) =>
     open ? (
       <div>
+        <p>Connect dialog on {initialType || "any app"}</p>
         <button
           onClick={() => {
             onSuccess({ bridgeId: "b-new", displayName: "New Slack", directorySearchSupported: true });
@@ -491,6 +502,37 @@ describe("MessagingAppsPage", () => {
     expect(open).toHaveBeenCalledWith("", "_blank");
     expect(tab.location.href).toBe("https://login.example.com/consent");
     open.mockRestore();
+  });
+
+  it("offers Link again on the server's own Signal app, opening the connect dialog on Signal", async () => {
+    setup({
+      bridges: [
+        bridgeDetail({ bridge_type: "signal", display_name: "+15550100", attention: "The phone no longer lists Switch." }),
+      ],
+      installs: [install({ platform: "signal", bridge_id: "b1" })],
+    });
+    vi.mocked(hooks.useInstallablePlatforms).mockReturnValue(
+      queryResult(Object.assign([] as string[], { claimable: [], linkable: ["signal"] })),
+    );
+    render(<MessagingAppsPage />);
+
+    expect(screen.queryByRole("button", { name: "Approve again" })).toBeNull();
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Link again" })));
+
+    expect(screen.getByText("Connect dialog on signal")).toBeTruthy();
+  });
+
+  it("does not offer Link again on a Signal app on the workspace's own daemon", () => {
+    setup({
+      bridges: [bridgeDetail({ bridge_type: "signal", display_name: "Own Signal", attention: "The account is missing." })],
+    });
+    vi.mocked(hooks.useInstallablePlatforms).mockReturnValue(
+      queryResult(Object.assign([] as string[], { claimable: [], linkable: ["signal"] })),
+    );
+    render(<MessagingAppsPage />);
+
+    expect(screen.getByText(/The account is missing\./)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Link again" })).toBeNull();
   });
 
   it("says why channel creation is off where the platform has none, where a keyboard reaches it", () => {

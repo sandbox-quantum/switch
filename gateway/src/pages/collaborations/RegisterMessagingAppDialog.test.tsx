@@ -1,4 +1,5 @@
 import { INSTALL_POLL_INTERVAL_MS } from "@switch-console/chat-ui/components/connect-messaging-app";
+import { LINK_POLL_INTERVAL_MS } from "@switch-console/chat-ui/components/link-device-panel";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import RegisterMessagingAppDialog from "./RegisterMessagingAppDialog";
@@ -23,6 +24,10 @@ const api = vi.hoisted(() => {
     fetchBridges: vi.fn(),
     fetchSlackOwnAppSetup: vi.fn(),
     checkSlackTokens: vi.fn(),
+    beginMessagingAppLink: vi.fn(),
+    fetchMessagingAppLink: vi.fn(),
+    cancelMessagingAppLink: vi.fn(),
+    checkSignalDaemon: vi.fn(),
   };
 });
 vi.mock("../../data/api", () => api);
@@ -67,13 +72,51 @@ const TYPES = [
   },
 ];
 
+const SIGNAL_TYPE = {
+  key: "signal",
+  config_schema: {
+    type: "object",
+    properties: {
+      daemon_url: { anyOf: [{ type: "string" }, { type: "null" }], title: "Daemon Url" },
+      daemon_secret: { anyOf: [{ type: "string", format: "password" }, { type: "null" }], title: "Daemon Secret" },
+      account: { type: "string", title: "Account" },
+    },
+    required: ["account"],
+  },
+  channel_creation_supported: false,
+  docs_slug: "signal",
+  directory_search_supported: false,
+};
+
+const QR = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><path d="M0 0h1v1H0z"/></svg>';
+
+function started(id: string, secondsLeft = 90) {
+  return {
+    kind: "started",
+    link: { id, qrSvg: QR, expiresAt: new Date(Date.now() + secondsLeft * 1000).toISOString() },
+  };
+}
+
+function link(overrides: Record<string, unknown>) {
+  return {
+    id: "l-1",
+    status: "waiting_for_scan",
+    expiresAt: new Date(Date.now() + 90_000).toISOString(),
+    error: null,
+    account: null,
+    bridgeId: null,
+    confirmation: null,
+    ...overrides,
+  };
+}
+
 const SETUP = {
   create_url: "https://api.slack.com/apps?new_app=1&manifest_json=example",
   manifest: { display_information: { name: "Agent Switch" } },
 };
 
-function offered(platforms: string[]) {
-  return Object.assign([...platforms], { claimable: [] });
+function offered(platforms: string[], linkable: string[] = []) {
+  return Object.assign([...platforms], { claimable: [], linkable });
 }
 
 function renderDialog(initialType: string) {
@@ -88,7 +131,8 @@ function type(label: string, value: string) {
 }
 
 beforeEach(() => {
-  api.fetchBridgeTypes.mockResolvedValue(TYPES);
+  api.fetchBridgeTypes.mockResolvedValue([...TYPES, SIGNAL_TYPE]);
+  api.cancelMessagingAppLink.mockResolvedValue(undefined);
   api.fetchInstallablePlatforms.mockResolvedValue(offered(["slack"]));
   api.fetchSlackOwnAppSetup.mockResolvedValue(SETUP);
   api.fetchBridges.mockResolvedValue([]);
@@ -292,5 +336,176 @@ describe("RegisterMessagingAppDialog", () => {
     expect(onSuccess).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "Done" }));
     expect(onSuccess).toHaveBeenCalledWith({ bridgeId: "b-2", displayName: "Discord", directorySearchSupported: true });
+  });
+});
+
+describe("linking Signal from the phone", () => {
+  it("shows the code with the dedicated-number warning and its expiry, and cancels it on close", async () => {
+    api.fetchInstallablePlatforms.mockResolvedValue(offered([], ["signal"]));
+    const code = started("l-1", 83);
+    api.beginMessagingAppLink.mockResolvedValue(code);
+    api.fetchMessagingAppLink.mockResolvedValue(link({ expiresAt: code.link.expiresAt }));
+    const { onClose } = renderDialog("signal");
+
+    fireEvent.click(await screen.findByRole("button", { name: "Connect Signal" }));
+    const qr = await screen.findByRole("img", { name: "QR code that links Signal" });
+    expect(api.beginMessagingAppLink).toHaveBeenCalledWith("signal", null);
+    expect(qr.getAttribute("src")).toBe(`data:image/svg+xml;base64,${btoa(QR)}`);
+    expect(
+      screen.getByText("On the phone with your team’s Switch account: Settings → Linked devices → Link new device."),
+    ).toBeTruthy();
+    expect(
+      screen.getByText(
+        /Use a Signal account just for Switch: a spare number, or an account created without a phone number\. Not anyone’s personal Signal\./,
+      ),
+    ).toBeTruthy();
+    expect(screen.getByText(/expires in 1:2\d/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Use your own app instead" })).toBeNull();
+    await waitFor(() => expect(api.fetchMessagingAppLink).toHaveBeenCalledWith("signal", "l-1"));
+
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    expect(onClose).toHaveBeenCalled();
+    cleanup();
+    expect(api.cancelMessagingAppLink).toHaveBeenCalledWith("signal", "l-1");
+  });
+
+  it("waits for the phone to confirm, says messages until then are dropped, and hands over the connection", async () => {
+    api.fetchInstallablePlatforms.mockResolvedValue(offered([], ["signal"]));
+    api.beginMessagingAppLink.mockResolvedValue(started("l-1"));
+    // An account created without a phone number is named by the start of its ACI.
+    const linked = { status: "linked", bridgeId: "b-sig", account: { number: null, aci: "3f2a9c1e-7b40-4d2a-9e1f-0a1b2c3d4e5f" } };
+    api.fetchMessagingAppLink
+      .mockResolvedValueOnce(link({ ...linked, confirmation: { code: "482913", confirmed: false } }))
+      .mockResolvedValue(link({ ...linked, confirmation: { code: "482913", confirmed: true } }));
+    const { onSuccess } = renderDialog("signal");
+
+    fireEvent.click(await screen.findByRole("button", { name: "Connect Signal" }));
+    expect(await screen.findByText("482913")).toBeTruthy();
+    expect(screen.getByText(/Note to Self/)).toBeTruthy();
+    expect(screen.getByText(/Messages sent before you confirm are not delivered later/)).toBeTruthy();
+
+    const done = await screen.findByRole("button", { name: "Done" }, { timeout: LINK_POLL_INTERVAL_MS + 2000 });
+    expect(screen.getByText(/link your own Signal account/)).toBeTruthy();
+    expect(document.body.textContent).not.toContain("null");
+    fireEvent.click(done);
+    expect(onSuccess).toHaveBeenCalledWith({
+      bridgeId: "b-sig",
+      displayName: "Signal account 3f2a9c1e",
+      directorySearchSupported: false,
+    });
+    cleanup();
+    expect(api.cancelMessagingAppLink).not.toHaveBeenCalled();
+  });
+
+  it("says another link is under way, and when to try again", async () => {
+    api.fetchInstallablePlatforms.mockResolvedValue(offered([], ["signal"]));
+    api.beginMessagingAppLink.mockResolvedValue({
+      kind: "busy",
+      message: "Another Signal link is waiting for its scan in this workspace.",
+      retryAfterSeconds: 42,
+    });
+    renderDialog("signal");
+
+    fireEvent.click(await screen.findByRole("button", { name: "Connect Signal" }));
+    expect(await screen.findByText("Another Signal link is waiting for its scan in this workspace.")).toBeTruthy();
+    expect(screen.getByText(/try again in 0:4\d/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Connect Signal" })).toHaveProperty("disabled", true);
+  });
+
+  it("checks the workspace's own daemon, then connects one of its accounts", async () => {
+    api.fetchInstallablePlatforms.mockResolvedValue(offered([]));
+    api.checkSignalDaemon.mockResolvedValue({
+      version: "0.14.11",
+      accounts: [
+        { number: "+15550100", aci: "aci-1" },
+        { number: null, aci: "3f2a9c1e-7b40-4d2a-9e1f-0a1b2c3d4e5f" },
+      ],
+    });
+    api.createBridge.mockResolvedValue({
+      bridge_id: "b-own",
+      display_name: "Signal",
+      receives_webhooks: false,
+      webhook_url: null,
+    });
+    const { onSuccess } = renderDialog("signal");
+
+    expect(await screen.findByText("Signal daemon setup")).toBeTruthy();
+    expect(screen.getByLabelText("Daemon secret")).toHaveProperty("type", "password");
+    type("Daemon address", "https://signal.example.com");
+    type("Daemon secret", "not-a-real-secret");
+    fireEvent.click(screen.getByRole("button", { name: "Check" }));
+    expect(await screen.findByText(/signal-cli 0.14.11 answered, with 2 accounts/)).toBeTruthy();
+    expect(api.checkSignalDaemon).toHaveBeenCalledWith({
+      daemonUrl: "https://signal.example.com",
+      daemonSecret: "not-a-real-secret",
+    });
+
+    const connect = screen.getByRole("button", { name: "Connect" });
+    expect(connect).toHaveProperty("disabled", true);
+    expect(screen.getByRole("radio", { name: "+15550100" })).toBeTruthy();
+    expect(screen.queryByText(/null/)).toBeNull();
+    fireEvent.click(screen.getByRole("radio", { name: "Signal account 3f2a9c1e" }));
+    await waitFor(() => expect(connect).toHaveProperty("disabled", false));
+    await act(async () => fireEvent.click(connect));
+    expect(api.createBridge).toHaveBeenCalledWith(
+      "signal",
+      "Signal",
+      { daemon_url: "https://signal.example.com", daemon_secret: "not-a-real-secret", account: "3f2a9c1e-7b40-4d2a-9e1f-0a1b2c3d4e5f" },
+      false,
+      false,
+    );
+    expect(onSuccess).toHaveBeenCalledWith({ bridgeId: "b-own", displayName: "Signal", directorySearchSupported: false });
+  });
+
+  it("says in plain words why the daemon was refused", async () => {
+    api.fetchInstallablePlatforms.mockResolvedValue(offered([]));
+    api.checkSignalDaemon.mockRejectedValue(
+      new api.ApiError(422, "x", "The daemon runs signal-cli 0.13.2; Switch needs 0.14.11 or later."),
+    );
+    renderDialog("signal");
+
+    await screen.findByText("Signal daemon setup");
+    type("Daemon address", "https://signal.example.com");
+    fireEvent.click(screen.getByRole("button", { name: "Check" }));
+    expect(await screen.findByText("The daemon runs signal-cli 0.13.2; Switch needs 0.14.11 or later.")).toBeTruthy();
+    expect(screen.queryByRole("radio")).toBeNull();
+  });
+
+  it("links a new phone to the workspace's own daemon and fills in its account", async () => {
+    api.fetchInstallablePlatforms.mockResolvedValue(offered([]));
+    api.checkSignalDaemon.mockResolvedValue({ version: "0.14.11", accounts: [] });
+    api.beginMessagingAppLink.mockResolvedValue(started("l-own"));
+    api.fetchMessagingAppLink.mockResolvedValue(
+      link({ id: "l-own", status: "linked", account: { number: "+15550199", aci: "aci-new" } }),
+    );
+    api.createBridge.mockResolvedValue({
+      bridge_id: "b-own",
+      display_name: "Signal",
+      receives_webhooks: false,
+      webhook_url: null,
+    });
+    renderDialog("signal");
+
+    await screen.findByText("Signal daemon setup");
+    type("Daemon address", "https://signal.example.com");
+    fireEvent.click(screen.getByRole("button", { name: "Check" }));
+    fireEvent.click(await screen.findByRole("radio", { name: "Link a new phone" }));
+    fireEvent.click(screen.getByRole("button", { name: "Show the code" }));
+
+    expect(await screen.findByRole("radio", { name: "+15550199" })).toBeTruthy();
+    expect(api.beginMessagingAppLink).toHaveBeenCalledWith("signal", {
+      daemonUrl: "https://signal.example.com",
+      daemonSecret: null,
+    });
+    const connect = screen.getByRole("button", { name: "Connect" });
+    await waitFor(() => expect(connect).toHaveProperty("disabled", false));
+    await act(async () => fireEvent.click(connect));
+    expect(api.createBridge).toHaveBeenCalledWith(
+      "signal",
+      "Signal",
+      { daemon_url: "https://signal.example.com", account: "aci-new" },
+      false,
+      false,
+    );
   });
 });

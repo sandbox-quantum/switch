@@ -1,0 +1,416 @@
+import { useQuery } from '@tanstack/react-query';
+import { CircleCheck, Loader2, TriangleAlert } from 'lucide-react';
+import { type ReactNode, useEffect, useRef, useState } from 'react';
+import type {
+  DeviceLink,
+  DeviceLinkStart,
+  DeviceLinkStarted,
+  OwnDaemon,
+} from '../contracts/switch-servers';
+import {
+  countdown,
+  deviceLinkCopy,
+  linkedAccountName,
+  secondsUntil,
+  svgImageSource,
+} from '../model/device-link';
+import { Button } from '../primitives/button';
+
+/** How often to ask whether the phone has scanned the code, or sent its confirmation. */
+export const LINK_POLL_INTERVAL_MS = 3000;
+
+/** What linking a device needs from the app showing it: how it reaches the server and reads failures. */
+export type DeviceLinkHost = {
+  /** Keeps one workspace's lookups apart from another's. */
+  scope: string;
+  platformLabel: (platform: string) => string;
+  describeError: (error: unknown, fallback: string) => string;
+  /** `POST …/{platform}/links`: the server's own app with null, or the workspace's own daemon. */
+  beginLink: (platform: string, ownDaemon: OwnDaemon | null) => Promise<DeviceLinkStart>;
+  /** `GET …/{platform}/links/{id}`. */
+  readLink: (platform: string, id: string) => Promise<DeviceLink>;
+  /** `DELETE …/{platform}/links/{id}`. */
+  cancelLink: (platform: string, id: string) => Promise<void>;
+};
+
+type Refusal = Exclude<DeviceLinkStart, { kind: 'started' }>;
+
+type LinkPhase =
+  | { kind: 'idle'; error: string | null }
+  | { kind: 'starting' }
+  | { kind: 'refused'; refusal: Refusal; retryAt: number | null }
+  | { kind: 'showing'; started: DeviceLinkStarted };
+
+/** What the panel draws before a code is on screen, to start one. */
+export type LinkStartProps = {
+  /** Null while the server has said to wait before trying again. */
+  begin: (() => void) | null;
+  starting: boolean;
+  /** Why the last start did not give a code, in plain words; null when nothing went wrong. */
+  problem: ReactNode;
+};
+
+/**
+ * Whether there is nothing more to wait for: the link ended, or it reached
+ * what the caller needs (the account for a workspace's own daemon; the phone's
+ * confirmation for the server's own app).
+ */
+function settled(link: DeviceLink | undefined, official: boolean): boolean {
+  if (link === undefined) return false;
+  if (link.status === 'waiting_for_scan') return false;
+  if (link.status !== 'linked') return true;
+  if (!official) return link.account !== null;
+  return link.bridgeId !== null && link.confirmation?.confirmed === true;
+}
+
+/** Whether `link` is what `onLinked` is called for. */
+function finished(link: DeviceLink | undefined, official: boolean): link is DeviceLink {
+  return link?.status === 'linked' && settled(link, official);
+}
+
+/** Re-renders every second while `active`, for a countdown. */
+function useNow(active: boolean): number {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!active) return;
+    setNow(Date.now());
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [active]);
+  return now;
+}
+
+/**
+ * Connecting a platform with no bot API by linking Switch as a device of the
+ * phone that holds the account: a code to scan there, a countdown to its
+ * expiry, and a watch for the scan. Against the server's own app the phone
+ * then confirms the account is the team's by sending a code to itself, and
+ * the connection stays paused until it does. Against a workspace's own daemon
+ * the account is handed back for the connect form.
+ *
+ * A code still waiting for its scan is cancelled when the panel goes away, so
+ * closing the dialog never leaves one usable.
+ */
+export function LinkDevicePanel({
+  host,
+  platform,
+  ownDaemon,
+  renderStart,
+  onShown,
+  onLinked,
+  onDone,
+  onCancel,
+}: {
+  host: DeviceLinkHost;
+  platform: string;
+  /** Null for the server's own app. */
+  ownDaemon: OwnDaemon | null;
+  renderStart: (props: LinkStartProps) => ReactNode;
+  /** Called once a code is on screen. */
+  onShown: () => void;
+  /** Called once: with the account for an own daemon, or once the phone has confirmed. */
+  onLinked: (link: DeviceLink) => void;
+  /** Ends the flow once it is done, from a Done button; null to draw none. */
+  onDone: ((link: DeviceLink) => void) | null;
+  /** Cancels back to the start, from a Cancel button; null to draw none. */
+  onCancel: (() => void) | null;
+}) {
+  const label = host.platformLabel(platform);
+  const copy = deviceLinkCopy(platform, label);
+  const official = ownDaemon === null;
+  const [phase, setPhase] = useState<LinkPhase>({ kind: 'idle', error: null });
+  const started = phase.kind === 'showing' ? phase.started : null;
+  const linkId = started?.id ?? null;
+
+  const query = useQuery({
+    queryKey: ['device-link', host.scope, platform, linkId],
+    queryFn: () =>
+      linkId === null
+        ? Promise.reject(new Error('No link is under way.'))
+        : host.readLink(platform, linkId),
+    enabled: linkId !== null,
+    refetchInterval: (q) =>
+      linkId !== null && !settled(q.state.data, official) ? LINK_POLL_INTERVAL_MS : false,
+    retry: false,
+    gcTime: 0,
+  });
+  const link = query.data !== undefined && query.data.id === linkId ? query.data : undefined;
+  const status = link?.status ?? 'waiting_for_scan';
+  const waiting = linkId !== null && status === 'waiting_for_scan';
+  const now = useNow(waiting || phase.kind === 'refused');
+  const secondsLeft =
+    started === null ? 0 : secondsUntil(link?.expiresAt ?? started.expiresAt, now);
+  const lapsed = waiting && secondsLeft === 0;
+
+  // The link still waiting for its scan, which leaving cancels. The host and
+  // platform are read at unmount, so a re-render never counts as leaving.
+  const pending = useRef<string | null>(null);
+  const latest = useRef({ host, platform });
+  useEffect(() => {
+    latest.current = { host, platform };
+  });
+  useEffect(() => {
+    pending.current = waiting && !lapsed ? linkId : null;
+  }, [waiting, lapsed, linkId]);
+  useEffect(
+    () => () => {
+      const id = pending.current;
+      if (id === null) return;
+      pending.current = null;
+      const { host: leftHost, platform: leftPlatform } = latest.current;
+      void leftHost.cancelLink(leftPlatform, id).catch((cause: unknown) => {
+        // Nothing is on screen to say it on; the code stops working at its expiry regardless.
+        console.warn('Could not cancel a device link left on screen', cause);
+      });
+    },
+    []
+  );
+
+  const reported = useRef<string | null>(null);
+  useEffect(() => {
+    if (!finished(link, official) || reported.current === link.id) return;
+    reported.current = link.id;
+    onLinked(link);
+  }, [link, official, onLinked]);
+
+  const begin = async () => {
+    const previous = pending.current;
+    setPhase({ kind: 'starting' });
+    if (previous !== null) {
+      try {
+        await host.cancelLink(platform, previous);
+        pending.current = null;
+      } catch (cause) {
+        setPhase({
+          kind: 'idle',
+          error: host.describeError(
+            cause,
+            'Could not cancel the code on screen, so no new one was made.'
+          ),
+        });
+        return;
+      }
+    }
+    try {
+      const result = await host.beginLink(platform, ownDaemon);
+      if (result.kind === 'started') {
+        pending.current = result.link.id;
+        setPhase({ kind: 'showing', started: result.link });
+        onShown();
+        return;
+      }
+      const retryAfter = result.kind === 'refused' ? null : result.retryAfterSeconds;
+      setPhase({
+        kind: 'refused',
+        refusal: result,
+        retryAt: retryAfter === null ? null : Date.now() + retryAfter * 1000,
+      });
+    } catch (cause) {
+      setPhase({
+        kind: 'idle',
+        error: host.describeError(cause, `Could not start linking ${label}.`),
+      });
+    }
+  };
+
+  const cancel = async () => {
+    const id = pending.current;
+    pending.current = null;
+    setPhase({ kind: 'idle', error: null });
+    onCancel?.();
+    if (id === null) return;
+    try {
+      await host.cancelLink(platform, id);
+    } catch (cause) {
+      setPhase({
+        kind: 'idle',
+        error: host.describeError(
+          cause,
+          'Could not cancel the code; it stops working at its expiry regardless.'
+        ),
+      });
+    }
+  };
+
+  if (phase.kind !== 'showing' || started === null) {
+    const secondsToWait =
+      phase.kind === 'refused' && phase.retryAt !== null
+        ? Math.max(0, Math.ceil((phase.retryAt - now) / 1000))
+        : 0;
+    const problem =
+      phase.kind === 'idle' && phase.error !== null ? (
+        <p className="text-xs text-destructive">{phase.error}</p>
+      ) : phase.kind === 'refused' ? (
+        <RefusalNote refusal={phase.refusal} secondsToWait={secondsToWait} />
+      ) : null;
+    return renderStart({
+      begin: secondsToWait > 0 ? null : () => void begin(),
+      starting: phase.kind === 'starting',
+      problem,
+    });
+  }
+
+  const readFailed = query.isError && (
+    <p className="text-xs text-destructive">
+      {host.describeError(query.error, `Could not check on the link to ${label}; still trying`)}
+    </p>
+  );
+  const cancelButton = onCancel !== null && (
+    <Button variant="ghost" size="sm" onClick={() => void cancel()}>
+      Cancel
+    </Button>
+  );
+
+  if (status === 'waiting_for_scan' && !lapsed) {
+    return (
+      <div className="flex flex-col gap-3">
+        <p
+          role="note"
+          className="flex items-start gap-2 rounded-md border border-border bg-background-1 px-3 py-2 text-xs text-foreground"
+        >
+          <TriangleAlert className="mt-px size-3.5 shrink-0 text-amber-500" />
+          <span>{copy.dedicatedAccount}</span>
+        </p>
+        <p className="text-sm">{copy.scanSteps}</p>
+        <img
+          src={svgImageSource(started.qrSvg)}
+          alt={`QR code that links ${label}`}
+          className="size-56 self-center rounded-lg bg-white p-3"
+        />
+        <p className="text-xs text-foreground-muted" aria-live="polite">
+          This code works once and expires in {countdown(secondsLeft)}.
+        </p>
+        <p className="flex items-center gap-2 text-xs text-foreground-muted">
+          <Loader2 className="size-3.5 animate-spin" />
+          Waiting for the phone to scan the code…
+        </p>
+        {readFailed}
+        <div className="flex gap-2">
+          <Button variant="outline" size="sm" onClick={() => void begin()}>
+            Get a new code
+          </Button>
+          {cancelButton}
+        </div>
+      </div>
+    );
+  }
+
+  if (status === 'waiting_for_scan' || status === 'expired') {
+    return (
+      <div className="flex flex-col gap-3">
+        <p className="text-sm">
+          The code expired before the phone linked. Each code works once, for a short time.
+        </p>
+        <div className="flex gap-2">
+          <Button size="sm" onClick={() => void begin()}>
+            Get a new code
+          </Button>
+          {cancelButton}
+        </div>
+      </div>
+    );
+  }
+
+  if (status === 'failed' || status === 'cancelled' || link === undefined) {
+    return (
+      <div className="flex flex-col gap-3">
+        <p className="text-sm text-destructive">
+          {status === 'cancelled'
+            ? 'This link was cancelled, so the code no longer works.'
+            : (link?.error ?? `Linking ${label} did not finish.`)}
+        </p>
+        <div className="flex gap-2">
+          <Button size="sm" onClick={() => void begin()}>
+            Try again
+          </Button>
+          {cancelButton}
+        </div>
+      </div>
+    );
+  }
+
+  if (!official) {
+    const account = link.account;
+    return (
+      <p className="flex items-center gap-1.5 text-sm">
+        <CircleCheck className="size-4 shrink-0 text-foreground-success" />
+        {account === null
+          ? `Linked. Reading the account…`
+          : `Linked ${linkedAccountName(account, label)}.`}
+      </p>
+    );
+  }
+
+  if (link.bridgeId === null || link.confirmation === null) {
+    return (
+      <div className="flex flex-col gap-2">
+        <p className="flex items-center gap-2 text-sm">
+          <Loader2 className="size-4 animate-spin" />
+          Linked. Starting the connection…
+        </p>
+        {readFailed}
+      </div>
+    );
+  }
+
+  if (!link.confirmation.confirmed) {
+    return (
+      <div className="flex flex-col gap-3">
+        <p className="text-sm font-medium">Linked. One more step: confirm it from the phone.</p>
+        <p className="text-sm">{copy.confirmSteps}</p>
+        <p className="self-start rounded-md bg-background-2 px-3 py-1.5 font-mono text-2xl tracking-widest">
+          {link.confirmation.code}
+        </p>
+        <p
+          role="note"
+          className="rounded-md border border-border bg-background-1 px-3 py-2 text-xs text-foreground"
+        >
+          Until the code arrives, Switch drops every message sent to this account. Messages sent
+          before you confirm are not delivered later.
+        </p>
+        <p className="flex items-center gap-2 text-xs text-foreground-muted">
+          <Loader2 className="size-3.5 animate-spin" />
+          Waiting for the code to arrive…
+        </p>
+        <p className="text-xs text-foreground-muted">
+          You can close this: the code also shows on the connection until it is confirmed.
+        </p>
+        {readFailed}
+      </div>
+    );
+  }
+
+  return (
+    <div className="flex flex-col gap-3">
+      <p className="flex items-center gap-1.5 text-sm font-medium">
+        <CircleCheck className="size-4 shrink-0 text-foreground-success" />
+        {label} is connected and confirmed.
+      </p>
+      <p className="text-sm">{copy.linkYourAccount}</p>
+      {onDone !== null && (
+        <Button className="w-fit" size="sm" onClick={() => onDone(link)}>
+          Done
+        </Button>
+      )}
+    </div>
+  );
+}
+
+/** Why no code was made, and when trying again can work. */
+function RefusalNote({
+  refusal,
+  secondsToWait,
+}: {
+  refusal: Refusal;
+  /** Seconds until the server said to try again; zero where it did not say, or the wait is over. */
+  secondsToWait: number;
+}) {
+  return (
+    <div className="flex flex-col gap-1 text-xs text-destructive" role="alert">
+      <p>{refusal.message}</p>
+      {secondsToWait > 0 && (
+        <p className="text-foreground-muted">You can try again in {countdown(secondsToWait)}.</p>
+      )}
+    </div>
+  );
+}

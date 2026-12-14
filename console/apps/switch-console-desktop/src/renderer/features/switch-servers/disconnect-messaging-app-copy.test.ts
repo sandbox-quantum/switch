@@ -54,4 +54,29 @@ describe('disconnectMessagingAppParagraphs', () => {
     expect(text).toContain('connection itself is removed');
     expect(text).not.toContain('deletes every Switch room');
   });
+
+  it('tells an admin disconnecting the official Signal app to remove Switch from the phone', () => {
+    const text = disconnectMessagingAppParagraphs({
+      bridgeDisplayName: '+15550100',
+      bridgeType: 'signal',
+      installState: 'installed',
+    }).join(' ');
+
+    expect(text).toContain('deletes its copy of the +15550100 account');
+    expect(text).toContain('internal-only');
+    expect(text).toContain('remove ‘Switch’ under Settings → Linked devices on the phone');
+    expect(text).not.toContain('deletes every Switch room');
+  });
+
+  it('says a Signal account on the workspace’s own daemon stays linked there', () => {
+    const text = disconnectMessagingAppParagraphs({
+      bridgeDisplayName: 'Signal',
+      bridgeType: 'signal',
+      installState: 'not-installed',
+    }).join(' ');
+
+    expect(text).toContain('deletes every Switch room');
+    expect(text).toContain('stays on your signal-cli daemon');
+    expect(text).toContain('Settings → Linked devices');
+  });
 });

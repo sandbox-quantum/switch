@@ -113,18 +113,21 @@ export const MessagingAppsCard = observer(function MessagingAppsCard({
 
   const bridges = useMemo(() => orderBridges(bridgesQuery.data ?? []), [bridgesQuery.data]);
 
-  // Which platforms the signed-in user may connect another chat on. Asked only
-  // once there is a connection whose chats arrive that way, which also keeps
-  // the question off servers that predate it.
+  // Which platforms the signed-in user may connect another chat on, and which
+  // the server links as a device of the team's phone. Asked only once there is
+  // a connection whose chats arrive that way, or one an admin may have to link
+  // again, which also keeps the question off servers that predate it.
   const hasClaimedChats = bridges.some((b) => b.channelIdsRefused !== null);
+  const hasAttention = isAdmin && bridges.some((b) => b.attention !== null);
   const messagingAppsQuery = useQuery({
     queryKey: ['messaging-apps', workspaceId],
     queryFn: () => rpc.workspaces.listMessagingApps(workspaceId as string),
-    enabled: workspaceId !== null && hasClaimedChats,
+    enabled: workspaceId !== null && (hasClaimedChats || hasAttention),
   });
   const chatPlatforms = new Set(
     (messagingAppsQuery.data?.claimable ?? []).filter((c) => c.canAddChat).map((c) => c.platform)
   );
+  const linkablePlatforms = new Set(messagingAppsQuery.data?.linkable ?? []);
 
   const {
     identities,
@@ -172,8 +175,14 @@ export const MessagingAppsCard = observer(function MessagingAppsCard({
   });
   const tokenFieldsOf = (bridge: RemoteBridge) =>
     tokenFields(typesQuery.data?.find((t) => t.key === bridge.type)?.fields ?? []);
+  // A connection that may need linking again is asked too: only one on the
+  // server's own app, which an install marks, is linked again from here.
+  const mayLinkAgain = (bridge: RemoteBridge) =>
+    bridge.attention !== null && linkablePlatforms.has(bridge.type);
   const tokenCandidates = isAdmin
-    ? bridges.filter((bridge) => mayReplaceToken(bridge, tokenFieldsOf(bridge)))
+    ? bridges.filter(
+        (bridge) => mayReplaceToken(bridge, tokenFieldsOf(bridge)) || mayLinkAgain(bridge)
+      )
     : [];
   const installStates = useQueries({
     queries: tokenCandidates.map((bridge) => ({
@@ -382,6 +391,18 @@ export const MessagingAppsCard = observer(function MessagingAppsCard({
                         })
                     : null
                 }
+                onLinkAgain={
+                  workspaceId !== null &&
+                  mayLinkAgain(bridge) &&
+                  installStateOf(bridge) === 'installed'
+                    ? () =>
+                        showConnectMessagingApp({
+                          serverId,
+                          platform: bridge.type,
+                          onClosed: refreshChats,
+                        })
+                    : null
+                }
                 onReplaceToken={
                   workspaceId !== null &&
                   offersTokenReplacement(bridge, tokenFieldsOf(bridge), installStateOf(bridge))
@@ -436,7 +457,7 @@ export const MessagingAppsCard = observer(function MessagingAppsCard({
         <p className="mt-2 text-xs text-destructive">
           {failureText(
             messagingAppsQuery.error,
-            'Could not check whether you can add chats here, so adding one is not offered.'
+            'Could not check which of this server’s own apps you can use here, so adding a chat or linking a phone again is not offered.'
           )}
         </p>
       )}
@@ -468,6 +489,7 @@ export function MessagingAppRow({
   savingChannelCreation,
   onToggleChannelCreation,
   onConnectChat,
+  onLinkAgain,
   onReplaceToken,
   onRestart,
   onDisconnect,
@@ -491,6 +513,10 @@ export function MessagingAppRow({
   /** Set on a connection whose chats are connected one at a time, for a user
    *  the server lets add one — members too, unlike every other change here. */
   onConnectChat: (() => void) | null;
+  /** Set, for an admin, on a connection to the server's own app linked as a
+   *  device of the team's phone (Signal) that has something to say: linking
+   *  the phone again is what fixes one the phone has dropped. */
+  onLinkAgain: (() => void) | null;
   /** Set on a connection to the workspace's own bot, for an admin. */
   onReplaceToken: (() => void) | null;
   /** Stop and start the app, so it learns its platform again. Admin-only. */
@@ -865,7 +891,8 @@ export function MessagingAppRow({
           can fix, worded by the server (approval withdrawn, the app blocked by
           the organisation's admin). "Approve again" is offered only for the
           distributed Teams app, whose attention notes are the ones a re-run of
-          the install flow can actually resolve. */}
+          the install flow can actually resolve, and "Link again" only for the
+          server's own app linked to a phone, which a new link resolves. */}
       {bridge.attention !== null && (
         <Alert variant="warning" className="ml-8">
           <TriangleAlert className="size-4" />
@@ -879,7 +906,7 @@ export function MessagingAppRow({
             )}
             {reapproveError !== null && <p className="text-destructive">{reapproveError}</p>}
           </AlertDescription>
-          {offerReapprove && (
+          {offerReapprove ? (
             <AlertAction>
               <Button
                 size="sm"
@@ -889,6 +916,14 @@ export function MessagingAppRow({
                 {reapprovePhase === 'starting' ? 'Opening…' : 'Approve again'}
               </Button>
             </AlertAction>
+          ) : (
+            onLinkAgain !== null && (
+              <AlertAction>
+                <Button size="sm" onClick={onLinkAgain}>
+                  Link again
+                </Button>
+              </AlertAction>
+            )
           )}
         </Alert>
       )}

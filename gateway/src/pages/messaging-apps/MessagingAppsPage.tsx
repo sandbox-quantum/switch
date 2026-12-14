@@ -37,7 +37,7 @@ import { openInstallTab, whenBack } from "../../data/installTab";
 import { useBridges, useInstallablePlatforms, useInstalledApps } from "../../data/hooks";
 import { formatDate, platformLabel, pluralize, sentenceCase, TABULAR_SX } from "../../theme/format";
 import AddToChatDialog from "../collaborations/AddToChatDialog";
-import AttentionBanner from "../collaborations/AttentionBanner";
+import AttentionBanner, { type AttentionAction } from "../collaborations/AttentionBanner";
 import DeleteConnectionText from "../collaborations/DeleteConnectionText";
 import { deleteConnection, installsBacking } from "../collaborations/deleteConnection";
 import DisconnectAppDialog from "../collaborations/DisconnectAppDialog";
@@ -277,6 +277,7 @@ function ConnectedApps({
   const [restartingId, setRestartingId] = useState<string | null>(null);
   const [installTarget, setInstallTarget] = useState<BridgeDetail | null>(null);
   const [teamsTarget, setTeamsTarget] = useState<BridgeDetail | null>(null);
+  const [linkAgainTarget, setLinkAgainTarget] = useState<BridgeDetail | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<BridgeDetail | null>(null);
   const [disconnectTarget, setDisconnectTarget] = useState<InstalledApp | null>(null);
   const [olderTarget, setOlderTarget] = useState<{ app: BridgeDetail; links: UnconfirmedLink[] } | null>(null);
@@ -347,6 +348,28 @@ function ConnectedApps({
     } finally {
       setApprovingId(null);
     }
+  };
+
+  // Approving again re-runs the distributed Teams app's install; linking
+  // again opens the phone link for a connection on the server's own app that
+  // is linked as a device, which an install marks. Neither fits an app the
+  // workspace registered itself.
+  const attentionAction = (row: AppRow): AttentionAction | null => {
+    if (!row.can_manage) return null;
+    if (row.team_placement_supported && (installablePlatforms ?? []).includes(row.bridge_type)) {
+      return {
+        label: "Approve again",
+        busy: approvingId === row.bridge_id,
+        onClick: () => void approveAgain(row),
+      };
+    }
+    if (
+      (installablePlatforms?.linkable ?? []).includes(row.bridge_type) &&
+      installsBacking(row, installs).length > 0
+    ) {
+      return { label: "Link again", busy: false, onClick: () => setLinkAgainTarget(row) };
+    }
+    return null;
   };
 
   const restart = async (app: BridgeDetail) => {
@@ -594,13 +617,7 @@ function ConnectedApps({
           key={row.bridge_id}
           displayName={row.display_name}
           message={row.attention ?? ""}
-          canApproveAgain={
-            row.can_manage &&
-            row.team_placement_supported &&
-            (installablePlatforms ?? []).includes(row.bridge_type)
-          }
-          approving={approvingId === row.bridge_id}
-          onApproveAgain={() => void approveAgain(row)}
+          action={attentionAction(row)}
         />
       ))}
 
@@ -643,6 +660,13 @@ function ConnectedApps({
 
       <AddToChatDialog bridge={installTarget} onClose={() => setInstallTarget(null)} />
       <TeamsPlacementDialog bridge={teamsTarget} onClose={() => setTeamsTarget(null)} onChanged={onChanged} />
+
+      <RegisterMessagingAppDialog
+        open={linkAgainTarget !== null}
+        initialType={linkAgainTarget?.bridge_type ?? ""}
+        onClose={() => setLinkAgainTarget(null)}
+        onSuccess={onChanged}
+      />
 
       <ConfirmDialog
         open={deleteTarget !== null}

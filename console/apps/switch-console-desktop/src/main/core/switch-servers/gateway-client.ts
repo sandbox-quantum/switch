@@ -9,6 +9,13 @@ import {
   type DefaultRoutingJson,
 } from '@switch-console/chat-ui/client/decision-routing-wire';
 import {
+  deviceLinkBody,
+  deviceLinkFromJson,
+  deviceLinkRefusal,
+  deviceLinkStartedFromJson,
+  signalDaemonCheckedFromJson,
+} from '@switch-console/chat-ui/client/device-links-wire';
+import {
   roomRouting,
   type RoomAutoRouteJson,
   type RoomRoutingJson,
@@ -28,6 +35,12 @@ import type {
   RoomRoutingState,
   RoomTriageState,
 } from '@switch-console/chat-ui/contracts/room-settings';
+import type {
+  DeviceLink,
+  DeviceLinkStart,
+  OwnDaemon,
+  SignalDaemonChecked,
+} from '@switch-console/chat-ui/contracts/switch-servers';
 import type { SignInOperation } from '@switch-console/chat-ui/model/browser-sign-in';
 import {
   type BridgeConfigSchema,
@@ -2711,13 +2724,14 @@ export async function fetchBridges(server: SwitchServer): Promise<RemoteBridge[]
 /**
  * What this deployment's own messaging apps offer the signed-in user: the
  * platforms a workspace admin can install with the platform's OAuth consent
- * screen instead of registering an app and pasting its tokens, and the ones
- * whose chats are connected one at a time with a link or code. Both empty on
- * a deployment that registered no app.
+ * screen instead of registering an app and pasting its tokens, the ones
+ * whose chats are connected one at a time with a link or code, and the ones
+ * linked as a device of the team's phone. All empty on a deployment that
+ * registered no app.
  *
  * A 404 is a server from before the route existed, and a missing `claimable`
- * one from before claim-based apps; either has nothing of that kind to offer,
- * so it answers empty rather than failing the connect dialog.
+ * or `linkable` one from before that kind of app; either has nothing of that
+ * kind to offer, so it answers empty rather than failing the connect dialog.
  */
 export async function fetchMessagingApps(server: SwitchServer): Promise<MessagingApps> {
   let res: Response;
@@ -2725,13 +2739,14 @@ export async function fetchMessagingApps(server: SwitchServer): Promise<Messagin
     res = await gatewayFetch(server, '/messaging-apps', { authenticated: true });
   } catch (cause) {
     if (cause instanceof GatewayError && cause.status === 404) {
-      return { installable: [], claimable: [] };
+      return { installable: [], claimable: [], linkable: [] };
     }
     throw cause;
   }
   const json = (await res.json()) as {
     platforms: string[];
     claimable?: { platform: string; connected: boolean; can_add_chat: boolean }[];
+    linkable?: string[];
   };
   return {
     installable: json.platforms,
@@ -2740,7 +2755,92 @@ export async function fetchMessagingApps(server: SwitchServer): Promise<Messagin
       connected: c.connected,
       canAddChat: c.can_add_chat,
     })),
+    linkable: json.linkable ?? [],
   };
+}
+
+function linksPath(platform: string): string {
+  return `/messaging-apps/${encodeURIComponent(platform)}/links`;
+}
+
+/**
+ * Start linking a phone to `platform` (`POST /messaging-apps/{platform}/links`):
+ * against the deployment's own daemon with no `ownDaemon`, or against the
+ * workspace's own. The server waits for the daemon to make a code, so the
+ * call is given the long timeout. A refusal the person can act on — another
+ * link under way, too many this hour, the daemon refusing or unreachable —
+ * comes back as such; any other failure raises.
+ */
+export async function beginMessagingAppLink(
+  server: SwitchServer,
+  platform: string,
+  ownDaemon: OwnDaemon | null
+): Promise<DeviceLinkStart> {
+  let res: Response;
+  try {
+    res = await gatewayFetch(server, linksPath(platform), {
+      authenticated: true,
+      method: 'POST',
+      body: deviceLinkBody(ownDaemon),
+      long: true,
+    });
+  } catch (cause) {
+    if (cause instanceof GatewayError && cause.kind === 'http' && cause.status !== undefined) {
+      const refusal = deviceLinkRefusal(cause.status, parsedBody(cause.body));
+      if (refusal !== null) return refusal;
+    }
+    throw cause;
+  }
+  return { kind: 'started', link: deviceLinkStartedFromJson(await res.json()) };
+}
+
+function parsedBody(body: string | undefined): unknown {
+  if (!body) return null;
+  try {
+    return JSON.parse(body) as unknown;
+  } catch {
+    return null;
+  }
+}
+
+/** Where a link has got to (`GET /messaging-apps/{platform}/links/{id}`). */
+export async function fetchMessagingAppLink(
+  server: SwitchServer,
+  platform: string,
+  linkId: string
+): Promise<DeviceLink> {
+  const res = await gatewayFetch(server, `${linksPath(platform)}/${encodeURIComponent(linkId)}`, {
+    authenticated: true,
+  });
+  return deviceLinkFromJson(await res.json());
+}
+
+/** Stop a link, so its code no longer works (`DELETE /messaging-apps/{platform}/links/{id}`). */
+export async function cancelMessagingAppLink(
+  server: SwitchServer,
+  platform: string,
+  linkId: string
+): Promise<void> {
+  await gatewayFetch(server, `${linksPath(platform)}/${encodeURIComponent(linkId)}`, {
+    authenticated: true,
+    method: 'DELETE',
+  });
+}
+
+/**
+ * Whether a workspace's own signal-cli daemon answers, its version and the
+ * accounts it holds. A refusal (unreachable, a wrong secret, too old, started
+ * for one account) raises with the server's sentence. Do not log the secret.
+ */
+export async function checkSignalDaemon(
+  server: SwitchServer,
+  daemon: OwnDaemon
+): Promise<SignalDaemonChecked> {
+  const res = await ownAppCheck(server, '/collaborations/setup/signal/check', {
+    daemon_url: daemon.daemonUrl,
+    daemon_secret: daemon.daemonSecret,
+  });
+  return signalDaemonCheckedFromJson(await res.json());
 }
 
 /**
@@ -2914,7 +3014,7 @@ export async function checkSlackTokens(
 async function ownAppCheck(
   server: SwitchServer,
   path: string,
-  body: Record<string, string>
+  body: Record<string, string | null>
 ): Promise<Response> {
   try {
     return await gatewayFetch(server, path, { authenticated: true, method: 'POST', body });

@@ -15,8 +15,11 @@ import type {
   BridgeConfigField,
   ChatClaim,
   ClaimablePlatform,
+  DeviceLink,
+  DeviceLinkStart,
   MessagingAppOffers,
   MessagingAppType,
+  OwnDaemon,
 } from '../contracts/switch-servers';
 import { cn } from '../model/cn';
 import {
@@ -32,6 +35,7 @@ import {
   missingFieldsMessage,
   publicAddressMissing,
 } from '../model/connect-messaging-app';
+import { linkedAccountName } from '../model/device-link';
 import { Button } from '../primitives/button';
 import { Checkbox } from '../primitives/checkbox';
 import { DialogContentArea, DialogFooter, DialogHeader, DialogTitle } from '../primitives/dialog';
@@ -46,6 +50,7 @@ import {
   SelectValue,
 } from '../primitives/select';
 import type { CreateRoomQuery } from './create-room-options';
+import { LinkDevicePanel } from './link-device-panel';
 import type { BridgeIcons } from './messaging-app-selector';
 
 /** How often to look for the new connection while the person is on the platform's page. */
@@ -159,6 +164,12 @@ export type ConnectMessagingAppHost = {
    */
   appInstalled: (bridgeId: string) => void;
   beginChatClaim: (platform: string) => Promise<ChatClaim>;
+  /** `POST /messaging-apps/{platform}/links`: the server's own app with null, or a workspace's own daemon. */
+  beginLink: (platform: string, ownDaemon: OwnDaemon | null) => Promise<DeviceLinkStart>;
+  /** `GET /messaging-apps/{platform}/links/{id}`. */
+  readLink: (platform: string, id: string) => Promise<DeviceLink>;
+  /** `DELETE /messaging-apps/{platform}/links/{id}`. */
+  cancelLink: (platform: string, id: string) => Promise<void>;
   createBridge: (app: NewMessagingApp) => Promise<MessagingAppCreated>;
   /** Keeps the dialog open while a connect is under way. */
   setCloseGuard: (active: boolean) => void;
@@ -262,11 +273,19 @@ export const ConnectMessagingAppDialog = observer(function ConnectMessagingAppDi
   const claimable = (installableQuery.data?.claimable ?? []).filter(
     (c) => c.canAddChat && (platform === undefined || c.platform === platform)
   );
+  // Absent from a server that predates linked devices, which offers none.
+  const linkable = (installableQuery.data?.linkable ?? []).filter(
+    (p) => platform === undefined || p === platform
+  );
   const [useOwnApp, setUseOwnApp] = useState(false);
   // The platform whose link and code are on screen. From then on the dialog is
   // about that one chat.
   const [claimingPlatform, setClaimingPlatform] = useState<string | null>(null);
-  const offerInstall = (installable.length > 0 || claimable.length > 0) && !useOwnApp;
+  // The platform whose device-link code is on screen, which likewise takes the dialog over.
+  const [linkingPlatform, setLinkingPlatform] = useState<string | null>(null);
+  const takenOver = claimingPlatform !== null || linkingPlatform !== null;
+  const offerInstall =
+    (installable.length > 0 || claimable.length > 0 || linkable.length > 0) && !useOwnApp;
   const showForm = !offerInstall && !(isAdmin && installableQuery.isLoading);
 
   const types = useMemo(() => typesQuery.data ?? [], [typesQuery.data]);
@@ -420,7 +439,9 @@ export const ConnectMessagingAppDialog = observer(function ConnectMessagingAppDi
         <DialogTitle>
           {claimingPlatform !== null
             ? `Add to ${platformLabel(claimingPlatform)}`
-            : `Connect a messaging app${host.serverName ? ` to ${host.serverName}` : ''}`}
+            : linkingPlatform !== null
+              ? `Connect ${platformLabel(linkingPlatform)}`
+              : `Connect a messaging app${host.serverName ? ` to ${host.serverName}` : ''}`}
         </DialogTitle>
       </DialogHeader>
       {awaitingWebhookSetup !== null ? (
@@ -459,15 +480,17 @@ export const ConnectMessagingAppDialog = observer(function ConnectMessagingAppDi
               {offerInstall && hasWorkspace && (
                 <>
                   <div className="flex flex-col gap-2">
-                    {claimingPlatform === null && (
+                    {!takenOver && (
                       <div className="mb-1">
                         <h3 className="text-sm font-medium">Connect with official Switch app</h3>
                         <p className="text-sm text-foreground-muted">
-                          Approve it on the platform’s own page, no tokens to copy.
+                          {installable.length === 0 && claimable.length === 0
+                            ? 'Link it from the phone that holds the account, no tokens to copy.'
+                            : 'Approve it on the platform’s own page, no tokens to copy.'}
                         </p>
                       </div>
                     )}
-                    {claimingPlatform === null &&
+                    {!takenOver &&
                       installable.map((platform) => (
                         <InstallAppPanel
                           key={platform}
@@ -477,7 +500,7 @@ export const ConnectMessagingAppDialog = observer(function ConnectMessagingAppDi
                         />
                       ))}
                     {claimable
-                      .filter((c) => claimingPlatform === null || c.platform === claimingPlatform)
+                      .filter((c) => !takenOver || c.platform === claimingPlatform)
                       .map((c) => (
                         <ConnectChatPanel
                           key={c.platform}
@@ -487,8 +510,19 @@ export const ConnectMessagingAppDialog = observer(function ConnectMessagingAppDi
                           onConnected={(bridge) => handleInstalled(c.platform, bridge)}
                         />
                       ))}
+                    {linkable
+                      .filter((p) => !takenOver || p === linkingPlatform)
+                      .map((p) => (
+                        <LinkAppPanel
+                          key={p}
+                          host={host}
+                          platform={p}
+                          onShown={() => setLinkingPlatform(p)}
+                          onConnected={(bridge) => handleInstalled(p, bridge)}
+                        />
+                      ))}
                   </div>
-                  {claimingPlatform === null && (
+                  {!takenOver && (
                     <button
                       type="button"
                       className="w-fit text-xs text-foreground-muted underline underline-offset-2 hover:text-foreground"
@@ -747,7 +781,7 @@ export const ConnectMessagingAppDialog = observer(function ConnectMessagingAppDi
           </DialogContentArea>
           <DialogFooter>
             <Button variant="outline" onClick={onClose} disabled={isSubmitting}>
-              {claimingPlatform !== null ? 'Close' : 'Cancel'}
+              {takenOver ? 'Close' : 'Cancel'}
             </Button>
             {showForm && (
               <ConfirmButton onClick={() => void handleSubmit()} disabled={!canSubmit}>
@@ -831,6 +865,7 @@ function InstallAppPanel({
       host={host}
       platform={platform}
       busy={phase.kind !== 'idle'}
+      disabled={false}
       onConnect={() => void start()}
     >
       {phase.kind === 'waiting' && (
@@ -877,12 +912,15 @@ function OfficialAppRow({
   host,
   platform,
   busy,
+  disabled,
   onConnect,
   children,
 }: {
   host: ConnectMessagingAppHost;
   platform: string;
   busy: boolean;
+  /** Not to be pressed yet, though nothing is under way: the server said to wait. */
+  disabled: boolean;
   onConnect: () => void;
   children: ReactNode;
 }) {
@@ -896,7 +934,7 @@ function OfficialAppRow({
           )}
           {label}
         </span>
-        <Button variant="ghost" size="sm" onClick={onConnect} disabled={busy}>
+        <Button variant="ghost" size="sm" onClick={onConnect} disabled={busy || disabled}>
           {busy ? 'Connecting…' : 'Connect'} <span className="sr-only">{label}</span>
         </Button>
       </div>
@@ -995,10 +1033,63 @@ function ConnectChatPanel({
       host={host}
       platform={platform}
       busy={phase.kind === 'starting'}
+      disabled={false}
       onConnect={() => void start()}
     >
       {error && <p className="text-xs text-destructive">{error}</p>}
     </OfficialAppRow>
+  );
+}
+
+/**
+ * Connects the server's own app for a platform that is linked as a device of
+ * the team's phone (Signal): its row starts a link, and the code, the wait for
+ * the scan and the phone's confirmation then take the dialog over. The
+ * connection exists from the scan, but it counts as installed only once the
+ * phone has confirmed it, since until then it is paused and dropping messages.
+ */
+function LinkAppPanel({
+  host,
+  platform,
+  onShown,
+  onConnected,
+}: {
+  host: ConnectMessagingAppHost;
+  platform: string;
+  onShown: () => void;
+  onConnected: (bridge: InstalledBridge) => void;
+}) {
+  const label = host.platformLabel(platform);
+  const done = (link: DeviceLink) => {
+    if (link.bridgeId === null) return;
+    onConnected({
+      bridgeId: link.bridgeId,
+      displayName: link.account === null ? label : linkedAccountName(link.account, label),
+    });
+  };
+  return (
+    <LinkDevicePanel
+      host={host}
+      platform={platform}
+      ownDaemon={null}
+      onShown={onShown}
+      onLinked={(link) => {
+        if (link.bridgeId !== null) host.appInstalled(link.bridgeId);
+      }}
+      onDone={done}
+      onCancel={null}
+      renderStart={({ begin, starting, problem }) => (
+        <OfficialAppRow
+          host={host}
+          platform={platform}
+          busy={starting}
+          disabled={begin === null}
+          onConnect={() => begin?.()}
+        >
+          {problem}
+        </OfficialAppRow>
+      )}
+    />
   );
 }
 
