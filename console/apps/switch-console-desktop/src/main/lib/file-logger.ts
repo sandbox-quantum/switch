@@ -115,9 +115,9 @@ const PII_PATTERNS: Array<[RegExp, RedactionReplacement]> = [
   [/\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g, '[REDACTED_EMAIL]'],
   [/\b(?:\d{1,3}\.){3}\d{1,3}\b/g, '[REDACTED_IP]'],
   [/\b(?:[A-F0-9]{1,4}:){2,7}[A-F0-9]{1,4}\b/gi, '[REDACTED_IP]'],
-  [/\/Users\/[^\s/]+/gi, '/Users/[REDACTED_USER]'],
-  [/\/home\/[^\s/]+/g, '/home/[REDACTED_USER]'],
-  [/[A-Z]:\\Users\\[^\s\\]+/gi, (match) => `${match.slice(0, 9)}[REDACTED_USER]`],
+  [/\/Users\/[^\s\\/"']+/gi, '/Users/[REDACTED_USER]'],
+  [/\/home\/[^\s\\/"']+/g, '/home/[REDACTED_USER]'],
+  [/([A-Z]:\\+Users\\+)[^\s\\/"']+/gi, '$1[REDACTED_USER]'],
 ];
 
 let logFilePath: string | undefined;

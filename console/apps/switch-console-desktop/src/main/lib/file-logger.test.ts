@@ -390,6 +390,33 @@ describe('redactDiagnosticLog', () => {
     expect(redacted).toContain('git@[REDACTED_HOST]');
     expect(redacted).toContain('https://[REDACTED_CREDENTIALS]@example.com/repo');
   });
+
+  it('redacts user home paths in JSON-serialized log lines', () => {
+    const serialized = JSON.stringify({
+      message: 'Loading profile from C:\\Users\\Alice\\AppData\\Roaming',
+      winHome: 'C:\\Users\\Alice',
+      macHome: '/Users/alice',
+      linuxHome: '/home/bob',
+    });
+
+    const redacted = redactDiagnosticLog(serialized);
+
+    expect(redacted).not.toContain('Alice');
+    expect(redacted).not.toContain('alice');
+    expect(redacted).not.toContain('bob');
+    expect(JSON.parse(redacted)).toEqual({
+      message: 'Loading profile from C:\\Users\\[REDACTED_USER]\\AppData\\Roaming',
+      winHome: 'C:\\Users\\[REDACTED_USER]',
+      macHome: '/Users/[REDACTED_USER]',
+      linuxHome: '/home/[REDACTED_USER]',
+    });
+
+    const nested = JSON.stringify({ payload: serialized });
+    const redactedNested = redactDiagnosticLog(nested);
+    expect(redactedNested).not.toContain('Alice');
+    expect(redactedNested).not.toContain('alice');
+    expect(redactedNested).not.toContain('bob');
+  });
 });
 
 describe('redactSecrets (write path)', () => {
