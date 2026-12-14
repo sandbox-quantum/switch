@@ -82,6 +82,7 @@ class History:
     heads: dict[str, tuple[int, int]] = field(default_factory=dict)
     drops: dict[tuple[str, str], int] = field(default_factory=dict)
     members: set[tuple[str, str]] = field(default_factory=set)
+    member_joined_at: dict[tuple[str, str], datetime] = field(default_factory=dict)
     erasures: list[Erasure] = field(default_factory=list)
     external_users_left: set[str] = field(default_factory=set)
     named_messages: list[NamedMessage] = field(default_factory=list)
@@ -129,14 +130,15 @@ async def load(connection: asyncpg.Connection, tag: str | None) -> History:
                 tag,
             )
         }
-        history.members = {
-            (row["agent_id"], row["room_id"])
-            for row in await connection.fetch(
-                "SELECT a.id AS agent_id, cr.room_id FROM client_rooms cr "
-                "JOIN agents a ON a.client_id = cr.client_id "
-                "WHERE $1::text IS NULL OR starts_with(a.name, $1)",
-                tag,
-            )
+        member_rows = await connection.fetch(
+            "SELECT a.id AS agent_id, cr.room_id, cr.joined_at FROM client_rooms cr "
+            "JOIN agents a ON a.client_id = cr.client_id "
+            "WHERE $1::text IS NULL OR starts_with(a.name, $1)",
+            tag,
+        )
+        history.members = {(row["agent_id"], row["room_id"]) for row in member_rows}
+        history.member_joined_at = {
+            (row["agent_id"], row["room_id"]): row["joined_at"] for row in member_rows
         }
         erasure_rows = await connection.fetch(
             "SELECT external_user_ids, former_sender_ids, member_client_ids, "
@@ -242,6 +244,43 @@ def addressed_exactly_once(history: History) -> list[str]:
                 f"agent {event.agent_id}: event {event.seq} is for room "
                 f"{event.room_id} row {event.room_seq}, which was never committed"
             )
+    return found
+
+
+@checks("delivery.decided-at-write")
+def decided_at_write(history: History) -> list[str]:
+    """Own events decided at write time (every non-command event) are stored in
+    the same transaction as their room row under the room's advisory lock, so
+    within each `(agent, room)` their `room_seq` never goes backwards as
+    `agent_events.seq` advances, every `room_seq` is a live positive row, and
+    no event predates the agent's current membership in the room."""
+    found = []
+    by_agent_room: dict[tuple[str, str], list[Event]] = defaultdict(list)
+    for event in history.events:
+        if event.type == "command":
+            continue
+        by_agent_room[(event.agent_id, event.room_id)].append(event)
+    for (agent, room), events in sorted(by_agent_room.items()):
+        joined = history.member_joined_at.get((agent, room))
+        previous: Event | None = None
+        for event in events:
+            if event.room_seq <= 0:
+                found.append(
+                    f"agent {agent}: event {event.seq} is for non-live room "
+                    f"{room} row {event.room_seq}"
+                )
+            if previous is not None and event.room_seq < previous.room_seq:
+                found.append(
+                    f"agent {agent}: event {event.seq} is for room {room} "
+                    f"row {event.room_seq}, earlier than event {previous.seq}'s "
+                    f"row {previous.room_seq}"
+                )
+            if joined is not None and event.created_at < joined:
+                found.append(
+                    f"agent {agent}: event {event.seq} in room {room} was "
+                    f"stored before the agent joined"
+                )
+            previous = event
     return found
 
 

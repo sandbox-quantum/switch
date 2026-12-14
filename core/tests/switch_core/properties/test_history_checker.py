@@ -87,6 +87,19 @@ def test_a_history_the_code_wrote_passes(run: Delivery) -> None:
             "WHERE a.agent_id = e.agent_id)",
         ),
         (
+            "delivery.decided-at-write",
+            "WITH moved AS (UPDATE agent_event_heads SET last_seq = last_seq + 1 "
+            "WHERE agent_id = (SELECT agent_id FROM agent_events GROUP BY agent_id "
+            "HAVING count(*) >= 2 LIMIT 1) RETURNING agent_id, last_seq) "
+            "INSERT INTO agent_events (tenant_id, agent_id, seq, room_id, room_seq, "
+            "message_key, type, payload, notifiable) "
+            "SELECT e.tenant_id, e.agent_id, m.last_seq, e.room_id, e.room_seq, "
+            "NULL, e.type, e.payload, e.notifiable "
+            "FROM agent_events e JOIN moved m ON m.agent_id = e.agent_id "
+            "WHERE e.seq = (SELECT min(seq) FROM agent_events a "
+            "WHERE a.agent_id = e.agent_id)",
+        ),
+        (
             "delivery.no-events-after-leave",
             "DELETE FROM client_rooms WHERE client_id = "
             "(SELECT client_id FROM agents WHERE id = "

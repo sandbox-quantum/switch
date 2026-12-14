@@ -11,9 +11,12 @@ properties:
     spec: delivery.qnt::DecidedAtWrite
     levels: [model, code, system]
     owner: platform
-    status: proposed
-    gaps:
-      system: the history checker is a later step of the first slice
+    status: checked
+    notes: >
+      At the system level, `properties/history/delivery.py` checks that within
+      each `(agent, room)` non-command own events keep non-decreasing `room_seq`
+      as `agent_events.seq` advances, only reference live positive rows, and
+      never predate the agent's current `client_rooms.joined_at`.
   - id: delivery.own-seq-contiguous
     title: An agent's own-event numbers never repeat and never skip
     statement: >
