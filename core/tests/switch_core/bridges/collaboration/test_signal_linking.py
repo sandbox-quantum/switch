@@ -423,8 +423,10 @@ class TestLinkingAgain:
 
         flow = await world.flow(world.tenant_a, flow_id)
         assert flow.status == "failed"
-        assert flow.error is not None
-        assert "Disconnect Signal first to switch accounts" in flow.error
+        assert flow.error == (
+            "This workspace's Signal connection uses a different account. "
+            "Disconnect Signal first to switch accounts."
+        )
         assert flow.account_aci == ACI_B
         assert ACI_B not in world.fake.accounts
         assert ACI_A in world.fake.accounts
