@@ -1983,9 +1983,9 @@ export default function WorkflowsPage() {
     <div
       style={{
         display: "grid",
-        gridTemplateColumns: "auto 1fr auto",
+        gridTemplateColumns: "auto minmax(140px, 1fr) auto",
         alignItems: "center",
-        gap: 12,
+        gap: 8,
         width: "100%",
         minWidth: 0,
       }}
@@ -2052,7 +2052,7 @@ export default function WorkflowsPage() {
       </div>
 
       {/* Right: Quiet YAML (Board only) + Overflow Menu + Primary CTA + Switch Buddy Toggle */}
-      <div style={{ display: "flex", alignItems: "center", justifyContent: "flex-end", gap: 7 }}>
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "flex-end", gap: 5, flexShrink: 0 }}>
         {paneMode === "board" && undoStack.length > 0 && (
           <button
             type="button"
@@ -2400,7 +2400,9 @@ export default function WorkflowsPage() {
         }}
       >
         {expandedPane !== "buddy" && (
-        <main
+        <div
+          role="region"
+          aria-label="Workflow stage"
           style={{
             flex: 1,
             minWidth: 0,
@@ -2411,7 +2413,28 @@ export default function WorkflowsPage() {
           }}
         >
           {paneMode === "board" ? (
-            <div style={{ maxWidth: 700, width: "100%", margin: "0 auto", padding: "20px 24px 220px" }}>
+            <div style={{ maxWidth: 700, width: "100%", margin: "0 auto", padding: "18px 24px 220px" }}>
+              <div
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  gap: 10,
+                  marginBottom: 12,
+                }}
+              >
+                <h1
+                  style={{
+                    margin: 0,
+                    fontSize: 18,
+                    fontWeight: 600,
+                    letterSpacing: "-0.02em",
+                    lineHeight: 1.3,
+                  }}
+                >
+                  {active.title}
+                </h1>
+              </div>
               {/* Pattern I: Calm, Non-Blocking Inline Readiness Strip (connectors remain strictly optional) */}
               {isSandbox && (
                 <div
@@ -2969,7 +2992,7 @@ export default function WorkflowsPage() {
               </div>
             </div>
           )}
-        </main>
+        </div>
         )}
 
         {/* Draggable Vertical Splitter + Resizable Right-Hand Switch Buddy Panel */}

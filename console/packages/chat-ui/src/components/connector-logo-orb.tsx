@@ -502,8 +502,10 @@ export function ConnectorLogoOrb({
                       display: "flex",
                       flexDirection: "column",
                       gap: 6,
-                      maxHeight: 164,
+                      maxHeight: 200,
                       overflowY: "auto",
+                      overscrollBehavior: "contain",
+                      paddingRight: 2,
                     }}
                   >
                     {groupedResources.map(([groupLabel, items]) => {
@@ -517,7 +519,7 @@ export function ConnectorLogoOrb({
                           style={{
                             border: "1px solid var(--sw-border, rgba(27,24,23,0.1))",
                             borderRadius: 9,
-                            overflow: "hidden",
+                            flexShrink: 0,
                           }}
                         >
                           {groupedResources.length > 1 && (

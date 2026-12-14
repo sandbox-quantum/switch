@@ -1175,7 +1175,7 @@ const Chats = observer(function Chats() {
   const listedCount =
     tab === "agents"
       ? listed
-        ? listed.length + (pendingName !== null ? 1 : 0)
+        ? listed.filter((a) => !a.workflow_owner?.is_sandbox).length + (pendingName !== null ? 1 : 0)
         : null
       : (rooms?.length ?? null);
   // While the agents show, a dot on Rooms says a room has something new.

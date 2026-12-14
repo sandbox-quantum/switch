@@ -580,25 +580,41 @@ export function WorkflowBoard({
                                     style={inputStyle}
                                   />
                                 </label>
-                                <div style={{ fontSize: 11.5, marginBottom: 4 }}>Provider</div>
-                                <div style={{ display: "flex", gap: 4, marginBottom: 8 }}>
-                                  {PROVIDERS.map((p) => (
-                                    <button
-                                      key={p}
-                                      type="button"
-                                      onClick={() => updateAgent(room, idx, { provider: p })}
-                                      style={{
-                                        ...pillStyle,
-                                        fontWeight: agent.provider === p ? 600 : 400,
-                                        background:
-                                          agent.provider === p
+                                <div style={{ fontSize: 11.5, marginBottom: 5 }}>Provider</div>
+                                <div
+                                  style={{
+                                    display: "grid",
+                                    gridTemplateColumns: "repeat(2, minmax(0, 1fr))",
+                                    gap: 6,
+                                    marginBottom: 10,
+                                  }}
+                                >
+                                  {PROVIDERS.map((p) => {
+                                    const active = agent.provider === p;
+                                    return (
+                                      <button
+                                        key={p}
+                                        type="button"
+                                        onClick={() => updateAgent(room, idx, { provider: p })}
+                                        style={{
+                                          ...pillStyle,
+                                          justifyContent: "center",
+                                          whiteSpace: "nowrap",
+                                          padding: "5px 10px",
+                                          borderRadius: 9,
+                                          fontWeight: active ? 600 : 400,
+                                          borderColor: active
+                                            ? "var(--sw-primary, #0e90bf)"
+                                            : undefined,
+                                          background: active
                                             ? "var(--sw-muted, #f6f4f0)"
                                             : "transparent",
-                                      }}
-                                    >
-                                      {providerLabel(p)}
-                                    </button>
-                                  ))}
+                                        }}
+                                      >
+                                        {providerLabel(p)}
+                                      </button>
+                                    );
+                                  })}
                                 </div>
                                 <label
                                   style={{
@@ -837,10 +853,12 @@ export function WorkflowBoard({
                                     style={{
                                       maxHeight: 260,
                                       overflowY: "auto",
+                                      overscrollBehavior: "contain",
+                                      scrollbarGutter: "stable",
                                       display: "flex",
                                       flexDirection: "column",
                                       gap: 8,
-                                      paddingRight: 2,
+                                      paddingRight: 12,
                                     }}
                                   >
                                     {overrideEntries.map(([key, val]) => {
@@ -857,6 +875,7 @@ export function WorkflowBoard({
                                             justifyContent: "space-between",
                                             gap: isBlock ? 2 : 12,
                                             paddingBottom: 6,
+                                            flexShrink: 0,
                                             borderBottom:
                                               "1px solid var(--sw-border, rgba(27,24,23,0.06))",
                                           }}

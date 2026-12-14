@@ -318,21 +318,8 @@ export function WorkflowBuddyPane({
               background: "var(--sw-success, #15803d)",
               flexShrink: 0,
             }}
-            title="Live Switch Buddy ready"
+            title={buddyRoomId ? "Live Switch Buddy linked to this workflow" : "Live Switch Buddy ready"}
           />
-        )}
-        {liveMode && buddyRoomId && (
-          <span
-            style={{
-              fontSize: 11,
-              opacity: 0.55,
-              whiteSpace: "nowrap",
-              overflow: "hidden",
-              textOverflow: "ellipsis",
-            }}
-          >
-            · Linked
-          </span>
         )}
       </div>
       <div style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>

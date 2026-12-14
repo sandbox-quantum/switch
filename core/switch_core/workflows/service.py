@@ -654,7 +654,19 @@ class WorkflowService:
                 sandbox_only=True,
             )
 
-        if broker is not None:
+        if management is not None and protocol is not None:
+            await self._refresh_workflow_agents(
+                session,
+                workflow_id=draft.id,
+                spec=final_spec,
+                is_sandbox=is_sandbox,
+                room_ids_by_key=room_ids_by_key,
+                user=user,
+                management=management,
+                protocol=protocol,
+                broker=broker,
+            )
+        elif broker is not None:
             for rspec in final_spec.rooms:
                 await self._sync_room_agent_grants(
                     session, room_spec=rspec, user=user, broker=broker
@@ -2999,6 +3011,8 @@ class WorkflowService:
                         )
                         raw_def = dict(existing_def.definition or {})
                         raw_def["instructions"] = instructions
+                        raw_def["provider"] = agent_spec.provider
+                        raw_def["auto_approve"] = agent_spec.auto_approve
                         await management.patch_managed_agent(
                             session,
                             tenant_id,
