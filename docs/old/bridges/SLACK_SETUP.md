@@ -438,7 +438,8 @@ two Switch apps there, `/invite-agent` reaches only the newer one:
 
 - When both are connected to the same Switch workspace on the same server,
   the app Slack picked hands the command to the app that runs the channel, and
-  it works from either.
+  it works from either. `/link-account` goes to the app the link is waiting
+  in, and `/unlink-account` to the one the account is linked in.
 - Otherwise the app Slack picked replies that it isn't in the channel, and
   suggests typing `!invite-agent @agent-name`, which every app in the channel
   receives.

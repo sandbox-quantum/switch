@@ -805,6 +805,14 @@ class PlatformAdapter(ABC):
     #: next message.
     direct_chats_are_buddy_chats: ClassVar[bool] = False
 
+    #: Whether, where several apps of this platform share a workspace and
+    #: register the same slash command, the platform gives it to one of them
+    #: whichever was meant (Slack: the one installed last), and a command's
+    #: `reply_ref` answers it from any of them. Where True, a bridge hands an
+    #: account command it has nothing for to another bridge here that has
+    #: (`CollaborationCore._account_command_elsewhere`).
+    shares_slash_commands: ClassVar[bool] = False
+
     supports_activity_reactions: ClassVar[bool] = False
 
     #: Whether a prompt still waiting its turn can be marked as well.

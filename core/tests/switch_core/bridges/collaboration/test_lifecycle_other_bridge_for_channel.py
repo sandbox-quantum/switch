@@ -92,6 +92,9 @@ async def test_a_channel_is_found_only_on_a_same_tenant_same_platform_bridge(
             bridge_type="slack",
             channels=("C-shared", "C-own"),
         )
+        second_runner = await _bridge(
+            session, tenant_id=tenant, bridge_type="slack", channels=("C-shared",)
+        )
         other_tenant = await _bridge(
             session, tenant_id=elsewhere, bridge_type="slack", channels=("C-foreign",)
         )
@@ -116,24 +119,33 @@ async def test_a_channel_is_found_only_on_a_same_tenant_same_platform_bridge(
     service._run_bridge = _run  # type: ignore[method-assign]
 
     try:
-        for bridge_id in (picked, runner, other_tenant, other_platform):
+        every = (picked, runner, second_runner, other_tenant, other_platform)
+        for bridge_id in every:
             await service.start(bridge_id)
         for _ in range(100):
-            if len(service._connected) == 4:
+            if len(service._connected) == len(every):
                 break
             await asyncio.sleep(0.01)
-        assert len(service._connected) == 4
+        assert len(service._connected) == len(every)
 
         adapters = {
-            bridge_id: service._bridges[bridge_id].adapter
-            for bridge_id in (picked, runner, other_tenant, other_platform)
+            bridge_id: service._bridges[bridge_id].adapter for bridge_id in every
         }
         lookup = adapters[picked].other_bridge_for_channel
+        first, second = sorted((runner, second_runner))
 
-        assert lookup("C-shared") is adapters[runner]
+        # What the bridge itself is given: the same tenant's bridges on its
+        # platform, in the same order each time.
+        assert service._bridges[picked]._other_bridges() == [
+            service._bridges[first],
+            service._bridges[second],
+        ]
+        # Of two with a room for the channel, the same one every time.
+        assert lookup("C-shared") is adapters[first]
+        assert lookup("C-shared") is adapters[first]
         # It has a room for that channel itself.
         assert lookup("C-own") is None
-        assert adapters[runner].other_bridge_for_channel("C-shared") is None
+        assert adapters[first].other_bridge_for_channel("C-shared") is None
         # Nothing here runs it.
         assert lookup("C-unknown") is None
         # Never another tenant's bridge, nor another platform's.
@@ -141,7 +153,9 @@ async def test_a_channel_is_found_only_on_a_same_tenant_same_platform_bridge(
         assert lookup("C-mm") is None
 
         # A bridge that stopped serving is not handed anything.
-        await service.stop(runner)
+        await service.stop(first)
+        assert lookup("C-shared") is adapters[second]
+        await service.stop(second)
         assert lookup("C-shared") is None
     finally:
         await service.stop_all()

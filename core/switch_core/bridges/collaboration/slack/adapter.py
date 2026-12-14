@@ -818,7 +818,7 @@ COULD_NOT_PROCESS = (
 def _failure_without_message(error: BaseException) -> str:
     """An exception's type and where it was raised, without its message.
 
-    Logged for a press or an account command that failed. Its message is left
+    Logged for a press or a slash command that failed. Its message is left
     out because it can carry what the person sent: a link code, a prompt's
     token, or a database error quoting either as a bound parameter.
     """
@@ -846,6 +846,7 @@ class SlackAdapter(PlatformAdapter):
     # Events API opens none anywhere: Slack posts each event to one process.
     keeps_quiet_unless_listening: ClassVar[bool] = True
     direct_chats_are_buddy_chats: ClassVar[bool] = True
+    shares_slash_commands: ClassVar[bool] = True
     # Agents' user groups are made and kept in line by the process holding
     # the bridge; a quiet copy only reads them (`learn_agent_identities`).
     provisions_identities_when_quiet: ClassVar[bool] = False
@@ -5539,12 +5540,15 @@ class SlackAdapter(PlatformAdapter):
         which runs it as if it had arrived there: no room is made for the
         channel beside the one it has, and the person is not told to add an
         app the channel does not need. An account command is about the
-        account that sent it, not the channel, and stays here.
+        account that sent it, not the channel, so it is not handed on by
+        channel: the bridge it reached finds the one the account's link is
+        in (`CollaborationCore._handle_account_command`).
         """
         command = str(payload.get("command", "")).lstrip("/")
         channel_id = str(payload.get("channel_id", ""))
         if not command or not channel_id:
             return
+        runner = self
         if command not in ACCOUNT_COMMANDS:
             other = self.other_bridge_for_channel(channel_id)
             if isinstance(other, SlackAdapter):
@@ -5556,9 +5560,22 @@ class SlackAdapter(PlatformAdapter):
                     self._bridge_id,
                     other._bridge_id,
                 )
-                await other._run_slash_command(payload)
-                return
-        await self._run_slash_command(payload)
+                runner = other
+        try:
+            await runner._run_slash_command(payload)
+        except Exception as error:
+            # Slack never sends a slash command again, so one that fails here
+            # is otherwise answered with nothing at all.
+            logger.error(
+                "Could not act on /%s from %s in %s: %s",
+                command,
+                payload.get("user_id", ""),
+                channel_id,
+                _failure_without_message(error),
+            )
+            response_url = str(payload.get("response_url", ""))
+            if response_url:
+                await self._answer_by_response_url(response_url, COULD_NOT_PROCESS)
 
     async def _run_slash_command(self, payload: dict[str, object]) -> None:
         """Run a slash command as this bridge's (`_handle_slash_command`)."""
@@ -5600,19 +5617,7 @@ class SlackAdapter(PlatformAdapter):
                     channel_name=channel_name,
                     reply_ref=str(payload.get("response_url", "")) or None,
                 )
-                try:
-                    await self._on_command(inbound)
-                except Exception as error:
-                    # Slack never sends a slash command again, so one that
-                    # fails here is otherwise answered with nothing at all.
-                    logger.error(
-                        "Could not act on /%s from %s in %s: %s",
-                        command,
-                        user_id,
-                        channel_id,
-                        _failure_without_message(error),
-                    )
-                    await self.answer_command(inbound, COULD_NOT_PROCESS)
+                await self._on_command(inbound)
             return
 
         # Post the visible "Running …" message as the app and use it as the

@@ -26,6 +26,7 @@ from switch_core.bridges.collaboration.models import (
 )
 from switch_core.bridges.collaboration.slack.adapter import (
     _SLACK_FILE_HOST_RE,
+    COULD_NOT_PROCESS,
     SlackAdapter,
     SlackConnectionConfig,
     SlackUser,
@@ -1703,6 +1704,51 @@ def test_slash_command_for_a_channel_another_bridge_runs_is_run_there() -> None:
     assert command.message_ref == "C123:111.1"
     [running] = web.posts
     assert "/invite-agent @worker" in running["text"]
+
+
+def test_slash_command_handed_to_a_bridge_that_stopped_is_still_answered(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The bridge the command is handed to can stop between being found and
+    running it, as an edit restarts it. Slack never sends a slash command
+    again, so the person is told it could not be processed rather than
+    left waiting."""
+    posted: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        posted.append(request)
+        return httpx.Response(200, text="ok")
+
+    real_client = httpx.AsyncClient
+    monkeypatch.setattr(
+        httpx,
+        "AsyncClient",
+        lambda **kwargs: real_client(transport=httpx.MockTransport(handler), **kwargs),
+    )
+    picked = _adapter()
+    picked._web_client = _UntouchedWebClient()  # type: ignore[assignment]
+    other, _, commands = _another_bridge_running(picked, "C123")
+    _run(other.stop())
+    response_url = "https://hooks.slack.com/commands/T123/1/abc"
+
+    with caplog.at_level("ERROR"):
+        _run(
+            picked._handle_slash_command(
+                {
+                    "command": "/invite-agent",
+                    "text": "@worker",
+                    "channel_id": "C123",
+                    "user_id": "U123",
+                    "response_url": response_url,
+                }
+            )
+        )
+
+    assert commands == []
+    [request] = posted
+    assert str(request.url) == response_url
+    assert json.loads(request.read())["text"] == COULD_NOT_PROCESS
+    assert "Could not act on /invite-agent" in caplog.text
 
 
 def test_slash_command_for_a_channel_no_other_bridge_runs_stays_here() -> None:

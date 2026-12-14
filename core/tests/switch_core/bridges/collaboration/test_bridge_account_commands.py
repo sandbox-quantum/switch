@@ -50,6 +50,8 @@ _STORE = ExternalUserStore()
 
 
 class _Adapter:
+    shares_slash_commands = True
+
     def __init__(self) -> None:
         self.answers: list[tuple[InboundCommand, str]] = []
         self.dashboard_base_url: str | None = None
@@ -117,6 +119,12 @@ async def world(session_factory: async_sessionmaker[AsyncSession]) -> _World:
 
 
 def _bridge(world: _World) -> tuple[SimpleNamespace, _Adapter]:
+    return _bridge_on(world.session_factory, world.bridge_id)
+
+
+def _bridge_on(
+    session_factory: async_sessionmaker[AsyncSession], bridge_id: str
+) -> tuple[SimpleNamespace, _Adapter]:
     adapter = _Adapter()
 
     async def _no_room(**_kwargs: object) -> None:
@@ -126,18 +134,19 @@ def _bridge(world: _World) -> tuple[SimpleNamespace, _Adapter]:
         return None
 
     bridge = SimpleNamespace(
-        _bridge_id=world.bridge_id,
+        _bridge_id=bridge_id,
         _bridge_type="slack",
         _bridge_tenant_id=TENANT_ZERO_ID,
-        _session_factory=world.session_factory,
+        _session_factory=session_factory,
         _external_user_store=_STORE,
         _user_store=UserStore(),
-        _room_service=room_service(world.session_factory, BuddyChatBridges()),
+        _room_service=room_service(session_factory, BuddyChatBridges()),
         _receipts=MessagingEventReceiptStore(),
         _adapter=adapter,
         _channel_to_room={},
         _create_room_for_channel=_no_room,
         _remember_lobby_sender=_remember_nobody,
+        _other_bridges=lambda: [],
     )
     bridge._handle_account_command = CollaborationCore._handle_account_command.__get__(
         bridge
@@ -488,6 +497,173 @@ class TestOnlyTheServerWithTheLinkAnswers:
         )
 
         assert "**Ada**" in adapter.answers[0][1]
+
+
+class _TwoApps:
+    """Two Slack apps of one Switch workspace in one Slack workspace, as two
+    bridges: Ada has an account in each, under the same Slack id."""
+
+    def __init__(self, world: _World, other_bridge_id: str, other: ExternalUser):
+        self.world = world
+        self.picked, picked_adapter = _bridge(world)
+        self.other, other_adapter = _bridge_on(world.session_factory, other_bridge_id)
+        self.picked_answers = picked_adapter.answers
+        self.other_answers = other_adapter.answers
+        self.other_account = other
+        self.picked._other_bridges = lambda: [self.other]
+        self.other._other_bridges = lambda: [self.picked]
+
+    async def code_on_other(self) -> str:
+        async with self.world.session_factory() as session:
+            request = await _STORE.request_link(
+                session,
+                self.other_account,
+                self.world.ada.id,
+                requested_by_user_id=self.world.ada.id,
+            )
+            code, _expires = await _STORE.issue_link_code(session, request)
+            await session.commit()
+        return code
+
+    async def other_verified(self) -> bool:
+        async with self.world.session_factory() as session:
+            claim = await _STORE.get_claim(
+                session, self.other_account.id, self.world.ada.id
+            )
+            return claim is not None and claim.verified_at is not None
+
+
+@pytest.fixture
+async def two_apps(world: _World) -> _TwoApps:
+    async with world.session_factory() as session:
+        bridge = CollaborationBridge(
+            type="slack",
+            display_name="Acme Slack (second app)",
+            client_id=await _client(session, "bridge"),
+            status="active",
+        )
+        session.add(bridge)
+        await session.flush()
+        account = ExternalUser(
+            bridge_id=bridge.id,
+            external_user_id="U-ada",
+            external_username="ada",
+            client_id=await _client(session, "external_user"),
+        )
+        session.add(account)
+        await session.commit()
+        return _TwoApps(world, bridge.id, account)
+
+
+class TestAnAccountCommandSlackGaveTheOtherApp:
+    """Slack gives a slash command to the Switch app installed last, so a code
+    issued in one app can reach another app of the same Switch workspace.
+    The app the link waits in confirms it."""
+
+    async def test_a_code_issued_in_the_other_app_is_confirmed_there(
+        self, two_apps: _TwoApps
+    ) -> None:
+        code = await two_apps.code_on_other()
+
+        await CollaborationCore._handle_inbound_command(
+            two_apps.picked, _command("link-account", code)
+        )
+
+        assert await two_apps.other_verified()
+        assert not await _verified(two_apps.world)
+        assert two_apps.picked_answers == []
+        [(answered, text)] = two_apps.other_answers
+        assert answered.reply_ref == "https://hooks.slack.com/commands/T1/1/x"
+        assert "Linked this Acme Slack (second app) account (ada)" in text
+
+    async def test_the_app_with_the_link_waiting_keeps_the_command(
+        self, two_apps: _TwoApps
+    ) -> None:
+        code = await _code(two_apps.world)
+        await two_apps.code_on_other()
+
+        await CollaborationCore._handle_inbound_command(
+            two_apps.picked, _command("link-account", code)
+        )
+
+        assert await _verified(two_apps.world)
+        assert not await two_apps.other_verified()
+        assert two_apps.other_answers == []
+
+    async def test_a_code_no_app_is_waiting_for_is_refused_by_the_app_slack_picked(
+        self, two_apps: _TwoApps
+    ) -> None:
+        await CollaborationCore._handle_inbound_command(
+            two_apps.picked, _command("link-account", "AAAA-AAAA")
+        )
+
+        assert [text for _, text in two_apps.picked_answers] == [CODE_REFUSED]
+        assert two_apps.other_answers == []
+
+    async def test_a_code_typed_in_a_channel_is_left_to_the_app_that_sees_it(
+        self, two_apps: _TwoApps
+    ) -> None:
+        """Typed in a channel, the command reaches every app there itself:
+        the one the link waits in answers it, so none hands it on."""
+        code = await two_apps.code_on_other()
+
+        await CollaborationCore._handle_inbound_command(
+            two_apps.picked, _in_channel("link-account", code)
+        )
+
+        assert not await two_apps.other_verified()
+        assert two_apps.picked_answers == []
+        assert two_apps.other_answers == []
+
+    async def test_a_code_typed_to_an_app_directly_is_not_handed_on(
+        self, two_apps: _TwoApps
+    ) -> None:
+        """Typed in a person's chat with one app, the command was meant for
+        that app, and the other could not answer there."""
+        code = await two_apps.code_on_other()
+
+        await CollaborationCore._handle_inbound_command(
+            two_apps.picked,
+            _in_channel("link-account", code, channel_type="lobby"),
+        )
+
+        assert not await two_apps.other_verified()
+        assert [text for _, text in two_apps.picked_answers] == [CODE_REFUSED]
+        assert two_apps.other_answers == []
+
+    async def test_a_platform_whose_commands_reach_only_the_app_meant_keeps_them(
+        self, two_apps: _TwoApps
+    ) -> None:
+        """On Discord a slash command reaches the bot it was sent to, and is
+        answered only through that bot, so it is never handed on."""
+        two_apps.picked._adapter.shares_slash_commands = False
+        code = await two_apps.code_on_other()
+
+        await CollaborationCore._handle_inbound_command(
+            two_apps.picked, _command("link-account", code)
+        )
+
+        assert not await two_apps.other_verified()
+        assert [text for _, text in two_apps.picked_answers] == [CODE_REFUSED]
+        assert two_apps.other_answers == []
+
+    async def test_unlinking_goes_to_the_app_the_account_is_linked_in(
+        self, two_apps: _TwoApps
+    ) -> None:
+        code = await two_apps.code_on_other()
+        async with two_apps.world.session_factory() as session:
+            await _STORE.redeem_link_code(
+                session, two_apps.other_account, code, UserStore()
+            )
+            await session.commit()
+
+        await CollaborationCore._handle_inbound_command(
+            two_apps.picked, _command("unlink-account")
+        )
+
+        assert two_apps.picked_answers == []
+        [(_answered, text)] = two_apps.other_answers
+        assert "**Ada**" in text
 
 
 class TestUnlinkAccount:
