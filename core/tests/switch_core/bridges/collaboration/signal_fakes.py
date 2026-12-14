@@ -1,0 +1,460 @@
+"""A signal-cli HTTP daemon in multi-account mode, faked behind
+`httpx.MockTransport`, as Switch sees it through the token proxy.
+
+What it models, from signal-cli 0.14.11:
+
+- JSON-RPC on `/api/v1/rpc`: the account parameter resolved by number or
+  ACI, -32602 for one it doesn't have, -32601 for `listAccounts` on a daemon
+  started for one account, per-recipient send results, and the all-failed
+  errors (-4, -5, -1 with `data.response`).
+- Server-Sent Events on `/api/v1/events?account=`: 400 without an account or
+  for one it doesn't have, ids of the form `<run>-<seq>`, a buffer replayed
+  after `Last-Event-ID` for that account only (everything buffered when the
+  id is from another run), and on-connection receiving: what is delivered
+  while no stream is open waits "on Signal's servers" until one opens.
+- The token proxy: 401 without the right Bearer token. And signal-cli's own
+  Host rule (421), when asked to.
+- Linking: `startLink`, `finishLink` ("User already exists" for an account
+  it already has), and `deleteLocalAccountData`, which refuses without
+  `ignoreRegistered`.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import itertools
+import json
+import uuid
+from collections.abc import AsyncIterator
+from dataclasses import dataclass, field
+from typing import Any
+
+import httpx
+
+from switch_core.bridges.collaboration.signal.daemon import (
+    SignalDaemon,
+    normalize_aci,
+)
+
+DAEMON_URL = "http://signal-cli.test:8080"
+DAEMON_SECRET = "test-daemon-token-not-a-real-secret"
+
+
+@dataclass
+class FakeAccount:
+    aci: str
+    number: str | None
+    #: listGroups items by group id.
+    groups: dict[str, dict[str, Any]] = field(default_factory=dict)
+    #: listContacts items.
+    contacts: list[dict[str, Any]] = field(default_factory=list)
+    #: Downloaded attachments by id.
+    attachments: dict[str, bytes] = field(default_factory=dict)
+
+
+class _SseStream(httpx.AsyncByteStream):
+    def __init__(
+        self, fake: FakeSignalCli, aci: str, first: list[bytes], queue: asyncio.Queue[bytes | None]
+    ) -> None:
+        self._fake = fake
+        self._aci = aci
+        self._first = first
+        self._queue = queue
+
+    async def __aiter__(self) -> AsyncIterator[bytes]:
+        for chunk in self._first:
+            yield chunk
+        while True:
+            chunk = await self._queue.get()
+            if chunk is None:
+                return
+            yield chunk
+
+    async def aclose(self) -> None:
+        self._fake._disconnect(self._aci, self._queue)
+
+
+class FakeSignalCli:
+    def __init__(
+        self,
+        *,
+        secret: str | None = DAEMON_SECRET,
+        version: str = "0.14.11",
+        multi_account: bool = True,
+        host_rule: bool = False,
+    ) -> None:
+        self.secret = secret
+        self.version = version
+        self.multi_account = multi_account
+        self.host_rule = host_rule
+        self.accounts: dict[str, FakeAccount] = {}
+        #: Every JSON-RPC call, as (method, params as sent).
+        self.calls: list[tuple[str, dict[str, Any]]] = []
+        #: Every event-stream request.
+        self.stream_requests: list[httpx.Request] = []
+        #: What `finishLink` links next; None makes it time out (-3).
+        self.next_link: tuple[str, str | None] | None = None
+        self._answers: dict[str, list[dict[str, Any]]] = {}
+        self._run = uuid.uuid4().hex[:8]
+        self._seq = itertools.count(1)
+        self._clock = itertools.count(1_765_000_000_000, 1_000)
+        self._buffer: list[tuple[str, str, dict[str, Any]]] = []
+        self._pending: dict[str, list[dict[str, Any]]] = {}
+        self._streams: dict[str, list[asyncio.Queue[bytes | None]]] = {}
+        self.transport = httpx.MockTransport(self._handle)
+
+    # ── Setting it up ────────────────────────────────────────────────────────
+
+    def add_account(self, aci: str, number: str | None) -> FakeAccount:
+        account = FakeAccount(aci=aci, number=number)
+        self.accounts[aci] = account
+        return account
+
+    def client(self, **kwargs: Any) -> httpx.AsyncClient:
+        kwargs.pop("transport", None)
+        return httpx.AsyncClient(transport=self.transport, **kwargs)
+
+    def daemon(self, url: str = DAEMON_URL) -> SignalDaemon:
+        return SignalDaemon(http=self.client(), url=url, secret=self.secret)
+
+    def answer(
+        self,
+        method: str,
+        *,
+        result: Any = None,
+        error: tuple[int, str, Any] | None = None,
+    ) -> None:
+        """Answer the next call of `method` with `result`, or with the
+        JSON-RPC error (code, message, data)."""
+        self._answers.setdefault(method, []).append(
+            {"error": {"code": error[0], "message": error[1], "data": error[2]}}
+            if error is not None
+            else {"result": result}
+        )
+
+    def timestamp(self) -> int:
+        return next(self._clock)
+
+    def sent(self, method: str = "send") -> list[dict[str, Any]]:
+        return [params for name, params in self.calls if name == method]
+
+    def connected(self, aci: str) -> bool:
+        return bool(self._streams.get(aci))
+
+    # ── Events ───────────────────────────────────────────────────────────────
+
+    def deliver(self, aci: str, envelope: dict[str, Any] | None, **extra: Any) -> None:
+        """A message reaching `aci`: straight onto its open stream, or held
+        on Signal's servers until one opens."""
+        account = self.accounts[aci]
+        payload: dict[str, Any] = {"account": account.number or aci, **extra}
+        if envelope is not None:
+            payload["envelope"] = envelope
+        if self.connected(aci):
+            self._push(aci, payload)
+        else:
+            self._pending.setdefault(aci, []).append(payload)
+
+    def deliver_raw(self, aci: str, payload: dict[str, Any]) -> None:
+        """An event as signal-cli writes it, `account` and all, on `aci`'s
+        stream."""
+        self._push(aci, payload)
+
+    async def drop_streams(self) -> None:
+        for queues in list(self._streams.values()):
+            for queue in list(queues):
+                queue.put_nowait(None)
+        self._streams.clear()
+        await asyncio.sleep(0)
+
+    async def restart(self) -> None:
+        """A daemon restart: its buffer and run id are new."""
+        await self.drop_streams()
+        self._run = uuid.uuid4().hex[:8]
+        self._seq = itertools.count(1)
+        self._buffer.clear()
+
+    def _push(self, aci: str, payload: dict[str, Any]) -> None:
+        event_id = f"{self._run}-{next(self._seq)}"
+        self._buffer.append((event_id, aci, payload))
+        del self._buffer[:-1000]
+        for queue in self._streams.get(aci, []):
+            queue.put_nowait(_sse(event_id, payload))
+
+    def _disconnect(self, aci: str, queue: asyncio.Queue[bytes | None]) -> None:
+        queues = self._streams.get(aci, [])
+        if queue in queues:
+            queues.remove(queue)
+
+    # ── Envelopes ────────────────────────────────────────────────────────────
+
+    def message(
+        self,
+        source: str,
+        text: str | None,
+        *,
+        name: str | None = "Alice Example",
+        group_id: str | None = None,
+        group_type: str = "DELIVER",
+        timestamp: int | None = None,
+        **data: Any,
+    ) -> dict[str, Any]:
+        """An envelope carrying a data message from `source`."""
+        ts = timestamp if timestamp is not None else self.timestamp()
+        message: dict[str, Any] = {"timestamp": ts, "message": text, **data}
+        if group_id is not None:
+            message["groupInfo"] = {
+                "groupId": group_id,
+                "groupName": "Team",
+                "revision": 1,
+                "type": group_type,
+            }
+        return {
+            "source": source,
+            "sourceNumber": None,
+            "sourceUuid": source,
+            "sourceName": name,
+            "sourceDevice": 1,
+            "timestamp": ts,
+            "serverReceivedTimestamp": ts + 10,
+            "serverDeliveredTimestamp": ts + 20,
+            "dataMessage": message,
+        }
+
+    def note_to_self(self, aci: str, text: str) -> dict[str, Any]:
+        """What the phone sending `text` to Note to Self looks like."""
+        ts = self.timestamp()
+        account = self.accounts[aci]
+        return {
+            "source": aci,
+            "sourceNumber": account.number,
+            "sourceUuid": aci,
+            "sourceName": "Team phone",
+            "sourceDevice": 1,
+            "timestamp": ts,
+            "syncMessage": {
+                "sentMessage": {
+                    "destination": account.number or aci,
+                    "destinationNumber": account.number,
+                    "destinationUuid": aci,
+                    "timestamp": ts,
+                    "message": text,
+                }
+            },
+        }
+
+    def group(
+        self,
+        aci: str,
+        group_id: str,
+        *,
+        members: list[str],
+        pending: list[str] | None = None,
+        name: str = "Team",
+        member: bool = True,
+    ) -> dict[str, Any]:
+        item = {
+            "id": group_id,
+            "name": name,
+            "isMember": member,
+            "isBlocked": False,
+            "members": [{"number": None, "uuid": m} for m in members]
+            + ([{"number": None, "uuid": aci}] if member else []),
+            "pendingMembers": [{"number": None, "uuid": p} for p in pending or []],
+        }
+        self.accounts[aci].groups[group_id] = item
+        return item
+
+    # ── The daemon ───────────────────────────────────────────────────────────
+
+    async def _handle(self, request: httpx.Request) -> httpx.Response:
+        if self.secret is not None and request.headers.get("authorization") != (
+            f"Bearer {self.secret}"
+        ):
+            return httpx.Response(401)
+        if self.host_rule and request.headers.get("host", "").split(":")[0] != "localhost":
+            return httpx.Response(421)
+        if request.url.path == "/api/v1/rpc" and request.method == "POST":
+            return self._rpc(json.loads(request.content))
+        if request.url.path == "/api/v1/events" and request.method == "GET":
+            return self._events(request)
+        if request.url.path == "/api/v1/check":
+            return httpx.Response(200)
+        return httpx.Response(404)
+
+    def _events(self, request: httpx.Request) -> httpx.Response:
+        self.stream_requests.append(request)
+        wanted = request.url.params.get("account")
+        if self.multi_account:
+            account = self._account(wanted) if wanted else None
+            if account is None:
+                return httpx.Response(400)
+        else:
+            account = next(iter(self.accounts.values()))
+        aci = account.aci
+        first: list[bytes] = []
+        last = request.headers.get("last-event-id")
+        replay = [
+            (event_id, payload)
+            for event_id, owner, payload in self._buffer
+            if owner == aci
+        ]
+        if last is not None and last.startswith(f"{self._run}-"):
+            seq = int(last.split("-", 1)[1])
+            replay = [(i, p) for i, p in replay if int(i.split("-", 1)[1]) > seq]
+        elif last is None:
+            replay = []
+        first.extend(_sse(event_id, payload) for event_id, payload in replay)
+        queue: asyncio.Queue[bytes | None] = asyncio.Queue()
+        self._streams.setdefault(aci, []).append(queue)
+        for payload in self._pending.pop(aci, []):
+            event_id = f"{self._run}-{next(self._seq)}"
+            self._buffer.append((event_id, aci, payload))
+            first.append(_sse(event_id, payload))
+        return httpx.Response(
+            200,
+            headers={"content-type": "text/event-stream"},
+            stream=_SseStream(self, aci, first, queue),
+        )
+
+    def _account(self, identifier: str | None) -> FakeAccount | None:
+        if identifier is None:
+            return None
+        aci = normalize_aci(identifier)
+        for account in self.accounts.values():
+            if account.aci == aci or (account.number and account.number == identifier):
+                return account
+        return None
+
+    def _rpc(self, body: dict[str, Any]) -> httpx.Response:
+        method = body["method"]
+        params = dict(body.get("params") or {})
+        self.calls.append((method, dict(params)))
+        answers = self._answers.get(method)
+        if answers:
+            return _reply(body["id"], answers.pop(0))
+        try:
+            result = self._run_method(method, params)
+        except _RpcError as error:
+            return _reply(
+                body["id"],
+                {"error": {"code": error.code, "message": error.message, "data": None}},
+            )
+        return _reply(body["id"], {"result": result})
+
+    def _run_method(self, method: str, params: dict[str, Any]) -> Any:
+        if method == "version":
+            return {"version": self.version}
+        if method == "listAccounts":
+            if not self.multi_account:
+                raise _RpcError(-32601, "Method not implemented")
+            return [{"number": a.number, "aci": a.aci} for a in self.accounts.values()]
+        if method == "startLink":
+            return {"deviceLinkUri": "sgnl://linkdevice?uuid=fake&pub_key=fake"}
+        if method == "finishLink":
+            if self.next_link is None:
+                raise _RpcError(-3, "Link request error: timeout")
+            aci, number = self.next_link
+            if aci in self.accounts:
+                raise _RpcError(-1, "User already exists")
+            self.add_account(aci, number)
+            return {"number": number, "aci": aci}
+        account = self._account(params.pop("account", None))
+        if account is None:
+            if "account" in params or len(self.accounts) != 1:
+                raise _RpcError(-32602, "Specified account does not exist")
+            account = next(iter(self.accounts.values()))
+        return self._account_method(account, method, params)
+
+    def _account_method(
+        self, account: FakeAccount, method: str, params: dict[str, Any]
+    ) -> Any:
+        if method == "deleteLocalAccountData":
+            if not params.get("ignoreRegistered"):
+                raise _RpcError(-1, "Not deleting account, it is still registered")
+            del self.accounts[account.aci]
+            return {}
+        if method in ("send", "sendPollCreate"):
+            group_id = params.get("groupId")
+            if group_id is not None:
+                group = account.groups.get(group_id)
+                if group is None:
+                    raise _RpcError(-1, f"Group not found: {group_id}")
+                if not group["isMember"]:
+                    raise _RpcError(
+                        -1, f"User is not a member in group: {group['name']} ({group_id})"
+                    )
+                recipients = [
+                    m["uuid"] for m in group["members"] if m["uuid"] != account.aci
+                ]
+            else:
+                recipients = list(params.get("recipient") or [])
+            return {
+                "timestamp": self.timestamp(),
+                "results": [
+                    {
+                        "recipientAddress": {"uuid": r, "number": None, "username": None},
+                        "type": "SUCCESS",
+                    }
+                    for r in recipients
+                ],
+            }
+        if method == "listGroups":
+            wanted = params.get("groupId")
+            groups = list(account.groups.values())
+            if wanted:
+                groups = [g for g in groups if g["id"] in wanted]
+            return groups
+        if method == "updateGroup":
+            group = account.groups[params["groupId"]]
+            pending = [p for p in group["pendingMembers"] if p["uuid"] != account.aci]
+            if len(pending) != len(group["pendingMembers"]):
+                group["pendingMembers"] = pending
+                group["members"].append({"number": None, "uuid": account.aci})
+                group["isMember"] = True
+            return {"timestamp": self.timestamp()}
+        if method == "quitGroup":
+            group = account.groups.get(params["groupId"])
+            if group is not None:
+                group["isMember"] = False
+                group["members"] = [
+                    m for m in group["members"] if m["uuid"] != account.aci
+                ]
+                group["pendingMembers"] = [
+                    p for p in group["pendingMembers"] if p["uuid"] != account.aci
+                ]
+            return {"timestamp": self.timestamp(), "results": []}
+        if method == "listContacts":
+            return account.contacts
+        if method == "getAttachment":
+            data = account.attachments.get(params["id"])
+            if data is None:
+                raise _RpcError(-1, f"Could not find attachment with ID: {params['id']}")
+            return {"data": base64.b64encode(data).decode()}
+        if method in (
+            "sendReaction",
+            "sendReceipt",
+            "sendTyping",
+            "remoteDelete",
+            "sendPollTerminate",
+        ):
+            return {"timestamp": self.timestamp(), "results": []}
+        if method in ("removeContact", "getUserStatus"):
+            return []
+        raise _RpcError(-32601, "Method not implemented")
+
+
+class _RpcError(Exception):
+    def __init__(self, code: int, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+        self.message = message
+
+
+def _reply(request_id: Any, outcome: dict[str, Any]) -> httpx.Response:
+    return httpx.Response(200, json={"jsonrpc": "2.0", "id": request_id, **outcome})
+
+
+def _sse(event_id: str, payload: dict[str, Any]) -> bytes:
+    return f"id:{event_id}\nevent:receive\ndata:{json.dumps(payload)}\n\n".encode()
