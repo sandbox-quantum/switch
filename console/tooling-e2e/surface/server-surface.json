@@ -2088,6 +2088,13 @@
       ]
     },
     {
+      "route": "POST /gateway/skills/{skill_id}/duplicate",
+      "auth": "session",
+      "flags": [
+        "skills"
+      ]
+    },
+    {
       "route": "POST /gateway/skills/{skill_id}/reimport",
       "auth": "session",
       "flags": [
@@ -2096,6 +2103,13 @@
     },
     {
       "route": "POST /gateway/skills/{skill_id}/share",
+      "auth": "session",
+      "flags": [
+        "skills"
+      ]
+    },
+    {
+      "route": "POST /gateway/skills/{skill_id}/unshare",
       "auth": "session",
       "flags": [
         "skills"

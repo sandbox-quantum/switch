@@ -216,10 +216,14 @@ class SkillStore:
     async def get_bundle(
         self, session: AsyncSession, skill_id: str, *, for_update: bool = False
     ) -> SkillBundle | None:
-        tenant_id = require_tenant_id()
         skill = await self.get(session, skill_id, for_update=for_update)
         if skill is None:
             return None
+        return await self.load_bundle(session, skill)
+
+    async def load_bundle(self, session: AsyncSession, skill: Skill) -> SkillBundle:
+        """``skill`` with its files, for a caller that already has the row."""
+        tenant_id = require_tenant_id()
         manifest_rows = await session.execute(
             select(SkillFile)
             .where(SkillFile.skill_id == skill.id, SkillFile.tenant_id == tenant_id)
@@ -588,6 +592,38 @@ class SkillStore:
         result.copies = [copy for copy in result.copies if copy.id not in gone]
         return result
 
+    async def stop_sharing_for_owner(
+        self, session: AsyncSession, owner_id: str, reason: KeptReason
+    ) -> list[str]:
+        """Stop sharing everything ``owner_id`` shares, for someone who is
+        leaving the workspace or whose account is being deleted.
+
+        Each of their skills is locked, in id order, other people whose agents
+        use it keep a copy (``keep_copies_for_others``), and it is made
+        private. Their own kept copies of other people's skills are left
+        alone. Returns the agents to restart, which is none unless a kept copy
+        had to take another short name.
+        """
+        tenant_id = require_tenant_id()
+        rows = await session.execute(
+            select(Skill)
+            .where(
+                Skill.tenant_id == tenant_id,
+                Skill.owner_id == owner_id,
+                Skill.kept_from_skill_id.is_(None),
+            )
+            .order_by(Skill.id.asc())
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+        restart: list[str] = []
+        for skill in rows.scalars().all():
+            kept = await self.keep_copies_for_others(session, skill, reason)
+            restart.extend(kept.restart_agent_ids)
+            if skill.read_visibility != "private":
+                await self.set_read_visibility(session, skill, "private")
+        return list(dict.fromkeys(restart))
+
     async def _detach_agents(
         self, session: AsyncSession, skill_id: str, agent_ids: list[str]
     ) -> None:
@@ -826,11 +862,46 @@ class SkillStore:
         )
         return found.first() is not None
 
+    async def _lock_kept_copies(
+        self, session: AsyncSession, *, agent_id: str, skill_id: str | None = None
+    ) -> list[str]:
+        """Lock the kept copies attached to ``agent_id`` (or just ``skill_id``
+        if it is one), in id order, and return their ids.
+
+        A kept copy's row is locked before its attachment is removed, the
+        order every other path takes them in: an owner who stops sharing at
+        the same moment locks the copy and then moves attachments onto it.
+        """
+        tenant_id = require_tenant_id()
+        stmt = (
+            select(Skill.id)
+            .join(agent_skills, agent_skills.c.skill_id == Skill.id)
+            .where(
+                agent_skills.c.tenant_id == tenant_id,
+                agent_skills.c.agent_id == agent_id,
+                Skill.tenant_id == tenant_id,
+                Skill.kept_from_skill_id.is_not(None),
+            )
+        )
+        if skill_id is not None:
+            stmt = stmt.where(Skill.id == skill_id)
+        rows = await session.execute(
+            stmt.order_by(Skill.id.asc()).with_for_update(of=Skill)
+        )
+        return [row[0] for row in rows.all()]
+
     async def detach_from_agent(
         self, session: AsyncSession, agent_id: str, skill_id: str
     ) -> bool:
-        """Detach a skill from an agent. Returns True if it was attached."""
+        """Detach a skill from an agent. Returns True if it was attached.
+
+        A kept copy exists only while an agent uses it: detaching it from the
+        last one deletes it and prunes its content.
+        """
         tenant_id = require_tenant_id()
+        kept = await self._lock_kept_copies(
+            session, agent_id=agent_id, skill_id=skill_id
+        )
         result: CursorResult[object] = await session.execute(  # type: ignore[assignment]
             delete(agent_skills).where(
                 agent_skills.c.tenant_id == tenant_id,
@@ -839,7 +910,30 @@ class SkillStore:
             )
         )
         await session.flush()
+        await self.delete_unused_kept_copies(session, kept)
         return (result.rowcount or 0) > 0
+
+    async def detach_all_from_agent(self, session: AsyncSession, agent_id: str) -> None:
+        """Detach every skill from an agent that is being deleted, with its
+        row locked, and delete the kept copies only it used.
+
+        An owner who stops sharing a skill at the same moment may have just
+        moved the agent's attachment onto a new kept copy, which the first
+        read cannot see. What was detached is therefore taken from the delete
+        itself, and any kept copy among it is cleaned up too.
+        """
+        kept = await self._lock_kept_copies(session, agent_id=agent_id)
+        detached = await session.execute(
+            delete(agent_skills)
+            .where(
+                agent_skills.c.tenant_id == require_tenant_id(),
+                agent_skills.c.agent_id == agent_id,
+            )
+            .returning(agent_skills.c.skill_id)
+        )
+        skill_ids = {*kept, *(row[0] for row in detached.all())}
+        await session.flush()
+        await self.delete_unused_kept_copies(session, skill_ids)
 
     async def detach_unreadable_from_agent(
         self, session: AsyncSession, agent_id: str, owner_id: str
@@ -848,28 +942,37 @@ class SkillStore:
 
         For an agent that changed hands, with its row locked: skills shared
         with the workspace stay on it, while the previous owner's private
-        skills and kept copies do not go with it. Each attached skill is
-        locked, in id order, before its visibility is read, so an owner who
-        stops sharing one at the same moment either sees the agent's new owner
-        and leaves them a kept copy, or finishes first and the skill is
-        detached here. Returns the ids detached.
+        skills and kept copies do not go with it. Returns the ids detached.
+
+        Each attached skill is locked, in id order, before its visibility is
+        read. An owner who stops sharing one at the same moment cannot see the
+        agent's new owner until this commits, so they leave the previous owner
+        a kept copy and move the attachment onto it. That move is only visible
+        to a statement that starts after it, so the attachments are read again
+        once their skills are locked, until nothing new turns up. A kept copy
+        is never shared and so never moved again, and nothing is attached to
+        the agent while its row is locked: the second read is the last.
         """
         tenant_id = require_tenant_id()
-        attached = await session.execute(
-            select(Skill)
-            .join(agent_skills, agent_skills.c.skill_id == Skill.id)
-            .where(
-                agent_skills.c.tenant_id == tenant_id,
-                agent_skills.c.agent_id == agent_id,
-                Skill.tenant_id == tenant_id,
+        locked: set[str] = set()
+        while True:
+            rows = await session.execute(
+                select(Skill)
+                .join(agent_skills, agent_skills.c.skill_id == Skill.id)
+                .where(
+                    agent_skills.c.tenant_id == tenant_id,
+                    agent_skills.c.agent_id == agent_id,
+                    Skill.tenant_id == tenant_id,
+                )
+                .order_by(Skill.id.asc())
+                .with_for_update(of=Skill)
+                .execution_options(populate_existing=True)
             )
-            .order_by(Skill.id.asc())
-            .with_for_update(of=Skill)
-            .execution_options(populate_existing=True)
-        )
-        dropped = [
-            skill for skill in attached.scalars() if not can_read_skill(skill, owner_id)
-        ]
+            attached = list(rows.scalars())
+            if locked.issuperset(skill.id for skill in attached):
+                break
+            locked.update(skill.id for skill in attached)
+        dropped = [skill for skill in attached if not can_read_skill(skill, owner_id)]
         if not dropped:
             return []
         await session.execute(

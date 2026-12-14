@@ -208,10 +208,7 @@ async def test_deleting_a_shared_skill_leaves_other_people_a_copy_until_they_det
         assert await _STORE.delete_unused_kept_copies(session) == []
 
         # Detaching is final: the copy and the content only it named are gone.
-        await _STORE.detach_from_agent(session, grace_bot.id, kept.skill.id)
-        assert await _STORE.delete_unused_kept_copies(session, [kept.skill.id]) == [
-            kept.skill.id
-        ]
+        assert await _STORE.detach_from_agent(session, grace_bot.id, kept.skill.id)
         await session.commit()
         assert await _STORE.get(session, kept.skill.id) is None
         assert await _stored_blobs(session) == set()

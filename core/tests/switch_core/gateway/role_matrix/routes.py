@@ -214,6 +214,16 @@ ROUTES: dict[str, Case] = {
         owner(),
         why="Only its owner shares a skill with the workspace; others are told 404.",
     ),
+    "POST /gateway/skills/{skill_id}/unshare": post(
+        f"{G}/skills/{{skill}}/unshare",
+        owner(),
+        why="Only its owner stops sharing a skill; others are told 404.",
+    ),
+    "POST /gateway/skills/{skill_id}/duplicate": post(
+        f"{G}/skills/{{skill}}/duplicate",
+        owner(ok=201),
+        why="Whoever can read a skill duplicates it; a private one is read by its owner alone, and others are told 404.",
+    ),
     "PATCH /gateway/skills/{skill_id}": patch(
         f"{G}/skills/{{skill}}",
         owner(),

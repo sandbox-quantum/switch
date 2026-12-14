@@ -1,0 +1,280 @@
+"""An unshare of a skill at the same moment as an attach of it, or as a
+transfer of an agent that uses it.
+
+They take their locks in different orders: an attach or a transfer locks the
+agent and then the skill, an unshare locks the skill and then moves other
+people's attachments. Each test holds one of them part-way, with its locks
+taken, lets the other run into it from a second database session, and then
+lets go. Whichever lands first, neither may deadlock, and no agent may be left
+using someone else's private skill.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Awaitable, Callable
+
+from fastapi import HTTPException
+from sqlalchemy import func, select, text
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from switch_core.accounts.transfer import transfer_ownership
+from switch_core.authz import Principal
+from switch_core.db.models import (
+    Agent,
+    Skill,
+    User,
+    agent_user_skills,
+    require_tenant_id,
+)
+from switch_core.db.stores.agent_store import AgentStore
+from switch_core.db.stores.skill_store import KeptCopies, KeptReason, SkillStore
+from switch_core.gateway.skills import (
+    SkillCreateRequest,
+    SkillDetail,
+    SkillSummary,
+    attach_skill_to_agent,
+    create_skill,
+    share_skill,
+    unshare_skill,
+)
+from tests.conftest import TEST_KEYRING
+from tests.switch_core.gateway.agent_route_harness import add_agent
+from tests.switch_core.gateway.test_skills_sharing_routes import _member
+
+_STORE = SkillStore()
+_AGENTS = AgentStore()
+
+
+class _HeldStore(SkillStore):
+    """Stops just before one step, which each route reaches with its locks
+    taken, until the test lets it go on."""
+
+    def __init__(self, step: str) -> None:
+        super().__init__()
+        self._step = step
+        self.reached = asyncio.Event()
+        self.go = asyncio.Event()
+
+    async def _hold(self, step: str) -> None:
+        if step == self._step:
+            self.reached.set()
+            await self.go.wait()
+
+    async def attach_to_agent(
+        self, session: AsyncSession, agent_id: str, skill_id: str
+    ) -> bool:
+        await self._hold("attach")
+        return await super().attach_to_agent(session, agent_id, skill_id)
+
+    async def keep_copies_for_others(
+        self, session: AsyncSession, skill: Skill, reason: KeptReason
+    ) -> KeptCopies:
+        await self._hold("unshare")
+        kept = await super().keep_copies_for_others(session, skill, reason)
+        await self._hold("unshared")
+        return kept
+
+
+async def _waiting_for_a_lock(
+    session_factory: async_sessionmaker[AsyncSession], sessions: int = 1
+) -> None:
+    """Return once that many database sessions are waiting for a row lock."""
+    async with session_factory() as session:
+        for _ in range(200):
+            waiting = await session.scalar(
+                text(
+                    "SELECT count(*) FROM pg_stat_activity "
+                    "WHERE datname = current_database() "
+                    "AND wait_event_type = 'Lock'"
+                )
+            )
+            await session.rollback()
+            if waiting == sessions:
+                return
+            await asyncio.sleep(0.05)
+    raise AssertionError(f"{sessions} sessions never waited for a lock")
+
+
+def _request[T](
+    session_factory: async_sessionmaker[AsyncSession],
+    route: Callable[[AsyncSession], Awaitable[T]],
+) -> asyncio.Task[T]:
+    """Run a route as a request does: in a database session of its own, which
+    is closed, and its locks dropped, when the route returns or raises."""
+
+    async def run() -> T:
+        async with session_factory() as session:
+            return await route(session)
+
+    return asyncio.create_task(run())
+
+
+def _attach(
+    agent_id: str, skill_id: str, user: User, store: SkillStore = _STORE
+) -> Callable[[AsyncSession], Awaitable[SkillSummary]]:
+    return lambda session: attach_skill_to_agent(
+        agent_id, skill_id, user, session, _AGENTS, store
+    )
+
+
+def _unshare(
+    skill_id: str, user: User, store: SkillStore = _STORE
+) -> Callable[[AsyncSession], Awaitable[SkillDetail]]:
+    return lambda session: unshare_skill(skill_id, user, session, store)
+
+
+async def _setup(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> tuple[User, User, Agent, str]:
+    async with session_factory() as session:
+        ada = await _member(session, "ada")
+        grace = await _member(session, "grace")
+        grace_bot = await add_agent(session, name="grace-bot", owner_id=grace.id)
+        await session.commit()
+        skill = await create_skill(
+            SkillCreateRequest(slug="postmortem", content="# Steps\n"),
+            ada,
+            session,
+            _STORE,
+        )
+        await share_skill(skill.id, ada, session, _STORE)
+    return ada, grace, grace_bot, skill.id
+
+
+async def _on_agent(
+    session_factory: async_sessionmaker[AsyncSession], agent: Agent
+) -> list[Skill]:
+    async with session_factory() as session:
+        # Nobody's agent uses a private skill of someone else's.
+        strays = await session.scalar(
+            select(func.count())
+            .select_from(agent_user_skills)
+            .join(Skill, Skill.id == agent_user_skills.c.skill_id)
+            .join(Agent, Agent.id == agent_user_skills.c.agent_id)
+            .where(
+                Skill.read_visibility == "private",
+                Skill.owner_id.is_distinct_from(Agent.owner_id),
+            )
+        )
+        assert strays == 0
+        return await _STORE.list_agent_skills(session, agent.id)
+
+
+async def test_an_attach_that_lands_before_the_unshare_is_given_a_kept_copy(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    ada, grace, grace_bot, skill_id = await _setup(session_factory)
+    held = _HeldStore("attach")
+    attach = _request(session_factory, _attach(grace_bot.id, skill_id, grace, held))
+    await asyncio.wait_for(held.reached.wait(), 10)
+    unshare = _request(session_factory, _unshare(skill_id, ada))
+    await _waiting_for_a_lock(session_factory)
+    held.go.set()
+    attached, unshared = await asyncio.wait_for(asyncio.gather(attach, unshare), 10)
+
+    assert attached.id == skill_id
+    assert unshared.read_visibility == "private"
+    [kept] = await _on_agent(session_factory, grace_bot)
+    assert (kept.kept_from_skill_id, kept.kept_reason) == (skill_id, "unshared")
+    assert kept.owner_id == grace.id
+
+
+async def test_an_attach_that_runs_into_an_unshare_finds_the_skill_gone(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    ada, grace, grace_bot, skill_id = await _setup(session_factory)
+    async with session_factory() as session:
+        other_bot = await add_agent(session, name="grace-other", owner_id=grace.id)
+        await session.commit()
+        await _attach(grace_bot.id, skill_id, grace)(session)
+    held = _HeldStore("unshare")
+    unshare = _request(session_factory, _unshare(skill_id, ada, held))
+    await asyncio.wait_for(held.reached.wait(), 10)
+    # Each attach holds its agent's row and waits for the skill. The unshare
+    # has to move the first agent's attachment without needing that row.
+    attaches = [
+        _request(session_factory, _attach(agent.id, skill_id, grace))
+        for agent in (grace_bot, other_bot)
+    ]
+    await _waiting_for_a_lock(session_factory, sessions=2)
+    held.go.set()
+    unshared, *refused = await asyncio.wait_for(
+        asyncio.gather(unshare, *attaches, return_exceptions=True), 10
+    )
+
+    assert not isinstance(unshared, BaseException), unshared
+    for refusal in refused:
+        assert isinstance(refusal, HTTPException), refusal
+        assert (refusal.status_code, refusal.detail) == (404, "Skill not found")
+    [kept] = await _on_agent(session_factory, grace_bot)
+    assert kept.kept_from_skill_id == skill_id
+    assert await _on_agent(session_factory, other_bot) == []
+
+
+async def test_a_transfer_that_runs_into_an_unshare_takes_no_kept_copy_with_it(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """The unshare cannot see the agent's new owner yet, so it leaves the
+    previous one a kept copy on the agent. The transfer has to find it."""
+    ada, grace, grace_bot, skill_id = await _setup(session_factory)
+    async with session_factory() as session:
+        bob = await _member(session, "bob")
+        await session.commit()
+        await _attach(grace_bot.id, skill_id, grace)(session)
+
+    async def transfer(session: AsyncSession) -> None:
+        await transfer_ownership(
+            session,
+            tenant_id=require_tenant_id(),
+            kind="agent",
+            resource_id=grace_bot.id,
+            new_owner_id=bob.id,
+            caller=Principal(grace.id, is_admin=False, is_operator=False),
+            keyring=TEST_KEYRING,
+        )
+        await session.commit()
+
+    held = _HeldStore("unshare")
+    unshare = _request(session_factory, _unshare(skill_id, ada, held))
+    await asyncio.wait_for(held.reached.wait(), 10)
+    moved = _request(session_factory, transfer)
+    await _waiting_for_a_lock(session_factory)
+    held.go.set()
+    await asyncio.wait_for(asyncio.gather(unshare, moved), 10)
+
+    assert await _on_agent(session_factory, grace_bot) == []
+    async with session_factory() as session:
+        assert (await session.get_one(Agent, grace_bot.id)).owner_id == bob.id
+        # The copy was kept for that one agent, so nothing is left of it.
+        kept = await session.scalars(
+            select(Skill).where(Skill.kept_from_skill_id == skill_id)
+        )
+        assert kept.all() == []
+
+
+async def test_deleting_an_agent_during_an_unshare_leaves_no_kept_copy_behind(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """The unshare has moved the agent's attachment onto a kept copy and not
+    yet committed. Nobody could reach that copy once the agent is gone."""
+    ada, grace, grace_bot, skill_id = await _setup(session_factory)
+    async with session_factory() as session:
+        await _attach(grace_bot.id, skill_id, grace)(session)
+
+    async def delete_agent(session: AsyncSession) -> None:
+        await _AGENTS.delete(session, grace_bot.id)
+        await session.commit()
+
+    held = _HeldStore("unshared")
+    unshare = _request(session_factory, _unshare(skill_id, ada, held))
+    await asyncio.wait_for(held.reached.wait(), 10)
+    deleted = _request(session_factory, delete_agent)
+    await _waiting_for_a_lock(session_factory)
+    held.go.set()
+    await asyncio.wait_for(asyncio.gather(unshare, deleted), 10)
+
+    async with session_factory() as session:
+        assert await session.get(Agent, grace_bot.id) is None
+        owners = await session.scalars(select(Skill.owner_id))
+        assert owners.all() == [ada.id]

@@ -67,6 +67,8 @@
     "POST /gateway/skills/import": "Library skill import (zip and folder). Covered by core's test_skill_import.py and test_skills_routes.py against real Postgres and by the role matrix; no e2e scenario drives skills yet.",
     "POST /gateway/skills/{skill_id}/reimport": "Library skill re-import with diff confirmation. Covered by core's test_skills_routes.py against real Postgres and by the role matrix; no e2e scenario drives skills yet.",
     "POST /gateway/skills/{skill_id}/share": "Sharing a Library skill with the workspace. Covered by core's test_skills_sharing_routes.py against real Postgres and by the role matrix; no e2e scenario drives skills yet.",
+    "POST /gateway/skills/{skill_id}/unshare": "Making a shared Library skill private again. Covered by core's test_skills_sharing_routes.py against real Postgres and by the role matrix; no e2e scenario drives skills yet.",
+    "POST /gateway/skills/{skill_id}/duplicate": "Duplicating a Library skill into the caller's own. Covered by core's test_skills_sharing_routes.py against real Postgres and by the role matrix; no e2e scenario drives skills yet.",
     "GET /gateway/agents/{agent_id}/skills": "Agent skill attachments. Covered by core's test_skills_routes.py against real Postgres and by the role matrix; no e2e scenario drives skills yet.",
     "POST /gateway/agents/{agent_id}/skills/{skill_id}": "Agent skill attachments. Covered by core's test_skills_routes.py against real Postgres and by the role matrix; no e2e scenario drives skills yet.",
     "DELETE /gateway/agents/{agent_id}/skills/{skill_id}": "Agent skill attachments. Covered by core's test_skills_routes.py against real Postgres and by the role matrix; no e2e scenario drives skills yet.",

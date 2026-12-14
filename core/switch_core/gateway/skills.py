@@ -10,7 +10,7 @@ import tempfile
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Annotated, Any, Literal, Protocol
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import JSONResponse
@@ -41,6 +41,7 @@ from switch_core.db.stores.user_store import UserStore
 from switch_core.gateway.auth import get_current_user
 from switch_core.gateway.dependencies import get_agent_store, get_session
 from switch_core.skill_access import can_edit_skill, can_read_skill
+from switch_core.skill_delivery import notify_agent_skills_changed, nudge_controllers
 from switch_core.skill_import import (
     ImportedSkillBundle,
     SkillImportError,
@@ -75,37 +76,15 @@ def get_skill_store() -> SkillStore:
     return _skill_store
 
 
-class SkillsChangeNotifier(Protocol):
-    async def agent_skills_changed(
-        self, session: AsyncSession, tenant_id: str, agent_ids: list[str]
-    ) -> dict[str, int]: ...
-
-    def nudge_controllers(self, tenant_id: str, revisions: dict[str, int]) -> None: ...
-
-
-_skills_change_notifier: SkillsChangeNotifier | None = None
-
-
-def set_skills_change_notifier(notifier: SkillsChangeNotifier | None) -> None:
-    """Register the management-layer notifier for skill attachment/edit changes."""
-    global _skills_change_notifier
-    _skills_change_notifier = notifier
-
-
 async def _notify_agent_skills_changed(
     session: AsyncSession, agent_ids: list[str]
 ) -> dict[str, int]:
     """Bump managed agent definitions + controller revisions before commit."""
-    if _skills_change_notifier is None or not agent_ids:
-        return {}
-    return await _skills_change_notifier.agent_skills_changed(
-        session, require_tenant_id(), agent_ids
-    )
+    return await notify_agent_skills_changed(session, require_tenant_id(), agent_ids)
 
 
 def _nudge_after_commit(revisions: dict[str, int]) -> None:
-    if _skills_change_notifier is not None and revisions:
-        _skills_change_notifier.nudge_controllers(require_tenant_id(), revisions)
+    nudge_controllers(require_tenant_id(), revisions)
 
 
 _ISOLATED_SKILLS_FEATURE = "skills.isolated"
@@ -555,12 +534,19 @@ def _skill_not_found() -> HTTPException:
 
 
 async def _require_readable_bundle(
-    session: AsyncSession, store: SkillStore, skill_id: str, user: User
+    session: AsyncSession,
+    store: SkillStore,
+    skill_id: str,
+    user: User,
+    *,
+    for_update: bool = False,
 ) -> SkillBundle:
-    bundle = await store.get_bundle(session, skill_id)
-    if bundle is None or not can_read_skill(bundle.skill, user.id):
+    # The files are loaded only for someone who may read them, so a skill the
+    # caller can't see answers as fast as one that doesn't exist.
+    skill = await store.get(session, skill_id, for_update=for_update)
+    if skill is None or not can_read_skill(skill, user.id):
         raise _skill_not_found()
-    return bundle
+    return await store.load_bundle(session, skill)
 
 
 async def _require_owned_skill(
@@ -585,10 +571,10 @@ async def _require_owned_bundle(
     *,
     for_update: bool = False,
 ) -> SkillBundle:
-    bundle = await store.get_bundle(session, skill_id, for_update=for_update)
-    if bundle is None or bundle.skill.owner_id != user.id:
-        raise _skill_not_found()
-    return bundle
+    skill = await _require_owned_skill(
+        session, store, skill_id, user, for_update=for_update
+    )
+    return await store.load_bundle(session, skill)
 
 
 async def _require_owned_agent(
@@ -853,16 +839,49 @@ async def _parse_import_request(
 
 async def _find_available_slug(
     session: AsyncSession, store: SkillStore, owner_id: str, base_slug: str
-) -> tuple[str, str | None]:
-    """Return ``(suggested_slug, existing_skill_id_if_taken)``."""
+) -> tuple[str, Skill | None]:
+    """Return ``(suggested_slug, the_owner's_skill_that_has_base_slug)``.
+
+    A copy the owner kept of someone else's skill holds its short name like
+    any other skill of theirs.
+    """
     existing = await store.get_by_owner_slug(session, owner_id, base_slug)
     if existing is None:
         return base_slug, None
     for n in range(2, 100):
         candidate = f"{base_slug[:58]}-{n}"
         if await store.get_by_owner_slug(session, owner_id, candidate) is None:
-            return candidate, existing.id
-    return f"{base_slug[:54]}-copy", existing.id
+            return candidate, existing
+    return f"{base_slug[:54]}-copy", existing
+
+
+async def _slug_taken_detail(session: AsyncSession, existing: Skill, slug: str) -> str:
+    """Why ``slug`` is not free for the caller, who owns ``existing``."""
+    if not existing.is_kept_copy:
+        return f"You already have a skill named '{slug}'"
+    # A kept copy is in no list, so say what is holding the name.
+    owner_id = existing.kept_from_owner_id
+    name = (
+        (await _user_store.names_by_id(session, {owner_id})).get(owner_id)
+        if owner_id is not None
+        else None
+    )
+    whose = f"{name}'s" if name else "a former member's"
+    return f"A copy you kept of {whose} skill uses this short name."
+
+
+_KEPT_COPY_READ_ONLY = (
+    "A kept copy can't be changed. Duplicate it to your Library and change "
+    "the duplicate."
+)
+
+
+def _name_locked_detail(slug: str) -> str:
+    """A shared skill's short name is its name on other people's agents."""
+    return (
+        f"The name in SKILL.md must stay '{slug}' while the skill is shared. "
+        "Make it private to change it."
+    )
 
 
 def _is_concurrent_write_error(exc: DBAPIError) -> bool:
@@ -897,8 +916,12 @@ async def import_skill(
     else:
         base_slug = bundle.slug
 
-    suggested_slug, existing_skill_id = await _find_available_slug(
+    suggested_slug, taken_by = await _find_available_slug(
         session, store, user.id, base_slug
+    )
+    # A kept copy can't be replaced, so it is never offered as the existing skill.
+    existing_skill_id = (
+        taken_by.id if taken_by is not None and not taken_by.is_kept_copy else None
     )
     try:
         validated_title = validate_skill_title(opts.get("title"))
@@ -968,10 +991,10 @@ async def import_skill(
                 },
             )
 
-    if explicit_slug and existing_skill_id is not None:
+    if explicit_slug and taken_by is not None:
         raise HTTPException(
             status_code=409,
-            detail=f"You already have a skill named '{final_slug}'",
+            detail=await _slug_taken_detail(session, taken_by, final_slug),
         )
 
     tenant_id = require_tenant_id()
@@ -1026,7 +1049,10 @@ async def reimport_skill(
 ) -> JSONResponse:
     # End the ownership-check read transaction before reading/unpacking the upload body.
     existing_bundle = await _require_owned_bundle(session, store, skill_id, user)
+    is_kept_copy = existing_bundle.skill.is_kept_copy
     await session.commit()
+    if is_kept_copy:
+        raise HTTPException(status_code=409, detail=_KEPT_COPY_READ_ONLY)
 
     imported, opts = await _parse_import_request(request, caller_id=user.id)
     confirm = _parse_bool_flag(opts.get("confirm"))
@@ -1039,6 +1065,10 @@ async def reimport_skill(
             if imported_fm_name and imported_fm_name != existing_skill.slug
             else None
         )
+        if renamed_from and existing_skill.read_visibility == "public":
+            raise HTTPException(
+                status_code=409, detail=_name_locked_detail(existing_skill.slug)
+            )
         description_preserved = bool(
             not imported.description and existing_skill.description
         )
@@ -1137,6 +1167,12 @@ async def reimport_skill(
             if imported_fm_name and imported_fm_name != existing_skill.slug
             else None
         )
+        if renamed_from and existing_skill.read_visibility == "public":
+            # Shared between the preview and now.
+            await session.rollback()
+            raise HTTPException(
+                status_code=409, detail=_name_locked_detail(existing_skill.slug)
+            )
         effective_description = (
             imported.description if imported.description else existing_skill.description
         )
@@ -1246,7 +1282,7 @@ async def create_skill(
     if existing is not None:
         raise HTTPException(
             status_code=409,
-            detail=f"You already have a skill named '{body.slug}'",
+            detail=await _slug_taken_detail(session, existing, body.slug),
         )
     description = body.description
     try:
@@ -1348,6 +1384,103 @@ async def share_skill(
     return await _detail_for(session, store, bundle, user)
 
 
+@router.post("/skills/{skill_id}/unshare", response_model=SkillDetail)
+async def unshare_skill(
+    skill_id: str,
+    user: Annotated[User, Depends(get_current_user)],
+    session: Annotated[AsyncSession, Depends(get_session)],
+    store: Annotated[SkillStore, Depends(get_skill_store)],
+) -> SkillDetail:
+    """Make the skill private again. Only its owner can.
+
+    Nothing stops it: other people whose agents use the skill keep a copy of
+    it as it is now, which gets no further changes, and their agents carry on.
+    """
+    revisions: dict[str, int] = {}
+    try:
+        bundle = await _require_owned_bundle(
+            session, store, skill_id, user, for_update=True
+        )
+        if bundle.skill.read_visibility == "public":
+            kept = await store.keep_copies_for_others(session, bundle.skill, "unshared")
+            await store.set_read_visibility(session, bundle.skill, "private")
+            # Nobody, unless a copy had to take another short name.
+            revisions = await _notify_agent_skills_changed(
+                session, kept.restart_agent_ids
+            )
+        await session.commit()
+    except HTTPException:
+        raise
+    except DBAPIError as exc:
+        await session.rollback()
+        if _is_concurrent_write_error(exc):
+            raise HTTPException(
+                status_code=409,
+                detail="This skill is being updated by another request. Try again.",
+            ) from exc
+        raise
+    _nudge_after_commit(revisions)
+    return await _detail_for(session, store, bundle, user)
+
+
+@router.post(
+    "/skills/{skill_id}/duplicate", response_model=SkillDetail, status_code=201
+)
+async def duplicate_skill(
+    skill_id: str,
+    user: Annotated[User, Depends(get_current_user)],
+    session: Annotated[AsyncSession, Depends(get_session)],
+    store: Annotated[SkillStore, Depends(get_skill_store)],
+) -> SkillDetail:
+    """Give the caller a private skill of their own with this one's files.
+
+    For any skill they can read: one of theirs, one shared with the workspace,
+    or a copy they kept. The duplicate takes the next short name the caller
+    has free. Nothing ties it to the original afterwards, and no agent is
+    moved onto it.
+    """
+    try:
+        # Read under the row lock, so the files and the title are from one
+        # save, and so an owner who stops sharing it has either finished
+        # (not found) or waits.
+        source = await _require_readable_bundle(
+            session, store, skill_id, user, for_update=True
+        )
+        slug, _taken_by = await _find_available_slug(
+            session, store, user.id, source.skill.slug
+        )
+        content: str | None = None
+        if slug != source.skill.slug:
+            # SKILL.md has to name the duplicate. One whose header can't be
+            # rewritten is copied as it is, for its new owner to fix.
+            try:
+                content = await asyncio.to_thread(
+                    render_skill_markdown,
+                    slug,
+                    source.skill.description,
+                    source.content,
+                    fallback_to_frontmatter=not bool(source.skill.description),
+                )
+            except ValueError:
+                content = None
+        created = await store.duplicate(
+            session, source.skill, owner_id=user.id, slug=slug, content=content
+        )
+        await session.commit()
+        await session.refresh(created.skill)
+    except HTTPException:
+        raise
+    except DBAPIError as exc:
+        await session.rollback()
+        if _is_concurrent_write_error(exc):
+            raise HTTPException(
+                status_code=409,
+                detail="This skill is being updated by another request. Try again.",
+            ) from exc
+        raise
+    return await _detail_for(session, store, created, user)
+
+
 @router.patch("/skills/{skill_id}", response_model=SkillDetail)
 async def update_skill(
     skill_id: str,
@@ -1361,6 +1494,8 @@ async def update_skill(
             session, store, skill_id, user, for_update=True
         )
         skill = bundle.skill
+        if skill.is_kept_copy:
+            raise HTTPException(status_code=409, detail=_KEPT_COPY_READ_ONLY)
 
         effective_slug = body.slug
         if effective_slug is None and body.content is not None:
@@ -1371,6 +1506,18 @@ async def update_skill(
                 except ValueError as exc:
                     raise HTTPException(status_code=422, detail=str(exc)) from exc
         next_slug = effective_slug if effective_slug is not None else skill.slug
+        if next_slug != skill.slug and skill.read_visibility == "public":
+            # Whether it came from the short-name field or from the `name:`
+            # line of SKILL.md: other people's agents know the skill by it.
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    "The short name can't change while the skill is shared. "
+                    "Make it private to change it."
+                    if body.slug is not None
+                    else _name_locked_detail(skill.slug)
+                ),
+            )
 
         effective_desc = body.description
         if effective_desc is None and body.content is not None:
@@ -1443,7 +1590,7 @@ async def update_skill(
             if clash is not None and clash.id != skill.id:
                 raise HTTPException(
                     status_code=409,
-                    detail=f"You already have a skill named '{next_slug}'",
+                    detail=await _slug_taken_detail(session, clash, next_slug),
                 )
             attached_agents = await store.list_skill_agents(session, skill.id)
             for attached_agent in attached_agents:
@@ -1521,6 +1668,14 @@ async def delete_skill(
         skill = await _require_owned_skill(
             session, store, skill_id, user, for_update=True
         )
+        if skill.is_kept_copy and await store.list_skill_agents(session, skill.id):
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    "A kept copy stays while an agent uses it. Detach it from "
+                    "the agent to remove it."
+                ),
+            )
         affected_agent_ids = await store.delete(session, skill.id)
         revisions = await _notify_agent_skills_changed(session, affected_agent_ids)
         await session.commit()
@@ -1672,10 +1827,20 @@ async def detach_skill_from_agent(
     store: Annotated[SkillStore, Depends(get_skill_store)],
 ) -> Response:
     await _require_owned_agent(session, agent_store, agent_id, user)
-    removed = await store.detach_from_agent(session, agent_id, skill_id)
-    revisions = (
-        await _notify_agent_skills_changed(session, [agent_id]) if removed else {}
-    )
-    await session.commit()
+    try:
+        # Detaching a kept copy from its last agent deletes the copy.
+        removed = await store.detach_from_agent(session, agent_id, skill_id)
+        revisions = (
+            await _notify_agent_skills_changed(session, [agent_id]) if removed else {}
+        )
+        await session.commit()
+    except DBAPIError as exc:
+        await session.rollback()
+        if _is_concurrent_write_error(exc):
+            raise HTTPException(
+                status_code=409,
+                detail="This skill or agent changed while detaching. Try again.",
+            ) from exc
+        raise
     _nudge_after_commit(revisions)
     return Response(status_code=204)

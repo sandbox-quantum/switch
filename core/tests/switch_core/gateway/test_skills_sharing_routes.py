@@ -17,7 +17,7 @@ from switch_core.db.models import Tenant, TenantMember, User, require_tenant_id
 from switch_core.skill_limits import SkillLimits, set_skill_limits
 from switch_core.tenant_context import tenant_scope
 from tests.switch_core.gateway.agent_route_harness import add_agent, add_user
-from tests.switch_core.gateway.test_skills_routes import _gateway_client
+from tests.switch_core.gateway.test_skills_routes import _gateway_client, _zip_bytes
 
 _NOT_FOUND = (404, {"detail": "Skill not found"})
 
@@ -51,6 +51,22 @@ async def _attach(
     client: httpx.AsyncClient, agent_id: str, skill_id: str
 ) -> httpx.Response:
     return await client.post(f"/gateway/agents/{agent_id}/skills/{skill_id}")
+
+
+async def _duplicate(client: httpx.AsyncClient, skill_id: str) -> httpx.Response:
+    return await client.post(f"/gateway/skills/{skill_id}/duplicate")
+
+
+async def _reimport(
+    client: httpx.AsyncClient, skill_id: str, name: str, **form: str
+) -> httpx.Response:
+    """Upload a one-file skill whose SKILL.md says it is called ``name``."""
+    archive = _zip_bytes([("SKILL.md", f"---\nname: {name}\n---\n# New steps\n")])
+    return await client.post(
+        f"/gateway/skills/{skill_id}/reimport",
+        data=form,
+        files={"file": ("skill.zip", archive, "application/zip")},
+    )
 
 
 def _answer(response: httpx.Response) -> tuple[int, Any]:
@@ -167,6 +183,7 @@ async def test_a_skill_the_caller_may_not_read_looks_like_one_that_does_not_exis
         for found in (skill_id, missing):
             assert _answer(await client.get(f"/gateway/skills/{found}")) == _NOT_FOUND
             assert _answer(await _attach(client, grace_bot.id, found)) == _NOT_FOUND
+            assert _answer(await _duplicate(client, found)) == _NOT_FOUND
 
         who[0] = ada
         assert (await _share(client, skill_id)).status_code == 200
@@ -180,6 +197,7 @@ async def test_a_skill_the_caller_may_not_read_looks_like_one_that_does_not_exis
         ).json() == []
         assert _answer(await client.get(f"/gateway/skills/{skill_id}")) == _NOT_FOUND
         assert _answer(await _attach(client, far_bot.id, skill_id)) == _NOT_FOUND
+        assert _answer(await _duplicate(client, skill_id)) == _NOT_FOUND
 
 
 async def test_one_agent_takes_one_skill_per_short_name_and_shared_ones_count(
@@ -273,3 +291,165 @@ async def test_a_kept_copy_shows_on_its_agent_and_goes_no_further(
         again = await _share(client, kept["id"])
         assert again.status_code == 409
         assert "can't be shared" in again.json()["detail"]
+
+
+async def test_unsharing_leaves_other_people_the_version_they_had_and_no_more(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    async with session_factory() as session:
+        ada = await _member(session, "ada")
+        grace = await _member(session, "grace")
+        grace_bot = await add_agent(session, name="grace-bot", owner_id=grace.id)
+        second_bot = await add_agent(session, name="grace-second", owner_id=grace.id)
+        await session.commit()
+
+    who = [ada]
+    async with _gateway_client(session_factory, user_ref=who) as client:
+        created = await _create(client, files={"scripts/collect.sh": "#!/bin/sh\n"})
+        skill_id = created["id"]
+        path = f"/gateway/skills/{skill_id}"
+        assert (await _share(client, skill_id)).status_code == 200
+        who[0] = grace
+        assert (await _attach(client, grace_bot.id, skill_id)).status_code == 201
+
+        # Nothing stops Ada, and she is told nothing about who was using it.
+        who[0] = ada
+        unshared = await client.post(f"{path}/unshare")
+        assert unshared.status_code == 200, unshared.text
+        for private in (grace_bot.id, grace.id, "grace"):
+            assert private not in unshared.text
+        body = unshared.json()
+        assert (body["read_visibility"], body["updated_at"]) == (
+            "private",
+            created["updated_at"],
+        )
+        assert (body["others_agents_count"], body["others_people_count"]) == (0, 0)
+        edited = await client.patch(path, json={"content": "# Steps\n\nNew.\n"})
+        assert edited.status_code == 200
+
+        # For Grace the skill is gone, and her agent has what it had.
+        who[0] = grace
+        assert _answer(await client.get(path)) == _NOT_FOUND
+        assert _answer(await _attach(client, second_bot.id, skill_id)) == _NOT_FOUND
+        [kept] = (await client.get(f"/gateway/agents/{grace_bot.id}/skills")).json()
+        assert (kept["slug"], kept["kept"]["reason"]) == ("postmortem", "unshared")
+        kept_path = f"/gateway/skills/{kept['id']}"
+        opened = (await client.get(kept_path)).json()
+        assert "New." not in opened["content"]
+        assert opened["files"] == {"scripts/collect.sh": "#!/bin/sh\n"}
+        assert opened["updated_at"] == created["updated_at"]
+
+        # It is hers, and she still can't change it or remove it from under
+        # the agent.
+        for refused, what_to_do in (
+            (
+                await client.patch(kept_path, json={"content": "# Mine\n"}),
+                "Duplicate it to your Library",
+            ),
+            (
+                await _reimport(client, kept["id"], "postmortem"),
+                "Duplicate it to your Library",
+            ),
+            (await client.delete(kept_path), "Detach it from the agent"),
+        ):
+            assert refused.status_code == 409, refused.text
+            assert what_to_do in refused.json()["detail"]
+
+        # The name it holds is not free for a new skill of hers.
+        taken = await client.post(
+            "/gateway/skills", json={"slug": "postmortem", "content": "# Mine\n"}
+        )
+        assert _answer(taken) == (
+            409,
+            {"detail": "A copy you kept of ada's skill uses this short name."},
+        )
+
+        # A duplicate is an ordinary skill of hers, under the next free name.
+        duplicated = await _duplicate(client, kept["id"])
+        assert duplicated.status_code == 201, duplicated.text
+        mine = duplicated.json()
+        expected = {
+            "slug": "postmortem-2",
+            "title": "Postmortem",
+            "owner_id": grace.id,
+            "read_visibility": "private",
+            "can_edit": True,
+            "kept": None,
+            "files": {"scripts/collect.sh": "#!/bin/sh\n"},
+            "attached_agents": [],
+        }
+        assert {key: mine[key] for key in expected} == expected
+        assert "name: postmortem-2" in mine["content"]
+        assert "New." not in mine["content"]
+        [listed] = (await client.get("/gateway/skills")).json()
+        assert listed["id"] == mine["id"]
+        changed = await client.patch(
+            f"/gateway/skills/{mine['id']}", json={"content": "# Mine now\n"}
+        )
+        assert changed.status_code == 200, changed.text
+        on_agent = (await client.get(f"/gateway/agents/{grace_bot.id}/skills")).json()
+        assert [s["id"] for s in on_agent] == [kept["id"]]
+
+        # Detaching the copy is final: it goes, and so does its hold on the name.
+        detached = await client.delete(
+            f"/gateway/agents/{grace_bot.id}/skills/{kept['id']}"
+        )
+        assert detached.status_code == 204
+        assert _answer(await client.get(kept_path)) == _NOT_FOUND
+        assert (await _create(client))["slug"] == "postmortem"
+
+
+async def test_a_shared_skill_keeps_its_short_name_and_anyone_may_duplicate_it(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    async with session_factory() as session:
+        ada = await _member(session, "ada")
+        grace = await _member(session, "grace")
+        await session.commit()
+
+    who = [ada]
+    async with _gateway_client(session_factory, user_ref=who) as client:
+        skill_id = (await _create(client))["id"]
+        path = f"/gateway/skills/{skill_id}"
+        assert (await _share(client, skill_id)).status_code == 200
+
+        # The short name is what other people's agents call the skill, so it
+        # stays, whichever way a change to it arrives.
+        by_field = await client.patch(path, json={"slug": "retro"})
+        assert by_field.status_code == 409, by_field.text
+        assert "can't change while the skill is shared" in by_field.json()["detail"]
+        locked = (
+            409,
+            {
+                "detail": (
+                    "The name in SKILL.md must stay 'postmortem' while the "
+                    "skill is shared. Make it private to change it."
+                )
+            },
+        )
+        in_text = "---\nname: retro\n---\n# Steps\n"
+        assert _answer(await client.patch(path, json={"content": in_text})) == locked
+        assert _answer(await _reimport(client, skill_id, "retro")) == locked
+        # The same upload under the skill's own name is taken.
+        preview = await _reimport(client, skill_id, "postmortem")
+        assert preview.status_code == 200, preview.text
+        assert (await client.get(path)).json()["slug"] == "postmortem"
+
+        # Grace's duplicate takes the name as it is; her second one can't.
+        who[0] = grace
+        first = await _duplicate(client, skill_id)
+        second = await _duplicate(client, skill_id)
+        assert (first.status_code, second.status_code) == (201, 201)
+        assert (first.json()["slug"], second.json()["slug"]) == (
+            "postmortem",
+            "postmortem-2",
+        )
+        assert first.json()["owner_id"] == grace.id
+        assert first.json()["read_visibility"] == "private"
+
+        # Private again, Ada may rename it.
+        who[0] = ada
+        assert (await client.post(f"{path}/unshare")).status_code == 200
+        renamed = await client.patch(path, json={"slug": "retro"})
+        assert renamed.status_code == 200, renamed.text
+        assert renamed.json()["slug"] == "retro"

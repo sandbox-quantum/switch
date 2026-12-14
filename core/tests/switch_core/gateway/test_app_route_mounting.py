@@ -120,6 +120,8 @@ def test_the_skills_routes_are_mounted_only_with_the_skills_flag() -> None:
         "/skills/import",
         "/skills/{skill_id}/reimport",
         "/skills/{skill_id}/share",
+        "/skills/{skill_id}/unshare",
+        "/skills/{skill_id}/duplicate",
         "/agents/{agent_id}/skills",
     }
     off = paths(_app())
