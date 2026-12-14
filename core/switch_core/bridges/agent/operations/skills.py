@@ -14,6 +14,7 @@ from switch_core.agent_exposure import others_can_address
 from switch_core.bridges.agent.operations.agent_management import (
     acting_owner_id,
     management_permission,
+    management_port,
 )
 from switch_core.bridges.agent.operations.context import (
     get_agent_id,
@@ -131,10 +132,15 @@ async def _require_owner_turn(
 
 
 async def _require_management_permission() -> None:
-    """Require `can_manage_agents` and workspace-level agent management permission."""
+    """Require `can_manage_agents`, workspace permission, and server-level agent management."""
     permission = await management_permission()
     if isinstance(permission, str):
         raise PermissionError(permission)
+    if management_port() is None:
+        raise PermissionError(
+            "Agent management is not turned on on this Switch server, so this "
+            "agent cannot manage skills on another agent."
+        )
 
 
 async def _resolve_target_agent(

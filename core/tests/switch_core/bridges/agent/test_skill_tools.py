@@ -4,12 +4,12 @@
 from __future__ import annotations
 
 import secrets
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.addressing import (
@@ -130,17 +130,20 @@ async def _add_turn_under_way(
     session_id: str,
     room_id: str,
     message_id: str,
+    turn_id: str = "turn-1",
+    status: str = "running",
+    updated_at: datetime | None = None,
 ) -> None:
     session.add(
         AgentSessionActivityItem(
             tenant_id=require_tenant_id(),
             agent_id=agent_id,
             session_id=session_id,
-            turn_id="turn-1",
+            turn_id=turn_id,
             item_id="turn",
             kind="turn",
             revision=1,
-            status="running",
+            status=status,
             title="",
             text="",
             room_id=room_id,
@@ -150,6 +153,17 @@ async def _add_turn_under_way(
         )
     )
     await session.flush()
+    if updated_at is not None:
+        await session.execute(
+            update(AgentSessionActivityItem)
+            .where(
+                AgentSessionActivityItem.agent_id == agent_id,
+                AgentSessionActivityItem.session_id == session_id,
+                AgentSessionActivityItem.turn_id == turn_id,
+            )
+            .values(updated_at=updated_at)
+        )
+        await session.flush()
 
 
 def _caller_session(session_id: str, room_id: str) -> CallerSession:
@@ -255,6 +269,7 @@ async def test_attach_and_detach_self_and_managed_peer(
 ) -> None:
     notifier = _RecordingNotifier()
     set_skills_change_notifier(notifier)
+    enable_agent_management(object())  # type: ignore[arg-type]
     try:
         _owner, mgr, peer = await _seed_owner_agents(
             session_factory, owner_name="s-attach"
@@ -296,6 +311,7 @@ async def test_attach_and_detach_self_and_managed_peer(
             assert AuditAction.SKILL_ATTACHED_BY_AGENT in actions
             assert AuditAction.SKILL_DETACHED_BY_AGENT in actions
     finally:
+        disable_agent_management()
         set_skills_change_notifier(None)
 
 
@@ -304,6 +320,7 @@ async def test_save_skill_edit_notifies_attached_agents_and_read_skill_sees_upda
 ) -> None:
     notifier = _RecordingNotifier()
     set_skills_change_notifier(notifier)
+    enable_agent_management(object())  # type: ignore[arg-type]
     try:
         _owner, mgr, peer = await _seed_owner_agents(
             session_factory, owner_name="s-edit"
@@ -334,6 +351,7 @@ async def test_save_skill_edit_notifies_attached_agents_and_read_skill_sees_upda
             script = await read_skill("release-guide", "scripts/check.sh")
             assert "echo ok" in script["content"]
     finally:
+        disable_agent_management()
         set_skills_change_notifier(None)
 
 
@@ -478,15 +496,18 @@ async def test_attach_and_detach_refused_for_agent_owner_does_not_own(
         await session.commit()
 
     init_operations_protocol(_FakeProtocol(session_factory))  # type: ignore[arg-type]
-
-    with call_context(
-        CallContext(agent_id=alice_mgr.id, session_key=None, session=None)
-    ):
-        await save_skill(name="alice-only", content="# Mine\n")
-        with pytest.raises(ValueError, match="not found for your owner"):
-            await attach_skill("alice-only", agent_name=bob_bot.name)
-        with pytest.raises(ValueError, match="not found for your owner"):
-            await detach_skill("alice-only", agent_name=bob_bot.name)
+    enable_agent_management(object())  # type: ignore[arg-type]
+    try:
+        with call_context(
+            CallContext(agent_id=alice_mgr.id, session_key=None, session=None)
+        ):
+            await save_skill(name="alice-only", content="# Mine\n")
+            with pytest.raises(ValueError, match="not found for your owner"):
+                await attach_skill("alice-only", agent_name=bob_bot.name)
+            with pytest.raises(ValueError, match="not found for your owner"):
+                await detach_skill("alice-only", agent_name=bob_bot.name)
+    finally:
+        disable_agent_management()
 
 
 async def test_attach_and_detach_other_agent_refused_when_management_permission_off(
@@ -530,6 +551,124 @@ async def test_attach_and_detach_other_agent_refused_when_management_permission_
                 await detach_skill("mgmt-skill", agent_name=peer.name)
     finally:
         disable_agent_management()
+
+    # (c) Agent management is not switched on for the server at all: self attach
+    # still works, targeting another agent is refused.
+    with call_context(CallContext(agent_id=mgr.id, session_key=None, session=None)):
+        att_self = await attach_skill("mgmt-skill")
+        assert att_self["attached"] is True
+        with pytest.raises(
+            PermissionError, match="not turned on on this Switch server"
+        ):
+            await attach_skill("mgmt-skill", agent_name=peer.name)
+        with pytest.raises(
+            PermissionError, match="not turned on on this Switch server"
+        ):
+            await detach_skill("mgmt-skill", agent_name=peer.name)
+
+
+async def test_stale_non_owner_turn_plus_owner_queued_turn_fails_closed(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """B1: a non-owner's 31-minute-old running turn plus the owner's fresh
+    queued turn must return 'unknown' (fail closed), never 'owner', in both
+    session scope and controller-room scope."""
+    async with session_factory() as session:
+        alice = await add_user(session, name="alice-stale")
+        bob = await add_user(session, name="bob-stale")
+        room = Room(
+            tenant_id=require_tenant_id(),
+            name="stale-room",
+            description="",
+            transport_room_id="!stale:local",
+            owner_id=alice.id,
+        )
+        session.add(room)
+        await session.flush()
+
+        open_bot = await add_agent(session, name="open-stale-bot", owner_id=alice.id)
+        open_bot.addressing_policy = None  # others can address
+
+        alice_mxid = await _add_member_client(session, alice)
+        bob_mxid = await _add_member_client(session, bob)
+        bob_msg = await _add_room_message(session, room.id, bob_mxid)
+        alice_msg = await _add_room_message(session, room.id, alice_mxid)
+
+        stale_ts = datetime.now(UTC) - timedelta(minutes=31)
+        # Same session: bob's 31-minute running turn + alice's fresh queued turn.
+        await _add_turn_under_way(
+            session,
+            agent_id=open_bot.id,
+            session_id="sess-mixed",
+            room_id=room.id,
+            message_id=bob_msg,
+            turn_id="turn-bob-stale",
+            status="running",
+            updated_at=stale_ts,
+        )
+        await _add_turn_under_way(
+            session,
+            agent_id=open_bot.id,
+            session_id="sess-mixed",
+            room_id=room.id,
+            message_id=alice_msg,
+            turn_id="turn-alice-queued",
+            status="queued",
+        )
+        # Controller room scope: bob's stale turn in sess-ctrl-1, alice's fresh turn in sess-ctrl-2.
+        ctrl_room = Room(
+            tenant_id=require_tenant_id(),
+            name="stale-ctrl-room",
+            description="",
+            transport_room_id="!stale-ctrl:local",
+            owner_id=alice.id,
+        )
+        session.add(ctrl_room)
+        await session.flush()
+        bob_ctrl_msg = await _add_room_message(session, ctrl_room.id, bob_mxid)
+        alice_ctrl_msg = await _add_room_message(session, ctrl_room.id, alice_mxid)
+        await _add_turn_under_way(
+            session,
+            agent_id=open_bot.id,
+            session_id="sess-ctrl-1",
+            room_id=ctrl_room.id,
+            message_id=bob_ctrl_msg,
+            turn_id="turn-ctrl-bob",
+            status="running",
+            updated_at=stale_ts,
+        )
+        await _add_turn_under_way(
+            session,
+            agent_id=open_bot.id,
+            session_id="sess-ctrl-2",
+            room_id=ctrl_room.id,
+            message_id=alice_ctrl_msg,
+            turn_id="turn-ctrl-alice",
+            status="queued",
+        )
+        await session.commit()
+
+    init_operations_protocol(_FakeProtocol(session_factory))  # type: ignore[arg-type]
+
+    controller_sess = CallerSession(
+        id="holder-1",
+        host_id="host-1",
+        epoch="e1",
+        room_id=ctrl_room.id,
+        placed_by_controller=True,
+    )
+    for caller in (_caller_session("sess-mixed", room.id), controller_sess):
+        with call_context(
+            CallContext(agent_id=open_bot.id, session_key=None, session=caller)
+        ):
+            for fn in (
+                lambda: list_skills(),
+                lambda: save_skill(name="stale-skill", content="# Nope\n"),
+                lambda: attach_skill("stale-skill"),
+                lambda: detach_skill("stale-skill"),
+            ):
+                with pytest.raises(PermissionError, match="couldn't confirm"):
+                    await fn()
 
 
 async def test_shared_registration_token_agents_cannot_access_shared_library(

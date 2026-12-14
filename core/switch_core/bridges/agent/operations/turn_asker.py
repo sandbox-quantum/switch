@@ -50,8 +50,11 @@ async def turn_asker(session: AsyncSession, agent: Agent, owner_id: str) -> str:
     else" when any is not, "unknown" when that can't be told: no session or
     room named, no turn reported for it yet, or one no message started.
 
-    A turn left under way for `TURN_STALE` is a host that died mid-turn
-    (`session_activity`'s orphan sweep ends it), not one this call is from."""
+    If any under-way turn in scope has been unchanged for `TURN_STALE` (a
+    long-running turn whose own row has not moved, or a host that died
+    mid-turn before `session_activity`'s orphan sweep ended it), this returns
+    "unknown" rather than dropping that turn and judging by the remaining
+    turns alone."""
     caller = caller_session()
     if caller is None:
         return "unknown"
@@ -63,19 +66,23 @@ async def turn_asker(session: AsyncSession, agent: Agent, owner_id: str) -> str:
         scope = rows.room_id == caller.room_id
     else:
         scope = rows.session_id == caller.id
+    stale_cutoff = func.now() - TURN_STALE
     turns = (
         await session.execute(
-            select(rows.session_id, rows.turn_id).where(
+            select(
+                rows.session_id,
+                rows.turn_id,
+                rows.updated_at <= stale_cutoff,
+            ).where(
                 rows.tenant_id == tenant_id,
                 rows.agent_id == agent.id,
                 rows.kind == "turn",
                 rows.status.in_(_TURN_UNDER_WAY),
-                rows.updated_at > func.now() - TURN_STALE,
                 scope,
             )
         )
     ).all()
-    if not turns:
+    if not turns or any(is_stale for _, _, is_stale in turns):
         return "unknown"
     message_ids = set(
         await session.scalars(
@@ -83,7 +90,7 @@ async def turn_asker(session: AsyncSession, agent: Agent, owner_id: str) -> str:
                 rows.tenant_id == tenant_id,
                 rows.agent_id == agent.id,
                 tuple_(rows.session_id, rows.turn_id).in_(
-                    [(session_id, turn_id) for session_id, turn_id in turns]
+                    [(session_id, turn_id) for session_id, turn_id, _ in turns]
                 ),
                 rows.kind.in_(("turn", "user-message")),
                 rows.message_id.is_not(None),

@@ -263,13 +263,13 @@ def create_agent_bridge_app(
     # Added last, so it wraps the bearer middleware: a request rejected for bad
     # credentials is logged with a request id like any other.
     app.add_middleware(RequestContextMiddleware)
-    # Outermost, so an oversize body is refused before any layer reads it:
-    # the refusal breaker reads a token exchange's body to name its caller.
     set_skill_limits(config.skill_limits)
     if skills_enabled(config.feature_flags):
         enable_operation_group(SKILL_LIBRARY_OPERATIONS)
     else:
         disable_operation_group(SKILL_LIBRARY_OPERATIONS)
+    # Outermost, so an oversize body is refused before any layer reads it:
+    # the refusal breaker reads a token exchange's body to name its caller.
     app.add_middleware(
         BodyLimit,
         request_max_bytes=config.request_max_bytes,
