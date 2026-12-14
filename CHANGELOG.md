@@ -322,6 +322,11 @@ version of their own to them without also giving them a release of their own.
   and a throttle or outage delays a reply rather than dropping it.
 
 #### Fixed
+- **The dashboard's Agents page shows your agents online once your Switch
+  Cloud device is awake.** The page read the agent list once, while the
+  device slept, so its agents went from "Waking up" to "Offline" and stayed
+  there until the page was reloaded. It now reads the list again when the
+  device is back.
 - **A Google Chat topic given by its name works.** The Workspace Events
   topic was sent to Google as typed, though Google expects the full
   `projects/…/topics/…` path. A short name, as the setup guide shows it, is
