@@ -436,7 +436,7 @@ async def save_skill(
                 description=effective_desc,
                 content=canonical_content,
                 files=effective_files,
-                role="assistant",
+                role="user",
                 room_id=_current_room_id(),
                 skill_id=existing_id,
             )

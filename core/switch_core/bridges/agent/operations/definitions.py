@@ -2490,7 +2490,7 @@ async def _run_document(
         template_slug=template_name or "template",
         plans=plan.new_agents,
         skill_resolutions=skill_resolutions,
-        trust_role="assistant",
+        trust_role="user",
     )
     async with one_buddy_per_person(
         protocol.session_factory,
