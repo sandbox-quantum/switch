@@ -53,73 +53,39 @@ const ACTION_TEXT = {
 // Each case: the error the CLI's agent client throws. `className` is the class
 // it classifies a server error into (`ActionRequiredError` carries an
 // `action`), `code` the server's error code behind it, and `message` the
-// error's message: the server's title and detail joined by a space. The
-// wording of titles and details comes from Cursor's servers, not the CLI, so
-// it is a likeness, not a copy.
+// error's message. For an ActionRequiredError the CLI shows only the action's
+// text, which is in its bundle, so the message is never seen. Any other
+// error's message is Cursor's servers' wording, which is not in the CLI and
+// is not copied here: `unknown` stands for all of them, and is shown raw.
 const CASES = {
-  rate_limited: {
-    code: 'ERROR_RATE_LIMITED',
-    className: 'ActionRequiredError',
-    action: 'upgrade',
-    message:
-      "Rate limit exceeded You've sent too many requests in a short time. Please wait a moment and try again.",
-  },
-  usage_limit: {
+  // ERROR_RATE_LIMITED, ERROR_PRO_USER_USAGE_LIMIT and the other plan limits.
+  upgrade: {
     code: 'ERROR_PRO_USER_USAGE_LIMIT',
     className: 'ActionRequiredError',
     action: 'upgrade',
-    message:
-      'Usage limit reached You have used all of the included usage on your plan for this billing cycle. Upgrade your plan or wait for it to reset.',
+    message: '(not shown)',
   },
-  out_of_quota: {
+  // ERROR_USAGE_PRICING_REQUIRED.
+  payment: {
     code: 'ERROR_USAGE_PRICING_REQUIRED',
     className: 'ActionRequiredError',
     action: 'payment',
-    message:
-      'Out of credits Your team is out of credits for usage-based pricing. Add a payment method or raise the spend limit to continue.',
+    message: '(not shown)',
   },
-  model_unavailable: {
-    code: 'ERROR_CUSTOM_MESSAGE',
-    className: 'NonRetriableError',
-    message:
-      'Model unavailable Your plan does not have access to model gpt-5.3-codex-high. Pick another model or ask your team admin to enable it.',
-  },
-  sign_in_rejected: {
+  // ERROR_AUTH_TOKEN_EXPIRED and the other sign-in errors.
+  login: {
     code: 'ERROR_AUTH_TOKEN_EXPIRED',
     className: 'ActionRequiredError',
     action: 'login',
-    message:
-      "Authentication error Your session token has expired. Run 'agent login' to sign in again.",
+    message: '(not shown)',
   },
-  overloaded: {
+  // An error asking the user to fix a setting: nothing says which, so it is
+  // shown as it came.
+  config: {
     code: 'ERROR_CUSTOM_MESSAGE',
-    className: 'RetriableError',
-    message:
-      'Provider overloaded The model provider is overloaded right now. Please try again in a few minutes.',
-  },
-  too_large: {
-    code: 'ERROR_CUSTOM_MESSAGE',
-    className: 'NonRetriableError',
-    message:
-      "Conversation too long This conversation no longer fits in the model's context window. Start a new chat to continue.",
-  },
-  network: {
-    code: null,
-    className: 'RetriableError',
-    message: '[unavailable] connect ECONNREFUSED 192.0.2.20:443',
-  },
-  inexact: {
-    code: 'ERROR_CUSTOM_MESSAGE',
-    className: 'NonRetriableError',
-    message: JSON.stringify({
-      type: 'error',
-      error: {
-        type: 'rate_limit_error',
-        message: 'Number of request tokens has exceeded your per-minute rate limit',
-      },
-      request_id: 'req_1',
-      retry_after_ms: 30000,
-    }),
+    className: 'ActionRequiredError',
+    action: 'config',
+    message: '(not shown)',
   },
   unknown: {
     code: null,
