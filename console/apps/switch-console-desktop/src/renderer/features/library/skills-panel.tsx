@@ -1,3 +1,4 @@
+import { ListToolbar } from '@switch-console/chat-ui/components/list-toolbar';
 import {
   DEFAULT_SKILL_LIMITS,
   formatSkillBytes,
@@ -19,25 +20,34 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from '@switch-console/chat-ui/primitives/dropdown-menu';
+import { SegmentedControl } from '@switch-console/chat-ui/primitives/segmented-control';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   ArrowLeft,
   Bot,
+  Copy,
+  Lock,
   MoreVertical,
   Plus,
   RefreshCw,
+  Snowflake,
   Sparkles,
   Trash2,
   Upload,
+  Users,
 } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { type ReactNode, useEffect, useRef, useState } from 'react';
 import { failureText } from '@renderer/lib/errors/describe-failure';
 import { rpc } from '@renderer/lib/ipc';
 import { useNavigate } from '@renderer/lib/layout/navigation-provider';
 import { useShowModal } from '@renderer/lib/modal/modal-provider';
 import { appState } from '@renderer/lib/stores/app-state';
 import { SearchInput } from '@renderer/lib/ui/search-input';
-import type { LibrarySkillSummary } from '@shared/core/switch-servers/skills';
+import type {
+  LibrarySkillDetail,
+  LibrarySkillSummary,
+  SkillScope,
+} from '@shared/core/switch-servers/skills';
 import {
   type EditableCompanionFile,
   filesMapFromRows,
@@ -46,14 +56,51 @@ import {
   SkillFilesEditor,
 } from './skill-files-editor';
 import { SkillImportDialog } from './skill-import-dialog';
+import {
+  invalidateSkills,
+  isSkillNotFound,
+  skillDetailKey,
+  skillsListKey,
+  skillsScopeKey,
+} from './skill-queries';
+import {
+  cardAgentsText,
+  isShared,
+  keptPageText,
+  othersAgents,
+  othersText,
+  skillDate,
+  skillOwnerName,
+} from './skill-sharing-model';
+import {
+  deleteQuestion,
+  duplicateToLibrary,
+  makePrivateQuestion,
+  shareQuestion,
+  SharedBadge,
+  SkillAgentChips,
+  SkillCallout,
+  SkillWhen,
+} from './skill-sharing-parts';
 
-export const skillsListKey = (workspaceId: string) => ['library-skills', workspaceId] as const;
-export const skillDetailKey = (workspaceId: string, skillId: string) =>
-  ['library-skill', workspaceId, skillId] as const;
+/** The agent whose Skills section a skill's page was opened from, to go back to. */
+export type SkillPageOrigin = { agentId: string; name: string };
+
+const SCOPES = [
+  { value: 'all', label: 'All' },
+  { value: 'mine', label: 'Mine' },
+] as const;
+
+const SCOPE_INTRO: Record<SkillScope, string> = {
+  all: 'Your skills, and skills people in the workspace share. Attach any of them to your agents.',
+  mine: 'Skills you own. Share one to let everyone in the workspace attach it.',
+};
 
 /**
- * Resources → Skills tab (MVP): list, create, edit and delete your private
- * single-file skills (`SKILL.md`). Multi-file and sharing come after the MVP.
+ * Resources → Skills tab: list, create, edit and delete your skills. Where the
+ * server can share them (`sharing`), the list also holds the skills other
+ * people share, and a skill's page follows whose it is: yours to change, or
+ * someone else's to read, attach and duplicate.
  */
 export function SkillsPanel({
   serverId,
@@ -63,6 +110,10 @@ export function SkillsPanel({
   importNonce = 0,
   resetNonce = 0,
   supportsImport = true,
+  sharing = false,
+  mineOnly = false,
+  onMineOnlyChange,
+  fromAgent,
 }: {
   serverId: string;
   workspaceId: string | null;
@@ -75,11 +126,18 @@ export function SkillsPanel({
   resetNonce?: number;
   /** Whether the connected server speaks gateway-api >= 17. */
   supportsImport?: boolean;
+  /** Whether the connected server can share skills. Without it this is the private-only tab. */
+  sharing?: boolean;
+  /** Whose skills the list shows. The page holds it, so it survives leaving the tab. */
+  mineOnly?: boolean;
+  onMineOnlyChange?: (mineOnly: boolean) => void;
+  fromAgent?: SkillPageOrigin;
 }) {
   const queryClient = useQueryClient();
   const { navigate } = useNavigate();
   const confirm = useShowModal('confirmActionModal');
   const [query, setQuery] = useState('');
+  const [actionError, setActionError] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
   const lastCreateNonceRef = useRef(createNonce);
@@ -124,19 +182,28 @@ export function SkillsPanel({
   });
   const limits = limitsQuery.data ?? DEFAULT_SKILL_LIMITS;
 
+  // A server that can't share is not asked for a scope: it lists the caller's own.
+  const scope: SkillScope | null = sharing ? (mineOnly ? 'mine' : 'all') : null;
   const list = useQuery({
-    queryKey: skillsListKey(workspaceId ?? ''),
-    queryFn: () => rpc.workspaces.listSkills({ workspaceId: workspaceId as string }),
+    queryKey: scope ? skillsScopeKey(workspaceId ?? '', scope) : skillsListKey(workspaceId ?? ''),
+    queryFn: () =>
+      rpc.workspaces.listSkills({
+        workspaceId: workspaceId as string,
+        ...(scope ? { scope } : {}),
+      }),
     enabled: workspaceId !== null,
+  });
+  // With none of their own, what to say depends on whether anyone shares one.
+  const ownNone = scope === 'mine' && list.isSuccess && list.data.length === 0;
+  const everything = useQuery({
+    queryKey: skillsScopeKey(workspaceId ?? '', 'all'),
+    queryFn: () => rpc.workspaces.listSkills({ workspaceId: workspaceId as string, scope: 'all' }),
+    enabled: workspaceId !== null && ownNone,
   });
 
   const invalidateAll = async () => {
     if (!workspaceId) return;
-    await Promise.all([
-      queryClient.invalidateQueries({ queryKey: skillsListKey(workspaceId) }),
-      queryClient.invalidateQueries({ queryKey: ['library-skill', workspaceId] }),
-      queryClient.invalidateQueries({ queryKey: ['agent-skills', workspaceId] }),
-    ]);
+    await invalidateSkills(queryClient, workspaceId);
   };
 
   const removeFromList = useMutation({
@@ -156,6 +223,9 @@ export function SkillsPanel({
         workspaceId={workspaceId}
         skillId={skillId}
         supportsImport={supportsImport}
+        sharing={sharing}
+        serverId={serverId}
+        fromAgent={fromAgent}
         onBack={() => navigate('library', { serverId, kind: 'skills' })}
         onChanged={invalidateAll}
       />
@@ -192,7 +262,50 @@ export function SkillsPanel({
       )
     : skills;
 
+  // What the card menu starts: the dialog stays up while it runs, and a
+  // failure is said above the list once it closes.
+  const act = async (work: () => Promise<unknown>, failed: string) => {
+    setActionError(null);
+    try {
+      await work();
+    } catch (err) {
+      setActionError(failureText(err, failed));
+    } finally {
+      await invalidateAll();
+    }
+  };
+  const askShare = (skill: LibrarySkillSummary) =>
+    confirm({
+      ...shareQuestion(skill),
+      run: () =>
+        act(
+          () => rpc.workspaces.shareSkill({ workspaceId, skillId: skill.id }),
+          'Could not share the skill.'
+        ),
+    });
+  const askMakePrivate = (skill: LibrarySkillSummary) => {
+    const run = () =>
+      act(
+        () => rpc.workspaces.unshareSkill({ workspaceId, skillId: skill.id }),
+        'Could not make the skill private.'
+      );
+    const question = makePrivateQuestion(skill);
+    if (question) confirm({ ...question, run });
+    else void run();
+  };
+
   const askDeleteSkill = (skill: LibrarySkillSummary) => {
+    if (sharing) {
+      confirm({
+        ...deleteQuestion(skill),
+        run: () =>
+          act(
+            () => rpc.workspaces.deleteSkill({ workspaceId, skillId: skill.id }),
+            'Could not delete skill.'
+          ),
+      });
+      return;
+    }
     removeFromList.reset();
     confirm({
       title: `Delete "${skill.title}"?`,
@@ -206,19 +319,48 @@ export function SkillsPanel({
     });
   };
 
+  const failure = sharing
+    ? actionError
+    : removeFromList.isError
+      ? failureText(removeFromList.error, 'Could not delete skill.')
+      : null;
+  const search = (
+    <SearchInput
+      containerClassName={sharing ? 'w-full' : undefined}
+      value={query}
+      onChange={(e) => setQuery(e.target.value)}
+      placeholder="Search skills…"
+      className="h-8"
+    />
+  );
+  // Someone with no skills of their own is pointed at the ones other people share.
+  const othersShare = ownNone && (everything.data?.length ?? 0) > 0;
+  const now = new Date();
+
   return (
     <div className="flex flex-col gap-4">
-      <SearchInput
-        value={query}
-        onChange={(e) => setQuery(e.target.value)}
-        placeholder="Search skills…"
-        className="h-8"
-      />
-      <p className="text-xs text-foreground-muted">Private skills you can attach to your agents.</p>
+      {scope ? (
+        <ListToolbar
+          scope={
+            <SegmentedControl
+              ariaLabel="Whose skills"
+              value={scope}
+              onChange={(next) => onMineOnlyChange?.(next === 'mine')}
+              options={SCOPES}
+            />
+          }
+          search={search}
+        />
+      ) : (
+        search
+      )}
+      <p className="text-xs text-foreground-muted">
+        {scope ? SCOPE_INTRO[scope] : 'Private skills you can attach to your agents.'}
+      </p>
 
-      {removeFromList.isError && (
+      {failure && (
         <div className="rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-sm text-destructive">
-          {failureText(removeFromList.error, 'Could not delete skill.')}
+          {failure}
         </div>
       )}
 
@@ -231,14 +373,15 @@ export function SkillsPanel({
             Try again
           </Button>
         </div>
-      ) : list.isLoading ? (
+      ) : list.isLoading || (ownNone && everything.isLoading) ? (
         <p className="py-2 text-sm text-foreground-muted">Loading…</p>
       ) : shown.length === 0 ? (
         skills.length === 0 ? (
           <div className="flex flex-col items-start gap-3 rounded-[11px] border border-dashed border-border px-4 py-5">
             <p className="text-sm text-foreground-muted">
-              No skills here yet. Write a reusable skill and attach it to any of your managed
-              agents.
+              {othersShare
+                ? 'You have no skills yet. Write one, or attach a shared skill from All.'
+                : 'No skills here yet. Write a reusable skill and attach it to any of your managed agents.'}
             </p>
             <div className="flex items-center gap-2">
               <Button size="sm" variant="outline" onClick={() => setCreating(true)}>
@@ -263,75 +406,18 @@ export function SkillsPanel({
           className="grid grid-cols-[repeat(auto-fill,minmax(280px,1fr))] gap-[14px]"
         >
           {shown.map((skill: LibrarySkillSummary) => (
-            <div
-              role="listitem"
+            <SkillCard
               key={skill.id}
-              data-skill-card={skill.id}
-              className="group relative flex h-full min-h-[150px] flex-col rounded-[11px] border border-border bg-background transition-colors hover:border-border-1"
-            >
-              <button
-                type="button"
-                aria-label={`Open ${skill.title}`}
-                className="focus-visible:ring-ring absolute inset-0 cursor-pointer rounded-[11px] focus-visible:ring-2 focus-visible:outline-none"
-                onClick={() => navigate('library', { serverId, kind: 'skills', skillId: skill.id })}
-              />
-              <div className="pointer-events-none flex flex-1 flex-col gap-2 p-4">
-                <div className="flex items-center gap-2 pr-8">
-                  <Sparkles className="size-4.5 shrink-0 text-foreground-muted" />
-                  <h3 className="min-w-0 truncate font-medium text-foreground">{skill.title}</h3>
-                  <Badge variant="secondary">Yours</Badge>
-                  {skill.deliveryWarning && (
-                    <Badge
-                      variant="outline"
-                      className="border-amber-500/50 bg-amber-500/10 text-amber-800 dark:text-amber-200"
-                    >
-                      Header error
-                    </Badge>
-                  )}
-                </div>
-                <p className="line-clamp-2 text-sm text-foreground-muted">
-                  {skill.description || <span className="italic">No description.</span>}
-                </p>
-                <p className="flex min-w-0 items-center gap-1 text-xs text-foreground-muted">
-                  <span className="truncate font-mono">{skill.slug}</span>
-                  <span aria-hidden>·</span>
-                  <span>Private</span>
-                </p>
-                <div className="mt-auto flex flex-col gap-1.5 border-t border-border pt-2.5 text-xs text-foreground-muted">
-                  <span className="truncate">Owned by you</span>
-                  <span className="flex items-center gap-1">
-                    <Bot className="size-3.5" />
-                    {skill.attachedAgentsCount === 0
-                      ? 'In no agents'
-                      : skill.attachedAgentsCount === 1
-                        ? 'In 1 agent'
-                        : `In ${skill.attachedAgentsCount} agents`}
-                  </span>
-                </div>
-              </div>
-              <div className="absolute top-2.5 right-2.5">
-                <DropdownMenu>
-                  <DropdownMenuTrigger
-                    render={
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        className="size-7 p-0"
-                        aria-label={`${skill.title} actions`}
-                      >
-                        <MoreVertical className="size-4" />
-                      </Button>
-                    }
-                  />
-                  <DropdownMenuContent align="end" className="w-max whitespace-nowrap">
-                    <DropdownMenuItem variant="destructive" onClick={() => askDeleteSkill(skill)}>
-                      <Trash2 className="size-4" />
-                      Delete…
-                    </DropdownMenuItem>
-                  </DropdownMenuContent>
-                </DropdownMenu>
-              </div>
-            </div>
+              skill={skill}
+              sharing={sharing}
+              // As the other tabs do: "Yours" marks your cards among everyone's.
+              showYours={sharing ? scope === 'all' && skill.canEdit : true}
+              now={now}
+              onOpen={() => navigate('library', { serverId, kind: 'skills', skillId: skill.id })}
+              onShare={() => askShare(skill)}
+              onMakePrivate={() => askMakePrivate(skill)}
+              onDelete={() => askDeleteSkill(skill)}
+            />
           ))}
         </div>
       )}
@@ -355,22 +441,162 @@ export function SkillsPanel({
   );
 }
 
+/**
+ * One skill in the list. Yours carries the menu; someone else's is only opened,
+ * and says whose it is and when it last changed.
+ */
+function SkillCard({
+  skill,
+  sharing,
+  showYours,
+  now,
+  onOpen,
+  onShare,
+  onMakePrivate,
+  onDelete,
+}: {
+  skill: LibrarySkillSummary;
+  sharing: boolean;
+  showYours: boolean;
+  now: Date;
+  onOpen: () => void;
+  onShare: () => void;
+  onMakePrivate: () => void;
+  onDelete: () => void;
+}) {
+  const mine = skill.canEdit;
+  const shared = isShared(skill);
+  return (
+    <div
+      role="listitem"
+      data-skill-card={skill.id}
+      className="group relative flex h-full min-h-[150px] flex-col rounded-[11px] border border-border bg-background transition-colors hover:border-border-1"
+    >
+      <button
+        type="button"
+        aria-label={`Open ${skill.title}`}
+        className="focus-visible:ring-ring absolute inset-0 cursor-pointer rounded-[11px] focus-visible:ring-2 focus-visible:outline-none"
+        onClick={onOpen}
+      />
+      <div className="pointer-events-none flex flex-1 flex-col gap-2 p-4">
+        <div className={`flex items-center gap-2 ${mine ? 'pr-8' : ''}`}>
+          <Sparkles className="size-4.5 shrink-0 text-foreground-muted" />
+          <h3 className="min-w-0 truncate font-medium text-foreground">{skill.title}</h3>
+          {showYours && <Badge variant="secondary">Yours</Badge>}
+          {skill.deliveryWarning && (
+            <Badge
+              variant="outline"
+              className="border-amber-500/50 bg-amber-500/10 text-amber-800 dark:text-amber-200"
+            >
+              Header error
+            </Badge>
+          )}
+        </div>
+        <p className="line-clamp-2 text-sm text-foreground-muted">
+          {skill.description || <span className="italic">No description.</span>}
+        </p>
+        <p className="flex min-w-0 items-center gap-1 text-xs text-foreground-muted">
+          <span className="truncate font-mono">{skill.slug}</span>
+          <span aria-hidden>·</span>
+          {/* The badge marks your own reach; someone else's skill just says it. */}
+          {!shared ? <span>Private</span> : mine ? <SharedBadge mine /> : <span>Shared</span>}
+          {sharing && skill.hasScripts && (
+            <>
+              <span aria-hidden>·</span>
+              <span className="shrink-0">includes scripts</span>
+            </>
+          )}
+        </p>
+        <div className="mt-auto flex flex-col gap-1.5 border-t border-border pt-2.5 text-xs text-foreground-muted">
+          <span className="truncate">
+            {mine ? (
+              'Owned by you'
+            ) : (
+              <>
+                Owned by {skillOwnerName(skill)} · updated{' '}
+                <SkillWhen iso={skill.updatedAt} now={now} />
+              </>
+            )}
+          </span>
+          <span className="flex items-center gap-1">
+            <Bot className="size-3.5 shrink-0" />
+            {cardAgentsText(skill)}
+          </span>
+        </div>
+      </div>
+      {mine && (
+        <div className="absolute top-2.5 right-2.5">
+          <DropdownMenu>
+            <DropdownMenuTrigger
+              render={
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  className="size-7 p-0"
+                  aria-label={`${skill.title} actions`}
+                >
+                  <MoreVertical className="size-4" />
+                </Button>
+              }
+            />
+            <DropdownMenuContent align="end" className="w-max whitespace-nowrap">
+              {sharing &&
+                (shared ? (
+                  <DropdownMenuItem onClick={onMakePrivate}>
+                    <Lock className="size-4" />
+                    Make private…
+                  </DropdownMenuItem>
+                ) : (
+                  <DropdownMenuItem onClick={onShare}>
+                    <Users className="size-4" />
+                    Share…
+                  </DropdownMenuItem>
+                ))}
+              <DropdownMenuItem variant="destructive" onClick={onDelete}>
+                <Trash2 className="size-4" />
+                Delete…
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </div>
+      )}
+    </div>
+  );
+}
+
+type SkillVisibility = LibrarySkillSummary['readVisibility'];
+
+const ERROR_BOX =
+  'rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-sm text-destructive';
+
 function SkillDetailView({
+  serverId,
   workspaceId,
   skillId,
   supportsImport = true,
+  sharing = false,
+  fromAgent,
   onBack,
   onChanged,
 }: {
+  serverId: string;
   workspaceId: string;
   skillId: string;
   supportsImport?: boolean;
+  sharing?: boolean;
+  fromAgent?: SkillPageOrigin;
   onBack: () => void;
   onChanged: () => Promise<void>;
 }) {
+  const queryClient = useQueryClient();
   const detail = useQuery({
     queryKey: skillDetailKey(workspaceId, skillId),
     queryFn: () => rpc.workspaces.getSkill({ workspaceId, skillId }),
+    // A skill that stopped being shared answers "not found", and asking again
+    // won't change that: say so at once.
+    ...(sharing
+      ? { retry: (failures: number, err: unknown) => !isSkillNotFound(err) && failures < 3 }
+      : {}),
   });
   const limitsQuery = useQuery({
     queryKey: ['skill-limits', workspaceId],
@@ -383,6 +609,11 @@ function SkillDetailView({
   const [reimportOpen, setReimportOpen] = useState(false);
   const [reimportNonce, setReimportNonce] = useState(0);
   const [hasUnsavedEdits, setHasUnsavedEdits] = useState(false);
+  // Set when an attach or a duplicate found the skill is no longer shared.
+  const [gone, setGone] = useState(false);
+  // The visibility being applied, while the call is out.
+  const [switching, setSwitching] = useState<SkillVisibility | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
   const confirm = useShowModal('confirmActionModal');
 
   const handleOpenReimport = () => {
@@ -410,6 +641,19 @@ function SkillDetailView({
     },
   });
 
+  if (sharing && (gone || (detail.isError && isSkillNotFound(detail.error)))) {
+    return (
+      <div className="flex flex-col gap-3">
+        <Button variant="ghost" size="sm" className="w-fit" onClick={onBack}>
+          <ArrowLeft className="size-4" />
+          Back to skills
+        </Button>
+        <div className="rounded-[11px] border border-dashed border-border px-4 py-5 text-sm text-foreground-muted">
+          This skill isn&apos;t available. Its owner may have stopped sharing it.
+        </div>
+      </div>
+    );
+  }
   if (detail.isLoading) {
     return <div className="text-muted-foreground py-10 text-center text-sm">Loading skill…</div>;
   }
@@ -420,7 +664,7 @@ function SkillDetailView({
           <ArrowLeft className="size-4" />
           Back to skills
         </Button>
-        <div className="rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-sm text-destructive">
+        <div className={ERROR_BOX}>
           {detail.isError ? failureText(detail.error, 'Could not load skill.') : 'Skill not found.'}
         </div>
       </div>
@@ -428,28 +672,147 @@ function SkillDetailView({
   }
 
   const skill = detail.data;
+  if (sharing && (skill.kept || !skill.canEdit)) {
+    return (
+      <ReadOnlySkillPage
+        serverId={serverId}
+        workspaceId={workspaceId}
+        skill={skill}
+        limits={limits}
+        supportsFiles={supportsImport}
+        fromAgent={fromAgent}
+        onBack={onBack}
+        onGone={() => setGone(true)}
+        onChanged={onChanged}
+      />
+    );
+  }
+
+  const shared = sharing && isShared(skill);
+  const now = new Date();
+
+  // Sharing is applied on its own, apart from Save: it doesn't touch the
+  // content, so what is being edited stays as it is.
+  const changeVisibility = async (next: SkillVisibility) => {
+    setActionError(null);
+    setSwitching(next);
+    try {
+      const updated =
+        next === 'public'
+          ? await rpc.workspaces.shareSkill({ workspaceId, skillId })
+          : await rpc.workspaces.unshareSkill({ workspaceId, skillId });
+      queryClient.setQueryData(skillDetailKey(workspaceId, skillId), updated);
+      await onChanged();
+    } catch (err) {
+      setActionError(
+        failureText(
+          err,
+          next === 'public' ? 'Could not share the skill.' : 'Could not make the skill private.'
+        )
+      );
+    } finally {
+      setSwitching(null);
+    }
+  };
+  const askVisibility = (next: SkillVisibility) => {
+    if (next === skill.readVisibility || switching !== null) return;
+    if (next === 'public') {
+      confirm({ ...shareQuestion(skill), run: () => changeVisibility('public') });
+      return;
+    }
+    const question = makePrivateQuestion(skill);
+    if (question) confirm({ ...question, run: () => changeVisibility('private') });
+    else void changeVisibility('private');
+  };
+  const askDelete = () =>
+    confirm({
+      ...deleteQuestion(skill),
+      run: async () => {
+        setActionError(null);
+        try {
+          await rpc.workspaces.deleteSkill({ workspaceId, skillId });
+        } catch (err) {
+          setActionError(failureText(err, 'Could not delete skill.'));
+          return;
+        }
+        // Leave first: the page of a skill that is gone has nothing to show.
+        appState.navigation.setLeaveGuard(null);
+        onBack();
+        await onChanged();
+      },
+    });
+
+  const reimport = supportsImport ? (
+    <Button type="button" variant="outline" size="sm" onClick={handleOpenReimport}>
+      <RefreshCw className="size-3.5" />
+      Re-import…
+    </Button>
+  ) : undefined;
+
   return (
     <div className="flex flex-col gap-6">
-      {remove.isError && (
-        <div className="rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-sm text-destructive">
-          {failureText(remove.error, 'Could not delete skill.')}
-        </div>
+      {!sharing && remove.isError && (
+        <div className={ERROR_BOX}>{failureText(remove.error, 'Could not delete skill.')}</div>
       )}
       <SkillEditor
         key={`${skill.id}-${reimportNonce}`}
         heading={skill.title}
+        subheading={
+          sharing ? (
+            <span>
+              Owned by you · updated <SkillWhen iso={skill.updatedAt} now={now} />
+            </span>
+          ) : undefined
+        }
+        notice={
+          sharing ? (
+            <>
+              {actionError && <div className={ERROR_BOX}>{actionError}</div>}
+              {shared && (
+                <SkillCallout icon={Users}>
+                  Everyone in the workspace can see this skill and attach it to their agents. Only
+                  you can change it. <strong>Changes you save reach their agents too</strong>,
+                  scripts included.
+                </SkillCallout>
+              )}
+            </>
+          ) : undefined
+        }
+        lockedSlug={shared ? skill.slug : undefined}
         submitLabel="Save changes"
         supportsFiles={supportsImport}
         limits={limits}
         deliveryWarning={skill.deliveryWarning}
         onDirtyChange={setHasUnsavedEdits}
         headerRight={
-          supportsImport ? (
-            <Button type="button" variant="outline" size="sm" onClick={handleOpenReimport}>
-              <RefreshCw className="size-3.5" />
-              Re-import…
-            </Button>
-          ) : undefined
+          sharing ? (
+            <div className="flex shrink-0 flex-wrap items-center justify-end gap-2">
+              <SegmentedControl
+                ariaLabel="Who can use this skill"
+                value={skill.readVisibility}
+                onChange={askVisibility}
+                options={[
+                  {
+                    value: 'private',
+                    label: 'Private',
+                    icon: Lock,
+                    disabled: switching !== null,
+                    busy: switching === 'private',
+                  },
+                  {
+                    value: 'public',
+                    label: 'Shared',
+                    icon: Users,
+                    disabled: switching !== null,
+                    busy: switching === 'public',
+                  },
+                ]}
+              />
+              {reimport}
+            </div>
+          ) : (
+            reimport
+          )
         }
         initial={{
           slug: skill.slug,
@@ -497,7 +860,18 @@ function SkillDetailView({
           await onChanged();
         }}
         footerLeft={
-          confirmDelete ? (
+          sharing ? (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="text-destructive hover:text-destructive"
+              onClick={askDelete}
+            >
+              <Trash2 className="size-4" />
+              Delete skill
+            </Button>
+          ) : confirmDelete ? (
             <div className="flex items-center gap-2">
               <span className="text-xs text-destructive">
                 {skill.attachedAgents.length > 0
@@ -537,33 +911,49 @@ function SkillDetailView({
         }
       />
 
-      <div className="bg-card rounded-lg border border-border p-4">
-        <h3 className="text-sm font-medium text-foreground">
-          Attached agents ({skill.attachedAgents.length})
-        </h3>
-        {skill.attachedAgents.length === 0 ? (
-          <p className="text-muted-foreground mt-1 text-xs">
-            Not attached to any agent yet. Open an agent&apos;s Skills section to attach it.
-          </p>
-        ) : (
-          <ul className="mt-2 flex flex-wrap gap-2">
-            {skill.attachedAgents.map((agent) => (
-              <li
-                key={agent.id}
-                className="bg-muted/40 inline-flex items-center gap-1.5 rounded-md border border-border px-2.5 py-1 text-xs text-foreground"
-              >
-                <Bot className="text-muted-foreground size-3.5" />
-                {agent.displayName || agent.name}
-                {agent.controllerSupportsSkills === false && (
-                  <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-900 dark:text-amber-200">
-                    not active yet
-                  </span>
-                )}
-              </li>
-            ))}
-          </ul>
-        )}
-      </div>
+      {sharing ? (
+        <div className="bg-card rounded-lg border border-border p-4">
+          <h3 className="text-sm font-medium text-foreground">Attached agents</h3>
+          <p className="mt-2 text-xs font-medium text-foreground-muted">Yours</p>
+          {skill.attachedAgents.length === 0 ? (
+            <p className="text-muted-foreground mt-1 text-xs">
+              None of your agents yet. Open an agent&apos;s Skills section to attach it.
+            </p>
+          ) : (
+            <div className="mt-1.5">
+              <SkillAgentChips agents={skill.attachedAgents} />
+            </div>
+          )}
+          {shared && (
+            // Counts only: other people's agents are not the owner's to see.
+            <p className="text-muted-foreground mt-3 text-xs">
+              {othersAgents(skill) > 0 ? (
+                <>
+                  Other people&apos;s:{' '}
+                  <strong className="text-foreground">{othersText(skill, { other: false })}</strong>
+                </>
+              ) : (
+                'No one else has attached it yet.'
+              )}
+            </p>
+          )}
+        </div>
+      ) : (
+        <div className="bg-card rounded-lg border border-border p-4">
+          <h3 className="text-sm font-medium text-foreground">
+            Attached agents ({skill.attachedAgents.length})
+          </h3>
+          {skill.attachedAgents.length === 0 ? (
+            <p className="text-muted-foreground mt-1 text-xs">
+              Not attached to any agent yet. Open an agent&apos;s Skills section to attach it.
+            </p>
+          ) : (
+            <div className="mt-2">
+              <SkillAgentChips agents={skill.attachedAgents} />
+            </div>
+          )}
+        </div>
+      )}
       {reimportOpen && (
         <SkillImportDialog
           workspaceId={workspaceId}
@@ -585,45 +975,229 @@ function SkillDetailView({
   );
 }
 
+/**
+ * A skill the caller can read but not change: one someone else shares, or a
+ * copy kept after its skill stopped being shared. Nothing here edits, so there
+ * is nothing to save and nothing to guard on leaving.
+ */
+function ReadOnlySkillPage({
+  serverId,
+  workspaceId,
+  skill,
+  limits,
+  supportsFiles,
+  fromAgent,
+  onBack,
+  onGone,
+  onChanged,
+}: {
+  serverId: string;
+  workspaceId: string;
+  skill: LibrarySkillDetail;
+  limits: SkillLimits;
+  supportsFiles: boolean;
+  fromAgent?: SkillPageOrigin;
+  onBack: () => void;
+  /** The skill turned out to be no longer shared. */
+  onGone: () => void;
+  onChanged: () => Promise<void>;
+}) {
+  const { navigate } = useNavigate();
+  const queryClient = useQueryClient();
+  const attach = useShowModal('attachSkillModal');
+  const [duplicating, setDuplicating] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const now = new Date();
+  const kept = skill.kept;
+  // A kept copy belongs to whoever holds it; the skill it came from was someone else's.
+  const owner = skillOwnerName(kept ?? skill);
+
+  const duplicate = async () => {
+    setError(null);
+    setDuplicating(true);
+    try {
+      const copy = await duplicateToLibrary(queryClient, workspaceId, skill);
+      navigate('library', { serverId, kind: 'skills', skillId: copy.id });
+    } catch (err) {
+      if (isSkillNotFound(err)) onGone();
+      else setError(failureText(err, 'Could not duplicate the skill.'));
+      setDuplicating(false);
+    }
+  };
+
+  const duplicateButton = (
+    <Button
+      type="button"
+      variant={kept ? 'default' : 'outline'}
+      size="sm"
+      disabled={duplicating}
+      onClick={() => void duplicate()}
+    >
+      <Copy className="size-3.5" />
+      {duplicating ? 'Duplicating…' : 'Duplicate to my Library'}
+    </Button>
+  );
+  const toAgent = kept ? fromAgent : undefined;
+
+  return (
+    <div className="flex flex-col gap-6">
+      <SkillEditor
+        key={skill.id}
+        readOnly
+        heading={skill.title}
+        subheading={
+          kept ? (
+            <span>
+              Owned by {owner} · version from {skillDate(skill.updatedAt, now)}
+            </span>
+          ) : (
+            <>
+              <span>
+                Owned by {owner} · updated <SkillWhen iso={skill.updatedAt} now={now} />
+              </span>
+              <SharedBadge />
+            </>
+          )
+        }
+        backLabel={toAgent ? `Back to ${toAgent.name}` : undefined}
+        onBack={
+          toAgent
+            ? () =>
+                navigate('managedAgent', {
+                  serverId,
+                  agentId: toAgent.agentId,
+                  name: toAgent.name,
+                  section: 'skills',
+                })
+            : onBack
+        }
+        headerRight={
+          <div className="flex shrink-0 flex-wrap items-center justify-end gap-2">
+            {duplicateButton}
+            {!kept && (
+              <Button
+                type="button"
+                size="sm"
+                onClick={() =>
+                  attach({
+                    serverId,
+                    workspaceId,
+                    skill,
+                    onSuccess: (result) => {
+                      if (result === 'gone') onGone();
+                      else void onChanged();
+                    },
+                  })
+                }
+              >
+                <Plus className="size-3.5" />
+                Attach to agent…
+              </Button>
+            )}
+          </div>
+        }
+        notice={
+          <>
+            {error && <div className={ERROR_BOX}>{error}</div>}
+            {kept ? (
+              <SkillCallout icon={Snowflake} tone="amber">
+                <strong>No longer updated.</strong> {keptPageText(kept, now)}
+              </SkillCallout>
+            ) : (
+              <SkillCallout icon={Lock}>
+                Only {owner} can change this skill. Your agents get the updates automatically. To
+                make your own version, duplicate it.
+              </SkillCallout>
+            )}
+          </>
+        }
+        filesNote={
+          skill.hasScripts ? "Includes scripts that run on agents it's attached to." : undefined
+        }
+        supportsFiles={supportsFiles}
+        limits={limits}
+        deliveryWarning={skill.deliveryWarning}
+        initial={{
+          slug: skill.slug,
+          title: skill.title,
+          description: skill.description,
+          content: skill.content,
+          files: skill.files,
+        }}
+      />
+
+      <div className="bg-card rounded-lg border border-border p-4">
+        <h3 className="text-sm font-medium text-foreground">
+          {kept ? 'Your agents with this version' : 'Your agents with this skill'}
+        </h3>
+        {skill.attachedAgents.length === 0 ? (
+          <p className="text-muted-foreground mt-1 text-xs">None of your agents yet.</p>
+        ) : (
+          <div className="mt-2">
+            <SkillAgentChips agents={skill.attachedAgents} />
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+type SkillValues = {
+  slug: string;
+  title: string;
+  description: string;
+  content: string;
+  files?: Record<string, string>;
+};
+
 function SkillEditor({
   heading,
+  subheading,
+  notice,
+  backLabel = 'Back to skills',
   submitLabel,
   supportsFiles = true,
   limits = DEFAULT_SKILL_LIMITS,
   deliveryWarning,
   headerRight,
   initial,
+  lockedSlug,
+  readOnly = false,
+  filesNote,
   onDirtyChange,
   onBack,
   onSubmit,
   footerLeft,
 }: {
   heading: string;
-  submitLabel: string;
+  /** Under the heading: whose the skill is and when it changed. */
+  subheading?: ReactNode;
+  /** Between the heading and the fields: what sharing means for this skill. */
+  notice?: ReactNode;
+  backLabel?: string;
+  submitLabel?: string;
   supportsFiles?: boolean;
   limits?: SkillLimits;
   deliveryWarning?: string | null;
-  headerRight?: React.ReactNode;
-  initial?: {
-    slug: string;
-    title: string;
-    description: string;
-    content: string;
-    files?: Record<string, string>;
-  };
+  headerRight?: ReactNode;
+  initial?: SkillValues;
+  /**
+   * The short name while the skill is shared. It is the skill's name on other
+   * people's agents, so nothing here may change it: not the field, and not the
+   * `name` line in SKILL.md.
+   */
+  lockedSlug?: string;
+  /** Show the skill without letting anything change. Installs no leave guard. */
+  readOnly?: boolean;
+  /** A line above the other files, on a skill that is only read. */
+  filesNote?: ReactNode;
   onDirtyChange?: (dirty: boolean) => void;
   onBack: () => void;
-  onSubmit: (values: {
-    slug: string;
-    title: string;
-    description: string;
-    content: string;
-    files?: Record<string, string>;
-  }) => Promise<void>;
-  footerLeft?: React.ReactNode;
+  onSubmit?: (values: SkillValues) => Promise<void>;
+  footerLeft?: ReactNode;
 }) {
   const [title, setTitle] = useState(initial?.title ?? '');
-  const [slug, setSlug] = useState(initial?.slug ?? '');
+  const [typedSlug, setSlug] = useState(initial?.slug ?? '');
   const [slugTouched, setSlugTouched] = useState(Boolean(initial?.slug));
   const [description, setDescription] = useState(initial?.description ?? '');
   const [content, setContent] = useState(initial?.content ?? '');
@@ -636,6 +1210,10 @@ function SkillEditor({
   const [dirty, setDirty] = useState(false);
   const confirm = useShowModal('confirmActionModal');
   const isNew = initial === undefined;
+  const locked = lockedSlug !== undefined;
+  // What is typed is kept while the name is locked, so it is there again once
+  // the skill is private; until then the locked name is the one that counts.
+  const slug = lockedSlug ?? typedSlug;
 
   useEffect(() => {
     onDirtyChange?.(dirty);
@@ -668,8 +1246,12 @@ function SkillEditor({
     };
   }, [dirty, confirm]);
 
-  const nameError = slug || dirty ? validateSkillNameInput(slug) : null;
+  const nameError = !locked && (slug || dirty) ? validateSkillNameInput(slug) : null;
   const descriptionError = description || dirty ? validateSkillDescriptionInput(description) : null;
+  // SKILL.md may not rename a shared skill either. The text is the person's,
+  // so it is left alone and they are told what to put back.
+  const writtenName = locked ? parseSkillFrontmatter(content).name : null;
+  const nameMismatch = locked && writtenName !== null && writtenName !== lockedSlug;
   const mainBytes = utf8ByteLength(content);
   const syncedInitialContent = (() => {
     if (!initial) return null;
@@ -689,13 +1271,14 @@ function SkillEditor({
     !validateSkillDescriptionInput(description) &&
     Boolean(content.trim()) &&
     !mainTooBig &&
+    !nameMismatch &&
     !filesHaveErrors;
 
   const handleTitleChange = (next: string) => {
     setTitle(next);
     setDirty(true);
     setSaved(false);
-    if (!slugTouched) {
+    if (!slugTouched && !locked) {
       const nextSlug = slugifySkillTitle(next);
       setSlug(nextSlug);
       if (nextSlug) {
@@ -705,6 +1288,7 @@ function SkillEditor({
   };
 
   const handleSlugChange = (next: string) => {
+    if (locked) return;
     setSlugTouched(true);
     setSlug(next);
     setDirty(true);
@@ -761,7 +1345,7 @@ function SkillEditor({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!formValid) return;
+    if (readOnly || !onSubmit || !formValid) return;
     setError(null);
     setSaved(false);
     setSaving(true);
@@ -785,18 +1369,26 @@ function SkillEditor({
     }
   };
 
+  // A field that can't be changed is set back, so it doesn't read as an input.
+  const surface = (fixed: boolean) => (fixed ? 'bg-muted/40' : 'bg-background');
+
   return (
     <form onSubmit={handleSubmit} className="flex flex-col gap-4">
       <div className="flex flex-col gap-1">
         <div>
           <Button type="button" variant="ghost" size="sm" onClick={handleBack}>
             <ArrowLeft className="size-4" />
-            Back to skills
+            {backLabel}
           </Button>
         </div>
-        <div className="flex items-start justify-between gap-3">
+        <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="min-w-0">
             <h2 className="text-base font-semibold text-foreground">{heading}</h2>
+            {subheading && (
+              <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-foreground-muted">
+                {subheading}
+              </div>
+            )}
           </div>
           {headerRight}
         </div>
@@ -807,40 +1399,55 @@ function SkillEditor({
         )}
       </div>
 
-      {error && (
-        <div className="rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-sm text-destructive">
-          {error}
-        </div>
-      )}
+      {notice}
+
+      {error && <div className={ERROR_BOX}>{error}</div>}
 
       <div className="bg-card grid grid-cols-1 gap-4 rounded-lg border border-border p-4 sm:grid-cols-2">
         <label className="flex flex-col gap-1.5 text-xs font-medium text-foreground">
-          Title (optional)
+          {readOnly ? 'Title' : 'Title (optional)'}
           <input
             type="text"
             value={title}
+            readOnly={readOnly}
             onChange={(e) => handleTitleChange(e.target.value)}
-            placeholder="Release checklist"
-            className="border-input rounded-md border bg-background px-3 py-2 text-sm text-foreground"
+            placeholder={readOnly ? undefined : 'Release checklist'}
+            className={`border-input rounded-md border px-3 py-2 text-sm text-foreground ${surface(readOnly)}`}
           />
         </label>
 
         <label className="flex flex-col gap-1.5 text-xs font-medium text-foreground">
           Short name
-          <input
-            type="text"
-            value={slug}
-            onChange={(e) => handleSlugChange(e.target.value)}
-            placeholder="release-checklist"
-            className="border-input rounded-md border bg-background px-3 py-2 font-mono text-sm text-foreground"
-            required
-          />
-          {nameError ? (
+          <span className="relative flex">
+            <input
+              type="text"
+              value={slug}
+              readOnly={readOnly || locked}
+              onChange={(e) => handleSlugChange(e.target.value)}
+              placeholder={readOnly ? undefined : 'release-checklist'}
+              className={`border-input w-full rounded-md border px-3 py-2 font-mono text-sm text-foreground ${surface(readOnly || locked)} ${locked ? 'pr-8' : ''}`}
+              required={!readOnly}
+            />
+            {locked && (
+              <Lock
+                aria-hidden
+                className="text-muted-foreground pointer-events-none absolute top-1/2 right-2.5 size-3.5 -translate-y-1/2"
+              />
+            )}
+          </span>
+          {locked ? (
+            <span className="text-muted-foreground font-normal">
+              Locked while the skill is shared: it&apos;s the skill&apos;s name on other
+              people&apos;s agents. Make it private to change it.
+            </span>
+          ) : nameError ? (
             <span className="font-normal text-destructive">{nameError}</span>
           ) : (
-            <span className="text-muted-foreground font-normal">
-              Synced with frontmatter <code className="font-mono">name</code> (max 64 chars).
-            </span>
+            !readOnly && (
+              <span className="text-muted-foreground font-normal">
+                Synced with frontmatter <code className="font-mono">name</code> (max 64 chars).
+              </span>
+            )
           )}
         </label>
 
@@ -849,18 +1456,21 @@ function SkillEditor({
           <input
             type="text"
             value={description}
+            readOnly={readOnly}
             onChange={(e) => handleDescriptionChange(e.target.value)}
-            placeholder="Steps to verify, tag, and announce a release."
-            className="border-input rounded-md border bg-background px-3 py-2 text-sm text-foreground"
-            required
+            placeholder={readOnly ? undefined : 'Steps to verify, tag, and announce a release.'}
+            className={`border-input rounded-md border px-3 py-2 text-sm text-foreground ${surface(readOnly)}`}
+            required={!readOnly}
           />
           {descriptionError ? (
             <span className="font-normal text-destructive">{descriptionError}</span>
           ) : (
-            <span className="text-muted-foreground font-normal">
-              Synced with frontmatter <code className="font-mono">description</code> (max 1024
-              chars).
-            </span>
+            !readOnly && (
+              <span className="text-muted-foreground font-normal">
+                Synced with frontmatter <code className="font-mono">description</code> (max 1024
+                chars).
+              </span>
+            )
           )}
         </label>
 
@@ -869,33 +1479,47 @@ function SkillEditor({
           <textarea
             value={content}
             disabled={saving}
+            readOnly={readOnly}
             onChange={(e) => handleContentChange(e.target.value)}
             rows={14}
             placeholder={
-              '# Release checklist\n\n1. Check CI is green on main.\n2. Tag the release and post the summary.'
+              readOnly
+                ? undefined
+                : '# Release checklist\n\n1. Check CI is green on main.\n2. Tag the release and post the summary.'
             }
-            className="border-input rounded-md border bg-background p-3 font-mono text-xs leading-relaxed text-foreground"
-            required
+            className={`border-input rounded-md border p-3 font-mono text-xs leading-relaxed text-foreground ${surface(readOnly)}`}
+            required={!readOnly}
           />
+          {nameMismatch && (
+            <span className="font-normal text-destructive">
+              The name in SKILL.md must stay <code className="font-mono">{lockedSlug}</code> while
+              the skill is shared.
+            </span>
+          )}
           {mainTooBig ? (
             <span className="font-normal text-destructive">
               SKILL.md is {formatSkillBytes(mainBytes)}. It can be up to{' '}
               {formatSkillBytes(limits.maxSkillBytes)}: move some detail into another file.
             </span>
           ) : (
-            <span className="text-muted-foreground font-normal">
-              Up to {formatSkillBytes(limits.maxSkillBytes)}.
-            </span>
+            !readOnly &&
+            !nameMismatch && (
+              <span className="text-muted-foreground font-normal">
+                Up to {formatSkillBytes(limits.maxSkillBytes)}.
+              </span>
+            )
           )}
         </label>
 
-        {supportsFiles && (
+        {supportsFiles && (!readOnly || fileRows.length > 0) && (
           <SkillFilesEditor
             rows={fileRows}
             mainContent={content}
             limits={limits}
             unchangedFiles={initial?.files}
             disabled={saving}
+            readOnly={readOnly}
+            note={filesNote}
             onChange={(next) => {
               setFileRows(next);
               setDirty(true);
@@ -905,15 +1529,17 @@ function SkillEditor({
         )}
       </div>
 
-      <div className="flex items-center justify-between gap-3">
-        <div>{footerLeft}</div>
-        <div className="flex items-center gap-2">
-          {saved && <span className="text-muted-foreground text-xs">Saved</span>}
-          <Button type="submit" size="sm" disabled={saving || !formValid}>
-            {saving ? 'Saving…' : submitLabel}
-          </Button>
+      {!readOnly && (
+        <div className="flex items-center justify-between gap-3">
+          <div>{footerLeft}</div>
+          <div className="flex items-center gap-2">
+            {saved && <span className="text-muted-foreground text-xs">Saved</span>}
+            <Button type="submit" size="sm" disabled={saving || !formValid}>
+              {saving ? 'Saving…' : submitLabel}
+            </Button>
+          </div>
         </div>
-      </div>
+      )}
     </form>
   );
 }

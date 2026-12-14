@@ -15,7 +15,7 @@ import {
   DropdownMenuTrigger,
 } from '@switch-console/chat-ui/primitives/dropdown-menu';
 import { ChevronDown, ChevronRight, MoreHorizontal, Plus, Upload, X } from 'lucide-react';
-import { useRef, useState } from 'react';
+import { type ReactNode, useRef, useState } from 'react';
 
 export type EditableCompanionFile = {
   id: string;
@@ -96,6 +96,8 @@ export function SkillFilesEditor({
   limits = DEFAULT_SKILL_LIMITS,
   unchangedFiles,
   disabled,
+  readOnly = false,
+  note,
   onChange,
 }: {
   rows: EditableCompanionFile[];
@@ -103,6 +105,10 @@ export function SkillFilesEditor({
   limits?: SkillLimits;
   unchangedFiles?: Record<string, string>;
   disabled?: boolean;
+  /** The files can be opened and read, and nothing about them changed. */
+  readOnly?: boolean;
+  /** A line above the files, such as what running them means. */
+  note?: ReactNode;
   onChange: (next: EditableCompanionFile[]) => void;
 }) {
   const [openIds, setOpenIds] = useState<Set<string>>(
@@ -263,7 +269,7 @@ export function SkillFilesEditor({
     <div className="flex flex-col gap-2 sm:col-span-2">
       <div className="flex items-center justify-between gap-2">
         <span className="text-xs font-medium text-foreground">More files</span>
-        <div className="flex items-center gap-1.5">
+        <div className={readOnly ? 'hidden' : 'flex items-center gap-1.5'}>
           <Button
             type="button"
             variant="outline"
@@ -296,7 +302,12 @@ export function SkillFilesEditor({
         </div>
       </div>
 
-      {rows.length === 0 ? (
+      {note}
+      {readOnly ? (
+        <p className="text-muted-foreground text-xs">
+          Other files the agent can read when it needs them.
+        </p>
+      ) : rows.length === 0 ? (
         <p className="text-muted-foreground text-xs">
           None yet. Add reference notes, templates or examples the agent can read when it needs
           them.
@@ -486,7 +497,7 @@ export function SkillFilesEditor({
                         {formatSkillBytes(utf8ByteLength(row.content))}
                       </span>
                       <div
-                        className={`hidden items-center gap-2 sm:flex ${
+                        className={`hidden items-center gap-2 ${readOnly ? '' : 'sm:flex'} ${
                           isOpen || isRenaming
                             ? 'opacity-100'
                             : 'opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100'
@@ -519,7 +530,7 @@ export function SkillFilesEditor({
                           Remove
                         </button>
                       </div>
-                      <div className="sm:hidden">
+                      <div className={readOnly ? 'hidden' : 'sm:hidden'}>
                         <DropdownMenu>
                           <DropdownMenuTrigger
                             disabled={disabled}
@@ -578,6 +589,7 @@ export function SkillFilesEditor({
                     <textarea
                       value={row.content}
                       disabled={disabled}
+                      readOnly={readOnly}
                       rows={8}
                       placeholder="Write the file here…"
                       onChange={(e) =>

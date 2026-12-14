@@ -166,12 +166,15 @@ import {
   createSkill,
   deleteSkill,
   detachSkillFromAgent,
+  duplicateSkill,
   fetchAgentSkills,
   fetchSkill,
   fetchSkillLimits,
   fetchSkills,
   importSkill,
   reimportSkill,
+  shareSkill,
+  unshareSkill,
   updateSkill,
 } from '@main/core/switch-servers/skills-client';
 import { saveTeamsPackage } from '@main/core/switch-servers/teams-package';
@@ -230,6 +233,7 @@ import type {
   SkillImportSource,
   SkillLimits,
   SkillReimportOutcome,
+  SkillScope,
 } from '@shared/core/switch-servers/skills';
 import type {
   BridgeInstallState,
@@ -1378,8 +1382,12 @@ export const workspacesController = createRPCController({
       fetchRoomDocument(server, params.roomId, params.documentId)
     ),
 
-  listSkills: (params: { workspaceId: string }): Promise<LibrarySkillSummary[]> =>
-    withWorkspaceSession(params.workspaceId, (server) => fetchSkills(server)),
+  listSkills: (params: {
+    workspaceId: string;
+    /** Only for a server that can share skills; without it, the caller's own. */
+    scope?: SkillScope;
+  }): Promise<LibrarySkillSummary[]> =>
+    withWorkspaceSession(params.workspaceId, (server) => fetchSkills(server, params.scope)),
 
   getSkill: (params: { workspaceId: string; skillId: string }): Promise<LibrarySkillDetail> =>
     withWorkspaceSession(params.workspaceId, (server) => fetchSkill(server, params.skillId)),
@@ -1404,6 +1412,21 @@ export const workspacesController = createRPCController({
   deleteSkill: (params: { workspaceId: string; skillId: string }): Promise<void> =>
     withReachableWorkspaceSession(params.workspaceId, (server) =>
       deleteSkill(server, params.skillId)
+    ),
+
+  shareSkill: (params: { workspaceId: string; skillId: string }): Promise<LibrarySkillDetail> =>
+    withReachableWorkspaceSession(params.workspaceId, (server) =>
+      shareSkill(server, params.skillId)
+    ),
+
+  unshareSkill: (params: { workspaceId: string; skillId: string }): Promise<LibrarySkillDetail> =>
+    withReachableWorkspaceSession(params.workspaceId, (server) =>
+      unshareSkill(server, params.skillId)
+    ),
+
+  duplicateSkill: (params: { workspaceId: string; skillId: string }): Promise<LibrarySkillDetail> =>
+    withReachableWorkspaceSession(params.workspaceId, (server) =>
+      duplicateSkill(server, params.skillId)
     ),
 
   getSkillLimits: (params: { workspaceId: string }): Promise<SkillLimits> =>

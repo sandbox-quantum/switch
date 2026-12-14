@@ -1,0 +1,120 @@
+import { describe, expect, it } from 'vitest';
+import type { LibrarySkillKept } from '@shared/core/switch-servers/skills';
+import {
+  attachBlock,
+  cardAgentsText,
+  keptPageText,
+  keptRowText,
+  othersText,
+  skillOwnerName,
+  skillWhen,
+} from './skill-sharing-model';
+
+const NOW = new Date('2026-12-14T12:00:00Z');
+
+function kept(over: Partial<LibrarySkillKept> = {}): LibrarySkillKept {
+  return {
+    ownerName: 'Ada Lovelace',
+    ownerInWorkspace: true,
+    keptAt: '2026-12-11T09:00:00Z',
+    reason: 'unshared',
+    ...over,
+  };
+}
+
+describe('skill sharing words', () => {
+  it('says when a skill changed: relative within a week, then the date', () => {
+    expect(skillWhen('2026-12-14T11:59:40Z', NOW)).toBe('just now');
+    expect(skillWhen('2026-12-14T10:00:00Z', NOW)).toBe('2 hours ago');
+    expect(skillWhen('2026-12-01T10:00:00Z', NOW)).toBe('1 Dec');
+    expect(skillWhen('2025-12-01T10:00:00Z', NOW)).toBe('1 Dec 2025');
+  });
+
+  it('does not name an owner who left the workspace', () => {
+    expect(skillOwnerName({ ownerName: 'Ada Lovelace', ownerInWorkspace: true })).toBe(
+      'Ada Lovelace'
+    );
+    expect(skillOwnerName({ ownerName: 'Ada Lovelace', ownerInWorkspace: false })).toBe(
+      'a former member'
+    );
+    expect(skillOwnerName({ ownerName: null, ownerInWorkspace: true })).toBe('a former member');
+  });
+
+  it("counts other people's agents without naming them", () => {
+    const reach = { othersAgentsCount: 3, othersPeopleCount: 2 };
+    expect(othersText(reach)).toBe('3 agents of 2 other people');
+    expect(othersText(reach, { other: false })).toBe('3 agents of 2 people');
+    expect(othersText({ othersAgentsCount: 1, othersPeopleCount: 1 })).toBe(
+      '1 agent of 1 other person'
+    );
+  });
+
+  it("words a card's agent count by whose skill it is and whether it is shared", () => {
+    const none = { othersAgentsCount: null, othersPeopleCount: null };
+    const card = (over: Partial<Parameters<typeof cardAgentsText>[0]>) =>
+      cardAgentsText({
+        canEdit: true,
+        readVisibility: 'private',
+        attachedAgentsCount: 0,
+        ...none,
+        ...over,
+      });
+    expect(card({})).toBe('In no agents');
+    expect(card({ attachedAgentsCount: 2 })).toBe('In 2 agents');
+    expect(card({ readVisibility: 'public' })).toBe('In none of your agents');
+    expect(
+      card({
+        readVisibility: 'public',
+        attachedAgentsCount: 1,
+        othersAgentsCount: 3,
+        othersPeopleCount: 2,
+      })
+    ).toBe('In 1 of your agents · 3 agents of 2 other people');
+    expect(card({ canEdit: false, readVisibility: 'public' })).toBe('Not in your agents');
+    expect(card({ canEdit: false, readVisibility: 'public', attachedAgentsCount: 2 })).toBe(
+      'In 2 of your agents'
+    );
+  });
+
+  it('says why a kept copy stopped getting updates', () => {
+    expect(keptRowText(kept(), '2026-12-09T08:00:00Z', NOW)).toBe(
+      'Ada Lovelace stopped sharing it on 11 Dec. This agent keeps the version from 9 Dec.'
+    );
+    expect(keptRowText(kept({ reason: 'deleted' }), '2026-12-09T08:00:00Z', NOW)).toBe(
+      'Its owner deleted it on 11 Dec. This agent keeps the version from 9 Dec.'
+    );
+    expect(keptPageText(kept({ reason: 'owner_left', ownerInWorkspace: false }), NOW)).toBe(
+      'Its owner left the workspace on 11 Dec. Your agents keep this version, and nobody can change it. Duplicate it to make your own.'
+    );
+    // Someone who stopped sharing and has since left is not named either.
+    expect(keptPageText(kept({ ownerInWorkspace: false }), NOW)).toMatch(
+      /^A former member stopped sharing this skill on 11 Dec\./
+    );
+  });
+
+  it('says why an agent cannot take a skill, the id match first', () => {
+    const skill = { id: 's1', slug: 'release-notes' };
+    const base = { skill, controllerSupportsSkills: true, attached: [], maxSkillsPerAgent: 2 };
+    expect(attachBlock(base)).toBeNull();
+    expect(attachBlock({ ...base, attached: [skill] })?.kind).toBe('attached');
+    expect(attachBlock({ ...base, controllerSupportsSkills: false })?.text).toBe(
+      'its machine needs an update'
+    );
+    expect(attachBlock({ ...base, attached: [{ id: 's2', slug: 'release-notes' }] })?.text).toBe(
+      'already has a skill called release-notes'
+    );
+    expect(
+      attachBlock({
+        ...base,
+        attached: [
+          { id: 's2', slug: 'a' },
+          { id: 's3', slug: 'b' },
+        ],
+      })?.text
+    ).toBe('has 2 skills, the most it can have');
+    // A server that sent no limit is not second-guessed.
+    expect(
+      attachBlock({ ...base, maxSkillsPerAgent: null, attached: [{ id: 's2', slug: 'a' }] })
+    ).toBeNull();
+  });
+});

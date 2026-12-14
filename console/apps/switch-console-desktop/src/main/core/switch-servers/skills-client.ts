@@ -8,6 +8,7 @@ import type {
   LibrarySkillChanges,
   LibrarySkillDetail,
   LibrarySkillInput,
+  LibrarySkillKept,
   LibrarySkillSummary,
   SkillImportConfirmation,
   SkillImportOutcome,
@@ -15,6 +16,7 @@ import type {
   SkillReimportConfirmation,
   SkillReimportOutcome,
   SkillReimportResult,
+  SkillScope,
 } from '@shared/core/switch-servers/skills';
 import type { SwitchServer } from '@shared/core/switch-servers/switch-servers';
 import { gatewayFetch } from './gateway-client';
@@ -28,7 +30,19 @@ type SkillSummaryJson = {
   description: string;
   owner_id: string;
   owner_name?: string | null;
+  owner_in_workspace?: boolean;
+  read_visibility?: string;
+  can_edit?: boolean;
+  has_scripts?: boolean;
   attached_agents_count?: number;
+  others_agents_count?: number | null;
+  others_people_count?: number | null;
+  kept?: {
+    owner_name?: string | null;
+    owner_in_workspace?: boolean;
+    kept_at?: string | null;
+    reason?: string | null;
+  } | null;
   file_count?: number;
   source_kind?: string | null;
   imported_at?: string | null;
@@ -101,6 +115,22 @@ type ReimportResultJson = SkillDetailJson & {
   skipped_files?: { path: string; reason: string }[];
 };
 
+const KEPT_REASONS = ['unshared', 'deleted', 'owner_left'] as const;
+
+function mapKept(kept: SkillSummaryJson['kept']): LibrarySkillKept | null {
+  if (!kept) return null;
+  return {
+    ownerName: kept.owner_name ?? null,
+    ownerInWorkspace: kept.owner_in_workspace !== false,
+    keptAt: kept.kept_at ?? null,
+    reason: KEPT_REASONS.find((reason) => reason === kept.reason) ?? null,
+  };
+}
+
+/**
+ * A server from before sharing sends none of the sharing fields, and every
+ * skill it lists is the caller's own private one: the defaults say that.
+ */
 function mapSummary(r: SkillSummaryJson): LibrarySkillSummary {
   return {
     id: r.id,
@@ -109,7 +139,14 @@ function mapSummary(r: SkillSummaryJson): LibrarySkillSummary {
     description: r.description,
     ownerId: r.owner_id,
     ownerName: r.owner_name ?? null,
+    ownerInWorkspace: r.owner_in_workspace !== false,
+    readVisibility: r.read_visibility === 'public' ? 'public' : 'private',
+    canEdit: r.can_edit !== false,
+    hasScripts: r.has_scripts === true,
     attachedAgentsCount: r.attached_agents_count ?? 0,
+    othersAgentsCount: r.others_agents_count ?? null,
+    othersPeopleCount: r.others_people_count ?? null,
+    kept: mapKept(r.kept),
     fileCount: r.file_count ?? 1,
     sourceKind: r.source_kind ?? null,
     importedAt: r.imported_at ?? null,
@@ -200,8 +237,17 @@ export async function fetchSkillLimits(server: SwitchServer): Promise<SkillLimit
   }
 }
 
-export async function fetchSkills(server: SwitchServer): Promise<LibrarySkillSummary[]> {
-  const res = await gatewayFetch(server, '/skills', { authenticated: true });
+/**
+ * The caller's skills, or with `scope` "all" those plus every skill shared
+ * with the workspace. Leave `scope` out for a server that can't share: it
+ * lists the caller's own either way.
+ */
+export async function fetchSkills(
+  server: SwitchServer,
+  scope?: SkillScope
+): Promise<LibrarySkillSummary[]> {
+  const path = scope ? `/skills?scope=${scope}` : '/skills';
+  const res = await gatewayFetch(server, path, { authenticated: true });
   return ((await res.json()) as SkillSummaryJson[]).map(mapSummary);
 }
 
@@ -260,6 +306,31 @@ export async function deleteSkill(server: SwitchServer, skillId: string): Promis
     authenticated: true,
   });
 }
+
+async function postSkillAction(
+  server: SwitchServer,
+  skillId: string,
+  action: 'share' | 'unshare' | 'duplicate'
+): Promise<LibrarySkillDetail> {
+  const res = await gatewayFetch(server, `/skills/${encodeURIComponent(skillId)}/${action}`, {
+    method: 'POST',
+    authenticated: true,
+    long: true,
+  });
+  return mapDetail((await res.json()) as SkillDetailJson);
+}
+
+/** Let everyone in the workspace see the skill and attach it to their agents. */
+export const shareSkill = (server: SwitchServer, skillId: string) =>
+  postSkillAction(server, skillId, 'share');
+
+/** Make the skill private again. Other people's agents keep a copy that gets no updates. */
+export const unshareSkill = (server: SwitchServer, skillId: string) =>
+  postSkillAction(server, skillId, 'unshare');
+
+/** A private skill of the caller's own with the same files as one they can read. */
+export const duplicateSkill = (server: SwitchServer, skillId: string) =>
+  postSkillAction(server, skillId, 'duplicate');
 
 async function buildImportFormData(
   source: SkillImportSource,

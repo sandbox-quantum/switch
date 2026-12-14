@@ -446,6 +446,19 @@ async def test_a_shared_skill_keeps_its_short_name_and_anyone_may_duplicate_it(
         )
         assert first.json()["owner_id"] == grace.id
         assert first.json()["read_visibility"] == "private"
+        assert "name: postmortem-2\n" in second.json()["content"]
+
+        # A SKILL.md with no room for the longer name is copied as it is,
+        # rather than stored over the limit.
+        original = first.json()["content"]
+        set_skill_limits(SkillLimits(max_skill_bytes=len(original.encode())))
+        try:
+            third = await _duplicate(client, skill_id)
+        finally:
+            set_skill_limits(SkillLimits())
+        assert third.status_code == 201, third.text
+        assert third.json()["slug"] == "postmortem-3"
+        assert third.json()["content"] == original
 
         # Private again, Ada may rename it.
         who[0] = ada

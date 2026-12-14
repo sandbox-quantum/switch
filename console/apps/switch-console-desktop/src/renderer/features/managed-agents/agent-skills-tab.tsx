@@ -2,13 +2,32 @@ import { LIST_PAGE_WIDTH } from '@switch-console/chat-ui/components/list-toolbar
 import { ServerPage, ServerTableEmpty } from '@switch-console/chat-ui/components/server-page';
 import { Button } from '@switch-console/chat-ui/primitives/button';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Plus, X } from 'lucide-react';
+import { Copy, Plus, Snowflake, X } from 'lucide-react';
 import { useState } from 'react';
-import { skillsListKey } from '@renderer/features/library/skills-panel';
+import {
+  agentSkillsKey,
+  invalidateSkills,
+  isSkillNotFound,
+  skillsListKey,
+  skillsScopeKey,
+} from '@renderer/features/library/skill-queries';
+import {
+  keptRowText,
+  ownerAndUpdated,
+  skillOwnerName,
+} from '@renderer/features/library/skill-sharing-model';
+import {
+  detachKeptQuestion,
+  duplicateToLibrary,
+  KeptBadge,
+  SharedBadge,
+} from '@renderer/features/library/skill-sharing-parts';
 import { failureText } from '@renderer/lib/errors/describe-failure';
 import { rpc } from '@renderer/lib/ipc';
 import { useNavigate } from '@renderer/lib/layout/navigation-provider';
+import { useShowModal } from '@renderer/lib/modal/modal-provider';
 import { isCloudMachine, type ManagedMachine } from '@shared/core/managed-agents/managed-agents';
+import type { LibrarySkillSummary } from '@shared/core/switch-servers/skills';
 
 function outdatedControllerNotice(
   machine: ManagedMachine | null | undefined,
@@ -27,13 +46,14 @@ function outdatedControllerNotice(
   return `${lead}: the agent controller${label} is too old to deliver them. Update it, and they'll load from the agent's next session.`;
 }
 
-export const agentSkillsKey = (workspaceId: string, agentId: string) =>
-  ['agent-skills', workspaceId, agentId] as const;
+const SKILL_GONE = "This skill isn't available. Its owner may have stopped sharing it.";
 
 /**
- * Managed agent → Skills section (MVP): lists the Library skills attached to
- * this agent and lets the owner attach or detach their own skills. System
- * skills are intentionally omitted.
+ * Managed agent → Skills section: the Library skills attached to this agent,
+ * and a picker to attach more. Where the server can share skills (`sharing`),
+ * the picker also offers the ones other people share, and a row says whose the
+ * skill is, or that it is a copy kept after its skill stopped being shared.
+ * System skills are intentionally omitted.
  */
 export function AgentSkillsTab({
   serverId,
@@ -42,6 +62,7 @@ export function AgentSkillsTab({
   agentName,
   machine,
   controllerSupportsSkills,
+  sharing = false,
 }: {
   serverId: string;
   workspaceId: string;
@@ -49,29 +70,29 @@ export function AgentSkillsTab({
   agentName: string;
   machine?: ManagedMachine | null;
   controllerSupportsSkills?: boolean;
+  /** Whether the connected server can share skills. Without it this is the private-only section. */
+  sharing?: boolean;
 }) {
   const queryClient = useQueryClient();
   const { navigate } = useNavigate();
+  const confirm = useShowModal('confirmActionModal');
   const [selectedSkillId, setSelectedSkillId] = useState('');
   const [error, setError] = useState<string | null>(null);
+  const [duplicatingId, setDuplicatingId] = useState<string | null>(null);
 
   const attached = useQuery({
     queryKey: agentSkillsKey(workspaceId, agentId),
     queryFn: () => rpc.workspaces.listAgentSkills({ workspaceId, agentId }),
   });
 
+  // A server that can't share is not asked for a scope: it lists the caller's own.
   const library = useQuery({
-    queryKey: skillsListKey(workspaceId),
-    queryFn: () => rpc.workspaces.listSkills({ workspaceId }),
+    queryKey: sharing ? skillsScopeKey(workspaceId, 'all') : skillsListKey(workspaceId),
+    queryFn: () =>
+      rpc.workspaces.listSkills({ workspaceId, ...(sharing ? { scope: 'all' as const } : {}) }),
   });
 
-  const invalidate = async () => {
-    await Promise.all([
-      queryClient.invalidateQueries({ queryKey: agentSkillsKey(workspaceId, agentId) }),
-      queryClient.invalidateQueries({ queryKey: skillsListKey(workspaceId) }),
-      queryClient.invalidateQueries({ queryKey: ['library-skill', workspaceId] }),
-    ]);
-  };
+  const invalidate = () => invalidateSkills(queryClient, workspaceId);
 
   const attach = useMutation({
     mutationFn: (skillId: string) =>
@@ -81,7 +102,16 @@ export function AgentSkillsTab({
       setSelectedSkillId('');
       await invalidate();
     },
-    onError: (err) => setError(failureText(err, 'Could not attach skill.')),
+    onError: async (err) => {
+      if (sharing && isSkillNotFound(err)) {
+        // Its owner stopped sharing it since the picker was filled.
+        setError(SKILL_GONE);
+        setSelectedSkillId('');
+        await invalidate();
+        return;
+      }
+      setError(failureText(err, 'Could not attach skill.'));
+    },
   });
 
   const detach = useMutation({
@@ -94,9 +124,51 @@ export function AgentSkillsTab({
     onError: (err) => setError(failureText(err, 'Could not detach skill.')),
   });
 
+  // A kept copy can't be attached again, so detaching one asks first.
+  const askDetachKept = (skill: LibrarySkillSummary) =>
+    confirm({
+      ...detachKeptQuestion(skill),
+      run: async () => {
+        try {
+          await rpc.workspaces.detachAgentSkill({ workspaceId, agentId, skillId: skill.id });
+          setError(null);
+        } catch (err) {
+          setError(failureText(err, 'Could not detach skill.'));
+        } finally {
+          await invalidate();
+        }
+      },
+    });
+
+  const duplicate = async (skill: LibrarySkillSummary) => {
+    setError(null);
+    setDuplicatingId(skill.id);
+    try {
+      const copy = await duplicateToLibrary(queryClient, workspaceId, skill);
+      navigate('library', { serverId, kind: 'skills', skillId: copy.id });
+    } catch (err) {
+      setError(failureText(err, 'Could not duplicate the skill.'));
+      setDuplicatingId(null);
+    }
+  };
+
   const attachedList = attached.data ?? [];
   const attachedIds = new Set(attachedList.map((s) => s.id));
+  const attachedSlugs = new Set(attachedList.map((s) => s.slug));
   const available = (library.data ?? []).filter((s) => !attachedIds.has(s.id));
+  const own = available.filter((s) => s.canEdit);
+  const shared = available.filter((s) => !s.canEdit);
+  const now = new Date();
+
+  // An agent holds one skill per short name, so a second one can't be chosen.
+  const option = (skill: LibrarySkillSummary, label: string) => {
+    const taken = attachedSlugs.has(skill.slug);
+    return (
+      <option key={skill.id} value={skill.id} disabled={taken}>
+        {taken ? `${label} · same name as an attached skill` : label}
+      </option>
+    );
+  };
 
   return (
     <ServerPage
@@ -120,7 +192,8 @@ export function AgentSkillsTab({
           machine?.state === 'offline' && (
             <div className="bg-muted/40 text-muted-foreground rounded-md border border-border px-3 py-2 text-sm">
               Waiting for {machine.name || "this agent's machine"} to come online. Attached skills
-              will load from the agent&apos;s next session once it reconnects.
+              {sharing ? ', and any updates to them,' : ''} will load from the agent&apos;s next
+              session once it reconnects.
             </div>
           )
         )}
@@ -128,26 +201,54 @@ export function AgentSkillsTab({
         <div className="bg-card flex flex-wrap items-center gap-2 rounded-lg border border-border p-3">
           {library.isError ? (
             <div className="flex w-full items-center justify-between gap-3 text-xs text-destructive">
-              <span>{failureText(library.error, 'Could not load your Library skills.')}</span>
+              <span>
+                {failureText(
+                  library.error,
+                  sharing ? 'Could not load skills.' : 'Could not load your Library skills.'
+                )}
+              </span>
               <Button variant="outline" size="sm" onClick={() => void library.refetch()}>
                 Try again
               </Button>
             </div>
           ) : library.isLoading ? (
-            <span className="text-muted-foreground text-xs">Loading your Library skills…</span>
+            <span className="text-muted-foreground text-xs">
+              {sharing ? 'Loading skills…' : 'Loading your Library skills…'}
+            </span>
           ) : available.length > 0 ? (
             <>
               <select
+                aria-label="Skill to attach"
                 value={selectedSkillId}
                 onChange={(e) => setSelectedSkillId(e.target.value)}
                 className="border-input min-w-[220px] flex-1 rounded-md border bg-background px-3 py-1.5 text-sm text-foreground"
               >
-                <option value="">Choose a skill from your Library…</option>
-                {available.map((skill) => (
-                  <option key={skill.id} value={skill.id}>
-                    {skill.title} ({skill.slug})
-                  </option>
-                ))}
+                {sharing ? (
+                  <>
+                    <option value="">Choose a skill…</option>
+                    {own.length > 0 && (
+                      <optgroup label="Your skills">
+                        {own.map((skill) => option(skill, `${skill.title} (${skill.slug})`))}
+                      </optgroup>
+                    )}
+                    {shared.length > 0 && (
+                      <optgroup label="Shared in the workspace">
+                        {shared.map((skill) =>
+                          option(skill, `${skill.title} (${skill.slug}) · ${skillOwnerName(skill)}`)
+                        )}
+                      </optgroup>
+                    )}
+                  </>
+                ) : (
+                  <>
+                    <option value="">Choose a skill from your Library…</option>
+                    {available.map((skill) => (
+                      <option key={skill.id} value={skill.id}>
+                        {skill.title} ({skill.slug})
+                      </option>
+                    ))}
+                  </>
+                )}
               </select>
               <Button
                 size="sm"
@@ -162,8 +263,12 @@ export function AgentSkillsTab({
             <div className="text-muted-foreground flex w-full items-center justify-between gap-3 text-xs">
               <span>
                 {(library.data ?? []).length === 0
-                  ? 'You have no skills in your Library yet.'
-                  : 'All of your Library skills are already attached to this agent.'}
+                  ? sharing
+                    ? 'No skills to attach yet.'
+                    : 'You have no skills in your Library yet.'
+                  : sharing
+                    ? 'Every skill you can use is already attached to this agent.'
+                    : 'All of your Library skills are already attached to this agent.'}
               </span>
               <Button
                 variant="outline"
@@ -189,41 +294,82 @@ export function AgentSkillsTab({
           </ServerTableEmpty>
         ) : (
           <div className="bg-card divide-y divide-border overflow-hidden rounded-lg border border-border">
-            {attachedList.map((skill) => (
-              <div
-                key={skill.id}
-                className="hover:bg-muted/40 relative flex items-start justify-between gap-4 px-4 py-3 transition-colors"
-              >
-                <button
-                  type="button"
-                  aria-label={`Open ${skill.title}`}
-                  onClick={() =>
-                    navigate('library', { serverId, kind: 'skills', skillId: skill.id })
-                  }
-                  className="focus-visible:ring-ring absolute inset-0 cursor-pointer rounded-none focus-visible:ring-2 focus-visible:outline-none focus-visible:ring-inset"
-                />
-                <div className="pointer-events-none relative min-w-0">
-                  <div className="flex items-center gap-2">
-                    <span className="font-medium text-foreground">{skill.title}</span>
-                    <span className="text-muted-foreground font-mono text-xs">{skill.slug}</span>
-                  </div>
-                  {skill.description && (
-                    <p className="text-muted-foreground mt-0.5 text-xs">{skill.description}</p>
-                  )}
-                </div>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  className="relative z-10 shrink-0"
-                  disabled={detach.isPending}
-                  onClick={() => detach.mutate(skill.id)}
-                  title="Detach skill"
+            {attachedList.map((skill) => {
+              const kept = sharing ? skill.kept : null;
+              return (
+                <div
+                  key={skill.id}
+                  data-agent-skill={kept ? 'kept' : skill.canEdit ? 'own' : 'shared'}
+                  className={`relative flex items-start justify-between gap-4 px-4 py-3 transition-colors ${
+                    kept
+                      ? 'bg-amber-500/5 ring-1 ring-amber-500/30 ring-inset hover:bg-amber-500/10'
+                      : 'hover:bg-muted/40'
+                  }`}
                 >
-                  <X className="size-4" />
-                  Detach
-                </Button>
-              </div>
-            ))}
+                  <button
+                    type="button"
+                    aria-label={`Open ${skill.title}`}
+                    onClick={() =>
+                      navigate('library', {
+                        serverId,
+                        kind: 'skills',
+                        skillId: skill.id,
+                        // A kept copy is in no list, so its page leads back here.
+                        ...(kept ? { fromAgent: { agentId, name: agentName } } : {}),
+                      })
+                    }
+                    className="focus-visible:ring-ring absolute inset-0 cursor-pointer rounded-none focus-visible:ring-2 focus-visible:outline-none focus-visible:ring-inset"
+                  />
+                  <div className="pointer-events-none relative min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      {kept && (
+                        <Snowflake className="size-3.5 shrink-0 text-amber-700 dark:text-amber-300" />
+                      )}
+                      <span className="font-medium text-foreground">{skill.title}</span>
+                      <span className="text-muted-foreground font-mono text-xs">{skill.slug}</span>
+                      {kept ? <KeptBadge /> : sharing && !skill.canEdit && <SharedBadge />}
+                    </div>
+                    {sharing && (
+                      <p className="text-muted-foreground mt-0.5 text-xs">
+                        {kept
+                          ? keptRowText(kept, skill.updatedAt, now)
+                          : skill.canEdit
+                            ? 'Yours'
+                            : `By ${ownerAndUpdated(skill, now)}${
+                                skill.hasScripts ? ' · includes scripts' : ''
+                              }`}
+                      </p>
+                    )}
+                    {skill.description && (
+                      <p className="text-muted-foreground mt-0.5 text-xs">{skill.description}</p>
+                    )}
+                  </div>
+                  <div className="relative z-10 flex shrink-0 flex-wrap items-center justify-end gap-2">
+                    {kept && (
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        disabled={duplicatingId !== null}
+                        onClick={() => void duplicate(skill)}
+                      >
+                        <Copy className="size-3.5" />
+                        {duplicatingId === skill.id ? 'Duplicating…' : 'Duplicate to my Library'}
+                      </Button>
+                    )}
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      disabled={detach.isPending}
+                      onClick={() => (kept ? askDetachKept(skill) : detach.mutate(skill.id))}
+                      title="Detach skill"
+                    >
+                      <X className="size-4" />
+                      Detach
+                    </Button>
+                  </div>
+                </div>
+              );
+            })}
           </div>
         )}
       </div>

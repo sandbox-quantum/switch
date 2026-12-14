@@ -11,6 +11,20 @@ export type LibrarySkillAttachedAgent = {
   controllerSupportsSkills?: boolean | null;
 };
 
+/** Which skills a list holds: the caller's own, or theirs plus everything shared. */
+export type SkillScope = 'mine' | 'all';
+
+/**
+ * Why the caller holds a copy of a skill that is no longer shared, and whose
+ * it was. Such a copy stays on the agents that had it and gets no updates.
+ */
+export type LibrarySkillKept = {
+  ownerName: string | null;
+  ownerInWorkspace: boolean;
+  keptAt: string | null;
+  reason: 'unshared' | 'deleted' | 'owner_left' | null;
+};
+
 export type LibrarySkillSummary = {
   id: string;
   slug: string;
@@ -18,7 +32,20 @@ export type LibrarySkillSummary = {
   description: string;
   ownerId: string;
   ownerName: string | null;
+  /** False once the owner has left the workspace. */
+  ownerInWorkspace: boolean;
+  /** `public` is shared with the workspace. Always `private` from a server that can't share. */
+  readVisibility: 'private' | 'public';
+  /** Whether the caller may change it: its owner, and never for a kept copy. */
+  canEdit: boolean;
+  hasScripts: boolean;
+  /** How many of the caller's own agents have it. */
   attachedAgentsCount: number;
+  /** Other people's agents that have it, and how many people: its owner only, else null. */
+  othersAgentsCount: number | null;
+  othersPeopleCount: number | null;
+  /** Set on a copy the caller kept after the skill stopped being shared. */
+  kept: LibrarySkillKept | null;
   fileCount: number;
   sourceKind: string | null;
   importedAt: string | null;

@@ -1452,7 +1452,8 @@ async def duplicate_skill(
         content: str | None = None
         if slug != source.skill.slug:
             # SKILL.md has to name the duplicate. One whose header can't be
-            # rewritten is copied as it is, for its new owner to fix.
+            # rewritten, or that the longer name would push over a size limit,
+            # is copied as it is, for its new owner to fix.
             try:
                 content = await asyncio.to_thread(
                     render_skill_markdown,
@@ -1461,6 +1462,8 @@ async def duplicate_skill(
                     source.content,
                     fallback_to_frontmatter=not bool(source.skill.description),
                 )
+                validate_skill_content(content)
+                validate_skill_total_bytes(content, source.files)
             except ValueError:
                 content = None
         created = await store.duplicate(
