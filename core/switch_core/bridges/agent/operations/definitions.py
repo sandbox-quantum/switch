@@ -18,6 +18,7 @@ from contextlib import asynccontextmanager
 from datetime import datetime
 from typing import Any
 
+from switch_core.agent_exposure import others_can_address
 from switch_core.agent_refusals import AgentRefused, record_refusal
 from switch_core.agent_template_ops import ActingFor, AgentTemplates
 from switch_core.agent_templates import plan_template
@@ -70,9 +71,10 @@ from switch_core.bridges.agent.protocol.types import IntegrationProfile, TrustFe
 from switch_core.bridges.agent.registration_bootstrap import acting_owner_id
 from switch_core.clients.agent_admin import CONFIRM_SECONDS
 from switch_core.db.models import CollaborationBridge, User, require_tenant_id
-from switch_core.db.session_scope import shared_tenant_session
+from switch_core.db.session_scope import shared_tenant_session, tenant_session
 from switch_core.db.stores.template_store import TemplateStore
 from switch_core.names import refuse_hidden_characters
+from switch_core.official_templates import is_official as is_official_template
 from switch_core.providers.registry import offered_provider_ids
 from switch_core.rooms_yaml import GroupSpec, RoomReader, template_json_schema
 from switch_core.security_events import SecuritySignal, log_security_event
@@ -2482,6 +2484,13 @@ async def _run_document(
     )
     template_id = None if source is None else source.template_id
     tenant_id = require_tenant_id()
+    if any(ap.skill_specs for ap in plan.new_agents):
+        async with tenant_session(protocol.session_factory, tenant_id) as session:
+            if await others_can_address(session, acting.agent):
+                raise ValueError(
+                    f"Agent {acting.agent.name!r} can be addressed by people other than "
+                    "its owner, so it cannot run a template that names or carries skills."
+                )
     prepared = await validate_and_trust_template_skills(
         protocol.session_factory,
         tenant_id=tenant_id,
@@ -2491,6 +2500,9 @@ async def _run_document(
         plans=plan.new_agents,
         skill_resolutions=skill_resolutions,
         trust_role="user",
+        trust_exempt_official=bool(
+            source is not None and is_official_template(source.template_id)
+        ),
     )
     async with one_buddy_per_person(
         protocol.session_factory,
@@ -2507,13 +2519,26 @@ async def _run_document(
                 new_agents=prepared.updated_plans,
                 room_addressing=plan.room_addressing,
             )
-        imported = await import_and_attach_template_skills(
-            protocol.session_factory,
-            tenant_id=tenant_id,
-            owner_id=acting.owner.id,
-            prepared=prepared,
-            created_agents=result.get("created_agents") or [],
-        )
+        try:
+            imported = await import_and_attach_template_skills(
+                protocol.session_factory,
+                tenant_id=tenant_id,
+                owner_id=acting.owner.id,
+                prepared=prepared,
+                created_agents=result.get("created_agents") or [],
+            )
+        except Exception:
+            for created in result.get("created_agents") or []:
+                aid = created.get("agent_id")
+                if aid:
+                    try:
+                        await protocol.delete_agent(agent_id=str(aid))
+                    except Exception:
+                        logger.exception(
+                            "Could not delete agent %s while undoing failed skill import",
+                            aid,
+                        )
+            raise
         if imported:
             result = {**result, "imported_skills": imported}
         if source is not None:

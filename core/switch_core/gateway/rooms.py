@@ -117,6 +117,7 @@ from switch_core.gateway.schemas import (
     RoomUsersRequest,
 )
 from switch_core.gateway.templates import readable_template
+from switch_core.official_templates import is_official as is_official_template
 from switch_core.private_channel_rooms import notice_poster
 from switch_core.providers.registry import (
     offered_provider_ids,
@@ -920,6 +921,22 @@ def _refused_run(error: AgentsNotCreated | RunUndone) -> JSONResponse:
     return JSONResponse(status_code=409, content=content)
 
 
+async def _undo_created_agents(
+    protocol: AgentCore, created_agents: list[dict[str, Any]]
+) -> None:
+    """Best-effort delete of agents created in a run whose post-create skill import failed."""
+    for created in created_agents:
+        aid = created.get("agent_id")
+        if not aid:
+            continue
+        try:
+            await protocol.delete_agent(agent_id=str(aid))
+        except Exception:
+            logger.exception(
+                "Could not delete agent %s while undoing failed skill import", aid
+            )
+
+
 @router.post("/from-template", status_code=201, response_model=None)
 async def run_template_with_agents(
     body: TemplateRunBody,
@@ -962,6 +979,8 @@ async def run_template_with_agents(
     tenant_id = require_tenant_id()
     await session.commit()
     try:
+        # On /from-template, agents and skills come directly from the request body,
+        # so NEVER grant the official-template Trust exemption here.
         prepared = await validate_and_trust_template_skills(
             protocol.session_factory,
             tenant_id=tenant_id,
@@ -971,6 +990,7 @@ async def run_template_with_agents(
             plans=plans,
             skill_resolutions=body.skill_resolutions,
             trust_role="user",
+            trust_exempt_official=False,
         )
     except TemplateSkillTrustBlockedError as exc:
         raise HTTPException(
@@ -981,7 +1001,14 @@ async def run_template_with_agents(
                 "slug": exc.slug,
             },
         ) from exc
-    except (TemplateSkillMissingError, TemplateSkillConflictError, ValueError) as exc:
+    except SkillAttachConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except (
+        TemplateSkillMissingError,
+        TemplateSkillConflictError,
+        SkillAttachLimitError,
+        ValueError,
+    ) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     result = await _run_as_person(
@@ -1005,8 +1032,10 @@ async def run_template_with_agents(
                 created_agents=result.get("created_agents") or [],
             )
         except (TemplateSkillConcurrentImportError, SkillAttachConflictError) as exc:
+            await _undo_created_agents(protocol, result.get("created_agents") or [])
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         except SkillAttachLimitError as exc:
+            await _undo_created_agents(protocol, result.get("created_agents") or [])
             raise HTTPException(status_code=422, detail=str(exc)) from exc
     return result
 
@@ -1119,6 +1148,9 @@ async def run_template_document(
             plans=plan.new_agents,
             skill_resolutions=body.skill_resolutions,
             trust_role="user",
+            trust_exempt_official=bool(
+                source is not None and is_official_template(source.template_id)
+            ),
         )
     except TemplateSkillTrustBlockedError as exc:
         raise HTTPException(
@@ -1129,7 +1161,14 @@ async def run_template_document(
                 "slug": exc.slug,
             },
         ) from exc
-    except (TemplateSkillMissingError, TemplateSkillConflictError, ValueError) as exc:
+    except SkillAttachConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except (
+        TemplateSkillMissingError,
+        TemplateSkillConflictError,
+        SkillAttachLimitError,
+        ValueError,
+    ) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     new_agent_plans = prepared.updated_plans
@@ -1167,8 +1206,14 @@ async def run_template_document(
                     TemplateSkillConcurrentImportError,
                     SkillAttachConflictError,
                 ) as exc:
+                    await _undo_created_agents(
+                        protocol, result.get("created_agents") or []
+                    )
                     raise HTTPException(status_code=409, detail=str(exc)) from exc
                 except SkillAttachLimitError as exc:
+                    await _undo_created_agents(
+                        protocol, result.get("created_agents") or []
+                    )
                     raise HTTPException(status_code=422, detail=str(exc)) from exc
             if source is not None and isinstance(result, dict):
                 await record_install(

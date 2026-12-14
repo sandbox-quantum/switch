@@ -423,7 +423,13 @@ export default function TemplateRunDialog({
         <Button
           onClick={handleRun}
           variant="contained"
-          disabled={running || loading || previewLoading || missingSkillReason !== null}
+          disabled={
+            running ||
+            loading ||
+            previewLoading ||
+            previewError !== null ||
+            missingSkillReason !== null
+          }
         >
           {running ? <CircularProgress size={20} /> : "Run template"}
         </Button>

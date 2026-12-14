@@ -9,7 +9,10 @@ from switch_core.agent_templates import plan_template
 from switch_core.db.models import Agent, Skill, require_tenant_id
 from switch_core.db.stores.skill_store import SkillStore
 from switch_core.official_templates import official_template
-from switch_core.skills_service import set_skills_change_notifier
+from switch_core.skills_service import (
+    SkillAttachLimitError,
+    set_skills_change_notifier,
+)
 from switch_core.template_lint import lint_template
 from switch_core.template_skills import (
     TemplateSkillConflictError,
@@ -560,3 +563,106 @@ resources:
     buddy = official_template("official:switch-buddy")
     assert buddy is not None
     assert buddy.id not in {t.id for t in official_templates_with_inline_skills()}
+
+
+@pytest.mark.asyncio
+async def test_17_skills_refused_before_agent_creation_and_adhoc_reuse_with_description(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    async with session_factory() as session:
+        alice = await add_user(session, name="alice-r2")
+        await _SKILL_STORE.create_with_files(
+            session,
+            Skill(
+                tenant_id=require_tenant_id(),
+                slug="clash-desc",
+                title="My Existing",
+                description="Owner copy",
+                owner_id=alice.id,
+            ),
+            content="---\nname: clash-desc\ndescription: Owner copy\n---\n# Own\n",
+            files={},
+        )
+        await session.commit()
+
+    # 17 skills on one agent -> SkillAttachLimitError during validate_and_trust (before agent creation)
+    inline_17 = "\n".join(
+        f'      - name: sk-{i}\n        description: d\n        content: "# s{i}\\n"'
+        for i in range(17)
+    )
+    plan_17 = plan_template(
+        f"""
+agent:
+  name: too-many
+  provider: claude
+  machine: box-1
+  directory: /tmp/tm
+  instructions: hi
+  skills:
+{inline_17}
+""",
+        {},
+        {},
+        builtins={},
+        machines=_MACHINE,
+        providers={"claude"},
+    )
+    with pytest.raises(SkillAttachLimitError, match="at most 16"):
+        await validate_and_trust_template_skills(
+            session_factory,
+            tenant_id=require_tenant_id(),
+            owner_id=alice.id,
+            template_id=None,
+            template_slug="many",
+            plans=plan_17.new_agents,
+        )
+
+    # Unsaved doc (template_id=None) with inline skill carrying description that clashes & renames:
+    # second run must reuse the renamed copy instead of creating a second suffixed copy.
+    adhoc_plan = plan_template(
+        """
+agent:
+  name: adhoc-bot
+  provider: claude
+  machine: box-1
+  directory: /tmp/adhoc
+  instructions: hi
+  skills:
+    - name: clash-desc
+      title: Template Clash
+      description: Template description
+      content: "# Template body\\n"
+""",
+        {},
+        {},
+        builtins={},
+        machines=_MACHINE,
+        providers={"claude"},
+    )
+    for idx in (1, 2):
+        prep = await validate_and_trust_template_skills(
+            session_factory,
+            tenant_id=require_tenant_id(),
+            owner_id=alice.id,
+            template_id=None,
+            template_slug="adhoc-pack",
+            plans=adhoc_plan.new_agents,
+        )
+        async with session_factory() as session:
+            ag = await _add_agent(session, alice.id, f"adhoc-bot-{idx}")
+            await session.commit()
+        summary = await import_and_attach_template_skills(
+            session_factory,
+            tenant_id=require_tenant_id(),
+            owner_id=alice.id,
+            prepared=prep,
+            created_agents=[{"slot": adhoc_plan.new_agents[0].slot, "agent_id": ag.id}],
+        )
+        expected_status = "created" if idx == 1 else "reused"
+        assert summary[0]["status"] == expected_status, (idx, summary)
+
+    async with session_factory() as session:
+        all_slugs = sorted(
+            s.slug for s in await _SKILL_STORE.list_for_user(session, alice.id)
+        )
+        assert all_slugs == ["clash-desc", "clash-desc-adhoc-pack"]

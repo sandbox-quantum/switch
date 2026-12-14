@@ -232,8 +232,26 @@ async function postTemplateRun(
       machine: { id: string; name: string };
       listening: boolean;
     }[];
-    room: { id: string; name: string; description: string | null; created: string } | null;
+    room: {
+      id?: string;
+      room_id?: string;
+      name?: string;
+      room_name?: string;
+      description?: string | null;
+      created?: string;
+    } | null;
   };
+  const rawRoom = json.room;
+  const roomId = rawRoom ? (rawRoom.room_id ?? rawRoom.id ?? '') : '';
+  const room: ProvisionedRoom | null =
+    rawRoom && roomId
+      ? {
+          id: roomId,
+          name: rawRoom.room_name ?? rawRoom.name ?? '',
+          description: rawRoom.description ?? null,
+          created: rawRoom.created ?? '',
+        }
+      : null;
   return {
     kind: 'created',
     createdAgents: json.created_agents.map((a) => ({
@@ -243,6 +261,6 @@ async function postTemplateRun(
       machine: a.machine,
       listening: a.listening,
     })),
-    room: json.room,
+    room,
   };
 }

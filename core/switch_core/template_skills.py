@@ -37,6 +37,7 @@ from switch_core.official_templates import (
 )
 from switch_core.skill_validation import (
     MAX_SKILL_BYTES,
+    MAX_SKILLS,
     compute_skill_bundle_sha256,
     extract_frontmatter_description,
     render_skill_markdown,
@@ -47,6 +48,8 @@ from switch_core.skill_validation import (
     validate_skill_total_bytes,
 )
 from switch_core.skills_service import (
+    SkillAttachConflictError,
+    SkillAttachLimitError,
     attach_skill_to_agent_checked,
     notify_agent_skills_changed,
     nudge_after_commit,
@@ -518,16 +521,16 @@ async def validate_and_trust_template_skills(
     plans: Sequence[NewAgentPlan],
     skill_resolutions: dict[str, str] | None = None,
     trust_role: Role = "user",
+    trust_exempt_official: bool = False,
 ) -> PreparedTemplateSkills:
     """Validate and Switch-Trust-check skills from compiled `NewAgentPlan`s without writing to DB.
 
-    Returns a `PreparedTemplateSkills` whose `updated_plans` carry only resolved
-    system skills on `AgentDefinition.skills`. Library skills are imported and
-    attached only after agents and rooms are created, so a refused run leaves
-    the Library untouched.
+    `trust_exempt_official` must ONLY be set to True when the server itself
+    loaded and vouched for the official template's content. Never infer the
+    exemption from a caller-supplied `template_id` alone.
     """
     resolutions = skill_resolutions or {}
-    if is_buddy_template(template_id):
+    if trust_exempt_official and is_buddy_template(template_id):
         return PreparedTemplateSkills(
             updated_plans=list(plans),
             validated_inline={},
@@ -539,7 +542,7 @@ async def validate_and_trust_template_skills(
             skill_resolutions=resolutions,
         )
 
-    official = bool(template_id and is_official(template_id))
+    official = bool(trust_exempt_official and template_id and is_official(template_id))
     template_revision: int | None = None
     if official and template_id:
         off = official_template(template_id)
@@ -624,6 +627,20 @@ async def validate_and_trust_template_skills(
                 trust_note=trust_note,
             )
             slot_inline_keys.append(spec.name)
+
+        # Enforce built-in name clash and 16-skill total cap before any agent is created.
+        sys_names = {s["name"] for s in slot_sys if s.get("name")}
+        for key in slot_inline_keys:
+            if key in sys_names:
+                raise SkillAttachConflictError(
+                    f"Agent {ap.name!r} already has a built-in skill named '{key}'"
+                )
+        total_skills = len(sys_names) + len(slot_named_lib) + len(slot_inline_keys)
+        if total_skills > MAX_SKILLS:
+            raise SkillAttachLimitError(
+                f"An agent can have at most {MAX_SKILLS} skills total "
+                "(including built-in template skills)"
+            )
 
         if slot_sys:
             system_by_slot[ap.slot] = slot_sys
@@ -750,7 +767,6 @@ async def import_and_attach_template_skills(
                     taken_slugs.add(final_slug)
                     canonical = v.canonical_content
                     bundle_sha = v.bundle_sha
-                    template_sha = v.template_sha
                     if final_slug != key and canonical.lstrip().startswith("---"):
                         canonical = render_skill_markdown(
                             final_slug,
@@ -759,9 +775,6 @@ async def import_and_attach_template_skills(
                             fallback_to_frontmatter=not bool(v.description),
                         )
                         bundle_sha = compute_skill_bundle_sha256(canonical, v.files)
-                        template_sha = compute_template_skill_sha256(
-                            v.title, canonical, v.files
-                        )
 
                     skill_row = Skill(
                         tenant_id=tenant_id,
@@ -774,7 +787,7 @@ async def import_and_attach_template_skills(
                         template_id=prepared.template_id,
                         template_skill_key=key,
                         template_content_sha256=format_template_sha(
-                            prepared.template_revision, template_sha
+                            prepared.template_revision, v.template_sha
                         ),
                         template_update_available=False,
                         trust_status=v.trust_status,
@@ -893,15 +906,21 @@ async def update_official_template_imported_skills(
                 fallback_to_frontmatter=not bool(desc),
             )
             new_bundle_sha = compute_skill_bundle_sha256(new_canonical, new_files)
-            new_template_sha = compute_template_skill_sha256(
-                title, new_canonical, new_files
-            )
 
         if stored_sha == new_template_sha:
             continue
 
+        # Normalize renamed frontmatter back to the template key when checking for owner edits.
+        compare_content = bundle.content
+        if skill.slug != key and compare_content.lstrip().startswith("---"):
+            compare_content = render_skill_markdown(
+                key,
+                skill.description,
+                compare_content,
+                fallback_to_frontmatter=not bool(skill.description),
+            )
         current_template_sha = compute_template_skill_sha256(
-            skill.title, bundle.content, bundle.files
+            skill.title, compare_content, bundle.files
         )
         if stored_sha is not None and current_template_sha == stored_sha:
             await _SKILL_STORE.update_fields(

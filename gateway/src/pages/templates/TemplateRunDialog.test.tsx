@@ -178,12 +178,15 @@ room:
   });
 
   it("shows server error detail for 400 responses", async () => {
-    vi.mocked(gatewayFetch.gatewayFetch).mockResolvedValue(
-      new Response(
+    vi.mocked(gatewayFetch.gatewayFetch).mockImplementation(async (path) => {
+      if (String(path).endsWith("/preview")) {
+        return new Response(JSON.stringify({ skill_plan: [] }), { status: 200 });
+      }
+      return new Response(
         JSON.stringify({ detail: "Missing required param(s): machine, provider" }),
         { status: 400 }
-      )
-    );
+      );
+    });
 
     render(
       <MemoryRouter>
@@ -201,7 +204,7 @@ room:
     });
   });
 
-  it("shows a warning when template skill preview fails", async () => {
+  it("shows a warning and keeps Run template disabled when template skill preview fails", async () => {
     vi.mocked(gatewayFetch.gatewayFetch).mockResolvedValueOnce(
       new Response(JSON.stringify({ detail: "Upstream error" }), { status: 500 })
     );
@@ -215,6 +218,9 @@ room:
     await waitFor(() => {
       expect(screen.getByText(/Could not check template skills/)).toBeTruthy();
     });
+    expect(
+      (screen.getByRole("button", { name: "Run template" }) as HTMLButtonElement).disabled
+    ).toBe(true);
   });
 
   it("shows Trust refusal message for 422 responses", async () => {
