@@ -406,7 +406,7 @@ function SkillDetailView({
         sourceUrl={skill.sourceUrl}
         sourceDate={skill.importedAt}
         savedByAgentName={skill.savedByAgentName}
-        templateUpdateAvailable={skill.templateUpdateAvailable}
+        updatedAt={skill.updatedAt}
         trustStatus={skill.trustStatus}
         trustNote={skill.trustNote}
         headerRight={
@@ -525,7 +525,7 @@ function SkillEditor({
   sourceUrl,
   sourceDate,
   savedByAgentName,
-  templateUpdateAvailable,
+  updatedAt,
   trustStatus,
   trustNote,
   headerRight,
@@ -540,7 +540,7 @@ function SkillEditor({
   sourceUrl?: string | null;
   sourceDate?: string | null;
   savedByAgentName?: string | null;
-  templateUpdateAvailable?: boolean;
+  updatedAt?: string | null;
   trustStatus?: 'clean' | 'alerted' | 'errored' | null;
   trustNote?: string | null;
   headerRight?: React.ReactNode;
@@ -724,6 +724,12 @@ function SkillEditor({
             {savedByAgentName ? (
               <p className="text-muted-foreground mt-0.5 truncate text-xs">
                 Saved by <span className="font-medium text-foreground">{savedByAgentName}</span>
+                {updatedAt
+                  ? ` · ${new Date(updatedAt).toLocaleString(undefined, {
+                      dateStyle: 'medium',
+                      timeStyle: 'short',
+                    })}`
+                  : ''}
               </p>
             ) : sourceUrl ? (
               <p className="text-muted-foreground mt-0.5 truncate text-xs">
@@ -743,13 +749,6 @@ function SkillEditor({
           {headerRight}
         </div>
       </div>
-
-      {templateUpdateAvailable && (
-        <div className="flex items-start gap-2 rounded-md border border-blue-500/30 bg-blue-500/10 px-3 py-2 text-xs text-blue-950 dark:text-blue-100">
-          <Info className="mt-0.5 size-3.5 shrink-0" />
-          <span>This skill&apos;s template has a newer version available.</span>
-        </div>
-      )}
 
       {trustStatus === 'alerted' && (
         <div className="flex items-start gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-950 dark:text-amber-100">

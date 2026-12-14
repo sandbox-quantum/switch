@@ -16,6 +16,10 @@ import {
   roomTriageState,
 } from '@switch-console/chat-ui/client/room-settings-client';
 import type {
+  TemplatePreviewResult,
+  TemplateSkillPlanStatus,
+} from '@switch-console/chat-ui/client/templates-client';
+import type {
   DecisionSettings,
   DecisionSettingsInput,
   DecisionTestInput,
@@ -3832,28 +3836,12 @@ export async function runTemplateWithAgents(
   });
 }
 
-/**
- * Run a template from its document, in one request: the server works the
- * agents and rooms out of the document and the inputs (a version 2
- * document's conditions and references are the server's to resolve), checks
- * everything, and keeps nothing when the run fails.
- */
+/** Preview which skills a template will attach or import for the current user. */
 export async function previewTemplateSkills(
   server: SwitchServer,
   templateId: string,
   template?: string
-): Promise<{
-  skillPlan: {
-    agentSlot: string;
-    agentName: string;
-    skills: {
-      slug: string;
-      status: 'new' | 'clash' | 'reused' | 'built_in' | 'not_found';
-      suggestedSlug: string | null;
-      existingSkillId: string | null;
-    }[];
-  }[];
-}> {
+): Promise<TemplatePreviewResult> {
   const res = await gatewayFetch(server, `/templates/${encodeURIComponent(templateId)}/preview`, {
     authenticated: true,
     method: 'POST',
@@ -3865,7 +3853,7 @@ export async function previewTemplateSkills(
       agent_name: string;
       skills: {
         slug: string;
-        status: 'new' | 'clash' | 'reused' | 'built_in' | 'not_found';
+        status: TemplateSkillPlanStatus;
         suggested_slug?: string | null;
         existing_skill_id?: string | null;
       }[];
@@ -3885,6 +3873,12 @@ export async function previewTemplateSkills(
   };
 }
 
+/**
+ * Run a template from its document, in one request: the server works the
+ * agents and rooms out of the document and the inputs (a version 2
+ * document's conditions and references are the server's to resolve), checks
+ * everything, and keeps nothing when the run fails.
+ */
 export async function runTemplateDocument(
   server: SwitchServer,
   body: {

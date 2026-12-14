@@ -113,36 +113,51 @@ export default function TemplateRunDialog({
   const [inputs, setInputs] = useState<Record<string, string | boolean>>({});
   const [skillPlan, setSkillPlan] = useState<TemplateAgentSkillPlan[]>([]);
   const [skillResolutions, setSkillResolutions] = useState<Record<string, string>>({});
+  const [previewLoading, setPreviewLoading] = useState(true);
+  const [previewError, setPreviewError] = useState<string | null>(null);
   const bridges = useBridges();
   const messagingApps = (bridges.data ?? []).filter((b) => b.status === "active");
 
   useEffect(() => {
     let cancelled = false;
-    Promise.all([
-      fetchTemplateContent(templateId),
-      templatesClient.previewTemplate(templateId).catch(() => ({ skillPlan: [] })),
-    ])
-      .then(([content, preview]) => {
+    setPreviewLoading(true);
+    setPreviewError(null);
+    fetchTemplateContent(templateId)
+      .then((content) => {
         if (cancelled) return;
         setTemplateContent(content);
         const parsedParams = parseTemplateParams(content);
         setParams(parsedParams);
-        setSkillPlan(preview.skillPlan);
-        const defaults: Record<string, string> = {};
-        for (const group of preview.skillPlan) {
-          for (const row of group.skills) {
-            if (row.status === "clash") {
-              defaults[row.slug] = "suffix";
-            }
-          }
-        }
-        setSkillResolutions(defaults);
         setLoading(false);
+        templatesClient
+          .previewTemplate(templateId)
+          .then((preview) => {
+            if (cancelled) return;
+            setSkillPlan(preview.skillPlan);
+            const defaults: Record<string, string> = {};
+            for (const group of preview.skillPlan) {
+              for (const row of group.skills) {
+                if (row.status === "clash") {
+                  defaults[`${group.agentSlot}:${row.slug}`] = "suffix";
+                }
+              }
+            }
+            setSkillResolutions(defaults);
+            setPreviewLoading(false);
+          })
+          .catch((err) => {
+            if (cancelled) return;
+            setPreviewError(
+              err instanceof Error ? err.message : "Could not check this template's skills.",
+            );
+            setPreviewLoading(false);
+          });
       })
       .catch((err) => {
         if (cancelled) return;
         setError(err instanceof Error ? err.message : "Failed to load template");
         setLoading(false);
+        setPreviewLoading(false);
       });
     return () => {
       cancelled = true;
@@ -281,6 +296,12 @@ export default function TemplateRunDialog({
                 ),
               )}
 
+              {previewError && (
+                <Alert severity="warning">
+                  Could not check template skills: {previewError}
+                </Alert>
+              )}
+
               {skillPlan
                 .filter((group) => group.skills.length > 0)
                 .map((group) => (
@@ -293,8 +314,11 @@ export default function TemplateRunDialog({
                       p: 1.5,
                     }}
                   >
-                    <Typography variant="subtitle2" sx={{ fontWeight: 600 }}>
-                      Skills · attached to {group.agentName}
+                    <Typography variant="subtitle2" sx={{ fontWeight: 400 }}>
+                      <Box component="span" sx={{ fontWeight: 600 }}>
+                        Skills
+                      </Box>{" "}
+                      · attached to {group.agentName}
                     </Typography>
                     <Typography
                       variant="caption"
@@ -304,6 +328,7 @@ export default function TemplateRunDialog({
                     </Typography>
                     <Stack spacing={1.25}>
                       {group.skills.map((row) => {
+                        const resKey = `${group.agentSlot}:${row.slug}`;
                         const badgeProps =
                           row.status === "new"
                             ? { label: "New", color: "success" as const }
@@ -311,9 +336,11 @@ export default function TemplateRunDialog({
                               ? { label: "Name in use", color: "warning" as const }
                               : row.status === "reused"
                                 ? { label: "Reused", color: "info" as const }
-                                : row.status === "built_in"
-                                  ? { label: "Built in", color: "default" as const }
-                                  : { label: "Not found", color: "error" as const };
+                                : row.status === "from_library"
+                                  ? { label: "From your Library", color: "info" as const }
+                                  : row.status === "built_in"
+                                    ? { label: "Built in", color: "default" as const }
+                                    : { label: "Not found", color: "error" as const };
                         const line =
                           row.status === "new"
                             ? "Added to your Library from this template."
@@ -321,11 +348,13 @@ export default function TemplateRunDialog({
                               ? "You already have a different skill with this name."
                               : row.status === "reused"
                                 ? "Your copy from the last time you used this template."
-                                : row.status === "built_in"
-                                  ? "Switch's own skill."
-                                  : `This template needs a skill called ${row.slug} that you don't have.`;
+                                : row.status === "from_library"
+                                  ? "Your existing Library skill."
+                                  : row.status === "built_in"
+                                    ? "Switch's own skill."
+                                    : `This template needs a skill called ${row.slug} that you don't have.`;
                         return (
-                          <Box key={`${group.agentSlot}:${row.slug}`}>
+                          <Box key={resKey}>
                             <Stack direction="row" spacing={1} sx={{ alignItems: "center" }}>
                               <Chip size="small" label={badgeProps.label} color={badgeProps.color} />
                               <Typography
@@ -343,11 +372,11 @@ export default function TemplateRunDialog({
                             </Typography>
                             {row.status === "clash" && (
                               <RadioGroup
-                                value={skillResolutions[row.slug] ?? "suffix"}
+                                value={skillResolutions[resKey] ?? "suffix"}
                                 onChange={(e) =>
                                   setSkillResolutions((prev) => ({
                                     ...prev,
-                                    [row.slug]: e.target.value,
+                                    [resKey]: e.target.value,
                                   }))
                                 }
                                 sx={{ pl: 1, mt: 0.25 }}
@@ -394,7 +423,7 @@ export default function TemplateRunDialog({
         <Button
           onClick={handleRun}
           variant="contained"
-          disabled={running || loading || missingSkillReason !== null}
+          disabled={running || loading || previewLoading || missingSkillReason !== null}
         >
           {running ? <CircularProgress size={20} /> : "Run template"}
         </Button>

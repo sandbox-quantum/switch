@@ -1630,12 +1630,28 @@ class Skill(TenantScoped, Base):
     __tablename__ = "user_skills"
     __table_args__ = (
         Index("ix_user_skills_tenant_id", "tenant_id"),
+        Index("ix_user_skills_saved_by_agent_id", "saved_by_agent_id"),
+        Index(
+            "uq_user_skills_tenant_owner_template_key",
+            "tenant_id",
+            "owner_id",
+            "template_id",
+            "template_skill_key",
+            unique=True,
+            postgresql_where=text("template_id IS NOT NULL"),
+        ),
         UniqueConstraint("id", "tenant_id", name="uq_user_skills_id_tenant"),
         UniqueConstraint(
             "tenant_id",
             "owner_id",
             "slug",
             name="uq_user_skills_tenant_owner_slug",
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "saved_by_agent_id"],
+            ["agents.tenant_id", "agents.id"],
+            name="fk_user_skills_saved_by_agent",
+            ondelete="SET NULL (saved_by_agent_id)",
         ),
     )
 
@@ -1652,9 +1668,7 @@ class Skill(TenantScoped, Base):
     )
     trust_status: Mapped[str | None] = mapped_column(Text, nullable=True)
     trust_note: Mapped[str | None] = mapped_column(Text, nullable=True)
-    saved_by_agent_id: Mapped[str | None] = mapped_column(
-        Text, ForeignKey("agents.id", ondelete="SET NULL"), nullable=True
-    )
+    saved_by_agent_id: Mapped[str | None] = mapped_column(Text, nullable=True)
     template_id: Mapped[str | None] = mapped_column(Text, nullable=True)
     template_skill_key: Mapped[str | None] = mapped_column(Text, nullable=True)
     template_content_sha256: Mapped[str | None] = mapped_column(Text, nullable=True)

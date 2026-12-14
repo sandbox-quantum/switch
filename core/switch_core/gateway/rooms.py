@@ -3,7 +3,6 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from dataclasses import replace as dataclass_replace
 from typing import Annotated, Any, Literal, cast
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
@@ -32,14 +31,12 @@ from switch_core.clients.client_lifecycle_service import ClientLifecycleService
 from switch_core.config import SwitchConfig
 from switch_core.content_disposition import UNTRUSTED_FILE_CSP, content_disposition
 from switch_core.db.models import Agent, Room, RoomGroup, User, require_tenant_id
-from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.agent_definition_store import AgentDefinitionStore
 from switch_core.db.stores.agent_store import AgentStore
 from switch_core.db.stores.collaboration_bridge_store import CollaborationBridgeStore
 from switch_core.db.stores.external_user_store import ExternalUserStore
 from switch_core.db.stores.room_group_store import RoomGroupStore
 from switch_core.db.stores.room_store import LINKED_CHANNEL_NAME_KEY, RoomStore
-from switch_core.db.stores.skill_store import SkillStore
 from switch_core.db.stores.template_store import TemplateStore
 from switch_core.db.stores.user_store import UserStore
 from switch_core.decision.room import (
@@ -119,10 +116,6 @@ from switch_core.gateway.schemas import (
     RoomUsersRemoved,
     RoomUsersRequest,
 )
-from switch_core.gateway.skills import (
-    _notify_agent_skills_changed,
-    _nudge_after_commit,
-)
 from switch_core.gateway.templates import readable_template
 from switch_core.private_channel_rooms import notice_poster
 from switch_core.providers.registry import (
@@ -166,6 +159,10 @@ from switch_core.rooms_yaml import (
     RoomYamlService,
     template_json_schema,
 )
+from switch_core.skills_service import (
+    SkillAttachConflictError,
+    SkillAttachLimitError,
+)
 from switch_core.telemetry import emit_after_commit
 from switch_core.telemetry.milestones import making_from_template
 from switch_core.telemetry.templates import report_template_run
@@ -182,11 +179,13 @@ from switch_core.template_runs import (
     room_ids_of,
 )
 from switch_core.template_skills import (
+    TemplateSkillConcurrentImportError,
+    TemplateSkillConflictError,
     TemplateSkillMissingError,
     TemplateSkillTrustBlockedError,
-    extract_agent_skills_from_yaml,
-    is_buddy_template,
-    prepare_and_import_template_skills,
+    import_and_attach_template_skills,
+    parse_template_skill_entries,
+    validate_and_trust_template_skills,
 )
 from switch_core.template_v2 import is_v2_text
 
@@ -863,6 +862,7 @@ class TemplateAgentBody(BaseModel):
     # Older Consoles do not send it.
     can_manage_agents: bool = False
     connections: list[TemplateConnectionBody]
+    skills: list[str | dict[str, Any]] = Field(default_factory=list)
 
     @model_validator(mode="before")
     @classmethod
@@ -870,6 +870,9 @@ class TemplateAgentBody(BaseModel):
         return with_new_agent_auto_mode(data)
 
     def plan(self) -> NewAgentPlan:
+        skill_specs, err = parse_template_skill_entries(self.skills)
+        if err is not None:
+            raise ValueError(f"{self.slot}: {err}")
         return NewAgentPlan(
             slot=self.slot,
             name=self.name,
@@ -891,6 +894,7 @@ class TemplateAgentBody(BaseModel):
                 ConnectionPlan(c.service, c.access, list(c.repos))
                 for c in self.connections
             ],
+            skill_specs=tuple(skill_specs),
         )
 
 
@@ -903,6 +907,8 @@ class TemplateRunBody(BaseModel):
     yaml: str | None
     inputs: dict[str, Any] | None = None
     template_name: str
+    template_id: str | None = None
+    skill_resolutions: dict[str, str] = Field(default_factory=dict)
 
 
 def _refused_run(error: AgentsNotCreated | RunUndone) -> JSONResponse:
@@ -921,6 +927,8 @@ async def run_template_with_agents(
     protocol: Annotated[AgentCore, Depends(get_protocol)],
     user: Annotated[User, Depends(get_current_user)],
     is_admin: Annotated[bool, Depends(get_tenant_is_admin)],
+    session: Annotated[AsyncSession, Depends(get_session)],
+    template_store: Annotated[TemplateStore, Depends(get_template_store)],
 ) -> dict[str, Any] | JSONResponse:
     """Run a template that creates agents: the agents first, as managed
     agents of the caller on their own machines, then its rooms.
@@ -938,17 +946,69 @@ async def run_template_with_agents(
     half. ``listening`` is false for an agent that was not taking events
     before the rooms were made: the kickoff may not have reached it.
     """
-    return await _run_as_person(
+    loaded = (
+        await readable_template(
+            body.template_id, session, template_store, user, is_admin
+        )
+        if body.template_id is not None
+        else None
+    )
+    try:
+        plans = [agent.plan() for agent in body.agents]
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    effective_template_name = loaded.name if loaded is not None else body.template_name
+    tenant_id = require_tenant_id()
+    await session.commit()
+    try:
+        prepared = await validate_and_trust_template_skills(
+            protocol.session_factory,
+            tenant_id=tenant_id,
+            owner_id=user.id,
+            template_id=loaded.id if loaded is not None else body.template_id,
+            template_slug=effective_template_name,
+            plans=plans,
+            skill_resolutions=body.skill_resolutions,
+            trust_role="user",
+        )
+    except TemplateSkillTrustBlockedError as exc:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "error_code": "trust_blocked",
+                "message": str(exc),
+                "slug": exc.slug,
+            },
+        ) from exc
+    except (TemplateSkillMissingError, TemplateSkillConflictError, ValueError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    result = await _run_as_person(
         rooms_yaml,
         protocol,
         user,
         is_admin,
-        plans=[agent.plan() for agent in body.agents],
+        plans=prepared.updated_plans,
         document=body.yaml,
         inputs=body.inputs,
         template_name=body.template_name,
         room_addressing={},
     )
+    if isinstance(result, dict):
+        try:
+            await import_and_attach_template_skills(
+                protocol.session_factory,
+                tenant_id=tenant_id,
+                owner_id=user.id,
+                prepared=prepared,
+                created_agents=result.get("created_agents") or [],
+            )
+        except (TemplateSkillConcurrentImportError, SkillAttachConflictError) as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except SkillAttachLimitError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return result
 
 
 class TemplateDocumentRunBody(BaseModel):
@@ -1046,50 +1106,38 @@ async def run_template_document(
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
     template_id = None if source is None else source.template_id
-    # Validate, Trust-check, and import template skills BEFORE creating any agents or rooms.
-    # switch-buddy's bundled skills remain system skills and bypass Library import.
-    library_skill_ids_by_slot: dict[str, list[str]] = {}
-    new_agent_plans = list(plan.new_agents)
-    if not is_buddy_template(template_id):
-        agent_skills = extract_agent_skills_from_yaml(plan.document or body.template)
-        if agent_skills:
-            # Close any open read transaction before running Switch Trust checks.
-            await session.commit()
-            try:
-                (
-                    system_by_slot,
-                    library_skill_ids_by_slot,
-                ) = await prepare_and_import_template_skills(
-                    protocol.session_factory,
-                    tenant_id=require_tenant_id(),
-                    owner_id=user.id,
-                    template_id=template_id,
-                    template_slug=body.template_name,
-                    agent_skills=agent_skills,
-                    skill_resolutions=body.skill_resolutions,
-                )
-            except TemplateSkillTrustBlockedError as exc:
-                raise HTTPException(
-                    status_code=422,
-                    detail={
-                        "error_code": "trust_blocked",
-                        "message": str(exc),
-                        "slug": exc.slug,
-                    },
-                ) from exc
-            except (TemplateSkillMissingError, ValueError) as exc:
-                raise HTTPException(status_code=422, detail=str(exc)) from exc
-            # Replace inline skills on AgentDefinition with only resolved system skills;
-            # Library skills are attached via agent_user_skills once the agents exist.
-            new_agent_plans = [
-                dataclass_replace(ap, skills=tuple(system_by_slot.get(ap.slot, ())))
-                for ap in new_agent_plans
-            ]
+    effective_template_name = loaded.name if loaded is not None else body.template_name
+    tenant_id = require_tenant_id()
+    await session.commit()
+    try:
+        prepared = await validate_and_trust_template_skills(
+            protocol.session_factory,
+            tenant_id=tenant_id,
+            owner_id=user.id,
+            template_id=template_id,
+            template_slug=effective_template_name,
+            plans=plan.new_agents,
+            skill_resolutions=body.skill_resolutions,
+            trust_role="user",
+        )
+    except TemplateSkillTrustBlockedError as exc:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "error_code": "trust_blocked",
+                "message": str(exc),
+                "slug": exc.slug,
+            },
+        ) from exc
+    except (TemplateSkillMissingError, TemplateSkillConflictError, ValueError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    new_agent_plans = prepared.updated_plans
 
     try:
         async with one_buddy_per_person(
             protocol.session_factory,
-            require_tenant_id(),
+            tenant_id,
             user.id,
             template_id,
             new_agent_plans,
@@ -1106,31 +1154,22 @@ async def run_template_document(
                     template_name=body.template_name,
                     room_addressing=plan.room_addressing,
                 )
-            if library_skill_ids_by_slot and isinstance(result, dict):
-                skill_store = SkillStore()
-                attached_agent_ids: list[str] = []
-                async with tenant_session(
-                    protocol.session_factory, require_tenant_id()
-                ) as attach_session:
-                    for created in result.get("created_agents") or []:
-                        slot = created.get("slot")
-                        name = created.get("name")
-                        aid = created.get("agent_id")
-                        if not aid:
-                            continue
-                        sids = (
-                            library_skill_ids_by_slot.get(slot) if slot else None
-                        ) or (library_skill_ids_by_slot.get(name) if name else None)
-                        if not sids:
-                            continue
-                        for sid in sids:
-                            await skill_store.attach_to_agent(attach_session, aid, sid)
-                        attached_agent_ids.append(aid)
-                    revs = await _notify_agent_skills_changed(
-                        attach_session, attached_agent_ids
+            if isinstance(result, dict):
+                try:
+                    await import_and_attach_template_skills(
+                        protocol.session_factory,
+                        tenant_id=tenant_id,
+                        owner_id=user.id,
+                        prepared=prepared,
+                        created_agents=result.get("created_agents") or [],
                     )
-                    await attach_session.commit()
-                    _nudge_after_commit(revs)
+                except (
+                    TemplateSkillConcurrentImportError,
+                    SkillAttachConflictError,
+                ) as exc:
+                    raise HTTPException(status_code=409, detail=str(exc)) from exc
+                except SkillAttachLimitError as exc:
+                    raise HTTPException(status_code=422, detail=str(exc)) from exc
             if source is not None and isinstance(result, dict):
                 await record_install(
                     protocol.session_factory,

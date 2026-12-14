@@ -123,21 +123,8 @@ export type SkillReimportOutcome =
   | { kind: 'confirmation'; confirmation: SkillReimportConfirmation }
   | { kind: 'updated'; result: SkillReimportResult };
 
-export type TemplateSkillPlanStatus = 'new' | 'clash' | 'reused' | 'built_in' | 'not_found';
-
-export type TemplateSkillPlanRow = {
-  slug: string;
-  status: TemplateSkillPlanStatus;
-  suggestedSlug: string | null;
-  existingSkillId: string | null;
-};
-
-export type TemplateAgentSkillPlan = {
-  agentSlot: string;
-  agentName: string;
-  skills: TemplateSkillPlanRow[];
-};
-
-export type TemplateSkillPreview = {
-  skillPlan: TemplateAgentSkillPlan[];
-};
+export type {
+  TemplateAgentSkillPlan,
+  TemplateSkillPlanRow,
+  TemplateSkillPlanStatus,
+} from '@switch-console/chat-ui/client/templates-client';

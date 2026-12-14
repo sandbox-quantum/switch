@@ -1812,7 +1812,10 @@ Every Switch tool you call in normal operation, one line each.
 - `list_all_references` — every reference your owner can read, instance-wide.
 - `load_internal_documents` — read the content of attached internal documents.
 - `read_skill` — read a Switch skill attached to you (`SKILL.md` and any companion files by relative `path`).
-- `list_skills`, `save_skill`, `attach_skill`, `detach_skill` — if your Switch server offers them, list attached and Library skills, save skills to your owner's Library, and attach or detach them (direct writes are only available when only your owner can address you).
+- `list_skills` — list skills attached to this agent and, when only your owner can address you, your owner's Switch Library.
+- `save_skill` — create or update a skill in your owner's Switch Library (when only your owner can address you).
+- `attach_skill` — attach a Library skill to yourself or another managed agent of your owner (requires 'Can manage agents' for another agent).
+- `detach_skill` — detach a Library skill from yourself or another managed agent of your owner.
 - `create_room_document` — author a document scoped to the connected room.
 - `update_room_document` — change a document you created, or one the room's template made if your owner can edit the room.
 - `delete_room_document` — remove a document you created, or one the room's template made if your owner can edit the room.

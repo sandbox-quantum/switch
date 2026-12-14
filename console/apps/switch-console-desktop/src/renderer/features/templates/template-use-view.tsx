@@ -991,22 +991,45 @@ const TemplateUsePanel = observer(function TemplateUsePanel() {
     queryKey: ['template-skills-preview', workspaceId, params.templateId, loaded?.yamlText ?? null],
     queryFn: async () => {
       if (!workspaceId || !params.templateId) return { skillPlan: [] };
-      try {
-        return await rpc.workspaces.previewTemplateSkills(workspaceId, {
-          templateId: params.templateId,
-          template: loaded?.yamlText,
-        });
-      } catch {
-        return { skillPlan: [] };
-      }
+      return rpc.workspaces.previewTemplateSkills(workspaceId, {
+        templateId: params.templateId,
+        template: loaded?.yamlText,
+      });
     },
     enabled: Boolean(templateSkillsSupported && workspaceId && params.templateId && loaded),
+    retry: false,
   });
-  const skillPlan = useMemo(
+  const rawSkillPlan = useMemo(
     () => templateSkillsPreview.data?.skillPlan ?? [],
     [templateSkillsPreview.data]
   );
-  for (const group of skillPlan) {
+  const visibleSkillPlan = useMemo(() => {
+    const out: typeof rawSkillPlan = [];
+    for (const group of rawSkillPlan) {
+      const idx = slots.findIndex(
+        (s) =>
+          s.entry.key === group.agentSlot ||
+          s.entry.name === group.agentSlot ||
+          s.entry.name === group.agentName
+      );
+      if (idx !== -1) {
+        const setup = setups[idx];
+        // Hide panels for disabled (if: false) or stand-in (existing agent) slots.
+        if (!setup || !setup.on || setup.existing !== null) continue;
+        const resolvedName =
+          setup.displayName || setup.name || interpolate(group.agentName, values);
+        out.push({ ...group, agentName: resolvedName });
+      } else {
+        out.push({ ...group, agentName: interpolate(group.agentName, values) });
+      }
+    }
+    return out;
+  }, [rawSkillPlan, slots, setups, values]);
+
+  if (templateSkillsSupported && params.templateId && loaded && templateSkillsPreview.isLoading) {
+    slotProblems.push('Checking template skills…');
+  }
+  for (const group of visibleSkillPlan) {
     for (const row of group.skills) {
       if (row.status === 'not_found') {
         slotProblems.push(`${row.slug} isn't in your Library.`);
@@ -1015,15 +1038,16 @@ const TemplateUsePanel = observer(function TemplateUsePanel() {
   }
   const effectiveSkillResolutions = useMemo(() => {
     const out: Record<string, string> = {};
-    for (const group of skillPlan) {
+    for (const group of visibleSkillPlan) {
       for (const row of group.skills) {
         if (row.status === 'clash') {
-          out[row.slug] = skillResolutions[row.slug] ?? 'suffix';
+          const resKey = `${group.agentSlot}:${row.slug}`;
+          out[resKey] = skillResolutions[resKey] ?? 'suffix';
         }
       }
     }
     return out;
-  }, [skillPlan, skillResolutions]);
+  }, [visibleSkillPlan, skillResolutions]);
 
   if (joinParam && roomOn && joinValue === '')
     slotProblems.push('Pick the room, or switch it off.');
@@ -2299,12 +2323,20 @@ const TemplateUsePanel = observer(function TemplateUsePanel() {
                       />
                     ))}
                 </div>
-                {templateSkillsSupported && skillPlan.length > 0 && (
+                {templateSkillsSupported && templateSkillsPreview.isError && (
+                  <Alert variant="destructive">
+                    <AlertDescription>
+                      Could not check template skills:{' '}
+                      {failureText(templateSkillsPreview.error, 'Preview request failed.')}
+                    </AlertDescription>
+                  </Alert>
+                )}
+                {templateSkillsSupported && visibleSkillPlan.length > 0 && (
                   <TemplateSkillsPanels
-                    skillPlan={skillPlan}
+                    skillPlan={visibleSkillPlan}
                     resolutions={effectiveSkillResolutions}
-                    onResolutionChange={(slug, choice) =>
-                      setSkillResolutions((prev) => ({ ...prev, [slug]: choice }))
+                    onResolutionChange={(resKey, choice) =>
+                      setSkillResolutions((prev) => ({ ...prev, [resKey]: choice }))
                     }
                     disabled={busy}
                   />

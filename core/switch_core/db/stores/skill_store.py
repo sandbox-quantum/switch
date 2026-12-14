@@ -177,24 +177,6 @@ class SkillStore:
         )
         return result.scalar_one_or_none()
 
-    async def get_by_template_key(
-        self,
-        session: AsyncSession,
-        owner_id: str,
-        template_id: str,
-        template_skill_key: str,
-    ) -> Skill | None:
-        tenant_id = require_tenant_id()
-        result = await session.execute(
-            select(Skill).where(
-                Skill.tenant_id == tenant_id,
-                Skill.owner_id == owner_id,
-                Skill.template_id == template_id,
-                Skill.template_skill_key == template_skill_key,
-            )
-        )
-        return result.scalar_one_or_none()
-
     async def list_for_template(
         self, session: AsyncSession, template_id: str
     ) -> list[Skill]:
@@ -242,6 +224,7 @@ class SkillStore:
         update_trust: bool = False,
         update_source: bool = False,
         update_saved_by_agent: bool = False,
+        update_template_fields: bool = False,
     ) -> SkillBundle:
         tenant_id = require_tenant_id()
         bundle = await self.get_bundle(session, skill_id)
@@ -264,6 +247,9 @@ class SkillStore:
             skill.trust_note = trust_note
         if update_saved_by_agent:
             skill.saved_by_agent_id = saved_by_agent_id
+        if update_template_fields:
+            if imported_content_sha256 is not None:
+                skill.imported_content_sha256 = imported_content_sha256
         if template_content_sha256 is not None:
             skill.template_content_sha256 = template_content_sha256
         if template_update_available is not None:

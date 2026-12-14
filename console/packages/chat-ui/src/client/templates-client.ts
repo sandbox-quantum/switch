@@ -1,4 +1,10 @@
-export type TemplateSkillPlanStatus = 'new' | 'clash' | 'reused' | 'built_in' | 'not_found';
+export type TemplateSkillPlanStatus =
+  | 'new'
+  | 'clash'
+  | 'reused'
+  | 'from_library'
+  | 'built_in'
+  | 'not_found';
 
 export type TemplateSkillPlanRow = {
   slug: string;
@@ -39,6 +45,7 @@ export type TemplateRunAgent = {
   directory: string | null;
   addressing: string | null;
   connections: string[];
+  skills?: (string | Record<string, unknown>)[];
 };
 
 export type ProvisionedRoom = {
@@ -79,6 +86,8 @@ export function createTemplatesClient(deps: TemplatesClientDeps) {
       yamlText: string | null;
       inputs: Record<string, string | number | boolean>;
       templateName: string;
+      templateId?: string | null;
+      skillResolutions?: Record<string, string>;
     }): Promise<TemplateRunResult> {
       return postTemplateRun(deps, '/rooms/from-template', {
         agents: body.agents.map((a) => ({
@@ -97,10 +106,15 @@ export function createTemplatesClient(deps: TemplatesClientDeps) {
           directory: a.directory,
           addressing: a.addressing,
           connections: a.connections,
+          ...(a.skills && a.skills.length > 0 ? { skills: a.skills } : {}),
         })),
         yaml: body.yamlText,
         inputs: body.inputs,
         template_name: body.templateName,
+        ...(body.templateId ? { template_id: body.templateId } : {}),
+        ...(body.skillResolutions && Object.keys(body.skillResolutions).length > 0
+          ? { skill_resolutions: body.skillResolutions }
+          : {}),
       });
     },
 

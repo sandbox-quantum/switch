@@ -17,12 +17,7 @@ from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.agent_definition_store import AgentDefinitionStore
 from switch_core.db.stores.agent_store import AgentStore
 from switch_core.db.stores.skill_store import SKILL_MAIN_PATH, SkillStore
-from switch_core.gateway.skills import (
-    _notify_agent_skills_changed,
-    _nudge_after_commit,
-)
 from switch_core.skill_validation import (
-    MAX_SKILLS,
     extract_frontmatter_description,
     merge_assignment_skills,
     normalize_skill_file_path,
@@ -32,6 +27,11 @@ from switch_core.skill_validation import (
     validate_skill_files,
     validate_skill_name,
     validate_skill_total_bytes,
+)
+from switch_core.skills_service import (
+    attach_skill_to_agent_checked,
+    notify_agent_skills_changed,
+    nudge_after_commit,
 )
 from switch_core.trust.skills import SkillTrustBlockedError, check_skill_bundle_trust
 
@@ -83,17 +83,26 @@ async def _resolve_target_agent(
             "because 'Can manage agents' is not enabled for it."
         )
     tenant_id = require_tenant_id()
-    target = (
-        await session.execute(
-            select(Agent).where(
-                Agent.tenant_id == tenant_id,
-                (Agent.name == wanted) | (Agent.id == wanted),
+    matches = list(
+        (
+            await session.execute(
+                select(Agent).where(
+                    Agent.tenant_id == tenant_id,
+                    (Agent.name == wanted) | (Agent.id == wanted),
+                )
             )
         )
-    ).scalar_one_or_none()
-    if target is None or target.owner_id != owner_id:
+        .scalars()
+        .all()
+    )
+    owned_matches = [m for m in matches if m.owner_id == owner_id]
+    if len(owned_matches) > 1:
+        raise ValueError(
+            f"Ambiguous agent reference {wanted!r}: matches both an agent name and an agent ID."
+        )
+    if not owned_matches:
         raise ValueError(f"Managed agent {wanted!r} not found for your owner.")
-    return target
+    return owned_matches[0]
 
 
 async def _bump_and_nudge(
@@ -101,7 +110,7 @@ async def _bump_and_nudge(
 ) -> dict[str, int]:
     if not agent_ids:
         return {}
-    return await _notify_agent_skills_changed(session, agent_ids)
+    return await notify_agent_skills_changed(session, agent_ids)
 
 
 def _current_room_id() -> str | None:
@@ -361,6 +370,18 @@ async def save_skill(
         agent_name = agent.display_name or agent.name
 
         existing = await _SKILL_STORE.get_by_owner_slug(session, owner_id, slug)
+        existing_attached_ids: list[str] = []
+        replaced_human_content = False
+        if existing is not None:
+            attached_now = await _SKILL_STORE.list_skill_agents(session, existing.id)
+            existing_attached_ids = [a.id for a in attached_now]
+            other_agents = [a for a in attached_now if a.id != agent_id]
+            if other_agents and not agent.can_manage_agents:
+                raise ValueError(
+                    f"Skill {slug!r} is attached to another agent; "
+                    f"agent {agent.name!r} needs 'Can manage agents' to overwrite it."
+                )
+            replaced_human_content = existing.saved_by_agent_id is None
         existing_bundle = (
             await _SKILL_STORE.get_bundle(session, existing.id)
             if existing is not None
@@ -422,6 +443,7 @@ async def save_skill(
         except SkillTrustBlockedError as exc:
             raise ValueError(exc.message) from exc
 
+        affected_agent_ids: list[str] = list(existing_attached_ids)
         revisions: dict[str, int] = {}
         if existing_id is not None:
             saved = await _SKILL_STORE.update_fields(
@@ -440,7 +462,8 @@ async def save_skill(
             attached_agents = await _SKILL_STORE.list_skill_agents(
                 session, saved.skill.id
             )
-            revisions = await _bump_and_nudge(session, [a.id for a in attached_agents])
+            affected_agent_ids = [a.id for a in attached_agents]
+            revisions = await _bump_and_nudge(session, affected_agent_ids)
             created_new = False
         else:
             skill_row = Skill(
@@ -475,11 +498,13 @@ async def save_skill(
                 "slug": slug,
                 "created": created_new,
                 "file_count": saved.file_count,
+                "affected_agent_ids": affected_agent_ids,
+                "replaced_human_content": replaced_human_content,
             },
         )
         await session.commit()
         if revisions:
-            _nudge_after_commit(revisions)
+            nudge_after_commit(revisions)
 
         return {
             "id": saved.skill.id,
@@ -524,50 +549,33 @@ async def attach_skill(name: str, agent_name: str | None = None) -> dict[str, An
         if skill is None:
             raise ValueError(f"Skill {slug!r} not found in your owner's Library.")
 
-        existing_attached = await _SKILL_STORE.list_agent_skills(session, target.id)
-        already = any(s.id == skill.id for s in existing_attached)
-        if not already:
-            def_row = await _DEFINITION_STORE.get_for_agent(
-                session, tenant_id, target.id
-            )
-            builtin_skills = (
-                [
-                    s
-                    for s in (def_row.definition.get("skills") or [])
-                    if isinstance(s, dict)
-                ]
-                if def_row is not None and isinstance(def_row.definition, dict)
-                else []
-            )
-            if any(s.get("name") == slug for s in builtin_skills):
-                raise ValueError(
-                    f"Agent {target.name!r} already has a built-in skill named {slug!r}."
-                )
-            if len(builtin_skills) + len(existing_attached) >= MAX_SKILLS:
-                raise ValueError(
-                    f"Agent {target.name!r} already has the maximum of {MAX_SKILLS} skills."
-                )
-            await _SKILL_STORE.attach_to_agent(session, target.id, skill.id)
-
-        revisions = await _bump_and_nudge(session, [target.id])
-        await record_audit_event(
+        added = await attach_skill_to_agent_checked(
             session,
-            tenant_id=tenant_id,
-            actor_user_id=None,
-            action=AuditAction.SKILL_ATTACHED_BY_AGENT,
-            target_type="skill",
-            target_id=skill.id,
-            details={
-                "actor_agent_id": caller.id,
-                "actor_agent_name": caller.display_name or caller.name,
-                "target_agent_id": target.id,
-                "target_agent_name": target.name,
-                "slug": slug,
-            },
+            target.id,
+            skill,
+            store=_SKILL_STORE,
+            definition_store=_DEFINITION_STORE,
         )
-        await session.commit()
-        if revisions:
-            _nudge_after_commit(revisions)
+        if added:
+            revisions = await _bump_and_nudge(session, [target.id])
+            await record_audit_event(
+                session,
+                tenant_id=tenant_id,
+                actor_user_id=None,
+                action=AuditAction.SKILL_ATTACHED_BY_AGENT,
+                target_type="skill",
+                target_id=skill.id,
+                details={
+                    "actor_agent_id": caller.id,
+                    "actor_agent_name": caller.display_name or caller.name,
+                    "target_agent_id": target.id,
+                    "target_agent_name": target.name,
+                    "slug": slug,
+                },
+            )
+            await session.commit()
+            if revisions:
+                nudge_after_commit(revisions)
 
         return {
             "skill_id": skill.id,
@@ -610,26 +618,27 @@ async def detach_skill(name: str, agent_name: str | None = None) -> dict[str, An
         if skill is None:
             raise ValueError(f"Skill {slug!r} not found in your owner's Library.")
 
-        await _SKILL_STORE.detach_from_agent(session, target.id, skill.id)
-        revisions = await _bump_and_nudge(session, [target.id])
-        await record_audit_event(
-            session,
-            tenant_id=tenant_id,
-            actor_user_id=None,
-            action=AuditAction.SKILL_DETACHED_BY_AGENT,
-            target_type="skill",
-            target_id=skill.id,
-            details={
-                "actor_agent_id": caller.id,
-                "actor_agent_name": caller.display_name or caller.name,
-                "target_agent_id": target.id,
-                "target_agent_name": target.name,
-                "slug": slug,
-            },
-        )
-        await session.commit()
-        if revisions:
-            _nudge_after_commit(revisions)
+        removed = await _SKILL_STORE.detach_from_agent(session, target.id, skill.id)
+        if removed:
+            revisions = await _bump_and_nudge(session, [target.id])
+            await record_audit_event(
+                session,
+                tenant_id=tenant_id,
+                actor_user_id=None,
+                action=AuditAction.SKILL_DETACHED_BY_AGENT,
+                target_type="skill",
+                target_id=skill.id,
+                details={
+                    "actor_agent_id": caller.id,
+                    "actor_agent_name": caller.display_name or caller.name,
+                    "target_agent_id": target.id,
+                    "target_agent_name": target.name,
+                    "slug": slug,
+                },
+            )
+            await session.commit()
+            if revisions:
+                nudge_after_commit(revisions)
 
         return {
             "skill_id": skill.id,

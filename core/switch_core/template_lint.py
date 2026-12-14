@@ -32,6 +32,7 @@ from switch_core.rooms_yaml import (
     PLACEHOLDER_RE,
     ParamSpec,
 )
+from switch_core.template_skills import parse_template_skill_entries
 from switch_core.template_v2 import RESOURCE_TYPES, condition_params, is_v2
 from switch_core.template_yaml import load_template_yaml
 
@@ -356,6 +357,18 @@ def _conditions(node: Any, into: list[str]) -> list[str]:
     return into
 
 
+def _check_agent_skills(
+    agents: list[tuple[str, dict[str, Any]]], errors: list[Finding]
+) -> None:
+    """Reject malformed ``skills:`` entries on agents at template save time."""
+    for where, entry in agents:
+        if "skills" not in entry or entry["skills"] is None:
+            continue
+        _specs, err = parse_template_skill_entries(entry["skills"])
+        if err is not None:
+            errors.append(Finding("invalid_skills", f"{where}: {err}", where))
+
+
 def _lint_v2(
     document: dict[str, Any], errors: list[Finding], warnings: list[Finding]
 ) -> None:
@@ -481,6 +494,14 @@ def _lint_v2(
                 )
 
     _check_agent_runtime({"agents": agents, "params": params}, warnings)
+    _check_agent_skills(
+        [
+            (str(k), spec)
+            for k, spec in resources.items()
+            if isinstance(spec, dict) and spec.get("type") == "agent"
+        ],
+        errors,
+    )
 
     used = {m for t in strings for m in re.findall(PLACEHOLDER_RE, t)}
     builtins_used = {m for t in strings for m in _BUILTIN_RE.findall(t)}
@@ -603,6 +624,19 @@ def lint_template(text: str) -> LintResult:
                 )
 
     _check_agent_runtime(document, warnings)
+    v1_agents: list[tuple[str, dict[str, Any]]] = []
+    if isinstance(document.get("agent"), dict):
+        v1_agents.append(("agent", document["agent"]))
+    raw_agents = document.get("agents")
+    if isinstance(raw_agents, dict):
+        for slot, spec in raw_agents.items():
+            if isinstance(spec, dict):
+                v1_agents.append((str(slot), spec))
+    elif isinstance(raw_agents, list):
+        for idx, spec in enumerate(raw_agents):
+            if isinstance(spec, dict):
+                v1_agents.append((str(spec.get("name") or f"agents[{idx}]"), spec))
+    _check_agent_skills(v1_agents, errors)
 
     # Placeholders are looked for everywhere except the params block, which
     # declares them rather than using them.

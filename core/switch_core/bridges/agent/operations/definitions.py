@@ -95,6 +95,11 @@ from switch_core.template_runs import (
     pending_addressing,
     room_ids_of,
 )
+from switch_core.template_skills import (
+    extract_agent_skills_from_yaml,
+    import_and_attach_template_skills,
+    validate_and_trust_template_skills,
+)
 from switch_core.template_v2 import is_v2_text
 from switch_core.text_limits import (
     DESCRIPTION_MAX_CHARS,
@@ -2034,6 +2039,11 @@ async def create_room_from_yaml(
             return await _run_document(
                 yaml, inputs, {}, template_name=None, source=None
             )
+        if extract_agent_skills_from_yaml(yaml):
+            raise ValueError(
+                "This YAML declares agent skills, which cannot be applied by "
+                "a room-only v1 run; use a version: 2 document or run_template."
+            )
         return await _provision_as_agent(
             yaml, inputs, template_name=None, new_agents=[], room_addressing={}
         )
@@ -2344,6 +2354,7 @@ async def run_template(
     template_id: str,
     inputs: dict[str, Any] | None = None,
     agents: dict[str, str] | None = None,
+    skill_resolutions: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """Create the agents and rooms a saved template describes, as you, the
     same way ``create_room_from_yaml`` does with a document you write.
@@ -2403,6 +2414,7 @@ async def run_template(
             agents or {},
             template_name=name,
             source=source_of(template),
+            skill_resolutions=skill_resolutions,
         )
         report_template_run(
             protocol.telemetry,
@@ -2433,6 +2445,7 @@ async def _run_document(
     *,
     template_name: str | None,
     source: InstallSource | None,
+    skill_resolutions: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """Work a template's agents and rooms out of its document and create
     them, as the calling agent. With a `source`, the agents it creates are
@@ -2468,31 +2481,51 @@ async def _run_document(
         providers=offered_provider_ids(protocol.config.feature_flags),
     )
     template_id = None if source is None else source.template_id
+    tenant_id = require_tenant_id()
+    prepared = await validate_and_trust_template_skills(
+        protocol.session_factory,
+        tenant_id=tenant_id,
+        owner_id=acting.owner.id,
+        template_id=template_id,
+        template_slug=template_name or "template",
+        plans=plan.new_agents,
+        skill_resolutions=skill_resolutions,
+        trust_role="assistant",
+    )
     async with one_buddy_per_person(
         protocol.session_factory,
-        require_tenant_id(),
+        tenant_id,
         acting.owner.id,
         template_id,
-        plan.new_agents,
+        prepared.updated_plans,
     ):
         with making_from_template(template_id):
             result = await _provision_as_agent(
                 plan.document,
                 plan.inputs or None,
                 template_name=template_name,
-                new_agents=plan.new_agents,
+                new_agents=prepared.updated_plans,
                 room_addressing=plan.room_addressing,
             )
+        imported = await import_and_attach_template_skills(
+            protocol.session_factory,
+            tenant_id=tenant_id,
+            owner_id=acting.owner.id,
+            prepared=prepared,
+            created_agents=result.get("created_agents") or [],
+        )
+        if imported:
+            result = {**result, "imported_skills": imported}
         if source is not None:
             await record_install(
                 protocol.session_factory,
-                require_tenant_id(),
+                tenant_id,
                 owner_id=acting.owner.id,
                 source=source,
                 document=content,
                 inputs=inputs or {},
                 builtins=builtins,
-                plans=plan.new_agents,
+                plans=prepared.updated_plans,
                 created=result.get("created_agents") or [],
                 telemetry=protocol.telemetry,
                 created_by_kind="agent",

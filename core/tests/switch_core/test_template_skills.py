@@ -1,26 +1,42 @@
-"""Tests for PR 2 Checkpoint B: template skills (named + inline, preview, Trust, reuse, clashes, official updates, legacy/Buddy compat)."""
+"""Tests for template skills (compiled-plan extraction, preview, Trust, import/attach, reuse, clashes, official updates, lint)."""
 
 from __future__ import annotations
 
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from switch_core.db.models import Skill, require_tenant_id
+from switch_core.agent_templates import plan_template
+from switch_core.db.models import Agent, Skill, require_tenant_id
 from switch_core.db.stores.skill_store import SkillStore
 from switch_core.official_templates import official_template
+from switch_core.skills_service import set_skills_change_notifier
+from switch_core.template_lint import lint_template
 from switch_core.template_skills import (
+    TemplateSkillConflictError,
     TemplateSkillMissingError,
     TemplateSkillTrustBlockedError,
     build_template_skill_plan,
     extract_agent_skills_from_yaml,
-    prepare_and_import_template_skills,
+    import_and_attach_template_skills,
+    official_templates_with_inline_skills,
     update_official_template_imported_skills,
+    validate_and_trust_template_skills,
 )
 from switch_core.trust.client import NullTrustClient, TrustCheckResult, TrustFinding
 from switch_core.trust.skills import set_skills_trust_client
-from tests.switch_core.gateway.agent_route_harness import add_user
+from tests.switch_core.gateway.agent_route_harness import add_agent, add_user
 
 _SKILL_STORE = SkillStore()
+
+_MACHINE = [
+    {
+        "id": "m1",
+        "name": "box-1",
+        "online": True,
+        "providers": [{"id": "claude", "ready": True}],
+        "agents_dir": "/tmp/agents",
+    }
+]
 
 
 class _SecretBlockingTrust:
@@ -34,307 +50,513 @@ class _SecretBlockingTrust:
             return TrustCheckResult(
                 outcome="blocked",
                 policy_id="p1",
-                policy_name="Default",
+                policy_name="test",
                 findings=(
                     TrustFinding(
-                        category="secrets",
-                        detector_name="api_key",
-                        severity="high",
+                        category="secret", detector_name="secrets", severity="high"
                     ),
                 ),
             )
-        return TrustCheckResult(outcome="ok", policy_id="p1", policy_name="Default")
+        return TrustCheckResult(
+            outcome="clean", policy_id="p1", policy_name="test", findings=()
+        )
 
 
-async def test_template_skill_plan_import_reuse_clashes_and_named_lookup(
+class _RecordingNotifier:
+    def __init__(self) -> None:
+        self.changed: list[list[str]] = []
+        self.nudged: list[dict[str, int]] = []
+
+    async def agent_skills_changed(
+        self, session: AsyncSession, tenant_id: str, agent_ids: list[str]
+    ) -> dict[str, int]:
+        self.changed.append(list(agent_ids))
+        return {aid: 1 for aid in agent_ids}
+
+    def nudge_controllers(self, tenant_id: str, revisions: dict[str, int]) -> None:
+        self.nudged.append(dict(revisions))
+
+
+async def _add_agent(session: AsyncSession, owner_id: str, name: str) -> Agent:
+    return await add_agent(session, name=name, owner_id=owner_id)
+
+
+@pytest.mark.asyncio
+async def test_compiled_plan_extracts_skills_across_all_template_shapes(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
+    shapes = [
+        (
+            "v1-single-agent",
+            """
+agent:
+  name: solo-bot
+  provider: claude
+  machine: box-1
+  directory: /tmp/solo
+  instructions: Help out
+  skills:
+    - my-lib-skill
+    - name: inline-one
+      description: Inline skill
+      content: "# Inline\\n"
+""",
+        ),
+        (
+            "v1-agents-list-with-room",
+            """
+agents:
+  - name: list-bot
+    provider: claude
+    machine: box-1
+    directory: /tmp/list
+    instructions: Help out
+    skills:
+      - my-lib-skill
+      - name: inline-one
+        description: Inline skill
+        content: "# Inline\\n"
+room:
+  name: work-room
+  description: Room
+  agents: [list-bot]
+""",
+        ),
+        (
+            "v2-agent-only-key-differs-from-name",
+            """
+version: 2
+params:
+  agent_name: { type: string, default: custom-v2-name }
+resources:
+  helper_slot:
+    type: agent
+    name: "{agent_name}"
+    provider: claude
+    machine: box-1
+    directory: /tmp/v2
+    instructions: Help out
+    skills:
+      - my-lib-skill
+      - name: inline-one
+        description: Inline skill
+        content: "# Inline\\n"
+""",
+        ),
+        (
+            "v2-agent-plus-room",
+            """
+version: 2
+resources:
+  worker:
+    type: agent
+    name: room-v2-bot
+    provider: claude
+    machine: box-1
+    directory: /tmp/v2r
+    instructions: Help out
+    skills:
+      - my-lib-skill
+      - name: inline-one
+        description: Inline skill
+        content: "# Inline\\n"
+  work_room:
+    type: room
+    name: v2-room
+    description: Room
+    agents: [worker]
+""",
+        ),
+    ]
+
     async with session_factory() as session:
-        alice = await add_user(session, name="alice-tpl")
-        # Owner already has a Library skill named `release-notes` and `existing-ref`
-        s1 = Skill(
-            tenant_id=require_tenant_id(),
-            slug="release-notes",
-            title="My Release Notes",
-            description="Mine",
-            owner_id=alice.id,
-        )
+        alice = await add_user(session, name="alice-shapes")
         await _SKILL_STORE.create_with_files(
             session,
-            s1,
-            content="---\nname: release-notes\n---\n# My Release Notes\n",
-            files={},
-        )
-        s2 = Skill(
-            tenant_id=require_tenant_id(),
-            slug="existing-ref",
-            title="Existing Ref",
-            description="Existing",
-            owner_id=alice.id,
-        )
-        await _SKILL_STORE.create_with_files(
-            session,
-            s2,
-            content="---\nname: existing-ref\n---\n# Existing Ref\n",
-            files={},
-        )
-        await session.commit()
-        existing_release_id = s1.id
-        existing_ref_id = s2.id
-
-    doc = """
-version: 2
-name: Release Crew
-agents:
-  lead:
-    name: release-lead
-    skills:
-      - switch-buddy
-      - existing-ref
-      - missing-skill
-      - name: release-notes
-        title: Template Release Notes
-        description: From template.
-        content: |
-          # Template Release Notes
-        files:
-          refs/check.md: "- Check CI"
-      - name: brand-new
-        content: |
-          # Brand New Skill
-"""
-    agent_skills = extract_agent_skills_from_yaml(doc)
-    assert len(agent_skills) == 1
-
-    # 1. Preview shows built_in (system-first), reused (named Library), not_found, clash, and new
-    async with session_factory() as session:
-        plans = await build_template_skill_plan(
-            session,
-            owner_id=alice.id,
-            template_id="tpl-1",
-            template_slug="release-crew",
-            agent_skills=agent_skills,
-        )
-    assert len(plans) == 1
-    by_slug = {row.slug: row for row in plans[0].skills}
-    assert by_slug["switch-buddy"].status == "built_in"
-    assert by_slug["existing-ref"].status == "reused"
-    assert by_slug["missing-skill"].status == "not_found"
-    assert by_slug["release-notes"].status == "clash"
-    assert by_slug["release-notes"].suggested_slug == "release-notes-release-crew"
-    assert by_slug["brand-new"].status == "new"
-
-    # 2. Missing named skill refuses run cleanly before writing anything
-    with pytest.raises(TemplateSkillMissingError, match="missing-skill"):
-        await prepare_and_import_template_skills(
-            session_factory,
-            tenant_id=require_tenant_id(),
-            owner_id=alice.id,
-            template_id="tpl-1",
-            template_slug="release-crew",
-            agent_skills=agent_skills,
-        )
-
-    # 3. Remove missing-skill and run with default suffix resolution
-    valid_doc = doc.replace("      - missing-skill\n", "")
-    valid_agent_skills = extract_agent_skills_from_yaml(valid_doc)
-    sys_map, lib_map = await prepare_and_import_template_skills(
-        session_factory,
-        tenant_id=require_tenant_id(),
-        owner_id=alice.id,
-        template_id="tpl-1",
-        template_slug="release-crew",
-        agent_skills=valid_agent_skills,
-    )
-    assert [s["name"] for s in sys_map["lead"]] == ["switch-buddy"]
-    assert len(lib_map["lead"]) == 3
-    assert existing_ref_id in lib_map["lead"]
-    assert existing_release_id not in lib_map["lead"]  # suffixed copy created instead
-
-    # 4. Re-running the same template reuses imported skills by (template_id, template_skill_key)
-    async with session_factory() as session:
-        plans2 = await build_template_skill_plan(
-            session,
-            owner_id=alice.id,
-            template_id="tpl-1",
-            template_slug="release-crew",
-            agent_skills=valid_agent_skills,
-        )
-    statuses2 = {row.slug: row.status for row in plans2[0].skills}
-    assert statuses2["release-notes-release-crew"] == "reused"
-    assert statuses2["brand-new"] == "reused"
-
-    # 5. Another template with clash + `use_existing` attaches owner's existing skill instead
-    _, lib_map_existing = await prepare_and_import_template_skills(
-        session_factory,
-        tenant_id=require_tenant_id(),
-        owner_id=alice.id,
-        template_id="tpl-2",
-        template_slug="other-crew",
-        agent_skills=valid_agent_skills,
-        skill_resolutions={"lead:release-notes": "use_existing"},
-    )
-    assert existing_release_id in lib_map_existing["lead"]
-
-
-async def test_user_template_inline_skill_runs_trust_and_official_update_exempt(
-    session_factory: async_sessionmaker[AsyncSession],
-) -> None:
-    async with session_factory() as session:
-        alice = await add_user(session, name="alice-trust-tpl")
-        await session.commit()
-
-    bad_doc = """
-version: 2
-name: Risky
-agents:
-  helper:
-    name: helper
-    skills:
-      - name: risky-skill
-        content: "# Risky\\nBLOCK_ME\\n"
-"""
-    set_skills_trust_client(_SecretBlockingTrust())  # type: ignore[arg-type]
-    try:
-        # User/shared template inline skill is refused by Trust before writing anything
-        with pytest.raises(
-            TemplateSkillTrustBlockedError,
-            match="Switch Trust stopped the skill risky-skill in this template",
-        ):
-            await prepare_and_import_template_skills(
-                session_factory,
+            Skill(
                 tenant_id=require_tenant_id(),
+                slug="my-lib-skill",
+                title="My Lib Skill",
+                description="Existing library skill",
                 owner_id=alice.id,
-                template_id="user-tpl-1",
-                template_slug="risky",
-                agent_skills=extract_agent_skills_from_yaml(bad_doc),
-            )
+            ),
+            content="---\nname: my-lib-skill\ndescription: Existing library skill\n---\n# Lib\n",
+            files={},
+        )
+        await session.commit()
 
-        # Official template import + revision update is exempt from Trust
-        off_v1 = """
-version: 2
-name: Official Kit
-agents:
-  helper:
-    name: helper
-    skills:
-      - name: kit-unedited
-        content: "# v1\\nBLOCK_ME\\n"
-      - name: kit-edited
-        content: "# v1\\n"
-"""
-        _, lib_map = await prepare_and_import_template_skills(
+    for label, doc in shapes:
+        compiled = plan_template(
+            doc, {}, {}, builtins={}, machines=_MACHINE, providers={"claude"}
+        )
+        assert len(compiled.new_agents) == 1, label
+        ap = compiled.new_agents[0]
+        assert [s.name for s in ap.skill_specs] == ["my-lib-skill", "inline-one"], label
+
+        prepared = await validate_and_trust_template_skills(
             session_factory,
             tenant_id=require_tenant_id(),
             owner_id=alice.id,
-            template_id="official:test-kit",
-            template_slug="test-kit",
-            agent_skills=extract_agent_skills_from_yaml(off_v1),
+            template_id=f"tpl-{label}",
+            template_slug=label,
+            plans=compiled.new_agents,
         )
-        assert len(lib_map["helper"]) == 2
-
-        # Owner edits `kit-edited`
+        assert prepared.updated_plans[0].skills == ()
         async with session_factory() as session:
-            edited_row = await _SKILL_STORE.get_by_owner_slug(
-                session, alice.id, "kit-edited"
-            )
-            assert edited_row is not None
-            await _SKILL_STORE.update_fields(
-                session,
-                edited_row.id,
-                content="---\nname: kit-edited\n---\n# Owner custom\n",
-            )
+            agent = await _add_agent(session, alice.id, f"{ap.name}-{label}")
             await session.commit()
 
-        # Official revision v2 updates `kit-unedited` in place, flags `kit-edited` with template_update_available
-        off_v2 = """
-version: 2
-name: Official Kit
-agents:
-  helper:
-    name: helper
-    skills:
-      - name: kit-unedited
-        content: "# v2 updated\\nBLOCK_ME\\n"
-      - name: kit-edited
-        content: "# v2 ignored for owner\\n"
-"""
+        await import_and_attach_template_skills(
+            session_factory,
+            tenant_id=require_tenant_id(),
+            owner_id=alice.id,
+            prepared=prepared,
+            created_agents=[
+                {"slot": ap.slot, "agent_id": agent.id, "name": agent.name}
+            ],
+        )
+
         async with session_factory() as session:
-            await update_official_template_imported_skills(
-                session, template_id="official:test-kit", document=off_v2
-            )
-            await session.commit()
-
-            u_bundle = await _SKILL_STORE.get_bundle(
-                session,
-                (
-                    await _SKILL_STORE.get_by_owner_slug(
-                        session, alice.id, "kit-unedited"
-                    )
-                ).id,  # type: ignore[union-attr]
-            )
-            e_bundle = await _SKILL_STORE.get_bundle(
-                session,
-                (
-                    await _SKILL_STORE.get_by_owner_slug(
-                        session, alice.id, "kit-edited"
-                    )
-                ).id,  # type: ignore[union-attr]
-            )
-            assert u_bundle is not None and "# v2 updated" in u_bundle.content
-            assert u_bundle.skill.template_update_available is False
-            assert e_bundle is not None and "# Owner custom" in e_bundle.content
-            assert e_bundle.skill.template_update_available is True
-    finally:
-        set_skills_trust_client(NullTrustClient())
+            attached = await _SKILL_STORE.list_agent_skills(session, agent.id)
+            slugs = {s.slug for s in attached}
+            assert "my-lib-skill" in slugs, label
+            assert any(s.startswith("inline-one") for s in slugs), (label, slugs)
 
 
-async def test_legacy_inline_and_switch_buddy_remain_compatible(
+@pytest.mark.asyncio
+async def test_preview_from_library_vs_reused_clash_and_not_found(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
-    # 1. Legacy inline `{name, content}` parses cleanly in agent_templates
-    # 1. Legacy v1 template with dict agents: and v2 template with resources: both parse
-    v2_doc = """
+    doc = """
 version: 2
 resources:
   helper:
     type: agent
-    name: v2-helper
+    name: release-helper
     provider: claude
+    machine: box-1
+    directory: /tmp/h
+    instructions: Help
     skills:
-      - release-checklist
-      - name: v2-inline
-        content: "# V2\\n"
+      - my-existing
+      - missing-skill
+      - name: fresh-inline
+        title: Fresh Inline
+        description: Fresh from template
+        content: "# Fresh\\n"
+      - name: clash-skill
+        title: Template Clash
+        description: Clashing inline skill
+        content: "# Template version\\n"
 """
-    v2_specs = extract_agent_skills_from_yaml(v2_doc)
-    assert len(v2_specs) == 1
-    assert v2_specs[0][0] == "helper"
-    assert [s.name for s in v2_specs[0][2]] == ["release-checklist", "v2-inline"]
-
-    legacy_doc = """
-agents:
-  helper:
-    name: legacy-helper
-    machine: m1
-    provider: claude
-    skills:
-      - name: legacy-guide
-        content: "# Legacy\\n"
-"""
-    specs = extract_agent_skills_from_yaml(legacy_doc)
-    assert len(specs) == 1 and specs[0][2][0].kind == "inline"
-
-    # 2. switch-buddy official template stays system skills (skill_plan is empty)
-    buddy = official_template("official:switch-buddy")
-    assert buddy is not None
     async with session_factory() as session:
-        alice = await add_user(session, name="alice-buddy")
+        alice = await add_user(session, name="alice-preview")
+        await _SKILL_STORE.create_with_files(
+            session,
+            Skill(
+                tenant_id=require_tenant_id(),
+                slug="my-existing",
+                title="My Existing",
+                description="Owner skill",
+                owner_id=alice.id,
+            ),
+            content="---\nname: my-existing\ndescription: Owner skill\n---\n# Own\n",
+            files={},
+        )
+        await _SKILL_STORE.create_with_files(
+            session,
+            Skill(
+                tenant_id=require_tenant_id(),
+                slug="clash-skill",
+                title="My Clash",
+                description="Owner clash",
+                owner_id=alice.id,
+            ),
+            content="---\nname: clash-skill\ndescription: Owner clash\n---\n# Own clash\n",
+            files={},
+        )
         await session.commit()
+
         plans = await build_template_skill_plan(
             session,
             owner_id=alice.id,
-            template_id=buddy.id,
-            template_slug=buddy.name,
-            agent_skills=extract_agent_skills_from_yaml(buddy.content),
+            template_id="tpl-preview",
+            template_slug="release-pack",
+            agent_skills=extract_agent_skills_from_yaml(doc),
         )
-        assert plans == []
+        rows = {r.slug: r for r in plans[0].skills}
+        assert rows["my-existing"].status == "from_library"
+        assert rows["missing-skill"].status == "not_found"
+        assert rows["fresh-inline"].status == "new"
+        assert rows["clash-skill"].status == "clash"
+        assert rows["clash-skill"].suggested_slug == "clash-skill-release-pack"
+
+
+@pytest.mark.asyncio
+async def test_trust_refusal_missing_skill_conflict_and_legacy_inline(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    async with session_factory() as session:
+        alice = await add_user(session, name="alice-guard")
+        await session.commit()
+
+    # 1. Missing named skill
+    missing_plan = plan_template(
+        """
+agent:
+  name: b1
+  provider: claude
+  machine: box-1
+  directory: /tmp/b1
+  instructions: hi
+  skills: [ghost-skill]
+""",
+        {},
+        {},
+        builtins={},
+        machines=_MACHINE,
+        providers={"claude"},
+    )
+    with pytest.raises(
+        TemplateSkillMissingError, match="ghost-skill isn't in your Library."
+    ):
+        await validate_and_trust_template_skills(
+            session_factory,
+            tenant_id=require_tenant_id(),
+            owner_id=alice.id,
+            template_id="tpl-miss",
+            template_slug="miss",
+            plans=missing_plan.new_agents,
+        )
+
+    # 2. Conflicting inline skills with same slug across two agents
+    conflict_plan = plan_template(
+        """
+agents:
+  - name: a1
+    provider: claude
+    machine: box-1
+    directory: /tmp/a1
+    instructions: hi
+    skills:
+      - name: shared-name
+        content: "# Version 1\\n"
+  - name: a2
+    provider: claude
+    machine: box-1
+    directory: /tmp/a2
+    instructions: hi
+    skills:
+      - name: shared-name
+        content: "# Version 2\\n"
+""",
+        {},
+        {},
+        builtins={},
+        machines=_MACHINE,
+        providers={"claude"},
+    )
+    with pytest.raises(TemplateSkillConflictError, match="conflicting inline skills"):
+        await validate_and_trust_template_skills(
+            session_factory,
+            tenant_id=require_tenant_id(),
+            owner_id=alice.id,
+            template_id="tpl-conflict",
+            template_slug="conflict",
+            plans=conflict_plan.new_agents,
+        )
+
+    # 3. Trust blocks inline skill before any DB write; legacy {name, content} still Trust-checked
+    blocked_plan = plan_template(
+        """
+agent:
+  name: b2
+  provider: claude
+  machine: box-1
+  directory: /tmp/b2
+  instructions: hi
+  skills:
+    - name: bad-inline
+      content: "BLOCK_ME secret"
+""",
+        {},
+        {},
+        builtins={},
+        machines=_MACHINE,
+        providers={"claude"},
+    )
+    set_skills_trust_client(_SecretBlockingTrust())
+    try:
+        with pytest.raises(
+            TemplateSkillTrustBlockedError,
+            match="Switch Trust stopped the skill bad-inline in this template, so nothing was created.",
+        ):
+            await validate_and_trust_template_skills(
+                session_factory,
+                tenant_id=require_tenant_id(),
+                owner_id=alice.id,
+                template_id="tpl-block",
+                template_slug="block",
+                plans=blocked_plan.new_agents,
+            )
+    finally:
+        set_skills_trust_client(NullTrustClient())
+
+    async with session_factory() as session:
+        assert await _SKILL_STORE.list_for_user(session, alice.id) == []
+
+
+@pytest.mark.asyncio
+async def test_official_template_update_forward_only_idempotent_title_edit_and_nudge(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    notifier = _RecordingNotifier()
+    set_skills_change_notifier(notifier)
+    try:
+        v1_doc = """
+version: 2
+resources:
+  helper:
+    type: agent
+    name: off-bot
+    provider: claude
+    machine: box-1
+    directory: /tmp/off
+    instructions: hi
+    skills:
+      - name: off-guide
+        title: Official Guide
+        description: Official v1
+        content: "# Official v1\\n"
+"""
+        v2_doc = """
+version: 2
+resources:
+  helper:
+    type: agent
+    name: off-bot
+    provider: claude
+    machine: box-1
+    directory: /tmp/off
+    instructions: hi
+    skills:
+      - name: off-guide
+        title: Official Guide v2
+        description: Official v2
+        content: "# Official v2\\n"
+"""
+        async with session_factory() as session:
+            alice = await add_user(session, name="alice-off")
+            bob = await add_user(session, name="bob-off")
+            alice_agent = await _add_agent(session, alice.id, "alice-off-bot")
+            bob_agent = await _add_agent(session, bob.id, "bob-off-bot")
+            await session.commit()
+
+        plan = plan_template(
+            v1_doc, {}, {}, builtins={}, machines=_MACHINE, providers={"claude"}
+        )
+        for user_id, agent in [(alice.id, alice_agent), (bob.id, bob_agent)]:
+            prep = await validate_and_trust_template_skills(
+                session_factory,
+                tenant_id=require_tenant_id(),
+                owner_id=user_id,
+                template_id="official:test-pack",
+                template_slug="test-pack",
+                plans=plan.new_agents,
+            )
+            await import_and_attach_template_skills(
+                session_factory,
+                tenant_id=require_tenant_id(),
+                owner_id=user_id,
+                prepared=prep,
+                created_agents=[
+                    {"slot": plan.new_agents[0].slot, "agent_id": agent.id}
+                ],
+            )
+
+        # Bob edits ONLY the title -> must count as an owner edit!
+        async with session_factory() as session:
+            bob_skill = await _SKILL_STORE.get_by_owner_slug(
+                session, bob.id, "off-guide"
+            )
+            assert bob_skill is not None
+            await _SKILL_STORE.update_fields(
+                session, bob_skill.id, title="Bob's Custom Title"
+            )
+            await session.commit()
+
+        # Run update pass to v2
+        async with session_factory() as session:
+            (
+                changed,
+                affected,
+                revisions,
+            ) = await update_official_template_imported_skills(
+                session,
+                template_id="official:test-pack",
+                document=v2_doc,
+                template_revision=2,
+            )
+            assert changed == 2
+            assert alice_agent.id in affected
+            assert bob_agent.id not in affected
+            assert alice_agent.id in revisions
+            await session.commit()
+
+        # Verify Alice updated in place + imported_content_sha256 refreshed; Bob flagged
+        async with session_factory() as session:
+            alice_s = await _SKILL_STORE.get_by_owner_slug(
+                session, alice.id, "off-guide"
+            )
+            bob_s = await _SKILL_STORE.get_by_owner_slug(session, bob.id, "off-guide")
+            assert alice_s is not None and bob_s is not None
+            assert alice_s.title == "Official Guide v2"
+            assert alice_s.template_update_available is False
+            assert alice_s.template_content_sha256 is not None
+            assert alice_s.template_content_sha256.startswith("v2:")
+            assert bob_s.title == "Bob's Custom Title"
+            assert bob_s.template_update_available is True
+
+        # Idempotent: running v2 again changes nothing
+        async with session_factory() as session:
+            changed2, affected2, _ = await update_official_template_imported_skills(
+                session,
+                template_id="official:test-pack",
+                document=v2_doc,
+                template_revision=2,
+            )
+            assert changed2 == 0 and affected2 == []
+
+        # Forward-only: an older pod on revision 1 must NOT rewrite Alice's v2 copy
+        async with session_factory() as session:
+            changed_old, _, _ = await update_official_template_imported_skills(
+                session,
+                template_id="official:test-pack",
+                document=v1_doc,
+                template_revision=1,
+            )
+            assert changed_old == 0
+    finally:
+        set_skills_change_notifier(None)
+
+
+def test_lint_rejects_bad_skills_and_buddy_stays_system() -> None:
+    bad = lint_template(
+        """
+version: 2
+resources:
+  helper:
+    type: agent
+    name: bad-bot
+    provider: claude
+    instructions: hi
+    skills:
+      - name: INVALID_SLUG
+        content: "# bad\\n"
+"""
+    )
+    assert any(f.code == "invalid_skills" for f in bad.errors)
+
+    buddy = official_template("official:switch-buddy")
+    assert buddy is not None
+    assert buddy.id not in {t.id for t in official_templates_with_inline_skills()}

@@ -55,6 +55,7 @@ from switch_core.db.models import (
 from switch_core.db.session_scope import tenant_session
 from switch_core.room_service import FIXED_MEMBERSHIP
 from switch_core.telemetry.buddies import BUDDY_KEY, BUDDY_TEMPLATE_ID, PersonsBuddy
+from switch_core.template_skills import TemplateSkillSpec
 from switch_core.working_directory import check_directory
 
 if TYPE_CHECKING:
@@ -133,6 +134,7 @@ class NewAgentPlan:
     # review), not from the template asking for it.
     bypass_by_default: bool = False
     skills: tuple[dict[str, str], ...] = ()
+    skill_specs: tuple[TemplateSkillSpec, ...] = ()
 
 
 @dataclass(frozen=True)

@@ -923,6 +923,7 @@ class _Planner:
             connections=connections,
             joins=join,
             skills=tuple(skills),
+            skill_specs=tuple(skill_specs),
         )
 
     def connections(

@@ -111,6 +111,7 @@
       "model",
       "name",
       "provider",
+      "skills",
       "slot"
     ],
     "switch_core.gateway.rooms.TemplateConnectionBody": [
@@ -129,6 +130,8 @@
     "switch_core.gateway.rooms.TemplateRunBody": [
       "agents",
       "inputs",
+      "skill_resolutions",
+      "template_id",
       "template_name",
       "yaml"
     ],

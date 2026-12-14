@@ -257,27 +257,30 @@ export default function SkillDetailPage() {
           }
         />
         <Typography variant="caption" sx={{ color: "text.secondary" }}>
-          Private skill · Updated {formatDateTime(skill.updated_at)}
+          Private skill
           {skill.saved_by_agent_name ? (
-            <> · Saved by {skill.saved_by_agent_name}</>
-          ) : skill.source_url ? (
             <>
               {" "}
-              · Imported from{" "}
-              <Link href={skill.source_url} target="_blank" rel="noreferrer" underline="hover">
-                {skill.source_url.replace(/^https?:\/\//, "")}
-              </Link>
-              {skill.imported_at ? ` on ${new Date(skill.imported_at).toLocaleDateString()}` : ""}
+              · Saved by {skill.saved_by_agent_name} · {formatDateTime(skill.updated_at)}
             </>
-          ) : null}
+          ) : (
+            <>
+              {" "}
+              · Updated {formatDateTime(skill.updated_at)}
+              {skill.source_url && (
+                <>
+                  {" "}
+                  · Imported from{" "}
+                  <Link href={skill.source_url} target="_blank" rel="noreferrer" underline="hover">
+                    {skill.source_url.replace(/^https?:\/\//, "")}
+                  </Link>
+                  {skill.imported_at ? ` on ${new Date(skill.imported_at).toLocaleDateString()}` : ""}
+                </>
+              )}
+            </>
+          )}
         </Typography>
       </Box>
-
-      {skill.template_update_available && (
-        <Alert severity="info">
-          This skill&apos;s template has a newer version available.
-        </Alert>
-      )}
 
       {skill.trust_status === "alerted" && (
         <Alert severity="warning">
