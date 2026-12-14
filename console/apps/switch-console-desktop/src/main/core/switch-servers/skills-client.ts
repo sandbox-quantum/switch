@@ -275,12 +275,11 @@ async function buildImportFormData(
       kind: 'zip',
       allowPickedZip: true,
     });
-    const raw = await readRegularFileNoFollow(confinedZip);
-    if (raw.length > limits.uploadMaxBytes) {
-      throw new Error(
-        `That zip is too big to upload (more than ${formatSkillBytes(limits.uploadMaxBytes)}).`
-      );
-    }
+    const tooLargeMessage = `That zip is too big to upload (more than ${formatSkillBytes(limits.uploadMaxBytes)}).`;
+    const raw = await readRegularFileNoFollow(confinedZip, {
+      maxBytes: limits.uploadMaxBytes,
+      tooLargeMessage,
+    });
     const filename = path.basename(confinedZip);
     form.append('file', new Blob([new Uint8Array(raw)], { type: 'application/zip' }), filename);
     return form;

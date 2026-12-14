@@ -401,3 +401,117 @@ async def test_macos_finder_zip_bom_and_bad_input_errors() -> None:
     with pytest.raises(SkillImportError) as exc_desc:
         await import_from_zip(_make_zip([("SKILL.md", long_desc)]))
     assert exc_desc.value.status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_per_caller_import_slot_returns_429_without_blocking_others() -> None:
+    skill_import.acquire_import_slot(caller_id="caller-a")
+    try:
+        with pytest.raises(SkillImportError) as exc:
+            skill_import.acquire_import_slot(caller_id="caller-a")
+        assert exc.value.status_code == 429
+        assert exc.value.error_code == "import_busy"
+
+        # Another caller can still acquire a slot.
+        skill_import.acquire_import_slot(caller_id="caller-b")
+        skill_import.release_import_slot(caller_id="caller-b")
+    finally:
+        skill_import.release_import_slot(caller_id="caller-a")
+
+
+@pytest.mark.asyncio
+async def test_queued_import_cancellation_does_not_leak_slots() -> None:
+    from concurrent.futures import ThreadPoolExecutor
+
+    loop = asyncio.get_running_loop()
+    blocker = threading.Event()
+    started = threading.Event()
+    max_slots = DEFAULT_SKILL_LIMITS.max_concurrent_imports
+
+    # Single-worker executor so all 4 tasks queue behind one running blocker.
+    small_pool = ThreadPoolExecutor(max_workers=1)
+    prev_executor = getattr(loop, "_default_executor", None)
+    loop.set_default_executor(small_pool)
+    try:
+
+        def _hold() -> None:
+            started.set()
+            blocker.wait(timeout=5)
+
+        hold_fut = loop.run_in_executor(None, _hold)
+        await asyncio.to_thread(started.wait, 5.0)
+
+        tasks = []
+        for i in range(max_slots):
+            cid = f"queued-{i}"
+            skill_import.acquire_import_slot(caller_id=cid)
+            tasks.append(
+                asyncio.create_task(
+                    skill_import.run_in_held_import_slot(lambda: "ok", caller_id=cid)
+                )
+            )
+        await asyncio.sleep(0.02)
+        for t in tasks:
+            t.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+        # Every single slot must have been released back to the pool.
+        for i in range(max_slots):
+            skill_import.acquire_import_slot(caller_id=f"fresh-{i}")
+        for i in range(max_slots):
+            skill_import.release_import_slot(caller_id=f"fresh-{i}")
+    finally:
+        blocker.set()
+        await hold_fut
+        if prev_executor is not None:
+            loop.set_default_executor(prev_executor)
+        else:
+            loop._default_executor = None  # type: ignore[attr-defined]
+        small_pool.shutdown(wait=True)
+
+
+@pytest.mark.asyncio
+async def test_crafted_zip_cd_mismatch_offset_past_eof_and_corrupt_lzma_return_422(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # 1. Central directory offset past EOF -> 422 before zipfile touches it.
+    called_zipfile = False
+    orig_zipfile = zipfile.ZipFile
+
+    def _spy_zipfile(*args: object, **kwargs: object) -> zipfile.ZipFile:
+        nonlocal called_zipfile
+        called_zipfile = True
+        return orig_zipfile(*args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(zipfile, "ZipFile", _spy_zipfile)
+    bad_offset_eocd = struct.pack(
+        "<4sHHHHIIH", b"PK\x05\x06", 0, 0, 1, 1, 46, 999_999, 0
+    )
+    with pytest.raises(SkillImportError) as exc_off:
+        await import_from_zip(bad_offset_eocd)
+    assert exc_off.value.status_code == 422
+    assert not called_zipfile
+
+    # 2. Forged 0xFFFFFFFF without valid zip64 locator -> 422 before zipfile touches it.
+    forged_z64 = struct.pack(
+        "<4sHHHHIIH", b"PK\x05\x06", 0, 0, 1, 1, 0xFFFFFFFF, 0xFFFFFFFF, 0
+    )
+    with pytest.raises(SkillImportError) as exc_z64:
+        await import_from_zip(forged_z64)
+    assert exc_z64.value.status_code == 422
+    assert not called_zipfile
+
+    # 3. Corrupt LZMA member -> 422 (not 500 LZMAError).
+    monkeypatch.setattr(zipfile, "ZipFile", orig_zipfile)
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_LZMA) as zf:
+        zf.writestr("SKILL.md", SKILL_MD)
+    raw = bytearray(buf.getvalue())
+    # Corrupt the compressed payload right after the local file header.
+    lh_fname_len, lh_extra_len = struct.unpack_from("<HH", raw, 26)
+    data_start = 30 + lh_fname_len + lh_extra_len
+    raw[data_start : data_start + 8] = b"\xff\x00\xff\x00\xff\x00\xff\x00"
+    with pytest.raises(SkillImportError) as exc_lzma:
+        await import_from_zip(bytes(raw))
+    assert exc_lzma.value.status_code == 422
+    assert exc_lzma.value.error_code == "invalid_archive"

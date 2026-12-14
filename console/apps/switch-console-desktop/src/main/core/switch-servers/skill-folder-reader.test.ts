@@ -143,4 +143,21 @@ describe('readSkillFolderSafe', () => {
       clearPickedSkillFolderPaths();
     }
   });
+
+  it('refuses oversized files in readRegularFileNoFollow before reading', async () => {
+    const { readRegularFileNoFollow } = await import('./skill-folder-reader');
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'skill-big-zip-'));
+    try {
+      const zipPath = path.join(dir, 'big.zip');
+      await writeFile(zipPath, Buffer.alloc(4096, 0x41));
+      await expect(
+        readRegularFileNoFollow(zipPath, {
+          maxBytes: 1024,
+          tooLargeMessage: 'Zip is too big.',
+        })
+      ).rejects.toThrow('Zip is too big.');
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
 });

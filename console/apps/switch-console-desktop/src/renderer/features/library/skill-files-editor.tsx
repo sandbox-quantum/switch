@@ -70,13 +70,13 @@ export function hasCompanionFileErrors(
   unchangedFiles?: Record<string, string>
 ): boolean {
   const active = rows.filter((r) => !r.removed);
-  if (active.length > limits.maxExtraFiles) return true;
-  const totalBytes =
-    utf8ByteLength(mainContent) + active.reduce((sum, r) => sum + utf8ByteLength(r.content), 0);
   const allUnchanged =
     unchangedFiles !== undefined &&
     active.length === Object.keys(unchangedFiles).length &&
     active.every((r) => unchangedFiles[r.path.trim()] === r.content);
+  if (!allUnchanged && active.length > limits.maxExtraFiles) return true;
+  const totalBytes =
+    utf8ByteLength(mainContent) + active.reduce((sum, r) => sum + utf8ByteLength(r.content), 0);
   if (!allUnchanged && totalBytes > limits.maxTotalBytes) return true;
   for (const row of active) {
     const trimmed = row.path.trim();

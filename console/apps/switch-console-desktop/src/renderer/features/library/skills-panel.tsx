@@ -460,7 +460,40 @@ function SkillDetailView({
         }}
         onBack={onBack}
         onSubmit={async (values) => {
-          await rpc.workspaces.updateSkill({ workspaceId, skillId, changes: values });
+          const changes: {
+            slug?: string;
+            title?: string;
+            description?: string;
+            content?: string;
+            files?: Record<string, string>;
+          } = {};
+          if (values.slug !== skill.slug) changes.slug = values.slug;
+          if (values.title !== skill.title) changes.title = values.title;
+          if (values.description !== skill.description) changes.description = values.description;
+          let syncedInitial = skill.content;
+          if (values.slug.trim()) {
+            syncedInitial = setFrontmatterKeyInPlace(syncedInitial, 'name', values.slug.trim());
+          }
+          if (values.description.trim()) {
+            syncedInitial = setFrontmatterKeyInPlace(
+              syncedInitial,
+              'description',
+              values.description.trim()
+            );
+          }
+          if (values.content !== skill.content && values.content !== syncedInitial) {
+            changes.content = values.content;
+          }
+          if (values.files !== undefined) {
+            const prevFiles = skill.files ?? {};
+            const nextKeys = Object.keys(values.files);
+            const prevKeys = Object.keys(prevFiles);
+            const filesChanged =
+              nextKeys.length !== prevKeys.length ||
+              nextKeys.some((k) => values.files?.[k] !== prevFiles[k]);
+            if (filesChanged) changes.files = values.files;
+          }
+          await rpc.workspaces.updateSkill({ workspaceId, skillId, changes });
           await onChanged();
         }}
         footerLeft={
@@ -638,7 +671,16 @@ function SkillEditor({
   const nameError = slug || dirty ? validateSkillNameInput(slug) : null;
   const descriptionError = description || dirty ? validateSkillDescriptionInput(description) : null;
   const mainBytes = utf8ByteLength(content);
-  const contentUnchanged = initial !== undefined && content === initial.content;
+  const syncedInitialContent = (() => {
+    if (!initial) return null;
+    let next = initial.content;
+    if (slug.trim()) next = setFrontmatterKeyInPlace(next, 'name', slug.trim());
+    if (description.trim())
+      next = setFrontmatterKeyInPlace(next, 'description', description.trim());
+    return next;
+  })();
+  const contentUnchanged =
+    initial !== undefined && (content === initial.content || content === syncedInitialContent);
   const mainTooBig = !contentUnchanged && mainBytes > limits.maxSkillBytes;
   const filesHaveErrors =
     supportsFiles && hasCompanionFileErrors(fileRows, content, limits, initial?.files);

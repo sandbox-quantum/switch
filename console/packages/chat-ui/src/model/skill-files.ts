@@ -92,7 +92,7 @@ const WINDOWS_RESERVED_NAMES = new Set([
 ]);
 
 const OS_INVALID_CHARS_RE = /[<>:"|?*\x00-\x1f]/;
-const FORBIDDEN_UNICODE_RE = /[\p{Cc}\p{Cf}\u007f]/u;
+const FORBIDDEN_UNICODE_RE = /[\p{Cc}\p{Cf}\u007f\u00a0\u2028\u2029\u3164]/u;
 
 export function getFileExtension(basename: string): string {
   const dot = basename.lastIndexOf('.');

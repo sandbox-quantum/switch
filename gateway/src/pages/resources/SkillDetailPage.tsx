@@ -96,7 +96,17 @@ export default function SkillDetailPage() {
   const nameError = validateSkillNameInput(slug);
   const descriptionError = validateSkillDescriptionInput(description);
   const mainBytes = utf8ByteLength(content);
-  const contentUnchanged = skill !== null && content === skill.content;
+  const syncedSkillContent = (() => {
+    if (!skill) return null;
+    let next = skill.content;
+    if (slug.trim()) next = setFrontmatterKeyInPlace(next, "name", slug.trim());
+    if (description.trim()) {
+      next = setFrontmatterKeyInPlace(next, "description", description.trim());
+    }
+    return next;
+  })();
+  const contentUnchanged =
+    skill !== null && (content === skill.content || content === syncedSkillContent);
   const mainTooBig = !contentUnchanged && mainBytes > limits.maxSkillBytes;
   const filesHaveErrors = hasWebCompanionFileErrors(fileRows, content, limits, skill?.files);
   const formValid =
@@ -154,13 +164,23 @@ export default function SkillDetailPage() {
     setSaved(false);
     setSaving(true);
     try {
-      const updated = await updateSkill(id, {
-        slug: slug.trim(),
-        title: title.trim() || slug.trim(),
-        description: description.trim(),
-        content,
-        files: webFilesMapFromRows(fileRows),
-      });
+      const nextSlug = slug.trim();
+      const nextTitle = title.trim() || nextSlug;
+      const nextDesc = description.trim();
+      const nextFiles = webFilesMapFromRows(fileRows);
+      const patch: {
+        slug?: string;
+        title?: string;
+        description?: string;
+        content?: string;
+        files?: Record<string, string>;
+      } = {};
+      if (!skill || nextSlug !== skill.slug) patch.slug = nextSlug;
+      if (!skill || nextTitle !== skill.title) patch.title = nextTitle;
+      if (!skill || nextDesc !== skill.description) patch.description = nextDesc;
+      if (!contentUnchanged) patch.content = content;
+      if (!skill || !filesMapsEqual(nextFiles, skill.files ?? {})) patch.files = nextFiles;
+      const updated = await updateSkill(id, patch);
       setSkill(updated);
       setTitle(updated.title);
       setSlug(updated.slug);

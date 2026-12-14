@@ -88,6 +88,10 @@ def validate_skill_title(value: str | None) -> str | None:
         return None
     if "\x00" in value:
         raise ValueError("skill title must not contain NUL bytes")
+    if _has_forbidden_title_char(value):
+        raise ValueError(
+            "skill title must not contain control or directional characters"
+        )
     cleaned = value.strip()
     if not cleaned:
         return None
@@ -123,10 +127,25 @@ def is_executable_skill_file(rel_path: str) -> bool:
     return ext.lower() in SCRIPT_SKILL_FILE_EXTENSIONS
 
 
-def _has_forbidden_unicode_char(text: str) -> bool:
-    """Return True if ``text`` contains DEL or Unicode control/format chars (Cc/Cf)."""
+_FORBIDDEN_PATH_CODEPOINTS = frozenset({"\u00a0", "\u2028", "\u2029", "\u3164"})
+
+
+def _has_forbidden_title_char(text: str) -> bool:
+    """Return True if ``text`` contains DEL, lone surrogates, or control/format chars (Cc/Cf/Cs)."""
     for ch in text:
-        if ord(ch) == 0x7F or unicodedata.category(ch) in ("Cc", "Cf"):
+        if ord(ch) == 0x7F or unicodedata.category(ch) in ("Cc", "Cf", "Cs"):
+            return True
+    return False
+
+
+def _has_forbidden_unicode_char(text: str) -> bool:
+    """Return True if ``text`` contains DEL, lone surrogates, Cc/Cf, or deceptive blank/line separators."""
+    for ch in text:
+        if (
+            ord(ch) == 0x7F
+            or ch in _FORBIDDEN_PATH_CODEPOINTS
+            or unicodedata.category(ch) in ("Cc", "Cf", "Cs")
+        ):
             return True
     return False
 
@@ -686,11 +705,17 @@ def render_skill_markdown(
 
 
 @functools.lru_cache(maxsize=2048)
-def _render_skill_markdown_cached_inner(
+def _render_skill_markdown_result_cached(
     slug: str, description: str, content_sha256: str, content: str
-) -> str:
+) -> tuple[str | None, str | None]:
+    """Cache both successful renders and failure reasons so bad legacy rows are
+    not re-parsed on every list, detail, assignment, or read_skill call."""
     del content_sha256  # cache key only
-    return render_skill_markdown(slug, description, content)
+    try:
+        return render_skill_markdown(slug, description, content), None
+    except Exception as exc:
+        reason = str(exc).strip() or type(exc).__name__
+        return None, reason
 
 
 def render_skill_markdown_cached(
@@ -698,7 +723,31 @@ def render_skill_markdown_cached(
 ) -> str:
     """Cached variant of ``render_skill_markdown`` for delivery and read paths."""
     digest = content_sha256 or hashlib.sha256(content.encode("utf-8")).hexdigest()
-    return _render_skill_markdown_cached_inner(slug, description, digest, content)
+    rendered, err = _render_skill_markdown_result_cached(
+        slug, description, digest, content
+    )
+    if rendered is None:
+        raise ValueError(err or "SKILL.md frontmatter could not be rendered")
+    return rendered
+
+
+def get_skill_delivery_warning_cached(
+    slug: str, description: str, content: str, *, content_sha256: str | None = None
+) -> str | None:
+    """Return a human-readable warning naming the specific cause if ``content``
+    cannot be rendered for delivery, or None when healthy. Cached for both good
+    and bad skills."""
+    digest = content_sha256 or hashlib.sha256(content.encode("utf-8")).hexdigest()
+    rendered, err = _render_skill_markdown_result_cached(
+        slug, description, digest, content
+    )
+    if rendered is not None:
+        return None
+    detail = (err or "invalid YAML frontmatter").rstrip(".")
+    return (
+        f"This skill is skipped at delivery: {detail}. "
+        "Fix the SKILL.md header and save to restore delivery."
+    )
 
 
 _LOGGED_BAD_SKILLS: set[tuple[str, str]] = set()

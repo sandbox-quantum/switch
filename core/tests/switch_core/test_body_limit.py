@@ -357,7 +357,11 @@ def test_helm_skill_limits_render_as_decimal_integers() -> None:
         match = re.search(rf"- name: {var}\n\s+value:\s*(.+)", helpers)
         assert match is not None, f"{var} missing from _helpers.tpl"
         expr = match.group(1)
-        assert "| int64 | quote" in expr or 'printf "%d"' in expr, (
+        assert (
+            'include "switch.skillLimitInt"' in expr
+            or "| int64 | quote" in expr
+            or 'printf "%d"' in expr
+        ), (
             f"{var} must format as integer to avoid Helm float64 scientific notation: {expr}"
         )
 

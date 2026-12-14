@@ -1701,3 +1701,133 @@ class TestSkillsPhase2RealApp:
             with pytest.raises(ValueError, match="not attached"):
                 await read_skill("legacy-alias-bomb")
         assert (time.perf_counter() - t0) < 1.0
+
+    async def test_round2_over_limit_patch_crafted_imports_and_unicode_guards(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        import struct
+
+        async with session_factory() as session:
+            alice = await add_user(session, name="alice-r2")
+            await session.commit()
+
+        async with _gateway_client(session_factory, user_ref=[alice]) as client:
+            # 1. Create a skill, then lower limits below its size -> description-only
+            #    and title-only PATCHes must still succeed with 200.
+            big_body = "# Big\n" + ("word " * 1200)
+            r_create = await client.post(
+                "/gateway/skills",
+                json={
+                    "slug": "over-limit-sk",
+                    "title": "Over Limit",
+                    "description": "Original desc",
+                    "content": f"---\nname: over-limit-sk\ndescription: Original desc\n---\n\n{big_body}\n",
+                    "files": {"notes.md": "x" * 3000},
+                },
+            )
+            assert r_create.status_code == 201, r_create.text
+            sid = r_create.json()["id"]
+
+            prev = SkillLimits()
+            set_skill_limits(
+                SkillLimits(
+                    max_skill_bytes=1024,
+                    max_file_bytes=512,
+                    max_total_bytes=2048,
+                )
+            )
+            try:
+                r_desc = await client.patch(
+                    f"/gateway/skills/{sid}",
+                    json={"description": "Updated description only"},
+                )
+                assert r_desc.status_code == 200, r_desc.text
+                assert r_desc.json()["description"] == "Updated description only"
+
+                r_title = await client.patch(
+                    f"/gateway/skills/{sid}",
+                    json={"title": "Updated Title"},
+                )
+                assert r_title.status_code == 200, r_title.text
+                assert r_title.json()["title"] == "Updated Title"
+            finally:
+                set_skill_limits(prev)
+
+            # 2. Crafted inputs return 400/422 (never 500):
+            # (a) Multipart with no valid boundary -> 400
+            r_mp = await client.post(
+                "/gateway/skills/import",
+                content=b"not-a-multipart-body",
+                headers={"content-type": "multipart/form-data"},
+            )
+            assert r_mp.status_code == 400, r_mp.text
+
+            # (b) Zip with cd_offset beyond EOF -> 422
+            bad_off = struct.pack(
+                "<4sHHHHIIH", b"PK\x05\x06", 0, 0, 1, 1, 46, 999_999, 0
+            )
+            r_off = await client.post(
+                "/gateway/skills/import",
+                files={"file": ("bad.zip", bad_off, "application/zip")},
+            )
+            assert r_off.status_code == 422, r_off.text
+
+            # (c) Zip with corrupt LZMA member -> 422
+            buf = io.BytesIO()
+            with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_LZMA) as zf:
+                zf.writestr("SKILL.md", "---\nname: lz\ndescription: d\n---\n# hi\n")
+            raw = bytearray(buf.getvalue())
+            fn_len, ex_len = struct.unpack_from("<HH", raw, 26)
+            ds = 30 + fn_len + ex_len
+            raw[ds : ds + 8] = b"\xff\x00\xff\x00\xff\x00\xff\x00"
+            r_lz = await client.post(
+                "/gateway/skills/import",
+                files={"file": ("lz.zip", bytes(raw), "application/zip")},
+            )
+            assert r_lz.status_code == 422, r_lz.text
+
+            # 3. Deceptive Unicode path chars and bidi/control title chars -> 422
+            for bad_name in (
+                "a\u2028b.md",
+                "a\u2029b.md",
+                "a\u00a0b.md",
+                "a\u3164b.md",
+            ):
+                r_path = await client.post(
+                    "/gateway/skills",
+                    json={
+                        "slug": "bad-u-path",
+                        "content": "# hi\n",
+                        "files": {bad_name: "ok"},
+                    },
+                )
+                assert r_path.status_code == 422, (bad_name, r_path.text)
+
+            for bad_title in ("Bad\u202eTitle", "Line\nBreak", "Esc\x1bSeq"):
+                r_bt = await client.post(
+                    "/gateway/skills",
+                    json={"slug": "bad-title", "title": bad_title, "content": "# hi\n"},
+                )
+                assert r_bt.status_code == 422, (bad_title, r_bt.text)
+
+            # 4. Specific delivery warning names the actual cause (not generic "invalid YAML").
+            async with session_factory() as s:
+                dup_row = Skill(
+                    slug="dup-key-legacy",
+                    title="Dup Key",
+                    description="d",
+                    owner_id=alice.id,
+                )
+                await _SKILL_STORE.create_with_files(
+                    s,
+                    dup_row,
+                    content="---\nname: dup-key-legacy\nname: dup-key-legacy\ndescription: d\n---\n# hi\n",
+                    files={},
+                )
+                await s.commit()
+
+            r_list = await client.get("/gateway/skills")
+            assert r_list.status_code == 200
+            dup = next(x for x in r_list.json() if x["slug"] == "dup-key-legacy")
+            assert dup["delivery_warning"]
+            assert "duplicate key" in dup["delivery_warning"]

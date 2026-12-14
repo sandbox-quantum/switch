@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import io
+import lzma
 import posixpath
 import re
 import stat
@@ -33,6 +34,8 @@ _SLUG_CLEAN_RE = re.compile(r"[^a-z0-9_-]+")
 # so disconnecting/cancelled callers cannot free a slot while its unpack thread
 # is still running, nor leak a slot if cancelled before the worker starts.
 _IMPORT_SLOTS = threading.Semaphore(DEFAULT_SKILL_LIMITS.max_concurrent_imports)
+_ACTIVE_CALLERS_LOCK = threading.Lock()
+_ACTIVE_CALLERS: set[str] = set()
 
 _SKIP_REASON_LABELS: dict[str, str] = {
     "disallowed_type": "not a text or script file type skills allow",
@@ -351,7 +354,8 @@ def _format_upload_mb(limit_bytes: int) -> str:
 
 
 def _check_zip_member_count(stream: IO[bytes], max_members: int) -> None:
-    """Count central-directory records directly with ``struct`` (up to
+    """Verify central-directory offset/size against the file and EOCD, then
+    count central-directory records directly with ``struct`` (up to
     ``max_members + 1``) without trusting the archive's EOCD count or calling
     private ``zipfile`` internals."""
     try:
@@ -368,28 +372,78 @@ def _check_zip_member_count(stream: IO[bytes], max_members: int) -> None:
     eocd_pos = tail.rfind(b"PK\x05\x06")
     if eocd_pos == -1 or eocd_pos + 22 > len(tail):
         return
+    eocd_abs = file_size - tail_size + eocd_pos
     total_entries, cd_size, cd_offset = struct.unpack_from("<HII", tail, eocd_pos + 10)
+
+    # Handle Zip64 EOCD locator if classic fields use 0xFFFF / 0xFFFFFFFF sentinels.
+    if total_entries == 0xFFFF or cd_size == 0xFFFFFFFF or cd_offset == 0xFFFFFFFF:
+        loc_pos = eocd_pos - 20
+        if loc_pos < 0 or tail[loc_pos : loc_pos + 4] != b"PK\x06\x07":
+            raise SkillImportError(
+                "That .zip archive has an invalid central directory.",
+                status_code=422,
+                error_code="invalid_archive",
+            )
+        z64_eocd_offset = struct.unpack_from("<Q", tail, loc_pos + 8)[0]
+        if z64_eocd_offset + 56 > eocd_abs:
+            raise SkillImportError(
+                "That .zip archive has an invalid central directory.",
+                status_code=422,
+                error_code="invalid_archive",
+            )
+        try:
+            stream.seek(z64_eocd_offset)
+            z64 = stream.read(56)
+        except OSError as exc:
+            raise SkillImportError(
+                "That .zip archive has an invalid central directory.",
+                status_code=422,
+                error_code="invalid_archive",
+            ) from exc
+        finally:
+            stream.seek(0)
+        if len(z64) < 56 or z64[:4] != b"PK\x06\x06":
+            raise SkillImportError(
+                "That .zip archive has an invalid central directory.",
+                status_code=422,
+                error_code="invalid_archive",
+            )
+        total_entries, cd_size, cd_offset = struct.unpack_from("<QQQ", z64, 32)
+        eocd_abs = z64_eocd_offset
+
     if total_entries > max_members:
         raise SkillImportError(
             f"That zip has too many files to upload (more than {max_members:,} files).",
             status_code=400,
             error_code="archive_too_large",
         )
-    # Walk the actual central directory records so a forged EOCD count cannot
-    # force zipfile.ZipFile to allocate hundreds of thousands of ZipInfo objects.
-    if cd_offset == 0xFFFFFFFF or cd_size == 0xFFFFFFFF:
-        return
-    cd_end = min(file_size, cd_offset + cd_size)
-    if cd_offset >= file_size:
-        return
+    # Verify central directory bounds against the file and EOCD before walking
+    # or handing the archive to zipfile.ZipFile.
+    if cd_offset > eocd_abs or cd_size > eocd_abs - cd_offset:
+        raise SkillImportError(
+            "That .zip archive has an invalid central directory.",
+            status_code=422,
+            error_code="invalid_archive",
+        )
+    cd_end = cd_offset + cd_size
     try:
         stream.seek(cd_offset)
         pos = cd_offset
         count = 0
-        while pos + 46 <= cd_end:
+        while pos < cd_end:
+            if pos + 46 > cd_end:
+                raise SkillImportError(
+                    "That .zip archive has an invalid central directory.",
+                    status_code=422,
+                    error_code="invalid_archive",
+                )
             header = stream.read(46)
             if len(header) < 46 or header[:4] != b"PK\x01\x02":
-                break
+                raise SkillImportError(
+                    "That .zip archive has an invalid central directory.",
+                    status_code=422,
+                    error_code="invalid_archive",
+                )
             count += 1
             if count > max_members:
                 raise SkillImportError(
@@ -400,9 +454,19 @@ def _check_zip_member_count(stream: IO[bytes], max_members: int) -> None:
             fname_len, extra_len, comment_len = struct.unpack_from("<HHH", header, 28)
             skip = fname_len + extra_len + comment_len
             pos += 46 + skip
+            if pos > cd_end:
+                raise SkillImportError(
+                    "That .zip archive has an invalid central directory.",
+                    status_code=422,
+                    error_code="invalid_archive",
+                )
             stream.seek(pos)
-    except OSError:
-        return
+    except OSError as exc:
+        raise SkillImportError(
+            "That .zip archive has an invalid central directory.",
+            status_code=422,
+            error_code="invalid_archive",
+        ) from exc
     finally:
         stream.seek(0)
 
@@ -428,10 +492,10 @@ def _unpack_zip_stream_sync(
     _check_zip_member_count(stream, max_members)
     try:
         zf = zipfile.ZipFile(stream)
-    except zipfile.BadZipFile as exc:
+    except (zipfile.BadZipFile, ValueError, struct.error) as exc:
         raise SkillImportError(
             "That file isn't a valid .zip archive.",
-            status_code=400,
+            status_code=422,
             error_code="invalid_archive",
         ) from exc
 
@@ -480,10 +544,17 @@ def _unpack_zip_stream_sync(
                     status_code=400,
                     error_code="unsupported_compression",
                 ) from exc
-            except (zipfile.BadZipFile, zlib.error, EOFError, OSError) as exc:
+            except (
+                zipfile.BadZipFile,
+                zlib.error,
+                lzma.LZMAError,
+                EOFError,
+                OSError,
+                ValueError,
+            ) as exc:
                 raise SkillImportError(
                     "That .zip archive is corrupted or unreadable.",
-                    status_code=400,
+                    status_code=422,
                     error_code="invalid_archive",
                 ) from exc
             if exceeded:
@@ -533,45 +604,79 @@ def extract_folder_upload(
     )
 
 
-def acquire_import_slot() -> None:
-    """Acquire a bounded import concurrency slot or raise HTTP 429."""
-    if not _IMPORT_SLOTS.acquire(blocking=False):
-        raise SkillImportError(
-            "Too many imports are running on this server. Try again in a minute.",
-            status_code=429,
-            error_code="import_busy",
-        )
+def acquire_import_slot(*, caller_id: str | None = None) -> None:
+    """Acquire a bounded import concurrency slot (at most 1 per caller, 4 global)
+    or raise HTTP 429."""
+    with _ACTIVE_CALLERS_LOCK:
+        if caller_id is not None and caller_id in _ACTIVE_CALLERS:
+            raise SkillImportError(
+                "You already have an import running. Wait for it to finish and try again.",
+                status_code=429,
+                error_code="import_busy",
+            )
+        if not _IMPORT_SLOTS.acquire(blocking=False):
+            raise SkillImportError(
+                "Too many imports are running on this server. Try again in a minute.",
+                status_code=429,
+                error_code="import_busy",
+            )
+        if caller_id is not None:
+            _ACTIVE_CALLERS.add(caller_id)
 
 
-def release_import_slot() -> None:
+def release_import_slot(*, caller_id: str | None = None) -> None:
     """Release an import slot acquired via ``acquire_import_slot``."""
-    _IMPORT_SLOTS.release()
+    with _ACTIVE_CALLERS_LOCK:
+        if caller_id is not None:
+            _ACTIVE_CALLERS.discard(caller_id)
+        _IMPORT_SLOTS.release()
 
 
-async def run_in_held_import_slot[T](fn: Callable[[], T]) -> T:
+async def run_in_held_import_slot[T](
+    fn: Callable[[], T], *, caller_id: str | None = None
+) -> T:
     """Run ``fn`` on a worker thread, transferring ownership of an ALREADY-HELD
-    import slot. Releases the slot either immediately if cancelled before the
-    worker starts, or in the worker thread's ``finally`` once it finishes."""
+    import slot. Releases the slot once — either via the done-callback if
+    cancelled while queued before the worker starts, or in the worker thread's
+    ``finally`` once it finishes."""
     loop = asyncio.get_running_loop()
+    state_lock = threading.Lock()
+    started = False
+    released = False
+
+    def _release_once() -> None:
+        nonlocal released
+        with state_lock:
+            if released:
+                return
+            released = True
+        release_import_slot(caller_id=caller_id)
 
     def _run_and_release() -> T:
+        nonlocal started
+        with state_lock:
+            if released:
+                raise asyncio.CancelledError
+            started = True
         try:
             return fn()
         finally:
-            _IMPORT_SLOTS.release()
+            _release_once()
+
+    def _on_done(done_fut: asyncio.Future[T]) -> None:
+        if done_fut.cancelled():
+            with state_lock:
+                worker_started = started
+            if not worker_started:
+                _release_once()
 
     try:
         fut = loop.run_in_executor(None, _run_and_release)
     except BaseException:
-        _IMPORT_SLOTS.release()
+        _release_once()
         raise
-    try:
-        return await fut
-    except asyncio.CancelledError:
-        if fut.cancel():
-            # Worker never started; release immediately so the slot does not leak.
-            _IMPORT_SLOTS.release()
-        raise
+    fut.add_done_callback(_on_done)
+    return await fut
 
 
 async def import_from_zip_stream(
@@ -579,19 +684,24 @@ async def import_from_zip_stream(
     *,
     fallback_name: str = "imported-skill",
     slot_held: bool = False,
+    caller_id: str | None = None,
 ) -> ImportedSkillBundle:
     if not slot_held:
-        acquire_import_slot()
+        acquire_import_slot(caller_id=caller_id)
     return await run_in_held_import_slot(
-        lambda: _unpack_zip_stream_sync(stream, fallback_name=fallback_name)
+        lambda: _unpack_zip_stream_sync(stream, fallback_name=fallback_name),
+        caller_id=caller_id,
     )
 
 
 async def import_from_zip(
-    raw_bytes: bytes, *, fallback_name: str = "imported-skill"
+    raw_bytes: bytes,
+    *,
+    fallback_name: str = "imported-skill",
+    caller_id: str | None = None,
 ) -> ImportedSkillBundle:
     return await import_from_zip_stream(
-        io.BytesIO(raw_bytes), fallback_name=fallback_name
+        io.BytesIO(raw_bytes), fallback_name=fallback_name, caller_id=caller_id
     )
 
 
@@ -600,9 +710,11 @@ async def import_from_folder(
     *,
     fallback_name: str = "imported-skill",
     slot_held: bool = False,
+    caller_id: str | None = None,
 ) -> ImportedSkillBundle:
     if not slot_held:
-        acquire_import_slot()
+        acquire_import_slot(caller_id=caller_id)
     return await run_in_held_import_slot(
-        lambda: extract_folder_upload(entries, fallback_name=fallback_name)
+        lambda: extract_folder_upload(entries, fallback_name=fallback_name),
+        caller_id=caller_id,
     )

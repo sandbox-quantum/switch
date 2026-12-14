@@ -49,9 +49,9 @@ from switch_core.skill_validation import (
     compute_skill_bundle_sha256,
     extract_frontmatter_description,
     extract_frontmatter_name,
+    get_skill_delivery_warning_cached,
     is_executable_skill_file,
     render_skill_markdown,
-    render_skill_markdown_cached,
     validate_skill_content,
     validate_skill_description,
     validate_skill_files,
@@ -279,7 +279,9 @@ class SkillUpdateRequest(BaseModel):
     @field_validator("content")
     @classmethod
     def _content_ok(cls, v: str | None) -> str | None:
-        return None if v is None else validate_skill_content(v)
+        # Lowered max_skill_bytes is enforced in update_skill only when content
+        # actually changes so title/description edits on over-limit skills succeed.
+        return None if v is None else validate_skill_content(v, max_bytes=sys.maxsize)
 
     @field_validator("files")
     @classmethod
@@ -291,20 +293,12 @@ class SkillUpdateRequest(BaseModel):
         )
 
 
-_DELIVERY_WARNING_TEXT = (
-    "This skill's SKILL.md header has invalid YAML and is skipped at delivery. "
-    "Fix the header and save to restore delivery."
-)
-
-
-def _delivery_warning_for(skill: Skill, content: str | None) -> str | None:
+async def _delivery_warning_for(skill: Skill, content: str | None) -> str | None:
     if content is None:
         return None
-    try:
-        render_skill_markdown_cached(skill.slug, skill.description, content)
-    except Exception:
-        return _DELIVERY_WARNING_TEXT
-    return None
+    return await asyncio.to_thread(
+        get_skill_delivery_warning_cached, skill.slug, skill.description, content
+    )
 
 
 def _to_summary(
@@ -391,7 +385,7 @@ def _reimport_preview_sha256(
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
-def _to_detail(
+async def _to_detail(
     bundle: SkillBundle,
     *,
     owner_name: str | None,
@@ -411,7 +405,7 @@ def _to_detail(
         file_count=bundle.file_count,
         source_kind=skill.source_kind,
         imported_at=str(skill.imported_at) if skill.imported_at is not None else None,
-        delivery_warning=_delivery_warning_for(skill, bundle.content),
+        delivery_warning=await _delivery_warning_for(skill, bundle.content),
         created_at=str(skill.created_at),
         updated_at=str(skill.updated_at),
         content=bundle.content,
@@ -582,6 +576,8 @@ async def _read_upload_to_spool(
 
 async def _parse_import_request(
     request: Request,
+    *,
+    caller_id: str | None = None,
 ) -> tuple[ImportedSkillBundle, dict[str, Any]]:
     """Parse multipart (zip or folder) import payload, acquiring an import slot
     before reading upload bytes into memory."""
@@ -593,13 +589,24 @@ async def _parse_import_request(
         )
 
     try:
-        acquire_import_slot()
+        acquire_import_slot(caller_id=caller_id)
     except SkillImportError as exc:
         _raise_import_error(exc)
 
     handed_off = False
     try:
-        form = await request.form()
+        try:
+            form = await request.form()
+        except Exception as exc:
+            # Catch python_multipart.exceptions.MultipartParseError and malformed
+            # boundary / header ValueErrors as 400 rather than 500.
+            exc_name = type(exc).__name__
+            if isinstance(exc, ValueError) or "Multipart" in exc_name:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Invalid multipart upload.",
+                ) from exc
+            raise
         raw_locally_skipped = form.get("locally_skipped")
         locally_skipped: list[SkillImportSkippedFile] = []
         if isinstance(raw_locally_skipped, str) and raw_locally_skipped.strip():
@@ -650,7 +657,7 @@ async def _parse_import_request(
                 fname = (zip_item.filename or "imported-skill").rsplit(".", 1)[0]
                 handed_off = True
                 bundle = await import_from_zip_stream(
-                    spool, fallback_name=fname, slot_held=True
+                    spool, fallback_name=fname, slot_held=True, caller_id=caller_id
                 )
             except SkillImportError as exc:
                 _raise_import_error(exc)
@@ -686,7 +693,10 @@ async def _parse_import_request(
                 )
                 handed_off = True
                 bundle = await import_from_folder(
-                    entries, fallback_name=folder_name, slot_held=True
+                    entries,
+                    fallback_name=folder_name,
+                    slot_held=True,
+                    caller_id=caller_id,
                 )
             except SkillImportError as exc:
                 _raise_import_error(exc)
@@ -698,7 +708,7 @@ async def _parse_import_request(
         )
     finally:
         if not handed_off:
-            release_import_slot()
+            release_import_slot(caller_id=caller_id)
 
 
 async def _find_available_slug(
@@ -747,7 +757,7 @@ async def import_skill(
     session: Annotated[AsyncSession, Depends(get_session)],
     store: Annotated[SkillStore, Depends(get_skill_store)],
 ) -> JSONResponse:
-    bundle, opts = await _parse_import_request(request)
+    bundle, opts = await _parse_import_request(request, caller_id=user.id)
 
     explicit_slug = opts.get("slug")
     if explicit_slug:
@@ -874,7 +884,7 @@ async def import_skill(
                 detail="This skill is being updated by another request. Try again.",
             ) from exc
         raise
-    detail = _to_detail(created, owner_name=owner_name, attached_agents=[])
+    detail = await _to_detail(created, owner_name=owner_name, attached_agents=[])
     return JSONResponse(status_code=201, content=detail.model_dump())
 
 
@@ -890,7 +900,7 @@ async def reimport_skill(
     existing_bundle = await _require_owned_bundle(session, store, skill_id, user)
     await session.commit()
 
-    imported, opts = await _parse_import_request(request)
+    imported, opts = await _parse_import_request(request, caller_id=user.id)
     confirm = _parse_bool_flag(opts.get("confirm"))
 
     if not confirm:
@@ -1081,7 +1091,7 @@ async def reimport_skill(
         raise
     _nudge_after_commit(revisions)
 
-    detail = _to_detail(
+    detail = await _to_detail(
         updated, owner_name=user.name, attached_agents=agents, skill_support=support
     )
     result = SkillReimportResultResponse(
@@ -1104,15 +1114,18 @@ async def list_skills(
     counts = await store.attached_agent_counts(session, ids)
     file_counts = await store.file_counts(session, ids)
     contents = await store.main_contents(session, ids)
+    warnings = await asyncio.gather(
+        *(_delivery_warning_for(s, contents.get(s.id)) for s in skills)
+    )
     return [
         _to_summary(
             s,
             owner_name=user.name,
             attached_agents_count=counts.get(s.id, 0),
             file_count=file_counts.get(s.id, 1),
-            delivery_warning=_delivery_warning_for(s, contents.get(s.id)),
+            delivery_warning=w,
         )
-        for s in skills
+        for s, w in zip(skills, warnings, strict=True)
     ]
 
 
@@ -1178,7 +1191,7 @@ async def create_skill(
                 detail="This skill is being updated by another request. Try again.",
             ) from exc
         raise
-    return _to_detail(created, owner_name=user.name, attached_agents=[])
+    return await _to_detail(created, owner_name=user.name, attached_agents=[])
 
 
 @router.get("/skills/{skill_id}", response_model=SkillDetail)
@@ -1193,7 +1206,7 @@ async def get_skill(
     owner = await user_store.get(session, bundle.skill.owner_id)
     agents = await store.list_skill_agents(session, bundle.skill.id)
     support = await _controller_skill_support(session, [a.id for a in agents])
-    return _to_detail(
+    return await _to_detail(
         bundle,
         owner_name=owner.name if owner else None,
         attached_agents=agents,
@@ -1236,10 +1249,13 @@ async def update_skill(
         next_desc = effective_desc if effective_desc is not None else skill.description
 
         raw_content = body.content if body.content is not None else bundle.content
+        content_body_changed = (
+            body.content is not None and body.content != bundle.content
+        )
         content_changed = (
-            body.content is not None
-            or effective_slug is not None
-            or effective_desc is not None
+            content_body_changed
+            or (effective_slug is not None and effective_slug != skill.slug)
+            or (effective_desc is not None and effective_desc != skill.description)
         )
         try:
             next_content = (
@@ -1264,9 +1280,9 @@ async def update_skill(
                     allowed_existing_paths=set(bundle.files.keys()),
                     unchanged_existing_files=bundle.files,
                 )
-            if content_changed:
+            if content_body_changed:
                 validate_skill_content(next_content)
-            if content_changed or files_changed:
+            if content_body_changed or files_changed:
                 validate_skill_total_bytes(next_content, next_files)
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -1287,7 +1303,7 @@ async def update_skill(
             agents = await store.list_skill_agents(session, skill.id)
             support = await _controller_skill_support(session, [a.id for a in agents])
             await session.commit()
-            return _to_detail(
+            return await _to_detail(
                 bundle,
                 owner_name=user.name,
                 attached_agents=agents,
@@ -1358,7 +1374,7 @@ async def update_skill(
         raise
     _nudge_after_commit(revisions)
     support = await _controller_skill_support(session, [a.id for a in agents])
-    return _to_detail(
+    return await _to_detail(
         updated, owner_name=user.name, attached_agents=agents, skill_support=support
     )
 
@@ -1411,15 +1427,18 @@ async def list_agent_skills(
     counts = await store.attached_agent_counts(session, ids)
     file_counts = await store.file_counts(session, ids)
     contents = await store.main_contents(session, ids)
+    warnings = await asyncio.gather(
+        *(_delivery_warning_for(s, contents.get(s.id)) for s in skills)
+    )
     return [
         _to_summary(
             s,
             owner_name=user.name if s.owner_id == user.id else None,
             attached_agents_count=counts.get(s.id, 0),
             file_count=file_counts.get(s.id, 1),
-            delivery_warning=_delivery_warning_for(s, contents.get(s.id)),
+            delivery_warning=w,
         )
-        for s in skills
+        for s, w in zip(skills, warnings, strict=True)
     ]
 
 

@@ -49,7 +49,10 @@ function isPotentialMainSkillMd(rel: string): boolean {
   return parts.length === 2 && parts[1] === 'skill.md';
 }
 
-export async function readRegularFileNoFollow(filePath: string): Promise<Buffer> {
+export async function readRegularFileNoFollow(
+  filePath: string,
+  opts?: { maxBytes?: number; tooLargeMessage?: string }
+): Promise<Buffer> {
   const flags = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0);
   const fh = await open(filePath, flags);
   try {
@@ -57,7 +60,14 @@ export async function readRegularFileNoFollow(filePath: string): Promise<Buffer>
     if (!st.isFile()) {
       throw new Error('Not a regular file.');
     }
-    return await fh.readFile();
+    if (opts?.maxBytes !== undefined && st.size > opts.maxBytes) {
+      throw new Error(opts.tooLargeMessage ?? 'File is too large.');
+    }
+    const buf = await fh.readFile();
+    if (opts?.maxBytes !== undefined && buf.length > opts.maxBytes) {
+      throw new Error(opts.tooLargeMessage ?? 'File is too large.');
+    }
+    return buf;
   } finally {
     await fh.close();
   }

@@ -42,7 +42,7 @@ export function isSafeSkillFilePath(relPath: string): boolean {
     relPath.includes('\\') ||
     relPath.includes('\0') ||
     relPath.includes(':') ||
-    /[\p{Cc}\p{Cf}\u007f]/u.test(relPath) ||
+    /[\p{Cc}\p{Cf}\u007f\u00a0\u2028\u2029\u3164]/u.test(relPath) ||
     isAbsolute(relPath)
   ) {
     return false;
