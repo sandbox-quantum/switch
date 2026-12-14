@@ -105,7 +105,7 @@ export function AttachSkillModal({ serverId, workspaceId, skill, onSuccess, onCl
   return (
     <ModalLayout
       header={
-        <DialogHeader showCloseButton={!busy}>
+        <DialogHeader showCloseButton={!busy} className="flex-col items-start gap-1 text-left">
           <DialogTitle>Attach &quot;{skill.title}&quot;</DialogTitle>
           <DialogDescription>
             By {ownerAndUpdated(skill, now)}
