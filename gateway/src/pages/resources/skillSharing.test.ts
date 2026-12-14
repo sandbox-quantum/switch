@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { SkillKept } from "../../data/api";
+import { ApiError, type SkillKept } from "../../data/api";
 import {
   attachBlock,
   duplicatedText,
+  isSkillGone,
   keptPageText,
   keptRowText,
   ownerAndUpdated,
@@ -98,6 +99,11 @@ describe("skill sharing words", () => {
         ],
       })?.text,
     ).toBe("has 2 skills, the most it can have");
+  });
+
+  it("doesn't take a missing agent for a skill that stopped being shared", () => {
+    expect(isSkillGone(new ApiError(404, "Skill not found", "Skill not found"))).toBe(true);
+    expect(isSkillGone(new ApiError(404, "Agent not found", "Agent not found"))).toBe(false);
   });
 
   it("names the agents that got a skill before it stopped being shared", () => {

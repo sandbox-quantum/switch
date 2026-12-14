@@ -225,4 +225,26 @@ describe("an agent's Skills section", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: "Detach" }));
     await waitFor(() => expect(calls.some((call) => call.method === "DELETE" && call.path === "/agents/a1/skills/k1")).toBe(true));
   });
+
+  it("says a skill stopped being shared while it sat in the picker, and stops offering it", async () => {
+    answer({
+      "GET /agents/a1/skills": [200, []],
+      // Offered when the picker loaded; private again by the time it is attached.
+      "GET /skills": [[200, [theirs()]], [200, []]],
+      "POST /agents/a1/skills/s1": [404, { detail: "Skill not found" }],
+    });
+    render(
+      <MemoryRouter>
+        <AgentSkillsSection agentId="a1" agentName="Scout" />
+      </MemoryRouter>,
+    );
+
+    fireEvent.mouseDown(await screen.findByRole("combobox", { name: "Skill to attach" }));
+    fireEvent.click(await screen.findByRole("option", { name: /^Release notes/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Attach skill" }));
+
+    await screen.findByText("This skill isn't available. Its owner may have stopped sharing it.");
+    expect(screen.queryByText("Skill not found")).toBeNull();
+    await screen.findByText(/^No skills to attach yet\./);
+  });
 });

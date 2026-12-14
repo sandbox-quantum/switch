@@ -102,7 +102,8 @@ function SkillRows({ rows, onImport }: { rows: SkillSummary[]; onImport?: () => 
   }
   return (
     <Stack spacing={1.5}>
-      <Stack direction="row" spacing={1}>
+      {/* The owner filter goes under the search: side by side, neither has room. */}
+      <Stack spacing={1}>
         <TextField
           size="small"
           value={query}
@@ -118,21 +119,20 @@ function SkillRows({ rows, onImport }: { rows: SkillSummary[]; onImport?: () => 
               ),
             },
           }}
-          sx={{ flex: 1, minWidth: 0 }}
+          fullWidth
         />
         <TextField
           select
           size="small"
           value={owner}
           onChange={(event) => setOwner(event.target.value)}
-          fullWidth={false}
+          fullWidth
           slotProps={{
             select: {
               displayEmpty: true,
               SelectDisplayProps: { "aria-label": "Owner", "aria-labelledby": undefined },
             },
           }}
-          sx={{ width: 140, flexShrink: 0 }}
         >
           <MenuItem value="">All owners</MenuItem>
           {owners.map((option) => (

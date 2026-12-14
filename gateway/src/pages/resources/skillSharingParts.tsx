@@ -7,7 +7,7 @@ import { agentPath } from "../../data/agentPaths";
 import type { SkillAttachedAgent, SkillSummary } from "../../data/api";
 import { absoluteTitle } from "../../theme/format";
 import { statusEdge, statusTone } from "../../theme/theme";
-import { SKILLS_PATH, agentsText, othersAgents, othersText, skillWhen } from "./skillSharing";
+import { SKILLS_PATH, SKILL_GONE_TEXT, agentsText, othersAgents, othersText, skillWhen } from "./skillSharing";
 
 /**
  * The pieces the skill screens share once skills can be shared: the chips,
@@ -135,7 +135,7 @@ export function SkillUnavailable() {
       <Button component={RouterLink} to={SKILLS_PATH} startIcon={<ArrowLeft size="1em" />} sx={{ alignSelf: "flex-start" }}>
         Back to skills
       </Button>
-      <Alert severity="info">This skill isn&apos;t available. Its owner may have stopped sharing it.</Alert>
+      <Alert severity="info">{SKILL_GONE_TEXT}</Alert>
     </Stack>
   );
 }

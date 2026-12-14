@@ -18,8 +18,14 @@ export interface SkillPageState {
   fromAgent?: { name: string; path: string };
 }
 
-/** The skill is no longer there for this viewer: deleted, or no longer shared. */
-export const isSkillGone = (err: unknown) => err instanceof ApiError && err.status === 404;
+/**
+ * The skill is no longer there for this viewer: deleted, or no longer shared.
+ * Attaching can also fail for an agent that is gone, which is not this.
+ */
+export const isSkillGone = (err: unknown) =>
+  err instanceof ApiError && err.status === 404 && err.detail !== "Agent not found";
+
+export const SKILL_GONE_TEXT = "This skill isn't available. Its owner may have stopped sharing it.";
 
 type Owned = { owner_name?: string | null; owner_in_workspace?: boolean };
 

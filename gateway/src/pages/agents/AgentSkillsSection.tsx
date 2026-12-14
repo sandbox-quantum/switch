@@ -28,9 +28,11 @@ import { statusEdge, statusTone } from "../../theme/theme";
 import { formatSkillApiError } from "../resources/skillFiles";
 import {
   SKILLS_PATH,
+  SKILL_GONE_TEXT,
   type SkillPageState,
   canEdit,
   duplicatedText,
+  isSkillGone,
   keptRowText,
   ownerAndUpdated,
   skillOwnerName,
@@ -103,10 +105,11 @@ export default function AgentSkillsSection({ agentId, agentName, managedAgent }:
 
   const requestSeqRef = useRef(0);
 
-  const refresh = useCallback(async () => {
+  /** Reload both lists. `notice` is what the reload leaves on screen: why it was needed. */
+  const refresh = useCallback(async (notice: string | null = null) => {
     const seq = ++requestSeqRef.current;
     setLoading(true);
-    setError(null);
+    setError(notice);
     try {
       const [agentSkills, usable] = await Promise.all([loadAgentSkills(agentId), loadSkills("all")]);
       if (seq !== requestSeqRef.current) return;
@@ -137,7 +140,13 @@ export default function AgentSkillsSection({ agentId, agentName, managedAgent }:
       setSelectedId("");
       await refresh();
     } catch (err) {
-      setError(formatSkillApiError(err, "Could not attach skill."));
+      if (isSkillGone(err)) {
+        // Made private or deleted since the picker loaded: it shouldn't be offered any more.
+        setSelectedId("");
+        await refresh(SKILL_GONE_TEXT);
+      } else {
+        setError(formatSkillApiError(err, "Could not attach skill."));
+      }
     } finally {
       setBusy(false);
     }
@@ -282,10 +291,11 @@ export default function AgentSkillsSection({ agentId, agentName, managedAgent }:
                   <Stack
                     key={skill.id}
                     data-agent-skill={kept ? "kept" : own ? "own" : "shared"}
-                    direction={kept ? { xs: "column", sm: "row" } : "row"}
-                    spacing={kept ? { xs: 1.25, sm: 2 } : 2}
+                    // Narrow, the actions go under the text, which keeps the row's width.
+                    direction={{ xs: "column", sm: "row" }}
+                    spacing={{ xs: 1.25, sm: 2 }}
                     sx={{
-                      alignItems: kept ? { xs: "stretch", sm: "center" } : "center",
+                      alignItems: { xs: "stretch", sm: "center" },
                       justifyContent: "space-between",
                       px: 2,
                       py: 1.25,
@@ -342,7 +352,11 @@ export default function AgentSkillsSection({ agentId, agentName, managedAgent }:
                     <Stack
                       direction={kept ? { xs: "column", sm: "row" } : "row"}
                       spacing={1}
-                      sx={{ flexShrink: 0, alignItems: kept ? { xs: "stretch", sm: "center" } : "center" }}
+                      sx={{
+                        flexShrink: 0,
+                        alignItems: kept ? { xs: "stretch", sm: "center" } : "center",
+                        justifyContent: "flex-end",
+                      }}
                     >
                       {kept && (
                         <Button

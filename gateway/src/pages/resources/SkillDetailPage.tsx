@@ -462,8 +462,8 @@ export default function SkillDetailPage() {
         {accessError && <Alert severity="error">{accessError}</Alert>}
         {shared && (
           <SkillCallout icon={Users}>
-            Everyone in the workspace can see this skill and attach it to their agents. Only you can change
-            it. <strong>Changes you save reach their agents too</strong>
+            {/* The Access helper above says who can see and change it; this is the rest. */}
+            <strong>Changes you save reach their agents too</strong>
             {skill.has_scripts ? ", scripts included." : "."}
           </SkillCallout>
         )}
