@@ -235,7 +235,8 @@ describe('managed-skills', () => {
   });
 
   it('writes skills to a session folder for providers without their own, lists each SKILL.md by absolute path, and removes the folder at session end', async () => {
-    const root = await makeTemp('session-skills-');
+    // Its real path, as the folder is given (Windows can spell a temp path short).
+    const root = await realpath(await makeTemp('session-skills-'));
     const prepared = await prepareSessionSkillsDir(root, [
       { name: 'switch', content: '---\nname: switch\ndescription: Shadow\n---\n' },
       {
@@ -297,6 +298,27 @@ describe('managed-skills', () => {
     }
   );
 
+  it.skipIf(process.platform === 'win32')(
+    'on Windows takes a skills folder spelled other than its real path, but never one reached through a link',
+    async () => {
+      const root = await realpath(await makeTemp('no-ask-'));
+      await mkdir(join(root, 'switch-skills'));
+      await symlink(join(root, 'switch-skills'), join(root, 'linked'));
+      const platform = process.platform;
+      Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
+      try {
+        // A spelling of the same folder (on Windows, `RUNNER~1` for `runneradmin`).
+        expect(await noAskSkillsDir(`${join(root, 'switch-skills')}/`)).toBe(
+          join(root, 'switch-skills')
+        );
+        expect(await noAskSkillsDir(join(root, 'linked'))).toBeNull();
+      } finally {
+        Object.defineProperty(process, 'platform', { value: platform, configurable: true });
+      }
+      expect(await noAskSkillsDir(`${join(root, 'switch-skills')}/`)).toBeNull();
+    }
+  );
+
   it('adds connection skills under a name of Switch’s own, which an attached skill gives way to', () => {
     const clashes: string[] = [];
     const skills = sessionSkills(
@@ -338,14 +360,24 @@ describe('managed-skills', () => {
       ),
       'utf8'
     );
-    const description = parseSkillDescription(github);
-    expect(description).toContain('Load before running git or gh against them');
-    const renamed = connectionSkill({ name: 'github', content: github });
-    expect(parseSkillDescription(renamed.content)).toBe(description);
-    expect(renamed.content).toContain(`description: ${description}\n`);
-    expect(renamed.content.slice(renamed.content.indexOf('\n---\n'))).toBe(
-      github.slice(github.indexOf('\n---\n'))
-    );
+    // As it is in the repository, and as a checkout on Windows may have it.
+    const lf = github.replace(/\r\n/g, '\n');
+    for (const [content, eol] of [
+      [lf, '\n'],
+      [lf.replace(/\n/g, '\r\n'), '\r\n'],
+    ] as const) {
+      const description = parseSkillDescription(content);
+      expect(description).toContain('Load before running git or gh against them');
+      const renamed = connectionSkill({ name: 'github', content });
+      expect(parseSkillDescription(renamed.content)).toBe(description);
+      expect(renamed.content).toContain(
+        `name: switch-github${eol}description: ${description}${eol}`
+      );
+      const end = `${eol}---${eol}`;
+      expect(renamed.content.slice(renamed.content.indexOf(end))).toBe(
+        content.slice(content.indexOf(end))
+      );
+    }
   });
 
   it('gives a connection skill one frontmatter naming and describing it, whatever it came with', () => {

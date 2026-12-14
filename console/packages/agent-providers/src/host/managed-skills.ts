@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { chmod, lstat, mkdir, readdir, realpath, rm } from 'node:fs/promises';
-import { dirname, isAbsolute, join, posix } from 'node:path';
+import { dirname, isAbsolute, join, parse, posix, relative, sep } from 'node:path';
 import { Document, isMap, parseDocument } from 'yaml';
 import { z } from 'zod';
 import { dirMode, fileMode } from './host-permissions';
@@ -74,18 +74,24 @@ const FRONTMATTER = /^\uFEFF?---\r?\n([\s\S]*?)(?:\r?\n)?---[ \t]*(?:\r?\n|$)/;
  * skill is still listed by what it is for.
  */
 function withSkillName(content: string, name: string, service: string): string {
+  // Written with the line endings the file has (a checkout on Windows may
+  // have turned them into CRLF).
+  const eol = content.includes('\r\n') ? '\r\n' : '\n';
   const match = content.match(FRONTMATTER);
-  const body = match ? content.slice(match[0].length) : `\n${content.replace(/^\uFEFF/, '')}`;
+  const body = match ? content.slice(match[0].length) : `${eol}${content.replace(/^\uFEFF/, '')}`;
   const frontmatter = match ? parseDocument(match[1]!) : null;
-  if (frontmatter && !frontmatter.errors.length && isMap(frontmatter.contents)) {
-    frontmatter.set('name', name);
-    return `---\n${frontmatter.toString({ lineWidth: 0 }).trimEnd()}\n---\n${body}`;
-  }
-  const description =
-    (match && descriptionLine(match[1]!)) ||
-    `How to use the ${service} connection granted to this agent. Read before acting on ${service}.`;
-  const document = new Document({ name, description });
-  return `---\n${document.toString({ lineWidth: 0 }).trimEnd()}\n---\n${body}`;
+  const usable = frontmatter && !frontmatter.errors.length && isMap(frontmatter.contents);
+  const document = usable
+    ? frontmatter
+    : new Document({
+        name,
+        description:
+          (match && descriptionLine(match[1]!)) ||
+          `How to use the ${service} connection granted to this agent. Read before acting on ${service}.`,
+      });
+  document.set('name', name);
+  const yaml = document.toString({ lineWidth: 0 }).trimEnd().replace(/\r?\n/g, eol);
+  return `---${eol}${yaml}${eol}---${eol}${body}`;
 }
 
 /** The `description:` line of frontmatter that isn't YAML as a whole, read on its own; '' when there is none. */
@@ -331,12 +337,25 @@ export async function removeSessionSkillsDir(root: string): Promise<void> {
 
 /**
  * The skills folder an adapter lets the agent read without asking: the one
- * `prepareSessionSkillsDir` gave, only while it is still a real path (nothing
- * along it a link), or null.
+ * `prepareSessionSkillsDir` gave, only while nothing along it is a link, as
+ * its real path (the form the agent's paths are checked in, `pathScope`), or
+ * null. On Windows a path can also differ from its real one by spelling
+ * alone (`RUNNER~1` for `runneradmin`), so there each part is looked at.
  */
 export async function noAskSkillsDir(dir: string | undefined): Promise<string | null> {
-  if (!dir) return null;
-  return (await realpath(dir).catch(() => null)) === dir ? dir : null;
+  if (!dir || !isAbsolute(dir)) return null;
+  const real = await realpath(dir).catch(() => null);
+  if (real === null) return null;
+  if (real === dir) return dir;
+  if (process.platform !== 'win32') return null;
+  const { root } = parse(dir);
+  let current = root;
+  for (const part of relative(root, dir).split(sep).filter(Boolean)) {
+    current = join(current, part);
+    const found = await lstat(current).catch(() => null);
+    if (!found?.isDirectory() || found.isSymbolicLink()) return null;
+  }
+  return real;
 }
 
 /**
