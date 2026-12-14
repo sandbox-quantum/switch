@@ -12,8 +12,9 @@ from switch_core.bridges.agent.operations.callctx import (
     set_call_context,
 )
 from switch_core.bridges.agent.operations.rule_links import suggest_agent_rule
-from switch_core.db.models import Room, RoomGroup
+from switch_core.db.models import Agent, Room, RoomGroup, User
 from switch_core.deeplinks import parse_console_link
+from tests.switch_core.bridges.agent.operations.conftest import _make_agent
 
 
 async def _suggest(env: dict[str, Any], **kwargs: Any) -> dict[str, Any]:
@@ -124,3 +125,29 @@ async def test_a_room_that_does_not_exist_is_refused(env: dict[str, Any]) -> Non
             user_names=["sam"],
             room_ids=["nope"],
         )
+
+
+async def test_another_agent_needs_can_manage_agents_and_same_owner(
+    env: dict[str, Any],
+) -> None:
+    bob = await _agent_id(env, "claude-code.bob")
+    with pytest.raises(PermissionError, match="not allowed to manage agents"):
+        await _suggest(env, agent_name="claude-code.bob", user_names=["sam"])
+
+    async with env["session_factory"]() as session:
+        caller = await session.get(Agent, env["agent_id"])
+        assert caller is not None
+        caller.can_manage_agents = True
+        other_user = User(name="carol", email="carol@example.com", role="member")
+        session.add(other_user)
+        await session.flush()
+        await _make_agent(session, "claude-code.carol", other_user.id, other_user.id)
+        await session.commit()
+
+    out = await _suggest(env, agent_name="claude-code.bob", user_names=["sam"])
+    assert out["agent_id"] == bob
+
+    with pytest.raises(
+        ValueError, match="Your owner has no agent named 'claude-code.carol'"
+    ):
+        await _suggest(env, agent_name="claude-code.carol", user_names=["sam"])

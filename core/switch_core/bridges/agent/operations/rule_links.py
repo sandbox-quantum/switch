@@ -13,6 +13,7 @@ rule to the ones the agent has; neither replaces them.
 
 from __future__ import annotations
 
+import contextlib
 from dataclasses import dataclass
 from typing import Any
 
@@ -31,9 +32,10 @@ from switch_core.bridges.agent.operations.context import (
 )
 from switch_core.bridges.agent.operations.registry import operation
 from switch_core.bridges.agent.registration_bootstrap import is_bootstrap_owner
-from switch_core.db.models import ExternalUser, TenantMember, User
-from switch_core.db.stores.room_group_store import group_path
+from switch_core.db.models import Agent, ExternalUser, TenantMember, User
+from switch_core.db.stores.room_group_store import group_path, resolve_group_reference
 from switch_core.deeplinks import ConsoleLink, agent_rule_link
+from switch_core.tenant_context import current_tenant_id, tenant_scope
 
 
 @dataclass(frozen=True)
@@ -80,6 +82,11 @@ def _unique(values: list[str] | None) -> list[str]:
     return list(dict.fromkeys(values or []))
 
 
+def _in_tenant(row: Any, tenant_id: str | None) -> bool:
+    row_tenant = getattr(row, "tenant_id", None)
+    return tenant_id is None or row_tenant is None or row_tenant == tenant_id
+
+
 async def _resolve(
     agent_name: str,
     agent_names: list[str] | None,
@@ -90,23 +97,42 @@ async def _resolve(
     protocol = get_protocol()
     allowed = _unique(agent_names)
     async with protocol.session_factory() as session:
+        tenant_id = current_tenant_id()
+        if tenant_id is None:
+            caller = await protocol.agent_store.get(session, get_agent_id())
+            if caller is not None:
+                tenant_id = caller.tenant_id
+        matched_agents = await protocol.agent_store.get_by_names(
+            session, _unique([agent_name, *allowed])
+        )
         found = {
             agent.name: agent.id
-            for agent in await protocol.agent_store.get_by_names(
-                session, _unique([agent_name, *allowed])
-            )
+            for agent in matched_agents
+            if _in_tenant(agent, tenant_id)
         }
+        if agent_name not in found:
+            for agent in matched_agents:
+                if agent.name == agent_name:
+                    found[agent.name] = agent.id
+                    break
         rooms = {
-            room_id: await protocol.room_store.get(session, room_id)
+            room_id: (
+                room
+                if (room := await protocol.room_store.get(session, room_id)) is not None
+                and _in_tenant(room, tenant_id)
+                else None
+            )
             for room_id in _unique(room_ids)
         }
+        raw_groups = await protocol.room_group_store.get_all(session)
         all_groups = {
-            group.id: group
-            for group in await protocol.room_group_store.get_all(session)
+            group.id: group for group in raw_groups if _in_tenant(group, tenant_id)
         }
         group_ids = _unique(
             [
-                await protocol.room_group_store.resolve(session, group)
+                resolve_group_reference(list(all_groups.values()), group)
+                if len(all_groups) != len(raw_groups)
+                else await protocol.room_group_store.resolve(session, group)
                 for group in room_groups or []
             ]
         )
@@ -136,6 +162,44 @@ async def _resolve(
             for group_id in group_ids
         ],
     )
+
+
+async def _rule_target(
+    caller_id: str, agent_name: str, agent_id: str
+) -> tuple[User, Agent]:
+    protocol = get_protocol()
+    if agent_id == caller_id:
+        owner = await owner_of(protocol, caller_id)
+        tenant_id = current_tenant_id()
+    else:
+        caller_tenant = current_tenant_id()
+        if caller_tenant is None:
+            async with protocol.session_factory() as session:
+                caller = await protocol.agent_store.get(session, caller_id)
+            if caller is not None:
+                caller_tenant = caller.tenant_id
+        scope = (
+            tenant_scope(caller_tenant)
+            if current_tenant_id() is None and caller_tenant is not None
+            else contextlib.nullcontext()
+        )
+        with scope:
+            permitted = await permitted_to_manage()
+        owner = (
+            await owner_of(protocol, caller_id)
+            if permitted is None
+            else permitted.owner
+        )
+        tenant_id = getattr(permitted, "tenant_id", None) or caller_tenant
+    async with protocol.session_factory() as session:
+        agent = await protocol.agent_store.get(session, agent_id)
+        if tenant_id is None:
+            caller = await protocol.agent_store.get(session, caller_id)
+            if caller is not None:
+                tenant_id = caller.tenant_id
+    if agent is None or agent.owner_id != owner.id or not _in_tenant(agent, tenant_id):
+        raise ValueError(f"Your owner has no agent named {agent_name!r}.")
+    return owner, agent
 
 
 def _bare(username: str) -> str:
@@ -295,14 +359,7 @@ async def request_agent_rule(
     protocol = get_protocol()
     room_id = await require_connected_room()
     rule = await _resolve(agent_name, agent_names, anyone, room_ids, room_groups)
-    if rule.agent.id == caller_id:
-        owner = await owner_of(protocol, caller_id)
-    else:
-        owner = (await permitted_to_manage()).owner
-    async with protocol.session_factory() as session:
-        agent = await protocol.agent_store.get(session, rule.agent.id)
-    if agent is None or agent.owner_id != owner.id:
-        raise ValueError(f"Your owner has no agent named {agent_name!r}.")
+    owner, agent = await _rule_target(caller_id, agent_name, rule.agent.id)
     if parse_policy(agent.addressing_policy).is_open():
         raise ValueError(
             f"Anyone in {agent.name}'s rooms can already talk to it, so a rule "
@@ -373,7 +430,8 @@ async def suggest_agent_rule(
         Usernames are not checked here: the settings page says so when it
         knows none, or several, by that name.
     """
-    get_agent_id()
+    caller_id = get_agent_id()
     rule = await _resolve(agent_name, agent_names, anyone, room_ids, room_groups)
+    await _rule_target(caller_id, agent_name, rule.agent.id)
     link = rule.link(users=[], usernames=_unique(user_names))
     return {"link": link.switchdash_url, "agent_id": rule.agent.id}

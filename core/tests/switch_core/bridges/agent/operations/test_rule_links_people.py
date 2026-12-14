@@ -18,6 +18,7 @@ from switch_core.bridges.agent.operations.rule_links import (
     _Named,
     _people,
     request_agent_rule,
+    suggest_agent_rule,
 )
 from switch_core.bridges.agent.protocol.agent_detail import addressing_policy_for
 from switch_core.db.models import Agent, ExternalUser, Room, TenantMember, User
@@ -324,3 +325,126 @@ async def test_request_agent_rule_rejects_cross_tenant_external_user_and_accepts
         assert len(held_calls) == 1
         assert held_calls[0]["rule"].users == ["ext-a"]
         assert held_calls[0]["who"] == ["local_user_a"]
+
+
+@pytest.mark.asyncio
+async def test_suggest_agent_rule_requires_permission_and_ownership(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    owner_a = User(id="owner-a", name="ada", email="ada@example.invalid", role="user")
+    owner_b = User(id="owner-b", name="bob", email="bob@example.invalid", role="user")
+    membership_a = TenantMember(tenant_id="tenant-a", user_id="owner-a", role="member")
+    membership_b = TenantMember(tenant_id="tenant-a", user_id="owner-b", role="member")
+
+    caller = Agent(
+        id="agent-caller",
+        tenant_id="tenant-a",
+        name="my_agent",
+        description="desc",
+        agent_type="always_on",
+        connector_type="claude_code",
+        integration_profile={"connection_model": "always_on"},
+        client_id="client-caller",
+        api_key_id="key-caller",
+        owner_id="owner-a",
+        can_manage_agents=False,
+    )
+    sibling = Agent(
+        id="agent-sibling",
+        tenant_id="tenant-a",
+        name="sibling_agent",
+        description="desc",
+        agent_type="always_on",
+        connector_type="claude_code",
+        integration_profile={"connection_model": "always_on"},
+        client_id="client-sibling",
+        api_key_id="key-sibling",
+        owner_id="owner-a",
+    )
+    stranger = Agent(
+        id="agent-stranger",
+        tenant_id="tenant-a",
+        name="stranger_agent",
+        description="desc",
+        agent_type="always_on",
+        connector_type="claude_code",
+        integration_profile={"connection_model": "always_on"},
+        client_id="client-stranger",
+        api_key_id="key-stranger",
+        owner_id="owner-b",
+    )
+    cross_tenant = Agent(
+        id="agent-cross-tenant",
+        tenant_id="tenant-b",
+        name="cross_tenant_agent",
+        description="desc",
+        agent_type="always_on",
+        connector_type="claude_code",
+        integration_profile={"connection_model": "always_on"},
+        client_id="client-cross-tenant",
+        api_key_id="key-cross-tenant",
+        owner_id="owner-a",
+    )
+    other_room = Room(
+        id="room-b",
+        tenant_id="tenant-b",
+        transport_room_id="!b:test",
+        name="room-b",
+        description="",
+    )
+
+    _install_protocol(
+        monkeypatch,
+        users=[owner_a, owner_b],
+        memberships=[membership_a, membership_b],
+        external_users=[],
+        agents=[caller, sibling, stranger, cross_tenant],
+        rooms={"room-b": other_room},
+    )
+
+    with call_context(
+        CallContext(agent_id="agent-caller", session_key="conn-1", session=None)
+    ):
+        own_out = await suggest_agent_rule(agent_name="my_agent", user_names=["sam"])
+        assert own_out == {
+            "agent_id": "agent-caller",
+            "link": "switchdash://open/agent-rule/agent-caller?allow_username=sam",
+        }
+
+        with pytest.raises(PermissionError, match="not allowed to manage agents"):
+            await suggest_agent_rule(agent_name="sibling_agent", user_names=["sam"])
+
+        with pytest.raises(PermissionError, match="not allowed to manage agents"):
+            await suggest_agent_rule(agent_name="stranger_agent", user_names=["sam"])
+
+        caller.can_manage_agents = True
+
+        sibling_out = await suggest_agent_rule(
+            agent_name="sibling_agent", user_names=["sam"]
+        )
+        assert sibling_out == {
+            "agent_id": "agent-sibling",
+            "link": "switchdash://open/agent-rule/agent-sibling?allow_username=sam",
+        }
+
+        with pytest.raises(
+            ValueError, match="Your owner has no agent named 'stranger_agent'"
+        ):
+            await suggest_agent_rule(agent_name="stranger_agent", user_names=["sam"])
+
+        with pytest.raises(
+            ValueError, match="Your owner has no agent named 'cross_tenant_agent'"
+        ):
+            await suggest_agent_rule(
+                agent_name="cross_tenant_agent", user_names=["sam"]
+            )
+
+        with pytest.raises(ValueError, match="No agent is called cross_tenant_agent"):
+            await suggest_agent_rule(
+                agent_name="my_agent", agent_names=["cross_tenant_agent"]
+            )
+
+        with pytest.raises(ValueError, match="No room has the id room-b"):
+            await suggest_agent_rule(
+                agent_name="my_agent", user_names=["sam"], room_ids=["room-b"]
+            )
