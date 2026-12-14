@@ -2458,22 +2458,38 @@ export class SwitchClient {
   }
 
   /**
-   * Any agent-bridge request as the agent, answered with its status, detail,
-   * and raw error body (when present) whatever the status: for the checks that
-   * a client's mistake or missing grant is answered with the expected 4xx.
+   * Any agent-bridge request as the agent, answered with its status and body
+   * whatever the status: for the checks that a client's mistake is answered
+   * with a 4xx that says what was wrong.
    */
   async agentAttempt(
     agent: RegisteredAgent,
     method: 'GET' | 'POST',
     path: string,
     body: unknown
-  ): Promise<{ status: number; detail: string; body: unknown }> {
+  ): Promise<{ status: number; detail: string }> {
     try {
       await this.request(method, path, { token: agent.apiKey, body: body ?? undefined });
-      return { status: 200, detail: '', body: null };
+      return { status: 200, detail: '' };
     } catch (error) {
       if (!(error instanceof SwitchHttpError)) throw error;
-      return { status: error.status, detail: errorDetail(error.body), body: error.body };
+      return { status: error.status, detail: errorDetail(error.body) };
+    }
+  }
+
+  /** Like `agentAttempt`, also returning the raw response body text on error. */
+  async agentAttemptRaw(
+    agent: RegisteredAgent,
+    method: 'GET' | 'POST',
+    path: string,
+    body: unknown
+  ): Promise<{ status: number; detail: string; rawBody: string }> {
+    try {
+      await this.request(method, path, { token: agent.apiKey, body: body ?? undefined });
+      return { status: 200, detail: '', rawBody: '' };
+    } catch (error) {
+      if (!(error instanceof SwitchHttpError)) throw error;
+      return { status: error.status, detail: errorDetail(error.body), rawBody: error.body };
     }
   }
 

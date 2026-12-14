@@ -2,10 +2,13 @@ import { expect } from 'vitest';
 import { SwitchHttpError, errorDetail } from '../clients/switch-client.ts';
 import type { FastScenario } from './scenario.ts';
 
-function serviceErrorCode(body: unknown): string | null {
-  if (typeof body !== 'object' || body === null) return null;
-  const envelope = body as { error?: { code?: unknown } };
-  return typeof envelope.error?.code === 'string' ? envelope.error.code : null;
+function serviceErrorCode(rawBody: string): string | null {
+  try {
+    const parsed = JSON.parse(rawBody) as { error?: { code?: unknown } };
+    return typeof parsed?.error?.code === 'string' ? parsed.error.code : null;
+  } catch {
+    return null;
+  }
 }
 
 async function gatewayStatus(call: () => Promise<unknown>): Promise<[number, string]> {
@@ -51,7 +54,7 @@ export const serviceTokenAccess: FastScenario = {
 
     // Ungranted agent is refused a service token for known catalog services with 403 grant_missing.
     for (const service of ['github', 'linear', 'datadog']) {
-      const attempt = await switchClient.agentAttempt(
+      const attempt = await switchClient.agentAttemptRaw(
         target,
         'POST',
         `/agents/${encodeURIComponent(target.id)}/service-tokens/${encodeURIComponent(service)}`,
@@ -62,13 +65,13 @@ export const serviceTokenAccess: FastScenario = {
         `ungranted agent asking for ${service} token (${attempt.detail})`
       ).toBe(403);
       expect(
-        serviceErrorCode(attempt.body),
-        `ungranted agent asking for ${service} token should fail with grant_missing`
+        serviceErrorCode(attempt.rawBody),
+        `ungranted agent asking for ${service} token should fail with grant_missing (got: ${attempt.rawBody})`
       ).toBe('grant_missing');
     }
 
     // Unknown service is refused with 404.
-    const unknown = await switchClient.agentAttempt(
+    const unknown = await switchClient.agentAttemptRaw(
       target,
       'POST',
       `/agents/${encodeURIComponent(target.id)}/service-tokens/no-such-service`,
@@ -77,23 +80,23 @@ export const serviceTokenAccess: FastScenario = {
     expect(unknown.status, `unknown service (${unknown.detail})`).toBe(404);
 
     // Another agent cannot read target's grants or request tokens on target's path.
-    const otherGrants = await switchClient.agentAttempt(
+    const otherGrants = await switchClient.agentAttemptRaw(
       bystander,
       'GET',
       `/agents/${encodeURIComponent(target.id)}/service-grants`,
       null
     );
     expect(otherGrants.status, 'another agent reading service grants').toBe(403);
-    expect(serviceErrorCode(otherGrants.body)).toBe('forbidden');
+    expect(serviceErrorCode(otherGrants.rawBody)).toBe('forbidden');
 
-    const otherToken = await switchClient.agentAttempt(
+    const otherToken = await switchClient.agentAttemptRaw(
       bystander,
       'POST',
       `/agents/${encodeURIComponent(target.id)}/service-tokens/github`,
       null
     );
     expect(otherToken.status, 'another agent requesting a service token').toBe(403);
-    expect(serviceErrorCode(otherToken.body)).toBe('forbidden');
+    expect(serviceErrorCode(otherToken.rawBody)).toBe('forbidden');
 
     // Unauthenticated request to the token route is refused.
     const unauth = await switchClient.statusWithoutCredentials(
