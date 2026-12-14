@@ -123,6 +123,7 @@ from switch_core.config import SwitchConfig, deprecated_env_names
 from switch_core.connections.app_credentials import ConnectorApps
 from switch_core.connections.app_signals import ConnectorAppSignals
 from switch_core.connections.broker import ServiceBroker
+from switch_core.connections.custom import CustomConnectors
 from switch_core.connections.github_move import move_github_connections
 from switch_core.connections.loader import (
     CATALOG,
@@ -235,6 +236,7 @@ from switch_core.delivery.router import (
 )
 from switch_core.delivery.send_ceilings import SendCeilings
 from switch_core.delivery.send_limits import SendLimits
+from switch_core.feature_flags import CUSTOM_CONNECTORS
 from switch_core.gateway.app import create_gateway_app
 from switch_core.gateway.auth import hash_password
 from switch_core.gateway.cloud_controllers import revoke_machine_controller
@@ -1712,6 +1714,17 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
         http=service_http,
         registration=service_registration,
     )
+    # Each workspace's own connectors, beside the catalog's
+    # (`connections/custom.py`).
+    custom_connectors = None
+    if config.feature_flags[CUSTOM_CONNECTORS]:
+        custom_connectors = CustomConnectors(
+            session_factory=session_factory,
+            http=service_http,
+            registration=service_registration,
+        )
+        await custom_connectors.load_all()
+        service_broker.use_custom_connectors(custom_connectors)
     agent_bridge_app.state.service_broker = service_broker
     gateway_app.state.service_broker = service_broker
     # What suspending an agent or a person, or lifting it, sets going once it
@@ -1771,6 +1784,9 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
     identity_sessions = IdentitySessions(session_factory, authkit, config.keyring)
     gateway_app.state.identity_sessions = identity_sessions
     gateway_app.state.decision_client = decision_client
+    # A custom connector added, changed or removed, seen by every process.
+    if custom_connectors is not None:
+        custom_connectors.use_signals(signal_bus)
     # A connector app the operator saves or removes, put to work in every process.
     ConnectorAppSignals(
         apps=connector_apps,

@@ -306,6 +306,9 @@ export function GiveMachineLogin({
       outcome={(operationId) =>
         rpc.managedAgents.machineLoginOutcome({ serverId, machineId: machine.id, operationId })
       }
+      withdraw={() =>
+        rpc.managedAgents.removeMachineLogin({ serverId, machineId: machine.id, provider })
+      }
       failureText={failureText}
       sealing={sealing}
       onClose={onClose}

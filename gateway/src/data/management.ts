@@ -181,6 +181,12 @@ export interface Controller {
    * Cloud box that says so. Absent from servers older than box model logins.
    */
   model_logins?: boolean;
+  /**
+   * Its controller restarts itself when asked (run by Switch Console or as a
+   * service): false for one that says it runs by hand, null for one too old to
+   * say either way. Absent from older servers.
+   */
+  can_restart?: boolean | null;
 }
 
 export interface Definition {

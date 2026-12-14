@@ -155,6 +155,8 @@ export type NewAgentHost = {
   devicesError: unknown;
   providers: NewAgentProvider[] | undefined;
   providersError: unknown;
+  /** What a Switch Cloud card says of a provider kept off Switch Cloud (`offCloudTag`), else null. */
+  offCloud?: (providerId: string) => string | null;
   /** Names already taken where the agent is made. */
   takenNames: ReadonlySet<string>;
   /** What the app calls a computer that runs agents. */
@@ -634,6 +636,7 @@ export function NewAgentDialog({ host }: { host: NewAgentHost }) {
             loginOffered={host.loginOffered}
             loginInCard
             giveLogin={(id, onClose) => host.giveLogin(device, id, onClose)}
+            offCloud={host.offCloud}
             note={(id) => {
               const report = boxReport(id);
               const used =

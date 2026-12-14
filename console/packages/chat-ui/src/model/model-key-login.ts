@@ -79,7 +79,7 @@ export function modelKeyHint(provider: ModelProvider, endpoint = false): string 
     case 'openai':
       return endpoint
         ? 'An OpenAI API key, or the key of a service that speaks OpenAI’s API at the endpoint below.'
-        : 'An OpenAI API key, made in the OpenAI Platform (platform.openai.com).';
+        : 'An OpenAI API key, made at platform.openai.com.';
     case 'google':
       return 'A Gemini API key, made in Google AI Studio.';
     case 'openrouter':

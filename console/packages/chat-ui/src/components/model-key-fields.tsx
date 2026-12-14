@@ -68,6 +68,11 @@ const MODEL_PLACEHOLDERS: Partial<Record<ModelProvider, string>> = {
   'amazon-bedrock': 'eu.anthropic.claude-sonnet-5',
 };
 
+/** Whether the form asks for an endpoint for `provider`'s key: where the CLI takes one, and the provider's API can stand in. */
+function showsEndpoint(support: ModelKeySupport, provider: ModelProvider): boolean {
+  return support.baseUrl && takesBaseUrl(provider);
+}
+
 /** Which model provider the key is for, and what that provider's key is. */
 export function ModelKeyProvider({
   support,
@@ -107,7 +112,7 @@ export function ModelKeyProvider({
         </Select>
       </label>
       <p className="text-xs text-foreground-muted">
-        {modelKeyHint(draft.provider, support.baseUrl && takesBaseUrl(draft.provider))}
+        {modelKeyHint(draft.provider, showsEndpoint(support, draft.provider))}
       </p>
     </div>
   );
@@ -125,7 +130,7 @@ export function ModelKeyDetails({
   disabled: boolean;
   onChange: (draft: ModelKeyDraft) => void;
 }) {
-  const endpoint = support.baseUrl && takesBaseUrl(draft.provider);
+  const endpoint = showsEndpoint(support, draft.provider);
   const region = regionKind(draft.provider);
   return (
     <div className="flex flex-wrap gap-2">
