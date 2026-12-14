@@ -56,6 +56,16 @@ export function skillFolders(
         ],
       };
     }
+    case 'copilot':
+      // Copilot reads the person's own before COPILOT_SKILLS_DIRS, so a home
+      // copy wins there; the agent is told to use the Switch one.
+      return {
+        repo: repo('.github', '.agents', '.claude'),
+        home: [
+          { dir: join(env.COPILOT_HOME || join(home, '.copilot'), 'skills'), hidden: false },
+          { dir: agents, hidden: false },
+        ],
+      };
     case 'pi':
       return {
         repo: repo('.pi', '.agents'),

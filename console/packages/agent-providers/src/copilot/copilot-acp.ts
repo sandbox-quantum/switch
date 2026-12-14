@@ -51,7 +51,19 @@ export const copilotAcp: AcpProviderHooks = {
     approvals: true,
     userInput: false,
   },
-  launch: ({ binaryPath, env }) => ({ command: binaryPath, args: ['--acp', '--stdio'], env }),
+  launch: ({ binaryPath, env, skillsDir }) => ({
+    command: binaryPath,
+    args: ['--acp', '--stdio'],
+    // Copilot loads skills from the folders COPILOT_SKILLS_DIRS adds, after
+    // the repository's and the person's own (first found wins).
+    env: skillsDir
+      ? {
+          ...env,
+          COPILOT_SKILLS_DIRS: [env.COPILOT_SKILLS_DIRS, skillsDir].filter(Boolean).join(','),
+        }
+      : env,
+  }),
+  nativeSkillsDir: true,
   loginCommand: COPILOT_LOGIN,
   deviceLoginCommand: `${COPILOT_LOGIN} --device-code`,
   // The variables `copilot help environment` lists for signing in and for a

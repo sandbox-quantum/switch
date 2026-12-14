@@ -456,3 +456,15 @@ it('shows the task tool as a subagent, through to its result', async () => {
     item: { id: 'call_8', type: 'subagent', status: 'completed' },
   });
 });
+
+it('points Copilot at the session skills folder beside any the machine names', async () => {
+  const launch = (env: Record<string, string>) =>
+    copilotAcp.launch({ binaryPath: 'copilot', cwd: home, env, skillsDir: '/session/skills' });
+  expect((await launch({ PATH: '/bin' })).env).toEqual({
+    PATH: '/bin',
+    COPILOT_SKILLS_DIRS: '/session/skills',
+  });
+  expect((await launch({ COPILOT_SKILLS_DIRS: '/team/skills' })).env.COPILOT_SKILLS_DIRS).toBe(
+    '/team/skills,/session/skills'
+  );
+});
