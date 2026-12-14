@@ -42,7 +42,7 @@ export function readPushKey(fd: number = PUSH_KEY_FD): Buffer | null {
 
 /** What the launcher sends with a ticket. */
 export function ticketMac(key: Buffer, ticket: string): string {
-  return createHmac('sha256', key).update(`switch-hub-ticket:${ticket}`).digest('hex');
+  return createHmac('sha256', key).update(`switch-hub-ticket-push:${ticket}`).digest('hex');
 }
 
 /** What the host answers a verified ticket with: its confirmation that it holds this launch's key. */

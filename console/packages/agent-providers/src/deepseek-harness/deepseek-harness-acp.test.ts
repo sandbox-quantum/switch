@@ -273,11 +273,25 @@ it('launches along a model provider route given through Switch, before the gate'
 
 it("refuses auto-accept-edits where the agent's directory holds dsh's own settings", async () => {
   const home = await dir();
-  await expect(launch(home, 'auto-accept-edits', home)).rejects.toThrow(
-    "DeepSeek Harness's own settings are inside this agent's directory"
-  );
+  for (const cwd of [
+    home,
+    join(home, '.dsh'),
+    join(home, '.dsh', 'profiles'),
+    join(home, '.dsh', '..nested'),
+    join(home, '.local', 'state', 'switch', 'deepseek-harness'),
+    join(home, '.local', 'state', 'switch', 'deepseek-harness', 'patches'),
+  ])
+    await expect(launch(home, 'auto-accept-edits', cwd)).rejects.toThrow(
+      "DeepSeek Harness's own settings are inside this agent's directory"
+    );
   expect((await launch(home, 'approval-required', home)).args[2]).toBe('--patch');
+  expect((await launch(home, 'approval-required', join(home, '.dsh', 'profiles'))).args[2]).toBe(
+    '--patch'
+  );
   expect((await launch(home, 'auto-accept-edits', join(home, 'project'))).args[2]).toBe('--patch');
+  expect((await launch(home, 'auto-accept-edits', join(home, '.dsh-other'))).args[2]).toBe(
+    '--patch'
+  );
 });
 
 it('stops a session whose gate did not load, saying it would have run without asking', async () => {
