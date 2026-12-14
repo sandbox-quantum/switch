@@ -65,9 +65,8 @@ export function useAgentSection(
     agent?.workspaceId ?? null,
     agent?.agentId ?? ''
   );
-  const skillsSupported = serverSupportsSkills(
-    switchServersStore.statusFor(serverId)?.user?.server
-  );
+  const skillsSupported =
+    flags.skills && serverSupportsSkills(switchServersStore.statusFor(serverId)?.user?.server);
   const isOwner = agent !== null && agent.canEdit !== false;
   const sections = agentSections(flags.service_connections, grants.data, skillsSupported, isOwner);
   return { sections, section: shownAgentSection(chosen, sections) };

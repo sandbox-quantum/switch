@@ -14,6 +14,7 @@ import { administersWorkspaceInScope } from '@renderer/features/switch-servers/w
 import { workspacesStore } from '@renderer/features/workspaces/workspaces-store';
 import { FilterSelect } from '@renderer/lib/components/filter-select';
 import { failureText } from '@renderer/lib/errors/describe-failure';
+import { useFeatureFlags } from '@renderer/lib/hooks/useFeatureFlags';
 import { rpc } from '@renderer/lib/ipc';
 import { useNavigate, useParams } from '@renderer/lib/layout/navigation-provider';
 import { useShowModal } from '@renderer/lib/modal/modal-provider';
@@ -72,9 +73,9 @@ const LibraryPanel = observer(function LibraryPanel() {
   const showNew = useShowModal('newLibraryItemModal');
   const showDelete = useShowModal('deleteLibraryItemModal');
   const showType = useShowModal('referenceTypeModal');
-  const skillsSupported = serverSupportsSkills(
-    switchServersStore.statusFor(serverId)?.user?.server
-  );
+  const skillsFlag = useFeatureFlags(serverId).skills;
+  const skillsSupported =
+    skillsFlag && serverSupportsSkills(switchServersStore.statusFor(serverId)?.user?.server);
   const offeredKinds = skillsSupported ? KINDS : KINDS.filter((k) => k.value !== 'skills');
   const [tab, setTab] = useState<LibraryTab>(
     initialKind === 'skills' && !skillsSupported ? 'references' : (initialKind ?? 'references')
