@@ -16,10 +16,14 @@ export function filterConnections(
     ? offered.filter(
         (connection) =>
           connection.name.toLocaleLowerCase().includes(needle) ||
-          connection.category.toLocaleLowerCase().includes(needle)
+          (connection.category ?? '').toLocaleLowerCase().includes(needle)
       )
     : offered;
-  return [...matches].sort((a, b) => Number(b.enabled) - Number(a.enabled));
+  // Custom connectors lead the built-in ones, as the web dashboard lists them.
+  return [...matches].sort(
+    (a, b) =>
+      Number(b.enabled) - Number(a.enabled) || Number(b.custom !== null) - Number(a.custom !== null)
+  );
 }
 
 export function connectionMonogram(name: string): string {
