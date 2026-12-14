@@ -457,6 +457,7 @@ function stateCardView(
     blocked: !connection.workspace_enabled || !connection.connectable,
     busy,
     iconUrl: null,
+    tags: [],
   };
   const muted = (label: string, detail: string | null, quick: ConnectorCardView["quick"]) => ({
     ...base,
