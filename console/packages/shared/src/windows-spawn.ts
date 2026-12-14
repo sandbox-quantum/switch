@@ -68,14 +68,16 @@ const CMD_EXE_META = /([()\][%!^"`<>&|;, *?\t=])/g;
 const LINE_BREAK = /[\r\n]/;
 
 /**
- * cmd.exe expands `%VAR%` (including `%VAR:~start,length%`, `%VAR:old=new%`
- * and hidden dynamic variables such as `%=C:%` and `%=ExitCode%`) before it
- * processes carets or quotes. Batch parameters (`%0`–`%9`, `%*`, `%~…`) aren't
- * expanded on a `cmd /c` command line, and the text a batch file's `%*`
- * substitutes isn't expanded again, so a lone `%` (`50%`, `%20`,
- * `--format=%s`, `%1`) is fine.
+ * cmd.exe expands `%VAR%` (including dynamic variables like `%=C:%`,
+ * non-alphanumeric variable names like `%1%` or `%-var%`, and modifiers like
+ * `%VAR:~start,length%` and `%VAR:old=new%`) before it processes carets or
+ * quotes, so caret escaping cannot suppress percent expansion — including when
+ * two `%` signs span separate arguments on the assembled command line. Batch
+ * parameters (`%0`–`%9`, `%*`, `%~…`) are not expanded on a `cmd /c` command
+ * line, so a lone `%` (`50%`, `https://host/pkg%20name.tgz`, `--format=%s`,
+ * `%1`) is fine.
  */
-const PERCENT_EXPANSION = /%[A-Za-z_=][^%]*%/;
+const PERCENT_EXPANSION = /%[^%]*%/;
 
 /** Thrown for a value that cannot be put on a cmd.exe command line safely. */
 export class CmdExeLineBreakError extends Error {
@@ -97,11 +99,15 @@ export class CmdExePercentExpansionError extends Error {
   }
 }
 
-/** A program path for a cmd.exe command line: each metacharacter caret-escaped. */
+/**
+ * A program path for a cmd.exe command line: forward slashes normalized to
+ * backslashes so cmd.exe does not read them as option switches, and each
+ * metacharacter caret-escaped.
+ */
 export function escapeCmdExeCommand(command: string): string {
   if (LINE_BREAK.test(command)) throw new CmdExeLineBreakError('program path');
   if (PERCENT_EXPANSION.test(command)) throw new CmdExePercentExpansionError('program path');
-  return command.replace(CMD_EXE_META, '^$1');
+  return command.replaceAll('/', '\\').replace(CMD_EXE_META, '^$1');
 }
 
 /**
@@ -123,9 +129,9 @@ function hasWindowsPathSeparator(command: string): boolean {
 }
 
 /**
- * Resolves a command to a concrete file, walking PATHEXT when the command
- * has no extension. Returns null when no
- * candidate exists.
+ * Resolves a command to a concrete file on Windows, walking PATHEXT when the
+ * command does not already carry an extension. Returns null when no candidate
+ * exists.
  *
  * Bare command names are only searched on `PATH` — `cmd.exe` searches the
  * current directory first, but an exec call resolving a bare name must not pick
@@ -220,14 +226,14 @@ export function resolveExecFileSpawn({
   }
   const ext = path.win32.extname(resolved).toLowerCase();
 
-  if (ext !== '.cmd' && ext !== '.bat') {
+  if ((ext !== '.cmd' && ext !== '.bat') || !hasWindowsPathSeparator(resolved)) {
     return { command: resolved, args, windowsVerbatimArguments: false };
   }
 
   const commandLine = [escapeCmdExeCommand(resolved), ...args.map(escapeCmdExeArgument)].join(' ');
-  // cmd.exe reads one line, so a `%` in one argument and a `%` in a later one
-  // still delimit a variable reference.
-  if (PERCENT_EXPANSION.test(args.join(' '))) {
+  // cmd.exe reads one line, so a `%` in the command or one argument and a `%`
+  // in a later one still delimit a variable reference.
+  if (PERCENT_EXPANSION.test(commandLine)) {
     throw new CmdExePercentExpansionError('arguments');
   }
   return {

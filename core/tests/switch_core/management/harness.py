@@ -70,7 +70,7 @@ from switch_core.db.stores.room_store import RoomStore
 from switch_core.db.stores.switch_core_process_store import SwitchCoreProcessStore
 from switch_core.db.stores.template_store import TemplateStore
 from switch_core.db.stores.user_store import UserStore
-from switch_core.feature_flags import ADDITIONAL_AGENT_PROVIDERS
+from switch_core.feature_flags import ADDITIONAL_AGENT_PROVIDERS, GROK_BUILD, SKILLS
 from switch_core.gateway import dependencies as gw_deps
 from switch_core.gateway.auth import create_jwt
 from switch_core.gateway.providers import router as providers_router
@@ -154,6 +154,10 @@ class _FakeClientLifecycle:
         """No client is ever started here, so a rename has no actor to tell."""
         return None
 
+    async def rename(self, tenant_id: str, client_id: str, display_name: str) -> None:
+        """No client is ever started here, so a rename has no actor to tell."""
+        return None
+
 
 class _NoBridges:
     def bridges_for_tenant(self, tenant_id: str) -> list[object]:
@@ -234,6 +238,8 @@ def build_harness(
     server_url: str | None = SERVER_URL,
     third_party_avatars: bool = True,
     additional_agent_providers: bool = True,
+    grok_build: bool = False,
+    skills: bool = False,
     controller_release: ControllerRelease | None = None,
     signal_engine: Callable[[], Any] = _no_listening_engine,
     workspace_allowed: Callable[[str], bool] = lambda _tenant_id: True,
@@ -258,7 +264,11 @@ def build_harness(
         status_interval_seconds=STATUS_INTERVAL,
         server_url=server_url,
         third_party_avatars=third_party_avatars,
-        feature_flags={ADDITIONAL_AGENT_PROVIDERS: additional_agent_providers},
+        feature_flags={
+            ADDITIONAL_AGENT_PROVIDERS: additional_agent_providers,
+            GROK_BUILD: grok_build,
+            SKILLS: skills,
+        },
         controller_release=controller_release,
         session_factory=session_factory,
         presence=protocol.connections.controllers,
@@ -332,6 +342,8 @@ def build_harness(
         feature_flags={
             "agent_management": True,
             ADDITIONAL_AGENT_PROVIDERS: additional_agent_providers,
+            GROK_BUILD: grok_build,
+            SKILLS: skills,
         },
     )
     agent_app.mount("/gateway", gateway_app)

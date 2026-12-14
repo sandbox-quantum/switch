@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -398,6 +399,61 @@ describe('checkSignIn', () => {
         "No Factory Droid credentials were found, but droid doctor's auth check reported fail: session expired"
       )
     );
+  });
+});
+
+describe('a Factory API key, which doctor tries only with its connectivity checks', () => {
+  const FIXTURES = join(import.meta.dirname, '../testing/fixtures/sign-in/droid/1.30.0');
+  const captured = (name: string) => readFileSync(join(FIXTURES, name), 'utf8');
+  const input = {
+    binaryPath: 'droid',
+    cwd: '/tmp',
+    env: { FACTORY_API_KEY: 'fk-placeholder' },
+    handshake: async () => ({ protocolVersion: 1 }),
+    request: async <T>() => ({}) as T,
+    connection: () => {
+      throw new Error('droid sign-in check asked for the connection');
+    },
+  };
+  afterEach(() => vi.restoreAllMocks());
+
+  it('takes the key as given on a check, which runs only the auth checks', async () => {
+    const exec = vi
+      .spyOn(providerProcess, 'execProvider')
+      .mockResolvedValue({ stdout: captured('doctor-auth-api-key.stdout'), stderr: '' });
+    expect(await droidAcp.checkSignIn!(input)).toEqual(
+      readiness(
+        'authenticated',
+        'Signs in with the FACTORY_API_KEY it was given; Recheck tries it with Factory.'
+      )
+    );
+    expect(exec.mock.calls[0]?.[1]).toEqual(['doctor', '--checks', 'auth', '--json']);
+  });
+
+  it('tries it with Factory when a login is given or rechecked, and reads a rejected one', async () => {
+    const exec = vi.spyOn(providerProcess, 'execProvider').mockRejectedValue(
+      Object.assign(new Error('Command failed'), {
+        code: 1,
+        stdout: captured('doctor-connectivity-auth-bad-key.stdout'),
+        stderr: '',
+      })
+    );
+    const result = await droidAcp.verifySignIn!(input);
+    expect(exec.mock.calls[0]?.[1]).toEqual(['doctor', '--checks', 'connectivity,auth', '--json']);
+    expect(result).toEqual(
+      readiness(
+        'unauthenticated',
+        "Factory Droid's sign-in does not work (FACTORY_API_KEY is set but the Factory API rejected it). Give it a new FACTORY_API_KEY, or run droid on this device to sign in."
+      )
+    );
+  });
+
+  it('does not know when even the connectivity checks leave the key untried', async () => {
+    vi.spyOn(providerProcess, 'execProvider').mockResolvedValue({
+      stdout: captured('doctor-auth-api-key.stdout'),
+      stderr: '',
+    });
+    expect((await droidAcp.verifySignIn!(input))?.status).toBe('unknown');
   });
 });
 

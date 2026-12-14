@@ -2,6 +2,12 @@ import { definePlugin, registerPluginBehavior } from '@switch-console/core/agent
 import { homebrewOption, npmDependency } from '@switch-console/core/agents/plugins/helpers';
 import { icon } from './icon';
 
+/**
+ * The Copilot CLI release Install puts on a device. Update moves to npm's
+ * latest, and sessions run with Copilot's own updating off.
+ */
+export const COPILOT_VERSION = '1.0.124';
+
 export const plugin = definePlugin(
   {
     id: 'copilot',
@@ -21,6 +27,9 @@ export const plugin = definePlugin(
     hostDependency: npmDependency({
       id: 'copilot',
       package: '@github/copilot',
+      version: COPILOT_VERSION,
+      versionEnv: { COPILOT_AUTO_UPDATE: 'false' },
+      linuxUserPrefix: true,
       extraOptions: {
         macos: [homebrewOption({ formula: 'copilot-cli', cask: true })],
         linux: [homebrewOption({ formula: 'copilot-cli', cask: true })],

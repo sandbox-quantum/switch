@@ -40,6 +40,7 @@ from switch_core.gateway.cloud_controllers import (
     enroll_revoked_again,
     record_controller_status,
     set_cloud_enrollment,
+    wake_controller_machine,
 )
 from switch_core.gateway.dependencies import (
     get_config,
@@ -563,6 +564,76 @@ async def test_retention_sweep_deletes_an_expired_retained_machine(controller_ap
     assert item["retain_until"] == expired.isoformat()
 
 
+async def test_retention_sweep_deletes_an_expired_retained_box_reported_stopped(
+    controller_app,
+):
+    """The box scaler reports a retained box held at 0 as `stopped`, never
+    `retained`: past its retention it is deleted all the same, or retained boxes
+    pile up and fill the workspace's machine limit."""
+    app = controller_app
+    expired = datetime.now(UTC) - timedelta(seconds=1)
+    await update_machine(
+        app.factory,
+        app.machine_id,
+        backend="box",
+        state="stopped",
+        desired_state="retained",
+        retain_until=expired,
+        revision=3,
+    )
+    [item] = await swept(app)
+    assert (item["desired_state"], item["revision"]) == ("deleted", 4)
+
+
+async def test_retention_sweep_keeps_a_stopped_retained_box_inside_its_window(
+    controller_app,
+):
+    app = controller_app
+    await update_machine(
+        app.factory,
+        app.machine_id,
+        backend="box",
+        state="stopped",
+        desired_state="retained",
+        retain_until=datetime.now(UTC) + timedelta(days=3),
+        revision=3,
+    )
+    [item] = await list_machines(app.client)
+    assert (item["desired_state"], item["revision"]) == ("retained", 3)
+
+
+async def test_retention_sweep_waits_for_a_retained_box_to_stop(controller_app):
+    """A retained box still up is deleted only once the scaler has it at 0."""
+    app = controller_app
+    await update_machine(
+        app.factory,
+        app.machine_id,
+        backend="box",
+        state="ready",
+        desired_state="retained",
+        retain_until=datetime.now(UTC) - timedelta(seconds=1),
+        revision=3,
+    )
+    [item] = await list_machines(app.client)
+    assert (item["desired_state"], item["revision"]) == ("retained", 3)
+
+
+async def test_retention_sweep_keeps_an_administrator_held_stopped_box(controller_app):
+    app = controller_app
+    await update_machine(
+        app.factory,
+        app.machine_id,
+        backend="box",
+        state="stopped",
+        desired_state="retained",
+        stop_reason="admin",
+        retain_until=datetime.now(UTC) - timedelta(seconds=1),
+        revision=3,
+    )
+    [item] = await list_machines(app.client)
+    assert (item["desired_state"], item["revision"]) == ("retained", 3)
+
+
 async def test_retention_sweep_keeps_a_machine_inside_its_window(controller_app):
     app = controller_app
     until = datetime.now(UTC) + timedelta(days=3)
@@ -858,6 +929,26 @@ async def test_each_workspace_s_controller_reports_on_its_own(controller_app):
     assert not controller_machine_idle(machine, timedelta(0), now)
     with tenant_scope(there.tenant_id):
         await report_status(app, there.controller_id, sessions_running=0)
+    machine = await machine_of(app.factory, app.machine_id)
+    assert not controller_machine_idle(machine, timedelta(0), datetime.now(UTC))
+    await report_status(app, here, sessions_running=0, disk_free_bytes=1)
+    machine = await machine_of(app.factory, app.machine_id)
+    assert controller_machine_idle(machine, timedelta(0), datetime.now(UTC))
+
+
+async def test_a_message_after_the_last_report_keeps_the_machine_busy(controller_app):
+    app = controller_app
+    controller_id = await _idle_ready(app, minutes=30)
+    machine = await machine_of(app.factory, app.machine_id)
+    assert controller_machine_idle(machine, timedelta(0), datetime.now(UTC))
+    async with app.factory() as session:
+        await wake_controller_machine(
+            session, controller_id, datetime.now(UTC), "message"
+        )
+        await session.commit()
+    machine = await machine_of(app.factory, app.machine_id)
+    assert not controller_machine_idle(machine, timedelta(0), datetime.now(UTC))
+    await report_status(app, controller_id, sessions_running=0)
     machine = await machine_of(app.factory, app.machine_id)
     assert controller_machine_idle(machine, timedelta(0), datetime.now(UTC))
 

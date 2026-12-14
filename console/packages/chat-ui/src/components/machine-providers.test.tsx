@@ -4,6 +4,9 @@ import { userEvent } from '@testing-library/user-event';
 import { useState } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { BrowserSignInState } from '../contracts/machine-logins';
+import { browserSignInAccount } from '../model/buddy-setup';
+import { providerLoginKinds } from '../model/provider-catalogue';
+import { registeredSupport } from '../model/registered-provider-support.testing';
 import { GiveMachineLogin, type OperationOutcome } from './give-machine-login';
 import {
   type MachineProviderRow,
@@ -217,6 +220,44 @@ describe('MachineProvidersTable', () => {
     expect(screen.queryByRole('button', { name: 'the login form' })).toBeNull();
   });
 
+  it('says Checking… after a removal until the machine reports a check made since', async () => {
+    const before = { label: '5 min ago', title: 'earlier', at: '2026-01-01T00:00:00Z' };
+    const signedIn = row({
+      signIn: { tone: 'ok', label: 'Signed in', detail: null },
+      canRemove: true,
+      checked: before,
+    });
+    const app = host({ removeLogin: vi.fn(async () => {}) });
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const table = (rows: MachineProviderRow[]) => (
+      <QueryClientProvider client={client}>
+        <MachineProvidersTable access={ONLINE} machineName="laptop" rows={rows} host={app} />
+      </QueryClientProvider>
+    );
+    const view = render(table([signedIn]));
+    await userEvent.click(
+      screen.getByRole('button', { name: "Remove Claude's login from laptop" })
+    );
+    await userEvent.click(screen.getByRole('button', { name: 'Remove login' }));
+    // The machine's report is still the one from before the removal.
+    expect(await screen.findByText('Checking…')).toBeInTheDocument();
+    expect(screen.queryByText('Signed in')).toBeNull();
+    view.rerender(
+      table([
+        row({
+          signIn: { tone: 'warning', label: 'Not signed in', detail: null },
+          checked: {
+            label: 'Just now',
+            title: 'now',
+            at: new Date(Date.now() + 1000).toISOString(),
+          },
+        }),
+      ])
+    );
+    expect(await screen.findByText('Not signed in')).toBeInTheDocument();
+    expect(screen.queryByText('Checking…')).toBeNull();
+  });
+
   it('removes a login Switch gave, only once confirmed, then reads the machines again', async () => {
     const removeLogin = vi.fn(async () => {});
     const read = renderWith(
@@ -398,10 +439,16 @@ describe('GiveMachineLogin', () => {
       machineName: 'laptop',
       provider: 'claude',
       providerName: 'Claude',
+      // Whose account each provider's browser sign-in is with, as the registries say.
+      account: browserSignInAccount(
+        registeredSupport(extra.provider ?? 'claude'),
+        extra.providerName ?? 'Claude'
+      ),
       kinds: [
         { value: 'api-key', label: 'API key' },
         { value: 'vertex', label: 'Vertex AI' },
       ],
+      modelKey: null,
       thisComputer: false,
       browser: null,
       browserNote: null,
@@ -415,6 +462,69 @@ describe('GiveMachineLogin', () => {
     };
     return props;
   }
+
+  it('gives a model provider key with the model the CLI needs, held back until it has one', async () => {
+    const give = vi.fn(async () => 'op-10');
+    const goose = registeredSupport('goose');
+    renderWith(
+      <GiveMachineLogin
+        {...form({
+          provider: 'goose',
+          providerName: 'Goose',
+          kinds: providerLoginKinds(goose, true),
+          modelKey: goose.modelKey,
+          give,
+        })}
+      />
+    );
+    expect(screen.getByText(/Goose runs on the model provider and model you pick/)).toBeVisible();
+    expect(screen.getByRole('combobox', { name: 'Model provider' })).toHaveTextContent('Anthropic');
+    await userEvent.type(screen.getByLabelText('API key', { selector: 'input' }), 'sk-test');
+    const signIn = screen.getByRole('button', { name: 'Sign in' });
+    expect(signIn).toBeDisabled();
+    await userEvent.type(screen.getByLabelText('Model'), 'claude-sonnet-5');
+    expect(screen.getByLabelText('Endpoint')).toBeVisible();
+    await userEvent.click(signIn);
+    expect(give).toHaveBeenCalledWith({
+      source: 'model-key',
+      provider: 'anthropic',
+      key: 'sk-test',
+      model: 'claude-sonnet-5',
+      baseUrl: '',
+      region: '',
+    });
+  });
+
+  it("names a provider's own key and where it comes from", () => {
+    renderWith(
+      <GiveMachineLogin
+        {...form({
+          provider: 'droid',
+          providerName: 'Factory Droid',
+          kinds: providerLoginKinds(registeredSupport('droid'), true),
+        })}
+      />
+    );
+    expect(screen.getByText(/Paste a Factory API key/)).toBeVisible();
+    expect(screen.queryByRole('combobox', { name: 'Model provider' })).toBeNull();
+  });
+
+  it('never offers Pi a Claude subscription, and takes an endpoint for Anthropic or OpenAI', () => {
+    const pi = registeredSupport('pi');
+    renderWith(
+      <GiveMachineLogin
+        {...form({
+          provider: 'pi',
+          providerName: 'Pi',
+          kinds: providerLoginKinds(pi, true),
+          modelKey: pi.modelKey,
+        })}
+      />
+    );
+    expect(screen.getByText(/Claude Free, Pro and Max subscriptions cannot be used/)).toBeVisible();
+    expect(screen.getByLabelText('Endpoint')).toBeVisible();
+    expect(screen.getByText('Model (optional)')).toBeVisible();
+  });
 
   it('keeps the key in its field while the machine checks it, and only the outcome once signed in', async () => {
     let answer: OperationOutcome = { state: 'pending' };

@@ -20,6 +20,8 @@ export type DoctorInputs = {
   nodeVersion: string;
   platform: NodeJS.Platform;
   dataDir: string;
+  /** The flags naming this controller in a command printed for someone to run. */
+  flags: string;
   identity: Identity | null;
   revokedAt: string | null;
   secrets: SecretStore;
@@ -142,7 +144,7 @@ async function providerChecks(inputs: DoctorInputs, bundle: string | null): Prom
       name: 'Providers',
       status: 'fail',
       detail:
-        'No provider CLI is installed and signed in on PATH for this user, so no agent can run here. Install one (claude, codex, opencode, cursor, antigravity, dsh, pi, mistral-vibe or junie) and sign in, or set its API key in the --env-file the service runs with.',
+        'No provider CLI is installed and signed in on PATH for this user, so no agent can run here. Install one (claude, codex, opencode, cursor-agent or agy; or, where the server turns on its experimental providers, dsh, pi, copilot, kiro-cli, vibe-acp, goose, qwen, droid, cline, junie or hermes) and sign in, or set its API key in the --env-file the service runs with.',
     });
   return checks;
 }
@@ -218,7 +220,7 @@ export async function runDoctor(inputs: DoctorInputs): Promise<Check[]> {
           ? {
               name: 'Version',
               status: 'warn',
-              detail: `${inputs.version}; ${latest.version} is available: switch-agent-controller update`,
+              detail: `${inputs.version}; ${latest.version} is available: switch-agent-controller update${inputs.flags}`,
             }
           : { name: 'Version', status: 'ok', detail: `${inputs.version}, the latest` }
     );

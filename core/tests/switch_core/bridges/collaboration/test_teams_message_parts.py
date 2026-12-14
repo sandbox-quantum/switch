@@ -324,7 +324,7 @@ def test_the_summary_is_a_preview_not_the_body_again() -> None:
     summary = connector.posts[0]["activity"]["summary"]
     assert summary.startswith("james")
     assert summary.endswith("…")
-    assert len(summary) <= len("james (AI agent): ") + 200
+    assert len(summary) <= len("james: ") + 200
     assert "<at>" not in summary
 
 

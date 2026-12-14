@@ -1017,6 +1017,15 @@ function toolTitle(
   if (type === 'subagent') {
     return pick('description') ?? pick('prompt')?.slice(0, 120) ?? title;
   }
+  if (tool === 'skill') {
+    const name = pick('name') ?? pick('skill');
+    return name ? `Skill: ${name}` : title;
+  }
+  if (tool === 'read_skill' || tool.endsWith('_read_skill')) {
+    const name = pick('name');
+    const path = pick('path');
+    if (name) return path ? `read_skill: ${name}/${path}` : `read_skill: ${name}`;
+  }
   return title;
 }
 

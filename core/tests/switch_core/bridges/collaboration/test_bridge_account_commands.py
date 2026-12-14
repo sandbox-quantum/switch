@@ -39,6 +39,7 @@ from switch_core.db.models import (
 from switch_core.db.stores.external_user_store import ExternalUserStore
 from switch_core.db.stores.messaging_event_store import MessagingEventReceiptStore
 from switch_core.db.stores.user_store import UserStore
+from tests.buddy_chat_rooms import BuddyChatBridges, room_service
 
 from .dummy_platform.adapter import (
     DummyChatAdapter,
@@ -131,6 +132,7 @@ def _bridge(world: _World) -> tuple[SimpleNamespace, _Adapter]:
         _session_factory=world.session_factory,
         _external_user_store=_STORE,
         _user_store=UserStore(),
+        _room_service=room_service(world.session_factory, BuddyChatBridges()),
         _receipts=MessagingEventReceiptStore(),
         _adapter=adapter,
         _channel_to_room={},

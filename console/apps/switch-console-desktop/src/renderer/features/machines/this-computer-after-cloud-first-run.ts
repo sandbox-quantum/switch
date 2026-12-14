@@ -1,4 +1,4 @@
-import { comparer, reaction } from 'mobx';
+import { compareStructural, reaction } from 'mobx';
 import { MANAGED_AGENTS_KEY } from '@renderer/features/managed-agents/use-managed-agents';
 import type { OnboardingStore } from '@renderer/features/onboarding/onboarding-store';
 import { thisComputerIn } from '@renderer/features/switch-buddy/use-this-computer';
@@ -40,7 +40,7 @@ export function watchCloudFirstRunEnd(
       if (store.serverId !== null || store.page !== 'welcome') return;
       onEnd({ serverId: before.serverId, workspaceId: before.workspaceId });
     },
-    { equals: comparer.structural }
+    { equals: compareStructural }
   );
 }
 

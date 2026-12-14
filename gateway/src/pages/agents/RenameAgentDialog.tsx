@@ -126,7 +126,9 @@ export default function RenameAgentDialog({
             onChange={(e) => changeName(e.target.value)}
             onKeyDown={submitOnEnter}
             helperText="Lowercase letters, digits, dots, hyphens and underscores."
-            inputProps={{ "aria-label": "New name" }}
+            slotProps={{
+              htmlInput: { "aria-label": "New name" },
+            }}
           />
           <TextField
             fullWidth
@@ -138,11 +140,11 @@ export default function RenameAgentDialog({
             }}
             onKeyDown={submitOnEnter}
             helperText={
-              suggested
-                ? "Suggested from the new name. Change it if you like."
-                : "Leave blank to show the name instead."
+              suggested ? "Suggested from the new name. Change it if you like." : "Leave blank to show the name instead."
             }
-            inputProps={{ "aria-label": "Display name" }}
+            slotProps={{
+              htmlInput: { "aria-label": "Display name" },
+            }}
           />
         </Stack>
         {error && (

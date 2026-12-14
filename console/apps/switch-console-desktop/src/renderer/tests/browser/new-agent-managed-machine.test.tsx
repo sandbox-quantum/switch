@@ -479,8 +479,13 @@ describe('the providers a server machine offers', () => {
       )
     );
     // Not OpenCode: it is not installed there, and no login would change that.
-    // Not Pi or Mistral Vibe: Console has no login it can give them.
-    expect(offered.map((button) => button.textContent)).toEqual(['OpenAI Codex', 'Cursor']);
+    // Pi and Mistral Vibe take a key Console can give them (a model key, an API key).
+    expect(offered.map((button) => button.textContent)).toEqual([
+      'OpenAI Codex',
+      'Cursor',
+      'Pi',
+      'Mistral Vibe',
+    ]);
     await act(async () => offered[0]!.click());
     await vi.waitFor(() => expect(el.textContent).toMatch(/read from the machine itself/));
     const input = el.querySelector<HTMLInputElement>('input[aria-label="API key"]')!;

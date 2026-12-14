@@ -517,12 +517,16 @@ describe('the connect form for a platform with no guided setup', () => {
       fields: [field('bot_token', 'Bot Token', true), field('guild_id', 'Guild Id')],
       channelCreationSupported: true,
       directorySearchSupported: true,
+      receivesWebhooks: false,
+      publicAddress: null,
     },
     {
       key: 'telegram',
       fields: [field('bot_token', 'Bot Token', true), field('bot_username', 'Bot Username')],
       channelCreationSupported: false,
       directorySearchSupported: false,
+      receivesWebhooks: false,
+      publicAddress: null,
     },
     {
       key: 'teams',
@@ -535,6 +539,17 @@ describe('the connect form for a platform with no guided setup', () => {
       ],
       channelCreationSupported: true,
       directorySearchSupported: true,
+      receivesWebhooks: false,
+      publicAddress: null,
+    },
+    {
+      key: 'whatsapp',
+      displayName: 'WhatsApp',
+      fields: [field('access_token', 'Access Token', true)],
+      channelCreationSupported: false,
+      directorySearchSupported: false,
+      receivesWebhooks: true,
+      publicAddress: null,
     },
   ];
   const servers = switchServersStore.servers as unknown as Array<Record<string, unknown>>;
@@ -606,8 +621,10 @@ describe('the connect form for a platform with no guided setup', () => {
     const el = await renderFor('teams');
 
     const note = el.querySelector('[role="note"]');
-    expect(note?.textContent).toContain('needs a public HTTPS address that Microsoft can reach');
-    expect(findButton(el, 'Teams setup guide')).toBeDefined();
+    expect(note?.textContent).toContain(
+      'needs a public HTTPS address that Microsoft Teams can reach'
+    );
+    expect(findButton(el, 'Microsoft Teams setup guide')).toBeDefined();
     // Before the first thing it asks for.
     expect(
       note!.compareDocumentPosition(typedInputs(el)[0]!) & Node.DOCUMENT_POSITION_FOLLOWING
@@ -620,6 +637,44 @@ describe('the connect form for a platform with no guided setup', () => {
       'Team ID',
       'Public HTTPS address',
     ]);
+  });
+
+  it('says the same of any platform that receives webhooks, naming it', async () => {
+    servers[0] = { ...dev, url: 'http://127.0.0.1:8123', managed: true, managementKind: 'local' };
+    const el = await renderFor('whatsapp');
+
+    const note = el.querySelector('[role="note"]');
+    expect(note?.textContent).toContain('WhatsApp sends every message to');
+    expect(note?.textContent).toContain('needs a public HTTPS address that WhatsApp can reach');
+    expect(findButton(el, 'WhatsApp setup guide')).toBeDefined();
+  });
+
+  it('goes by the server where it says whether it has a public address', async () => {
+    servers[0] = { ...dev, url: 'http://127.0.0.1:8123', managed: true, managementKind: 'local' };
+    listBridgeTypes.mockResolvedValue(
+      TYPES.map((t) => (t.key === 'whatsapp' ? { ...t, publicAddress: true } : t))
+    );
+    const el = await renderFor('whatsapp');
+
+    expect(el.textContent).not.toContain('needs a public HTTPS address');
+  });
+
+  it('says to set the address where the server has none, wherever it runs', async () => {
+    servers[0] = {
+      ...dev,
+      url: 'https://switch.example.com',
+      managed: false,
+      managementKind: null,
+    };
+    listBridgeTypes.mockResolvedValue(
+      TYPES.map((t) => (t.key === 'whatsapp' ? { ...t, publicAddress: false } : t))
+    );
+    const el = await renderFor('whatsapp');
+
+    const note = el.querySelector('[role="note"]');
+    expect(note?.textContent).toContain('needs a public HTTPS address that WhatsApp can reach');
+    expect(note?.textContent).toContain('This server has none configured');
+    expect(note?.textContent).toContain('Set MESSAGING_PUBLIC_URL on the server first');
   });
 
   it('says nothing of the kind for a server at a public address', async () => {

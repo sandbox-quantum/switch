@@ -45,7 +45,11 @@ from switch_core.gateway.hosted_controller import machine_item
 from switch_core.keys import Keyring
 from switch_core.purge_organization import BACKUPS_NOTE, execute
 from switch_core.trust.client import HttpTrustClient
-from tests.switch_core.accounts.test_account_deletion import ADMIN_EMAIL, _agent
+from tests.switch_core.accounts.test_account_deletion import (
+    ADMIN_EMAIL,
+    _agent,
+    _service_account,
+)
 from tests.switch_core.accounts.test_workos_offboarding import FakeWorkOS
 from tests.switch_core.hosted_machine_helpers import add_workspace, seed_machine
 
@@ -256,6 +260,36 @@ async def test_the_plan_names_what_goes_and_who_stays_and_changes_nothing(
     assert kept.kept_because == "a member of another workspace"
     assert installer.revoked == []
     assert await _count(session_factory, Tenant, Tenant.id == first) == 1
+
+
+async def test_the_agent_registration_service_account_is_kept(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """Even when all it belongs to is the organization's: its agents there
+    go with the workspace, and the account stays."""
+    organization_id, (workspace,) = await _organization(session_factory, 1)
+    async with session_factory() as session:
+        account = _service_account(seeded=True)
+        session.add(account)
+        await session.flush()
+        session.add(
+            TenantMember(tenant_id=workspace, user_id=account.id, role="member")
+        )
+        await session.commit()
+        account_id = account.id
+    async with tenant_session(session_factory, workspace) as session:
+        await _agent(session, workspace, account, "bootstrapped")
+        await session.commit()
+    purge, _, _ = _purge(session_factory)
+
+    plan = await purge.plan(organization_id)
+    (kept,) = plan.accounts
+    assert kept.kept_because == "the agent-registration service account"
+    outcome = await purge.run(plan, "TICKET-7")
+
+    assert outcome.finished and outcome.deleted_accounts == []
+    assert await _count(session_factory, Tenant, Tenant.id == workspace) == 0
+    assert await _count(session_factory, User, User.id == account_id) == 1
 
 
 async def test_found_by_slug_or_workos_id(

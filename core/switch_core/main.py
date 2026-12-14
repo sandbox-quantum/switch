@@ -124,7 +124,11 @@ from switch_core.connections.app_credentials import ConnectorApps
 from switch_core.connections.app_signals import ConnectorAppSignals
 from switch_core.connections.broker import ServiceBroker
 from switch_core.connections.github_move import move_github_connections
-from switch_core.connections.loader import CATALOG, with_access_profiles
+from switch_core.connections.loader import (
+    CATALOG,
+    offered_catalog,
+    with_access_profiles,
+)
 from switch_core.connections.maintenance import (
     maintenance_loop as service_token_maintenance_loop,
 )
@@ -138,6 +142,7 @@ from switch_core.db import encrypted_json
 from switch_core.db.boot_lock import boot_lock
 from switch_core.db.connection_budget import check_connection_budget
 from switch_core.db.engine import (
+    connection_name,
     create_engine_from_config,
     create_lease_engine,
     create_session_factory,
@@ -285,7 +290,7 @@ from switch_core.session_activity.outcomes import ApprovalOutcomes
 from switch_core.session_activity.service import AgentSessionActivityService
 from switch_core.signals import SignalBus
 from switch_core.telemetry.messages import MessageTelemetry
-from switch_core.telemetry.reporter import SnapshotReporter
+from switch_core.telemetry.reporter import DailyReporter
 from switch_core.telemetry.service import TelemetryService
 from switch_core.telemetry.setup import build_telemetry
 from switch_core.tenant_context import no_tenant
@@ -748,10 +753,10 @@ async def _stop_tasks(*tasks: asyncio.Task[None]) -> None:
             )
 
 
-async def _snapshot_loop(reporter: SnapshotReporter) -> None:
-    # `no_tenant` for the reason every other long-lived task does it: the
-    # snapshot binds each tenant in turn as it counts, and must not inherit
-    # whichever one happened to be bound when the task was created.
+async def _daily_telemetry_loop(reporter: DailyReporter) -> None:
+    # `no_tenant` for the reason every other long-lived task does it: the pass
+    # binds each tenant in turn as it reads, and must not inherit whichever
+    # one happened to be bound when the task was created.
     with no_tenant():
         await reporter.run_forever()
 
@@ -851,7 +856,9 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
     # the schema owner's connection where one is configured, and neither
     # belongs on the pooled application engine built below.
     encrypted_json.configure(config.keyring)
-    engine = create_engine_from_config(config, poolclass=WaitTimedQueuePool)
+    engine = create_engine_from_config(
+        config, connection_name(process_id, "pool"), poolclass=WaitTimedQueuePool
+    )
     tenants_isolated = await _check_tenant_isolation(config, engine)
     await check_connection_budget(config, engine)
     session_factory = create_session_factory(engine)
@@ -876,11 +883,15 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
     # heartbeat through the driver, so SQLAlchemy's cursor events never fire
     # and the listeners would record nothing at all. That this connection is
     # alive is answered by the `message_listener` readiness check instead.
-    message_listener = MessageListener(lambda: create_unpooled_engine(config))
+    message_listener = MessageListener(
+        lambda: create_unpooled_engine(config, connection_name(process_id, "messages"))
+    )
     # The same arrangement for session activity and approval requests: their
     # tables announce each change with the row attached, and this pushes it on.
     session_activity_listener = AgentSessionActivityListener(
-        lambda: create_unpooled_engine(config)
+        lambda: create_unpooled_engine(
+            config, connection_name(process_id, "session-activity")
+        )
     )
     # Every `NOTIFY` this process sends from its own code, after the commits
     # they announce, one transaction per batch (`announcer.py`): the router's
@@ -890,7 +901,7 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
     # arrangement again, carrying "who should look" rather than a room's rows.
     signal_bus = SignalBus(
         session_factory,
-        lambda: create_unpooled_engine(config),
+        lambda: create_unpooled_engine(config, connection_name(process_id, "signals")),
         process_id=process_id,
         announcer=announcer,
     )
@@ -901,7 +912,7 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
     # fill the pool cannot make it lapse and drop everything this process
     # holds (`create_lease_engine`). Booting until its ownership can take work
     # (`ownership.py`).
-    lease_engine = create_lease_engine(config)
+    lease_engine = create_lease_engine(config, connection_name(process_id, "lease"))
     instrument_queries(lease_engine)
     process_lease = ProcessLease(
         process_id=process_id,
@@ -1007,7 +1018,10 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
     # Listens for the `NOTIFY` that each insert into `agent_events` sends, and
     # wakes this process's streams for that agent, whichever process wrote it.
     agent_event_listener = AgentEventListener(
-        lambda: create_unpooled_engine(config), event_buffer
+        lambda: create_unpooled_engine(
+            config, connection_name(process_id, "agent-events")
+        ),
+        event_buffer,
     )
 
     # ── Product telemetry ────────────────────────────────────────────────────
@@ -1107,6 +1121,7 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
             message_telemetry=message_telemetry,
             telemetry=telemetry,
             announcer=announcer,
+            feature_flags=config.feature_flags,
         ),
         message_store=message_store,
         client_store=client_store,
@@ -1713,7 +1728,9 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
     # for this process to hear too, as the CLI does.
     purge_signals = SignalBus(
         session_factory,
-        lambda: create_unpooled_engine(config),
+        lambda: create_unpooled_engine(
+            config, connection_name(process_id, "purge-signals")
+        ),
         process_id=f"{process_id}-purge",
         announcer=announcer,
     )
@@ -1787,12 +1804,11 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
         )
         own_workos_mirror(ownership, workos_mirror)
 
-    snapshot_reporter = SnapshotReporter(
+    daily_reporter = DailyReporter(
         telemetry=telemetry,
         session_factory=session_factory,
         interval_hours=config.telemetry_snapshot_interval_hours,
         installed_at=installed_at,
-        live_session_count=connections.live_connection_count,
     )
 
     @asynccontextmanager
@@ -1813,13 +1829,15 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
                     for check in (decision_client.health_check(),)
                     if check is not None
                 ],
-                db_server_engine=lambda: create_unpooled_engine(config),
+                db_server_engine=lambda: create_unpooled_engine(
+                    config, connection_name(process_id, "health")
+                ),
             )
             # `gateway_app`, not the lifespan's `app` (the outer agent bridge
             # app): the keyed-id key is loaded onto the gateway's state, and
             # with the wrong app both workers stayed off (boot smoke test).
             alerts_task = (
-                _start_hosted_alerts(config, gateway_app, session_factory)
+                _start_hosted_alerts(config, process_id, gateway_app, session_factory)
                 if box_cluster
                 else None
             )
@@ -1911,6 +1929,7 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
                         if config.invite_email_enabled
                         else None,
                     ),
+                    getattr(gateway_app.state, "keyed_id_key", None),
                 ),
             )
             # A pause or resume Core stopped part-way through is recorded
@@ -1947,7 +1966,7 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
             # Only when telemetry is on: the chart tells a customer that off
             # means nothing is collected, and the fan-out is not free.
             snapshot_task = (
-                asyncio.create_task(_snapshot_loop(snapshot_reporter))
+                asyncio.create_task(_daily_telemetry_loop(daily_reporter))
                 if telemetry.enabled
                 else None
             )
@@ -2106,7 +2125,7 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
     # Before the server takes a connection or a session report, either of
     # which can report a milestone this settles.
     await telemetry.settle_superseded_milestones()
-    telemetry.emit("deployment_started", tenant_count=len(tenant_ids))
+    telemetry.emit("deployment_started")
     # The funnel's first step, dated to the install, and only for a
     # deployment with an install date.
     await telemetry.report_installed()
@@ -2291,20 +2310,16 @@ async def _seed_agent_registration_bootstrap_key(
 
     Unlike a personal registration key (minted by, and owned by, a single
     gateway user), this key is handed out to bring up the first agents
-    against a fresh deployment before anyone has logged in. Agents it
-    registers are attributed to a dedicated, non-admin account (see
-    ``registration_bootstrap.py``), not to the admin user this key's ApiKey
-    row is filed under — the row lives on the admin so it is listed and
-    revocable from the admin's own API Keys page, but holding the token
-    itself confers no admin authority.
+    against a fresh deployment before anyone has logged in. Its ApiKey row
+    belongs to a dedicated, non-admin account (see
+    ``registration_bootstrap.py``), which the agents it registers belong to
+    too, so holding the token confers no admin authority, and no person's
+    removal or deletion takes the key with it.
 
     Existence and rotation are resolved by the key's own hash and type
-    globally, never by which user the configured admin email currently
-    resolves to: an admin row is looked up here only to own a freshly
-    created key, and can be swapped out (``GATEWAY_ADMIN_EMAIL`` changed to a
-    different account) without this re-inserting a duplicate of a key that
-    already exists under the old one, which would collide on the unique
-    ``key_hash`` and fail the whole boot.
+    globally, never by which user holds the row: a key held by anyone else is
+    moved to that account, rather than this re-inserting a duplicate that
+    would collide on the unique ``key_hash`` and fail the whole boot.
     """
     # This was one unscoped session, and it is the one place in the tree where
     # "unscoped session" and "scoped write" met — the design doc named it as
@@ -2491,6 +2506,17 @@ async def _seed_agent_registration_bootstrap_key(
                     LEGACY_BOOTSTRAP_KEY_LABEL,
                 )
 
+        if bootstrap_key is not None and bootstrap_key.user_id != bootstrap_owner_id:
+            # Held by anyone else, it goes when they are removed or deleted,
+            # and the next start then refuses it forever as revoked. The
+            # service account is never deleted, removed from the default
+            # workspace or signed in as (`accounts/service_account.py`).
+            bootstrap_key.user_id = bootstrap_owner_id
+            logger.info(
+                "Moved the agent-registration bootstrap key to the "
+                "agent-registration service account"
+            )
+
         if bootstrap_key is not None:
             if bootstrap_key.key_hash != token_hash:
                 if token_hash in revoked_hashes:
@@ -2512,8 +2538,8 @@ async def _seed_agent_registration_bootstrap_key(
                 "Agent-registration bootstrap key was revoked; not "
                 "reseeding it from AGENT_REGISTRATION_TOKEN. Set a new, "
                 "never-used value to re-enable deployment-wide bootstrap "
-                "registration, or mint per-user registration keys from the "
-                "gateway's API Keys page instead."
+                "registration, or make per-user registration keys on Switch "
+                "Console's API keys page instead."
             )
         else:
             # No explicit `tenant_id`: the session is bound to the tenant this
@@ -2521,7 +2547,7 @@ async def _seed_agent_registration_bootstrap_key(
             # every other scoped insert in the tree does. Naming a constant
             # here was the shape that only worked while nothing enforced it.
             bootstrap_key = ApiKey(
-                user_id=admin_id,
+                user_id=bootstrap_owner_id,
                 key_hash=token_hash,
                 encrypted_key=encrypted_key,
                 label=BOOTSTRAP_KEY_LABEL,
@@ -2672,9 +2698,13 @@ def build_connector_apps(
     registration: ClientRegistration,
 ) -> ConnectorApps:
     """Each connector's app, over the catalog as this server offers it: an
-    entry may reach less here (`SERVICE_ACCESS_PROFILES`). Not yet loaded."""
+    entry may reach less here (`SERVICE_ACCESS_PROFILES`), and one behind a
+    feature flag that is off is left out. Not yet loaded."""
     return ConnectorApps(
-        catalog=with_access_profiles(CATALOG, config.service_access_profiles),
+        catalog=offered_catalog(
+            with_access_profiles(CATALOG, config.service_access_profiles),
+            config.feature_flags,
+        ),
         config=config,
         environ=os.environ,
         session_factory=session_factory,
@@ -2724,7 +2754,13 @@ def build_service_broker(
             registration=registration,
         ),
         organization_apps=organization_apps,
-        disabled=config.disabled_services,
+        # A service whose feature flag is off may still be switched off here:
+        # one the catalog lacks altogether is still refused.
+        disabled={
+            slug: reason
+            for slug, reason in config.disabled_services.items()
+            if slug in catalog or slug not in CATALOG
+        },
         store=ServiceConnectionStore(),
         token_retention=timedelta(days=config.service_token_retention_days),
         workspace_services=WorkspaceServiceStore(),
@@ -3040,7 +3076,10 @@ def main() -> None:
 
 
 def _start_hosted_alerts(
-    config: SwitchConfig, app: object, session_factory: async_sessionmaker
+    config: SwitchConfig,
+    process_id: str,
+    app: object,
+    session_factory: async_sessionmaker,
 ) -> asyncio.Task[None] | None:
     """The hosted alerts evaluator: on with `hosted_agents`
     and a keyed-id key, since a box alert names its box only by keyed id.
@@ -3060,7 +3099,9 @@ def _start_hosted_alerts(
         )
         return None
     evaluator = AlertEvaluator(
-        lambda: create_unpooled_engine(config),
+        lambda: create_unpooled_engine(
+            config, connection_name(process_id, "hosted-alerts")
+        ),
         session_factory,
         key,
         latest_cluster_report,

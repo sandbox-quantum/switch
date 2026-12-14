@@ -77,6 +77,7 @@ async def test_unscoped_sign_in_records_explicit_consent_without_invented_scopes
         completion_secret="example-completion",
         owner_label="Example owner",
         choices={},
+        level="write",
     )
     details = repository.start.call_args.kwargs["details"]
     assert details["unscoped"] is True
@@ -125,7 +126,7 @@ def _with_profile(entry_access, profile_access):
     body = yaml.safe_load(OAUTH_ENTRY)
     body["access"] = entry_access
     body["access_profiles"] = {
-        "alt": {"skill": "alt/SKILL.md", "access": profile_access}
+        "alt": {"skill": "alt/SKILL.md", "access": {**profile_access, "limit": "Less."}}
     }
     return ConnectionDefinition.model_validate(body)
 

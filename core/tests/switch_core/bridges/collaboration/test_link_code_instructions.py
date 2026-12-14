@@ -28,12 +28,10 @@ def test_slack_leads_with_the_slash_command_and_keeps_the_typed_one() -> None:
     assert f"`!link-account {_CODE}`" in text
 
 
-def test_mattermost_needs_a_channel_with_an_agent_and_says_what_to_do_without_one() -> (
-    None
-):
+def test_mattermost_needs_a_channel_switch_is_in_and_says_how_to_get_one() -> None:
     text = MattermostAdapter.link_code_instructions(_CODE, {})
-    assert "channel that has a Switch agent in it" in text
-    assert "No agent yet? Add one first, then get a new code here." in text
+    assert "channel Switch is in" in text
+    assert "Add Switch (the switch-admin bot) or an agent to a channel" in text
 
 
 def test_the_shared_discord_connection_takes_only_the_slash_command() -> None:

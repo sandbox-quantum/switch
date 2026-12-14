@@ -90,9 +90,11 @@ look first.
   to `auto_mode: false`, `auto_approve: true`. Disclose in the proposal that it runs
   without asking, so it waits for their confirmation (set both false if they ask for
   approvals). Never turn bypass on for an existing agent without an explicit request.
-- **OpenCode:** OpenCode's auto mode runs every command unreviewed, so new OpenCode agents
-  start with auto mode off and ask before each action (turn it on only if they ask, after
-  disclosing commands will run unreviewed).
+- **OpenCode, Factory Droid and GitHub Copilot:** their auto modes can run risky commands
+  without asking, so new agents on them start with auto mode off and ask before each action
+  (turn it on only if they ask, after disclosing that).
+- **Pi, Kiro, Cline, DeepSeek Harness and Hermes:** no review for auto mode to turn on, so
+  no auto mode; new agents ask before acting. Leave `auto_mode` out.
 - **Other providers:** default to `auto_mode` on (safe actions run, risky ones ask).
   Bypass (`auto_approve`) runs everything without asking and overrides auto mode — unsafe,
   so leave bypass off and omit `auto_mode` (provider default) unless they explicitly say

@@ -1,4 +1,4 @@
-import { makeAutoObservable, observable } from 'mobx';
+import { makeAutoObservable, observableRef } from 'mobx';
 import { SessionManagerStore } from '@renderer/features/sessions/stores/session-manager';
 import { snapshotRegistry } from '@renderer/lib/stores/snapshot-registry';
 import type { Location } from '@shared/core/locations/locations';
@@ -89,7 +89,7 @@ export class LocationStore {
     this.createdAt = data?.createdAt ?? new Date().toISOString();
     this.phase = phase;
     this.mode = mode;
-    makeAutoObservable(this, { mountedLocation: observable.ref });
+    makeAutoObservable(this, { mountedLocation: observableRef });
   }
 
   transitionToMounted(data: Location, savedSnapshot?: LocationViewSnapshot): void {

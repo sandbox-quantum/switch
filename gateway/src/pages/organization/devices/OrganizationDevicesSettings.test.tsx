@@ -10,6 +10,7 @@ import type {
 import { answerFetch } from "../../../test/answerFetch";
 import { providersQueryClient } from "../../ai-providers/DeviceProviders";
 import OrganizationDevicesSettings from "./OrganizationDevicesSettings";
+import { servedProvider } from "../../../test/servedProviders";
 
 vi.mock("../../../components/DataTable", () => import("../../../test/FakeDataTable"));
 vi.mock("../../../data/AuthContext", () => ({ useAuth: vi.fn() }));
@@ -112,7 +113,7 @@ function managed(id: string, extra: Partial<WorkspaceManagedAgent> = {}): Worksp
 function serve(data: OrganizationDevices) {
   return answerFetch({
     "GET /organizations/current/devices": [200, data],
-    "GET /management/providers": [200, { providers: [{ id: "claude", label: "Claude Code", advanced_fields: [] }] }],
+    "GET /management/providers": [200, { providers: [servedProvider("claude", "Claude Code")] }],
     "DELETE /organizations/current/workspaces/w2/devices/lab-box": [200, { ok: true }],
     "DELETE /organizations/current/workspaces/w2/managed-agents/scout": [200, { ok: true }],
   });

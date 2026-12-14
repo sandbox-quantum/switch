@@ -11,6 +11,10 @@ import {
 import type { Logger } from '@switch-console/core/lib';
 import { events } from '@main/lib/events';
 import { isNewerVersion } from '@main/lib/semver';
+import {
+  type AgentProviderId,
+  PROVIDER_FLAGS,
+} from '@shared/core/providers/agent-provider-registry';
 import { agentInstallationStatusUpdatedChannel } from '@shared/events/appEvents';
 import { toAgentInstallationStatus } from '../providers/agent-payload-builder';
 import { LatestVersionService } from './latest-version-service';
@@ -47,9 +51,18 @@ export class AgentUpdateService {
   /** Last raw event per (connectionId ?? 'local', depId) for re-emitting after async fetch. */
   private storedEvents = new Map<string, StoredEvent>();
 
-  constructor(options?: { logger?: Logger }) {
+  /**
+   * Whether a connected server offers provider `id` (`providerOffered`): a
+   * provider's own resolver (`resolveLatestVersion`, Kiro's and Junie's vendor
+   * feeds) is asked only then, so a CLI of a provider no server offers is not
+   * checked for updates, as before those resolvers.
+   */
+  private readonly offered: (id: string) => Promise<boolean>;
+
+  constructor(options?: { logger?: Logger; offered?: (id: string) => Promise<boolean> }) {
     this.latestVersionService = new LatestVersionService({ logger: options?.logger });
     this.logger = options?.logger;
+    this.offered = options?.offered ?? (async () => true);
   }
 
   /**
@@ -126,7 +139,10 @@ export class AgentUpdateService {
   ): Promise<void> {
     if (!descriptor.updates || descriptor.updates.kind !== 'supported') return;
     const { releaseSource } = descriptor.updates;
-    if (releaseSource.kind === 'none') return;
+    // A provider's own resolver reads a feed of the vendor's that is not an npm
+    // package or GitHub release, so it runs without a generic release source.
+    if (releaseSource.kind === 'none' && !descriptor.commandHooks?.resolveLatestVersion) return;
+    if (releaseSource.kind === 'none' && !(await this.offered(id))) return;
 
     let latestVersion: string | null;
     if (descriptor.commandHooks?.resolveLatestVersion) {
@@ -199,4 +215,12 @@ export class AgentUpdateService {
   }
 }
 
-export const agentUpdateService = new AgentUpdateService();
+export const agentUpdateService = new AgentUpdateService({
+  offered: async (id) => {
+    const flag = PROVIDER_FLAGS[id as AgentProviderId];
+    if (flag === undefined) return true;
+    // Read lazily: the flags service reaches the servers, which this module need not load.
+    const { featureFlagsService } = await import('@main/core/feature-flags/feature-flags');
+    return featureFlagsService.anyEnabled(flag);
+  },
+});

@@ -13,7 +13,7 @@ import type {
   RoomSettingsRoom,
 } from "@switch-console/chat-ui/contracts/room-settings";
 import type { ChatSummary } from "@switch-console/chat-ui/contracts/chats";
-import { useChatHost } from "@switch-console/chat-ui/host";
+import { AgentAvatar, useChatHost } from "@switch-console/chat-ui/host";
 import { isConsoleGroupChatSummary } from "@switch-console/chat-ui/model/agent-conversations";
 import {
   channelCleanupText,
@@ -92,6 +92,8 @@ function useWebRoomSettingsHost(
     updateRoom: async (changes) =>
       store(await client.updateRoom(roomId, changes), changes.name !== undefined),
     syncRoomName: async () => store(await client.syncRoomName(roomId), true),
+    setAgentRoomSettings: async (agentId, settings) =>
+      store(await client.setAgentRoomSettings(roomId, agentId, settings), false),
     setGroup: async (groupId) => store(await client.setGroup(roomId, groupId), false),
     setArchived: async (archived) => store(await client.setArchived(roomId, archived), true),
     setRouting: async (change) => {
@@ -185,6 +187,22 @@ function ChatConfigurationTab({ serverId, chat }: { serverId: string; chat: Chat
       }
       canManage={chat.canManage}
       canSync={room?.permissions.canManage ?? false}
+      roomAgents={chat.agents.map((agent) => {
+        const name = agent.displayName ?? agent.name;
+        return {
+          id: agent.id,
+          name,
+          mark: (
+            <AgentAvatar
+              agentId={agent.id}
+              name={name}
+              iconUrl={agent.iconUrl}
+              serverId={serverId}
+              size={22}
+            />
+          ),
+        };
+      })}
       host={host}
       onLeave={() =>
         confirmLeaveChat(
@@ -213,12 +231,14 @@ export const RoomConfigurationTab = observer(function RoomConfigurationTab({
   const chat = useChatHost().chats.chat(roomId);
   if (chat && isConsoleGroupChatSummary(chat))
     return <ChatConfigurationTab serverId={serverId} chat={chat} />;
-  return <FullRoomConfiguration roomId={roomId} />;
+  return <FullRoomConfiguration serverId={serverId} roomId={roomId} />;
 });
 
 const FullRoomConfiguration = observer(function FullRoomConfiguration({
+  serverId,
   roomId,
 }: {
+  serverId: string;
   roomId: string;
 }) {
   const { canAdminTenant } = useAuth();
@@ -243,7 +263,20 @@ const FullRoomConfiguration = observer(function FullRoomConfiguration({
         agentNames={new Map((agents.data ?? []).map((agent) => [agent.id, agent.name]))}
         roomAgents={room.agentIds.map((id) => {
           const agent = byId.get(id);
-          return { id, name: agent ? (agent.display_name ?? agent.name) : "Agent" };
+          const name = agent ? (agent.display_name ?? agent.name) : "Agent";
+          return {
+            id,
+            name,
+            mark: (
+              <AgentAvatar
+                agentId={id}
+                name={name}
+                iconUrl={agent?.icon_url ?? null}
+                serverId={serverId}
+                size={22}
+              />
+            ),
+          };
         })}
         captureTemplate={null}
         host={host}

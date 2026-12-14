@@ -52,6 +52,356 @@ version of their own to them without also giving them a release of their own.
 
 ### [Unreleased]
 
+#### Added
+- **Everything new for the experimental providers stays behind
+  `additional_agent_providers`.** With the flag off, a machine can't be given a
+  login for one or asked to check one, and GitHub Copilot's and Kiro's browser
+  sign-in is refused as before they had one. A controller's status answer
+  names the providers the deployment's flags offer (`offered_providers`), so a
+  Switch Cloud box offers an experimental provider only where the flag is on.
+  The hosted egress lists open the hosts of Copilot, Factory Droid, Cline and
+  Junie to a box's agents only where the egress-lists deployment names the
+  flag in `FEATURE_FLAGS_ENABLED`.
+- **DeepSeek Harness takes a login given through Switch:** a DeepSeek API key,
+  or a model provider's key of your own (Anthropic or OpenAI, each maybe at
+  another endpoint, or an Amazon Bedrock API key) with the model to use. It
+  stays off Switch Cloud while it is a 0.x preview, and its Switch Cloud card
+  says it runs on your own computer.
+- **Sign in with browser is offered for GitHub Copilot on a device of your
+  own**, through GitHub's device flow, with your GitHub account. Not on a
+  Switch Cloud box, where Copilot still takes a GitHub token.
+- **Dev box images on every merge.** A new workflow builds and signs the box
+  images on each merge to `main` that touches the box or its workers, tagged
+  `dev-<sha>` plus a moving `dev`, signed from its own workflow file. Tagged
+  `switch-box-v` releases for pilot and production are unchanged.
+
+#### Changed
+- **The note before Google's unverified-app warning names the link to
+  choose, not where it sits.** Google's page now shows "Go to … (unsafe)"
+  straight away rather than under Advanced, so the connector card and page say
+  to choose the link that starts Go to and ends (unsafe), and to look under
+  Advanced only if it isn't there.
+- **The dashboard runs on current versions of its libraries**, the same as
+  Switch Trust's: MUI 9 and Data Grid 9, TypeScript 6, React 19.3, React
+  Router 8, Vite 8 and lucide icons 1.x. A few icons are drawn slightly
+  differently, the Data Grid's filter panel says "Column", and long page
+  counts get a thousands separator. Building it needs Node 22.22.2 or 24.15 and
+  later.
+- **Auto mode is offered only where the coding agent reviews actions itself.**
+  On the experimental providers, a new agent created without a mode now starts
+  asking its owner before acting on Factory Droid, whose auto mode runs edits,
+  installs, builds and git pushes by a risk level rather than a review, and on
+  Pi, Kiro, Cline, DeepSeek Harness and Hermes, which have no review for auto
+  mode to turn on and no longer offer it. GitHub Copilot's auto mode is now its Assisted
+  permissions review, which can let a risky command through, so a new Copilot
+  agent starts with it off too. The providers list serves
+  `new_agent_auto_approve`, true for Cursor alone, which starts new agents
+  with bypass on.
+- **The template guide agents read names every coding agent.** Kiro, Goose,
+  Qwen Code, Factory Droid and Cline were missing from `get_template_guide`;
+  it now lists the five every server offers, then the ten experimental ones a
+  server offers only with `additional_agent_providers` on.
+- **An offline Pi agent no longer tells its owner to run `pi`.** Pi's own
+  sign-in offers a Claude Pro or Max subscription, which Anthropic does not
+  allow through a third-party tool, so Pi has no sign-in command
+  (`sign_in_command` is `None`), and the reply says to sign it in from
+  Settings → AI providers in Switch Console instead.
+- **A critical box update reaches every box straight away.** The box operator
+  now knows the update's urgency (`rollout.urgency`, the same word Core gets in
+  `HOSTED_BOX_UPDATE`; `low` when unset). A critical update moves every asleep
+  box on each pass, canaries or not, without waiting for the boxes moved before
+  it. A box that doesn't come ready still stops the rollout. High and low
+  updates drop the 10% step: boxes on a dropped image, then the canaries, then
+  everyone else.
+- **Boxes waiting their turn are left alone.** The operator tells Core which
+  boxes it would move now (`rollout_movable` in its claim), and Core only puts
+  those to sleep for an update. A box waiting behind the canaries is no longer
+  stopped, then woken again on its old image, at every quiet spell. An operator
+  that doesn't say keeps today's behaviour.
+- **Rollout metric stages.** `switch.hosted.rollout_stage` and
+  `switch.hosted.rollout_boxes` now use `dropped`, `canary`, `rest` and
+  `critical`. Core still takes an older operator's `ten_percent` and counts it
+  as `rest`, and a new operator falls back to the older words (and drops
+  `rollout_movable`) at once when an older Core refuses them, keeping its box
+  report. So Core and the operator can be deployed in either order. Dashboards
+  or monitors reading `ten_percent` need updating.
+- **Product telemetry no longer sends counts; Amplitude counts from the
+  events.** The daily `usage_snapshot` and the `usage_day_counted`,
+  `usage_week_counted` and `usage_month_counted` totals are gone: a count
+  computed for one date range was wrong for any other a chart picked. Events
+  now carry keyed ids only the deployment can make for the room and agent they
+  concern (`room_ref`, `agent_ref`), and every event carries the workspace
+  (`workspace_ref`) and the deployment (`deployment_ref`), so Amplitude counts
+  distinct rooms, agents, workspaces and servers for any range. `message_sent`
+  also says who spoke before it (`previous_sender_kind`), for turns.
+  `deployment_started` no longer carries a tenant count.
+- **Work done for someone no longer makes them an active person.** An event
+  credited to a person who did not do it themselves (their agent connecting or
+  taking a turn, a session started for them, their cloud machine, a device's
+  provider login, their switch-buddy speaking, an admin adding them, a
+  milestone) carries `on_behalf`, so a count of active people can leave it out.
+- **The web dashboard's signed-out pages count visitors.** The dashboard keeps a
+  random id in the browser for 30 days, sent on only as a keyed hash, so a
+  visitor who has not signed in is one person rather than part of the server,
+  and their visit joins their account when they sign in.
+- **Database connections name the server they belong to.** Each carries its
+  process id and what it is for (`pool`, `signals`, `messages`, ...) as its
+  `application_name`, so `pg_stat_activity` shows which replica holds which
+  connection.
+- **Commands typed in a switch-buddy chat act on the buddy's room**, on
+  Telegram and WhatsApp, and commands that would change that room are refused
+  there, as is an Invite button, which Switch's notices there no longer
+  draw. The chat reaches that room only while the person writing owns it and
+  is still in the workspace. Unlinking the chat account lets the room go at
+  once, wherever it is unlinked; after the person leaves the workspace, the
+  chat's next message does.
+- **The room is told when a reply only partly reaches a messaging app**, and
+  the agent that wrote it is addressed, so it doesn't carry on as if the
+  whole reply was read.
+
+#### Added
+- **Switch's notices offer to invite the agents they name.** When Switch is
+  added to a channel with no agents, its welcome now has Invite buttons for
+  up to three agents. These are agents the person who added Switch could
+  invite themselves: their own first, then agents open to anyone, most
+  recently active first. The notice that a tagged agent isn't in the room has
+  an Invite button for that agent. Pressing one works like typing
+  `!invite-agent`: the same check on who may invite, refused in a frozen or
+  archived room, and the room is told who added the agent. The button is then
+  replaced by a line saying the agent is in the room, and an agent invited
+  from that notice picks up the message that tagged it. The buttons appear on
+  Slack, Discord, Microsoft Teams, Telegram and Mattermost (on Mattermost,
+  where the bridge has a callback address).
+- **Telegram and Mattermost draw buttons on Switch's notices.** The notice
+  asking an owner to approve an agent change has Approve and Drop buttons
+  there too, with its expiry (on Mattermost, where the bridge has a callback
+  address).
+- **A new Discord or Microsoft Teams channel Switch is in connects it.** On
+  Discord, a text channel the Switch bot can post in from its creation, or a
+  private channel opened up to it, gets a room and the welcome with its
+  Invite buttons, without waiting for a first message. On Teams, so does a
+  new standard channel in a team Switch is in; a private channel still waits
+  for Switch to be added there.
+- **Adding Switch to a Mattermost channel connects it.** Adding the Switch bot
+  (switch-admin) to a channel now does what adding the Switch app does on
+  other platforms: the channel gets a room, owned by whoever added the bot,
+  and the welcome with its Invite buttons. Switch also hears a channel through
+  its own bot, so `!invite-agent` and other commands work in a channel with no
+  agent in it yet.
+- **The Helm chart can set the creation quotas.** `switchCore.quotas` takes
+  the eight limits on what one person and one workspace may create (agents,
+  subagents, rooms, API keys, machines, enrollment codes), so a server
+  deployed from the chart can raise one without a new release. Empty keeps
+  switch-core's default.
+- **Dev box images on every merge.** A new workflow builds and signs the box
+  images on each merge to `main` that touches the box or its workers, tagged
+  `dev-<sha>` plus a moving `dev`, signed from its own workflow file. Tagged
+  `switch-box-v` releases for pilot and production are unchanged.
+- **WhatsApp as a full messaging app**, still behind the additional messaging
+  platforms setting. A person who has linked their WhatsApp account writes to
+  the business number and reaches their switch-buddy; anyone else is told how
+  to link and reaches no agent. Approvals, questions, agent cards, requests to
+  change an agent and account linking get tap buttons or a pick list. People
+  are known by their WhatsApp user id, not their phone number, so a new number
+  means linking again, and so does an account linked before this release. A
+  room linked to someone's WhatsApp chat before this release no longer reaches
+  them; writing to the number again brings them to their switch-buddy. A
+  reply WhatsApp refuses, at once or after accepting it, is told in the room,
+  and a throttle or outage delays a reply rather than dropping it.
+
+#### Fixed
+- **A chat account can no longer be reported as someone who never confirmed
+  it.** A command or an answer to a request from a chat app named the person
+  from a link nobody had confirmed, which Amplitude would have merged into that
+  account for good.
+- **A request to an agent from Switch Console or the web is reported as
+  coming from there**, not from Switch itself, and a room adopted from a
+  messaging app's channel is reported as the person's who caused it.
+- **A server notices at once when the database closes a connection it
+  listens on.** A failover, a restart or an ended backend used to go unseen
+  until the connection's next heartbeat, up to 20 seconds later: messages
+  reached that server's bridges and agents late, and a membership or
+  controller revoked elsewhere could still be honored there all that time.
+  Now it reconnects within a second and catches up, and a revocation takes
+  effect within the cache TTL (`AGENT_AUTH_CACHE_TTL_SECONDS`). Its reconnect
+  delay also starts again from one second after each successful connection,
+  where before it stayed at 15 seconds once a few connections had been lost
+  over the server's life.
+- **Deleting an agent no longer fails, leaving the agent in place, when it
+  is added to a room at the same moment.** A room membership written between
+  the delete clearing the agent's memberships and removing the agent made the
+  delete fail with a server error. The delete now waits for a membership in
+  progress and removes it too.
+- **Renaming an agent no longer leaves a second Mattermost bot when Switch
+  runs more than one server process.** A process that does not hold the
+  bridge could create a bot under the new name before the bot was renamed.
+- **An agent registered moments before its room was created is now in the
+  room's Mattermost channel when Switch runs more than one server process.**
+  The process creating the channel had not yet set up the agent's bot, and
+  left the agent out, so the agent never heard that channel. It now adopts the
+  bot and puts it on the team before adding it. Two processes creating the
+  same bot at once no longer log an error, a failed bot lookup is reported
+  instead of being read as "no bot". An agent deleted while another process
+  was still adding it to a room, or posting its greeting there, is no longer
+  an error.
+- **An agent's first message after a server process takes over a
+  Mattermost bridge is posted as the agent, not as the Switch admin
+  account.** When the process holding the bridge stopped and another took it
+  over, a message waiting to be relayed could be posted before the new holder
+  had set up the agent's bot, under the admin account and with an error
+  logged. The bot is now set up first.
+- **A server process paused for longer than its lease no longer relays
+  Mattermost messages it received before the pause once it runs again.**
+  Another process holds the bridge by then; the paused one now drops what its
+  connections buffered, with a warning, instead of writing it into rooms
+  more than a minute late.
+- **The warm pool no longer grows past the launch capacity.** Pool boxes count
+  towards `HOSTED_LAUNCH_CAPACITY` when a person claims one, but the pool's
+  refill was bounded only by the box ceiling, so with live boxes near the
+  capacity it could ask for more and leave live and pooled boxes over it. The
+  refill now stops at the capacity too.
+- **A deleted account's cloud box no longer keeps a live controller
+  credential when its first revoke is lost.** Deleting or resetting an account
+  revoked each box's controllers once, after wanting the box deleted; if that
+  revoke failed or the server stopped in between, no later attempt made it, and
+  the deletion could finish with the credential still valid on the box's disk.
+  The controllers are now revoked again when the box reaches zero, before it
+  counts as deleted and its disk is removed.
+- **Rolling back a move to a box gives the agents back after an interrupted
+  flip.** If the move's flip stopped partway (the v1 controller already
+  revoked and the agents held on it, the move still recorded at its snapshot),
+  a rollback restarted the v1 machine but left the agents held, so its new
+  controller never took them. The rollback now lets go of them.
+- **The cluster contract lists the box scaler's read of a box's enrolment
+  Secret.** The scaler reads `switch-enrol` in a box's namespace before it
+  writes a new code, but `deploy/hosted/contract/rbac.json` recorded only the
+  write. On RBAC granted from the contract, the read was refused and the box
+  never got its registration code, so it never started. Check RBAC built from
+  an earlier contract for `get` on `secrets/switch-enrol` in box namespaces.
+- **The v1 to v2 move's copy works on nodes that protect FIFOs, and fails fast
+  when one side never starts.** The copy job's reader opened the stream to the
+  writer in a way that creates it if missing. On a node with
+  `fs.protected_fifos` set (systemd's default), that open of the writer's FIFO
+  in the shared volume was refused even to the reader's root, so every copy
+  failed. The reader now opens the FIFO as it is. And a reader that died before
+  connecting left the writer waiting until the job's 4-hour deadline: the
+  reader now says hello as it connects, and the writer gives up after 5 minutes
+  without one.
+- **A critical box update no longer stops a box in the middle of a turn that
+  began after the last controller report.** Past a critical update's deadline
+  Core stopped a box as soon as its controller's last report said nothing ran,
+  even if a message had reached the box since and started a turn the report
+  could not show. A box now counts as quiet only when every report is at least
+  as new as its last message. The same check keeps a box from going idle
+  early when its idle stop is set under five minutes.
+- **A cached controller token or room membership no longer outlives its TTL
+  after a slow read.** The TTL counted from when the read was stored, so a
+  change missed while the read was in flight could be served for the TTL plus
+  however long the read took. It now counts from when the read began.
+- **A machine whose connections changed quickly no longer stays online after
+  it has gone.** When a machine opened a new connection, attached and opened
+  another before switch-core had recorded the first change, the record that
+  its earlier connection was taken over could be dropped. The machine and its
+  agents then read as online until it connected again.
+- **A machine whose server came back after an outage reads as connected again
+  everywhere.** When a switch-core process stopped renewing its lease for a
+  while and then recovered, the other processes kept showing the machines it
+  held, and their agents, as offline until something about those machines
+  changed. They now read them again on their next periodic check.
+- **A message the platform refuses is tried again instead of being lost.** When
+  Slack, Mattermost or another platform answered a message from Switch with an
+  error, the bridge logged it and never posted it, even after a deploy handed
+  the bridge to another process. It is now tried again after 2, 10 and 60
+  seconds, and if the bridge is handed over meanwhile the next process posts
+  it. Later messages in the same room wait behind it, so a reply is not posted
+  before the message it answers. A message that still fails after that, or
+  that the platform refuses for good, is given up on, with an error in the
+  log. The same goes for the files of a multi-file message posted incomplete
+  because the rest did not arrive in time.
+- **Slack mentions and links come through as written.** A mention at the end
+  of a sentence ("thanks @alice.") is now a real Slack mention, a mention of
+  someone on an Enterprise Grid org reads as their name in the room rather
+  than a raw id, and a link whose address has parentheses in it (an
+  encyclopedia page such as `Mercury_(planet)`) is no longer cut short. Text
+  an agent writes that happens to look like Slack's own markup, such as
+  `<@U123>`, is shown as written instead of becoming a mention or a link.
+- **A change made in one process reaches the others within a bound.** A
+  re-read a signal queues now gives up after 15 seconds and is tried again,
+  so one stuck on the database no longer holds up every change behind it.
+- **A connector app saved in the dashboard is no longer briefly replaced by
+  the one before it.** A re-read of the app already under way when an
+  administrator saved a new one could finish last and put the older app back
+  on that server until the next re-check. A service's app is now resolved
+  one read at a time.
+- **A managed agent no longer shows as present in a room it just left.** A
+  slow re-read of an agent's memberships could put back a room it had left
+  (or drop one it had joined) after this process applied the change, so its
+  controller was told the old room list and the agent showed as present
+  there until the next re-check. Which messages reach the agent was not
+  affected.
+- **A messaging app connected during a re-check is no longer stopped by it.**
+  The periodic re-check of messaging apps read their rows, then compared them
+  with the apps running here, so an app connected while it read looked removed
+  and was stopped until the next re-check. A slow re-read of an app's rooms
+  could likewise map a room again that was just unbridged. Neither now acts
+  over a newer change or a re-read that began after it.
+- **A slow re-read of a workspace's clients no longer undoes a newer change.**
+  A re-check or resync that read the clients before a rename or deletion, and
+  finished after it, could put an agent's old name back, or start again a
+  deleted client with no agent behind it, until the next re-check. A
+  workspace's re-reads and renames now take turns.
+- **Erasing a person takes their name off the cards they answered.** A card
+  pressed on a chat app now reads "erased" as its answerer once they are
+  erased; which button was pressed stays. A card answer now records who
+  pressed by id as well as by the name the platform showed. One answered
+  before this release is found by the person's username, which misses an
+  answer shown under a different display name.
+- **Erasing someone from a disconnected chat app takes their name off their
+  direct rooms.** Disconnecting an app detached its rooms in a way erasure
+  could no longer recognise, so their name stayed on every direct room,
+  including ones they wrote in. A detached room now remembers which app it was
+  on and that it was a direct chat, and erasure finds it whether or not they
+  wrote in it. Rooms detached before this release are found as before, by the
+  messages they wrote there.
+- **Work no longer stays unowned after a server recovers from a short
+  stall.** A server whose lease renewals stalled stopped its work but kept its
+  claims, so work that had meanwhile moved to another server, such as a
+  bridged workspace, could not start there until the first server restarted.
+  A recovered server now lets its claims go and takes back only its share.
+
+#### Security
+- The dashboard no longer ships prismjs 1.27 (CVE-2024-53382), which the code
+  highlighter it used depended on.
+- An image in a chat that the reader agreed to load no longer lets a
+  different image drawn in its place load without asking, and an image still
+  arriving in a reply shows as a placeholder rather than an offer to load it.
+- **The agent-registration service account can't be deleted.** Agents added
+  with `AGENT_REGISTRATION_TOKEN` belong to it, and it keeps the record of
+  revoked registration tokens, so deleting it stopped token registration
+  until the next restart and then let a revoked token work again.
+  `switch-accounts delete` and account deletion refuse it, saying why, and an
+  organization purge keeps it, as it keeps the server's administrator
+  account. It can't be removed from the default workspace either: the
+  workspace's and the organization's Users pages say why instead of offering
+  Remove, and every member removal refuses it, 409, before deleting anything
+  it owns. It can still be removed from any other workspace, so every other
+  workspace can be emptied and deleted, and it no longer counts as someone
+  else in the default workspace, so its last admin can still delete their
+  account. An account something else put at its address is not protected:
+  deleting it is how to clear the way for the real one, and the startup error
+  now says when to do that and when to keep the account and mark it instead.
+- **Nobody can sign in as the agent-registration service account.** An
+  identity provider asserting its address as a verified email was linked to
+  it, and whoever signed in held every agent added with the shared token.
+  Signing in, and linking a WorkOS user, now refuse it.
+- **The registration bootstrap key belongs to the service account, not the
+  administrator.** Removing or deleting the administrator deleted it as a
+  side effect, and a key gone since the last start is revoked for good, so
+  shared-token registration stopped for good too; suspending them stopped it
+  until they were reinstated. Startup moves an existing key over, so it no
+  longer shows on the administrator's own API keys page in Switch Console. To
+  revoke it, change `AGENT_REGISTRATION_TOKEN` and restart.
+
 ### [0.33.3] - 2026-12-09
 
 #### Changed
@@ -6801,9 +7151,113 @@ version of their own to them without also giving them a release of their own.
 
 ### [Unreleased]
 
+#### Changed
+- **The note before Google's unverified-app warning names the link to
+  choose, not where it sits**, matching Google's current page, where "Go to …
+  (unsafe)" is no longer under Advanced.
+- **A messaging app that needs a public address says so for every platform
+  that receives webhooks**, not only Microsoft Teams, naming the platform and
+  linking its setup guide. It goes by whether the server has a public address
+  set (`MESSAGING_PUBLIC_URL`), so a local server behind a tunnel isn't
+  warned, and a public one without the setting is. WhatsApp rooms are
+  labelled WhatsApp in the rooms list.
+
 #### Added
+- **Everything new for the experimental providers shows only where a server
+  turns on `additional_agent_providers`:** the key form on This computer and
+  Meet switch-buddy, a login given to This computer (its controller is given
+  a sealing key only then), Give login and Sign in with browser for an
+  experimental provider a machine reports, and its warning beside "Signed in".
+  With the flag off on every server, Console behaves as before.
+- **DeepSeek Harness signs in without a terminal.** `dsh web` serves its Web UI
+  until stopped, so Console offers the key form instead: a DeepSeek API key,
+  or a model provider's key and model, which then runs DeepSeek Harness on
+  that model provider. A login given or rechecked is tried with one request,
+  with the key the sessions would use.
+- **DeepSeek Harness says when Node is too old for it.** It asks for Node 24.9
+  or later; below that, the sign-in check says so beside the sign-in, and
+  where dsh does not start at all on that Node (it prints nothing, as on Node
+  22.17), the check and a starting agent say that instead of failing silently.
+
+- **GitHub Copilot signs in without a terminal, and says why when it can't.**
+  Sign in on its card runs Copilot's device flow (`copilot login
+  --device-code`); when GitHub refuses the first request for a code, as it now
+  and then does, it asks once more. A sign-in that ends with Copilot keeping no
+  token (no system keychain it could use, or its keychain prompt cancelled) is
+  shown as failed, with what to do, instead of looking done. Copilot also
+  takes a GitHub token in the key form.
+- **A failure an organization's Copilot policy causes says whom to ask.** When
+  a Business or Enterprise policy turns off Copilot CLI, MCP servers or a
+  model for a seat, the turn's error ends with a line pointing to the
+  organization's Copilot admin.
+
+#### Changed
+- **Console runs on the same versions of the libraries it shares with the
+  dashboard**: mobx 7, motion 15, tailwind-merge 3, lucide icons 1.x and React
+  19.3, and is built with Vite 8 and electron-vite 6. A few icons are drawn
+  slightly differently.
+
+#### Fixed
+- **More of the app's reports about a server count as the person using it.**
+  Ending a session, removing an agent, adding agents to a room, connecting or
+  disconnecting a messaging app, and linking a chat account now say which kind
+  of server they concern, so they carry that server's id for the signed-in
+  person like the rest. Signing out of a server is reported before the app
+  forgets that id, so it carries it too.
+- **Each Qwen Code agent keeps its saved memory to itself.** Qwen Code keeps
+  the memory it saves once per machine, so every Qwen agent on a computer read
+  what the others had saved. Each agent's sessions now keep it in a folder
+  under that agent's own state (`QWEN_CODE_MEMORY_BASE_DIR`), here or on its
+  SSH host. Qwen's settings, provider setup and sessions stay where they were.
+- **Copilot's saved login reads as signed in when Copilot keeps its token in
+  its own `config.json`** (`storeTokenPlaintext`), where its sign-in check read
+  it as "could not confirm". Copilot CLI 1.0.124 keeps it under `authTokens`.
+
+#### Changed
+- **DeepSeek Harness installs 0.2.2-rc.5**, npm's latest (it has no release
+  that is not a release candidate yet), in place of 0.2.1-rc.5. Switch's
+  approval gate is verified on it and still accepts 0.2.1-rc.5.
+- **Auto mode is offered only where the coding agent reviews actions itself.**
+  GitHub Copilot's auto mode now runs on Copilot's own Assisted permissions:
+  its review lets what it judges safe run and asks about the rest, where
+  before it asked about everything. It can let a risky command through, so a
+  new Copilot agent starts with auto mode off, as new Factory Droid and
+  OpenCode agents do. Pi, Kiro, Cline, DeepSeek Harness and Hermes have no
+  review for auto mode to turn on, so New agent no longer offers it for them,
+  and their new agents ask before acting. The auto mode warning now reads "With this on,
+  <provider> can run risky commands without asking you."
+- **Pi signs in only with a key.** Its own sign-in, `/login` inside `pi`,
+  offers a Claude Pro or Max subscription, which Anthropic does not allow
+  through a third-party tool, so Console no longer offers "run `pi` in a
+  terminal" on Pi's cards, its status on Settings → Agents or the session
+  status, and a room is not told to run it. Pi still takes a model provider's
+  key from the key form, and AWS credentials or a Bedrock API key from the
+  environment.
+
+#### Security
+- Console no longer ships prismjs 1.27 (CVE-2024-53382), which the code
+  highlighter it used depended on.
+- An image in a chat, card or document that the reader agreed to load no
+  longer lets a different image drawn in its place load without asking, and
+  an image still arriving in a reply shows as a placeholder rather than an
+  offer to load it.
+
+### [0.42.1] - 2026-12-09
+
+#### Added
+- **Switch chats draw agents' rich cards**, with working buttons — a card an
+  agent attaches to a message renders below the body in the chat UI.
 - **switch-buddy's setup card hands off on Microsoft Teams**, opening your
   chat with the Switch app, as it does on Slack and Discord.
+
+#### Changed
+- **Anyone in a chat can add agents and people to it** (removing stays
+  manager-only).
+- **Rooms and workspaces you're not in are no longer listed** — the sidebar
+  Rooms list, the Rooms page, an agent's rooms and the workspace switcher show
+  only what you're in.
+- **On Switch Cloud, an agent stops answering once its provider login is
+  removed**, and an OpenCode session won't start on a box with no login.
 - **A Teams messaging app that is in no team says so**, on Messaging apps and
   on switch-buddy's Teams step, with Manage Microsoft Teams… for admins. New
   room leaves it out until a default team is set, and says why.
@@ -10047,6 +10501,36 @@ tags; see RELEASING.md.
 
 ### [Unreleased]
 
+#### Added
+- **A Switch Cloud box offers the experimental providers only where its server
+  turns on `additional_agent_providers`.** The box image carries GitHub
+  Copilot, Factory Droid, Cline, Junie, Goose, Qwen Code and Pi, but the box
+  checks, reports and runs one, and takes up a login for it, only once its
+  server's status answer names it (`offered_providers`). Until then, and with a
+  server that predates saying, it offers Claude Code, Codex, OpenCode, Cursor
+  and Antigravity, as before.
+- **A given login's warning shows beside "Signed in".** What a provider's
+  check warns of with the login Switch gave (a key saved on the machine used
+  instead of the given one, a Node older than the CLI asks for) is now
+  reported, as it already was for the machine's own login, and a test prompt
+  that passes no longer hides it.
+- **A check that says signing in would not help keeps its words** on a
+  machine with no login given, instead of "No login has been given to this
+  machine".
+- **Sign in with browser signs GitHub Copilot in on a machine nobody sits
+  at.** The controller runs Copilot's device flow in a Copilot home of its
+  own, set to keep the token in a file rather than a keychain the machine
+  hasn't got, and gives the machine the token it ends with, as a GitHub token
+  pasted would be. A request for a code GitHub refuses is asked once more.
+
+#### Fixed
+- **Each Qwen Code agent keeps its saved memory to itself.** Qwen Code keeps
+  the memory it saves once per machine, so every Qwen agent on a machine read
+  what the others had saved. Each agent's sessions now keep it in
+  `provider-memory` under the agent's state root (`watchers/<agent id>`),
+  removed with the agent. Qwen's settings, provider setup and sessions stay
+  where they were.
+
 #### Security
 - **An agent id must be a plain file name before it names a directory.**
   Running agents as users of their own, the controller set aside and gave back
@@ -10144,6 +10628,10 @@ tags; see RELEASING.md.
   can run (16 by default).
 
 #### Changed
+- **`doctor` names every provider's CLI when none is ready.** Its hint left out
+  GitHub Copilot, Kiro, Goose, Qwen Code, Factory Droid and Cline, and called
+  Mistral Vibe's binary `mistral-vibe` where it is `vibe-acp`. It now names
+  each by the binary to install, the experimental ones apart.
 - **Points to the dashboard's Devices page.** Its messages, installer and
   README sent people to the Machines page, which the dashboard now calls
   Devices.

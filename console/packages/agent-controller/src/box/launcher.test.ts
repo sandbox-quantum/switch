@@ -252,9 +252,11 @@ describe('Launcher', () => {
     expect(sent).toContainEqual({ kind: 'reply', id: 3, ok: false, code: 'bad_directory' });
   });
 
-  it('writes a launch’s skills into the agent’s own folder, where the agent reads them, and prunes dropped ones', async () => {
+  it('prunes legacy .switch/skills in the agent folder instead of writing skills into <cwd>', async () => {
     const l = launcher();
     const folder = join(dir, 'workspaces', 'buddy');
+    mkdirSync(join(folder, '.switch', 'skills', 'legacy-skill'), { recursive: true });
+    writeFileSync(join(folder, '.switch', '.gitignore'), '*\n');
     const skills = [
       { name: 'switch-buddy', content: '# Router\n' },
       { name: 'switch-buddy-onboarding', content: '# Onboarding\n' },
@@ -262,18 +264,8 @@ describe('Launcher', () => {
     l.feed(Buffer.from(encodeLine({ ...launchOrder(X, MX, 1), directory: folder, skills })));
     await answered(1);
     expect(sent).toContainEqual({ kind: 'reply', id: 1, ok: true });
-    expect(
-      readFileSync(join(folder, '.switch', 'skills', 'switch-buddy-onboarding', 'SKILL.md'), 'utf8')
-    ).toBe('# Onboarding\n');
-    expect(readFileSync(join(folder, '.switch', '.gitignore'), 'utf8')).toBe('*\n');
-    l.feed(
-      Buffer.from(
-        encodeLine({ ...launchOrder(X, MX, 2), directory: folder, skills: skills.slice(0, 1) })
-      )
-    );
-    await answered(2);
+    expect(existsSync(join(folder, '.switch', 'skills', 'legacy-skill'))).toBe(false);
     expect(existsSync(join(folder, '.switch', 'skills', 'switch-buddy-onboarding'))).toBe(false);
-    expect(existsSync(join(folder, '.switch', 'skills', 'switch-buddy', 'SKILL.md'))).toBe(true);
   });
 
   it('refuses a launch whose skills are past Core’s limits, before anything starts', async () => {
@@ -307,9 +299,8 @@ describe('Launcher', () => {
     }));
     l.feed(Buffer.from(encodeLine({ ...launchOrder(X, MX, 1), directory: folder, skills })));
     await answered(1);
-    expect(
-      existsSync(join(folder, '.switch', 'skills', `s${LAUNCH_SKILLS_MAX - 1}`, 'SKILL.md'))
-    ).toBe(true);
+    expect(sent).toContainEqual({ kind: 'reply', id: 1, ok: true });
+    expect(existsSync(join(folder, '.switch'))).toBe(false);
   });
 
   it('warms a room through the host, only for an agent it launched', async () => {
@@ -451,6 +442,7 @@ describe('Launcher: spawn and file safety', () => {
   it('never ends what it runs itself, such as a sign-in check and the CLI that check starts', async () => {
     const l = launcher();
     process(1, 0, 1, null, 'tini', 1);
+    process(2, 1, 2, null, 'node switch-agent-controller launcher', 50); // the launcher itself, under tini
     process(60, 2, 600, null, 'node shared-host.mjs --probe cursor', 200); // the launcher's own child
     process(61, 60, 610, null, 'agent about', 100); // the CLI the check runs
     process(40, 1, 400, null, 'stray', 300); // an orphan, reparented to tini
@@ -458,7 +450,7 @@ describe('Launcher: spawn and file safety', () => {
     await l.measure();
     await l.measure();
     expect(signals).toEqual([[40, 'SIGKILL']]);
-    // Counted to the box all the same.
+    // Counted to the box all the same (never tini or the launcher itself).
     expect(sent.at(-1)).toMatchObject({ strangers: { processes: 3, ended: 1 } });
   });
 

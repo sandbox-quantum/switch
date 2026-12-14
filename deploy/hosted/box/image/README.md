@@ -14,6 +14,24 @@ installer (`https://antigravity.google/cli/install.sh`) reads. The CLIs' own upd
 `OPENCODE_DISABLE_AUTOUPDATE`, `AGY_CLI_DISABLE_AUTO_UPDATE`); Cursor's runs only in its interactive chat, which a box
 never starts.
 
+It also carries the flagged providers Switch Cloud runs, at the version Switch Console's Install puts on a device (each
+plugin's pin, which `agent-controller/src/box/box-support.test.ts` holds the `ARG`s to): GitHub Copilot
+(`@github/copilot`), Factory Droid (`@factory/cli`), Cline (`cline`), Qwen Code (`@qwen-code/qwen-code`) and Pi
+(`@earendil-works/pi-coding-agent`) from npm, Goose from its release tarball and Junie from its release archive, both
+checked against pinned checksums (Goose's from its GitHub release; Junie's from the update feed its installer reads,
+`https://raw.githubusercontent.com/jetbrains-junie/junie/main/update-info.jsonl`). Their own update checks are off in
+the image's `ENV`, as each runtime's `selfUpdateOffEnv`, which the same test holds, and so are Qwen Code's usage
+statistics (`QWEN_USAGE_STATISTICS_ENABLED=false`), which also stops its models.dev catalogue refresh: the egress would
+refuse both, and with it off Qwen calls only its model endpoint. `junie` is a small wrapper that
+keeps Junie's state in the agents' home (`JUNIE_HOME`): Junie otherwise follows the home `/etc/passwd` names, not
+`$HOME`. Pi is installed without its packages' install scripts, as Switch Console installs it. Kiro and Mistral Vibe stay out until their terms allow running them for people on Switch Cloud, and DeepSeek
+Harness while it is a 0.x preview. These add about 780 MB to the image (arm64: 806 MB before, 1.59 GB after, as
+`docker image inspect` sizes it). They are switch-core's flagged providers (`additional_agent_providers`): a box
+offers, checks and runs one only once its server's status answer names it among the providers its flags offer
+(`offered_providers`, read by the controller's `offeredOnBox`), and the egress lists let its agents reach their hosts
+only where the egress-lists deployment names the flag in `FEATURE_FLAGS_ENABLED`. With the flag off the CLIs sit in
+the image unused.
+
 The box cluster's own settings and manifests (the EKS add-on values, the `switch-box` priority class, the namespaces,
 policies and services) live in the deployment repository, which applies them and checks them against this
 repository's operator through `deploy/hosted/contract/`.

@@ -18,7 +18,9 @@ export const CONSOLE_FEATURE_FLAGS = [
   'group_chats',
   'buddy_slack_handoff',
   'additional_agent_providers',
+  'grok_build',
   'decision_routing',
+  'skills',
 ] as const;
 
 export type FeatureFlagKey = (typeof CONSOLE_FEATURE_FLAGS)[number];

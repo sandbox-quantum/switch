@@ -80,6 +80,7 @@ _SLACK_DESCRIPTIONS: dict[str, str] = {
     "list-room-admins": "Show the room's owner and admins",
     "set-alias": "Give an agent a room alias",
     "remove-alias": "Remove a room alias",
+    "agent-settings": "Set an agent's settings in this room",
     "invite-agent": "Add an agent to this room",
     "remove-agent": "Remove an agent from this room",
     "remove-user": "Remove a person from this room",
