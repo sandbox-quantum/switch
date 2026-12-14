@@ -1012,10 +1012,19 @@ describe('the release Switch names', () => {
     };
     core.reportWithinS = 1;
     core.attachedReportWithinS = 5;
+    // Counted only once what attaching sends has gone out: on a loaded
+    // machine a report the attach asked for can land after a fixed wait.
+    const quiet = async () => {
+      let seen = -1;
+      while (seen !== core.statusReports.length) {
+        seen = core.statusReports.length;
+        await delay(300);
+      }
+    };
     core.setAssignment({ revision: 1, agents: [] });
     running = runController({ ...deps(), now: () => clock }, stop.signal);
     await waitFor(() => core.streamCount === 1 && core.statusReports.length >= 1, 'attached');
-    await delay(200);
+    await quiet();
 
     let sent = core.statusReports.length;
     await step(1_100);
@@ -1031,7 +1040,7 @@ describe('the release Switch names', () => {
     // A new socket starts over at `report_within_s`.
     core.closeStreams();
     await waitFor(() => core.streamCount === 1, 'attached again');
-    await delay(200);
+    await quiet();
     sent = core.statusReports.length;
     await step(1_100);
     expect(core.statusReports.length).toBe(sent + 1);
