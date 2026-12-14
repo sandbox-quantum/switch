@@ -1,6 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { parse, type ParseError } from 'jsonc-parser/lib/esm/main.js';
+import { QWEN_SESSION_DIR, realDirectoryUnder } from '../host/managed-skills';
 import { writeFileReplacing } from '../host/replace-file';
 
 /**
@@ -64,8 +65,8 @@ export async function qwenSkillsUsable(env: Record<string, string>): Promise<boo
  * it scans for skills (Agent Skills, one level deep), merging the lists of
  * every settings scope. Its lowest scope is the system-defaults file, which
  * QWEN_CODE_SYSTEM_DEFAULTS_PATH can name: this writes a copy of the
- * machine's own (if it has one) with `skillsDir` added, inside `skillsDir` in
- * the session's own state, and returns the variable to set. Null when the
+ * machine's own (if it has one) with `skillsDir` added, in the session's own
+ * `provider-home/qwen`, and returns the variable to set. Null when the
  * machine's defaults cannot be read (`qwenSkillsUsable`).
  */
 export async function qwenSkillsDefaults(
@@ -80,9 +81,13 @@ export async function qwenSkillsDefaults(
       ? (defaults.skills as Record<string, unknown>)
       : {};
   const directories = Array.isArray(skills.directories) ? skills.directories : [];
-  // Inside the skills folder, so session cleanup removes it with them; Qwen
-  // looks there only for folders holding a SKILL.md.
-  const path = join(skillsDir, '.qwen-system-defaults.json');
+  // Outside the skills folder, which the agent may read without asking: the
+  // copy holds every setting of the machine's. `provider-home/qwen`, which
+  // session cleanup removes (`removeSessionSkillsDir`).
+  const path = join(
+    await realDirectoryUnder(dirname(skillsDir), [QWEN_SESSION_DIR]),
+    'system-defaults.json'
+  );
   await writeFileReplacing(
     path,
     JSON.stringify({

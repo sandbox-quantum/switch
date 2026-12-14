@@ -220,6 +220,12 @@ export async function prepareClaudeSkillsPlugin(
 }
 
 const SESSION_SKILLS_PARTS = ['provider-home', 'switch-skills'];
+/**
+ * The folder under `provider-home` for Qwen Code's copy of the machine's
+ * system defaults (qwen/skills.ts): outside the skills folder, since the
+ * agent may read that without asking, and removed with it.
+ */
+export const QWEN_SESSION_DIR = 'qwen';
 
 /**
  * For providers with no session-only skills folder of their own (ACP
@@ -243,9 +249,10 @@ export async function prepareSessionSkillsDir(
   return null;
 }
 
-/** Remove the session's skills folder when the session ends. */
+/** Remove the session's skills folder, and the files beside it that point at it, when the session ends. */
 export async function removeSessionSkillsDir(root: string): Promise<void> {
   await removeUnder(root, SESSION_SKILLS_PARTS);
+  await removeUnder(root, ['provider-home', QWEN_SESSION_DIR]);
 }
 
 /**

@@ -38,6 +38,7 @@ vi.mock('node:child_process', () => ({
 }));
 const { createQwenAdapter, qwenAcp } = await import('./qwen-acp');
 const { qwenSkillsUsable } = await import('./skills');
+const { removeSessionSkillsDir } = await import('../host/managed-skills');
 
 const MODEL = '$runtime|openai|qwen3-coder-plus(openai)';
 const SESSION = {
@@ -472,9 +473,9 @@ it('adds the session skills folder to a copy of the machine’s system defaults,
 
     // None on the machine: a copy with only the skills folder.
     const missing = await launch(env);
-    expect(missing.env.QWEN_CODE_SYSTEM_DEFAULTS_PATH).toBe(
-      join(skillsDir, '.qwen-system-defaults.json')
-    );
+    // Outside the skills folder the agent may read without asking.
+    const copy = join(root, 'provider-home', 'qwen', 'system-defaults.json');
+    expect(missing.env.QWEN_CODE_SYSTEM_DEFAULTS_PATH).toBe(copy);
     expect(await qwenSkillsUsable(env)).toBe(true);
 
     await writeFile(
@@ -491,6 +492,10 @@ it('adds the session skills folder to a copy of the machine’s system defaults,
     await writeFile(machine, '{ "model": ');
     expect(await qwenSkillsUsable(env)).toBe(false);
     expect((await launch(env)).env.QWEN_CODE_SYSTEM_DEFAULTS_PATH).toBe(machine);
+
+    // Session cleanup removes the copy with the skills.
+    await removeSessionSkillsDir(root);
+    await expect(readFile(copy, 'utf8')).rejects.toThrow();
   } finally {
     await rm(root, { recursive: true, force: true });
   }

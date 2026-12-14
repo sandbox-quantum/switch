@@ -1,5 +1,6 @@
-import { copyFile, link, lstat, mkdir, readFile, readdir, symlink } from 'node:fs/promises';
+import { link, lstat, mkdir, readFile, readdir, symlink } from 'node:fs/promises';
 import { join } from 'node:path';
+import { writeFileReplacing } from './replace-file';
 
 export async function optionalText(path: string): Promise<string | null> {
   try {
@@ -48,7 +49,8 @@ async function linkFileWithoutSymlink(source: string, destination: string): Prom
     await link(source, destination);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'EXDEV') throw error;
-    await copyFile(source, destination);
+    // Replaced, never written through: the folder may be one an agent could change.
+    await writeFileReplacing(destination, await readFile(source));
     console.warn(
       `Copied ${source} to ${destination}: Windows refused a symlink, and a hard link cannot cross volumes. Edits to ${source} reach the agent only after ${destination} is deleted.`
     );
