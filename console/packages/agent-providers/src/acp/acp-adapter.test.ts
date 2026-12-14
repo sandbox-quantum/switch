@@ -1,5 +1,6 @@
 import type * as fs from 'node:fs/promises';
-import { resolve } from 'node:path';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { beforeEach, expect, it, vi } from 'vitest';
 import {
@@ -366,6 +367,40 @@ it('auto-approves a tool the hooks place on any session-registered MCP server', 
     outcome: { outcome: 'selected', optionId: 'once' },
   });
   expect(events.filter((e) => e.type === 'request.opened')).toHaveLength(1);
+});
+
+it('allows a read of nothing but files in the session’s skills folder, and asks about any other', async () => {
+  const { mkdtemp, mkdir, rm, writeFile } = await vi.importActual<typeof fs>('node:fs/promises');
+  const root = await mkdtemp(join(tmpdir(), 'acp-skills-'));
+  const skills = join(root, 'switch-skills');
+  await mkdir(join(skills, 'zebra-facts'), { recursive: true });
+  await writeFile(join(skills, 'zebra-facts', 'SKILL.md'), '# Zebras');
+  await writeFile(join(root, 'secret.txt'), 'x');
+  const { adapter, events, server } = await start(dummy, { skillsDir: skills });
+  await adapter.sendTurn({ sessionId: 's', turnId: 't', text: 'go' });
+  const asks: Array<[number, string, string[]]> = [
+    [80, 'read', [join(skills, 'zebra-facts', 'SKILL.md')]],
+    [81, 'read', [join(skills, 'zebra-facts', 'SKILL.md'), join(root, 'secret.txt')]],
+    [82, 'read', [join(skills, '..', 'secret.txt')]],
+    [83, 'read', []],
+    [84, 'edit', [join(skills, 'zebra-facts', 'SKILL.md')]],
+  ];
+  for (const [id, kind, paths] of asks)
+    server.send({
+      id,
+      method: 'session/request_permission',
+      params: {
+        sessionId: 'native',
+        toolCall: { toolCallId: `call-${id}`, kind, locations: paths.map((path) => ({ path })) },
+        options: [{ optionId: 'once', name: 'Allow once', kind: 'allow_once' }],
+      },
+    });
+  await flush();
+  expect(server.received.find((m) => m.id === 80)?.result).toEqual({
+    outcome: { outcome: 'selected', optionId: 'once' },
+  });
+  expect(events.filter((e) => e.type === 'request.opened')).toHaveLength(4);
+  await rm(root, { recursive: true, force: true });
 });
 
 it('asks mcpServerOf about a request with its own call, then with the call as it was last placed', async () => {

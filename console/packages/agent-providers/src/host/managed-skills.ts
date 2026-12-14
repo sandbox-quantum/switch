@@ -183,6 +183,33 @@ export async function prepareClaudeSkillsPlugin(
   return pluginDir;
 }
 
+function sessionSkillsDir(root: string): string {
+  return join(root, 'provider-home', 'switch-skills');
+}
+
+/**
+ * For providers with no session-only skills folder of their own (ACP
+ * providers, Pi): write the session's skills to `<root>/provider-home/switch-skills`,
+ * outside the agent's working directory and the person's own skill folders,
+ * so the agent can read them with its file tools and run their scripts.
+ * Returns the folder and each skill's directory, or null when there are none.
+ */
+export async function prepareSessionSkillsDir(
+  root: string,
+  skills: readonly ManagedSkill[]
+): Promise<{ dir: string; written: Array<{ skill: ManagedSkill; dir: string }> } | null> {
+  const dir = sessionSkillsDir(root);
+  const written = await syncSkillsDir(dir, skills);
+  if (written.length > 0) return { dir, written };
+  await rm(dir, { recursive: true, force: true });
+  return null;
+}
+
+/** Remove the session's skills folder when the session ends. */
+export async function removeSessionSkillsDir(root: string): Promise<void> {
+  await rm(sessionSkillsDir(root), { recursive: true, force: true });
+}
+
 /**
  * Extract the `description` field from a `SKILL.md` YAML frontmatter block,
  * supporting single-line, quoted, and folded/literal multiline scalars.
@@ -216,26 +243,25 @@ export function parseSkillDescription(content: string): string {
 }
 
 /**
- * For providers without native session-scoped skill discovery (ACP providers,
- * pi), build a compact progressive-disclosure index for `systemContext` that
- * directs the agent to fetch the full `SKILL.md` (and any companion files) via
- * the `read_skill` tool on the `switch` MCP server. No host files are written.
+ * The index of a session's skills for providers that have no skills of their
+ * own (ACP providers, Pi), put in `systemContext`: each skill's name,
+ * description and where its SKILL.md is on disk (`prepareSessionSkillsDir`).
+ * The agent reads a skill with its file tools only when the task calls for it,
+ * or, for the skills attached to the agent, with `read_skill` on the `switch`
+ * MCP server.
  */
-export function buildFallbackSkillsContext(skills: readonly ManagedSkill[]): string | null {
-  const filtered = skills.filter(
-    (s) => SKILL_NAME_RE.test(s.name) && !RESERVED_SKILL_NAMES.has(s.name)
-  );
-  if (filtered.length === 0) return null;
-  const bullets = filtered.map((skill) => {
+export function buildFallbackSkillsContext(
+  written: readonly { skill: ManagedSkill; dir: string }[]
+): string | null {
+  if (written.length === 0) return null;
+  const bullets = written.map(({ skill, dir }) => {
     const desc = parseSkillDescription(skill.content);
-    return desc
-      ? `- **${skill.name}** — ${desc} (call \`read_skill\` with \`name: "${skill.name}"\` when relevant)`
-      : `- **${skill.name}** (call \`read_skill\` with \`name: "${skill.name}"\` when relevant)`;
+    return `- **${skill.name}**${desc ? ` — ${desc}` : ''} (\`${join(dir, 'SKILL.md')}\`)`;
   });
   return [
     '## Available Switch skills (read on demand)',
     '',
-    'These skills are delivered by Switch for this session. Call the `read_skill` tool on the `switch` MCP server to load a skill (and any companion files) only when the task calls for it:',
+    'These skills are delivered by Switch for this session. When a task calls for one, read its SKILL.md with your file tools; paths in it are relative to its folder, and the scripts beside it are runnable. The `read_skill` tool on the `switch` MCP server also reads the skills attached to this agent.',
     ...bullets,
   ].join('\n');
 }

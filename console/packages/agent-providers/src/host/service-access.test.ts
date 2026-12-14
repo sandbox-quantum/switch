@@ -5,7 +5,6 @@ import {
   NO_GRANTS_ROUTE_MS,
   readServiceGrants,
   type ServiceGrant,
-  skillContext,
 } from './service-access';
 
 describe("a token's expiry", () => {
@@ -271,9 +270,8 @@ describe('readServiceGrants', () => {
 });
 
 describe('granted skills', () => {
-  it('gives each grant’s skill, and as context without its frontmatter', () => {
+  it('gives each grant’s skill', () => {
     const skills = grantedSkills([GITHUB, { ...GITHUB, service: 'jira', skill: null }]);
     expect(skills).toEqual([GITHUB.skill]);
-    expect(skillContext(skills[0])).toBe('# GitHub\n\nUse gh.');
   });
 });

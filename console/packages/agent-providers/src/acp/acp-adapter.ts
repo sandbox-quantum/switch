@@ -38,6 +38,7 @@ import {
   StdioJsonRpcClient,
   type ProviderLogger,
 } from '../transport/stdio-json-rpc';
+import { pathScope } from '../workspace-scope';
 import type {
   AcpAdapterOptions,
   AcpCompactionProgress,
@@ -186,6 +187,8 @@ interface State {
   /** Whether someone cancelled or declined one of this turn's approval requests. */
   refusedRequest: boolean;
   context: string;
+  /** The session's skills folder, symbolic links resolved (`skillsDir`), or null for none. */
+  skillsDir: string | null;
   runtimeMode: ProviderSessionStartInput['runtimeMode'];
   mcpNames: Set<string>;
   /** The registered servers whose tools are allowed without asking: all but the connectors. */
@@ -316,6 +319,7 @@ export class AcpAdapter implements ProviderAdapter {
     if (this.hasSession(input.sessionId))
       throw new ProviderSessionError(hooks.provider, input.sessionId, 'session already started');
     const cwd = await realpath(input.cwd);
+    const skillsDir = input.skillsDir ? await realpath(input.skillsDir).catch(() => null) : null;
     const prefix = hooks.nativeSessionIdPrefix;
     if (input.resume && prefix && !input.resume.nativeSessionId.startsWith(prefix.prefix))
       throw new ProviderConversationUnavailableError(
@@ -363,6 +367,7 @@ export class AcpAdapter implements ProviderAdapter {
       interrupted: false,
       refusedRequest: false,
       context: input.systemContext ?? '',
+      skillsDir,
       runtimeMode: input.runtimeMode,
       mcpNames: new Set(Object.keys(input.mcpServers)),
       autoApprovedMcpNames: new Set(
@@ -1117,7 +1122,8 @@ export class AcpAdapter implements ProviderAdapter {
       once &&
       ((server !== undefined && state.autoApprovedMcpNames.has(server)) ||
         state.runtimeMode === 'full-access' ||
-        (state.runtimeMode === 'auto-accept-edits' && kind === 'edit'))
+        (state.runtimeMode === 'auto-accept-edits' && kind === 'edit') ||
+        (kind === 'read' && readsOnlySkills(state.skillsDir, toolCall)))
     )
       return { outcome: { outcome: 'selected', optionId: once.optionId } };
     const options: Array<{ decision: ApprovalDecision; label: string; response: unknown }> = [];
@@ -1536,4 +1542,24 @@ export class AcpAdapter implements ProviderAdapter {
 
 export function createAcpAdapter(hooks: AcpProviderHooks, options: AcpAdapterOptions): AcpAdapter {
   return new AcpAdapter(hooks, options);
+}
+
+/**
+ * Whether a read the agent asks about touches nothing but files in the
+ * session's skills folder, which Switch wrote for it to read: every location
+ * the call names is an absolute path whose real location is inside the folder
+ * (`pathScope`, which counts a file with more than one hard link as outside).
+ */
+function readsOnlySkills(skillsDir: string | null, toolCall: AcpToolCall): boolean {
+  const locations = toolCall.locations ?? [];
+  return (
+    skillsDir !== null &&
+    locations.length > 0 &&
+    locations.every(
+      ({ path }) =>
+        typeof path === 'string' &&
+        isAbsolute(path) &&
+        pathScope(path, { cwd: skillsDir, env: {} }).scope === 'workspace'
+    )
+  );
 }

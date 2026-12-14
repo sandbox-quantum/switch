@@ -192,11 +192,6 @@ export function grantedSkills(grants: ServiceGrant[]): ServiceSkill[] {
   return grants.flatMap((grant) => (grant.skill ? [grant.skill] : []));
 }
 
-/** A skill as system context: its body, without the frontmatter a skills folder needs. */
-export function skillContext(skill: ServiceSkill): string {
-  return skill.content.replace(/^---\n[\s\S]*?\n---\n+/, '').trim();
-}
-
 /**
  * Refusals that end a session's use of a service: the grant or the owner's
  * connection is gone or changed, and asking again cannot help. Anything else

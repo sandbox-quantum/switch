@@ -445,7 +445,7 @@ describe('the skills of the agent’s service grants', () => {
     headers: { Authorization: 'Bearer per-session' },
   };
 
-  async function configFor(root: string, provider: 'claude' | 'opencode') {
+  async function configFor(root: string, provider: 'claude' | 'opencode' | 'cursor') {
     const credentialsPath = join(root, 'credentials.json');
     await writeFile(
       credentialsPath,
@@ -501,7 +501,7 @@ describe('the skills of the agent’s service grants', () => {
 
   afterEach(() => vi.unstubAllGlobals());
 
-  it('are written as skill files for Claude and Codex, not pasted into the context', async () => {
+  it('are written as skill files for every provider, not pasted into the context', async () => {
     const root = await mkdtemp(join(tmpdir(), 'shared-config-test-'));
     const grants = { grants: [GITHUB_GRANT], unavailable: null };
     try {
@@ -542,6 +542,21 @@ describe('the skills of the agent’s service grants', () => {
         NO_REDACTIONS
       );
       expect(opencode.input.systemContext).toBe('Switch skill text');
+      // A provider with no skills folder of its own gets one of the session's,
+      // and the context says where each skill is.
+      const cursor = await prepareSharedConfig(
+        root,
+        await configFor(root, 'cursor'),
+        runtime,
+        grants,
+        null,
+        {},
+        NO_REDACTIONS
+      );
+      const skillFile = join(cursor.input.skillsDir!, 'github', 'SKILL.md');
+      expect(await readFile(skillFile, 'utf8')).toBe(GITHUB_SKILL.content);
+      expect(cursor.input.systemContext).toContain(`(\`${skillFile}\`)`);
+      expect(cursor.input.systemContext).not.toContain('Use gh.');
       // Without a service endpoint nothing is set up for GitHub.
       expect(claude.input.env.SWITCH_SERVICE_ENDPOINT).toBeUndefined();
       expect(claude.input.env.GIT_CONFIG_PARAMETERS).toBeUndefined();

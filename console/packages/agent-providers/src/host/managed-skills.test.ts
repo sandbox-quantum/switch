@@ -11,6 +11,8 @@ import {
   managedSkillSchema,
   parseSkillDescription,
   prepareClaudeSkillsPlugin,
+  prepareSessionSkillsDir,
+  removeSessionSkillsDir,
   sessionSkills,
   writeSkillBundle,
 } from './managed-skills';
@@ -218,20 +220,33 @@ describe('managed-skills', () => {
     ).toBe('Release notes template');
   });
 
-  it('builds a progressive-disclosure read_skill index for other providers without writing host files, blocking reserved switch', () => {
-    const context = buildFallbackSkillsContext([
+  it('writes skills to a session folder for providers without their own, lists each SKILL.md by absolute path, and removes the folder at session end', async () => {
+    const root = await makeTemp('session-skills-');
+    const prepared = await prepareSessionSkillsDir(root, [
       { name: 'switch', content: '---\nname: switch\ndescription: Shadow\n---\n' },
       {
         name: 'switch-buddy-onboarding',
         content:
           '---\nname: switch-buddy-onboarding\ndescription: Walk a new user through onboarding.\n---\n# Steps\n',
+        files: { 'scripts/check.sh': 'echo ok' },
       },
     ]);
-    expect(context).not.toBeNull();
+    const dir = join(root, 'provider-home', 'switch-skills');
+    expect(prepared?.dir).toBe(dir);
+    const skillFile = join(dir, 'switch-buddy-onboarding', 'SKILL.md');
+    expect(await readFile(skillFile, 'utf8')).toContain('# Steps');
+    expect(
+      await readFile(join(dir, 'switch-buddy-onboarding', 'scripts', 'check.sh'), 'utf8')
+    ).toBe('echo ok');
+    const context = buildFallbackSkillsContext(prepared!.written);
+    expect(context).toContain(
+      `- **switch-buddy-onboarding** — Walk a new user through onboarding. (\`${skillFile}\`)`
+    );
     expect(context).not.toContain('**switch**');
-    expect(context).toContain('**switch-buddy-onboarding** — Walk a new user through onboarding.');
-    expect(context).toContain('read_skill');
-    expect(context).toContain('name: "switch-buddy-onboarding"');
+    expect(context).not.toContain('# Steps');
+    await removeSessionSkillsDir(root);
+    await expect(lstat(dir)).rejects.toThrow();
+    expect(await prepareSessionSkillsDir(root, [])).toBeNull();
     expect(buildFallbackSkillsContext([])).toBeNull();
   });
 

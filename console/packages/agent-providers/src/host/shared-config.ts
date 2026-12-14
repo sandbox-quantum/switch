@@ -14,17 +14,13 @@ import {
   managedSkillSchema,
   prepareClaudeSkillsPlugin,
   buildFallbackSkillsContext,
+  prepareSessionSkillsDir,
   sessionSkills,
 } from './managed-skills';
 import { type HostedCredential, hostedCredentialSchema } from './provider-login';
 import { roomConnectionSchema } from './room-inbox';
 import { startSchema } from './server';
-import {
-  grantedSkills,
-  readServiceGrants,
-  type ServiceGrant,
-  skillContext,
-} from './service-access';
+import { grantedSkills, readServiceGrants, type ServiceGrant } from './service-access';
 import type { ServiceEndpointServer } from './service-endpoint';
 import {
   githubSessionEnvironment,
@@ -204,18 +200,17 @@ export async function prepareSharedConfig(
   const input = structuredClone(config.start.input);
   let codexKeyringLogin: CodexKeyringLogin | undefined;
   let pluginDirs: string[] | undefined;
+  let skillsDir: string | undefined;
   if (config.execution) {
     const execution = config.execution;
     const agentSkills = execution.skills ?? [];
     const provider = config.start.provider;
-    // Claude and Codex load the skills of the agent's grants as files, beside
-    // its own (`sessionSkills`); OpenCode does the same through its adapter
+    // Every provider gets the skills of the agent's grants as files, beside
+    // its own (`sessionSkills`); OpenCode takes them through its adapter
     // (`adapterFor`). Read from the grants rather than saved with the session,
     // so a resume takes the grants as they are then.
-    const loadsSkillFiles = provider === 'claude' || provider === 'codex';
-    const skills = loadsSkillFiles
-      ? sessionSkills(agentSkills, grantedSkills(services.grants))
-      : agentSkills;
+    const skills =
+      provider === 'opencode' ? [] : sessionSkills(agentSkills, grantedSkills(services.grants));
     if (execution.agentDefinition) {
       try {
         if (!(await stat(join(input.cwd, execution.agentDefinition.path))).isFile())
@@ -257,19 +252,21 @@ export async function prepareSharedConfig(
       input.env.CODEX_HOME = prepared.home;
     }
     let fallbackSkillsContext: string | null = null;
-    if (config.start.provider === 'claude') {
+    if (provider === 'claude') {
       const pluginDir = await prepareClaudeSkillsPlugin(root, config.session.sessionId, skills);
       if (pluginDir) pluginDirs = [pluginDir];
-    } else if (config.start.provider !== 'codex' && config.start.provider !== 'opencode') {
-      fallbackSkillsContext = buildFallbackSkillsContext(agentSkills);
+    } else if (provider !== 'codex' && provider !== 'opencode') {
+      // No skills folder of their own: the files go in one of the session's,
+      // and the context lists where each skill is.
+      const prepared = await prepareSessionSkillsDir(root, skills);
+      if (prepared) {
+        skillsDir = prepared.dir;
+        fallbackSkillsContext = buildFallbackSkillsContext(prepared.written);
+      }
     }
-    // Providers that load no skill files take the grants' skills as context.
     input.systemContext = [
       execution.context,
       ...(fallbackSkillsContext ? [fallbackSkillsContext] : []),
-      ...(loadsSkillFiles || provider === 'opencode'
-        ? []
-        : grantedSkills(services.grants).map(skillContext)),
       ...(services.unavailable ? [servicesUnavailableNotice(services.unavailable)] : []),
     ]
       .filter(Boolean)
@@ -324,6 +321,7 @@ export async function prepareSharedConfig(
     attachmentRoot: join(root, 'attachments'),
     connectorMcpServers: Object.keys(vendors),
     ...(pluginDirs ? { pluginDirs } : {}),
+    ...(skillsDir ? { skillsDir } : {}),
     ...(codexKeyringLogin ? { codexKeyringLogin } : {}),
   };
   return { agentApiUrl, token, input: started, notices };

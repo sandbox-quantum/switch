@@ -92,6 +92,12 @@ export interface ProviderSessionStartInput {
    * (e.g. Switch-managed skills), never installed into `~/.claude` or `cwd`.
    */
   pluginDirs?: string[];
+  /**
+   * The folder of Switch skills written for this session, outside {@link cwd},
+   * for a provider with no skills folder of its own (`prepareSessionSkillsDir`).
+   * The agent may read files in it without asking.
+   */
+  skillsDir?: string;
   /** Extra system-level context appended to whatever the vendor loads itself. */
   systemContext?: string;
   /**
