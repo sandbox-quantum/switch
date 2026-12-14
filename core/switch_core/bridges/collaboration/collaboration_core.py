@@ -7583,6 +7583,8 @@ class CollaborationCore:
                 ),
             )
             await session.commit()
+        if self._activity_publisher is not None:
+            self._activity_publisher.posted_in(external_channel_id)
 
     async def _already_handed_in(self, msg: InboundMessage) -> bool:
         """Whether this platform post is already an event in its room.
