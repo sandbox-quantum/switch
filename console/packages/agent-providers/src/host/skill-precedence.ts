@@ -55,7 +55,10 @@ export function skillFolders(
       case 'claude':
         return {
           repo: repo('.claude'),
-          home: [{ dir: join(home, '.claude', 'skills'), hidden: false }],
+          // As the Claude adapter finds its config folder.
+          home: [
+            { dir: join(env.CLAUDE_CONFIG_DIR || join(home, '.claude'), 'skills'), hidden: false },
+          ],
         };
       case 'codex':
         return {
@@ -153,6 +156,57 @@ export function skillFolders(
             { dir: agents, hidden: false },
           ],
         };
+      // The providers that get the list: what each reads (`provider-skills`).
+      case 'cursor':
+        return {
+          repo: repo('.agents', '.cursor', '.claude', '.codex'),
+          home: ['.agents', '.cursor', '.claude', '.codex'].map((dir) => ({
+            dir: join(home, dir, 'skills'),
+            hidden: false,
+          })),
+        };
+      case 'kiro':
+        return {
+          repo: repo('.kiro', '.agents'),
+          home: [
+            { dir: join(home, '.kiro', 'skills'), hidden: false },
+            { dir: agents, hidden: false },
+          ],
+        };
+      case 'droid':
+        return {
+          repo: repo('.factory', '.agents', '.agent'),
+          home: [
+            { dir: join(env.FACTORY_HOME_OVERRIDE || home, '.factory', 'skills'), hidden: false },
+            { dir: agents, hidden: false },
+            { dir: join(home, '.agent', 'skills'), hidden: false },
+          ],
+        };
+      case 'hermes':
+        return {
+          repo: repo('.hermes', '.agents'),
+          home: [{ dir: join(env.HERMES_HOME || join(home, '.hermes'), 'skills'), hidden: false }],
+        };
+      case 'cline':
+        return {
+          repo: repo('.clinerules', '.cline', '.claude', '.agents'),
+          home: [
+            { dir: join(env.CLINE_DIR || join(home, '.cline'), 'skills'), hidden: false },
+            { dir: agents, hidden: false },
+          ],
+        };
+      case 'goose': {
+        const config = env.XDG_CONFIG_HOME || join(home, '.config');
+        return {
+          repo: repo('.agents', '.goose', '.claude'),
+          home: [
+            { dir: agents, hidden: false },
+            { dir: join(config, 'goose', 'skills'), hidden: false },
+            { dir: join(home, '.claude', 'skills'), hidden: false },
+            { dir: join(config, 'agents', 'skills'), hidden: false },
+          ],
+        };
+      }
       default:
         return { repo: repo('.agents'), home: [{ dir: agents, hidden: false }] };
     }
@@ -212,7 +266,13 @@ export async function applySkillPrecedence(
 ): Promise<SkillPrecedence> {
   const result: SkillPrecedence = { skills: [], repo: [], home: [] };
   const levels = await repositoryLevels(folders.cwd);
-  const repoDirs = levels.flatMap((level) => folders.repo.map((dir) => join(level, dir)));
+  // A repository folder that is also one of the person's home folders (the
+  // agent working in their home, or under a dotfiles repository there) is
+  // theirs, not the repository's.
+  const homeDirs = new Set(folders.home.map((folder) => resolve(folder.dir)));
+  const repoDirs = levels
+    .flatMap((level) => folders.repo.map((dir) => join(level, dir)))
+    .filter((dir) => !homeDirs.has(resolve(dir)));
   for (const skill of skills) {
     if (RESERVED_SKILL_NAMES.has(skill.name)) {
       result.skills.push(skill);

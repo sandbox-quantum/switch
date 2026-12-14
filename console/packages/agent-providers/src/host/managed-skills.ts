@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { chmod, lstat, mkdir, readdir, realpath, rm } from 'node:fs/promises';
 import { dirname, isAbsolute, join, posix } from 'node:path';
-import { isMap, parseDocument } from 'yaml';
+import { Document, isMap, parseDocument } from 'yaml';
 import { z } from 'zod';
 import { dirMode, fileMode } from './host-permissions';
 import { removeTree, writeFileReplacing } from './replace-file';
@@ -52,18 +52,28 @@ export function connectionSkill(skill: ManagedSkill): ManagedSkill {
     const hash = createHash('sha256').update(skill.name).digest('hex').slice(0, 8);
     name = `switch-${skill.name.slice(0, 64 - 'switch-'.length - hash.length - 1)}-${hash}`;
   }
-  if (!SKILL_NAME_RE.test(name)) return { ...skill, fromConnection: true };
+  // A service name is a slug, which the prefix (shortened above) keeps one.
+  if (!SKILL_NAME_RE.test(name)) throw new Error(`Not a skill name: ${name}`);
   return { ...skill, name, content: withSkillName(skill.content, name), fromConnection: true };
 }
 
-/** `content` with its frontmatter `name` set to `name` (frontmatter added when it has none). */
+/** A SKILL.md's frontmatter block (after any byte-order mark), empty or not, and its text. */
+const FRONTMATTER = /^\uFEFF?---\r?\n([\s\S]*?)(?:\r?\n)?---[ \t]*(?:\r?\n|$)/;
+
+/**
+ * `content` with its frontmatter `name` set to `name`, the rest of it kept as
+ * it was (no line is wrapped). Frontmatter that is missing, empty or not
+ * YAML a skill can have is replaced with one naming the skill, so its name
+ * always matches its folder.
+ */
 function withSkillName(content: string, name: string): string {
-  const match = content.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/);
-  if (!match) return `---\nname: ${name}\n---\n\n${content}`;
-  const frontmatter = parseDocument(match[1]!);
-  if (frontmatter.errors.length || !isMap(frontmatter.contents)) return content;
-  frontmatter.set('name', name);
-  return `---\n${frontmatter.toString().trimEnd()}\n---\n${content.slice(match[0].length)}`;
+  const match = content.match(FRONTMATTER);
+  const body = match ? content.slice(match[0].length) : `\n${content.replace(/^\uFEFF/, '')}`;
+  const frontmatter = match ? parseDocument(match[1]!) : null;
+  const usable = frontmatter && !frontmatter.errors.length && isMap(frontmatter.contents);
+  const document = usable ? frontmatter : new Document({});
+  document.set('name', name);
+  return `---\n${document.toString({ lineWidth: 0 }).trimEnd()}\n---\n${body}`;
 }
 
 /**
@@ -309,35 +319,16 @@ export async function noAskSkillsDir(dir: string | undefined): Promise<string | 
 }
 
 /**
- * Extract the `description` field from a `SKILL.md` YAML frontmatter block,
- * supporting single-line, quoted, and folded/literal multiline scalars.
+ * The `description` in a SKILL.md's YAML frontmatter, whitespace folded to
+ * single spaces, or '' when it has none.
  */
 export function parseSkillDescription(content: string): string {
-  const match = content.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/);
+  const match = content.match(FRONTMATTER);
   if (!match) return '';
-  const lines = match[1]!.split(/\r?\n/);
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i]!;
-    const keyMatch = line.match(/^description:\s*(.*)$/);
-    if (!keyMatch) continue;
-    const rest = keyMatch[1]!.trim();
-    if (rest && rest !== '>' && rest !== '>-' && rest !== '|' && rest !== '|-') {
-      return rest.replace(/^['"]|['"]$/g, '').trim();
-    }
-    const collected: string[] = [];
-    for (let j = i + 1; j < lines.length; j++) {
-      const sub = lines[j]!;
-      if (/^\s+/.test(sub)) {
-        collected.push(sub.trim());
-      } else if (sub.trim() === '') {
-        continue;
-      } else {
-        break;
-      }
-    }
-    return collected.join(' ').trim();
-  }
-  return '';
+  const frontmatter = parseDocument(match[1]!);
+  if (frontmatter.errors.length || !isMap(frontmatter.contents)) return '';
+  const description: unknown = frontmatter.get('description');
+  return typeof description === 'string' ? description.replace(/\s+/g, ' ').trim() : '';
 }
 
 /**

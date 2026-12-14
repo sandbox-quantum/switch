@@ -29,6 +29,9 @@ it('puts a repository skill first, then the Switch skill, then one in the home f
     ['opencode', '.opencode/skills', '.agents/skills', true],
     ['cursor', '.agents/skills', '.agents/skills', true],
     ['pi', '.pi/skills', '.pi/agent/skills', true],
+    ['cursor', '.cursor/skills', '.codex/skills', true],
+    ['goose', '.goose/skills', '.config/goose/skills', true],
+    ['droid', '.factory/skills', '.factory/skills', true],
     ['copilot', '.github/skills', '.copilot/skills', true],
     ['junie', '.junie/skills', '.junie/skills', true],
     ['mistral-vibe', '.vibe/skills', '.vibe/skills', true],
@@ -108,6 +111,32 @@ it('keeps a connection’s skill even where another has its very name, and says 
   expect(
     skillPrecedenceContext(precedence, (name) => ({ path: `/session/skills/${name}/SKILL.md` }))
   ).toContain('open `/session/skills/switch-github/SKILL.md` with your file-read tool');
+});
+
+it('counts a folder that is the person’s home as theirs, not the repository’s', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'skill-precedence-'));
+  roots.push(root);
+  const home = join(root, 'home');
+  await skill(join(home, '.claude', 'skills'), 'notes');
+  // A dotfiles repository at home, and a folder under it that is in no repository of its own.
+  await mkdir(join(home, '.git'), { recursive: true });
+  await mkdir(join(home, 'scratch'), { recursive: true });
+  for (const cwd of [home, join(home, 'scratch')]) {
+    const precedence = await applySkillPrecedence(
+      [{ name: 'notes', content: 'Switch' }],
+      skillFolders('claude', cwd, { HOME: home }),
+      () => undefined
+    );
+    expect(
+      precedence.skills.map((s) => s.name),
+      cwd
+    ).toEqual(['notes']);
+    expect(precedence.repo, cwd).toEqual([]);
+    expect(
+      precedence.home.map((clash) => clash.name),
+      cwd
+    ).toEqual(['notes']);
+  }
 });
 
 it('tells the agent which skill to use, and where Switch’s copy is, without the person’s own paths', () => {

@@ -329,6 +329,34 @@ describe('managed-skills', () => {
     expect(clashes).toEqual(['switch-linear']);
   });
 
+  it('renames a real connection skill without cutting its description short', async () => {
+    const github = await readFile(
+      new URL(
+        '../../../../../core/switch_core/connections/catalog/github/skill/SKILL.md',
+        import.meta.url
+      ),
+      'utf8'
+    );
+    const description = parseSkillDescription(github);
+    expect(description).toContain('Load before running git or gh against them');
+    const renamed = connectionSkill({ name: 'github', content: github });
+    expect(parseSkillDescription(renamed.content)).toBe(description);
+    expect(renamed.content).toContain(`description: ${description}\n`);
+    expect(renamed.content.slice(renamed.content.indexOf('\n---\n'))).toBe(
+      github.slice(github.indexOf('\n---\n'))
+    );
+  });
+
+  it('gives a connection skill one frontmatter naming it, whatever it came with', () => {
+    const named = (content: string) => connectionSkill({ name: 'linear', content }).content;
+    for (const content of [
+      '\uFEFF---\nname: linear\n---\n# L\n',
+      '---\n---\n# L\n',
+      '---\nname: [\n---\n# L\n',
+    ])
+      expect(named(content)).toBe('---\nname: switch-linear\n---\n# L\n');
+  });
+
   it('fits a long service name under the prefix, two such names staying apart', () => {
     const long = 'a'.repeat(60);
     const first = connectionSkill({ name: `${long}-one`, content: '# One' }).name;
