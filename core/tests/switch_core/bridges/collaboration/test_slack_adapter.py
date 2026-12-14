@@ -45,6 +45,7 @@ def _adapter() -> SlackAdapter:
     )
     every_sender_an_agent(adapter)
     adapter.set_tenant_id("tenant-1")
+    adapter.set_other_bridge_lookup(lambda channel_id: None)
     return adapter
 
 
@@ -1637,10 +1638,118 @@ def test_slash_command_where_the_app_is_not_in_the_channel_asks_to_add_it(
     assert str(request.url) == response_url
     body = json.loads(request.read())
     assert body["response_type"] == "ephemeral"
-    assert body["text"] == "Add <@UBOT> to this channel to use /reset here."
+    assert body["text"] == (
+        "Add <@UBOT> to this channel to use /reset here. If another Switch "
+        "app is in it, type `!reset @worker` instead: Slack sends /reset to "
+        "the Switch app installed most recently, which may not be the one in "
+        "this channel."
+    )
     assert [r.levelname for r in caplog.records if "is not in" in r.getMessage()] == [
         "INFO"
     ]
+
+
+class _UntouchedWebClient:
+    """A web client a test expects never to be called."""
+
+    def __getattr__(self, name: str) -> Any:
+        raise AssertionError(f"{name} was called on the app Slack picked")
+
+
+def _another_bridge_running(
+    adapter: SlackAdapter, channel_id: str
+) -> tuple[SlackAdapter, _FakeSlashWebClient, list[InboundCommand]]:
+    """A second Slack bridge, set up as the one that runs `channel_id`, and
+    `adapter` told so."""
+    other = _adapter()
+    other.set_bridge_id("bridge-running-the-channel")
+    web = _FakeSlashWebClient()
+    other._web_client = web  # type: ignore[assignment]
+    commands = _capture_commands(other)
+    adapter.set_other_bridge_lookup(
+        lambda asked: other if asked == channel_id else None
+    )
+    return other, web, commands
+
+
+def test_slash_command_for_a_channel_another_bridge_runs_is_run_there() -> None:
+    """Slack gives a slash command to the Switch app installed last, which
+    need not be the one in the channel. The bridge whose app it reached hands
+    it to the bridge that runs the channel, which posts the Running message
+    and runs it in its own room, as if Slack had picked its app."""
+    picked = _adapter()
+    picked.set_bridge_id("bridge-slack-picked")
+    picked._web_client = _UntouchedWebClient()  # type: ignore[assignment]
+    picked_commands = _capture_commands(picked)
+    _, web, commands = _another_bridge_running(picked, "C123")
+
+    _run(
+        picked._handle_slash_command(
+            {
+                "command": "/invite-agent",
+                "text": "@worker",
+                "channel_id": "C123",
+                "user_id": "U123",
+                "response_url": "https://hooks.slack.com/commands/T123/1/abc",
+            }
+        )
+    )
+
+    assert picked_commands == []
+    [command] = commands
+    assert command.command == "invite-agent"
+    assert command.args == "@worker"
+    assert command.channel_id == "C123"
+    assert command.message_ref == "C123:111.1"
+    [running] = web.posts
+    assert "/invite-agent @worker" in running["text"]
+
+
+def test_slash_command_for_a_channel_no_other_bridge_runs_stays_here() -> None:
+    adapter = _adapter()
+    fake = _FakeSlashWebClient()
+    adapter._web_client = fake  # type: ignore[assignment]
+    commands = _capture_commands(adapter)
+    _, web, others = _another_bridge_running(adapter, "C-elsewhere")
+
+    _run(
+        adapter._handle_slash_command(
+            {
+                "command": "/invite-agent",
+                "text": "@worker",
+                "channel_id": "C123",
+                "user_id": "U123",
+            }
+        )
+    )
+
+    assert [c.command for c in commands] == ["invite-agent"]
+    assert others == []
+    assert web.posts == []
+
+
+def test_an_account_slash_command_is_not_handed_to_another_bridge() -> None:
+    """A link code belongs to the account that typed it, wherever it was
+    typed, so the app Slack picked answers it whichever runs the channel."""
+    adapter = _adapter()
+    adapter._web_client = _FakeSlashWebClient()  # type: ignore[assignment]
+    commands = _capture_commands(adapter)
+    _, _, others = _another_bridge_running(adapter, "C123")
+
+    _run(
+        adapter._handle_slash_command(
+            {
+                "command": "/link-account",
+                "text": "7KQ2-M9XD",
+                "channel_id": "C123",
+                "user_id": "U123",
+                "response_url": "https://hooks.slack.com/commands/T123/1/abc",
+            }
+        )
+    )
+
+    assert [c.command for c in commands] == ["link-account"]
+    assert others == []
 
 
 def test_slash_command_private_channel_type_resolved() -> None:

@@ -1098,6 +1098,8 @@ class PlatformAdapter(ABC):
         # Set by the lifecycle (`set_holder_relay`): hands a request to the
         # process that holds the bridge, for work only the holder does.
         self._relay_to_holder: Callable[[dict[str, str]], None] | None = None
+        # Set by the lifecycle (`set_other_bridge_lookup`).
+        self._other_bridge_lookup: Callable[[str], PlatformAdapter | None] | None = None
         # Set by the lifecycle (`set_hold_check`).
         self._holds: Callable[[], bool] | None = None
         # Set by the lifecycle (`set_gateway_public_url`).
@@ -1157,6 +1159,26 @@ class PlatformAdapter(ABC):
             )
             return
         self._relay_to_holder(request)
+
+    def set_other_bridge_lookup(
+        self, lookup: Callable[[str], PlatformAdapter | None]
+    ) -> None:
+        """How this adapter finds another bridge that runs a channel this one
+        does not (`other_bridge_for_channel`). Before `start`."""
+        self._other_bridge_lookup = lookup
+
+    def other_bridge_for_channel(self, channel_id: str) -> PlatformAdapter | None:
+        """The adapter of another bridge in this bridge's Switch workspace, on
+        the same platform and running here, that bridges `channel_id` when
+        this one does not; None when this one does, or nothing here does.
+
+        Several apps of one platform can share a workspace there, and the
+        platform may hand this bridge's app something meant for a channel
+        another app runs: Slack gives a slash command to whichever app with
+        that command was installed last."""
+        if self._other_bridge_lookup is None:
+            raise RuntimeError("set_other_bridge_lookup was not called before start")
+        return self._other_bridge_lookup(channel_id)
 
     async def receive_relayed(self, request: Mapping[str, str]) -> None:
         """Do a piece of work a quiet copy in another process handed here

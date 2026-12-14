@@ -431,6 +431,21 @@ subscription is not required.
 Enable **Interactivity** and add the `/…` slash commands (the full set is in the
 manifest) so Switch's in-room commands work from Slack.
 
+Slack does not namespace slash commands. Where several apps in one Slack
+workspace, or one Enterprise Grid org, register the same command, Slack gives
+it to the app installed most recently, whichever app is in the channel. So with
+two Switch apps there, `/invite-agent` reaches only the newer one:
+
+- When both are connected to the same Switch workspace on the same server,
+  the app Slack picked hands the command to the app that runs the channel, and
+  it works from either.
+- Otherwise the app Slack picked replies that it isn't in the channel, and
+  suggests typing `!invite-agent @agent-name`, which every app in the channel
+  receives.
+
+Where the apps belong to different Switch servers or workspaces, keep the
+slash commands on one of them and delete them from the others' manifests.
+
 ## Notes
 
 - **Deeplinks.** Slack linkifies `http(s)`, so "Open in Switch Console" links work

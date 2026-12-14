@@ -1272,6 +1272,28 @@ class CollaborationBridgeLifecycleService:
             return None
         return bridge
 
+    def _other_bridge_for_channel(
+        self, bridge_id: str, channel_id: str
+    ) -> PlatformAdapter | None:
+        """`PlatformAdapter.other_bridge_for_channel` for `bridge_id`: the
+        adapter of another bridge serving here, in its tenant and on its
+        platform, with a room for `channel_id`. Never one in another tenant,
+        and none when `bridge_id` has a room for the channel itself. Where
+        several do, the same one each time."""
+        own = self._running(bridge_id)
+        if own is None or own.runs_channel(channel_id):
+            return None
+        for other_id in sorted(self._connected - {bridge_id}):
+            other = self._running(other_id)
+            if (
+                other is not None
+                and other.tenant_id == own.tenant_id
+                and other.bridge_type == own.bridge_type
+                and other.runs_channel(channel_id)
+            ):
+                return other.adapter
+        return None
+
     async def start(self, bridge_id: str) -> None:
         """Start a bridge here, listening if this process holds it and quietly
         otherwise. One already running in that form is left as it is, and one
@@ -1431,6 +1453,9 @@ class CollaborationBridgeLifecycleService:
             )
             adapter.set_holder_relay(
                 lambda request: self._relay_to_holder(bridge_id, request)
+            )
+            adapter.set_other_bridge_lookup(
+                lambda channel_id: self._other_bridge_for_channel(bridge_id, channel_id)
             )
             adapter.set_max_attachment_bytes(self._config.agent_media_max_bytes)
             adapter.set_third_party_avatars(self._config.third_party_avatars_enabled)

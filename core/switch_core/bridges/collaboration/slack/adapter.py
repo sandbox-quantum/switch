@@ -5531,14 +5531,41 @@ class SlackAdapter(PlatformAdapter):
         passed as the command's `message_ref`, so the bridged command event maps
         back to it and the result threads underneath rather than landing at the
         channel root.
+
+        Slack does not namespace slash commands: where several Switch apps in
+        one Slack workspace register the same command, Slack gives it to the
+        one installed last, whichever app is in the channel. So a command for
+        a channel another Slack bridge here runs is handed to that bridge,
+        which runs it as if it had arrived there: no room is made for the
+        channel beside the one it has, and the person is not told to add an
+        app the channel does not need. An account command is about the
+        account that sent it, not the channel, and stays here.
         """
+        command = str(payload.get("command", "")).lstrip("/")
+        channel_id = str(payload.get("channel_id", ""))
+        if not command or not channel_id:
+            return
+        if command not in ACCOUNT_COMMANDS:
+            other = self.other_bridge_for_channel(channel_id)
+            if isinstance(other, SlackAdapter):
+                logger.info(
+                    "/%s in %s reached bridge %s, but bridge %s runs that "
+                    "channel; handing the command to it",
+                    command,
+                    channel_id,
+                    self._bridge_id,
+                    other._bridge_id,
+                )
+                await other._run_slash_command(payload)
+                return
+        await self._run_slash_command(payload)
+
+    async def _run_slash_command(self, payload: dict[str, object]) -> None:
+        """Run a slash command as this bridge's (`_handle_slash_command`)."""
         command = str(payload.get("command", "")).lstrip("/")
         text = str(payload.get("text", ""))
         channel_id = str(payload.get("channel_id", ""))
         user_id = str(payload.get("user_id", ""))
-
-        if not command or not channel_id:
-            return
 
         user = await self._resolve_user_name(user_id)
         channel_name = str(payload.get("channel_name", "")) or None
@@ -5613,8 +5640,13 @@ class SlackAdapter(PlatformAdapter):
                     if self._bot_user_id
                     else "the Switch app"
                 )
+                typed = f"!{command} {args}".rstrip()
                 await self._answer_by_response_url(
-                    response_url, f"Add {app} to this channel to use /{command} here."
+                    response_url,
+                    f"Add {app} to this channel to use /{command} here. If "
+                    f"another Switch app is in it, type `{typed}` instead: "
+                    f"Slack sends /{command} to the Switch app installed most "
+                    "recently, which may not be the one in this channel.",
                 )
             return
 

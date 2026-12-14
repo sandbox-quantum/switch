@@ -947,6 +947,11 @@ class CollaborationCore:
         being registered is not the same as relaying."""
         return self._find_channel(room_id=room_id) is not None
 
+    def runs_channel(self, channel_id: str) -> bool:
+        """Whether this bridge has a room for the platform channel
+        `channel_id`."""
+        return channel_id in self._channel_to_room
+
     @property
     def tenant_id(self) -> str:
         return self._bridge_tenant_id
