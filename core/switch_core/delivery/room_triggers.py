@@ -116,7 +116,7 @@ class HandoffTriggerMatch:
 
 
 # Trailing punctuation that commonly follows a pasted URL in chat prose.
-_URL_TRAIL = r"(?=$|[\s\)\]\}>,;\"'])"
+_URL_TRAIL = r"(?=$|[\s\)\]\}>,;\"'\.!?:])"
 
 _URL_PATTERNS: tuple[URLPatternSpec, ...] = (
     URLPatternSpec(
@@ -128,7 +128,7 @@ _URL_PATTERNS: tuple[URLPatternSpec, ...] = (
             r"(?P<owner>[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?)/"
             r"(?P<repo>[A-Za-z0-9._-]{1,100})/"
             r"pull/(?P<number>[1-9][0-9]*)"
-            r"(?:/(?:files|commits|checks))?(?:\?[^\s\)\]\}>\"']*)?(?:#[^\s\)\]\}>\"']*)?"
+            r"(?:/(?:files|commits|checks))?/?(?:\?[^\s\)\]\}>\"'\.!?:]*)?(?:#[^\s\)\]\}>\"'\.!?:]*)?"
             + _URL_TRAIL,
             re.IGNORECASE,
         ),
@@ -142,7 +142,7 @@ _URL_PATTERNS: tuple[URLPatternSpec, ...] = (
             r"https://linear\.app/"
             r"(?P<workspace>[A-Za-z0-9_-]{1,64})/"
             r"issue/(?P<issue_key>[A-Za-z][A-Za-z0-9]{0,9}-[1-9][0-9]*)"
-            r"(?:/[A-Za-z0-9._-]+)?(?:\?[^\s\)\]\}>\"']*)?(?:#[^\s\)\]\}>\"']*)?"
+            r"(?:/[A-Za-z0-9._-]+)?/?(?:\?[^\s\)\]\}>\"'\.!?:]*)?(?:#[^\s\)\]\}>\"'\.!?:]*)?"
             + _URL_TRAIL,
             re.IGNORECASE,
         ),
@@ -252,10 +252,12 @@ _SHORT_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_+-]{0,63}$")
 def canonicalize_reaction(raw: str, *, custom: bool = False) -> str:
     """Normalize a reaction emoji or short name to a canonical token.
 
-    Accepts Unicode characters (`🚨`, `👀`), Slack/Mattermost short names
-    (`rotating_light`, `:rotating_light:`, `+1::skin-tone-2`), and custom
+    Accepts Unicode characters (`🚨`, `👀`, `🔄`, `🔵`), Slack/Mattermost short names
+    (`rotating_light`, `:arrows_counterclockwise:`, `+1::skin-tone-2`), and custom
     workspace emoji names. Raises `ValueError` for empty input.
     """
+    from switch_core.bridges.collaboration.reactions import canonical_shortcode
+
     text = raw.strip()
     if not text:
         raise ValueError("Reaction emoji must not be empty.")
@@ -265,6 +267,10 @@ def canonicalize_reaction(raw: str, *, custom: bool = False) -> str:
             raise ValueError("Custom reaction name must not be empty.")
         return short
 
+    # Consult telemetry first for its established group names (e.g. `thumbsup`,
+    # `check`, `eyes`) so existing workflow specs keep stable tokens, then the
+    # unified cross-platform reactions table (covering `arrows_counterclockwise`,
+    # status circles `🔵`/`🟡`/`🔴`/`🟢`, `camera_with_flash`, etc.).
     if short in _EXTRA_REACTION_SHORTS:
         return _EXTRA_REACTION_SHORTS[short]
 
@@ -278,6 +284,10 @@ def canonicalize_reaction(raw: str, *, custom: bool = False) -> str:
     telemetry = reaction_of(text, custom=False)
     if telemetry.name not in ("other", "custom"):
         return telemetry.name
+
+    unified = canonical_shortcode(text)
+    if unified is not None:
+        return unified
 
     if _SHORT_NAME_RE.fullmatch(short):
         return short
@@ -387,6 +397,14 @@ class TriggerDeduplicator:
         self._clock = clock
         self._seen: OrderedDict[tuple[str, str, str], float] = OrderedDict()
 
+    def is_duplicate(self, room_id: str, trigger_kind: str, dedupe_key: str) -> bool:
+        """Return True if this activation is already inside the TTL window (read-only)."""
+        now = self._clock()
+        self._prune_expired(now)
+        key = (room_id, trigger_kind, dedupe_key)
+        expires_at = self._seen.get(key)
+        return expires_at is not None and expires_at > now
+
     def claim(self, room_id: str, trigger_kind: str, dedupe_key: str) -> bool:
         """Return True and record the activation if not seen within the TTL window."""
         now = self._clock()
@@ -417,12 +435,15 @@ def evaluate_message_triggers(
     sender_kind: str = "human",
     content: Mapping[str, Any] | None = None,
     deduplicator: TriggerDeduplicator | None = None,
+    commit: bool = True,
 ) -> list[TriggerMatch]:
     """Evaluate all `url_pattern` triggers on a room message.
 
     Applies echo suppression first, extracts every matching canonical URL, and
     deduplicates both within the message and (when `deduplicator` is provided)
-    across recent activations in `room_id`.
+    across recent activations in `room_id`. Pass ``commit=False`` to check the
+    deduplicator without mutating it (so callers can call ``deduplicator.claim``
+    after a database transaction commits).
     """
     if is_echo_suppressed(sender_kind=sender_kind, content=content):
         return []
@@ -437,10 +458,16 @@ def evaluate_message_triggers(
         for url_match in match_url_pattern(trigger.pattern, body):
             if url_match.dedupe_key in seen_in_message:
                 continue
-            if deduplicator is not None and not deduplicator.claim(
-                room_id, "url_pattern", url_match.dedupe_key
-            ):
-                continue
+            if deduplicator is not None:
+                if commit:
+                    if not deduplicator.claim(
+                        room_id, "url_pattern", url_match.dedupe_key
+                    ):
+                        continue
+                elif deduplicator.is_duplicate(
+                    room_id, "url_pattern", url_match.dedupe_key
+                ):
+                    continue
             seen_in_message.add(url_match.dedupe_key)
             activations.append(
                 TriggerMatch(

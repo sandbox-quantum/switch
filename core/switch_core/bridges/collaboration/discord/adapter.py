@@ -4075,8 +4075,28 @@ class DiscordAdapter(PlatformAdapter):
             else:
                 channel = await self._get_channel(int(channel_id))
                 message = channel.get_partial_message(int(message_ref))
+            if getattr(channel, "archived", False) and hasattr(channel, "edit"):
+                with contextlib.suppress(discord.HTTPException):
+                    await channel.edit(archived=False)
             await message.add_reaction(glyph)
             return True
+        except discord.HTTPException as exc:
+            if exc.code in (50083, 10014, 50013):
+                logger.warning(
+                    "Discord add_emoji_reaction refused for %s on %s (code=%s): %s",
+                    glyph,
+                    message_ref,
+                    exc.code,
+                    exc.text,
+                )
+            else:
+                logger.warning(
+                    "Discord add_emoji_reaction failed for %s on %s",
+                    glyph,
+                    message_ref,
+                    exc_info=True,
+                )
+            return False
         except Exception:
             logger.warning(
                 "Discord add_emoji_reaction failed for %s on %s",
@@ -4101,6 +4121,8 @@ class DiscordAdapter(PlatformAdapter):
             return False
         try:
             client = self._require_client()
+            if client.user is None:
+                return False
             if ":" in message_ref:
                 location_id, message_id = self._parse_message_ref(message_ref)
                 channel = await self._get_channel(int(location_id))
@@ -4108,10 +4130,36 @@ class DiscordAdapter(PlatformAdapter):
             else:
                 channel = await self._get_channel(int(channel_id))
                 message = channel.get_partial_message(int(message_ref))
+            if getattr(channel, "archived", False) and hasattr(channel, "edit"):
+                with contextlib.suppress(discord.HTTPException):
+                    await channel.edit(archived=False)
             await message.remove_reaction(glyph, client.user)
+            for mark, mark_glyph in _REACTION.items():
+                if mark_glyph == glyph:
+                    self._marked.discard((message_ref, mark))
             return True
         except discord.NotFound:
+            for mark, mark_glyph in _REACTION.items():
+                if mark_glyph == glyph:
+                    self._marked.discard((message_ref, mark))
             return True
+        except discord.HTTPException as exc:
+            if exc.code in (50083, 10014, 50013):
+                logger.warning(
+                    "Discord remove_emoji_reaction refused for %s on %s (code=%s): %s",
+                    glyph,
+                    message_ref,
+                    exc.code,
+                    exc.text,
+                )
+            else:
+                logger.warning(
+                    "Discord remove_emoji_reaction failed for %s on %s",
+                    glyph,
+                    message_ref,
+                    exc_info=True,
+                )
+            return False
         except Exception:
             logger.warning(
                 "Discord remove_emoji_reaction failed for %s on %s",
@@ -6004,6 +6052,9 @@ class DiscordAdapter(PlatformAdapter):
         client = self._require_client()
         thread = client.get_channel(root_message_id)
         if thread is not None:
+            if isinstance(thread, discord.Thread) and thread.archived:
+                with contextlib.suppress(discord.HTTPException):
+                    await thread.edit(archived=False)
             return thread
 
         channel = await self._get_channel(channel_id)
@@ -6024,8 +6075,12 @@ class DiscordAdapter(PlatformAdapter):
                 name=name, auto_archive_duration=_THREAD_ARCHIVES_AFTER_MINUTES
             )
         except discord.HTTPException:
-            # A thread already exists for this message — fetch it by id.
-            return await client.fetch_channel(root_message_id)
+            # A thread already exists for this message — fetch and unarchive if needed.
+            thread = await client.fetch_channel(root_message_id)
+            if isinstance(thread, discord.Thread) and thread.archived:
+                with contextlib.suppress(discord.HTTPException):
+                    await thread.edit(archived=False)
+            return thread
 
     # ── Helpers ──────────────────────────────────────────────────────────────
 

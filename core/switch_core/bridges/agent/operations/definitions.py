@@ -990,6 +990,22 @@ async def add_reaction(message_id: str, emoji: str) -> dict[str, Any]:
             )
         target_event_id = target_msg.transport_event_id
 
+        # Serialize concurrent reaction writes for the same (room, target, emoji).
+        import hashlib
+
+        from sqlalchemy import text as sa_text
+
+        lock_key = int.from_bytes(
+            hashlib.sha256(
+                f"rx:{room.id}:{target_event_id}:{display_emoji}".encode()
+            ).digest()[:8],
+            "big",
+            signed=True,
+        )
+        await session.execute(
+            sa_text("SELECT pg_advisory_xact_lock(:k)"), {"k": lock_key}
+        )
+
         # Idempotent check: if this agent already added the same emoji on this
         # message, return cleanly without inserting a duplicate reaction row.
         existing_reactions = (
@@ -1000,6 +1016,8 @@ async def add_reaction(message_id: str, emoji: str) -> dict[str, Any]:
                         Message.room_id == room.id,
                         Message.event_type == "m.reaction",
                         Message.sender_client_id == client.id,
+                        Message.content["m.relates_to"]["event_id"].astext
+                        == target_event_id,
                     )
                 )
             )
@@ -1187,6 +1205,21 @@ async def remove_reaction(
             )
         target_event_id = target_msg.transport_event_id
 
+        import hashlib
+
+        from sqlalchemy import text as sa_text
+
+        lock_key = int.from_bytes(
+            hashlib.sha256(
+                f"rx:{room.id}:{target_event_id}:{display_emoji}".encode()
+            ).digest()[:8],
+            "big",
+            signed=True,
+        )
+        await session.execute(
+            sa_text("SELECT pg_advisory_xact_lock(:k)"), {"k": lock_key}
+        )
+
         existing_reactions = (
             (
                 await session.execute(
@@ -1195,6 +1228,8 @@ async def remove_reaction(
                         Message.room_id == room.id,
                         Message.event_type == "m.reaction",
                         Message.sender_client_id == client.id,
+                        Message.content["m.relates_to"]["event_id"].astext
+                        == target_event_id,
                     )
                 )
             )
@@ -1272,12 +1307,33 @@ async def remove_reaction(
                 routed_rm.committed()
             removed = True
 
+        # Check whether any other Switch agent/member still holds this exact
+        # emoji on `target_event_id` so shared-bot platforms (Slack/Discord)
+        # don't remove a reaction still held by another actor.
+        remaining_same_emoji = (
+            (
+                await session.execute(
+                    select(Message.id).where(
+                        Message.tenant_id == tenant_id,
+                        Message.room_id == room.id,
+                        Message.event_type == "m.reaction",
+                        Message.content["m.relates_to"]["event_id"].astext
+                        == target_event_id,
+                        Message.content["m.relates_to"]["key"].astext == display_emoji,
+                    )
+                )
+            )
+            .scalars()
+            .first()
+            is not None
+        )
+
         bridge_id = room.bridge_id
         external_channel_id = room.external_channel_id
         agent_name = agent.name
 
     platform_removed = False
-    if bridge_id and external_channel_id and external_post_id:
+    if bridge_id and external_channel_id and external_post_id and not remaining_same_emoji:
         room_svc = getattr(protocol, "room_service", None)
         collab_lifecycle = getattr(room_svc, "_collab_lifecycle", None)
         adapter = (

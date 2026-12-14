@@ -782,6 +782,8 @@ class _Plan:
     notice: str | None = None
     # The post, when what is undecided is a post of files.
     post: _UndecidedPost | None = None
+    # Workflow URL trigger dedupe keys to record only after DB commit.
+    trigger_dedupe_claims: list[tuple[str, str, str]] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -863,6 +865,8 @@ class Routed:
 
     def _committed(self) -> None:
         router = self._router
+        for room_id, trigger_kind, dedupe_key in self._plan.trigger_dedupe_claims:
+            router._trigger_dedup.claim(room_id, trigger_kind, dedupe_key)
         announcer = router.services.announcer
         if self._announcement is not None and announcer is not None:
             announcer.announce(MESSAGE_CHANNEL, self._announcement)
@@ -1674,13 +1678,14 @@ class MessageRouter:
             )
         return _Plan(deliveries=deliveries)
 
-    async def _evaluate_workflow_url_triggers(
+    def _match_workflow_url_triggers(
         self,
-        session: AsyncSession,
         reads: RoomReads,
         recipients: list[AgentRecipient],
-        event: InboundMessage,
-    ) -> _Plan | None:
+        event: InboundMessage | ConversationMessage,
+    ) -> tuple[ConversationDecision, list[tuple[str, str, str]]] | None:
+        from switch_core.delivery.room_triggers import KNOWN_URL_PATTERNS
+
         raw_triggers = reads.meta.workflow_triggers
         if not raw_triggers or not recipients or reads.read_only is not None:
             return None
@@ -1698,6 +1703,13 @@ class MessageRouter:
                 continue
             pattern = entry.get("pattern")
             if isinstance(pattern, str) and pattern:
+                if pattern not in KNOWN_URL_PATTERNS:
+                    logger.warning(
+                        "Ignoring unknown workflow url_pattern %r on room %s",
+                        pattern,
+                        reads.room_id,
+                    )
+                    continue
                 configs.append(RoomTriggerConfig(kind="url_pattern", pattern=pattern))
         if not configs:
             return None
@@ -1709,6 +1721,7 @@ class MessageRouter:
             sender_kind="human",
             content=event.content,
             deduplicator=self._trigger_dedup,
+            commit=False,
         )
         if not matches:
             return None
@@ -1718,6 +1731,20 @@ class MessageRouter:
             route=ConversationRoute.MAIN_AGENT,
             reason=reason,
         )
+        claims = [(reads.room_id, "url_pattern", m.dedupe_key) for m in matches]
+        return decision, claims
+
+    async def _evaluate_workflow_url_triggers(
+        self,
+        session: AsyncSession,
+        reads: RoomReads,
+        recipients: list[AgentRecipient],
+        event: InboundMessage,
+    ) -> _Plan | None:
+        matched = self._match_workflow_url_triggers(reads, recipients, event)
+        if matched is None:
+            return None
+        decision, claims = matched
         trigger_deliveries: list[tuple[AgentRecipient, Delivery]] = []
         for recipient in recipients:
             delivery = await recipient.decide_follow_up(session, event, decision)
@@ -1725,7 +1752,7 @@ class MessageRouter:
                 trigger_deliveries.append((recipient, delivery))
         if not trigger_deliveries:
             return None
-        return _Plan(deliveries=trigger_deliveries)
+        return _Plan(deliveries=trigger_deliveries, trigger_dedupe_claims=claims)
 
     async def _follow_the_conversation(
         self,
@@ -2631,14 +2658,24 @@ class MessageRouter:
                 named[recipient.agent.id] = named_here.named
         recipients = [r for r in recipients if r.agent.id in named]
 
-        conversation = (
+        post_message = (
             None
             if undecided or any(named.values())
+            else _post_as_message(files, lead=lead, live=live)
+        )
+        trigger_match = (
+            self._match_workflow_url_triggers(reads, recipients, post_message)
+            if post_message is not None
+            else None
+        )
+        conversation = (
+            None
+            if post_message is None or trigger_match is not None
             else await self._conversation_of(
                 session,
                 reads,
                 recipients,
-                _post_as_message(files, lead=lead, live=live),
+                post_message,
             )
         )
         deliveries = []
@@ -2646,15 +2683,18 @@ class MessageRouter:
         for recipient in recipients:
 
             async def decide(recipient: AgentRecipient = recipient) -> Delivery:
-                follow = (
-                    None
-                    if conversation is None
-                    else await conversation.decide(
-                        session,
-                        agent=recipient.agent,
-                        agent_user_id=recipient.transport_user_id,
+                if trigger_match is not None:
+                    follow: ConversationDecision | None = trigger_match[0]
+                else:
+                    follow = (
+                        None
+                        if conversation is None
+                        else await conversation.decide(
+                            session,
+                            agent=recipient.agent,
+                            agent_user_id=recipient.transport_user_id,
+                        )
                     )
-                )
                 delivery = await recipient.decide_post(
                     session,
                     files,
@@ -2674,6 +2714,10 @@ class MessageRouter:
                 return delivery
 
             deliveries.append((recipient, await _decided(recipient, lead, decide)))
+        if trigger_match is not None:
+            for claim_room_id, claim_kind, claim_key in trigger_match[1]:
+                self._trigger_dedup.claim(claim_room_id, claim_kind, claim_key)
+            return deliveries, False
         if conversation is None:
             return deliveries, False
         if any(delivery.own_event is not None for _, delivery in deliveries):

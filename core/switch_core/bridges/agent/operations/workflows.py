@@ -177,8 +177,12 @@ def _format_handoff_body(
     severity: str | None,
     correlation_id: str,
     hop_depth: int,
+    target_handles: list[str] | None = None,
 ) -> str:
-    header_parts = [f"[Handoff from {source_room_name}]"]
+    header_parts: list[str] = []
+    if target_handles:
+        header_parts.append(" ".join(f"@{h}" for h in target_handles))
+    header_parts.append(f"[Handoff from {source_room_name}]")
     if severity:
         header_parts.append(f"[{severity.upper()}]")
     header = " ".join(header_parts)
@@ -374,6 +378,27 @@ async def handoff_to_linked_room(
         if client is None:
             raise ValueError("Calling agent has no transport client record.")
 
+        # Address target-room agents explicitly so MessageRouter wakes them
+        # (WORKFLOW_HANDOFF_KEY suppresses URL triggers and agent senders do
+        # not qualify for follow-the-conversation auto-routing).
+        from switch_core.db.models import room_agents
+
+        target_agent_rows = (
+            await session.execute(
+                select(Agent.id, Agent.name, room_agents.c.alias)
+                .join(room_agents, room_agents.c.agent_id == Agent.id)
+                .where(
+                    room_agents.c.tenant_id == tenant_id,
+                    room_agents.c.room_id == target_room.id,
+                )
+            )
+        ).all()
+        target_handles = [
+            alias or name
+            for row_agent_id, name, alias in target_agent_rows
+            if row_agent_id != agent_id
+        ]
+
         next_hop = effective_hop_depth + 1
         event_id = new_event_id()
         body = _format_handoff_body(
@@ -382,6 +407,7 @@ async def handoff_to_linked_room(
             severity=severity,
             correlation_id=effective_correlation,
             hop_depth=next_hop,
+            target_handles=target_handles,
         )
         content: dict[str, Any] = {
             "msgtype": "m.text",

@@ -1489,8 +1489,16 @@ class TestLinkBridgeToRoom:
             acting_is_operator=True,
         )
 
+        assert ("begin_provisioning", "chan-new") in events
+        assert ("end_provisioning", "chan-new") in events
         assert ("invite", "@bot-1:switch.local") in events
         assert ("add_agents", "chan-new", ["pr-reviewer"]) in events
+        assert events.index(("begin_provisioning", "chan-new")) < events.index(
+            ("add_room_mapping", "room-1", "chan-new")
+        )
+        assert events.index(("invite", "@bot-1:switch.local")) < events.index(
+            ("end_provisioning", "chan-new")
+        )
 
     async def test_unlink_bridge_kicks_workspace_consumer(self) -> None:
         events: list[Any] = []

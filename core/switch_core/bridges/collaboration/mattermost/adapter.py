@@ -3305,10 +3305,10 @@ class MattermostAdapter(PlatformAdapter):
         bot_info = self._agent_bots.get(agent_name) if agent_name else None
         driver = self._bot_drivers.get(agent_name) if agent_name else None
         if bot_info is None or driver is None:
-            # Fall back to the first connected bot on this bridge.
-            for name, info in self._agent_bots.items():
+            # Fall back deterministically to the first connected bot on this bridge.
+            for name in sorted(self._agent_bots):
                 if name in self._bot_drivers:
-                    bot_info = info
+                    bot_info = self._agent_bots[name]
                     driver = self._bot_drivers[name]
                     break
         if not bot_info or driver is None:
@@ -3324,7 +3324,9 @@ class MattermostAdapter(PlatformAdapter):
                 },
             )
             return True
-        except Exception:
+        except Exception as exc:
+            if "already" in str(exc).lower():
+                return True
             logger.warning(
                 "Mattermost add_emoji_reaction failed for %s on %s",
                 shortcode,
@@ -3350,9 +3352,9 @@ class MattermostAdapter(PlatformAdapter):
         bot_info = self._agent_bots.get(agent_name) if agent_name else None
         driver = self._bot_drivers.get(agent_name) if agent_name else None
         if bot_info is None or driver is None:
-            for name, info in self._agent_bots.items():
+            for name in sorted(self._agent_bots):
                 if name in self._bot_drivers:
-                    bot_info = info
+                    bot_info = self._agent_bots[name]
                     driver = self._bot_drivers[name]
                     break
         if not bot_info or driver is None:

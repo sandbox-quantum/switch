@@ -3278,6 +3278,8 @@ class SlackAdapter(PlatformAdapter):
         if not shortcode:
             return False
         ts = message_ref.split(":", 1)[-1] if ":" in message_ref else message_ref
+        if (channel_id, ts) in self._unmarkable:
+            return False
         if self._reactions_cooldown.remaining() > 0:
             return False
         try:
@@ -3289,6 +3291,14 @@ class SlackAdapter(PlatformAdapter):
             error = exc.response.get("error", "")
             if error == "already_reacted":
                 return True
+            if error == "missing_scope":
+                logger.warning(
+                    "Slack add_emoji_reaction missing_scope for :%s: in %s — "
+                    "add the `reactions:write` bot scope and reinstall the Slack app.",
+                    shortcode,
+                    channel_id,
+                )
+                return False
             if (
                 error == "ratelimited"
                 or getattr(exc.response, "status_code", None) == 429
@@ -3319,17 +3329,33 @@ class SlackAdapter(PlatformAdapter):
         if not shortcode:
             return False
         ts = message_ref.split(":", 1)[-1] if ":" in message_ref else message_ref
+        if (channel_id, ts) in self._unmarkable:
+            return False
         if self._reactions_cooldown.remaining() > 0:
             return False
         try:
             await self._web_client.reactions_remove(
                 channel=channel_id, timestamp=ts, name=shortcode
             )
+            for mark, mark_short in _REACTION.items():
+                if mark_short == shortcode:
+                    self._marked.discard((message_ref, mark))
             return True
         except SlackApiError as exc:
             error = exc.response.get("error", "")
             if error == "no_reaction":
+                for mark, mark_short in _REACTION.items():
+                    if mark_short == shortcode:
+                        self._marked.discard((message_ref, mark))
                 return True
+            if error == "missing_scope":
+                logger.warning(
+                    "Slack remove_emoji_reaction missing_scope for :%s: in %s — "
+                    "add the `reactions:write` bot scope and reinstall the Slack app.",
+                    shortcode,
+                    channel_id,
+                )
+                return False
             if (
                 error == "ratelimited"
                 or getattr(exc.response, "status_code", None) == 429
@@ -5584,7 +5610,17 @@ class SlackAdapter(PlatformAdapter):
         if not text.strip():
             # App posts (e.g. Datadog) often carry no top-level text — the body
             # lives in Block Kit blocks or legacy attachments.
-            text = self._extract_rich_text(message)
+            return self._extract_rich_text(message)
+        # Third-party app alerts (PagerDuty, Datadog, GitHub) often put a short
+        # fallback in `text` while keeping the clickable incident/PR URL inside
+        # `blocks` or `attachments`. Preserve those URLs for workflow triggers.
+        is_app_post = bool(
+            message.get("bot_id") or message.get("subtype") == "bot_message"
+        )
+        if is_app_post and "https://" not in text:
+            rich = self._extract_rich_text(message)
+            if rich and "https://" in rich:
+                return f"{text}\n{rich}"
         return text
 
     def _extract_rich_text(self, event: dict[str, object]) -> str:
@@ -5622,7 +5658,11 @@ class SlackAdapter(PlatformAdapter):
             for el in elements:
                 if not isinstance(el, dict):
                     continue
-                if el.get("text"):
+                if el.get("type") == "link" and el.get("url"):
+                    url = str(el["url"])
+                    label = str(el.get("text") or "").strip()
+                    out.append(f"<{url}|{label}>" if label and label != url else f"<{url}>")
+                elif el.get("text"):
                     out.append(str(el["text"]))
                 if "elements" in el:
                     out.extend(_rich_text_elements(el.get("elements")))

@@ -636,6 +636,14 @@ class WorkflowService:
             final_yaml=final_yaml,
             room_ids_by_key=room_ids_by_key,
         )
+        if not is_sandbox:
+            await self._sync_room_schedules(
+                session,
+                spec=final_spec,
+                room_ids=list(room_ids_by_key.values()),
+                user=user,
+                active=True,
+            )
         await session.commit()
 
         if is_sandbox and patch.rooms is not None:
@@ -1046,14 +1054,58 @@ class WorkflowService:
             acting_is_operator=is_operator,
         )
 
-        # Step 1: Execute external messaging channel bindings BEFORE sweeping
-        # sandbox history or committing `lifecycle="live"`. If room k fails on
-        # Slack/Discord/Mattermost, compensate already-linked rooms and keep
-        # the workflow safely in `draft` so Go Live remains retryable.
-        if bindings:
-            await session.rollback()
-            linked_room_ids: list[str] = []
-            try:
+        # Pre-validate optional template name BEFORE binding external channels
+        # so a duplicate template name fails cleanly without touching Slack/Discord.
+        resolved_template_name: str | None = None
+        if save_as_template:
+            resolved_template_name = (template_name or spec.title).strip()
+            if not resolved_template_name:
+                raise WorkflowValidationError("Template name must not be empty.")
+            existing_tmpl = (
+                await session.execute(
+                    select(Template.id)
+                    .where(
+                        Template.tenant_id == require_tenant_id(),
+                        func.lower(Template.name) == resolved_template_name.lower(),
+                    )
+                    .limit(1)
+                )
+            ).scalar_one_or_none()
+            if existing_tmpl is not None:
+                raise WorkflowStateError(
+                    f"A template named {resolved_template_name!r} already exists.",
+                    code="template_name_taken",
+                )
+
+        # Record each sandbox room's current max message `seq` BEFORE external
+        # channel binding starts so Step 2 sweeps strictly pre-promote sandbox
+        # history (`seq <= max_sandbox_seq`) and can never delete a live message
+        # arriving on Slack/Discord during multi-room channel linking.
+        tenant_id = require_tenant_id()
+        pre_promote_rooms = await self._workflows.list_workflow_rooms(session, draft.id)
+        max_sandbox_seq_by_room: dict[str, int] = {}
+        for r in pre_promote_rooms:
+            if not r.is_sandbox:
+                continue
+            max_seq = (
+                await session.execute(
+                    select(func.max(Message.seq)).where(
+                        Message.tenant_id == tenant_id,
+                        Message.room_id == r.id,
+                    )
+                )
+            ).scalar_one_or_none()
+            max_sandbox_seq_by_room[r.id] = int(max_seq) if max_seq is not None else 0
+
+        # Step 1..5: Execute external messaging channel bindings, then sweep
+        # pre-promote sandbox history and commit `lifecycle="live"`. If ANY step
+        # fails after linking one or more external channels, roll back DB and
+        # compensate already-linked rooms so Go Live stays safely retryable.
+        linked_room_ids: list[str] = []
+        saved_template_id: str | None = None
+        try:
+            if bindings:
+                await session.rollback()
                 for room_spec in spec.rooms:
                     binding = bindings.get(room_spec.key)
                     if binding is None or room_spec.room_id is None:
@@ -1067,135 +1119,149 @@ class WorkflowService:
                         acting_is_operator=is_operator,
                     )
                     linked_room_ids.append(room_spec.room_id)
-            except Exception:
-                for linked_id in reversed(linked_room_ids):
-                    try:
-                        await self._room_service.unlink_bridge_from_room(linked_id)
-                    except Exception as unlink_exc:
-                        logger.warning(
-                            "Failed compensating bridge link on room %s after promote failure: %s",
-                            linked_id,
-                            unlink_exc,
-                        )
-                raise
-            # Re-lock draft after external bridge binding completes and confirm
-            # lifecycle/revision did not change concurrently.
-            draft = await self._lock_owned(session, workflow_id, user.id)
-            if draft.lifecycle != "draft":
-                raise WorkflowStateError(
-                    f"Only draft workflows can be promoted to live (current lifecycle: {draft.lifecycle})."
-                )
-            if draft.revision != target_revision:
-                raise WorkflowRevisionConflictError(
-                    workflow_id, target_revision, draft.revision
-                )
+                # Re-lock draft after external bridge binding completes and confirm
+                # lifecycle/revision did not change concurrently.
+                draft = await self._lock_owned(session, workflow_id, user.id)
+                if draft.lifecycle != "draft":
+                    raise WorkflowStateError(
+                        f"Only draft workflows can be promoted to live (current lifecycle: {draft.lifecycle})."
+                    )
+                if draft.revision != target_revision:
+                    raise WorkflowRevisionConflictError(
+                        workflow_id, target_revision, draft.revision
+                    )
 
-        tenant_id = require_tenant_id()
-        rooms = await self._workflows.list_workflow_rooms(session, draft.id)
-        rooms_by_id = {room.id: room for room in rooms}
+            rooms = await self._workflows.list_workflow_rooms(session, draft.id)
+            rooms_by_id = {room.id: room for room in rooms}
 
-        # Step 2: Sweep all sandbox messages atomically in the same transaction.
-        _, messages_swept = await self._sweep_rooms_in_tx(
-            session, [r for r in rooms if r.is_sandbox], workflow_id=draft.id
-        )
-
-        # Step 3: Flip rooms in-place (`is_sandbox=False`), enforce private visibility,
-        # and update room instructions to Live mode.
-        require_private_room_ids = {
-            r.room_id for r in spec.rooms if r.require_private and r.room_id is not None
-        }
-        room_ids_by_key = {
-            r.key: r.room_id for r in spec.rooms if r.room_id is not None
-        }
-        spec_by_room_id = {r.room_id: r for r in spec.rooms if r.room_id is not None}
-        for room in rooms:
-            values: dict[str, Any] = {"is_sandbox": False}
-            if room.id in require_private_room_ids:
-                values["read_visibility"] = "private"
-            if room.id in spec_by_room_id:
-                values["instructions"] = _compile_room_instructions(
-                    spec_by_room_id[room.id],
-                    spec,
-                    is_sandbox=False,
-                    room_ids_by_key=room_ids_by_key,
-                )
-            await session.execute(
-                update(Room)
-                .where(
-                    Room.tenant_id == tenant_id,
-                    Room.id == room.id,
-                )
-                .values(**values)
+            # Step 2: Sweep strictly pre-promote sandbox messages atomically.
+            _, messages_swept = await self._sweep_rooms_in_tx(
+                session,
+                [r for r in rooms if r.is_sandbox],
+                workflow_id=draft.id,
+                max_seq_by_room=max_sandbox_seq_by_room,
             )
 
-        # Step 3b: Graduate workflow-owned agents' `is_sandbox` metadata in the
-        # SAME transaction as `Room.is_sandbox=False` and `lifecycle="live"`.
-        owned_agents = (
-            (
+            # Step 3: Flip rooms in-place (`is_sandbox=False`), enforce private visibility,
+            # and update room instructions to Live mode.
+            require_private_room_ids = {
+                r.room_id
+                for r in spec.rooms
+                if r.require_private and r.room_id is not None
+            }
+            room_ids_by_key = {
+                r.key: r.room_id for r in spec.rooms if r.room_id is not None
+            }
+            spec_by_room_id = {
+                r.room_id: r for r in spec.rooms if r.room_id is not None
+            }
+            for room in rooms:
+                values: dict[str, Any] = {"is_sandbox": False}
+                if room.id in require_private_room_ids:
+                    values["read_visibility"] = "private"
+                if room.id in spec_by_room_id:
+                    values["instructions"] = _compile_room_instructions(
+                        spec_by_room_id[room.id],
+                        spec,
+                        is_sandbox=False,
+                        room_ids_by_key=room_ids_by_key,
+                    )
                 await session.execute(
-                    select(Agent).where(
-                        Agent.tenant_id == tenant_id,
-                        Agent.owner_id == user.id,
+                    update(Room)
+                    .where(
+                        Room.tenant_id == tenant_id,
+                        Room.id == room.id,
+                    )
+                    .values(**values)
+                )
+
+            # Step 3b: Graduate workflow-owned agents' `is_sandbox` metadata in the
+            # SAME transaction as `Room.is_sandbox=False` and `lifecycle="live"`.
+            owned_agents = (
+                (
+                    await session.execute(
+                        select(Agent).where(
+                            Agent.tenant_id == tenant_id,
+                            Agent.owner_id == user.id,
+                        )
                     )
                 )
+                .scalars()
+                .all()
             )
-            .scalars()
-            .all()
-        )
-        for agent in owned_agents:
-            md = dict(agent.metadata_) if isinstance(agent.metadata_, dict) else {}
-            owner_meta = md.get(WORKFLOW_OWNER_META)
-            if (
-                isinstance(owner_meta, dict)
-                and owner_meta.get("workflow_id") == draft.id
-            ):
-                md[WORKFLOW_OWNER_META] = {
-                    **owner_meta,
-                    "is_sandbox": False,
-                    "workflow_title": spec.title,
-                }
-                await session.execute(
-                    update(Agent)
-                    .where(Agent.tenant_id == tenant_id, Agent.id == agent.id)
-                    .values(metadata_=md)
-                )
+            for agent in owned_agents:
+                md = dict(agent.metadata_) if isinstance(agent.metadata_, dict) else {}
+                owner_meta = md.get(WORKFLOW_OWNER_META)
+                if (
+                    isinstance(owner_meta, dict)
+                    and owner_meta.get("workflow_id") == draft.id
+                ):
+                    md[WORKFLOW_OWNER_META] = {
+                        **owner_meta,
+                        "is_sandbox": False,
+                        "workflow_title": spec.title,
+                    }
+                    await session.execute(
+                        update(Agent)
+                        .where(Agent.tenant_id == tenant_id, Agent.id == agent.id)
+                        .values(metadata_=md)
+                    )
 
-        # Step 4: Transition workflow lifecycle to `live` atomically.
-        try:
-            draft = await self._workflows.update_with_revision(
-                session,
-                draft.id,
-                expected_revision=target_revision,
-                lifecycle="live",
-            )
-        except WorkflowRevisionConflict as exc:
-            raise WorkflowRevisionConflictError(
-                exc.workflow_id, exc.expected, exc.actual
-            ) from exc
-
-        # Optional Step 5: Save reusable Template v2 YAML (private by default so
-        # private instructions and connector scopes are not disclosed workspace-wide).
-        saved_template_id: str | None = None
-        if save_as_template:
-            name = (template_name or spec.title).strip()
-            if not name:
-                raise WorkflowValidationError("Template name must not be empty.")
-            tmpl = Template(
-                owner_id=user.id,
-                name=name,
-                description=spec.description or f"Workflow template for {spec.title}",
-                kind=template_kind(draft.compiled_yaml),
-                read_visibility="private",
-                write_visibility="private",
-                content=draft.compiled_yaml,
-            )
+            # Step 4: Transition workflow lifecycle to `live` atomically and sync
+            # recurring workflow schedule triggers into `room_schedules`.
             try:
-                saved = await self._templates.create(session, tmpl)
-            except TemplateNameTaken as exc:
-                raise WorkflowStateError(str(exc), code="template_name_taken") from exc
-            saved_template_id = saved.id
+                draft = await self._workflows.update_with_revision(
+                    session,
+                    draft.id,
+                    expected_revision=target_revision,
+                    lifecycle="live",
+                )
+            except WorkflowRevisionConflict as exc:
+                raise WorkflowRevisionConflictError(
+                    exc.workflow_id, exc.expected, exc.actual
+                ) from exc
 
-        await session.commit()
+            await self._sync_room_schedules(
+                session,
+                spec=spec,
+                room_ids=[r.id for r in rooms],
+                user=user,
+                active=True,
+            )
+
+            # Optional Step 5: Save reusable Template v2 YAML (private by default so
+            # private instructions and connector scopes are not disclosed workspace-wide).
+            if save_as_template and resolved_template_name is not None:
+                tmpl = Template(
+                    owner_id=user.id,
+                    name=resolved_template_name,
+                    description=spec.description or f"Workflow template for {spec.title}",
+                    kind=template_kind(draft.compiled_yaml),
+                    read_visibility="private",
+                    write_visibility="private",
+                    content=draft.compiled_yaml,
+                )
+                try:
+                    saved = await self._templates.create(session, tmpl)
+                except TemplateNameTaken as exc:
+                    raise WorkflowStateError(
+                        str(exc), code="template_name_taken"
+                    ) from exc
+                saved_template_id = saved.id
+
+            await session.commit()
+        except Exception:
+            await session.rollback()
+            for linked_id in reversed(linked_room_ids):
+                try:
+                    await self._room_service.unlink_bridge_from_room(linked_id)
+                except Exception as unlink_exc:
+                    logger.warning(
+                        "Failed compensating bridge link on room %s after promote failure: %s",
+                        linked_id,
+                        unlink_exc,
+                    )
+            raise
 
         # Step 6: Refresh live `AGENT.md` instructions and sync live `ServiceGrant`s.
         await self._refresh_workflow_agents(
@@ -1239,6 +1305,15 @@ class WorkflowService:
                         protocol=protocol,
                         broker=broker,
                     )
+                    # Re-sync schedules now that live agents have joined the rooms.
+                    await self._sync_room_schedules(
+                        session,
+                        spec=spec,
+                        room_ids=[r.id for r in rooms],
+                        user=user,
+                        active=True,
+                    )
+                    await session.commit()
                 except WorkflowError as exc:
                     logger.info(
                         "Promote skipped auto-provisioning live agents for workflow %s: %s",
@@ -1494,6 +1569,13 @@ class WorkflowService:
             final_yaml=final_live_yaml,
             room_ids_by_key=live_room_ids_by_key,
         )
+        await self._sync_room_schedules(
+            session,
+            spec=final_live_spec,
+            room_ids=list(live_room_ids_by_key.values()),
+            user=user,
+            active=True,
+        )
 
         # Cleanly sweep and archive the fork's sandbox rooms and mark fork archived.
         fork_rooms = await self._workflows.list_workflow_rooms(session, fork.id)
@@ -1583,16 +1665,25 @@ class WorkflowService:
                 session, sandbox_rooms, workflow_id=draft.id
             )
         now = datetime.now(UTC)
+        tenant_id = require_tenant_id()
+        spec_for_schedules = WorkflowSpec.model_validate(draft.spec_json)
+        await self._sync_room_schedules(
+            session,
+            spec=spec_for_schedules,
+            room_ids=[r.id for r in rooms],
+            user=user,
+            active=False,
+        )
         for room in rooms:
             await session.execute(
                 update(Room)
-                .where(Room.tenant_id == require_tenant_id(), Room.id == room.id)
+                .where(Room.tenant_id == tenant_id, Room.id == room.id)
                 .values(archived_at=now)
             )
         await session.execute(
             update(WorkflowDraft)
             .where(
-                WorkflowDraft.tenant_id == require_tenant_id(),
+                WorkflowDraft.tenant_id == tenant_id,
                 WorkflowDraft.id == draft.id,
             )
             .values(
@@ -1602,6 +1693,9 @@ class WorkflowService:
             )
         )
         await session.commit()
+        rooms_changed_fn = getattr(self._room_service, "rooms_changed", None)
+        if callable(rooms_changed_fn) and rooms:
+            rooms_changed_fn(tenant_id, [r.id for r in rooms])
 
         # Remove workflow-owned sandbox agents when discarding a draft/fork so
         # deleted drafts never leave behind duplicate orphan agents.
@@ -1665,6 +1759,15 @@ class WorkflowService:
             )
 
         tenant_id = require_tenant_id()
+        # Clear any lingering workflow schedules before detaching/deleting.
+        await self._sync_room_schedules(
+            session,
+            spec=WorkflowSpec.model_validate(draft.spec_json),
+            room_ids=[r.id for r in rooms],
+            user=user,
+            active=False,
+        )
+        bridged_room_ids = [r.id for r in rooms if r.bridge_id is not None]
         # Detach any rooms or child forks pointing to this workflow before deleting it.
         await session.execute(
             update(Room)
@@ -1695,6 +1798,22 @@ class WorkflowService:
                 "Workflow was restored concurrently and cannot be permanently deleted."
             )
         await session.commit()
+        # Unlink any external Slack/Discord/Mattermost channels that were bound
+        # to this deleted workflow so those channels are freed for reuse and do
+        # not spam archived-room notices when humans post there.
+        for bridged_room_id in bridged_room_ids:
+            try:
+                await self._room_service.unlink_bridge_from_room(bridged_room_id)
+            except Exception as exc:
+                logger.warning(
+                    "Failed unlinking bridge on room %s after deleting workflow %s: %s",
+                    bridged_room_id,
+                    draft.id,
+                    exc,
+                )
+        rooms_changed_fn = getattr(self._room_service, "rooms_changed", None)
+        if callable(rooms_changed_fn) and rooms:
+            rooms_changed_fn(tenant_id, [r.id for r in rooms])
         self._publish_change(tenant_id, user.id)
         return summary
 
@@ -1739,17 +1858,28 @@ class WorkflowService:
 
         spec = WorkflowSpec.model_validate(draft.spec_json)
         spec_room_ids = {r.room_id for r in spec.rooms if r.room_id is not None}
+        tenant_id = require_tenant_id()
+        restored_room_ids: list[str] = []
         for room in rooms:
             if not spec_room_ids or room.id in spec_room_ids:
+                restored_room_ids.append(room.id)
                 await session.execute(
                     update(Room)
-                    .where(Room.tenant_id == require_tenant_id(), Room.id == room.id)
+                    .where(Room.tenant_id == tenant_id, Room.id == room.id)
                     .values(archived_at=None)
                 )
+        if restored_lifecycle == "live":
+            await self._sync_room_schedules(
+                session,
+                spec=spec,
+                room_ids=restored_room_ids,
+                user=user,
+                active=True,
+            )
         await session.execute(
             update(WorkflowDraft)
             .where(
-                WorkflowDraft.tenant_id == require_tenant_id(),
+                WorkflowDraft.tenant_id == tenant_id,
                 WorkflowDraft.id == draft.id,
             )
             .values(
@@ -1759,6 +1889,9 @@ class WorkflowService:
             )
         )
         await session.commit()
+        rooms_changed_fn = getattr(self._room_service, "rooms_changed", None)
+        if callable(rooms_changed_fn) and restored_room_ids:
+            rooms_changed_fn(tenant_id, restored_room_ids)
 
         refreshed = await self._require_owned(session, draft.id, user.id)
         self._publish_change(require_tenant_id(), user.id)
@@ -2262,6 +2395,7 @@ class WorkflowService:
         rooms: list[Room],
         *,
         workflow_id: str | None = None,
+        max_seq_by_room: Mapping[str, int] | None = None,
     ) -> tuple[list[str], int]:
         swept: list[str] = []
         total_deleted = 0
@@ -2282,9 +2416,15 @@ class WorkflowService:
                 raise WorkflowLiveRoomSweepError(
                     workflow_id or locked.workflow_id or locked.id
                 )
+            room_max_seq = (
+                max_seq_by_room.get(locked.id) if max_seq_by_room is not None else None
+            )
+            if room_max_seq == 0:
+                swept.append(locked.id)
+                continue
             while True:
                 batch = await self._messages.delete_room_messages(
-                    session, locked.id, limit=SWEEP_BATCH_SIZE
+                    session, locked.id, limit=SWEEP_BATCH_SIZE, max_seq=room_max_seq
                 )
                 if not batch.event_ids:
                     break
@@ -2298,6 +2438,115 @@ class WorkflowService:
                     break
             swept.append(locked.id)
         return swept, total_deleted
+
+    async def _sync_room_schedules(
+        self,
+        session: AsyncSession,
+        *,
+        spec: WorkflowSpec,
+        room_ids: list[str],
+        user: User,
+        active: bool,
+    ) -> None:
+        """Reconcile workflow-declared ``schedule`` triggers into ``room_schedules``.
+
+        Only touches schedules tracked in ``Room.metadata_["workflow_schedule_ids"]``
+        so manual user-created schedules in the same room are never disturbed.
+        """
+        from switch_core.db.models import RoomSchedule
+        from switch_core.room_schedules import ScheduleError, next_cron_run
+
+        if not room_ids:
+            return
+        tenant_id = require_tenant_id()
+        spec_by_room_id = {r.room_id: r for r in spec.rooms if r.room_id is not None}
+        now = datetime.now(UTC)
+
+        for room_id in room_ids:
+            room = await session.get(Room, room_id)
+            if room is None:
+                continue
+            meta = dict(room.metadata_) if isinstance(room.metadata_, dict) else {}
+            old_ids = [
+                sid
+                for sid in (meta.get("workflow_schedule_ids") or [])
+                if isinstance(sid, str) and sid
+            ]
+            if old_ids:
+                await session.execute(
+                    delete(RoomSchedule).where(
+                        RoomSchedule.tenant_id == tenant_id,
+                        RoomSchedule.room_id == room.id,
+                        RoomSchedule.id.in_(old_ids),
+                    )
+                )
+
+            new_ids: list[str] = []
+            room_spec = spec_by_room_id.get(room.id)
+            if (
+                active
+                and room_spec is not None
+                and not room.is_sandbox
+                and room.archived_at is None
+            ):
+                schedule_triggers = [
+                    t for t in room_spec.triggers if t.kind == "schedule" and t.cron
+                ]
+                if schedule_triggers:
+                    agent_ids = [
+                        row[0]
+                        for row in (
+                            await session.execute(
+                                select(room_agents.c.agent_id).where(
+                                    room_agents.c.tenant_id == tenant_id,
+                                    room_agents.c.room_id == room.id,
+                                )
+                            )
+                        ).all()
+                    ]
+                    if agent_ids:
+                        for trigger in schedule_triggers:
+                            assert trigger.cron is not None
+                            tz = trigger.timezone or "UTC"
+                            try:
+                                next_run = next_cron_run(trigger.cron, tz, now)
+                            except ScheduleError as exc:
+                                logger.warning(
+                                    "Skipping invalid schedule trigger %r on room %s: %s",
+                                    trigger.cron,
+                                    room.id,
+                                    exc,
+                                )
+                                continue
+                            label = (trigger.label or "Scheduled workflow run").strip()
+                            prompt_text = (
+                                f"[{label}] Run this scheduled workflow check for "
+                                f"{room.name} per your instructions."
+                            )
+                            sched = RoomSchedule(
+                                room_id=room.id,
+                                author_id=user.id,
+                                agent_ids=agent_ids,
+                                text=prompt_text,
+                                cron=trigger.cron,
+                                timezone=tz,
+                                paused=False,
+                                next_run_at=next_run,
+                            )
+                            session.add(sched)
+                            await session.flush()
+                            new_ids.append(sched.id)
+
+            if old_ids or new_ids:
+                if new_ids:
+                    meta["workflow_schedule_ids"] = new_ids
+                else:
+                    meta.pop("workflow_schedule_ids", None)
+                await session.execute(
+                    update(Room)
+                    .where(Room.tenant_id == tenant_id, Room.id == room.id)
+                    .values(metadata_=meta)
+                )
 
     def _summary_view(
         self,
@@ -3211,6 +3460,17 @@ class WorkflowService:
                     await self._room_service._require_channel_creation(
                         binding.bridge_id
                     )
+                    if binding.channel_type == "channel_private":
+                        private_creator_fn = getattr(
+                            self._room_service, "_private_channel_creator", None
+                        )
+                        if callable(private_creator_fn):
+                            await private_creator_fn(
+                                collaboration_core,
+                                binding.bridge_id,
+                                "channel_private",
+                                acting_user_id,
+                            )
                 except Exception as exc:
                     raise WorkflowValidationError(
                         str(exc),

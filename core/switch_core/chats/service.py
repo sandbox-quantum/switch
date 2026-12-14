@@ -3249,6 +3249,18 @@ class ChatService:
                                 if mentions
                                 else f"Reaction {display_emoji} added by {user.name}."
                             )
+                            wake_content = message_content(
+                                wake_body,
+                                sender_name=user.name,
+                                thread_root_id=target_thread_root,
+                            )
+                            wake_content["com.switch.workflow_reaction_trigger"] = True
+                            wake_content["workflow_reaction"] = (
+                                matched_triggers[0].reaction or display_emoji
+                            )
+                            wake_content["workflow_reaction_target_event_id"] = (
+                                target_event_id
+                            )
                             wake_msg = message_row(
                                 room_id=room.id,
                                 event_id=new_event_id(),
@@ -3256,11 +3268,7 @@ class ChatService:
                                 sender_client_id=client.id,
                                 sender_name=user.name,
                                 event_type=MESSAGE_EVENT_TYPE,
-                                content=message_content(
-                                    wake_body,
-                                    sender_name=user.name,
-                                    thread_root_id=target_thread_root,
-                                ),
+                                content=wake_content,
                                 client_txn_id=None,
                             )
                             routed_list.append(
@@ -3358,12 +3366,60 @@ class ChatService:
                                 target_room_row.id
                             )
                             handoff_content["handoff_hop_depth"] = 1
+                            # If target room is private and this user is not a member,
+                            # attribute the escalation to the platform admin client
+                            # carrying `on_behalf_of` (matching bridge handoffs) rather
+                            # than writing directly under a non-member user's client.
+                            from switch_core.clients.admin_messages import (
+                                PLATFORM_MARKER,
+                            )
+                            from switch_core.db.models import ClientRoom
+
+                            is_target_member = (
+                                await session.get(
+                                    ClientRoom,
+                                    {
+                                        "client_id": client.id,
+                                        "room_id": target_room_row.id,
+                                    },
+                                )
+                                is not None
+                            )
+                            sender_transport_id = client.transport_user_id
+                            sender_client_id = client.id
+                            sender_label = user.name
+                            if (
+                                target_room_row.read_visibility == "private"
+                                and not is_target_member
+                            ):
+                                admin_client = (
+                                    await session.execute(
+                                        select(Client)
+                                        .where(
+                                            Client.tenant_id == tenant_id,
+                                            Client.type == "admin",
+                                        )
+                                        .limit(1)
+                                    )
+                                ).scalar_one_or_none()
+                                if admin_client is not None:
+                                    sender_transport_id = (
+                                        admin_client.transport_user_id
+                                    )
+                                    sender_client_id = admin_client.id
+                                    sender_label = admin_client.display_name
+                                    handoff_content[PLATFORM_MARKER] = {
+                                        "on_behalf_of": {
+                                            "user_id": user.id,
+                                            "name": user.name,
+                                        }
+                                    }
                             handoff_msg = message_row(
                                 room_id=target_room_row.id,
                                 event_id=new_event_id(),
-                                sender_id=client.transport_user_id,
-                                sender_client_id=client.id,
-                                sender_name=user.name,
+                                sender_id=sender_transport_id,
+                                sender_client_id=sender_client_id,
+                                sender_name=sender_label,
                                 event_type=MESSAGE_EVENT_TYPE,
                                 content=handoff_content,
                                 client_txn_id=None,
@@ -3396,7 +3452,7 @@ class ChatService:
                         await adapter.add_emoji_reaction(
                             external_channel_id, external_post_id, display_emoji
                         )
-                    else:
+                    elif not any(rx.emoji == display_emoji for rx in reactions):
                         await adapter.remove_emoji_reaction(
                             external_channel_id, external_post_id, display_emoji
                         )

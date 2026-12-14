@@ -298,3 +298,130 @@ class TestEchoSuppressionAndDeduplication:
         )
         assert t_dup == []
         assert h_dup == []
+
+
+class TestCrossPlatformEmojiAndUrlEdgeCases:
+    def test_recheck_and_status_circles_canonicalize_across_platforms(self) -> None:
+        from switch_core.bridges.collaboration.reactions import (
+            to_slack_shortcode,
+            to_unicode_emoji,
+        )
+
+        # 🔄 <-> arrows_counterclockwise (Slack vs Discord re-check trigger)
+        assert canonicalize_reaction("🔄") == "arrows_counterclockwise"
+        assert canonicalize_reaction("🔄️") == "arrows_counterclockwise"
+        assert canonicalize_reaction("arrows_counterclockwise") == "arrows_counterclockwise"
+        assert canonicalize_reaction(":arrows_counterclockwise:") == "arrows_counterclockwise"
+        assert to_slack_shortcode("🔄") == "arrows_counterclockwise"
+        assert to_unicode_emoji("arrows_counterclockwise") == "🔄"
+        assert to_unicode_emoji(":arrows_counterclockwise:") == "🔄"
+
+        # Status circles match between Unicode (Discord) and shortcodes (Slack)
+        for glyph, short in (
+            ("🔵", "large_blue_circle"),
+            ("🟡", "large_yellow_circle"),
+            ("🔴", "red_circle"),
+            ("🟢", "large_green_circle"),
+        ):
+            assert canonicalize_reaction(glyph) == short
+            assert canonicalize_reaction(short) == short
+            assert to_slack_shortcode(glyph) == short
+            assert to_unicode_emoji(short) == glyph
+
+        # Variation-selector & skin-tone normalization prevents key drift
+        assert to_unicode_emoji("⚠") == "⚠️"
+        assert to_unicode_emoji(":warning:") == "⚠️"
+        assert to_unicode_emoji("+1::skin-tone-2") == "👍"
+        assert to_slack_shortcode("👍🏽") == "thumbsup"
+        assert to_slack_shortcode("🐛") == "bug"
+        assert to_unicode_emoji("bug") == "🐛"
+
+    def test_url_triggers_match_trailing_punctuation_and_slash(self) -> None:
+        for text in (
+            "Please review https://github.com/acme/api/pull/42.",
+            "Can you check https://github.com/acme/api/pull/42?",
+            "Urgent https://github.com/acme/api/pull/42!",
+            "https://github.com/acme/api/pull/42/",
+        ):
+            matches = match_url_pattern("github_pr", text)
+            assert len(matches) == 1, f"Expected match for {text!r}"
+            assert matches[0].dedupe_key == "github_pr:acme/api/42"
+
+    def test_evaluate_message_triggers_commit_false_does_not_consume_dedupe(
+        self,
+    ) -> None:
+        dedupe = TriggerDeduplicator()
+        triggers = [RoomTriggerConfig(kind="url_pattern", pattern="github_pr")]
+        body = "https://github.com/acme/api/pull/99"
+
+        first = evaluate_message_triggers(
+            room_id="rm-1",
+            body=body,
+            triggers=triggers,
+            deduplicator=dedupe,
+            commit=False,
+        )
+        second = evaluate_message_triggers(
+            room_id="rm-1",
+            body=body,
+            triggers=triggers,
+            deduplicator=dedupe,
+            commit=False,
+        )
+        assert len(first) == 1
+        assert len(second) == 1
+        assert not dedupe.is_duplicate("rm-1", "url_pattern", first[0].dedupe_key)
+
+        assert dedupe.claim("rm-1", "url_pattern", first[0].dedupe_key)
+        third = evaluate_message_triggers(
+            room_id="rm-1",
+            body=body,
+            triggers=triggers,
+            deduplicator=dedupe,
+            commit=False,
+        )
+        assert third == []
+
+    def test_format_handoff_body_prepends_target_agent_mentions(self) -> None:
+        from switch_core.bridges.agent.operations.workflows import _format_handoff_body
+
+        body = _format_handoff_body(
+            source_room_name="alerts-triage",
+            summary="5xx spike on checkout",
+            severity="sev1",
+            correlation_id="inc-42",
+            hop_depth=1,
+            target_handles=["deploy-investigator", "postmortem-scribe"],
+        )
+        assert body.startswith(
+            "@deploy-investigator @postmortem-scribe [Handoff from alerts-triage] [SEV1]"
+        )
+
+    def test_slack_post_text_preserves_rich_text_link_urls_in_app_alerts(self) -> None:
+        from switch_core.bridges.collaboration.slack.adapter import SlackAdapter
+
+        adapter = SlackAdapter.__new__(SlackAdapter)
+        msg: dict[str, object] = {
+            "bot_id": "B123",
+            "text": "Triggered: High 5xx rate",
+            "blocks": [
+                {
+                    "type": "rich_text",
+                    "elements": [
+                        {
+                            "type": "rich_text_section",
+                            "elements": [
+                                {"type": "text", "text": "Open "},
+                                {
+                                    "type": "link",
+                                    "url": "https://acme.pagerduty.com/incidents/P98765",
+                                    "text": "Incident P98765",
+                                },
+                            ],
+                        }
+                    ],
+                }
+            ],
+        }
+        extracted = adapter._post_text(msg)
+        assert "https://acme.pagerduty.com/incidents/P98765" in extracted

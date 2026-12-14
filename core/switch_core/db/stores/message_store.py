@@ -293,13 +293,19 @@ class MessageStore:
         )
 
     async def delete_room_messages(
-        self, session: AsyncSession, room_id: str, *, limit: int
+        self,
+        session: AsyncSession,
+        room_id: str,
+        *,
+        limit: int,
+        max_seq: int | None = None,
     ) -> DeletedMessages:
         """Delete up to `limit` of the oldest messages in `room_id`, with their
         attachments, leaving the room itself. See `_delete_where`."""
-        return await self._delete_where(
-            session, Message.room_id == room_id, limit=limit
-        )
+        predicate = Message.room_id == room_id
+        if max_seq is not None:
+            predicate = and_(predicate, Message.seq <= max_seq)
+        return await self._delete_where(session, predicate, limit=limit)
 
     async def replace_body(
         self, session: AsyncSession, message: Message, body: str, *, edited_at_ms: int
