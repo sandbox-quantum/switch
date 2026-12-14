@@ -1597,6 +1597,21 @@ async def update_skill(
                 )
             attached_agents = await store.list_skill_agents(session, skill.id)
             for attached_agent in attached_agents:
+                # Only the caller's own agents are ever named.
+                whose = (
+                    f"Agent '{attached_agent.name}'"
+                    if attached_agent.owner_id == user.id
+                    else "An agent that uses this skill"
+                )
+                # The caller's own skills were checked above. An agent can also
+                # have a skill someone else shares, which delivery would drop
+                # one of if both went by the same name.
+                others = await store.list_agent_skills(session, attached_agent.id)
+                if any(s.id != skill.id and s.slug == next_slug for s in others):
+                    raise HTTPException(
+                        status_code=409,
+                        detail=f"{whose} already has a skill called '{next_slug}'",
+                    )
                 def_row = await _definition_store.get_for_agent(
                     session, require_tenant_id(), attached_agent.id
                 )
@@ -1604,12 +1619,6 @@ async def update_skill(
                     isinstance(s, dict) and s.get("name") == next_slug
                     for s in (def_row.definition.get("skills") or [])
                 ):
-                    # Only the caller's own agents are ever named.
-                    whose = (
-                        f"Agent '{attached_agent.name}'"
-                        if attached_agent.owner_id == user.id
-                        else "An agent that uses this skill"
-                    )
                     raise HTTPException(
                         status_code=409,
                         detail=(

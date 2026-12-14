@@ -469,12 +469,29 @@ class SkillStore:
         source: Skill,
         manifest: list[SkillFile],
         reason: KeptReason,
+        agent_ids: list[str],
     ) -> Skill | None:
         """A copy ``holder_id`` already kept of ``source`` for the same reason
         and with the very same files, locked so it cannot be cleaned up while
         agents move onto it. A copy kept for another reason is left alone: it
-        says why and when its own agents were left with it."""
+        says why and when its own agents were left with it.
+
+        The copy's short name may differ from ``source``'s (``deploy-2``), and
+        one of ``agent_ids`` may have another skill of that name by now. Such a
+        copy is passed over, so no agent ends up with two skills of one name.
+        """
         tenant_id = require_tenant_id()
+        on_agents = await session.execute(
+            select(Skill.id, Skill.slug)
+            .join(agent_skills, agent_skills.c.skill_id == Skill.id)
+            .where(
+                Skill.tenant_id == tenant_id,
+                agent_skills.c.tenant_id == tenant_id,
+                agent_skills.c.agent_id.in_(agent_ids),
+                Skill.id != source.id,
+            )
+        )
+        names_on_agents = on_agents.all()
         rows = await session.execute(
             select(Skill)
             .where(
@@ -492,6 +509,11 @@ class SkillStore:
             if candidate.title != source.title:
                 continue
             if candidate.description != source.description:
+                continue
+            if any(
+                slug == candidate.slug and skill_id != candidate.id
+                for skill_id, slug in names_on_agents
+            ):
                 continue
             files = await self._manifest(session, candidate.id)
             if {(f.path, f.content_sha256) for f in files} == wanted:
@@ -549,7 +571,7 @@ class SkillStore:
         for holder_id in sorted(agents_by_holder):
             agent_ids = agents_by_holder[holder_id]
             kept = await self._reusable_kept_copy(
-                session, holder_id, skill, manifest, reason
+                session, holder_id, skill, manifest, reason, agent_ids
             )
             if kept is None:
                 kept = await self._insert_kept_copy(

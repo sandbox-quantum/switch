@@ -21,11 +21,9 @@ from switch_core.db.stores.skill_store import (
     SkillStore,
 )
 from tests.switch_core.gateway.agent_route_harness import add_agent, add_user
+from tests.switch_core.gateway.test_skills_sharing_races import _waiting_for_a_lock
 
 _STORE = SkillStore()
-
-# Long enough for a statement that is not waiting on a lock to have finished.
-_BLOCKED_SECONDS = 0.5
 
 _TEXT_V1 = "# Postmortem\n\nWrite down what happened.\n"
 _SCRIPT_V1 = "#!/bin/sh\necho v1\n"
@@ -279,6 +277,53 @@ async def test_unsharing_again_reuses_an_identical_kept_copy(
         assert [b.content for b in await _delivered(session, grace_bot)] == [_TEXT_V1]
 
 
+async def test_a_kept_copy_is_not_reused_where_its_short_name_is_taken(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    async with session_factory() as session:
+        ada, grace, _ada_bot, grace_bot = await _people(session)
+        carol = await add_user(session, name="carol")
+        second_bot = await add_agent(session, name="grace-second", owner_id=grace.id)
+        # Grace has a `postmortem` of her own, so her copy of Ada's is
+        # `postmortem-2`.
+        await _STORE.create_with_files(
+            session,
+            Skill(owner_id=grace.id, slug="postmortem", title="Grace's own"),
+            content="# Mine\n",
+        )
+        skill = await _shared_skill(session, ada, grace_bot)
+        await session.commit()
+        assert await _unshare(session, skill.id) == [grace_bot.id]
+        await session.commit()
+        [first] = await _delivered(session, grace_bot)
+        assert first.skill.slug == "postmortem-2"
+
+        # Shared again. Grace's second agent takes it, next to a skill of
+        # Carol's that is called `postmortem-2` too.
+        from_carol = await _shared_skill(
+            session, carol, second_bot, slug="postmortem-2"
+        )
+        await _STORE.set_read_visibility(session, skill, "public")
+        await _STORE.attach_to_agent(session, second_bot.id, skill.id)
+        await session.commit()
+
+        # The first copy is the same version, but its name is taken on that
+        # agent: the agent gets a copy under a free one.
+        assert await _unshare(session, skill.id) == [second_bot.id]
+        await session.commit()
+        delivered = await _delivered(session, second_bot)
+        assert sorted(
+            (b.skill.slug, b.skill.kept_from_skill_id) for b in delivered
+        ) == [
+            ("postmortem-2", None),
+            ("postmortem-3", skill.id),
+        ]
+        assert from_carol.id in {b.skill.id for b in delivered}
+        assert [b.skill.id for b in await _delivered(session, grace_bot)] == [
+            first.skill.id
+        ]
+
+
 async def test_a_copy_kept_for_another_reason_is_not_reused(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
@@ -338,7 +383,8 @@ async def test_two_copies_kept_at_once_for_one_person_take_different_short_names
     async with session_factory() as one:
         assert await _unshare(one, from_ada.id) == []
         racing = asyncio.create_task(_bob_unshares())
-        await asyncio.sleep(_BLOCKED_SECONDS)
+        # Bob's copy is held up by Ada's uncommitted one of the same name.
+        await _waiting_for_a_lock(session_factory)
         assert not racing.done()
         await one.commit()
         # The name it is delivered under changed, so that agent restarts.

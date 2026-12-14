@@ -240,6 +240,21 @@ async def test_one_agent_takes_one_skill_per_short_name_and_shared_ones_count(
         assert full.status_code == 422, full.text
         assert "at most 1 skills" in full.json()["detail"]
 
+        # Renaming her own skill to the name of Ada's, on the agent that has
+        # both, would leave it two skills called `postmortem`. Grace has no
+        # `postmortem` of her own by then, so only the agent stands in the way.
+        assert (await client.delete(f"/gateway/skills/{own}")).status_code == 204
+        assert (await _attach(client, grace_bot.id, runbook)).status_code == 201
+        renamed = await client.patch(
+            f"/gateway/skills/{runbook}", json={"slug": "postmortem"}
+        )
+        assert _answer(renamed) == (
+            409,
+            {"detail": "Agent 'grace-bot' already has a skill called 'postmortem'"},
+        )
+        free = await client.patch(f"/gateway/skills/{runbook}", json={"slug": "retro"})
+        assert free.status_code == 200, free.text
+
 
 async def test_a_kept_copy_shows_on_its_agent_and_goes_no_further(
     session_factory: async_sessionmaker[AsyncSession],
