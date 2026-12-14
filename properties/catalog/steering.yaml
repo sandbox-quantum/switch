@@ -11,7 +11,7 @@ properties:
     spec: steering.qnt::CapabilityRespected
     levels: [model, code, system]
     owner: platform
-    status: proposed
+    status: checked
   - id: steering.order-preserved
     title: Steered messages preserve arrival order without duplicates
     statement: >
@@ -22,7 +22,7 @@ properties:
     spec: steering.qnt::OrderPreserved
     levels: [model, code, system]
     owner: platform
-    status: proposed
+    status: checked
   - id: steering.turn-end-race-no-loss
     title: A steer racing a turn end is never lost or attached to an ended turn
     statement: >
@@ -34,7 +34,7 @@ properties:
     spec: steering.qnt::TurnEndRaceNoLoss
     levels: [model, code, system]
     owner: platform
-    status: proposed
+    status: checked
   - id: steering.work-markers-cleared
     title: Steered work markers clear on every terminal turn outcome
     statement: >
@@ -46,7 +46,7 @@ properties:
     spec: steering.qnt::WorkMarkersCleared
     levels: [model, code, system]
     owner: platform
-    status: proposed
+    status: checked
   - id: session.item-revision-monotonic
     title: Stale or duplicate activity item revisions never regress state
     statement: >
@@ -58,7 +58,7 @@ properties:
     spec: steering.qnt::ItemRevisionMonotonic
     levels: [model, code, system]
     owner: platform
-    status: proposed
+    status: checked
   - id: session.turn-ended-terminal
     title: Ended turns stay terminal and meter at most once
     statement: >
@@ -71,7 +71,7 @@ properties:
     spec: steering.qnt::TurnEndedTerminal
     levels: [model, code, system]
     owner: platform
-    status: proposed
+    status: checked
   - id: session.orphaned-turn-reaped-only-offline
     title: Orphaned turns are reaped only when offline and past the quiet bound
     statement: >
@@ -84,7 +84,7 @@ properties:
     spec: steering.qnt::OrphanedTurnReapedOnlyOffline
     levels: [model, code, system]
     owner: platform
-    status: proposed
+    status: checked
   - id: session.contract-strict-no-provider-leak
     title: Session wire contract rejects unknown keys and oversized payloads
     statement: >
@@ -95,7 +95,7 @@ properties:
     formality: semi-formal
     levels: [code, system]
     owner: platform
-    status: proposed
+    status: checked
   - id: session.approval-authz
     title: Only actors permitted to address the agent may answer its requests
     statement: >
@@ -107,7 +107,7 @@ properties:
     spec: steering.qnt::ApprovalAuthz
     levels: [model, code, system]
     owner: platform
-    status: proposed
+    status: checked
   - id: session.approval-single-settlement
     title: An approval or question request settles at most once while unexpired
     statement: >
@@ -120,4 +120,4 @@ properties:
     spec: steering.qnt::ApprovalSingleSettlement
     levels: [model, code, system]
     owner: platform
-    status: proposed
+    status: checked

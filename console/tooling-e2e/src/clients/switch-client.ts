@@ -2078,6 +2078,40 @@ export class SwitchClient {
     );
   }
 
+  /** `GET /gateway/chats/{room_id}/activity` — recorded session activity for a room. */
+  async roomActivity(roomId: string): Promise<{
+    items: {
+      turnId: string;
+      itemId: string;
+      kind: string;
+      revision: number;
+      status: string;
+      messageId: string | null;
+      delivery: string | null;
+    }[];
+  }> {
+    return this.gateway('GET', `/chats/${encodeURIComponent(roomId)}/activity`);
+  }
+
+  /** `GET /gateway/agent-sessions/approvals` — open approval requests for the signed-in owner. */
+  async openApprovals(): Promise<{ requestId: string; sessionId: string; state: string }[]> {
+    return this.gateway('GET', '/agent-sessions/approvals');
+  }
+
+  /** `POST /gateway/agent-sessions/{agent_id}/{session_id}/approvals/{request_id}/answer` */
+  async answerApproval(
+    agentId: string,
+    sessionId: string,
+    requestId: string,
+    answer: string
+  ): Promise<{ state: string; answer: string | null }> {
+    return this.gateway(
+      'POST',
+      `/agent-sessions/${encodeURIComponent(agentId)}/${encodeURIComponent(sessionId)}/approvals/${encodeURIComponent(requestId)}/answer`,
+      { answer }
+    );
+  }
+
   /** `POST /gateway/chats/{room_id}/messages` — post into a chat as the signed-in person. */
   async sendChatMessage(roomId: string, body: string): Promise<void> {
     await this.gateway<unknown>('POST', `/chats/${encodeURIComponent(roomId)}/messages`, {
