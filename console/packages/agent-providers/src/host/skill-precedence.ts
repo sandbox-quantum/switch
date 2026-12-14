@@ -90,6 +90,14 @@ export function skillFolders(
           { dir: agents, hidden: false },
         ],
       };
+    case 'deepseek-harness':
+      return {
+        repo: repo('.dsh', '.agents'),
+        home: [
+          { dir: join(env.DSH_HOME || join(home, '.dsh'), 'skills'), hidden: false },
+          { dir: join(env.DSH_AGENTS_HOME || join(home, '.agents'), 'skills'), hidden: false },
+        ],
+      };
     case 'pi':
       return {
         repo: repo('.pi', '.agents'),

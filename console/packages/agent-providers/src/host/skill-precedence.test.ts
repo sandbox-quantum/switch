@@ -32,6 +32,7 @@ it('puts a repository skill first, then the Switch skill, then one in the home f
     ['junie', '.junie/skills', '.junie/skills', true],
     ['mistral-vibe', '.vibe/skills', '.vibe/skills', true],
     ['qwen', '.qwen/skills', '.qwen/skills', true],
+    ['deepseek-harness', '.dsh/skills', '.dsh/skills', true],
   ];
   for (const [provider, repoDir, homeDir, homeShown] of cases) {
     await rm(root, { recursive: true, force: true });

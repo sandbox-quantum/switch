@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { beforeEach, expect, it, vi } from 'vitest';
+import { parse } from 'yaml';
 import { FakeAppServer } from '../codex/fake-app-server';
 import type { ProviderRuntimeEvent } from '../events';
 import type * as ProviderProcess from '../provider-process';
@@ -153,6 +154,23 @@ const launch = (home: string, runtimeMode?: Mode, cwd = '/work') =>
   deepseekHarnessAcp.launch({ binaryPath: '/bin/dsh', cwd, env: homed(home), runtimeMode });
 const gatePlugin = async (patch: string) =>
   fileURLToPath(JSON.parse(/name: (".+")/.exec(await readFile(patch, 'utf8'))![1]!) as string);
+
+it('adds the session skills folder to the skill roots dsh scans, in an overlay beside it', async () => {
+  const home = await dir();
+  const skills = join(await dir(), 'switch-skills');
+  const launched = await deepseekHarnessAcp.launch({
+    binaryPath: '/bin/dsh',
+    cwd: '/work',
+    env: homed(home),
+    runtimeMode: 'full-access',
+    skillsDir: skills,
+  });
+  const overlay = launched.args[launched.args.indexOf('--patch') + 1]!;
+  expect(overlay).toBe(join(skills, '..', 'dsh-skills.patch.yml'));
+  expect(parse(await readFile(overlay, 'utf8'))).toEqual([
+    { id: 'skill-filesystem', config: { customSkillDirs: [skills] } },
+  ]);
+});
 
 it('launches the ACP profile in workspace-write, gated unless the session is in full access', async () => {
   const home = await dir();

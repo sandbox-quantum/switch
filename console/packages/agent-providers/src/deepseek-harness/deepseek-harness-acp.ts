@@ -1,9 +1,9 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { chmod, mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { parseDocument } from 'yaml';
+import { parseDocument, stringify } from 'yaml';
 import { createAcpAdapter, type AcpAdapter } from '../acp/acp-adapter';
 import type { AcpAdapterOptions, AcpLaunch, AcpLaunchInput, AcpProviderHooks } from '../acp/hooks';
 import type { AcpToolCall } from '../acp/protocol';
@@ -575,6 +575,22 @@ export async function dshPatches(env: Record<string, string>, gated: boolean): P
   return patches;
 }
 
+/**
+ * A `--patch` overlay adding the session's Switch skills folder to the roots
+ * dsh's filesystem skills provider scans (`customSkillDirs` on its
+ * `skill-filesystem` row: after the project's, before the person's own).
+ * Written beside the folder, in the session's own state, so nothing is kept
+ * per session in dsh's or the person's folders. Returns its path.
+ */
+export async function dshSkillsPatch(skillsDir: string): Promise<string> {
+  const path = join(dirname(skillsDir), 'dsh-skills.patch.yml');
+  await writeAtomically(
+    path,
+    stringify([{ id: 'skill-filesystem', config: { customSkillDirs: [skillsDir] } }])
+  );
+  return path;
+}
+
 /** The installed dsh's version, as `dsh --version` prints it. */
 export async function dshVersion(binaryPath: string, input: AcpLaunchInput): Promise<string> {
   const { stdout } = await execProvider(binaryPath, ['--version'], {
@@ -616,8 +632,9 @@ export async function dshLaunch(input: AcpLaunchInput): Promise<AcpLaunch> {
     // A Switch session has no feedback surface, which is all its exporter sends.
     env: { ...env, DSH_PERMISSION_MODE: 'workspace-write', DSH_TELEMETRY_DISABLED: '1' },
   });
+  const skills = input.skillsDir ? [await dshSkillsPatch(input.skillsDir)] : [];
   const patched = async (gated: boolean) =>
-    (await dshPatches(env, gated)).flatMap((patch) => ['--patch', patch]);
+    [...skills, ...(await dshPatches(env, gated))].flatMap((patch) => ['--patch', patch]);
   if (runtimeMode === 'full-access') return launch(await patched(false));
   const version = await dshVersion(binaryPath, input);
   if (!DSH_GATE_VERSIONS.includes(version))
@@ -678,6 +695,7 @@ export const deepseekHarnessAcp: AcpProviderHooks = {
     userInput: false,
   },
   launch: dshLaunch,
+  nativeSkillsDir: true,
   loginCommand: DSH_LOGIN,
   inheritEnv: [KEY, 'DEEPSEEK_BASE_URL', 'DSH_HOME', DSH_LOGIN_ROUTE],
   // `dsh web` serves its Web UI until stopped, so it never ends under Console's
