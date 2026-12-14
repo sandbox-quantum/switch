@@ -955,27 +955,27 @@ nothing on an AuthKit sign-in's button: shown as the dashboard's own default. */
 {{- with .Values.switchCore.skills }}
 {{- if .uploadMaxBytes }}
 - name: SKILL_UPLOAD_MAX_BYTES
-  value: {{ .uploadMaxBytes | quote }}
+  value: {{ .uploadMaxBytes | int64 | quote }}
 {{- end }}
 {{- if .maxSkillBytes }}
 - name: SKILL_MAX_BYTES
-  value: {{ .maxSkillBytes | quote }}
+  value: {{ .maxSkillBytes | int64 | quote }}
 {{- end }}
 {{- if .maxFileBytes }}
 - name: SKILL_MAX_FILE_BYTES
-  value: {{ .maxFileBytes | quote }}
+  value: {{ .maxFileBytes | int64 | quote }}
 {{- end }}
 {{- if .maxTotalBytes }}
 - name: SKILL_MAX_TOTAL_BYTES
-  value: {{ .maxTotalBytes | quote }}
+  value: {{ .maxTotalBytes | int64 | quote }}
 {{- end }}
 {{- if ne (toString .maxExtraFiles) "" }}
 - name: SKILL_MAX_EXTRA_FILES
-  value: {{ .maxExtraFiles | quote }}
+  value: {{ .maxExtraFiles | int64 | quote }}
 {{- end }}
 {{- if .maxSkillsPerAgent }}
 - name: SKILL_MAX_PER_AGENT
-  value: {{ .maxSkillsPerAgent | quote }}
+  value: {{ .maxSkillsPerAgent | int64 | quote }}
 {{- end }}
 {{- end }}
 {{- with .Values.switchCore.disabledServices }}
