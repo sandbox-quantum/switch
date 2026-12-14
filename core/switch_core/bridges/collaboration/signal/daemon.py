@@ -30,7 +30,7 @@ import json
 import logging
 import re
 import socket
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncGenerator, AsyncIterator, Mapping
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlsplit
@@ -312,7 +312,7 @@ class SignalDaemon:
 
     async def events(
         self, account: str, last_event_id: str | None
-    ) -> AsyncIterator[SignalEvent]:
+    ) -> AsyncGenerator[SignalEvent]:
         """`account`'s events, from after `last_event_id` where signal-cli
         still has them, until the stream ends. Always for one account: a
         stream opened without one would carry every account's. Raises
@@ -475,7 +475,7 @@ class SignalAccountSession:
             method, params, account=self.account, timeout=timeout
         )
 
-    def events(self, last_event_id: str | None) -> AsyncIterator[SignalEvent]:
+    def events(self, last_event_id: str | None) -> AsyncGenerator[SignalEvent]:
         return self._daemon.events(self.account, last_event_id)
 
 

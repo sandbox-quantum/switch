@@ -456,18 +456,36 @@ class TestInbound:
         assert [m.content for m in b.messages] == ["ours"]
         assert "another account" in caplog.text
 
-    async def test_events_are_dropped_once_the_bridge_is_not_surely_held(
-        self, running: Open
+    async def test_the_stream_is_closed_while_the_bridge_is_not_surely_held(
+        self, running: Open, fake: FakeSignalCli
     ) -> None:
+        """signal-cli takes messages off Signal's servers only while a
+        stream is open, so a stream left open while this process can't act
+        on what it reads would lose them. It is closed at the first such
+        event, and opened again from the last event handled once the bridge
+        is surely held."""
         b = await running()
-        b.holds = False
-        b.fake.deliver(ACCOUNT, b.fake.message(ALICE, "dropped"))
-        await asyncio.sleep(0.05)
-        assert b.messages == []
-        b.holds = True
-        b.fake.deliver(ACCOUNT, b.fake.message(ALICE, "kept"))
+        fake.deliver(ACCOUNT, fake.message(ALICE, "first"))
         await until(lambda: b.messages)
-        assert [m.content for m in b.messages] == ["kept"]
+        position = b.adapter._last_event_id
+
+        b.holds = False
+        fake.deliver(ACCOUNT, fake.message(ALICE, "held back"))
+        await until(lambda: not fake.connected(ACCOUNT))
+        opened = len(fake.stream_requests)
+        fake.deliver(ACCOUNT, fake.message(ALICE, "while closed"))
+        await asyncio.sleep(0.1)
+        assert len(fake.stream_requests) == opened
+        assert [m.content for m in b.messages] == ["first"]
+
+        b.holds = True
+        await until(lambda: len(b.messages) == 3)
+        assert [m.content for m in b.messages] == [
+            "first",
+            "held back",
+            "while closed",
+        ]
+        assert fake.stream_requests[opened].headers["last-event-id"] == position
 
     async def test_messages_a_week_old_are_dropped_and_counted_once(
         self, running: Open

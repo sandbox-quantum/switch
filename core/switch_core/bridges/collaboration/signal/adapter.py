@@ -861,10 +861,12 @@ class SignalAdapter(PlatformAdapter):
 
     async def _listen(self) -> None:
         """Hold the account's stream open, reconnecting with backoff, from
-        after the last event handled."""
+        after the last event handled, while this process surely holds the
+        bridge (`_until_held`)."""
         backoff = self.first_backoff_seconds
         while True:
             try:
+                await self._until_held()
                 if self._session is None and not await self._resolve_account():
                     await asyncio.sleep(backoff)
                     backoff = min(backoff * 2, self.max_backoff_seconds * 10)
@@ -884,21 +886,30 @@ class SignalAdapter(PlatformAdapter):
                         continue
                 if self._confirmed:
                     self._schedule_sweep()
-                async for event in self._session.events(self._last_event_id):
-                    backoff = self.first_backoff_seconds
-                    if not self.still_holds():
-                        logger.warning(
-                            "Dropping Signal event %s: this process no longer "
-                            "surely holds the bridge",
-                            event.id,
-                        )
-                        continue
-                    try:
-                        await self._handle_event(event)
-                    except Exception:
-                        logger.exception("Failed to handle Signal event %s", event.id)
-                    self._note_position(event.id)
-                logger.warning("Signal event stream ended; reconnecting")
+                async with contextlib.aclosing(
+                    self._session.events(self._last_event_id)
+                ) as events:
+                    async for event in events:
+                        if not self.still_holds():
+                            logger.warning(
+                                "Closing the Signal event stream for %s at event "
+                                "%s: this process no longer surely holds the "
+                                "bridge. It is read again from the last event "
+                                "handled once it does",
+                                self._aci,
+                                event.id,
+                            )
+                            break
+                        backoff = self.first_backoff_seconds
+                        try:
+                            await self._handle_event(event)
+                        except Exception:
+                            logger.exception(
+                                "Failed to handle Signal event %s", event.id
+                            )
+                        self._note_position(event.id)
+                    else:
+                        logger.warning("Signal event stream ended; reconnecting")
             except asyncio.CancelledError:
                 raise
             except SignalDaemonError as exc:
@@ -917,6 +928,32 @@ class SignalAdapter(PlatformAdapter):
                 logger.warning("Signal event stream dropped: %r", exc)
             await asyncio.sleep(backoff)
             backoff = min(backoff * 2, self.max_backoff_seconds)
+
+    async def _until_held(self) -> None:
+        """Wait, with no stream open, until this process surely holds the
+        bridge. signal-cli takes an account's messages off Signal's servers,
+        and acknowledges them, only while a stream for it is open
+        (`--receive-mode on-connection`): a stream kept open here while
+        another process may hold the bridge would take messages this one
+        must not act on, and nobody would have them. With it closed they
+        wait on Signal's servers, or in signal-cli's buffer for the next
+        stream, which asks from after the last event handled."""
+        if self.still_holds():
+            return
+        logger.warning(
+            "Not opening the Signal event stream for %s until this process "
+            "surely holds the bridge again",
+            self._aci or self._config.account,
+        )
+        wait = self.first_backoff_seconds
+        while not self.still_holds():
+            await asyncio.sleep(wait)
+            wait = min(wait * 2, self.max_backoff_seconds)
+        logger.info(
+            "This process surely holds the bridge again; opening the Signal event "
+            "stream for %s",
+            self._aci or self._config.account,
+        )
 
     def _stored_position(self) -> str | None:
         position = self.adapter_state.get("last_event_id")
