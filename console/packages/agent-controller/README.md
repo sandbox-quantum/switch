@@ -418,7 +418,13 @@ so a key OpenAI turns down never replaces one that works.
   `agy` CLI only, not the retired `antigravity-acp`) gets `AGY_ADC_AUTH=true`,
   `GOOGLE_CLOUD_PROJECT` and `GOOGLE_CLOUD_QUOTA_PROJECT` (the project),
   `GOOGLE_CLOUD_LOCATION` (the region) and the same
-  `GOOGLE_APPLICATION_CREDENTIALS`, with `GEMINI_API_KEY` blanked.
+  `GOOGLE_APPLICATION_CREDENTIALS`, with `GEMINI_API_KEY` blanked. Each agy
+  process also gets `BAICODE_MANAGEMENT_ENDPOINT_URL`, pointing at a loopback
+  relay in the agent host that passes agy's Business AI Code calls to Google
+  unchanged, but answers Google's refusal to bill the model catalog to a
+  project the account may not use (`USER_PROJECT_DENIED`) as the service
+  being turned off, so agy 1.5.30 and later run on their built-in model list
+  rather than none (`agent-providers/src/antigravity/model-catalog-relay.ts`).
 - Claude can also be given an Amazon Bedrock login, on a server with the
   `additional_agent_providers` flag on: a Bedrock API key, the AWS region it
   was made in, and optionally a model (a Bedrock model or inference profile

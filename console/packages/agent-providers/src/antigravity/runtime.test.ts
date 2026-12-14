@@ -7,6 +7,7 @@ import {
   antigravityProfile,
   antigravitySignedIn,
   isLegacyAntigravityRuntime,
+  signsInWithAdc,
 } from './runtime';
 
 const roots: string[] = [];
@@ -33,6 +34,60 @@ it('runs agy as `agy acp` in the user’s own profile, on every OS', async () =>
       env: { HOME: '/home/u', PATH: '/usr/bin', BROWSER: 'false' },
     });
   }
+});
+
+it('sends a Vertex AI agy’s model catalog calls through a relay that lives as long as the process', async () => {
+  const env = {
+    HOME: '/home/u',
+    AGY_ADC_AUTH: 'true',
+    GOOGLE_CLOUD_PROJECT: 'p',
+    GOOGLE_APPLICATION_CREDENTIALS: '/state/google-credentials.json',
+  };
+  const launch = await antigravityLaunch({ binaryPath: 'agy', cwd: '/work', env, mcpServers: {} });
+  const relay = launch.env.BAICODE_MANAGEMENT_ENDPOINT_URL;
+  expect(relay).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
+  expect(launch).toEqual({
+    command: 'agy',
+    args: ['acp'],
+    env: { ...env, BROWSER: 'false', BAICODE_MANAGEMENT_ENDPOINT_URL: relay },
+    cleanup: expect.any(Function),
+  });
+  await launch.cleanup!();
+  await expect(fetch(`${relay}/v1beta:fetchDefaultConfig`)).rejects.toThrow();
+});
+
+it('gives no relay to agy signed in any other way, to one pointed elsewhere on purpose, or to the legacy runtime', async () => {
+  for (const env of [
+    { AGY_ADC_AUTH: 'false' } as Record<string, string>,
+    { AGY_ADC_AUTH: 'true', BAICODE_MANAGEMENT_ENDPOINT_URL: 'https://example.test' },
+    { AGY_ADC_AUTH: 'true', BAICODE_ENDPOINT_URL: 'https://example.test' },
+  ]) {
+    const launch = await antigravityLaunch({
+      binaryPath: 'agy',
+      cwd: '/work',
+      env,
+      mcpServers: {},
+    });
+    expect(launch).toEqual({ command: 'agy', args: ['acp'], env: { ...env, BROWSER: 'false' } });
+  }
+  const profile = await mkdtemp(join(tmpdir(), 'antigravity-profile-'));
+  roots.push(profile);
+  const legacy = await antigravityLaunch({
+    binaryPath: '/home/u/.local/bin/antigravity-acp',
+    cwd: '/work',
+    env: { AGY_ADC_AUTH: 'true', GEMINI_HOME: profile },
+    mcpServers: {},
+  });
+  expect(legacy.env.BAICODE_MANAGEMENT_ENDPOINT_URL).toBeUndefined();
+  expect(legacy.cleanup).toBeUndefined();
+});
+
+it('reads AGY_ADC_AUTH as agy does', () => {
+  for (const value of ['true', 'TRUE', 'True', '1', 't'])
+    expect(signsInWithAdc({ AGY_ADC_AUTH: value })).toBe(true);
+  for (const value of ['', 'false', '0', 'yes'])
+    expect(signsInWithAdc({ AGY_ADC_AUTH: value })).toBe(false);
+  expect(signsInWithAdc({})).toBe(false);
 });
 
 it('refuses the Antigravity IDE launcher, which would take `acp` for a folder to open', async () => {

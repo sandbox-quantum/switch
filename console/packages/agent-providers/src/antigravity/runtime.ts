@@ -2,6 +2,12 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { basename, dirname, join, isAbsolute } from 'node:path';
 import type { AcpLaunch, AcpLaunchInput } from '../acp/hooks';
+import {
+  BAIC_MANAGEMENT_URL,
+  BAIC_MANAGEMENT_URL_VARIABLE,
+  BAIC_URL_VARIABLES,
+  startModelCatalogRelay,
+} from './model-catalog-relay';
 
 /** The command that signs Google's Antigravity CLI in for its ACP server. */
 export const AGY_LOGIN = 'agy acp --login';
@@ -70,22 +76,45 @@ export async function antigravitySignedIn(profile: string): Promise<boolean> {
 }
 
 /**
+ * Whether agy signs in with Google application-default credentials, as a
+ * Vertex AI login has it do: `AGY_ADC_AUTH`, read as Go reads a boolean.
+ */
+export function signsInWithAdc(env: Record<string, string>): boolean {
+  return /^(1|t|true)$/i.test(env.AGY_ADC_AUTH ?? '');
+}
+
+/**
  * How Antigravity runs. Google's `agy` serves ACP as `agy acp`, with the
- * user's own profile and sign-in, so nothing is set up for it. A legacy
- * `antigravity-acp` runs in its own profile directory, set up for OAuth on
- * first use, and is killed when it prints a sign-in link instead of answering.
+ * user's own profile and sign-in; signed in through Vertex AI, its model
+ * catalog calls go through a relay (`startModelCatalogRelay`) that lives as
+ * long as the process. A legacy `antigravity-acp` runs in its own profile
+ * directory, set up for OAuth on first use, and is killed when it prints a
+ * sign-in link instead of answering.
  */
 export async function antigravityLaunch(input: AcpLaunchInput): Promise<AcpLaunch> {
   if (isAntigravityIdeLauncher(input.binaryPath))
     throw new Error(
       'The selected executable is the Antigravity IDE launcher, which does not serve ACP. Install Google’s agy CLI and select it in provider setup.'
     );
-  if (!isLegacyAntigravityRuntime(input.binaryPath))
+  if (!isLegacyAntigravityRuntime(input.binaryPath)) {
+    const env = { ...input.env, BROWSER: 'false' };
+    if (!signsInWithAdc(input.env) || BAIC_URL_VARIABLES.some((name) => input.env[name]))
+      return { command: input.binaryPath, args: ['acp'], env };
+    const project = input.env.GOOGLE_CLOUD_PROJECT;
+    const relay = await startModelCatalogRelay({
+      upstream: BAIC_MANAGEMENT_URL,
+      onRefused: () =>
+        console.warn(
+          `Google refused Antigravity's model catalog request${project ? ` for Vertex AI project ${project}` : ''}: the account may not use the project (serviceusage.services.use, which roles/serviceusage.serviceUsageConsumer grants). Antigravity uses the model list built into agy.`
+        ),
+    });
     return {
       command: input.binaryPath,
       args: ['acp'],
-      env: { ...input.env, BROWSER: 'false' },
+      env: { ...env, [BAIC_MANAGEMENT_URL_VARIABLE]: relay.url },
+      cleanup: relay.close,
     };
+  }
   const profile = antigravityProfile(input.env);
   // Antigravity ACP up to 1.1 reads its settings at the profile's root; 1.3
   // reads them beside its token, in `antigravity-acp/`. Without the auth type

@@ -467,6 +467,10 @@ export class AcpAdapter implements ProviderAdapter {
       const configured = hooks.sessionConfigOptions?.(input.runtimeMode, state.configOptions) ?? {};
       for (const [configId, value] of Object.entries(configured))
         await this.setConfigOption(state, configId, value);
+      if (input.model && !state.models.length && hooks.listsItsModels?.(binaryPath))
+        throw new Error(
+          `${hooks.label} offered no models for this session, so it cannot run ${input.model.id}.`
+        );
       if (input.model) await this.setModel(state.id, input.model);
       const nativeSessionId = `${prefix?.prefix ?? ''}${state.nativeId}`;
       this.emit(state, { type: 'session.started', nativeSessionId });
