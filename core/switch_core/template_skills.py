@@ -474,9 +474,7 @@ def extract_agent_skills_for_preview(
         v1_parsed = yaml.safe_load(compiled.document)
         if not isinstance(v1_parsed, dict):
             return []
-        resolved_filled = {
-            compiled.names.get(k, k): v for k, v in filled_map.items()
-        }
+        resolved_filled = {compiled.names.get(k, k): v for k, v in filled_map.items()}
         v1_values = _default_param_values(v1_parsed, compiled.inputs)
         return _extract_entries_from_v1_dict(v1_parsed, v1_values, resolved_filled)
 

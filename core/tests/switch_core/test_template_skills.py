@@ -856,7 +856,10 @@ resources:
     # Upgrade to v2 (still version=1, as room templates have no version bump)
     async with session_factory() as session:
         updated, _, _ = await update_official_template_imported_skills(
-            session, template_id="official:fwd-room", document=doc_v2, template_revision=1
+            session,
+            template_id="official:fwd-room",
+            document=doc_v2,
+            template_revision=1,
         )
         await session.commit()
         assert updated == 1
@@ -864,7 +867,10 @@ resources:
     # Older pod restarts with doc_v1 (also version=1) -> MUST NOT revert to v1!
     async with session_factory() as session:
         reverted, _, _ = await update_official_template_imported_skills(
-            session, template_id="official:fwd-room", document=doc_v1, template_revision=1
+            session,
+            template_id="official:fwd-room",
+            document=doc_v1,
+            template_revision=1,
         )
         await session.commit()
         assert reverted == 0

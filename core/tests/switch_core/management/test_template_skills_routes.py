@@ -415,7 +415,9 @@ resources:
     v1_plans = render_plans(v1_doc, {}, {})
     v1_fp = {
         k: fingerprint(v)
-        for k, v in agent_fields(strip_inline_skills_from_plan(v1_plans["helper"])).items()
+        for k, v in agent_fields(
+            strip_inline_skills_from_plan(v1_plans["helper"])
+        ).items()
     }
     canonical_v1 = render_skill_markdown("cara-guide", "v1", "# v1\n")
     bsha_v1 = compute_skill_bundle_sha256(canonical_v1, {})
