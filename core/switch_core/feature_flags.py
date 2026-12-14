@@ -15,6 +15,8 @@ not send, as off.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+
 # Gate the ecosystem graph's "Show owners" overlay. When OFF the graph never
 # exposes owner data, so the frontend toggle has nothing to reveal.
 ECOSYSTEM_SHOW_OWNERS = "ecosystem.show_owners"
@@ -121,6 +123,20 @@ ADDITIONAL_AGENT_PROVIDERS = "additional_agent_providers"
 # status answer carries it (CONTROLLER_FEATURE_FLAGS).
 GROK_BUILD = "grok_build"
 
+# Skills: the skills Library (people write skills and attach them to their
+# agents) and delivering attached skills to those agents. Off, the Library's
+# routes refuse (`gateway/skills.py`), no attached skill reaches an agent
+# (`management/service.py`), and `read_skill` serves only the skills an
+# agent's template gave it. A template's own skills (switch-buddy's) are not
+# behind it, and nothing saved is lost.
+SKILLS = "skills"
+
+
+def skills_enabled(flags: Mapping[str, bool]) -> bool:
+    """Whether this deployment turned skills on: every skills gate asks this."""
+    return flags.get(SKILLS, False)
+
+
 # Flags a machine's agent controller acts on itself, what it looks for and
 # runs on the machine: every status answer carries each one's value
 # (`management/service.py`). A controller treats one it is not sent as off.
@@ -195,5 +211,6 @@ KNOWN_FEATURE_FLAGS: frozenset[str] = frozenset(
         ADDITIONAL_MESSAGING_PLATFORMS,
         ADDITIONAL_AGENT_PROVIDERS,
         GROK_BUILD,
+        SKILLS,
     }
 )
