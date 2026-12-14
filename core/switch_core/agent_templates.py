@@ -44,8 +44,7 @@ from switch_core.template_runs import (
     NewAgentPlan,
     Problem,
 )
-from switch_core.template_skills import parse_template_skill_entries
-from switch_core.template_v2 import compile_v2, holds, is_v2, resource_types
+from switch_core.template_v2 import compile_v2, is_v2, resource_types
 from switch_core.template_yaml import load_template_yaml
 
 TemplateKind = Literal["room", "group", "agent"]
@@ -887,13 +886,25 @@ class _Planner:
 
         skills_raw = entry.get("skills") or []
         skills: list[dict[str, str]] = []
-        skill_specs, skills_err = parse_template_skill_entries(skills_raw)
-        if skills_err is not None:
-            self.problem(slot, "invalid_skills", skills_err)
+        if not isinstance(skills_raw, list):
+            self.problem(slot, "invalid_skills", "skills is not a list.")
         else:
-            for spec in skill_specs:
-                if spec.kind == "inline":
-                    skills.append({"name": spec.name, "content": spec.content})
+            for item in skills_raw:
+                if (
+                    not isinstance(item, dict)
+                    or not isinstance(item.get("name"), str)
+                    or not item["name"].strip()
+                    or not isinstance(item.get("content"), str)
+                ):
+                    self.problem(
+                        slot,
+                        "invalid_skills",
+                        "each skill must be a mapping with string name and content.",
+                    )
+                    break
+                skills.append(
+                    {"name": item["name"].strip(), "content": item["content"]}
+                )
 
         if len(self.problems) > before:
             return None
@@ -923,7 +934,6 @@ class _Planner:
             connections=connections,
             joins=join,
             skills=tuple(skills),
-            skill_specs=tuple(skill_specs),
         )
 
     def connections(
@@ -1050,104 +1060,3 @@ def plan_template(
         return TemplatePlan(new_agents, existing, None, {}, room_addressing)
     document, run_inputs = room_document(text, names, inputs)
     return TemplatePlan(new_agents, existing, document, run_inputs, room_addressing)
-
-
-def _any_agent_declares_skills(data: dict[str, Any]) -> bool:
-    if is_v2(data):
-        resources = data.get("resources")
-        if not isinstance(resources, dict):
-            return False
-        return any(
-            isinstance(spec, dict)
-            and spec.get("type") == "agent"
-            and bool(spec.get("skills"))
-            for spec in resources.values()
-        )
-    return any(bool(entry.get("skills")) for entry in _agents(data))
-
-
-def _has_unfilled_placeholder(text: Any, values: dict[str, Any]) -> bool:
-    if not text:
-        return False
-    return bool(PLACEHOLDER_RE.search(str(interpolate(str(text), values))))
-
-
-def preview_agent_skills(
-    text: str,
-    filled: dict[str, str],
-    inputs: dict[str, Any],
-    *,
-    builtins: dict[str, str],
-) -> tuple[bool, list[tuple[str, str, list[Any]]]]:
-    """Return ``(waiting_for_inputs, [(slot, agent_name, skill_specs), ...])``
-    using the exact same v2 compilation, builtins, and slot naming as ``plan_template``.
-
-    Templates with no declared skills return ``(False, [])`` even when required
-    inputs are still empty. Templates with skills whose agent names or conditions
-    cannot be resolved until required inputs are filled return ``(True, [])``.
-    """
-    data = _load(text)
-    if not _any_agent_declares_skills(data):
-        return False, []
-
-    pre_values = {**builtins, **_known_values(data, inputs)}
-    pre_values.pop(AGENTS_DIR[1:-1], None)
-
-    if is_v2(data):
-        resources = data.get("resources")
-        if isinstance(resources, dict):
-            for key, spec in resources.items():
-                if not isinstance(spec, dict) or spec.get("type") != "agent":
-                    continue
-                if key in filled or not spec.get("skills"):
-                    continue
-                if "if" in spec:
-                    if _has_unfilled_placeholder(spec.get("if"), pre_values):
-                        return True, []
-                    if not holds(spec["if"], pre_values):
-                        continue
-                if _has_unfilled_placeholder(
-                    spec.get("name"), pre_values
-                ) or _has_unfilled_placeholder(spec.get("display_name"), pre_values):
-                    return True, []
-        try:
-            compiled = compile_v2(text, inputs, builtins)
-        except ValueError as exc:
-            if "has no name yet" in str(exc):
-                return True, []
-            raise
-        text, inputs = compiled.document, compiled.inputs
-        filled = {compiled.names.get(k, k): v for k, v in filled.items()}
-        data = _load(text)
-
-    values = {**builtins, **_known_values(data, inputs)}
-    values.pop(AGENTS_DIR[1:-1], None)
-
-    result: list[tuple[str, str, list[Any]]] = []
-    for index, entry in enumerate(_agents(data)):
-        raw_skills = entry.get("skills")
-        if not raw_skills:
-            continue
-        if _has_unfilled_placeholder(
-            entry.get("name"), values
-        ) or _has_unfilled_placeholder(entry.get("display_name"), values):
-            return True, []
-        written = _written_name(entry)
-        resolved = _resolved_name(entry, values)
-        slot = resolved or written or f"agent {index + 1}"
-        if filled.get(written) or filled.get(resolved) or filled.get(slot):
-            continue
-        if PLACEHOLDER_RE.search(slot):
-            return True, []
-        specs, err = parse_template_skill_entries(raw_skills)
-        if err is not None:
-            raise ValueError(f"{slot}: {err}")
-        if not specs:
-            continue
-        raw_display = entry.get("display_name")
-        display = str(interpolate(str(raw_display), values)) if raw_display else ""
-        agent_name = display or resolved or written or slot
-        result.append((slot, agent_name, specs))
-
-    result.sort(key=lambda item: (item[0], item[1]))
-    return False, result

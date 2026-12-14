@@ -24,7 +24,6 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Literal
 
-import anyio
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession, async_sessionmaker
 
@@ -38,7 +37,6 @@ from switch_core.bridges.agent.protocol.agent_management import (
     AgentManagementPort,
     AgentManagementRefused,
     CheckedPlacement,
-    ManagedAgentChanges,
     NewManagedAgent,
 )
 from switch_core.connections.broker import CheckedGrant, ServiceBroker, ServiceError
@@ -57,7 +55,6 @@ from switch_core.db.models import (
 from switch_core.db.session_scope import tenant_session
 from switch_core.room_service import FIXED_MEMBERSHIP
 from switch_core.telemetry.buddies import BUDDY_KEY, BUDDY_TEMPLATE_ID, PersonsBuddy
-from switch_core.template_skills import TemplateSkillSpec
 from switch_core.working_directory import check_directory
 
 if TYPE_CHECKING:
@@ -136,7 +133,6 @@ class NewAgentPlan:
     # review), not from the template asking for it.
     bypass_by_default: bool = False
     skills: tuple[dict[str, str], ...] = ()
-    skill_specs: tuple[TemplateSkillSpec, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -785,11 +781,7 @@ class TemplateAgents:
 
     @staticmethod
     def _spec(
-        plan: NewAgentPlan,
-        machine: str,
-        directory: str | None,
-        *,
-        start: bool = True,
+        plan: NewAgentPlan, machine: str, directory: str | None
     ) -> NewManagedAgent:
         return NewManagedAgent(
             name=plan.name,
@@ -805,40 +797,28 @@ class TemplateAgents:
             auto_mode=plan.auto_mode,
             auto_approve=plan.auto_approve,
             isolation=plan.isolation,
-            start=start,
+            start=True,
             skills=plan.skills,
             from_template=True,
         )
 
     async def create(
-        self,
-        tenant_id: str,
-        owner_id: str,
-        checked: Sequence[CheckedAgent],
-        *,
-        after_create: Callable[[list[CreatedAgent]], Awaitable[None]] | None = None,
+        self, tenant_id: str, owner_id: str, checked: Sequence[CheckedAgent]
     ) -> list[CreatedAgent]:
         """Create the checked agents with their addressing and connections.
-        When `after_create` is provided, agents are created stopped and started
-        only after `after_create` succeeds so no session runs before skills are
-        attached. On any failure or cancellation, created agents are undone."""
+        When one fails, the ones already created are deleted again and the
+        failure is raised as `RunUndone`."""
         if not checked:
             return []
         assert self._management is not None
         created: list[CreatedAgent] = []
-        defer_start = after_create is not None
         for agent in checked:
             plan = agent.plan
             try:
                 result = await self._management.create_agent(
                     tenant_id,
                     owner_id,
-                    self._spec(
-                        plan,
-                        agent.placement.machine_id,
-                        agent.directory,
-                        start=not defer_start,
-                    ),
+                    self._spec(plan, agent.placement.machine_id, agent.directory),
                     self._protocol,
                 )
                 created.append(
@@ -855,71 +835,11 @@ class TemplateAgents:
                     await self._protocol.room_service.add_agents_to_room(
                         room_id, agent_ids=[result["agent_id"]]
                     )
-            except asyncio.CancelledError:
-                with anyio.CancelScope(shield=True):
-                    await self.undone(created, "the run was cancelled")
-                raise
             except Exception as error:
-                with anyio.CancelScope(shield=True):
-                    undone = await self.undone(
-                        created, f"creating {plan.name} failed: {_reason(error)}"
-                    )
-                raise undone from error
-        if after_create is not None:
-            try:
-                await after_create(created)
-            except asyncio.CancelledError:
-                with anyio.CancelScope(shield=True):
-                    await self.undone(created, "the run was cancelled")
-                raise
-            except Exception as error:
-                with anyio.CancelScope(shield=True):
-                    undone = await self.undone(
-                        created, f"attaching skills failed: {_reason(error)}"
-                    )
-                raise undone from error
-            try:
-                for created_agent in created:
-                    await self._management.update_managed_agent(
-                        tenant_id,
-                        owner_id,
-                        created_agent.agent_id,
-                        ManagedAgentChanges(
-                            provider=None,
-                            model=None,
-                            advanced_config=None,
-                            instructions=None,
-                            auto_mode=None,
-                            auto_approve=None,
-                            directory=None,
-                            isolation=None,
-                            machine=None,
-                            desired_state="running",
-                        ),
-                        self._protocol,
-                    )
-            except asyncio.CancelledError:
-                with anyio.CancelScope(shield=True):
-                    await self.undone(created, "the run was cancelled")
-                raise
-            except Exception as error:
-                with anyio.CancelScope(shield=True):
-                    undone = await self.undone(
-                        created, f"starting agents failed: {_reason(error)}"
-                    )
-                raise undone from error
-        try:
-            return await self._listening(tenant_id, created)
-        except asyncio.CancelledError:
-            with anyio.CancelScope(shield=True):
-                await self.undone(created, "the run was cancelled")
-            raise
-        except Exception as error:
-            with anyio.CancelScope(shield=True):
-                undone = await self.undone(
-                    created, f"waiting for agents failed: {_reason(error)}"
-                )
-            raise undone from error
+                raise await self.undone(
+                    created, f"creating {plan.name} failed: {_reason(error)}"
+                ) from error
+        return await self._listening(tenant_id, created)
 
     async def _listening(
         self, tenant_id: str, created: list[CreatedAgent]
@@ -1070,7 +990,7 @@ class TemplateAgents:
                 )
                 left_behind.append(agent.name)
         removed = [a.name for a in created if a.name not in left_behind]
-        message = f"Nothing was kept: {what.rstrip('.')}."
+        message = f"Nothing was kept: {what}."
         if removed:
             message += (
                 f" The agents this run had created ({', '.join(removed)}) were deleted."
@@ -1095,33 +1015,7 @@ def _bare(message: str, code: str) -> str:
     return message.rstrip(".")
 
 
-async def undo_template_run(
-    creator: TemplateAgents | None,
-    created: Sequence[CreatedAgent],
-    what: str,
-    *,
-    undo_skills: Callable[[], Awaitable[None]] | None = None,
-) -> RunUndone | None:
-    """Undo created agents first, then unused newly created Library skills,
-    shielded against repeated cancellation (including anyio cancel scopes)."""
-    undone: RunUndone | None = None
-    with anyio.CancelScope(shield=True):
-        if creator is not None and created:
-            undone = await creator.undone(created, what)
-        if undo_skills is not None:
-            await undo_skills()
-    return undone
-
-
 def _reason(error: Exception) -> str:
     if isinstance(error, ServiceError):
-        return error.message.rstrip(".")
-    if isinstance(error, (AgentManagementRefused, ValueError)):
-        return (str(error) or type(error).__name__).rstrip(".")
-    msg = getattr(error, "message", None)
-    if isinstance(msg, str) and type(error).__module__.startswith(
-        "switch_core.management."
-    ):
-        return msg.rstrip(".")
-    logger.warning("Template run step failed: %s", error, exc_info=True)
-    return "an unexpected error occurred"
+        return error.message
+    return str(error) or type(error).__name__

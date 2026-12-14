@@ -18,7 +18,6 @@ from contextlib import asynccontextmanager
 from datetime import datetime
 from typing import Any
 
-from switch_core.agent_exposure import others_can_address
 from switch_core.agent_refusals import AgentRefused, record_refusal
 from switch_core.agent_template_ops import ActingFor, AgentTemplates
 from switch_core.agent_templates import plan_template
@@ -71,10 +70,9 @@ from switch_core.bridges.agent.protocol.types import IntegrationProfile, TrustFe
 from switch_core.bridges.agent.registration_bootstrap import acting_owner_id
 from switch_core.clients.agent_admin import CONFIRM_SECONDS
 from switch_core.db.models import CollaborationBridge, User, require_tenant_id
-from switch_core.db.session_scope import shared_tenant_session, tenant_session
+from switch_core.db.session_scope import shared_tenant_session
 from switch_core.db.stores.template_store import TemplateStore
 from switch_core.names import refuse_hidden_characters
-from switch_core.official_templates import is_official as is_official_template
 from switch_core.providers.registry import offered_provider_ids
 from switch_core.rooms_yaml import GroupSpec, RoomReader, template_json_schema
 from switch_core.security_events import SecuritySignal, log_security_event
@@ -97,15 +95,6 @@ from switch_core.template_runs import (
     owner_confirmation_problems,
     pending_addressing,
     room_ids_of,
-    undo_template_run,
-)
-from switch_core.template_skills import (
-    PreparedTemplateSkills,
-    extract_agent_skills_from_yaml,
-    import_and_attach_template_skills,
-    strip_inline_skills_from_plan,
-    undo_created_template_skills,
-    validate_and_trust_template_skills,
 )
 from switch_core.template_v2 import is_v2_text
 from switch_core.text_limits import (
@@ -2049,11 +2038,6 @@ async def create_room_from_yaml(
             return await _run_document(
                 yaml, inputs, {}, template_name=None, source=None
             )
-        if extract_agent_skills_from_yaml(yaml):
-            raise ValueError(
-                "This YAML declares agent skills, which cannot be applied by "
-                "a room-only v1 run; use a version: 2 document or run_template."
-            )
         return await _provision_as_agent(
             yaml, inputs, template_name=None, new_agents=[], room_addressing={}
         )
@@ -2105,19 +2089,15 @@ async def _provision_as_agent(
     template_name: str | None,
     new_agents: Sequence[NewAgentPlan],
     room_addressing: dict[str, list[str]],
-    template_id: str | None = None,
-    skill_resolutions: dict[str, str] | None = None,
-    trust_exempt_official: bool = False,
 ) -> dict[str, Any]:
     """Create the agents and rooms a document describes, as the calling
     agent: the one path for a document an agent writes and a template it
     runs, so the run guards in ``agent_runs`` apply the same to both.
 
     ``new_agents`` are created first, as managed agents of the owner, once
-    every check of the agents and the rooms has passed; skills are attached
-    before the agents listen and before any room is created; when attaching
-    skills or creating rooms fails, everything created is undone. ``yaml`` is
-    None for a template that creates agents and no room.
+    every check of the agents and the rooms has passed; when the rooms then
+    fail, they are deleted again. ``yaml`` is None for a template that
+    creates agents and no room.
     """
     protocol = get_protocol()
     acting = await _acting_for()
@@ -2129,32 +2109,6 @@ async def _provision_as_agent(
     tenant_id = require_tenant_id()
     creator: TemplateAgents | None = None
     checked: list[CheckedAgent] = []
-    prepared_skills: PreparedTemplateSkills | None = None
-    imported_skills: list[dict[str, str]] = []
-    created_skill_ids: list[str] = []
-
-    async def _attach_skills(created_list: list[CreatedAgent]) -> None:
-        if prepared_skills is None:
-            return
-        imported = await import_and_attach_template_skills(
-            protocol.session_factory,
-            tenant_id=tenant_id,
-            owner_id=owner.id,
-            prepared=prepared_skills,
-            created_agents=[
-                {"slot": a.slot, "agent_id": a.agent_id} for a in created_list
-            ],
-            created_skill_ids_out=created_skill_ids,
-        )
-        imported_skills.extend(imported)
-
-    async def _undo_skills() -> None:
-        await undo_created_template_skills(
-            protocol.session_factory,
-            tenant_id=tenant_id,
-            created_skill_ids=created_skill_ids,
-        )
-
     if new_agents:
         if management_port() is not None:
             permission = await management_permission()
@@ -2168,25 +2122,6 @@ async def _provision_as_agent(
         new_agents = asking_instead_of_default_bypass(new_agents)
         if unconfirmed := owner_confirmation_problems(new_agents):
             raise AgentsNotCreated(unconfirmed)
-        if any(ap.skill_specs for ap in new_agents):
-            async with tenant_session(protocol.session_factory, tenant_id) as session:
-                if await others_can_address(session, agent):
-                    raise ValueError(
-                        f"Agent {agent.name!r} can be addressed by people other than "
-                        "its owner, so it cannot run a template that names or carries skills."
-                    )
-            prepared_skills = await validate_and_trust_template_skills(
-                protocol.session_factory,
-                tenant_id=tenant_id,
-                owner_id=owner.id,
-                template_id=template_id,
-                template_slug=template_name or "template",
-                plans=new_agents,
-                skill_resolutions=skill_resolutions,
-                trust_role="user",
-                trust_exempt_official=trust_exempt_official,
-            )
-            new_agents = prepared_skills.updated_plans
         creator = TemplateAgents(
             protocol=protocol,
             management=management_port(),
@@ -2199,22 +2134,8 @@ async def _provision_as_agent(
     if yaml is None:
         if creator is None:
             raise ValueError("The template describes no agent and no room")
-        try:
-            created = await creator.create(
-                tenant_id,
-                owner.id,
-                checked,
-                after_create=_attach_skills if prepared_skills is not None else None,
-            )
-        except BaseException:
-            await undo_template_run(
-                None, (), "the run failed", undo_skills=_undo_skills
-            )
-            raise
-        out: dict[str, Any] = {"created_agents": _created_view(created)}
-        if imported_skills:
-            out["imported_skills"] = imported_skills
-        return out
+        created = await creator.create(tenant_id, owner.id, checked)
+        return {"created_agents": _created_view(created)}
 
     rooms_yaml = protocol.room_yaml_service()
     # As the owner without admin reach, plus the rooms the agent is in.
@@ -2252,24 +2173,11 @@ async def _provision_as_agent(
         kickoffs=kickoffs,
         pending=pending_addressing(new_agents, owner.id, room_addressing),
     ) as origin:
-        try:
-            created = (
-                []
-                if creator is None
-                else await creator.create(
-                    tenant_id,
-                    owner.id,
-                    checked,
-                    after_create=_attach_skills
-                    if prepared_skills is not None
-                    else None,
-                )
-            )
-        except BaseException:
-            await undo_template_run(
-                None, (), "the run failed", undo_skills=_undo_skills
-            )
-            raise
+        created = (
+            []
+            if creator is None
+            else await creator.create(tenant_id, owner.id, checked)
+        )
         room_made = opening_rooms_as_made(creator, tenant_id, created, room_addressing)
         try:
             if isinstance(parsed.spec, GroupSpec):
@@ -2301,26 +2209,14 @@ async def _provision_as_agent(
                 await creator.open_to_rooms(
                     tenant_id, created, room_addressing, room_ids_of(result)
                 )
-        except asyncio.CancelledError:
-            await undo_template_run(
-                creator, created, "the run was cancelled", undo_skills=_undo_skills
-            )
-            raise
         except Exception as error:
-            undone = await undo_template_run(
-                creator,
-                created,
-                f"the rooms could not be created: {error}",
-                undo_skills=_undo_skills,
-            )
-            if undone is None:
+            if creator is None or not created:
                 raise
-            raise undone from error
-
+            raise await creator.undone(
+                created, f"the rooms could not be created: {error}"
+            ) from error
     if new_agents:
         result["created_agents"] = _created_view(created)
-    if imported_skills:
-        result["imported_skills"] = imported_skills
     return result
 
 
@@ -2452,7 +2348,6 @@ async def run_template(
     template_id: str,
     inputs: dict[str, Any] | None = None,
     agents: dict[str, str] | None = None,
-    skill_resolutions: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """Create the agents and rooms a saved template describes, as you, the
     same way ``create_room_from_yaml`` does with a document you write.
@@ -2512,7 +2407,6 @@ async def run_template(
             agents or {},
             template_name=name,
             source=source_of(template),
-            skill_resolutions=skill_resolutions,
         )
         report_template_run(
             protocol.telemetry,
@@ -2543,7 +2437,6 @@ async def _run_document(
     *,
     template_name: str | None,
     source: InstallSource | None,
-    skill_resolutions: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """Work a template's agents and rooms out of its document and create
     them, as the calling agent. With a `source`, the agents it creates are
@@ -2579,13 +2472,9 @@ async def _run_document(
         providers=offered_provider_ids(protocol.config.feature_flags),
     )
     template_id = None if source is None else source.template_id
-    tenant_id = require_tenant_id()
-    trust_exempt_official = bool(
-        source is not None and is_official_template(source.template_id)
-    )
     async with one_buddy_per_person(
         protocol.session_factory,
-        tenant_id,
+        require_tenant_id(),
         acting.owner.id,
         template_id,
         plan.new_agents,
@@ -2597,25 +2486,17 @@ async def _run_document(
                 template_name=template_name,
                 new_agents=plan.new_agents,
                 room_addressing=plan.room_addressing,
-                template_id=template_id,
-                skill_resolutions=skill_resolutions,
-                trust_exempt_official=trust_exempt_official,
             )
         if source is not None:
-            record_plans = (
-                plan.new_agents
-                if template_id == "official:switch-buddy"
-                else [strip_inline_skills_from_plan(p) for p in plan.new_agents]
-            )
             await record_install(
                 protocol.session_factory,
-                tenant_id,
+                require_tenant_id(),
                 owner_id=acting.owner.id,
                 source=source,
                 document=content,
                 inputs=inputs or {},
                 builtins=builtins,
-                plans=record_plans,
+                plans=plan.new_agents,
                 created=result.get("created_agents") or [],
                 telemetry=protocol.telemetry,
                 created_by_kind="agent",

@@ -12,16 +12,14 @@ describe("TemplateRunDialog", () => {
   beforeEach(() => {
     vi.mocked(api.fetchTemplateContent).mockResolvedValue("template: content");
     vi.mocked(api.fetchBridges).mockResolvedValue([]);
-    vi.mocked(gatewayFetch.gatewayFetch).mockImplementation(
-      async () =>
-        new Response(
-          JSON.stringify({
-            skill_plan: [],
-            created_agents: [{ slot: "agent", agent_id: "a1", name: "test-agent", machine: { id: "m1", name: "machine" }, listening: true }],
-            room: null,
-          }),
-          { status: 200 }
-        )
+    vi.mocked(gatewayFetch.gatewayFetch).mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          created_agents: [{ slot: "agent", agent_id: "a1", name: "test-agent", machine: { id: "m1", name: "machine" }, listening: true }],
+          room: null,
+        }),
+        { status: 200 }
+      )
     );
   });
 
@@ -91,18 +89,13 @@ room:
       </MemoryRouter>
     );
 
-    await waitFor(() =>
-      expect((screen.getByRole("button", { name: "Run template" }) as HTMLButtonElement).disabled).toBe(false)
-    );
+    await waitFor(() => screen.getByRole("button", { name: "Run template" }));
     fireEvent.click(screen.getByRole("button", { name: "Run template" }));
 
     await waitFor(() => {
       expect(screen.getByText(/product is required/)).toBeTruthy();
     });
-    const runCalls = vi
-      .mocked(gatewayFetch.gatewayFetch)
-      .mock.calls.filter(([path]) => path === "/gateway/rooms/from-template-document");
-    expect(runCalls).toHaveLength(0);
+    expect(vi.mocked(gatewayFetch.gatewayFetch)).not.toHaveBeenCalled();
   });
 
   it("runs template with filled params", async () => {
@@ -120,11 +113,6 @@ room:
 
     await waitFor(() => screen.getByLabelText(/product/));
     fireEvent.change(screen.getByLabelText(/product/), { target: { value: "MyProduct" } });
-    await waitFor(() =>
-      expect(
-        (screen.getByRole("button", { name: "Run template" }) as HTMLButtonElement).disabled
-      ).toBe(false)
-    );
     fireEvent.click(screen.getByRole("button", { name: "Run template" }));
 
     await waitFor(() => {
@@ -167,33 +155,19 @@ room:
     expect(options.map((o) => o.textContent)).toEqual(["Acme Slack", "Switch Rooms (Here)"]);
     fireEvent.click(options[1]);
 
-    await waitFor(() =>
-      expect((screen.getByRole("button", { name: "Run template" }) as HTMLButtonElement).disabled).toBe(false)
-    );
     fireEvent.click(screen.getByRole("button", { name: "Run template" }));
-    await waitFor(() => {
-      const runCall = vi
-        .mocked(gatewayFetch.gatewayFetch)
-        .mock.calls.find(([path]) => path === "/gateway/rooms/from-template-document");
-      expect(runCall).toBeTruthy();
-    });
-    const runCall = vi
-      .mocked(gatewayFetch.gatewayFetch)
-      .mock.calls.find(([path]) => path === "/gateway/rooms/from-template-document")!;
-    const body = JSON.parse(runCall[1]!.body as string);
+    await waitFor(() => expect(vi.mocked(gatewayFetch.gatewayFetch)).toHaveBeenCalled());
+    const body = JSON.parse(vi.mocked(gatewayFetch.gatewayFetch).mock.calls[0][1]!.body as string);
     expect(body.inputs).toEqual({ bridge: "Switch Console", bypass: false });
   });
 
   it("shows server error detail for 400 responses", async () => {
-    vi.mocked(gatewayFetch.gatewayFetch).mockImplementation(async (path) => {
-      if (String(path).endsWith("/preview")) {
-        return new Response(JSON.stringify({ skill_plan: [] }), { status: 200 });
-      }
-      return new Response(
+    vi.mocked(gatewayFetch.gatewayFetch).mockResolvedValue(
+      new Response(
         JSON.stringify({ detail: "Missing required param(s): machine, provider" }),
         { status: 400 }
-      );
-    });
+      )
+    );
 
     render(
       <MemoryRouter>
@@ -201,100 +175,11 @@ room:
       </MemoryRouter>
     );
 
-    await waitFor(() =>
-      expect((screen.getByRole("button", { name: "Run template" }) as HTMLButtonElement).disabled).toBe(false)
-    );
+    await waitFor(() => screen.getByRole("button", { name: "Run template" }));
     fireEvent.click(screen.getByRole("button", { name: "Run template" }));
 
     await waitFor(() => {
       expect(screen.getByText(/Missing required param/)).toBeTruthy();
-    });
-  });
-
-  it("shows a warning and keeps Run template disabled when template skill preview fails", async () => {
-    vi.mocked(gatewayFetch.gatewayFetch).mockResolvedValueOnce(
-      new Response(JSON.stringify({ detail: "Upstream error" }), { status: 500 })
-    );
-
-    render(
-      <MemoryRouter>
-        <TemplateRunDialog templateId="t1" templateName="Test" onClose={vi.fn()} />
-      </MemoryRouter>
-    );
-
-    await waitFor(() => {
-      expect(screen.getByText(/Could not check template skills/)).toBeTruthy();
-    });
-    expect(
-      (screen.getByRole("button", { name: "Run template" }) as HTMLButtonElement).disabled
-    ).toBe(true);
-
-    // Retry recovers when preview succeeds
-    vi.mocked(gatewayFetch.gatewayFetch).mockResolvedValueOnce(
-      new Response(JSON.stringify({ skill_plan: [] }), { status: 200 })
-    );
-    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
-    await waitFor(() =>
-      expect(
-        (screen.getByRole("button", { name: "Run template" }) as HTMLButtonElement).disabled
-      ).toBe(false)
-    );
-  });
-
-  it("shows waiting-for-inputs info with no Retry when preview needs required inputs", async () => {
-    vi.mocked(gatewayFetch.gatewayFetch).mockResolvedValueOnce(
-      new Response(JSON.stringify({ skill_plan: [], waiting_for_inputs: true }), { status: 200 })
-    );
-
-    render(
-      <MemoryRouter>
-        <TemplateRunDialog templateId="t1" templateName="Test" onClose={vi.fn()} />
-      </MemoryRouter>
-    );
-
-    await waitFor(() => {
-      expect(screen.getByText("Fill in the inputs to check skills.")).toBeTruthy();
-    });
-    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
-    expect(
-      (screen.getByRole("button", { name: "Run template" }) as HTMLButtonElement).disabled
-    ).toBe(true);
-  });
-
-  it("shows Trust refusal message for 422 responses", async () => {
-    vi.mocked(gatewayFetch.gatewayFetch).mockImplementation(async (path) => {
-      if (String(path).endsWith("/preview")) {
-        return new Response(JSON.stringify({ skill_plan: [] }), { status: 200 });
-      }
-      return new Response(
-        JSON.stringify({
-          detail: {
-            error_code: "trust_blocked",
-            message: "Switch Trust stopped the skill bad-skill in this template, so nothing was created.",
-            slug: "bad-skill",
-          },
-        }),
-        { status: 422 }
-      );
-    });
-
-    render(
-      <MemoryRouter>
-        <TemplateRunDialog templateId="t1" templateName="Test" onClose={vi.fn()} />
-      </MemoryRouter>
-    );
-
-    await waitFor(() =>
-      expect((screen.getByRole("button", { name: "Run template" }) as HTMLButtonElement).disabled).toBe(false)
-    );
-    fireEvent.click(screen.getByRole("button", { name: "Run template" }));
-
-    await waitFor(() => {
-      expect(
-        screen.getByText(
-          "Switch Trust stopped the skill bad-skill in this template, so nothing was created."
-        )
-      ).toBeTruthy();
     });
   });
 });

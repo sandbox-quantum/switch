@@ -42,7 +42,6 @@ import { refreshSidebarRoomState } from '@renderer/features/sidebar/sidebar-tree
 import { homeRedirect } from '@renderer/features/switch-servers/home-target';
 import { ServerSectionTitlebar } from '@renderer/features/switch-servers/server-section-titlebar';
 import { switchRoomsStore } from '@renderer/features/switch-servers/switch-rooms-store';
-import { switchServersStore } from '@renderer/features/switch-servers/switch-servers-store';
 import { useMyIdentities } from '@renderer/features/switch-servers/use-my-identities';
 import { workspacesStore } from '@renderer/features/workspaces/workspaces-store';
 import { failureText } from '@renderer/lib/errors/describe-failure';
@@ -66,7 +65,6 @@ import {
   providerDisplayName,
 } from '@shared/core/providers/agent-provider-registry';
 import { describeRemoteDirRefusal } from '@shared/core/remote-hosts/remote-dir';
-import { serverSupportsTemplateSkills } from '@shared/core/switch-servers/gateway-compatibility';
 import { CONSOLE_ROOM, NEW } from '@shared/core/switch-servers/room-template-params';
 import { RpcError } from '@shared/lib/ipc/rpc-error';
 import { consoleRunPermissions, permissionsOnCreate } from './use/agent-permissions';
@@ -96,7 +94,6 @@ import { ParamField } from './use/param-field';
 import { createRisks, useRiskyCreateConfirm } from './use/risky-create-confirm';
 import { RoomChoiceField } from './use/room-pick-field';
 import { LOCAL_RUN_LOCATION, runLocationLabel, useAllowedHosts } from './use/run-location-select';
-import { TemplateSkillsPanels } from './use/template-skills-panel';
 import {
   agentCreateSteps,
   bridgeCandidates,
@@ -365,8 +362,6 @@ const TemplateUsePanel = observer(function TemplateUsePanel() {
   const params = useViewParams();
   const { serverId, intoRoomId = null } = params;
   const workspaceId = workspacesStore.idOnServerInScope(serverId);
-  const serverDeclaration = switchServersStore.statusFor(serverId)?.user?.server;
-  const templateSkillsSupported = serverSupportsTemplateSkills(serverDeclaration);
   const serverFlags = useFeatureFlags(serverId || null);
   // Without the server's group_chats flag there are no Switch Console rooms.
   const consoleOffered = serverFlags.group_chats;
@@ -390,7 +385,6 @@ const TemplateUsePanel = observer(function TemplateUsePanel() {
   > | null>(null);
   const [roomStatus, setRoomStatus] = useState<SlotStatus>('idle');
   const [createError, setCreateError] = useState<string | null>(null);
-  const [skillResolutions, setSkillResolutions] = useState<Record<string, string>>({});
   // Advanced inputs the deployer opened, by param name or row key.
   const [opened, setOpened] = useState<ReadonlySet<string>>(new Set());
   // For a template whose agent joins a `room` param: whether the deployer
@@ -987,112 +981,6 @@ const TemplateUsePanel = observer(function TemplateUsePanel() {
         slotProblems.push(`There is no room called ${room} on this server.`);
     }
   });
-  const previewInputs = useMemo(() => {
-    const out: Record<string, string | number | boolean> = {};
-    for (const param of templateParams) {
-      const value = values[param.name];
-      if (isEmpty(value)) continue;
-      out[param.name] = param.type === 'number' ? Number(value) : (value as string | boolean);
-    }
-    return out;
-  }, [templateParams, values]);
-  const previewFilled = useMemo(
-    () =>
-      Object.fromEntries(
-        slots.flatMap((slot, i) => {
-          const setup = setups[i];
-          if (!setup?.on || !setup.existing) return [];
-          const key = slot.entry.key ?? setup.name;
-          return key ? [[key, setup.existing]] : [];
-        })
-      ),
-    [slots, setups]
-  );
-  const templateSkillsPreview = useQuery({
-    queryKey: [
-      'template-skills-preview',
-      workspaceId,
-      params.templateId,
-      loaded?.yamlText ?? null,
-      loaded?.instructions ?? null,
-      previewInputs,
-      previewFilled,
-    ],
-    queryFn: async () => {
-      if (!workspaceId || !params.templateId || !loaded) return { skillPlan: [] };
-      const template = loaded.instructions
-        ? await rpc.agentTemplates.compose({
-            yamlText: loaded.yamlText,
-            instructions: loaded.instructions,
-          })
-        : loaded.yamlText;
-      return rpc.workspaces.previewTemplateSkills(workspaceId, {
-        templateId: params.templateId,
-        template,
-        inputs: previewInputs,
-        filled: previewFilled,
-      });
-    },
-    enabled: Boolean(templateSkillsSupported && workspaceId && params.templateId && loaded),
-    retry: false,
-  });
-  const rawSkillPlan = useMemo(
-    () => templateSkillsPreview.data?.skillPlan ?? [],
-    [templateSkillsPreview.data]
-  );
-  const visibleSkillPlan = useMemo(() => {
-    const out: typeof rawSkillPlan = [];
-    for (const group of rawSkillPlan) {
-      const idx = slots.findIndex(
-        (s, i) =>
-          setups[i]?.name === group.agentSlot ||
-          s.entry.key === group.agentSlot ||
-          s.entry.name === group.agentSlot ||
-          s.entry.name === group.agentName
-      );
-      if (idx !== -1) {
-        const setup = setups[idx];
-        if (!setup || !setup.on || setup.existing !== null) continue;
-        const resolvedName =
-          setup.displayName || setup.name || interpolate(group.agentName, values);
-        out.push({ ...group, agentName: resolvedName });
-      } else {
-        out.push({ ...group, agentName: interpolate(group.agentName, values) });
-      }
-    }
-    return out;
-  }, [rawSkillPlan, slots, setups, values]);
-
-  const previewWaitingForInputs = Boolean(templateSkillsPreview.data?.waitingForInputs);
-  if (templateSkillsSupported && params.templateId && loaded) {
-    if (templateSkillsPreview.isLoading) {
-      slotProblems.push('Checking template skills…');
-    } else if (templateSkillsPreview.isError) {
-      slotProblems.push('Could not check template skills.');
-    } else if (previewWaitingForInputs) {
-      slotProblems.push('Fill in the inputs to check skills.');
-    }
-  }
-  for (const group of visibleSkillPlan) {
-    for (const row of group.skills) {
-      if (row.status === 'not_found') {
-        slotProblems.push(`${row.slug} isn't in your Library.`);
-      }
-    }
-  }
-  const effectiveSkillResolutions = useMemo(() => {
-    const out: Record<string, string> = {};
-    for (const group of visibleSkillPlan) {
-      for (const row of group.skills) {
-        if (row.status === 'clash') {
-          const resKey = `${group.agentSlot}:${row.slug}`;
-          out[resKey] = skillResolutions[resKey] ?? 'suffix';
-        }
-      }
-    }
-    return out;
-  }, [visibleSkillPlan, skillResolutions]);
-
   if (joinParam && roomOn && joinValue === '')
     slotProblems.push('Pick the room, or switch it off.');
   const newSlots = slots.filter((_, i) => setups[i]?.existing === null && setups[i]?.on);
@@ -1277,9 +1165,6 @@ const TemplateUsePanel = observer(function TemplateUsePanel() {
         yamlText: room?.coreYaml ?? null,
         inputs: room?.inputs ?? {},
         templateName: loaded.name,
-        ...(templateSkillsSupported && Object.keys(effectiveSkillResolutions).length > 0
-          ? { skillResolutions: effectiveSkillResolutions }
-          : {}),
         entryPoint: 'template',
       });
     } catch (e) {
@@ -1434,9 +1319,6 @@ const TemplateUsePanel = observer(function TemplateUsePanel() {
         filled,
         templateName: loaded.name,
         templateId: templateId ?? null,
-        ...(templateSkillsSupported && Object.keys(effectiveSkillResolutions).length > 0
-          ? { skillResolutions: effectiveSkillResolutions }
-          : {}),
         entryPoint: 'template',
       });
     } catch (e) {
@@ -2370,41 +2252,6 @@ const TemplateUsePanel = observer(function TemplateUsePanel() {
                       />
                     ))}
                 </div>
-                {templateSkillsSupported &&
-                  previewWaitingForInputs &&
-                  !templateSkillsPreview.isError && (
-                    <Alert>
-                      <AlertDescription>Fill in the inputs to check skills.</AlertDescription>
-                    </Alert>
-                  )}
-                {templateSkillsSupported && templateSkillsPreview.isError && (
-                  <Alert variant="destructive">
-                    <AlertDescription className="flex items-center justify-between gap-3">
-                      <span>
-                        Could not check template skills:{' '}
-                        {failureText(templateSkillsPreview.error, 'Preview request failed.')}
-                      </span>
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="outline"
-                        onClick={() => void templateSkillsPreview.refetch()}
-                      >
-                        Retry
-                      </Button>
-                    </AlertDescription>
-                  </Alert>
-                )}
-                {templateSkillsSupported && visibleSkillPlan.length > 0 && (
-                  <TemplateSkillsPanels
-                    skillPlan={visibleSkillPlan}
-                    resolutions={effectiveSkillResolutions}
-                    onResolutionChange={(resKey, choice) =>
-                      setSkillResolutions((prev) => ({ ...prev, [resKey]: choice }))
-                    }
-                    disabled={busy}
-                  />
-                )}
                 <ResolvedDocument
                   yamlText={loaded.yamlText}
                   values={railValues}

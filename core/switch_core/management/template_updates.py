@@ -58,7 +58,6 @@ from switch_core.official_templates import (
     released_agent_fingerprints,
     slug_of,
 )
-from switch_core.skills_service import nudge_after_commit
 from switch_core.telemetry.buddies import BUDDY_KEY
 from switch_core.template_installs import (
     AGENT_FIELDS,
@@ -70,12 +69,6 @@ from switch_core.template_installs import (
     render_plans,
 )
 from switch_core.template_runs import NewAgentPlan
-from switch_core.template_skills import (
-    is_buddy_template,
-    official_templates_with_inline_skills,
-    strip_inline_skills_from_plan,
-    update_official_template_imported_skills,
-)
 
 if TYPE_CHECKING:
     from switch_core.bridges.agent.protocol.agent_core import AgentCore
@@ -162,32 +155,6 @@ class TemplateUpdates:
                     for template in official_templates():
                         if template.kind == "agent":
                             await self.update_installs(tenant_id, template)
-                    for template in official_templates_with_inline_skills():
-                        try:
-                            async with tenant_session(
-                                self._session_factory, tenant_id
-                            ) as skill_session:
-                                (
-                                    changed,
-                                    _affected,
-                                    revisions,
-                                ) = await update_official_template_imported_skills(
-                                    skill_session,
-                                    template_id=template.id,
-                                    document=template.content,
-                                    template_revision=template.version,
-                                )
-                                if changed:
-                                    await skill_session.commit()
-                                    nudge_after_commit(revisions, tenant_id=tenant_id)
-                        except Exception:
-                            logger.error(
-                                "Could not update imported skills for official "
-                                "template %s in tenant %s",
-                                template.id,
-                                tenant_id,
-                                exc_info=True,
-                            )
             except Exception:
                 logger.error(
                     "Could not update the agents of official templates in tenant %s",
@@ -352,10 +319,6 @@ class TemplateUpdates:
                 error,
             )
             return
-        if not is_buddy_template(template.id):
-            plans = {
-                key: strip_inline_skills_from_plan(plan) for key, plan in plans.items()
-            }
         async with tenant_session(self._session_factory, tenant_id) as session:
             resources = await self._store.resources(session, install.id)
         complete = True

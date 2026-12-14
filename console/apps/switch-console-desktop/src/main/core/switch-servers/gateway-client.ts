@@ -16,10 +16,6 @@ import {
   roomTriageState,
 } from '@switch-console/chat-ui/client/room-settings-client';
 import type {
-  TemplatePreviewResult,
-  TemplateSkillPlanStatus,
-} from '@switch-console/chat-ui/client/templates-client';
-import type {
   DecisionSettings,
   DecisionSettingsInput,
   DecisionTestInput,
@@ -3782,7 +3778,6 @@ export type TemplateRunAgent = {
   directory: string | null;
   addressing: 'owner' | 'owner-agents' | 'anyone';
   connections: { service: string; access: 'read' | 'write' | null; repos: string[] }[];
-  skills?: (string | Record<string, unknown>)[];
 };
 
 /** Why one agent of a run could not be created, with the server's reason code. */
@@ -3834,7 +3829,6 @@ export async function runTemplateWithAgents(
     yamlText: string | null;
     inputs: Record<string, string | number | boolean>;
     templateName: string;
-    skillResolutions?: Record<string, string>;
   }
 ): Promise<TemplateRunResult> {
   return postTemplateRun(server, '/rooms/from-template', {
@@ -3854,64 +3848,11 @@ export async function runTemplateWithAgents(
       directory: a.directory,
       addressing: a.addressing,
       connections: a.connections,
-      ...(a.skills && a.skills.length > 0 ? { skills: a.skills } : {}),
     })),
     yaml: body.yamlText,
     inputs: body.inputs,
     template_name: body.templateName,
-    ...(body.skillResolutions && Object.keys(body.skillResolutions).length > 0
-      ? { skill_resolutions: body.skillResolutions }
-      : {}),
   });
-}
-
-/** Preview which skills a template will attach or import for the current user. */
-export async function previewTemplateSkills(
-  server: SwitchServer,
-  templateId: string,
-  options?: {
-    template?: string;
-    inputs?: Record<string, unknown>;
-    filled?: Record<string, string>;
-  }
-): Promise<TemplatePreviewResult> {
-  const payload: Record<string, unknown> = {};
-  if (options?.template !== undefined) payload.template = options.template;
-  if (options?.inputs !== undefined) payload.inputs = options.inputs;
-  if (options?.filled !== undefined && Object.keys(options.filled).length > 0) {
-    payload.filled = options.filled;
-  }
-  const res = await gatewayFetch(server, `/templates/${encodeURIComponent(templateId)}/preview`, {
-    authenticated: true,
-    method: 'POST',
-    body: payload,
-  });
-  const json = (await res.json()) as {
-    waiting_for_inputs?: boolean;
-    skill_plan?: {
-      agent_slot: string;
-      agent_name: string;
-      skills: {
-        slug: string;
-        status: TemplateSkillPlanStatus;
-        suggested_slug?: string | null;
-        existing_skill_id?: string | null;
-      }[];
-    }[];
-  };
-  return {
-    waitingForInputs: Boolean(json.waiting_for_inputs),
-    skillPlan: (json.skill_plan ?? []).map((group) => ({
-      agentSlot: group.agent_slot,
-      agentName: group.agent_name,
-      skills: (group.skills ?? []).map((row) => ({
-        slug: row.slug,
-        status: row.status,
-        suggestedSlug: row.suggested_slug ?? null,
-        existingSkillId: row.existing_skill_id ?? null,
-      })),
-    })),
-  };
 }
 
 /**
@@ -3934,8 +3875,6 @@ export async function runTemplateDocument(
      * exactly the template's.
      */
     templateId: string | null;
-    /** Per-slug clash resolution (`suffix` or `use_existing`). */
-    skillResolutions?: Record<string, string>;
   }
 ): Promise<TemplateRunResult> {
   return postTemplateRun(server, '/rooms/from-template-document', {
@@ -3944,9 +3883,6 @@ export async function runTemplateDocument(
     filled: body.filled,
     template_name: body.templateName,
     ...(body.templateId !== null ? { template_id: body.templateId } : {}),
-    ...(body.skillResolutions && Object.keys(body.skillResolutions).length > 0
-      ? { skill_resolutions: body.skillResolutions }
-      : {}),
   });
 }
 
@@ -3969,33 +3905,6 @@ async function postTemplateRun(
           problems: parsed.data.problems ?? [],
           leftBehind: parsed.data.left_behind ?? [],
         };
-      }
-    }
-    if (error instanceof GatewayError && error.status === 422 && error.body) {
-      try {
-        const raw = JSON.parse(error.body) as {
-          detail?: string | { error_code?: string; message?: string; slug?: string };
-        };
-        if (raw.detail && typeof raw.detail === 'object' && raw.detail.message) {
-          return {
-            kind: 'refused',
-            code: raw.detail.error_code ?? 'invalid_skills',
-            message: raw.detail.message,
-            problems: [],
-            leftBehind: [],
-          };
-        }
-        if (typeof raw.detail === 'string') {
-          return {
-            kind: 'refused',
-            code: 'invalid_skills',
-            message: raw.detail,
-            problems: [],
-            leftBehind: [],
-          };
-        }
-      } catch {
-        // Fall through to throwing the original GatewayError.
       }
     }
     throw error;

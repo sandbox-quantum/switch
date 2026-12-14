@@ -309,10 +309,6 @@ contracts:
     # confirmation), configurable skill limits (`GET /skills/limits`), and
     # source_kind/edited_since_import/delivery_warning fields on skills.
     #
-    # Revision 17 adds agent skill provenance & template update fields on skills,
-    # template skill preview (`POST /gateway/templates/{template_id}/preview`),
-    # and `skill_resolutions` on `TemplateDocumentRunBody`.
-    #
     # A strict request body changing is the change most easily missed, so
     # core/tests/switch_core/gateway/test_gateway_api_revision.py fails until
     # it is recorded against a raised `speaks`.

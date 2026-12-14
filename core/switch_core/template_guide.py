@@ -86,16 +86,6 @@ A condition reads one param: "{param}" (true when it has a value) or
   connections:                   # optional; the deployer's connections it gets
     - {service: github, access: read | write, repos: [owner/name]}
     - atlassian                  #   or just the service's name
-  skills:                        # optional; skills attached when the agent is created
-    - release-checklist          #   short name of a built-in skill or one in the runner's Library
-    - name: deploy-guide         #   or an inline skill bundle copied into the runner's Library
-      title: Deploy Guide        #     optional display title
-      description: When to run   #     optional short description (max 1,024 chars)
-      content: |                 #     REQUIRED SKILL.md markdown
-        # Deploy Guide
-      files:                     #     optional companion text files ({relative_path: text})
-        references/steps.md: |
-          1. Check staging
   repo: URL                      # optional; it clones it into its directory
                                  # (a private one needs a github connection)
   join: [existing room name or "{param}"]   # optional; rooms it is added to

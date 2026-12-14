@@ -96,8 +96,6 @@ export type ParsedAgentEntry = {
   key: string | null;
   /** A version 2 resource's `if:`: created only while it holds. */
   condition: string | null;
-  /** Skill entries declared on the agent (Library slugs or inline skill mappings). */
-  skills?: (string | Record<string, unknown>)[];
 };
 
 /**
@@ -285,15 +283,6 @@ export function parseTemplateAgents(
       allowExisting: agent.allow_existing === true,
       key: typeof agent.key === 'string' ? agent.key : null,
       condition: typeof agent.if === 'string' ? agent.if : null,
-      ...(Array.isArray(agent.skills)
-        ? {
-            skills: agent.skills.filter(
-              (item): item is string | Record<string, unknown> =>
-                typeof item === 'string' ||
-                (typeof item === 'object' && item !== null && !Array.isArray(item))
-            ),
-          }
-        : {}),
     };
   });
   return {

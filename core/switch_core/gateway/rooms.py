@@ -117,7 +117,6 @@ from switch_core.gateway.schemas import (
     RoomUsersRequest,
 )
 from switch_core.gateway.templates import readable_template
-from switch_core.official_templates import is_official as is_official_template
 from switch_core.private_channel_rooms import notice_poster
 from switch_core.providers.registry import (
     offered_provider_ids,
@@ -160,10 +159,6 @@ from switch_core.rooms_yaml import (
     RoomYamlService,
     template_json_schema,
 )
-from switch_core.skills_service import (
-    SkillAttachConflictError,
-    SkillAttachLimitError,
-)
 from switch_core.telemetry import emit_after_commit
 from switch_core.telemetry.milestones import making_from_template
 from switch_core.telemetry.templates import report_template_run
@@ -172,24 +167,12 @@ from switch_core.template_runs import (
     LISTEN_TIMEOUT_SECONDS,
     AgentsNotCreated,
     ConnectionPlan,
-    CreatedAgent,
     NewAgentPlan,
     RunUndone,
     TemplateAgents,
     one_buddy_per_person,
     opening_rooms_as_made,
     room_ids_of,
-    undo_template_run,
-)
-from switch_core.template_skills import (
-    PreparedTemplateSkills,
-    TemplateSkillConflictError,
-    TemplateSkillMissingError,
-    TemplateSkillTrustBlockedError,
-    import_and_attach_template_skills,
-    parse_template_skill_entries,
-    undo_created_template_skills,
-    validate_and_trust_template_skills,
 )
 from switch_core.template_v2 import is_v2_text
 
@@ -866,7 +849,6 @@ class TemplateAgentBody(BaseModel):
     # Older Consoles do not send it.
     can_manage_agents: bool = False
     connections: list[TemplateConnectionBody]
-    skills: list[str | dict[str, Any]] = Field(default_factory=list)
 
     @model_validator(mode="before")
     @classmethod
@@ -874,9 +856,6 @@ class TemplateAgentBody(BaseModel):
         return with_new_agent_auto_mode(data)
 
     def plan(self) -> NewAgentPlan:
-        skill_specs, err = parse_template_skill_entries(self.skills)
-        if err is not None:
-            raise ValueError(f"{self.slot}: {err}")
         return NewAgentPlan(
             slot=self.slot,
             name=self.name,
@@ -898,7 +877,6 @@ class TemplateAgentBody(BaseModel):
                 ConnectionPlan(c.service, c.access, list(c.repos))
                 for c in self.connections
             ],
-            skill_specs=tuple(skill_specs),
         )
 
 
@@ -911,8 +889,6 @@ class TemplateRunBody(BaseModel):
     yaml: str | None
     inputs: dict[str, Any] | None = None
     template_name: str
-    template_id: str | None = None
-    skill_resolutions: dict[str, str] = Field(default_factory=dict)
 
 
 def _refused_run(error: AgentsNotCreated | RunUndone) -> JSONResponse:
@@ -931,8 +907,6 @@ async def run_template_with_agents(
     protocol: Annotated[AgentCore, Depends(get_protocol)],
     user: Annotated[User, Depends(get_current_user)],
     is_admin: Annotated[bool, Depends(get_tenant_is_admin)],
-    session: Annotated[AsyncSession, Depends(get_session)],
-    template_store: Annotated[TemplateStore, Depends(get_template_store)],
 ) -> dict[str, Any] | JSONResponse:
     """Run a template that creates agents: the agents first, as managed
     agents of the caller on their own machines, then its rooms.
@@ -950,63 +924,16 @@ async def run_template_with_agents(
     half. ``listening`` is false for an agent that was not taking events
     before the rooms were made: the kickoff may not have reached it.
     """
-    loaded = (
-        await readable_template(
-            body.template_id, session, template_store, user, is_admin
-        )
-        if body.template_id is not None
-        else None
-    )
-    try:
-        plans = [agent.plan() for agent in body.agents]
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-
-    effective_template_name = loaded.name if loaded is not None else body.template_name
-    tenant_id = require_tenant_id()
-    await session.commit()
-    try:
-        prepared = await validate_and_trust_template_skills(
-            protocol.session_factory,
-            tenant_id=tenant_id,
-            owner_id=user.id,
-            template_id=None,
-            template_slug=effective_template_name,
-            plans=plans,
-            skill_resolutions=body.skill_resolutions,
-            trust_role="user",
-            trust_exempt_official=False,
-        )
-    except TemplateSkillTrustBlockedError as exc:
-        raise HTTPException(
-            status_code=422,
-            detail={
-                "error_code": "trust_blocked",
-                "message": str(exc),
-                "slug": exc.slug,
-            },
-        ) from exc
-    except SkillAttachConflictError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-    except (
-        TemplateSkillMissingError,
-        TemplateSkillConflictError,
-        SkillAttachLimitError,
-        ValueError,
-    ) as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-
     return await _run_as_person(
         rooms_yaml,
         protocol,
         user,
         is_admin,
-        plans=prepared.updated_plans,
+        plans=[agent.plan() for agent in body.agents],
         document=body.yaml,
         inputs=body.inputs,
         template_name=body.template_name,
         room_addressing={},
-        prepared_skills=prepared,
     )
 
 
@@ -1025,8 +952,6 @@ class TemplateDocumentRunBody(BaseModel):
     # the template's; a Switch Console that does not send it still has a run
     # of an official template recognised by its document.
     template_id: str | None = None
-    # Per-skill clash resolutions from the preview: { "<slot>:<slug>" or "<slug>": "suffix" | "use_existing" }.
-    skill_resolutions: dict[str, str] = Field(default_factory=dict)
 
 
 @router.post("/from-template-document", status_code=201, response_model=None)
@@ -1105,51 +1030,13 @@ async def run_template_document(
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
     template_id = None if source is None else source.template_id
-    effective_template_name = loaded.name if loaded is not None else body.template_name
-    tenant_id = require_tenant_id()
-    await session.commit()
-    try:
-        prepared = await validate_and_trust_template_skills(
-            protocol.session_factory,
-            tenant_id=tenant_id,
-            owner_id=user.id,
-            template_id=template_id,
-            template_slug=effective_template_name,
-            plans=plan.new_agents,
-            skill_resolutions=body.skill_resolutions,
-            trust_role="user",
-            trust_exempt_official=bool(
-                source is not None and is_official_template(source.template_id)
-            ),
-        )
-    except TemplateSkillTrustBlockedError as exc:
-        raise HTTPException(
-            status_code=422,
-            detail={
-                "error_code": "trust_blocked",
-                "message": str(exc),
-                "slug": exc.slug,
-            },
-        ) from exc
-    except SkillAttachConflictError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-    except (
-        TemplateSkillMissingError,
-        TemplateSkillConflictError,
-        SkillAttachLimitError,
-        ValueError,
-    ) as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-
-    new_agent_plans = prepared.updated_plans
-
     try:
         async with one_buddy_per_person(
             protocol.session_factory,
-            tenant_id,
+            require_tenant_id(),
             user.id,
             template_id,
-            new_agent_plans,
+            plan.new_agents,
         ):
             with making_from_template(template_id):
                 result = await _run_as_person(
@@ -1157,12 +1044,11 @@ async def run_template_document(
                     protocol,
                     user,
                     is_admin,
-                    plans=new_agent_plans,
+                    plans=plan.new_agents,
                     document=plan.document,
                     inputs=plan.inputs or None,
                     template_name=body.template_name,
                     room_addressing=plan.room_addressing,
-                    prepared_skills=prepared,
                 )
             if source is not None and isinstance(result, dict):
                 await record_install(
@@ -1173,7 +1059,7 @@ async def run_template_document(
                     document=body.template,
                     inputs=inputs,
                     builtins=builtins,
-                    plans=new_agent_plans,
+                    plans=plan.new_agents,
                     created=result["created_agents"],
                     telemetry=protocol.telemetry,
                     created_by_kind="user",
@@ -1218,10 +1104,9 @@ async def _run_as_person(
     inputs: dict[str, Any] | None,
     template_name: str,
     room_addressing: dict[str, list[str]],
-    prepared_skills: PreparedTemplateSkills | None = None,
 ) -> dict[str, Any] | JSONResponse:
-    """Check everything, create the agents, attach skills before they listen,
-    then create the rooms, as `user`; undo agents and newly imported skills on failure."""
+    """Check everything, create the agents, then the rooms, as `user`; undo
+    the agents when the rooms fail."""
     tenant_id = require_tenant_id()
     creator = TemplateAgents(
         protocol=protocol,
@@ -1229,29 +1114,6 @@ async def _run_as_person(
         broker=protocol.service_broker,
         listen_timeout=LISTEN_TIMEOUT_SECONDS,
     )
-    created_skill_ids: list[str] = []
-
-    async def _attach_skills(created_list: list[CreatedAgent]) -> None:
-        if prepared_skills is None:
-            return
-        await import_and_attach_template_skills(
-            protocol.session_factory,
-            tenant_id=tenant_id,
-            owner_id=user.id,
-            prepared=prepared_skills,
-            created_agents=[
-                {"slot": a.slot, "agent_id": a.agent_id} for a in created_list
-            ],
-            created_skill_ids_out=created_skill_ids,
-        )
-
-    async def _undo_skills() -> None:
-        await undo_created_template_skills(
-            protocol.session_factory,
-            tenant_id=tenant_id,
-            created_skill_ids=created_skill_ids,
-        )
-
     try:
         parsed = None
         builtins: dict[str, str] = {}
@@ -1273,18 +1135,7 @@ async def _run_as_person(
         checked = await creator.check(tenant_id, user.id, plans)
         if parsed is not None:
             await rooms_yaml.check_invites(parsed, user_id=user.id, agent_id=None)
-        try:
-            created = await creator.create(
-                tenant_id,
-                user.id,
-                checked,
-                after_create=_attach_skills if prepared_skills is not None else None,
-            )
-        except BaseException:
-            await undo_template_run(
-                None, (), "the run failed", undo_skills=_undo_skills
-            )
-            raise
+        created = await creator.create(tenant_id, user.id, checked)
         room: ProvisionResult | GroupProvisionResult | None = None
         room_made = opening_rooms_as_made(creator, tenant_id, created, room_addressing)
         if parsed is not None:
@@ -1317,21 +1168,12 @@ async def _run_as_person(
                         room_addressing,
                         room_ids_of(room.model_dump()),
                     )
-            except asyncio.CancelledError:
-                await undo_template_run(
-                    creator, created, "the run was cancelled", undo_skills=_undo_skills
-                )
-                raise
             except Exception as error:
-                undone = await undo_template_run(
-                    creator,
-                    created,
-                    f"the rooms could not be created: {error}",
-                    undo_skills=_undo_skills,
-                )
-                if undone is None:
+                if not created:
                     raise
-                raise undone from error
+                raise await creator.undone(
+                    created, f"the rooms could not be created: {error}"
+                ) from error
     except (AgentsNotCreated, RunUndone) as error:
         return _refused_run(error)
     except ChannelInUse as e:
