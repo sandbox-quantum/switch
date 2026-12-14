@@ -84,6 +84,36 @@ describe('the connect form labels', () => {
     ]);
   });
 
+  it('names the Google Chat fields in plain words', () => {
+    const keys = [
+      'service_account_json',
+      'project_id',
+      'subscription_id',
+      'topic_id',
+      'user_client_id',
+      'user_client_secret',
+      'user_refresh_token',
+      'slash_command_map',
+    ];
+    // The server's labels are the keys title-cased: "Service Account Json", "Project Id".
+    const fields = connectFormFields(
+      'google_chat',
+      keys.map((key) => field(key, key, true)),
+      []
+    );
+
+    expect(fields.map((f) => f.label)).toEqual([
+      'Service account key (JSON)',
+      'Google Cloud project ID',
+      'Pub/Sub subscription',
+      'Pub/Sub topic',
+      'OAuth client ID',
+      'OAuth client secret',
+      'OAuth refresh token',
+      'Slash command map',
+    ]);
+  });
+
   it('keeps the server’s label for a field it has no words for', () => {
     expect(connectFormFields('discord', [field('new_knob', 'New Knob', false)], [])[0]?.label).toBe(
       'New Knob'
