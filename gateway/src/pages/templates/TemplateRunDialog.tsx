@@ -19,10 +19,11 @@ import {
   ToggleButtonGroup,
   Typography,
 } from "@mui/material";
-import { useState, useEffect } from "react";
+import { useState, useEffect, useCallback } from "react";
 import { useNavigate } from "react-router";
 import {
   createTemplatesClient,
+  templateSkillStatusMeta,
   type TemplateAgentSkillPlan,
 } from "@switch-console/chat-ui/client/templates-client";
 import { gatewayFetch } from "../../data/gatewayFetch";
@@ -115,43 +116,43 @@ export default function TemplateRunDialog({
   const [skillResolutions, setSkillResolutions] = useState<Record<string, string>>({});
   const [previewLoading, setPreviewLoading] = useState(true);
   const [previewError, setPreviewError] = useState<string | null>(null);
+  const [previewAttempt, setPreviewAttempt] = useState(0);
   const bridges = useBridges();
   const messagingApps = (bridges.data ?? []).filter((b) => b.status === "active");
 
+  const buildNormalizedInputs = useCallback(
+    (paramDefs: ParamDef[], rawInputs: Record<string, string | boolean>) => {
+      const normalized: Record<string, string | boolean> = {};
+      for (const [key, value] of Object.entries(rawInputs)) {
+        const trimmed = typeof value === "string" ? value.trim() : value;
+        if (trimmed !== "") normalized[key] = trimmed;
+      }
+      for (const param of paramDefs) {
+        if (param.type === "boolean") {
+          normalized[param.name] =
+            typeof rawInputs[param.name] === "boolean"
+              ? (rawInputs[param.name] as boolean)
+              : param.default === "true";
+        }
+        if (param.type === "bridge") {
+          normalized[param.name] ??= SWITCH_ROOMS;
+        }
+      }
+      return normalized;
+    },
+    [],
+  );
+
   useEffect(() => {
     let cancelled = false;
-    setPreviewLoading(true);
-    setPreviewError(null);
+    setLoading(true);
+    setError(null);
     fetchTemplateContent(templateId)
       .then((content) => {
         if (cancelled) return;
         setTemplateContent(content);
-        const parsedParams = parseTemplateParams(content);
-        setParams(parsedParams);
+        setParams(parseTemplateParams(content));
         setLoading(false);
-        templatesClient
-          .previewTemplate(templateId)
-          .then((preview) => {
-            if (cancelled) return;
-            setSkillPlan(preview.skillPlan);
-            const defaults: Record<string, string> = {};
-            for (const group of preview.skillPlan) {
-              for (const row of group.skills) {
-                if (row.status === "clash") {
-                  defaults[`${group.agentSlot}:${row.slug}`] = "suffix";
-                }
-              }
-            }
-            setSkillResolutions(defaults);
-            setPreviewLoading(false);
-          })
-          .catch((err) => {
-            if (cancelled) return;
-            setPreviewError(
-              err instanceof Error ? err.message : "Could not check this template's skills.",
-            );
-            setPreviewLoading(false);
-          });
       })
       .catch((err) => {
         if (cancelled) return;
@@ -163,6 +164,43 @@ export default function TemplateRunDialog({
       cancelled = true;
     };
   }, [templateId]);
+
+  useEffect(() => {
+    if (loading || !templateContent) return;
+    let cancelled = false;
+    setPreviewLoading(true);
+    setPreviewError(null);
+    const previewInputs = buildNormalizedInputs(params, inputs);
+    templatesClient
+      .previewTemplate(templateId, { inputs: previewInputs })
+      .then((preview) => {
+        if (cancelled) return;
+        setSkillPlan(preview.skillPlan);
+        setSkillResolutions((prev) => {
+          const next: Record<string, string> = {};
+          for (const group of preview.skillPlan) {
+            for (const row of group.skills) {
+              if (row.status === "clash") {
+                const resKey = `${group.agentSlot}:${row.slug}`;
+                next[resKey] = prev[resKey] ?? "suffix";
+              }
+            }
+          }
+          return next;
+        });
+        setPreviewLoading(false);
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        setPreviewError(
+          err instanceof Error ? err.message : "Could not check this template's skills.",
+        );
+        setPreviewLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [templateId, templateContent, loading, params, inputs, previewAttempt, buildNormalizedInputs]);
 
   const missingSkillSlugs = skillPlan.flatMap((group) =>
     group.skills.filter((row) => row.status === "not_found").map((row) => row.slug),
@@ -297,7 +335,18 @@ export default function TemplateRunDialog({
               )}
 
               {previewError && (
-                <Alert severity="warning">
+                <Alert
+                  severity="warning"
+                  action={
+                    <Button
+                      color="inherit"
+                      size="small"
+                      onClick={() => setPreviewAttempt((n) => n + 1)}
+                    >
+                      Retry
+                    </Button>
+                  }
+                >
                   Could not check template skills: {previewError}
                 </Alert>
               )}
@@ -329,34 +378,11 @@ export default function TemplateRunDialog({
                     <Stack spacing={1.25}>
                       {group.skills.map((row) => {
                         const resKey = `${group.agentSlot}:${row.slug}`;
-                        const badgeProps =
-                          row.status === "new"
-                            ? { label: "New", color: "success" as const }
-                            : row.status === "clash"
-                              ? { label: "Name in use", color: "warning" as const }
-                              : row.status === "reused"
-                                ? { label: "Reused", color: "info" as const }
-                                : row.status === "from_library"
-                                  ? { label: "From your Library", color: "info" as const }
-                                  : row.status === "built_in"
-                                    ? { label: "Built in", color: "default" as const }
-                                    : { label: "Not found", color: "error" as const };
-                        const line =
-                          row.status === "new"
-                            ? "Added to your Library from this template."
-                            : row.status === "clash"
-                              ? "You already have a different skill with this name."
-                              : row.status === "reused"
-                                ? "Your copy from the last time you used this template."
-                                : row.status === "from_library"
-                                  ? "Your existing Library skill."
-                                  : row.status === "built_in"
-                                    ? "Switch's own skill."
-                                    : `This template needs a skill called ${row.slug} that you don't have.`;
+                        const meta = templateSkillStatusMeta(row);
                         return (
                           <Box key={resKey}>
                             <Stack direction="row" spacing={1} sx={{ alignItems: "center" }}>
-                              <Chip size="small" label={badgeProps.label} color={badgeProps.color} />
+                              <Chip size="small" label={meta.label} color={meta.tone} />
                               <Typography
                                 variant="body2"
                                 sx={{ fontFamily: "monospace", fontWeight: 600 }}
@@ -368,7 +394,7 @@ export default function TemplateRunDialog({
                               variant="caption"
                               sx={{ color: "text.secondary", display: "block", mt: 0.25 }}
                             >
-                              {line}
+                              {meta.description}
                             </Typography>
                             {row.status === "clash" && (
                               <RadioGroup

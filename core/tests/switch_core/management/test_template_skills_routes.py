@@ -3,19 +3,40 @@
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
-from dataclasses import replace
 
 import httpx
 import pytest
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 import switch_core.management.template_updates as template_updates_module
-from switch_core.db.models import TENANT_ZERO_ID, Skill, require_tenant_id
+from switch_core.db.models import (
+    TENANT_ZERO_ID,
+    AgentDefinition,
+    Skill,
+    require_tenant_id,
+)
 from switch_core.db.stores.skill_store import SkillStore
+from switch_core.db.stores.template_install_store import (
+    NewInstallResource,
+    TemplateInstallStore,
+)
 from switch_core.gateway import dependencies as gw_deps
+from switch_core.gateway import rooms as gateway_rooms
 from switch_core.gateway.rooms import router as rooms_router
+from switch_core.management.schemas import stored_definition
 from switch_core.management.template_updates import TemplateUpdates
 from switch_core.official_templates import OfficialTemplate
+from switch_core.skill_validation import (
+    compute_skill_bundle_sha256,
+    render_skill_markdown,
+)
+from switch_core.template_installs import agent_fields, fingerprint, render_plans
+from switch_core.template_skills import (
+    compute_template_skill_sha256,
+    format_template_sha,
+    strip_inline_skills_from_plan,
+)
 from switch_core.trust.client import NullTrustClient, TrustCheckResult, TrustFinding
 from switch_core.trust.skills import set_skills_trust_client
 from tests.switch_core.management.harness import (
@@ -62,8 +83,6 @@ async def harness(
     session_factory: async_sessionmaker[AsyncSession],
     monkeypatch: pytest.MonkeyPatch,
 ) -> AsyncIterator[Harness]:
-    from switch_core.gateway import rooms as gateway_rooms
-
     monkeypatch.setattr(gateway_rooms, "LISTEN_TIMEOUT_SECONDS", 0.1)
     h = build_harness(session_factory)
     h.gateway_app.include_router(rooms_router, prefix="/rooms")
@@ -134,6 +153,92 @@ resources:
             s.slug for s in await _SKILL_STORE.list_agent_skills(session, agent_id)
         }
     assert attached == {"named-lib", "doc-inline"}
+
+
+async def test_from_template_document_use_existing_resolution_and_invalid_422(
+    harness: Harness, http: httpx.AsyncClient
+) -> None:
+    owner = await add_member(harness.session_factory, "dana")
+    controller = await enroll_console(harness, http, owner, name="dana-box")
+    await _online(http, controller)
+
+    async with harness.session_factory() as session:
+        existing = await _SKILL_STORE.create_with_files(
+            session,
+            Skill(
+                tenant_id=require_tenant_id(),
+                slug="shared-guide",
+                title="Dana's Original",
+                description="Mine",
+                owner_id=owner.id,
+            ),
+            content="---\nname: shared-guide\ndescription: Mine\n---\n# Mine\n",
+            files={},
+        )
+        await session.commit()
+
+    # v2 template whose resource key (`helper_slot`) differs from agent name (`dana-bot`).
+    doc = """version: 2
+resources:
+  helper_slot:
+    type: agent
+    name: dana-bot
+    instructions: Help out.
+    provider: claude
+    machine: dana-box
+    directory: "{$agents_dir}/{helper_slot.name}"
+    addressing: owner
+    skills:
+      - name: shared-guide
+        title: Template Copy
+        description: Theirs
+        content: "# Theirs\\n"
+"""
+    # Unknown resolution key -> 422
+    bad_key = await http.post(
+        "/gateway/rooms/from-template-document",
+        json={
+            "template": doc,
+            "template_name": "dana-pack",
+            "inputs": {},
+            "skill_resolutions": {"helper_slot:shared-guide": "use_existing"},
+        },
+        cookies=cookies_for(owner),
+    )
+    assert bad_key.status_code == 422, bad_key.text
+
+    # Invalid resolution value -> 422
+    bad_val = await http.post(
+        "/gateway/rooms/from-template-document",
+        json={
+            "template": doc,
+            "template_name": "dana-pack",
+            "inputs": {},
+            "skill_resolutions": {"dana-bot:shared-guide": "overwrite"},
+        },
+        cookies=cookies_for(owner),
+    )
+    assert bad_val.status_code == 422, bad_val.text
+
+    # Planner slot identity (`dana-bot:shared-guide`) with `use_existing` -> reuses existing, no 2nd copy
+    ok = await http.post(
+        "/gateway/rooms/from-template-document",
+        json={
+            "template": doc,
+            "template_name": "dana-pack",
+            "inputs": {},
+            "skill_resolutions": {"dana-bot:shared-guide": "use_existing"},
+        },
+        cookies=cookies_for(owner),
+    )
+    assert ok.status_code == 201, ok.text
+    agent_id = ok.json()["created_agents"][0]["agent_id"]
+
+    async with harness.session_factory() as session:
+        all_owner_skills = await _SKILL_STORE.list_for_user(session, owner.id)
+        attached = await _SKILL_STORE.list_agent_skills(session, agent_id)
+    assert [s.id for s in all_owner_skills] == [existing.skill.id]
+    assert [s.id for s in attached] == [existing.skill.id]
 
 
 async def test_from_template_older_route_rejects_fake_official_trust_bypass_and_attaches(
@@ -208,7 +313,7 @@ async def test_from_template_older_route_rejects_fake_official_trust_bypass_and_
         assert trust.calls >= 1
         assert "Switch Trust stopped the skill evil-inline" in blocked.text
 
-        # 2. Clean run on older route attaches both named & inline skills
+        # 2. Clean run on older route attaches both named & inline skills and does NOT stamp template_id
         ok = await http.post(
             "/gateway/rooms/from-template",
             json={
@@ -228,6 +333,7 @@ async def test_from_template_older_route_rejects_fake_official_trust_bypass_and_
                 ],
                 "yaml": None,
                 "template_name": "old-pack",
+                "template_id": "official:bug-triage-room",
             },
             cookies=cookies_for(owner),
         )
@@ -240,24 +346,33 @@ async def test_from_template_older_route_rejects_fake_official_trust_bypass_and_
         attached = {
             s.slug for s in await _SKILL_STORE.list_agent_skills(session, agent_id)
         }
+        imported = await _SKILL_STORE.get_by_owner_slug(
+            session, owner.id, "old-route-inline"
+        )
     assert attached == {"bob-lib", "old-route-inline"}
+    assert imported is not None
+    assert imported.template_id is None
 
 
-async def test_template_updates_run_commits_official_skill_updates(
+async def test_template_updates_run_commits_official_skill_updates_and_strips_inline_skills(
     harness: Harness,
     http: httpx.AsyncClient,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     owner = await add_member(harness.session_factory, "cara")
+    controller = await enroll_console(harness, http, owner, name="cara-box")
+    await _online(http, controller)
+
     v1_doc = """version: 2
 resources:
   helper:
     type: agent
     name: cara-bot
-    instructions: hi
+    instructions: Help v1.
     provider: claude
     machine: cara-box
-    directory: /tmp/cara
+    directory: "{$agents_dir}/{helper.name}"
+    addressing: owner
     skills:
       - name: cara-guide
         title: Cara Guide v1
@@ -276,83 +391,87 @@ resources:
         version=2,
     )
 
-    from switch_core.agent_templates import plan_template
-    from switch_core.template_skills import (
-        import_and_attach_template_skills,
-        validate_and_trust_template_skills,
+    # Create a real managed agent via /from-template-document (without skills so we seed v1 cleanly)
+    base_doc = """version: 2
+resources:
+  helper:
+    type: agent
+    name: cara-bot
+    instructions: Help v1.
+    provider: claude
+    machine: cara-box
+    directory: "{$agents_dir}/{helper.name}"
+    addressing: owner
+"""
+    res = await http.post(
+        "/gateway/rooms/from-template-document",
+        json={"template": base_doc, "template_name": "cara-pack", "inputs": {}},
+        cookies=cookies_for(owner),
     )
+    assert res.status_code == 201, res.text
+    agent_id = res.json()["created_agents"][0]["agent_id"]
 
-    controller = await enroll_console(harness, http, owner, name="cara-box")
-    await _online(http, controller)
-    # Seed v1 imported skill directly
-    plan = plan_template(
-        v1_doc,
-        {},
-        {},
-        builtins={},
-        machines=[
-            {
-                "id": controller.controller_id,
-                "name": "cara-box",
-                "online": True,
-                "providers": [{"id": "claude", "ready": True}],
-                "agents_dir": "/tmp/agents",
-            }
-        ],
-        providers={"claude"},
-    )
-    prep = await validate_and_trust_template_skills(
-        harness.session_factory,
-        tenant_id=TENANT_ZERO_ID,
-        owner_id=owner.id,
-        template_id="official:cara-pack",
-        template_slug="cara-pack",
-        plans=plan.new_agents,
-        trust_exempt_official=True,
-    )
-    await import_and_attach_template_skills(
-        harness.session_factory,
-        tenant_id=TENANT_ZERO_ID,
-        owner_id=owner.id,
-        prepared=replace(prep, template_revision=1),
-        created_agents=[{"slot": plan.new_agents[0].slot, "agent_id": ""}],
-    )
-    # Attach via a fresh skill row created in run: verify TemplateUpdates.run itself commits v2
+    # Seed v1 Library skill directly, attach it to the agent, and record a v1 TemplateInstall
+    v1_plans = render_plans(v1_doc, {}, {})
+    v1_fp = {
+        k: fingerprint(v)
+        for k, v in agent_fields(strip_inline_skills_from_plan(v1_plans["helper"])).items()
+    }
+    canonical_v1 = render_skill_markdown("cara-guide", "v1", "# v1\n")
+    bsha_v1 = compute_skill_bundle_sha256(canonical_v1, {})
+    tsha_v1 = compute_template_skill_sha256("Cara Guide v1", canonical_v1, {})
+
     async with harness.session_factory() as session:
-        sk = await _SKILL_STORE.get_by_owner_slug(session, owner.id, "cara-guide")
-        if sk is None:
-            # created_agents had empty aid, so create the skill row with v1 sha
-            from switch_core.skill_validation import (
-                compute_skill_bundle_sha256,
-                render_skill_markdown,
-            )
-            from switch_core.template_skills import (
-                compute_template_skill_sha256,
-                format_template_sha,
-            )
+        created_bundle = await _SKILL_STORE.create_with_files(
+            session,
+            Skill(
+                tenant_id=TENANT_ZERO_ID,
+                slug="cara-guide",
+                title="Cara Guide v1",
+                description="v1",
+                owner_id=owner.id,
+                source_kind="template",
+                imported_content_sha256=bsha_v1,
+                template_id="official:cara-pack",
+                template_skill_key="cara-guide",
+                template_content_sha256=format_template_sha(1, tsha_v1),
+            ),
+            content=canonical_v1,
+            files={},
+        )
+        await _SKILL_STORE.attach_to_agent(session, agent_id, created_bundle.skill.id)
+        await TemplateInstallStore().create(
+            session,
+            owner_id=owner.id,
+            source="official",
+            template_id="official:cara-pack",
+            template_name="cara-pack",
+            revision=1,
+            inputs={},
+            builtins={},
+            resources=[
+                NewInstallResource(
+                    key="helper",
+                    agent_id=agent_id,
+                    room_id=None,
+                    fingerprints=v1_fp,
+                )
+            ],
+        )
+        await session.commit()
 
-            canonical = render_skill_markdown("cara-guide", "v1", "# v1\n")
-            bsha = compute_skill_bundle_sha256(canonical, {})
-            tsha = compute_template_skill_sha256("Cara Guide v1", canonical, {})
-            await _SKILL_STORE.create_with_files(
-                session,
-                Skill(
-                    tenant_id=TENANT_ZERO_ID,
-                    slug="cara-guide",
-                    title="Cara Guide v1",
-                    description="v1",
-                    owner_id=owner.id,
-                    source_kind="template",
-                    imported_content_sha256=bsha,
-                    template_id="official:cara-pack",
-                    template_skill_key="cara-guide",
-                    template_content_sha256=format_template_sha(1, tsha),
-                ),
-                content=canonical,
-                files={},
+        before_def = (
+            await session.execute(
+                select(AgentDefinition).where(AgentDefinition.agent_id == agent_id)
             )
-            await session.commit()
+        ).scalar_one()
+        before_rev = before_def.revision
 
+    monkeypatch.setattr(
+        template_updates_module,
+        "official_templates",
+        lambda: (fake_v2,),
+    )
     monkeypatch.setattr(
         template_updates_module,
         "official_templates_with_inline_skills",
@@ -372,3 +491,14 @@ resources:
         assert updated.title == "Cara Guide v2"
         assert updated.template_content_sha256 is not None
         assert updated.template_content_sha256.startswith("v2:")
+
+        after_def = (
+            await session.execute(
+                select(AgentDefinition).where(AgentDefinition.agent_id == agent_id)
+            )
+        ).scalar_one()
+        assert after_def.revision > before_rev
+        parsed_def = stored_definition(after_def.definition)
+        assert not parsed_def.get("skills"), (
+            f"update_install must never write inline skills onto AgentDefinition.skills: {parsed_def}"
+        )

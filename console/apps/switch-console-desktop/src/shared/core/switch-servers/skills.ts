@@ -26,7 +26,6 @@ export type LibrarySkillSummary = {
   savedByAgentId: string | null;
   savedByAgentName: string | null;
   templateId: string | null;
-  templateUpdateAvailable: boolean;
   createdAt: string;
   updatedAt: string;
 };

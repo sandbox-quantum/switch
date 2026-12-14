@@ -12,14 +12,16 @@ describe("TemplateRunDialog", () => {
   beforeEach(() => {
     vi.mocked(api.fetchTemplateContent).mockResolvedValue("template: content");
     vi.mocked(api.fetchBridges).mockResolvedValue([]);
-    vi.mocked(gatewayFetch.gatewayFetch).mockResolvedValue(
-      new Response(
-        JSON.stringify({
-          created_agents: [{ slot: "agent", agent_id: "a1", name: "test-agent", machine: { id: "m1", name: "machine" }, listening: true }],
-          room: null,
-        }),
-        { status: 200 }
-      )
+    vi.mocked(gatewayFetch.gatewayFetch).mockImplementation(
+      async () =>
+        new Response(
+          JSON.stringify({
+            skill_plan: [],
+            created_agents: [{ slot: "agent", agent_id: "a1", name: "test-agent", machine: { id: "m1", name: "machine" }, listening: true }],
+            room: null,
+          }),
+          { status: 200 }
+        )
     );
   });
 
@@ -118,6 +120,11 @@ room:
 
     await waitFor(() => screen.getByLabelText(/product/));
     fireEvent.change(screen.getByLabelText(/product/), { target: { value: "MyProduct" } });
+    await waitFor(() =>
+      expect(
+        (screen.getByRole("button", { name: "Run template" }) as HTMLButtonElement).disabled
+      ).toBe(false)
+    );
     fireEvent.click(screen.getByRole("button", { name: "Run template" }));
 
     await waitFor(() => {
@@ -221,6 +228,17 @@ room:
     expect(
       (screen.getByRole("button", { name: "Run template" }) as HTMLButtonElement).disabled
     ).toBe(true);
+
+    // Retry recovers when preview succeeds
+    vi.mocked(gatewayFetch.gatewayFetch).mockResolvedValueOnce(
+      new Response(JSON.stringify({ skill_plan: [] }), { status: 200 })
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() =>
+      expect(
+        (screen.getByRole("button", { name: "Run template" }) as HTMLButtonElement).disabled
+      ).toBe(false)
+    );
   });
 
   it("shows Trust refusal message for 422 responses", async () => {

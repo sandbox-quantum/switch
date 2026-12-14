@@ -172,6 +172,7 @@ from switch_core.template_runs import (
     LISTEN_TIMEOUT_SECONDS,
     AgentsNotCreated,
     ConnectionPlan,
+    CreatedAgent,
     NewAgentPlan,
     RunUndone,
     TemplateAgents,
@@ -180,12 +181,13 @@ from switch_core.template_runs import (
     room_ids_of,
 )
 from switch_core.template_skills import (
-    TemplateSkillConcurrentImportError,
+    PreparedTemplateSkills,
     TemplateSkillConflictError,
     TemplateSkillMissingError,
     TemplateSkillTrustBlockedError,
     import_and_attach_template_skills,
     parse_template_skill_entries,
+    undo_created_template_skills,
     validate_and_trust_template_skills,
 )
 from switch_core.template_v2 import is_v2_text
@@ -921,22 +923,6 @@ def _refused_run(error: AgentsNotCreated | RunUndone) -> JSONResponse:
     return JSONResponse(status_code=409, content=content)
 
 
-async def _undo_created_agents(
-    protocol: AgentCore, created_agents: list[dict[str, Any]]
-) -> None:
-    """Best-effort delete of agents created in a run whose post-create skill import failed."""
-    for created in created_agents:
-        aid = created.get("agent_id")
-        if not aid:
-            continue
-        try:
-            await protocol.delete_agent(agent_id=str(aid))
-        except Exception:
-            logger.exception(
-                "Could not delete agent %s while undoing failed skill import", aid
-            )
-
-
 @router.post("/from-template", status_code=201, response_model=None)
 async def run_template_with_agents(
     body: TemplateRunBody,
@@ -980,12 +966,12 @@ async def run_template_with_agents(
     await session.commit()
     try:
         # On /from-template, agents and skills come directly from the request body,
-        # so NEVER grant the official-template Trust exemption here.
+        # so NEVER stamp imported skills with body.template_id or grant official exemption.
         prepared = await validate_and_trust_template_skills(
             protocol.session_factory,
             tenant_id=tenant_id,
             owner_id=user.id,
-            template_id=loaded.id if loaded is not None else body.template_id,
+            template_id=None,
             template_slug=effective_template_name,
             plans=plans,
             skill_resolutions=body.skill_resolutions,
@@ -1011,7 +997,7 @@ async def run_template_with_agents(
     ) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
-    result = await _run_as_person(
+    return await _run_as_person(
         rooms_yaml,
         protocol,
         user,
@@ -1021,23 +1007,8 @@ async def run_template_with_agents(
         inputs=body.inputs,
         template_name=body.template_name,
         room_addressing={},
+        prepared_skills=prepared,
     )
-    if isinstance(result, dict):
-        try:
-            await import_and_attach_template_skills(
-                protocol.session_factory,
-                tenant_id=tenant_id,
-                owner_id=user.id,
-                prepared=prepared,
-                created_agents=result.get("created_agents") or [],
-            )
-        except (TemplateSkillConcurrentImportError, SkillAttachConflictError) as exc:
-            await _undo_created_agents(protocol, result.get("created_agents") or [])
-            raise HTTPException(status_code=409, detail=str(exc)) from exc
-        except SkillAttachLimitError as exc:
-            await _undo_created_agents(protocol, result.get("created_agents") or [])
-            raise HTTPException(status_code=422, detail=str(exc)) from exc
-    return result
 
 
 class TemplateDocumentRunBody(BaseModel):
@@ -1192,29 +1163,8 @@ async def run_template_document(
                     inputs=plan.inputs or None,
                     template_name=body.template_name,
                     room_addressing=plan.room_addressing,
+                    prepared_skills=prepared,
                 )
-            if isinstance(result, dict):
-                try:
-                    await import_and_attach_template_skills(
-                        protocol.session_factory,
-                        tenant_id=tenant_id,
-                        owner_id=user.id,
-                        prepared=prepared,
-                        created_agents=result.get("created_agents") or [],
-                    )
-                except (
-                    TemplateSkillConcurrentImportError,
-                    SkillAttachConflictError,
-                ) as exc:
-                    await _undo_created_agents(
-                        protocol, result.get("created_agents") or []
-                    )
-                    raise HTTPException(status_code=409, detail=str(exc)) from exc
-                except SkillAttachLimitError as exc:
-                    await _undo_created_agents(
-                        protocol, result.get("created_agents") or []
-                    )
-                    raise HTTPException(status_code=422, detail=str(exc)) from exc
             if source is not None and isinstance(result, dict):
                 await record_install(
                     protocol.session_factory,
@@ -1269,9 +1219,10 @@ async def _run_as_person(
     inputs: dict[str, Any] | None,
     template_name: str,
     room_addressing: dict[str, list[str]],
+    prepared_skills: PreparedTemplateSkills | None = None,
 ) -> dict[str, Any] | JSONResponse:
-    """Check everything, create the agents, then the rooms, as `user`; undo
-    the agents when the rooms fail."""
+    """Check everything, create the agents, attach skills before they listen,
+    then create the rooms, as `user`; undo agents and newly imported skills on failure."""
     tenant_id = require_tenant_id()
     creator = TemplateAgents(
         protocol=protocol,
@@ -1279,6 +1230,26 @@ async def _run_as_person(
         broker=protocol.service_broker,
         listen_timeout=LISTEN_TIMEOUT_SECONDS,
     )
+    created_skill_ids: list[str] = []
+
+    async def _attach_skills(created_list: list[CreatedAgent]) -> None:
+        if prepared_skills is None:
+            return
+        imported = await import_and_attach_template_skills(
+            protocol.session_factory,
+            tenant_id=tenant_id,
+            owner_id=user.id,
+            prepared=prepared_skills,
+            created_agents=[
+                {"slot": a.slot, "agent_id": a.agent_id} for a in created_list
+            ],
+        )
+        created_skill_ids.extend(
+            item["id"]
+            for item in imported
+            if item.get("status") == "created" and item.get("id")
+        )
+
     try:
         parsed = None
         builtins: dict[str, str] = {}
@@ -1300,7 +1271,12 @@ async def _run_as_person(
         checked = await creator.check(tenant_id, user.id, plans)
         if parsed is not None:
             await rooms_yaml.check_invites(parsed, user_id=user.id, agent_id=None)
-        created = await creator.create(tenant_id, user.id, checked)
+        created = await creator.create(
+            tenant_id,
+            user.id,
+            checked,
+            after_create=_attach_skills if prepared_skills is not None else None,
+        )
         room: ProvisionResult | GroupProvisionResult | None = None
         room_made = opening_rooms_as_made(creator, tenant_id, created, room_addressing)
         if parsed is not None:
@@ -1334,6 +1310,11 @@ async def _run_as_person(
                         room_ids_of(room.model_dump()),
                     )
             except Exception as error:
+                await undo_created_template_skills(
+                    protocol.session_factory,
+                    tenant_id=tenant_id,
+                    created_skill_ids=created_skill_ids,
+                )
                 if not created:
                     raise
                 raise await creator.undone(

@@ -13,6 +13,53 @@ export type TemplateSkillPlanRow = {
   existingSkillId: string | null;
 };
 
+export type TemplateSkillStatusTone = 'success' | 'warning' | 'info' | 'default' | 'error';
+
+export function templateSkillStatusMeta(row: TemplateSkillPlanRow): {
+  label: string;
+  tone: TemplateSkillStatusTone;
+  description: string;
+} {
+  switch (row.status) {
+    case 'new':
+      return {
+        label: 'New',
+        tone: 'success',
+        description: 'Added to your Library from this template.',
+      };
+    case 'clash':
+      return {
+        label: 'Name in use',
+        tone: 'warning',
+        description: 'You already have a different skill with this name.',
+      };
+    case 'reused':
+      return {
+        label: 'Reused',
+        tone: 'info',
+        description: 'Your copy from the last time you used this template.',
+      };
+    case 'from_library':
+      return {
+        label: 'From your Library',
+        tone: 'info',
+        description: 'Your existing Library skill.',
+      };
+    case 'built_in':
+      return {
+        label: 'Built in',
+        tone: 'default',
+        description: "Switch's own skill.",
+      };
+    case 'not_found':
+      return {
+        label: 'Not found',
+        tone: 'error',
+        description: `This template needs a skill called ${row.slug} that you don't have.`,
+      };
+  }
+}
+
 export type TemplateAgentSkillPlan = {
   agentSlot: string;
   agentName: string;
@@ -120,7 +167,11 @@ export function createTemplatesClient(deps: TemplatesClientDeps) {
 
     async previewTemplate(
       templateId: string,
-      body?: { template?: string }
+      body?: {
+        template?: string;
+        inputs?: Record<string, unknown>;
+        filled?: Record<string, string>;
+      }
     ): Promise<TemplatePreviewResult> {
       const res = await deps.call(`/templates/${encodeURIComponent(templateId)}/preview`, {
         method: 'POST',

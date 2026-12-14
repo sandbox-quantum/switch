@@ -19,6 +19,7 @@ from switch_core.template_skills import (
     TemplateSkillMissingError,
     TemplateSkillTrustBlockedError,
     build_template_skill_plan,
+    extract_agent_skills_for_preview,
     extract_agent_skills_from_yaml,
     import_and_attach_template_skills,
     official_templates_with_inline_skills,
@@ -43,12 +44,16 @@ _MACHINE = [
 
 
 class _SecretBlockingTrust:
+    def __init__(self) -> None:
+        self.calls = 0
+
     async def is_active(self, tenant_id: str) -> bool:
         return True
 
     async def check(
         self, *, tenant_id: str, role: str, room_id: str, content: str
     ) -> TrustCheckResult:
+        self.calls += 1
         if "BLOCK_ME" in content:
             return TrustCheckResult(
                 outcome="blocked",
@@ -666,3 +671,203 @@ agent:
             s.slug for s in await _SKILL_STORE.list_for_user(session, alice.id)
         )
         assert all_slugs == ["clash-desc", "clash-desc-adhoc-pack"]
+
+
+async def test_duplicate_skill_in_agent_refused_and_17_skills_skips_trust(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    async with session_factory() as session:
+        alice = await add_user(session, name="alice-dup")
+        await session.commit()
+
+    trust = _SecretBlockingTrust()
+    set_skills_trust_client(trust)
+    try:
+        # 1. Duplicate inline skill on one agent -> 422 before Trust runs
+        dup_plan = plan_template(
+            """
+agent:
+  name: dup-bot
+  provider: claude
+  machine: box-1
+  directory: /tmp/dup
+  instructions: hi
+  skills:
+    - name: same-slug
+      description: First
+      content: "# First\\n"
+    - name: same-slug
+      description: Second
+      content: "# Second\\n"
+""",
+            {},
+            {},
+            builtins={},
+            machines=_MACHINE,
+            providers={"claude"},
+        )
+        with pytest.raises(ValueError, match="duplicate skill"):
+            await validate_and_trust_template_skills(
+                session_factory,
+                tenant_id=require_tenant_id(),
+                owner_id=alice.id,
+                template_id=None,
+                template_slug="dup-pack",
+                plans=dup_plan.new_agents,
+            )
+        assert trust.calls == 0
+
+        # 2. 17 inline skills -> SkillAttachLimitError BEFORE Trust runs (0 Trust calls)
+        skills_yaml = "\n".join(
+            f'    - name: s-{i}\n      description: d\n      content: "# s{i}"'
+            for i in range(17)
+        )
+        plan_17 = plan_template(
+            f"""
+agent:
+  name: over-bot
+  provider: claude
+  machine: box-1
+  directory: /tmp/over
+  instructions: hi
+  skills:
+{skills_yaml}
+""",
+            {},
+            {},
+            builtins={},
+            machines=_MACHINE,
+            providers={"claude"},
+        )
+        with pytest.raises(SkillAttachLimitError, match="at most 16"):
+            await validate_and_trust_template_skills(
+                session_factory,
+                tenant_id=require_tenant_id(),
+                owner_id=alice.id,
+                template_id=None,
+                template_slug="over-pack",
+                plans=plan_17.new_agents,
+            )
+        assert trust.calls == 0
+    finally:
+        set_skills_trust_client(NullTrustClient())
+
+
+def test_extract_agent_skills_for_preview_honours_v2_if_filled_and_raises_on_bad_yaml() -> (
+    None
+):
+    doc = """version: 2
+params:
+  include_b:
+    type: boolean
+    default: false
+resources:
+  slot_a:
+    type: agent
+    name: alpha-bot
+    allow_existing: true
+    instructions: hi
+    skills:
+      - name: alpha-skill
+        description: a
+        content: "# a\\n"
+  slot_b:
+    type: agent
+    if: "{include_b}"
+    name: beta-bot
+    instructions: hi
+    skills:
+      - name: beta-skill
+        description: b
+        content: "# b\\n"
+"""
+    # Default include_b=false -> only alpha-bot (using planner slot `alpha-bot`, NOT `slot_a`)
+    entries = extract_agent_skills_for_preview(doc, inputs={}, filled={})
+    assert [(slot, name) for slot, name, _ in entries] == [("alpha-bot", "alpha-bot")]
+
+    # include_b=true -> both alpha-bot and beta-bot
+    entries_both = extract_agent_skills_for_preview(
+        doc, inputs={"include_b": True}, filled={}
+    )
+    assert [(slot, name) for slot, name, _ in entries_both] == [
+        ("alpha-bot", "alpha-bot"),
+        ("beta-bot", "beta-bot"),
+    ]
+
+    # filled={"slot_a": "existing-alpha"} -> alpha-bot excluded
+    entries_filled = extract_agent_skills_for_preview(
+        doc, inputs={"include_b": True}, filled={"slot_a": "existing-alpha"}
+    )
+    assert [(slot, name) for slot, name, _ in entries_filled] == [
+        ("beta-bot", "beta-bot")
+    ]
+
+    # Invalid YAML -> ValueError (so preview returns 422)
+    with pytest.raises(ValueError, match="could not be parsed"):
+        extract_agent_skills_for_preview("version: 2\nresources: [unclosed")
+
+
+async def test_room_template_version_1_official_update_is_forward_only(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    async with session_factory() as session:
+        alice = await add_user(session, name="alice-fwd")
+        await session.commit()
+
+    doc_v1 = """version: 2
+resources:
+  helper:
+    type: agent
+    name: fwd-bot
+    instructions: hi
+    provider: claude
+    machine: box-1
+    directory: /tmp/fwd
+    skills:
+      - name: fwd-skill
+        title: Fwd v1
+        description: v1
+        content: "# v1\\n"
+"""
+    doc_v2 = doc_v1.replace("v1", "v2")
+    plan = plan_template(
+        doc_v1, {}, {}, builtins={}, machines=_MACHINE, providers={"claude"}
+    )
+    prep = await validate_and_trust_template_skills(
+        session_factory,
+        tenant_id=require_tenant_id(),
+        owner_id=alice.id,
+        template_id="official:fwd-room",
+        template_slug="fwd-room",
+        plans=plan.new_agents,
+        trust_exempt_official=True,
+    )
+    async with session_factory() as session:
+        ag = await _add_agent(session, alice.id, "fwd-bot")
+        await session.commit()
+    await import_and_attach_template_skills(
+        session_factory,
+        tenant_id=require_tenant_id(),
+        owner_id=alice.id,
+        prepared=prep,
+        created_agents=[{"slot": plan.new_agents[0].slot, "agent_id": ag.id}],
+    )
+
+    # Upgrade to v2 (still version=1, as room templates have no version bump)
+    async with session_factory() as session:
+        updated, _, _ = await update_official_template_imported_skills(
+            session, template_id="official:fwd-room", document=doc_v2, template_revision=1
+        )
+        await session.commit()
+        assert updated == 1
+
+    # Older pod restarts with doc_v1 (also version=1) -> MUST NOT revert to v1!
+    async with session_factory() as session:
+        reverted, _, _ = await update_official_template_imported_skills(
+            session, template_id="official:fwd-room", document=doc_v1, template_revision=1
+        )
+        await session.commit()
+        assert reverted == 0
+        sk = await _SKILL_STORE.get_by_owner_slug(session, alice.id, "fwd-skill")
+        assert sk is not None
+        assert sk.title == "Fwd v2"

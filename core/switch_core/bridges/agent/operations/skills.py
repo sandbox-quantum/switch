@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from switch_core.agent_exposure import others_can_address
@@ -477,12 +478,23 @@ async def save_skill(
                 trust_status=trust.status,
                 trust_note=trust.note,
             )
-            saved = await _SKILL_STORE.create_with_files(
-                session,
-                skill_row,
-                content=canonical_content,
-                files=effective_files,
-            )
+            try:
+                saved = await _SKILL_STORE.create_with_files(
+                    session,
+                    skill_row,
+                    content=canonical_content,
+                    files=effective_files,
+                )
+            except IntegrityError as exc:
+                orig = getattr(exc, "orig", None)
+                if (
+                    getattr(orig, "sqlstate", None) == "23505"
+                    or getattr(orig, "pgcode", None) == "23505"
+                ):
+                    raise ValueError(
+                        f"Skill {slug!r} was created concurrently; try again."
+                    ) from exc
+                raise
             created_new = True
 
         await record_audit_event(

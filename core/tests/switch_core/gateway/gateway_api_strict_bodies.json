@@ -235,6 +235,8 @@
       "github_import_enabled"
     ],
     "switch_core.gateway.templates.TemplatePreviewRequest": [
+      "filled",
+      "inputs",
       "template"
     ],
     "switch_core.gateway.workspace_services.SwitchBody": [

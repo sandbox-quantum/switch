@@ -3759,6 +3759,7 @@ export type TemplateRunAgent = {
   directory: string | null;
   addressing: 'owner' | 'owner-agents' | 'anyone';
   connections: { service: string; access: 'read' | 'write' | null; repos: string[] }[];
+  skills?: (string | Record<string, unknown>)[];
 };
 
 /** Why one agent of a run could not be created, with the server's reason code. */
@@ -3810,6 +3811,7 @@ export async function runTemplateWithAgents(
     yamlText: string | null;
     inputs: Record<string, string | number | boolean>;
     templateName: string;
+    skillResolutions?: Record<string, string>;
   }
 ): Promise<TemplateRunResult> {
   return postTemplateRun(server, '/rooms/from-template', {
@@ -3829,10 +3831,14 @@ export async function runTemplateWithAgents(
       directory: a.directory,
       addressing: a.addressing,
       connections: a.connections,
+      ...(a.skills && a.skills.length > 0 ? { skills: a.skills } : {}),
     })),
     yaml: body.yamlText,
     inputs: body.inputs,
     template_name: body.templateName,
+    ...(body.skillResolutions && Object.keys(body.skillResolutions).length > 0
+      ? { skill_resolutions: body.skillResolutions }
+      : {}),
   });
 }
 
@@ -3840,12 +3846,22 @@ export async function runTemplateWithAgents(
 export async function previewTemplateSkills(
   server: SwitchServer,
   templateId: string,
-  template?: string
+  options?: {
+    template?: string;
+    inputs?: Record<string, unknown>;
+    filled?: Record<string, string>;
+  }
 ): Promise<TemplatePreviewResult> {
+  const payload: Record<string, unknown> = {};
+  if (options?.template !== undefined) payload.template = options.template;
+  if (options?.inputs !== undefined) payload.inputs = options.inputs;
+  if (options?.filled !== undefined && Object.keys(options.filled).length > 0) {
+    payload.filled = options.filled;
+  }
   const res = await gatewayFetch(server, `/templates/${encodeURIComponent(templateId)}/preview`, {
     authenticated: true,
     method: 'POST',
-    body: template !== undefined ? { template } : {},
+    body: payload,
   });
   const json = (await res.json()) as {
     skill_plan?: {

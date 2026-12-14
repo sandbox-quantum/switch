@@ -71,7 +71,9 @@ from switch_core.template_installs import (
 )
 from switch_core.template_runs import NewAgentPlan
 from switch_core.template_skills import (
+    is_buddy_template,
     official_templates_with_inline_skills,
+    strip_inline_skills_from_plan,
     update_official_template_imported_skills,
 )
 
@@ -350,6 +352,10 @@ class TemplateUpdates:
                 error,
             )
             return
+        if not is_buddy_template(template.id):
+            plans = {
+                key: strip_inline_skills_from_plan(plan) for key, plan in plans.items()
+            }
         async with tenant_session(self._session_factory, tenant_id) as session:
             resources = await self._store.resources(session, install.id)
         complete = True

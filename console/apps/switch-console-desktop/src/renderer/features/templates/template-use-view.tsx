@@ -987,13 +987,50 @@ const TemplateUsePanel = observer(function TemplateUsePanel() {
         slotProblems.push(`There is no room called ${room} on this server.`);
     }
   });
+  const previewInputs = useMemo(() => {
+    const out: Record<string, string | number | boolean> = {};
+    for (const param of templateParams) {
+      const value = values[param.name];
+      if (isEmpty(value)) continue;
+      out[param.name] = param.type === 'number' ? Number(value) : (value as string | boolean);
+    }
+    return out;
+  }, [templateParams, values]);
+  const previewFilled = useMemo(
+    () =>
+      Object.fromEntries(
+        slots.flatMap((slot, i) => {
+          const setup = setups[i];
+          if (!setup?.on || !setup.existing) return [];
+          const key = slot.entry.key ?? setup.name;
+          return key ? [[key, setup.existing]] : [];
+        })
+      ),
+    [slots, setups]
+  );
   const templateSkillsPreview = useQuery({
-    queryKey: ['template-skills-preview', workspaceId, params.templateId, loaded?.yamlText ?? null],
+    queryKey: [
+      'template-skills-preview',
+      workspaceId,
+      params.templateId,
+      loaded?.yamlText ?? null,
+      loaded?.instructions ?? null,
+      previewInputs,
+      previewFilled,
+    ],
     queryFn: async () => {
-      if (!workspaceId || !params.templateId) return { skillPlan: [] };
+      if (!workspaceId || !params.templateId || !loaded) return { skillPlan: [] };
+      const template = loaded.instructions
+        ? await rpc.agentTemplates.compose({
+            yamlText: loaded.yamlText,
+            instructions: loaded.instructions,
+          })
+        : loaded.yamlText;
       return rpc.workspaces.previewTemplateSkills(workspaceId, {
         templateId: params.templateId,
-        template: loaded?.yamlText,
+        template,
+        inputs: previewInputs,
+        filled: previewFilled,
       });
     },
     enabled: Boolean(templateSkillsSupported && workspaceId && params.templateId && loaded),
@@ -1007,14 +1044,14 @@ const TemplateUsePanel = observer(function TemplateUsePanel() {
     const out: typeof rawSkillPlan = [];
     for (const group of rawSkillPlan) {
       const idx = slots.findIndex(
-        (s) =>
+        (s, i) =>
+          setups[i]?.name === group.agentSlot ||
           s.entry.key === group.agentSlot ||
           s.entry.name === group.agentSlot ||
           s.entry.name === group.agentName
       );
       if (idx !== -1) {
         const setup = setups[idx];
-        // Hide panels for disabled (if: false) or stand-in (existing agent) slots.
         if (!setup || !setup.on || setup.existing !== null) continue;
         const resolvedName =
           setup.displayName || setup.name || interpolate(group.agentName, values);
@@ -1026,8 +1063,12 @@ const TemplateUsePanel = observer(function TemplateUsePanel() {
     return out;
   }, [rawSkillPlan, slots, setups, values]);
 
-  if (templateSkillsSupported && params.templateId && loaded && templateSkillsPreview.isLoading) {
-    slotProblems.push('Checking template skills…');
+  if (templateSkillsSupported && params.templateId && loaded) {
+    if (templateSkillsPreview.isLoading) {
+      slotProblems.push('Checking template skills…');
+    } else if (templateSkillsPreview.isError) {
+      slotProblems.push('Could not check template skills.');
+    }
   }
   for (const group of visibleSkillPlan) {
     for (const row of group.skills) {
@@ -1233,6 +1274,9 @@ const TemplateUsePanel = observer(function TemplateUsePanel() {
         yamlText: room?.coreYaml ?? null,
         inputs: room?.inputs ?? {},
         templateName: loaded.name,
+        ...(templateSkillsSupported && Object.keys(effectiveSkillResolutions).length > 0
+          ? { skillResolutions: effectiveSkillResolutions }
+          : {}),
         entryPoint: 'template',
       });
     } catch (e) {
@@ -2325,9 +2369,19 @@ const TemplateUsePanel = observer(function TemplateUsePanel() {
                 </div>
                 {templateSkillsSupported && templateSkillsPreview.isError && (
                   <Alert variant="destructive">
-                    <AlertDescription>
-                      Could not check template skills:{' '}
-                      {failureText(templateSkillsPreview.error, 'Preview request failed.')}
+                    <AlertDescription className="flex items-center justify-between gap-3">
+                      <span>
+                        Could not check template skills:{' '}
+                        {failureText(templateSkillsPreview.error, 'Preview request failed.')}
+                      </span>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        onClick={() => void templateSkillsPreview.refetch()}
+                      >
+                        Retry
+                      </Button>
                     </AlertDescription>
                   </Alert>
                 )}

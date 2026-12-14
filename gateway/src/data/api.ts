@@ -3701,7 +3701,6 @@ export interface SkillSummary {
   saved_by_agent_id?: string | null;
   saved_by_agent_name?: string | null;
   template_id?: string | null;
-  template_update_available?: boolean;
   created_at: string;
   updated_at: string;
 }

@@ -805,11 +805,16 @@ class TemplateAgents:
         )
 
     async def create(
-        self, tenant_id: str, owner_id: str, checked: Sequence[CheckedAgent]
+        self,
+        tenant_id: str,
+        owner_id: str,
+        checked: Sequence[CheckedAgent],
+        *,
+        after_create: Callable[[list[CreatedAgent]], Awaitable[None]] | None = None,
     ) -> list[CreatedAgent]:
         """Create the checked agents with their addressing and connections.
-        When one fails, the ones already created are deleted again and the
-        failure is raised as `RunUndone`."""
+        When one fails (or `after_create` fails), the ones already created are
+        deleted again and the failure is raised as `RunUndone`."""
         if not checked:
             return []
         assert self._management is not None
@@ -840,6 +845,13 @@ class TemplateAgents:
             except Exception as error:
                 raise await self.undone(
                     created, f"creating {plan.name} failed: {_reason(error)}"
+                ) from error
+        if after_create is not None:
+            try:
+                await after_create(created)
+            except Exception as error:
+                raise await self.undone(
+                    created, f"attaching skills failed: {_reason(error)}"
                 ) from error
         return await self._listening(tenant_id, created)
 

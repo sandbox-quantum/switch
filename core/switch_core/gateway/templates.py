@@ -79,10 +79,12 @@ from switch_core.telemetry import emit_safely
 from switch_core.telemetry.ages import age_days
 from switch_core.telemetry.snapshot import normalise_template_kind
 from switch_core.telemetry.templates import template_of_run
+from switch_core.template_installs import vouched_source
 from switch_core.template_lint import lint_template
 from switch_core.template_skills import (
+    SkillPlanStatus,
     build_template_skill_plan,
-    extract_agent_skills_from_yaml,
+    extract_agent_skills_for_preview,
 )
 
 router = APIRouter()
@@ -587,14 +589,29 @@ async def get_template_content(
 
 
 class TemplatePreviewRequest(BaseModel):
-    """Optional template document override for previewing a template's skill plan."""
+    """Optional template document, inputs, and filled slots for previewing a template's skill plan."""
 
     model_config = ConfigDict(extra="forbid")
     template: str | None = None
+    inputs: dict[str, Any] | None = None
+    filled: dict[str, str] = Field(default_factory=dict)
+
+
+class SkillPlanRowResponse(BaseModel):
+    slug: str
+    status: SkillPlanStatus
+    suggested_slug: str | None = None
+    existing_skill_id: str | None = None
+
+
+class AgentSkillPlanResponse(BaseModel):
+    agent_slot: str
+    agent_name: str
+    skills: list[SkillPlanRowResponse] = Field(default_factory=list)
 
 
 class TemplatePreviewResponse(BaseModel):
-    skill_plan: list[dict[str, Any]] = Field(default_factory=list)
+    skill_plan: list[AgentSkillPlanResponse] = Field(default_factory=list)
 
 
 @router.post("/templates/{template_id}/preview", response_model=TemplatePreviewResponse)
@@ -615,17 +632,43 @@ async def preview_template(
             "read", session, template_store, template_id, user, is_admin
         )
     document = body.template if body is not None and body.template else template.content
-    agent_skills = extract_agent_skills_from_yaml(document)
+    source = vouched_source(document, template)
+    effective_template_id = None if source is None else source.template_id
+    try:
+        agent_skills = extract_agent_skills_for_preview(
+            document,
+            inputs=body.inputs if body is not None else None,
+            filled=body.filled if body is not None else None,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     if not agent_skills:
         return TemplatePreviewResponse(skill_plan=[])
     plans = await build_template_skill_plan(
         session,
         owner_id=user.id,
-        template_id=template.id,
+        template_id=effective_template_id,
         template_slug=template.name,
         agent_skills=agent_skills,
     )
-    return TemplatePreviewResponse(skill_plan=[p.as_dict() for p in plans])
+    return TemplatePreviewResponse(
+        skill_plan=[
+            AgentSkillPlanResponse(
+                agent_slot=p.agent_slot,
+                agent_name=p.agent_name,
+                skills=[
+                    SkillPlanRowResponse(
+                        slug=row.slug,
+                        status=row.status,
+                        suggested_slug=row.suggested_slug,
+                        existing_skill_id=row.existing_skill_id,
+                    )
+                    for row in p.skills
+                ],
+            )
+            for p in plans
+        ]
+    )
 
 
 @router.post("/templates/{template_id}/runs", status_code=201)

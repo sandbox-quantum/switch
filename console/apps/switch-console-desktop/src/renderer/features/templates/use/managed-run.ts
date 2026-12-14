@@ -176,6 +176,7 @@ export function runAgent(params: {
     directory: directory === `${AGENTS_DIR}/${name}` ? null : directory,
     addressing: consoleAddressing(entry),
     connections: connectionsFor(entry, values),
+    ...(entry.skills && entry.skills.length > 0 ? { skills: entry.skills } : {}),
   };
 }
 
