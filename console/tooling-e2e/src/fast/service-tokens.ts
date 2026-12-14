@@ -44,8 +44,14 @@ export const serviceTokenAccess: FastScenario = {
     owner: 'platform',
     requires: [],
   },
-  async run({ fixtures, switchClient }) {
-    const target = await fixtures.agent('tok-target');
+  async run({ fixtures, names, switchClient }) {
+    const target = await switchClient.registerAgentAsUser({
+      name: names.name('tok-target'),
+      description: `Switch end-to-end harness service-token target (run ${names.runId}).`,
+    });
+    fixtures.defer(`the service-token target agent ${target.name}`, () =>
+      switchClient.deleteAgentByName(target.name)
+    );
     const bystander = await fixtures.agent('tok-other');
 
     // Ungranted agent lists no grants.
