@@ -1006,6 +1006,31 @@ class PlatformAdapter(ABC):
     #: the channel instead and logs a warning saying so.
     private_notice_delivery: ClassVar[PrivateNoticeDelivery] = "in_channel"
 
+    #: Whether a new channel becomes a room only through a linked workspace
+    #: member. On a platform where anyone can add the bot to a group or message
+    #: its number (Signal), a stranger's activity must not make rooms: core
+    #: makes a room for a new channel only when the person whose message,
+    #: command, join or add it was is a verified linked member, and the
+    #: adapter asks `is_linked_member` before accepting an invite it would
+    #: otherwise decline.
+    rooms_only_for_linked_members: ClassVar[bool] = False
+
+    #: How often, at most, one stranger gets the lobby notice in a buddy-chat
+    #: DM. Per sender.
+    lobby_notice_every_seconds: ClassVar[float] = 600.0
+
+    #: How many lobby notices this bridge sends strangers in a day, across all
+    #: of them, or None for no cap. On a platform that scores a number for
+    #: messaging new contacts (Signal), every greeting costs.
+    lobby_notices_per_day: ClassVar[int | None] = None
+
+    #: Whether the adapter keeps state of its own between runs (a stream
+    #: position, say) in the bridge's `adapter_state`, which is not part of
+    #: the connection config an admin edits. The lifecycle hands it the stored
+    #: value (`set_adapter_state`) and a way to save it
+    #: (`set_adapter_state_persister`) before `start`.
+    persists_adapter_state: ClassVar[bool] = False
+
     def __init__(self) -> None:
         # Whether this process holds the bridge: see
         # `keeps_quiet_unless_listening`. Set by the lifecycle before `start`.
@@ -1100,6 +1125,13 @@ class PlatformAdapter(ABC):
         self._relay_to_holder: Callable[[dict[str, str]], None] | None = None
         # Set by the lifecycle (`set_hold_check`).
         self._holds: Callable[[], bool] | None = None
+        # Set by the core (`set_linked_member_check`).
+        self._linked_member_check: Callable[[str], Awaitable[bool]] | None = None
+        # Set by the lifecycle (`set_adapter_state`, `set_adapter_state_persister`).
+        self._adapter_state: dict[str, object] = {}
+        self._persist_adapter_state: (
+            Callable[[dict[str, object]], Awaitable[None]] | None
+        ) = None
         # Set by the lifecycle (`set_gateway_public_url`).
         self._gateway_public_url: str | None = None
         # Set by the lifecycle (`set_dashboard_base_url`).
@@ -1138,6 +1170,52 @@ class PlatformAdapter(ABC):
         if self._holds is None:
             raise RuntimeError("set_hold_check was not called before start")
         return self._holds()
+
+    def set_linked_member_check(self, check: Callable[[str], Awaitable[bool]]) -> None:
+        """How the adapter asks whether a platform account belongs to a
+        verified linked member of this bridge's workspace
+        (`rooms_only_for_linked_members`). Set by the core before `start`."""
+        self._linked_member_check = check
+
+    async def is_linked_member(self, external_user_id: str) -> bool:
+        """Whether `external_user_id` is a verified linked member of this
+        bridge's workspace (`set_linked_member_check`)."""
+        if self._linked_member_check is None:
+            raise RuntimeError("set_linked_member_check was not called before start")
+        return await self._linked_member_check(external_user_id)
+
+    async def may_greet(self, external_user_id: str) -> bool:
+        """Whether a stranger writing in a buddy-chat DM may get the lobby
+        notice at all. True by default; a platform overrides it to spare
+        people the account already knows (Signal's synced contacts), who are
+        the account owner's own acquaintances rather than strangers."""
+        return True
+
+    def set_adapter_state(self, state: Mapping[str, object] | None) -> None:
+        """The adapter's own stored state (`persists_adapter_state`), as last
+        saved. Before `start`."""
+        self._adapter_state = dict(state or {})
+
+    @property
+    def adapter_state(self) -> Mapping[str, object]:
+        return self._adapter_state
+
+    def set_adapter_state_persister(
+        self, persist: Callable[[dict[str, object]], Awaitable[None]]
+    ) -> None:
+        """How the adapter saves its own state. The persister writes only
+        while this process still holds the bridge, and raises when it cannot.
+        Before `start`."""
+        self._persist_adapter_state = persist
+
+    async def save_adapter_state(self, state: Mapping[str, object]) -> None:
+        """Replace the adapter's stored state (`set_adapter_state_persister`)."""
+        if self._persist_adapter_state is None:
+            raise RuntimeError(
+                "set_adapter_state_persister was not called before start"
+            )
+        self._adapter_state = dict(state)
+        await self._persist_adapter_state(dict(state))
 
     def set_holder_relay(self, relay: Callable[[dict[str, str]], None]) -> None:
         """How a quiet copy hands the process holding the bridge a piece of
