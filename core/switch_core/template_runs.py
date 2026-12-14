@@ -55,7 +55,6 @@ from switch_core.db.models import (
     TemplateInstallResource,
 )
 from switch_core.db.session_scope import tenant_session
-from switch_core.management.errors import ManagementError
 from switch_core.room_service import FIXED_MEMBERSHIP
 from switch_core.telemetry.buddies import BUDDY_KEY, BUDDY_TEMPLATE_ID, PersonsBuddy
 from switch_core.template_skills import TemplateSkillSpec
@@ -1098,9 +1097,14 @@ async def undo_template_run(
 
 
 def _reason(error: Exception) -> str:
-    if isinstance(error, (ServiceError, ManagementError)):
+    if isinstance(error, ServiceError):
         return error.message.rstrip(".")
     if isinstance(error, (AgentManagementRefused, ValueError)):
         return (str(error) or type(error).__name__).rstrip(".")
+    msg = getattr(error, "message", None)
+    if isinstance(msg, str) and type(error).__module__.startswith(
+        "switch_core.management."
+    ):
+        return msg.rstrip(".")
     logger.warning("Template run step failed: %s", error, exc_info=True)
     return "an unexpected error occurred"
