@@ -269,6 +269,7 @@ export const READ_ONLY_SWITCH_TOOLS = new Set([
   'list_roles',
   'list_room_groups',
   'list_rooms',
+  'list_skills',
   'list_templates',
   'load_internal_documents',
   'read_context',
