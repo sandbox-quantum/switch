@@ -24,6 +24,7 @@ import type {
   UserInputAnswers,
   UserInputQuestion,
 } from '../events';
+import { noAskSkillsDir } from '../host/managed-skills';
 import {
   loginCommandOf,
   readiness,
@@ -187,7 +188,7 @@ interface State {
   /** Whether someone cancelled or declined one of this turn's approval requests. */
   refusedRequest: boolean;
   context: string;
-  /** The session's skills folder, symbolic links resolved (`skillsDir`), or null for none. */
+  /** The session's skills folder (`noAskSkillsDir`), or null for none. */
   skillsDir: string | null;
   runtimeMode: ProviderSessionStartInput['runtimeMode'];
   mcpNames: Set<string>;
@@ -325,7 +326,7 @@ export class AcpAdapter implements ProviderAdapter {
     if (this.hasSession(input.sessionId))
       throw new ProviderSessionError(hooks.provider, input.sessionId, 'session already started');
     const cwd = await realpath(input.cwd);
-    const skillsDir = input.skillsDir ? await realpath(input.skillsDir).catch(() => null) : null;
+    const skillsDir = await noAskSkillsDir(input.skillsDir);
     const prefix = hooks.nativeSessionIdPrefix;
     if (input.resume && prefix && !input.resume.nativeSessionId.startsWith(prefix.prefix))
       throw new ProviderConversationUnavailableError(

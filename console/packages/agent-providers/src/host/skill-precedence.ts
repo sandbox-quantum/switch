@@ -1,0 +1,145 @@
+import { stat } from 'node:fs/promises';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+import { codexSourceHome } from '../codex/home';
+import { RESERVED_SKILL_NAMES, type ManagedSkill } from './managed-skills';
+
+/**
+ * Where a provider finds skills of its own that can share a name with a
+ * Switch skill. `repo` are folders in the session's working directory, read
+ * as they are; `home` are the person's own, each `hidden` where the session's
+ * home leaves out an entry Switch writes a skill of the same name for (Codex's
+ * and OpenCode's own skills folders, linked in one entry at a time), so the
+ * agent never sees theirs.
+ */
+export interface SkillFolders {
+  repo: string[];
+  home: Array<{ dir: string; hidden: boolean }>;
+}
+
+/**
+ * The skill folders `provider` reads besides Switch's, for the session started
+ * in `cwd`. Only that folder is looked at, not its parents or a repository the
+ * agent moves into later.
+ */
+export function skillFolders(
+  provider: string,
+  cwd: string,
+  env: Readonly<Record<string, string | undefined>>
+): SkillFolders {
+  const home = env.HOME || homedir();
+  const agents = join(home, '.agents', 'skills');
+  const repo = (...dirs: string[]) => dirs.map((dir) => join(cwd, dir, 'skills'));
+  switch (provider) {
+    case 'claude':
+      return {
+        repo: repo('.claude'),
+        home: [{ dir: join(home, '.claude', 'skills'), hidden: false }],
+      };
+    case 'codex':
+      return {
+        repo: repo('.agents', '.codex'),
+        home: [
+          { dir: join(codexSourceHome(env), 'skills'), hidden: true },
+          { dir: agents, hidden: false },
+        ],
+      };
+    case 'opencode': {
+      const config = join(env.XDG_CONFIG_HOME || join(home, '.config'), 'opencode', 'skills');
+      return {
+        repo: [...repo('.opencode', '.claude', '.agents'), join(cwd, '.opencode', 'skill')],
+        home: [
+          { dir: config, hidden: true },
+          // OpenCode lists Switch's copy in place of one of these.
+          { dir: agents, hidden: true },
+          { dir: join(home, '.claude', 'skills'), hidden: false },
+        ],
+      };
+    }
+    default:
+      return { repo: repo('.agents'), home: [{ dir: agents, hidden: false }] };
+  }
+}
+
+/** A Switch skill that shares its name with one in `path`, a skill folder of the person's. */
+export interface SkillClash {
+  name: string;
+  path: string;
+}
+
+export interface SkillPrecedence {
+  /** The Switch skills to write: all but those the repository has its own of. */
+  skills: ManagedSkill[];
+  /** Switch skills left out because the repository has a skill of that name. */
+  repo: SkillClash[];
+  /** Switch skills written although the person's home has one of that name, which the agent may still see. */
+  home: SkillClash[];
+}
+
+async function hasSkill(dir: string, name: string): Promise<boolean> {
+  return stat(join(dir, name, 'SKILL.md')).then(
+    (found) => found.isFile(),
+    () => false
+  );
+}
+
+/**
+ * One rule for every provider, highest first: a skill in the session's
+ * repository, then the Switch skill, then one in the person's home folders.
+ * Nothing in the person's folders is changed; each clash is logged by name.
+ */
+export async function applySkillPrecedence(
+  skills: readonly ManagedSkill[],
+  folders: SkillFolders,
+  log: (message: string) => void = console.warn
+): Promise<SkillPrecedence> {
+  const result: SkillPrecedence = { skills: [], repo: [], home: [] };
+  for (const skill of skills) {
+    if (RESERVED_SKILL_NAMES.has(skill.name)) {
+      result.skills.push(skill);
+      continue;
+    }
+    let inRepo: string | undefined;
+    for (const dir of folders.repo)
+      if (await hasSkill(dir, skill.name)) {
+        inRepo = dir;
+        break;
+      }
+    if (inRepo !== undefined) {
+      result.repo.push({ name: skill.name, path: join(inRepo, skill.name, 'SKILL.md') });
+      log(
+        `The repository has its own skill named ${JSON.stringify(skill.name)}, so the Switch skill with that name is left out.`
+      );
+      continue;
+    }
+    result.skills.push(skill);
+    for (const { dir, hidden } of folders.home)
+      if (await hasSkill(dir, skill.name)) {
+        log(
+          `The person has their own skill named ${JSON.stringify(skill.name)}; the Switch skill with that name is used.`
+        );
+        if (!hidden)
+          result.home.push({ name: skill.name, path: join(dir, skill.name, 'SKILL.md') });
+        break;
+      }
+  }
+  return result;
+}
+
+/** What the agent is told about the clashes, or null for none. `skillName` is how the agent knows a Switch skill by name. */
+export function skillPrecedenceContext(
+  precedence: SkillPrecedence,
+  skillName: (name: string) => string = (name) => name
+): string | null {
+  const lines = [
+    ...precedence.repo.map(
+      ({ name, path }) =>
+        `- This repository has its own skill ${name} (\`${path}\`), so the Switch skill ${name} isn't loaded. Use the repository's.`
+    ),
+    ...precedence.home.map(
+      ({ name, path }) =>
+        `- Your own skill ${name} (\`${path}\`) has the same name as the Switch skill ${skillName(name)}. Use the Switch one.`
+    ),
+  ];
+  return lines.length ? ['## Skills with the same name', '', ...lines].join('\n') : null;
+}

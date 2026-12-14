@@ -98,7 +98,8 @@ const MANAGED_SKILLS_MARKER = '.switch-managed-skills.json';
  * Link the host's Codex skills into `home/skills` and install Switch-managed
  * skills beside them without touching the user's `~/.codex/skills`. Previously
  * Switch-managed skills are pruned before re-linking user skills so removals
- * take effect and a user's own local skill always wins on a name clash.
+ * take effect. A Switch skill comes before the person's own of the same name
+ * (`applySkillPrecedence`), so theirs is not linked in.
  */
 async function syncCodexManagedSkills(
   home: string,
@@ -122,7 +123,12 @@ async function syncCodexManagedSkills(
       // Ignore corrupt marker; re-written below.
     }
   }
-  await linkSkills(join(sourceHome, 'skills'), skillsDir);
+  const writing = new Set(
+    skills
+      .filter((skill) => SKILL_NAME_RE.test(skill.name) && !RESERVED_SKILL_NAMES.has(skill.name))
+      .map((skill) => skill.name)
+  );
+  await linkSkills(join(sourceHome, 'skills'), skillsDir, writing);
   if (skills.length === 0) {
     await rm(markerPath, { force: true });
     return;
@@ -132,14 +138,9 @@ async function syncCodexManagedSkills(
   for (const skill of skills) {
     if (!SKILL_NAME_RE.test(skill.name) || RESERVED_SKILL_NAMES.has(skill.name)) continue;
     const target = join(skillsDir, skill.name);
-    // Local user skill wins on name clash: follow symlinks so a dangling link
-    // from a deleted local skill is cleaned up rather than shadowing forever.
-    const exists = await stat(target).then(
-      () => true,
-      () => false
-    );
-    if (exists) continue;
-    await rm(target, { recursive: true, force: true }).catch(() => undefined);
+    // A link to the person's own skill an earlier session left here is
+    // removed, never followed.
+    await rm(target, { recursive: true, force: true });
     await writeSkillBundle(target, skill);
     installed.push(skill.name);
   }

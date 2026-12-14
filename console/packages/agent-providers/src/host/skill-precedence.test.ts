@@ -1,0 +1,80 @@
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, expect, it } from 'vitest';
+import { applySkillPrecedence, skillFolders, skillPrecedenceContext } from './skill-precedence';
+
+const roots: string[] = [];
+afterEach(async () => {
+  for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true });
+});
+
+async function skill(dir: string, name: string): Promise<void> {
+  await mkdir(join(dir, name), { recursive: true });
+  await writeFile(join(dir, name, 'SKILL.md'), `# ${name}`);
+}
+
+it('puts a repository skill first, then the Switch skill, then one in the home folders, for every provider', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'skill-precedence-'));
+  roots.push(root);
+  const cwd = join(root, 'repo');
+  const env = { HOME: join(root, 'home'), XDG_CONFIG_HOME: join(root, 'home', '.config') };
+  // Where each provider's repository and home skills are, as `skillFolders` gives them.
+  const cases: Array<[string, string, string, boolean]> = [
+    ['claude', '.claude/skills', '.claude/skills', true],
+    ['codex', '.agents/skills', '.agents/skills', true],
+    ['codex', '.codex/skills', '.codex/skills', false],
+    ['opencode', '.opencode/skills', '.config/opencode/skills', false],
+    ['opencode', '.agents/skills', '.claude/skills', true],
+    ['cursor', '.agents/skills', '.agents/skills', true],
+  ];
+  for (const [provider, repoDir, homeDir, homeShown] of cases) {
+    await rm(root, { recursive: true, force: true });
+    await skill(join(cwd, repoDir), 'in-repo');
+    await skill(join(env.HOME, homeDir), 'in-home');
+    const logged: string[] = [];
+    const precedence = await applySkillPrecedence(
+      [
+        { name: 'in-repo', content: 'Switch' },
+        { name: 'in-home', content: 'Switch' },
+        { name: 'only-switch', content: 'Switch' },
+        { name: 'switch', content: 'Switch' },
+      ],
+      skillFolders(provider, cwd, { ...env, CODEX_HOME: join(env.HOME, '.codex') }),
+      (message) => logged.push(message)
+    );
+    const label = `${provider} ${repoDir} ${homeDir}`;
+    expect(
+      precedence.skills.map((s) => s.name),
+      label
+    ).toEqual(['in-home', 'only-switch', 'switch']);
+    expect(precedence.repo, label).toEqual([
+      { name: 'in-repo', path: join(cwd, repoDir, 'in-repo', 'SKILL.md') },
+    ]);
+    expect(precedence.home, label).toEqual(
+      homeShown ? [{ name: 'in-home', path: join(env.HOME, homeDir, 'in-home', 'SKILL.md') }] : []
+    );
+    expect(logged, label).toHaveLength(2);
+  }
+});
+
+it('tells the agent which skill to use, by the name it knows the Switch skill by', () => {
+  expect(
+    skillPrecedenceContext(
+      {
+        skills: [],
+        repo: [{ name: 'deploy', path: '/repo/.claude/skills/deploy/SKILL.md' }],
+        home: [{ name: 'notes', path: '/home/a/.claude/skills/notes/SKILL.md' }],
+      },
+      (name) => `switch-skills:${name}`
+    )
+  ).toBe(
+    [
+      '## Skills with the same name',
+      '',
+      "- This repository has its own skill deploy (`/repo/.claude/skills/deploy/SKILL.md`), so the Switch skill deploy isn't loaded. Use the repository's.",
+      '- Your own skill notes (`/home/a/.claude/skills/notes/SKILL.md`) has the same name as the Switch skill switch-skills:notes. Use the Switch one.',
+    ].join('\n')
+  );
+  expect(skillPrecedenceContext({ skills: [], repo: [], home: [] })).toBeNull();
+});

@@ -27,6 +27,7 @@ import {
   machineGitHubHelpers,
   writeGitHubWrapper,
 } from './service-github';
+import { applySkillPrecedence, skillFolders, skillPrecedenceContext } from './skill-precedence';
 
 /**
  * What an agent's definition makes of a session in one room where the agent
@@ -205,12 +206,6 @@ export async function prepareSharedConfig(
     const execution = config.execution;
     const agentSkills = execution.skills ?? [];
     const provider = config.start.provider;
-    // Every provider gets the skills of the agent's grants as files, beside
-    // its own (`sessionSkills`); OpenCode takes them through its adapter
-    // (`adapterFor`). Read from the grants rather than saved with the session,
-    // so a resume takes the grants as they are then.
-    const skills =
-      provider === 'opencode' ? [] : sessionSkills(agentSkills, grantedSkills(services.grants));
     if (execution.agentDefinition) {
       try {
         if (!(await stat(join(input.cwd, execution.agentDefinition.path))).isFile())
@@ -230,6 +225,19 @@ export async function prepareSharedConfig(
       execution.inheritEnv
     );
     input.env = { ...inherited, ...input.env };
+    // Every provider gets the skills of the agent's grants as files, beside
+    // its own (`sessionSkills`), read from the grants rather than saved with
+    // the session, so a resume takes the grants as they are then. A skill the
+    // repository has its own of is left out (`applySkillPrecedence`). OpenCode
+    // takes its skills through its adapter (`adapterFor`), which applies the
+    // same rule as it writes them; here they are only for what the agent is
+    // told about clashes.
+    const precedence = await applySkillPrecedence(
+      sessionSkills(agentSkills, grantedSkills(services.grants)),
+      skillFolders(provider, input.cwd, input.env),
+      provider === 'opencode' ? () => undefined : undefined
+    );
+    const skills = provider === 'opencode' ? [] : precedence.skills;
     if (config.start.provider === 'codex') {
       const sourceHome = codexSourceHome(input.env);
       const prepared = await prepareCodexSessionHome({
@@ -264,9 +272,14 @@ export async function prepareSharedConfig(
         fallbackSkillsContext = buildFallbackSkillsContext(prepared.written);
       }
     }
+    const clashes = skillPrecedenceContext(
+      precedence,
+      provider === 'claude' ? (name) => `switch-skills:${name}` : undefined
+    );
     input.systemContext = [
       execution.context,
       ...(fallbackSkillsContext ? [fallbackSkillsContext] : []),
+      ...(clashes ? [clashes] : []),
       ...(services.unavailable ? [servicesUnavailableNotice(services.unavailable)] : []),
     ]
       .filter(Boolean)

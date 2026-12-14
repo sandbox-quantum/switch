@@ -565,6 +565,29 @@ describe('the skills of the agent’s service grants', () => {
     }
   });
 
+  it('leave out a skill the repository has its own of, and tell the agent', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'shared-config-test-'));
+    try {
+      await mkdir(join(root, '.claude', 'skills', 'github'), { recursive: true });
+      await writeFile(join(root, '.claude', 'skills', 'github', 'SKILL.md'), '# Ours');
+      const claude = await prepareSharedConfig(
+        root,
+        await configFor(root, 'claude'),
+        runtime,
+        { grants: [GITHUB_GRANT], unavailable: null },
+        null,
+        {},
+        NO_REDACTIONS
+      );
+      expect(claude.input.pluginDirs).toBeUndefined();
+      expect(claude.input.systemContext).toContain(
+        `This repository has its own skill github (\`${join(root, '.claude', 'skills', 'github', 'SKILL.md')}\`), so the Switch skill github isn't loaded.`
+      );
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it('give the CLI each granted vendor’s server under its own name, beside Switch’s', async () => {
     const root = await mkdtemp(join(tmpdir(), 'shared-config-test-'));
     const vendor = {

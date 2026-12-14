@@ -26,6 +26,7 @@ import type {
   TurnOutcome,
 } from '../events';
 import { withinDirectory } from '../host/device-policy';
+import { noAskSkillsDir } from '../host/managed-skills';
 import { mcpApprovalContent, toolInputDetail } from '../mcp-approval';
 import { noopLogger, type ProviderLogger } from '../transport/stdio-json-rpc';
 import { mergeUsage } from '../usage';
@@ -172,7 +173,7 @@ interface State {
   cwd: string;
   /** Where an attachment may be read from, symbolic links resolved: the working directory and the host's staging directory. */
   attachmentRoots: string[];
-  /** The session's skills folder, symbolic links resolved, which Pi reads without asking (`skillsDir`). */
+  /** The session's skills folder, which Pi reads without asking (`noAskSkillsDir`), or null for none. */
   skillsDir: string | null;
   /** The variables naming the home and application data folders, which `pathScope` reads. */
   pathEnv: Record<string, string>;
@@ -315,7 +316,7 @@ export class PiAdapter implements ProviderAdapter {
     const attachmentRoots = [cwd];
     if (input.attachmentRoot)
       attachmentRoots.push(await realpathOfNearest(resolve(input.attachmentRoot)));
-    const skillsDir = input.skillsDir ? await realpathOfNearest(resolve(input.skillsDir)) : null;
+    const skillsDir = await noAskSkillsDir(input.skillsDir);
     let mcpServers: ReturnType<typeof piMcpServers>;
     try {
       mcpServers = piMcpServers(input.mcpServers);

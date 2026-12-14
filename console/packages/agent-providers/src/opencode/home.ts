@@ -4,6 +4,7 @@ import { isAbsolute, join, resolve } from 'node:path';
 import { parse, type ParseError } from 'jsonc-parser/lib/esm/main.js';
 import { writeSkillBundle } from '../host/managed-skills';
 import { linkHomeAsset, linkSkills, optionalText } from '../host/provider-home';
+import { applySkillPrecedence, skillFolders } from '../host/skill-precedence';
 import type { OpencodeConfigFile, OpencodePermissionRule } from './config';
 import type { OpencodeSkill } from './server';
 
@@ -25,9 +26,12 @@ export function managedSkillsPermissionRules(configHome: string): OpencodePermis
 
 export async function prepareOpencodeHome(
   config: OpencodeConfigFile,
-  skills: OpencodeSkill[],
-  env: Record<string, string>
+  sessionSkills: OpencodeSkill[],
+  env: Record<string, string>,
+  cwd: string
 ): Promise<string> {
+  // A skill the repository has its own of is left out (`applySkillPrecedence`).
+  const { skills } = await applySkillPrecedence(sessionSkills, skillFolders('opencode', cwd, env));
   const source = join(env.XDG_CONFIG_HOME || join(env.HOME || homedir(), '.config'), 'opencode');
   let inherited: Record<string, unknown> = {};
   for (const filename of ['config.json', 'opencode.json', 'opencode.jsonc']) {
@@ -72,7 +76,11 @@ export async function prepareOpencodeHome(
     for (const name of ['agents', 'commands', 'plugins'])
       await linkHomeAsset(join(source, name), join(target, name));
     await mkdir(join(target, 'skills'));
-    await linkSkills(join(source, 'skills'), join(target, 'skills'));
+    await linkSkills(
+      join(source, 'skills'),
+      join(target, 'skills'),
+      new Set(skills.map((skill) => skill.name))
+    );
     // Managed skills use a separate search directory so user files are never overwritten.
     const nativeSkills = object(inherited.skills);
     const paths = nativeSkills.paths ?? [];

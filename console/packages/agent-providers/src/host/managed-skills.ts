@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { chmod, lstat, mkdir, readdir, rm, writeFile } from 'node:fs/promises';
+import { chmod, lstat, mkdir, readdir, realpath, rm, writeFile } from 'node:fs/promises';
 import { dirname, isAbsolute, join, posix } from 'node:path';
 import { z } from 'zod';
 import { dirMode, fileMode } from './host-permissions';
@@ -104,30 +104,57 @@ export async function writeSkillBundle(dir: string, skill: ManagedSkill): Promis
 }
 
 /**
- * Removes whatever is at `path` unless it is a real directory: a symbolic
- * link (which is removed, never followed), a file or anything else. So a link
- * planted where Switch keeps a session's skills cannot have Switch prune,
- * write or let the agent read somewhere else.
+ * `root` joined with `parts`, every part below `root` made a real directory:
+ * whatever else is in the way (a symbolic link, which is removed and never
+ * followed, or a file) is replaced with one. Only the session root itself is
+ * trusted, so a link planted anywhere below it cannot have Switch prune, write
+ * or let the agent read somewhere else. Returns the folder's real path, after
+ * checking it is the one under the root's real path.
  */
-async function removeUnlessDirectory(path: string): Promise<void> {
-  const found = await lstat(path).catch(() => null);
-  if (found && !found.isDirectory()) await rm(path, { force: true });
+async function realDirectoryUnder(root: string, parts: readonly string[]): Promise<string> {
+  let path = root;
+  for (const part of parts) {
+    path = join(path, part);
+    const found = await lstat(path).catch(() => null);
+    if (found?.isDirectory()) continue;
+    if (found) await rm(path, { force: true });
+    await mkdir(path, { mode: dirMode(0o700) });
+  }
+  await chmod(path, dirMode(0o700));
+  const expected = join(await realpath(root), ...parts);
+  if ((await realpath(path)) !== expected)
+    throw new Error(
+      `Switch's skills folder ${path} is not where it should be, so nothing was written to it.`
+    );
+  return expected;
 }
 
 /**
- * Sync a set of skills into `skillsRoot/<name>/...`, pruning any stale entries
- * from previous runs. Returns the list of materialized skill directories.
+ * Remove `root` joined with `parts`, unless a part above it is not a real
+ * directory: then nothing of the session's is there, and a link is never
+ * followed to remove what it points at.
+ */
+async function removeUnder(root: string, parts: readonly string[]): Promise<void> {
+  let path = root;
+  for (const part of parts.slice(0, -1)) {
+    path = join(path, part);
+    if (!(await lstat(path).catch(() => null))?.isDirectory()) return;
+  }
+  await rm(join(path, parts.at(-1)!), { recursive: true, force: true });
+}
+
+/**
+ * Sync a set of skills into `skillsRoot/<name>/...` (a real directory, from
+ * `realDirectoryUnder`), pruning any stale entries from previous runs.
+ * Returns the list of materialized skill directories.
  */
 async function syncSkillsDir(
   skillsRoot: string,
   skills: readonly ManagedSkill[]
 ): Promise<Array<{ skill: ManagedSkill; dir: string }>> {
-  await removeUnlessDirectory(skillsRoot);
-  const existing = await readdir(skillsRoot, { withFileTypes: true }).catch(() => null);
+  const existing = await readdir(skillsRoot, { withFileTypes: true });
   const wanted = new Set<string>();
   const written: Array<{ skill: ManagedSkill; dir: string }> = [];
-  await mkdir(skillsRoot, { recursive: true, mode: dirMode(0o700) });
-  await chmod(skillsRoot, dirMode(0o700));
   for (const skill of skills) {
     if (!SKILL_NAME_RE.test(skill.name) || RESERVED_SKILL_NAMES.has(skill.name)) continue;
     wanted.add(skill.name);
@@ -136,24 +163,22 @@ async function syncSkillsDir(
     await writeSkillBundle(dir, skill);
     written.push({ skill, dir });
   }
-  if (existing) {
-    for (const entry of existing) {
-      if (!wanted.has(entry.name)) {
-        await rm(join(skillsRoot, entry.name), { recursive: true, force: true });
-      }
+  for (const entry of existing) {
+    if (!wanted.has(entry.name)) {
+      await rm(join(skillsRoot, entry.name), { recursive: true, force: true });
     }
   }
   return written;
 }
 
-function claudeSkillsPluginDir(root: string, sessionId: string): string {
+function claudeSkillsPluginParts(sessionId: string): string[] {
   const key = createHash('sha256').update(sessionId).digest('hex');
-  return join(root, 'provider-home', 'claude-skills-plugin', key);
+  return ['provider-home', 'claude-skills-plugin', key];
 }
 
 /** Remove the session-only local Claude Code plugin directory when the session ends. */
 export async function removeClaudeSkillsPlugin(root: string, sessionId: string): Promise<void> {
-  await rm(claudeSkillsPluginDir(root, sessionId), { recursive: true, force: true });
+  await removeUnder(root, claudeSkillsPluginParts(sessionId));
 }
 
 /**
@@ -167,20 +192,16 @@ export async function prepareClaudeSkillsPlugin(
   sessionId: string,
   skills: readonly ManagedSkill[]
 ): Promise<string | null> {
-  const pluginDir = claudeSkillsPluginDir(root, sessionId);
+  const parts = claudeSkillsPluginParts(sessionId);
   const filtered = skills.filter(
     (s) => SKILL_NAME_RE.test(s.name) && !RESERVED_SKILL_NAMES.has(s.name)
   );
   if (filtered.length === 0) {
-    await rm(pluginDir, { recursive: true, force: true });
+    await removeUnder(root, parts);
     return null;
   }
-  const manifestDir = join(pluginDir, '.claude-plugin');
-  await removeUnlessDirectory(pluginDir);
-  await mkdir(pluginDir, { recursive: true, mode: dirMode(0o700) });
-  await chmod(pluginDir, dirMode(0o700));
-  await removeUnlessDirectory(manifestDir);
-  await mkdir(manifestDir, { recursive: true, mode: dirMode(0o700) });
+  const pluginDir = await realDirectoryUnder(root, parts);
+  const manifestDir = await realDirectoryUnder(root, [...parts, '.claude-plugin']);
   await writeFile(
     join(manifestDir, 'plugin.json'),
     JSON.stringify(
@@ -193,35 +214,44 @@ export async function prepareClaudeSkillsPlugin(
     ),
     'utf8'
   );
-  await syncSkillsDir(join(pluginDir, 'skills'), filtered);
+  await syncSkillsDir(await realDirectoryUnder(root, [...parts, 'skills']), filtered);
   return pluginDir;
 }
 
-function sessionSkillsDir(root: string): string {
-  return join(root, 'provider-home', 'switch-skills');
-}
+const SESSION_SKILLS_PARTS = ['provider-home', 'switch-skills'];
 
 /**
  * For providers with no session-only skills folder of their own (ACP
  * providers, Pi): write the session's skills to `<root>/provider-home/switch-skills`,
  * outside the agent's working directory and the person's own skill folders,
  * so the agent can read them with its file tools and run their scripts.
- * Returns the folder and each skill's directory, or null when there are none.
+ * Returns the folder's real path and each skill's directory, or null when
+ * there are none.
  */
 export async function prepareSessionSkillsDir(
   root: string,
   skills: readonly ManagedSkill[]
 ): Promise<{ dir: string; written: Array<{ skill: ManagedSkill; dir: string }> } | null> {
-  const dir = sessionSkillsDir(root);
+  const dir = await realDirectoryUnder(root, SESSION_SKILLS_PARTS);
   const written = await syncSkillsDir(dir, skills);
   if (written.length > 0) return { dir, written };
-  await rm(dir, { recursive: true, force: true });
+  await removeUnder(root, SESSION_SKILLS_PARTS);
   return null;
 }
 
 /** Remove the session's skills folder when the session ends. */
 export async function removeSessionSkillsDir(root: string): Promise<void> {
-  await rm(sessionSkillsDir(root), { recursive: true, force: true });
+  await removeUnder(root, SESSION_SKILLS_PARTS);
+}
+
+/**
+ * The skills folder an adapter lets the agent read without asking: the one
+ * `prepareSessionSkillsDir` gave, only while it is still a real path (nothing
+ * along it a link), or null.
+ */
+export async function noAskSkillsDir(dir: string | undefined): Promise<string | null> {
+  if (!dir) return null;
+  return (await realpath(dir).catch(() => null)) === dir ? dir : null;
 }
 
 /**

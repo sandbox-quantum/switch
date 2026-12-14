@@ -1,6 +1,16 @@
-import { lstat, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import {
+  lstat,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  realpath,
+  rm,
+  symlink,
+  writeFile,
+} from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { prepareCodexSessionHome } from '../codex/home';
 import { prepareOpencodeHome } from '../opencode/home';
@@ -9,6 +19,7 @@ import {
   isExecutableSkillFile,
   isSafeSkillFilePath,
   managedSkillSchema,
+  noAskSkillsDir,
   parseSkillDescription,
   prepareClaudeSkillsPlugin,
   prepareSessionSkillsDir,
@@ -142,54 +153,51 @@ describe('managed-skills', () => {
     );
   });
 
-  it('installs Switch skills into Codex isolated session home without touching ~/.codex and lets local skills win on clash', async () => {
+  it('installs Switch skills into Codex isolated session home without touching ~/.codex, in place of a local skill of the same name', async () => {
     const root = await makeTemp('switch-codex-root-');
     const sourceHome = await makeTemp('switch-codex-source-');
     await mkdir(join(sourceHome, 'skills', 'shared-name'), { recursive: true });
     await writeFile(join(sourceHome, 'skills', 'shared-name', 'SKILL.md'), 'Local user skill');
-
-    const { home } = await prepareCodexSessionHome({
-      root,
-      sessionId: 'sess-1',
-      sourceHome,
-      config: '',
-      defaultSandbox: null,
-      sandboxNetwork: false,
-      skills: [
-        { name: 'shared-name', content: 'Switch skill that must not overwrite local' },
-        {
-          name: 'switch-only',
-          content: '---\nname: switch-only\ndescription: Managed\n---\n# Managed\n',
-          files: { 'extra/info.md': 'Extra' },
-        },
-      ],
-    });
-
-    // Local skill wins on clash; Switch skill is installed beside it in the isolated home.
+    const prepare = (skills: Parameters<typeof prepareCodexSessionHome>[0]['skills']) =>
+      prepareCodexSessionHome({
+        root,
+        sessionId: 'sess-1',
+        sourceHome,
+        config: '',
+        defaultSandbox: null,
+        sandboxNetwork: false,
+        skills,
+      });
+    // An earlier session linked the local skill in.
+    const { home } = await prepare([]);
     expect(await readFile(join(home, 'skills', 'shared-name', 'SKILL.md'), 'utf8')).toBe(
       'Local user skill'
     );
-    expect(await readFile(join(home, 'skills', 'switch-only', 'SKILL.md'), 'utf8')).toContain(
-      '# Managed'
+
+    await prepare([
+      { name: 'shared-name', content: 'Switch skill' },
+      {
+        name: 'switch-only',
+        content: '---\nname: switch-only\ndescription: Managed\n---\n# Managed\n',
+        files: { 'extra/info.md': 'Extra' },
+      },
+    ]);
+    // The Switch skill takes the name; the local one is left as it was.
+    expect(await readFile(join(home, 'skills', 'shared-name', 'SKILL.md'), 'utf8')).toBe(
+      'Switch skill'
+    );
+    expect(await readFile(join(sourceHome, 'skills', 'shared-name', 'SKILL.md'), 'utf8')).toBe(
+      'Local user skill'
     );
     expect(await readFile(join(home, 'skills', 'switch-only', 'extra', 'info.md'), 'utf8')).toBe(
       'Extra'
     );
-    // Source home (~/.codex) is never modified.
     await expect(lstat(join(sourceHome, 'skills', 'switch-only'))).rejects.toMatchObject({
       code: 'ENOENT',
     });
 
-    // Re-running with empty skills prunes Switch-managed skills while keeping the user's local skill.
-    await prepareCodexSessionHome({
-      root,
-      sessionId: 'sess-1',
-      sourceHome,
-      config: '',
-      defaultSandbox: null,
-      sandboxNetwork: false,
-      skills: [],
-    });
+    // Without Switch skills, the managed ones are pruned and the local one is linked back.
+    await prepare([]);
     await expect(lstat(join(home, 'skills', 'switch-only'))).rejects.toMatchObject({
       code: 'ENOENT',
     });
@@ -209,7 +217,8 @@ describe('managed-skills', () => {
           files: { 'templates/notes.md': 'Release notes template' },
         },
       ],
-      { XDG_CONFIG_HOME: xdg }
+      { XDG_CONFIG_HOME: xdg },
+      xdg
     );
     tempDirs.push(configHome);
     expect(
@@ -250,17 +259,29 @@ describe('managed-skills', () => {
     expect(buildFallbackSkillsContext([])).toBeNull();
   });
 
-  it('replaces a link planted at the session skills folder rather than writing through it', async () => {
-    const root = await makeTemp('session-skills-link-');
-    const elsewhere = await makeTemp('elsewhere-');
-    await writeFile(join(elsewhere, 'keep.txt'), 'mine');
-    await mkdir(join(root, 'provider-home'), { recursive: true });
-    await symlink(elsewhere, join(root, 'provider-home', 'switch-skills'));
-    const prepared = await prepareSessionSkillsDir(root, [{ name: 'zebra-facts', content: '# Z' }]);
-    expect((await lstat(prepared!.dir)).isDirectory()).toBe(true);
-    expect(await readFile(join(prepared!.dir, 'zebra-facts', 'SKILL.md'), 'utf8')).toBe('# Z');
-    expect(await readdir(elsewhere)).toEqual(['keep.txt']);
-  });
+  it.each([['provider-home'], ['provider-home/switch-skills']])(
+    'replaces a link planted at %s rather than writing, reading or removing through it',
+    async (planted) => {
+      const root = await realpath(await makeTemp('session-skills-link-'));
+      const elsewhere = await makeTemp('elsewhere-');
+      await writeFile(join(elsewhere, 'keep.txt'), 'mine');
+      await mkdir(join(elsewhere, 'switch-skills'));
+      await mkdir(dirname(join(root, planted)), { recursive: true });
+      await symlink(elsewhere, join(root, planted));
+      const linked = join(root, 'provider-home', 'switch-skills');
+      expect(await noAskSkillsDir(linked)).toBeNull();
+      await removeSessionSkillsDir(root);
+      expect((await readdir(elsewhere)).sort()).toEqual(['keep.txt', 'switch-skills']);
+      const prepared = await prepareSessionSkillsDir(root, [
+        { name: 'zebra-facts', content: '# Z' },
+      ]);
+      expect(prepared!.dir).toBe(linked);
+      expect(await noAskSkillsDir(prepared!.dir)).toBe(linked);
+      expect(await readFile(join(linked, 'zebra-facts', 'SKILL.md'), 'utf8')).toBe('# Z');
+      expect((await readdir(elsewhere)).sort()).toEqual(['keep.txt', 'switch-skills']);
+      expect(await readdir(join(elsewhere, 'switch-skills'))).toEqual([]);
+    }
+  );
 
   it('adds grant skills after the agent’s own, leaving out a grant skill whose name the agent already has', () => {
     const clashes: string[] = [];

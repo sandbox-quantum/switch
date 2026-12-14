@@ -1,4 +1,4 @@
-import { mkdtemp, mkdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
@@ -27,7 +27,8 @@ it('preserves native JSONC configuration, skills, MCP, paths and credentials', a
         ['switch']
       ),
       [{ name: 'managed', content: 'Managed skill' }],
-      { HOME: root }
+      { HOME: root },
+      root
     );
     const result = JSON.parse(await readFile(join(prepared, 'opencode/opencode.json'), 'utf8'));
     expect(result.model).toBe('example/model');
@@ -56,6 +57,39 @@ it('preserves native JSONC configuration, skills, MCP, paths and credentials', a
       { permission: 'external_directory', pattern: `${skillRoot}/*`, action: 'allow' },
       { permission: 'external_directory', pattern: `${skillRoot}/**`, action: 'allow' },
     ]);
+  } finally {
+    if (prepared) await rm(prepared, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it('writes no Switch skill the repository has its own of, and links none of the person’s that a Switch skill takes the name of', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'opencode-home-test-'));
+  const cwd = join(root, 'repo');
+  const source = join(root, '.config/opencode');
+  let prepared: string | null = null;
+  try {
+    for (const [dir, name] of [
+      [join(cwd, '.opencode/skills'), 'in-repo'],
+      [join(source, 'skills'), 'in-home'],
+      [join(source, 'skills'), 'theirs'],
+    ] as const) {
+      await mkdir(join(dir, name), { recursive: true });
+      await writeFile(join(dir, name, 'SKILL.md'), 'Their skill');
+    }
+    prepared = await prepareOpencodeHome(
+      buildConfigFile('approval-required', {}, []),
+      [
+        { name: 'in-repo', content: 'Switch skill' },
+        { name: 'in-home', content: 'Switch skill' },
+      ],
+      { HOME: root },
+      cwd
+    );
+    const result = JSON.parse(await readFile(join(prepared, 'opencode/opencode.json'), 'utf8'));
+    const managed = result.skills.paths.at(-1);
+    expect(await readdir(managed)).toEqual(['in-home']);
+    expect((await readdir(join(prepared, 'opencode/skills'))).sort()).toEqual(['theirs']);
   } finally {
     if (prepared) await rm(prepared, { recursive: true, force: true });
     await rm(root, { recursive: true, force: true });
