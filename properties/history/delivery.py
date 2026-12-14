@@ -55,6 +55,7 @@ class Event:
     message_key: str | None
     type: str
     created_at: datetime
+    routed_reason: str | None = None
 
 
 @dataclass(frozen=True)
@@ -105,7 +106,9 @@ async def load(connection: asyncpg.Connection, tag: str | None) -> History:
             Event(**dict(row))
             for row in await connection.fetch(
                 "SELECT e.agent_id, e.seq, e.room_id, e.room_seq, e.message_key, "
-                "e.type, e.created_at FROM agent_events e "
+                "e.type, e.created_at, "
+                "e.payload->'payload'->>'routed_reason' AS routed_reason "
+                "FROM agent_events e "
                 "JOIN agents a ON a.id = e.agent_id "
                 "WHERE $1::text IS NULL OR starts_with(a.name, $1) "
                 "ORDER BY e.agent_id, e.seq",
@@ -249,15 +252,17 @@ def addressed_exactly_once(history: History) -> list[str]:
 
 @checks("delivery.decided-at-write")
 def decided_at_write(history: History) -> list[str]:
-    """Own events decided at write time (every non-command event) are stored in
-    the same transaction as their room row under the room's advisory lock, so
-    within each `(agent, room)` their `room_seq` never goes backwards as
-    `agent_events.seq` advances, every `room_seq` is a live positive row, and
-    no event predates the agent's current membership in the room."""
+    """Own events decided at write time (non-command events not settled later
+    by the decision service via `pending_decisions`, which carry
+    `routed_reason`) are stored in the same transaction as their room row under
+    the room's advisory lock, so within each `(agent, room)` their `room_seq`
+    never goes backwards as `agent_events.seq` advances, every `room_seq` is a
+    live positive row, and no event predates the agent's current membership in
+    the room."""
     found = []
     by_agent_room: dict[tuple[str, str], list[Event]] = defaultdict(list)
     for event in history.events:
-        if event.type == "command":
+        if event.type == "command" or event.routed_reason is not None:
             continue
         by_agent_room[(event.agent_id, event.room_id)].append(event)
     for (agent, room), events in sorted(by_agent_room.items()):

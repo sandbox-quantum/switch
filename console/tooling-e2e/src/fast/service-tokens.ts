@@ -2,6 +2,12 @@ import { expect } from 'vitest';
 import { SwitchHttpError, errorDetail } from '../clients/switch-client.ts';
 import type { FastScenario } from './scenario.ts';
 
+function serviceErrorCode(body: unknown): string | null {
+  if (typeof body !== 'object' || body === null) return null;
+  const envelope = body as { error?: { code?: unknown } };
+  return typeof envelope.error?.code === 'string' ? envelope.error.code : null;
+}
+
 async function gatewayStatus(call: () => Promise<unknown>): Promise<[number, string]> {
   try {
     await call();
@@ -14,10 +20,11 @@ async function gatewayStatus(call: () => Promise<unknown>): Promise<[number, str
 
 /**
  * Service tokens through the agent routes: an ungranted agent sees no grants
- * and is refused a token for any service, another agent cannot query its
- * grants or mint a token under its id, an unauthenticated caller is refused
- * with 401, and another workspace member cannot grant a service to an agent
- * they do not own.
+ * and is refused a token for any service with `grant_missing` (or 404 for an
+ * unknown service), another agent cannot query its grants or mint a token
+ * under its id, an unauthenticated caller is refused with 401, and another
+ * workspace member sending a valid GrantBody cannot grant a service to an
+ * agent they do not own.
  *
  * @property connector.token-only-to-granted
  */
@@ -42,8 +49,8 @@ export const serviceTokenAccess: FastScenario = {
     const grants = await switchClient.agentServiceGrants(target);
     expect(grants, 'a freshly registered agent should hold no service grants').toEqual([]);
 
-    // Ungranted agent is refused a service token for known and unknown services.
-    for (const service of ['github', 'linear', 'datadog', 'no-such-service']) {
+    // Ungranted agent is refused a service token for known catalog services with 403 grant_missing.
+    for (const service of ['github', 'linear', 'datadog']) {
       const attempt = await switchClient.agentAttempt(
         target,
         'POST',
@@ -53,9 +60,21 @@ export const serviceTokenAccess: FastScenario = {
       expect(
         attempt.status,
         `ungranted agent asking for ${service} token (${attempt.detail})`
-      ).toBeGreaterThanOrEqual(400);
-      expect(attempt.status).toBeLessThan(500);
+      ).toBe(403);
+      expect(
+        serviceErrorCode(attempt.body),
+        `ungranted agent asking for ${service} token should fail with grant_missing`
+      ).toBe('grant_missing');
     }
+
+    // Unknown service is refused with 404.
+    const unknown = await switchClient.agentAttempt(
+      target,
+      'POST',
+      `/agents/${encodeURIComponent(target.id)}/service-tokens/no-such-service`,
+      null
+    );
+    expect(unknown.status, `unknown service (${unknown.detail})`).toBe(404);
 
     // Another agent cannot read target's grants or request tokens on target's path.
     const otherGrants = await switchClient.agentAttempt(
@@ -65,6 +84,7 @@ export const serviceTokenAccess: FastScenario = {
       null
     );
     expect(otherGrants.status, 'another agent reading service grants').toBe(403);
+    expect(serviceErrorCode(otherGrants.body)).toBe('forbidden');
 
     const otherToken = await switchClient.agentAttempt(
       bystander,
@@ -73,6 +93,7 @@ export const serviceTokenAccess: FastScenario = {
       null
     );
     expect(otherToken.status, 'another agent requesting a service token').toBe(403);
+    expect(serviceErrorCode(otherToken.body)).toBe('forbidden');
 
     // Unauthenticated request to the token route is refused.
     const unauth = await switchClient.statusWithoutCredentials(
@@ -81,21 +102,15 @@ export const serviceTokenAccess: FastScenario = {
     );
     expect(unauth.status, 'unauthenticated service token request').toBe(401);
 
-    // Another workspace member cannot grant a service to an agent they do not own.
+    // Another workspace member sending a valid GrantBody cannot grant a service
+    // to an agent they do not own (reaches `_owned_agent`, not 422 validation).
     const member = await fixtures.account('non-owner');
-    const [grantStatus] = await gatewayStatus(() =>
-      member.client.statusWithSession(
-        'PUT',
-        `/gateway/agents/${encodeURIComponent(target.id)}/service-grants/github`
-      ).then((probe) => {
-        if (probe.status >= 400) {
-          throw new SwitchHttpError('PUT', 'service-grants', probe.status, '');
-        }
-      })
+    const [grantStatus, grantDetail] = await gatewayStatus(() =>
+      member.client.setServiceGrant(target.id, 'github', { access: 'read' })
     );
     expect(
-      [403, 404, 422],
-      'non-owner attempting to grant a service to another person’s agent'
+      [403, 404],
+      `non-owner attempting to grant a service to another person's agent (${grantDetail})`
     ).toContain(grantStatus);
   },
 };

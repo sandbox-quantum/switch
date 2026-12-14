@@ -88,16 +88,36 @@ def test_a_history_the_code_wrote_passes(run: Delivery) -> None:
         ),
         (
             "delivery.decided-at-write",
-            "WITH moved AS (UPDATE agent_event_heads SET last_seq = last_seq + 1 "
-            "WHERE agent_id = (SELECT agent_id FROM agent_events GROUP BY agent_id "
-            "HAVING count(*) >= 2 LIMIT 1) RETURNING agent_id, last_seq) "
+            "WITH pair AS (SELECT agent_id, room_id, min(room_seq) AS first_room_seq "
+            "FROM agent_events WHERE type <> 'command' "
+            "GROUP BY agent_id, room_id HAVING count(DISTINCT room_seq) >= 2 "
+            "ORDER BY agent_id, room_id LIMIT 1), "
+            "moved AS (UPDATE agent_event_heads h SET last_seq = h.last_seq + 1 "
+            "FROM pair p WHERE h.agent_id = p.agent_id RETURNING h.agent_id, h.last_seq) "
             "INSERT INTO agent_events (tenant_id, agent_id, seq, room_id, room_seq, "
             "message_key, type, payload, notifiable) "
             "SELECT e.tenant_id, e.agent_id, m.last_seq, e.room_id, e.room_seq, "
             "NULL, e.type, e.payload, e.notifiable "
-            "FROM agent_events e JOIN moved m ON m.agent_id = e.agent_id "
-            "WHERE e.seq = (SELECT min(seq) FROM agent_events a "
-            "WHERE a.agent_id = e.agent_id)",
+            "FROM agent_events e JOIN pair p "
+            "ON p.agent_id = e.agent_id AND p.room_id = e.room_id "
+            "AND e.room_seq = p.first_room_seq "
+            "JOIN moved m ON m.agent_id = e.agent_id "
+            "ORDER BY e.seq LIMIT 1",
+        ),
+        (
+            "delivery.decided-at-write",
+            "UPDATE agent_events SET room_seq = 0 "
+            "WHERE (agent_id, seq) = ("
+            "SELECT agent_id, seq FROM agent_events WHERE type <> 'command' "
+            "ORDER BY agent_id, seq LIMIT 1)",
+        ),
+        (
+            "delivery.decided-at-write",
+            "UPDATE client_rooms SET joined_at = now() + interval '1 hour' "
+            "WHERE (client_id, room_id) = ("
+            "SELECT a.client_id, e.room_id FROM agent_events e "
+            "JOIN agents a ON a.id = e.agent_id WHERE e.type <> 'command' "
+            "ORDER BY e.agent_id, e.seq LIMIT 1)",
         ),
         (
             "delivery.no-events-after-leave",
@@ -127,6 +147,37 @@ def test_each_check_fails_on_its_bug(
 ) -> None:
     found: list[Any] = _found(run, mutation)
     assert any(line.startswith(f"{property_id}: ") for line in found), found
+
+
+def test_decided_at_write_allows_async_decision_service_settlement(
+    run: Delivery,
+) -> None:
+    """An event settled after commit via `pending_decisions` carries
+    `routed_reason` and may legitimately land with a higher `agent_events.seq`
+    than a later room row's write-time event."""
+    mutation = (
+        "WITH pair AS (SELECT agent_id, room_id, min(room_seq) AS first_room_seq "
+        "FROM agent_events WHERE type <> 'command' "
+        "GROUP BY agent_id, room_id HAVING count(DISTINCT room_seq) >= 2 "
+        "ORDER BY agent_id, room_id LIMIT 1), "
+        "moved AS (UPDATE agent_event_heads h SET last_seq = h.last_seq + 1 "
+        "FROM pair p WHERE h.agent_id = p.agent_id RETURNING h.agent_id, h.last_seq) "
+        "INSERT INTO agent_events (tenant_id, agent_id, seq, room_id, room_seq, "
+        "message_key, type, payload, notifiable) "
+        "SELECT e.tenant_id, e.agent_id, m.last_seq, e.room_id, e.room_seq, "
+        "NULL, e.type, "
+        "jsonb_set(e.payload, '{payload,routed_reason}', '\"decided\"'::jsonb, true), "
+        "e.notifiable "
+        "FROM agent_events e JOIN pair p "
+        "ON p.agent_id = e.agent_id AND p.room_id = e.room_id "
+        "AND e.room_seq = p.first_room_seq "
+        "JOIN moved m ON m.agent_id = e.agent_id "
+        "ORDER BY e.seq LIMIT 1"
+    )
+    found = _found(run, mutation)
+    assert not any(line.startswith("delivery.decided-at-write: ") for line in found), (
+        found
+    )
 
 
 def test_a_tag_reads_only_the_agents_and_rooms_named_so(run: Delivery) -> None:

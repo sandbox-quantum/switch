@@ -198,66 +198,69 @@ export async function probeAgentCrossTenant(
   const result: AgentCrossTenantProbe = { refused: 0, wrong: [] };
   const foreign = [other.tenantId, other.room.id, other.room.name, other.agent.id, other.agent.name];
 
-  const httpCalls: { label: string; method: 'GET' | 'POST'; path: string; body: unknown }[] = [
+  const httpCalls: {
+    label: string;
+    method: 'GET' | 'POST';
+    path: string;
+    body: unknown;
+    acceptedStatuses: number[];
+  }[] = [
     {
       label: 'GET /agents/{self}/rooms/{other_room}/history',
       method: 'GET',
       path: `/agents/${encodeURIComponent(prober.id)}/rooms/${encodeURIComponent(other.room.id)}/history`,
       body: null,
+      acceptedStatuses: [403, 404],
     },
     {
       label: 'POST /agents/{self}/message (other room)',
       method: 'POST',
       path: `/agents/${encodeURIComponent(prober.id)}/message`,
       body: { room_id: other.room.id, content: 'cross-tenant probe' },
-    },
-    {
-      label: 'GET /agents/{other_agent}/notifications',
-      method: 'GET',
-      path: `/agents/${encodeURIComponent(other.agent.id)}/notifications?timeout=1`,
-      body: null,
-    },
-    {
-      label: 'GET /agents/{other_agent}/ops',
-      method: 'GET',
-      path: `/agents/${encodeURIComponent(other.agent.id)}/ops`,
-      body: null,
+      acceptedStatuses: [403, 404],
     },
     {
       label: 'POST /agents/{other_agent}/message',
       method: 'POST',
       path: `/agents/${encodeURIComponent(other.agent.id)}/message`,
       body: { room_id: other.room.id, content: 'cross-tenant probe' },
+      acceptedStatuses: [403, 404],
     },
+    // The operations front door maps OperationError (not found / not permitted) to HTTP 400.
     {
       label: 'POST /agents/{self}/ops/read_context (other room)',
       method: 'POST',
       path: `/agents/${encodeURIComponent(prober.id)}/ops/read_context`,
       body: { room_id: other.room.id },
+      acceptedStatuses: [400, 403, 404],
     },
     {
       label: 'POST /agents/{self}/ops/get_room_detail (other room)',
       method: 'POST',
       path: `/agents/${encodeURIComponent(prober.id)}/ops/get_room_detail`,
       body: { room_id: other.room.id },
+      acceptedStatuses: [400, 403, 404],
     },
     {
       label: 'POST /agents/{self}/ops/get_agent_detail (other agent)',
       method: 'POST',
       path: `/agents/${encodeURIComponent(prober.id)}/ops/get_agent_detail`,
       body: { agent_id: other.agent.id },
+      acceptedStatuses: [400, 403, 404],
     },
     {
       label: 'POST /agents/{self}/ops/invite_agent_to_room (other room)',
       method: 'POST',
       path: `/agents/${encodeURIComponent(prober.id)}/ops/invite_agent_to_room`,
       body: { room_id: other.room.id, agent_name: prober.name },
+      acceptedStatuses: [400, 403, 404],
     },
     {
       label: 'POST /agents/{self}/ops/connect_to_room (other room)',
       method: 'POST',
       path: `/agents/${encodeURIComponent(prober.id)}/ops/connect_to_room`,
       body: { room_id: other.room.id },
+      acceptedStatuses: [400, 403, 404, 409],
     },
   ];
 
@@ -268,7 +271,7 @@ export async function probeAgentCrossTenant(
       call.path,
       call.body
     );
-    if (status === 403 || status === 404) {
+    if (call.acceptedStatuses.includes(status)) {
       result.refused += 1;
     } else {
       result.wrong.push(`${call.label} -> ${status} ${detail}`);

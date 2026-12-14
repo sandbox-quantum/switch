@@ -2458,22 +2458,22 @@ export class SwitchClient {
   }
 
   /**
-   * Any agent-bridge request as the agent, answered with its status and body
-   * whatever the status: for the checks that a client's mistake is answered
-   * with a 4xx that says what was wrong.
+   * Any agent-bridge request as the agent, answered with its status, detail,
+   * and raw error body (when present) whatever the status: for the checks that
+   * a client's mistake or missing grant is answered with the expected 4xx.
    */
   async agentAttempt(
     agent: RegisteredAgent,
     method: 'GET' | 'POST',
     path: string,
     body: unknown
-  ): Promise<{ status: number; detail: string }> {
+  ): Promise<{ status: number; detail: string; body: unknown }> {
     try {
       await this.request(method, path, { token: agent.apiKey, body: body ?? undefined });
-      return { status: 200, detail: '' };
+      return { status: 200, detail: '', body: null };
     } catch (error) {
       if (!(error instanceof SwitchHttpError)) throw error;
-      return { status: error.status, detail: errorDetail(error.body) };
+      return { status: error.status, detail: errorDetail(error.body), body: error.body };
     }
   }
 
@@ -2509,6 +2509,19 @@ export class SwitchClient {
       body: args,
     });
     return body.result;
+  }
+
+  /** `PUT /gateway/agents/{agent_id}/service-grants/{service}` — set a service grant on an agent. */
+  async setServiceGrant(
+    agentId: string,
+    service: string,
+    body: { access?: string } = { access: 'read' }
+  ): Promise<void> {
+    await this.gateway<unknown>(
+      'PUT',
+      `/agents/${encodeURIComponent(agentId)}/service-grants/${encodeURIComponent(service)}`,
+      body
+    );
   }
 
   /** `GET /agents/{agent_id}/service-grants` — the service grants held by an agent. */

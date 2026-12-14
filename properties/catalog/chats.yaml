@@ -62,12 +62,12 @@ properties:
       4401, and the chat event and activity streams (`gateway/chats.py`) every
       30 seconds, ending the response. So "close" is bounded, not immediate.
       An ended session reopening any of them gets a 401, at the handshake for
-      the socket. Re-scoped from `[system, ui]` to `[code, system]` because the
-      gateway UI explore lane forbids signing out to uphold `ui.stays-signed-in`.
-      At the `code` level, `chat-stream.test.ts` and `activity-stream.test.ts`
-      check that the shared stream clients go offline and stop retrying on
-      sign-out (and `user-changes.test.ts` checks 4401 on the change socket).
-      At the `system` level, the fast-lane scenario `streams-close-on-sign-out`
-      holds all three open on two devices, ends the sessions from one, waits
-      for each to be ended by the server, checks the reopen is refused, and
-      checks someone else's socket stays open.
+      the socket. Checked at `code` and `system` (the gateway UI explore lane
+      forbids signing out to uphold `ui.stays-signed-in`): at `code`,
+      `chat-stream.test.ts` and `activity-stream.test.ts` check that the shared
+      stream clients go offline and stop retrying on sign-out (and
+      `user-changes.test.ts` checks 4401 on the change socket); at `system`,
+      the fast-lane scenario `streams-close-on-sign-out` holds all three open
+      on two devices, ends the sessions from one, waits for each to be ended by
+      the server, checks the reopen is refused, and checks someone else's
+      socket stays open.

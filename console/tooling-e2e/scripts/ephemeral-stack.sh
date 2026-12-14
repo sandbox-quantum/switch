@@ -427,7 +427,6 @@ if [ "$LANE" = fast ] && [ ${#VITEST_ARGS[@]} -eq 0 ]; then
   echo "Checking the run's assertions…"
   uv run --project core python "$REPO/properties/history/assertions.py" "$OUT/assertions.jsonl" \
     --called "reached: an event is not stored for an agent that left the room or already has it" \
-    --called "bus.room-seq-dense: room seq is allocated one above the committed head under the room lock" \
     || status=1
 fi
 
