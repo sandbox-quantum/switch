@@ -140,6 +140,7 @@ _AFTER_SEVENTEENTH = (
     "bd4f29bd588b",  # Google products take Google Workspace's settings
     "a9c4e1f7b2d3",  # room_agents.settings
     "b61ac7cab64b",  # agent_events.created_at is when the event was inserted
+    "82b2eb7cd84f",  # custom_connectors
 )
 _HEAD = _AFTER_SEVENTEENTH[-1]
 _EIGHTH_MAIN_MERGE = "97c1c62e3ca3"

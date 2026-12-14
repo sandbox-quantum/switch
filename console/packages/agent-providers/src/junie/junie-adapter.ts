@@ -232,7 +232,11 @@ const REFUSED =
  * (Junie exits 0 even then). A refused key or missing sign-in is a sign-out;
  * any other error is not.
  */
-export function parseJunieTaskReply(stdout: string, stderr: string): ProviderReadiness {
+export function parseJunieTaskReply(
+  stdout: string,
+  stderr: string,
+  key: 'junie' | 'model-provider'
+): ProviderReadiness {
   const start = stdout.search(/^\{/m);
   let result: { sessionId?: unknown; errors?: unknown };
   try {
@@ -251,7 +255,9 @@ export function parseJunieTaskReply(stdout: string, stderr: string): ProviderRea
   if (refused)
     return readiness(
       'unauthenticated',
-      `Junie could not answer a test prompt (${refused.slice(0, 200)}). ${JUNIE_SIGN_IN}`
+      key === 'junie'
+        ? `Junie didn't accept the API key it was given (${refused.slice(0, 200)}). Give it a valid Junie API key.`
+        : `Junie's model provider didn't accept the key it was given (${refused.slice(0, 200)}). Give it a valid key for that model provider.`
     );
   if (errors.length === 0)
     return readiness(
@@ -349,7 +355,7 @@ export async function verifyJunieSignIn(
     } catch (error) {
       ({ stdout, stderr } = commandOutputs(error));
     }
-    return parseJunieTaskReply(stdout, stderr);
+    return parseJunieTaskReply(stdout, stderr, ownProvider ? 'model-provider' : 'junie');
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

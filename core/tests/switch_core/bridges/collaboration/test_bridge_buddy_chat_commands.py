@@ -205,6 +205,9 @@ async def _core(
     core._channel_to_room = {} if room is None else {CHAT: room}
     core._room_tenants = {} if room is None else {room[0]: TENANT_ZERO_ID}
     core._channel_locks = {}
+    core._mapping_stamps = 0
+    core._mapping_stamped = {}
+    core._reloaded_stamp = 0
     core._pending_message_maps = {}
 
     async def remember_nobody(sender_id: str, sender_name: str) -> None:

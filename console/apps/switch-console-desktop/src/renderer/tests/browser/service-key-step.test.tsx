@@ -77,6 +77,7 @@ function keyed(
     app: null,
     workspace_enabled: null,
     organization_locked: false,
+    custom: null,
     key: {
       fields: [
         {
