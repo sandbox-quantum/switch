@@ -25,6 +25,7 @@ import {
   type CloudMachine,
   type Controller,
   type ManagedAgent,
+  type OperationOutcome,
   type ProviderStatus,
   type WorkspaceDevice,
   type WorkspaceManagedAgent,
@@ -34,6 +35,7 @@ import {
   fetchManagedAgents,
   fetchProviders,
   fetchWorkspaceDevices,
+  operationOutcome,
   providerLabel,
   revokeController,
 } from "../../data/management";
@@ -352,6 +354,31 @@ function DeviceNoticeBanner({ notice }: { notice: DeviceNotice }) {
   );
 }
 
+const RESTART_POLL_MS = 1_500;
+/** How long a restart is waited on before the page stops asking how it went. */
+const RESTART_WAIT_MS = 60_000;
+
+/**
+ * How the device took up the restart it was asked for: read until it says,
+ * as a recheck is. A device run by hand refuses, saying why.
+ */
+async function restartOutcome(
+  controllerId: string,
+  name: string,
+  operationId: string,
+): Promise<Exclude<OperationOutcome, { state: "pending" }>> {
+  const deadline = Date.now() + RESTART_WAIT_MS;
+  for (;;) {
+    const outcome = await operationOutcome(controllerId, operationId, {
+      expired: `${name} did not restart in time. Is it online?`,
+      failed: `${name} could not restart.`,
+    });
+    if (outcome.state !== "pending") return outcome;
+    if (Date.now() >= deadline) return { state: "failed", message: `${name} has not taken up the restart yet. Is it online?` };
+    await new Promise((resolve) => setTimeout(resolve, RESTART_POLL_MS));
+  }
+}
+
 /** A page's word to the person on what it did: done, or why not. */
 export interface Notice {
   severity: "success" | "warning" | "error";
@@ -402,7 +429,9 @@ export function useWebDevicesHost({
       return {
         renamable: live && device?.controller != null && (row?.can_edit ?? device.controller.can_edit) && !machine.cloud,
         removable: live && row !== null && row.can_remove,
-        restartable: live && row !== null && row.can_recheck && !machine.cloud,
+        // Hidden only where the device says it runs by hand; one too old to say either way keeps the button.
+        restartable:
+          live && row !== null && row.can_recheck && !machine.cloud && device?.controller?.can_restart !== false,
         restarting: restarting === machine.id,
         restartRefusal: unreachable(machine.name, machine.state),
         rename: () => {
@@ -416,8 +445,18 @@ export function useWebDevicesHost({
         restart: async () => {
           setRestarting(machine.id);
           try {
-            await createOperation({ controller_id: machine.id, agent_id: null, kind: "controller.restart", params: {} });
-            setNotice({ severity: "success", text: `Asked ${machine.name} to restart. Its agents come back with it.` });
+            const operation = await createOperation({
+              controller_id: machine.id,
+              agent_id: null,
+              kind: "controller.restart",
+              params: {},
+            });
+            const outcome = await restartOutcome(machine.id, machine.name, operation.id);
+            setNotice(
+              outcome.state === "succeeded"
+                ? { severity: "success", text: `${machine.name} is restarting. Its agents come back with it.` }
+                : { severity: "error", text: outcome.message },
+            );
           } catch (err) {
             setNotice({ severity: "error", text: errorMessage(err) });
           } finally {

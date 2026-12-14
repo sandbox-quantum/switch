@@ -506,9 +506,7 @@ class Takeovers(RuleBasedStateMachine):
 
     @precondition(lambda self: self.opens and len(self.sockets) < MAX_SOCKETS)
     @rule(data=st.data(), through=st.sampled_from(PROCESSES), and_hear=st.booleans())
-    def attach(
-        self, data: st.DataObject, through: int, and_hear: bool = False
-    ) -> None:
+    def attach(self, data: st.DataObject, through: int, and_hear: bool = False) -> None:
         """A socket attaches through a process, naming a connection the
         controller opened: most often its newest, sometimes an older one."""
         newest = self.opens[-1]
@@ -630,7 +628,9 @@ class Takeovers(RuleBasedStateMachine):
         async def go() -> None:
             if socket.fence is None and socket.position < self.head:
                 evicted = await self._pump(
-                    socket, lambda: socket.position >= self.head, "to catch up before waiting"
+                    socket,
+                    lambda: socket.position >= self.head,
+                    "to catch up before waiting",
                 )
                 if evicted:
                     self.sockets.remove(socket)

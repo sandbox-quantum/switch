@@ -1810,6 +1810,21 @@ class TestSkillsPhase2RealApp:
                 )
                 assert r_bt.status_code == 422, (bad_title, r_bt.text)
 
+            # ZWNJ (U+200C, Persian/Hindi) and ZWJ (U+200D, family emoji) are allowed in titles.
+            for ok_slug, ok_title in (
+                (
+                    "emoji-title",
+                    "Team \U0001f468\u200d\U0001f469\u200d\U0001f467\u200d\U0001f466 Guide",
+                ),
+                ("persian-title", "\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645"),
+            ):
+                r_gt = await client.post(
+                    "/gateway/skills",
+                    json={"slug": ok_slug, "title": ok_title, "content": "# hi\n"},
+                )
+                assert r_gt.status_code == 201, (ok_title, r_gt.text)
+                assert r_gt.json()["title"] == ok_title
+
             # 4. Specific delivery warning names the actual cause (not generic "invalid YAML").
             async with session_factory() as s:
                 dup_row = Skill(

@@ -130,9 +130,15 @@ def is_executable_skill_file(rel_path: str) -> bool:
 _FORBIDDEN_PATH_CODEPOINTS = frozenset({"\u00a0", "\u2028", "\u2029", "\u3164"})
 
 
+_ALLOWED_TITLE_FORMAT_CHARS = frozenset({"\u200c", "\u200d"})
+
+
 def _has_forbidden_title_char(text: str) -> bool:
-    """Return True if ``text`` contains DEL, lone surrogates, or control/format chars (Cc/Cf/Cs)."""
+    """Return True if ``text`` contains DEL, lone surrogates, or control/format chars (Cc/Cf/Cs),
+    exempting ZWNJ (U+200C) and ZWJ (U+200D) used in emoji sequences and Persian/Indic scripts."""
     for ch in text:
+        if ch in _ALLOWED_TITLE_FORMAT_CHARS:
+            continue
         if ord(ch) == 0x7F or unicodedata.category(ch) in ("Cc", "Cf", "Cs"):
             return True
     return False
