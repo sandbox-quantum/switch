@@ -19,8 +19,8 @@ import { createInterface } from 'node:readline';
 const VERSION = '2.1.999';
 const MODEL = 'claude-sonnet-4-5';
 
-function apiError(status, type, message, requestId, extra = {}) {
-  return `API Error: ${status} ${JSON.stringify({ type: 'error', error: { type, message }, request_id: requestId, ...extra })}`;
+function apiError(status, type, message, requestId, extra = {}, errorExtra = {}) {
+  return `API Error: ${status} ${JSON.stringify({ type: 'error', error: { type, message, ...errorExtra }, request_id: requestId, ...extra })}`;
 }
 
 function resetLabel(epochMs) {
@@ -35,12 +35,19 @@ function resetLabel(epochMs) {
 // rate_limit_event precedes it. `errorsOnly` is a turn that fails inside the
 // CLI rather than at the API: no assistant message, the reason in `errors`.
 const CASES = {
+  // A ramp limit: Anthropic's documented 429 `rate_limit_error` with error
+  // code `ramp_limit_exceeded` ("Rate limits" docs). The docs give no
+  // wording for its message, so this one is a placeholder; nothing reads it.
   rate_limited: () => ({
     text: apiError(
       429,
       'rate_limit_error',
-      "This request would exceed your account's rate limit. Please try again later.",
-      'req_011CXYZ'
+      'Ramp limit exceeded.',
+      'req_011CXYZ',
+      {},
+      {
+        details: { error_code: 'ramp_limit_exceeded' },
+      }
     ),
     error: 'rate_limit',
     status: 429,
@@ -72,13 +79,9 @@ const CASES = {
     error: 'billing_error',
     status: 400,
   }),
+  // Claude Code's own words for a rejected key (in its binary).
   sign_in: () => ({
-    text: apiError(
-      401,
-      'authentication_error',
-      'OAuth token has expired. Please obtain a new token or refresh your existing token.',
-      'req_011CDEF'
-    ),
+    text: 'Invalid API key · Please run /login',
     error: 'authentication_failed',
     status: 401,
   }),
@@ -97,13 +100,15 @@ const CASES = {
     error: 'invalid_request',
     status: 400,
   }),
-  inexact: () => ({
+  // The monthly spend cap, exactly as Anthropic's "Rate limits" docs show it.
+  spend_cap: () => ({
     text: apiError(
       429,
       'rate_limit_error',
-      'Number of request tokens has exceeded your per-minute rate limit',
-      'req_1',
-      { retry_after_ms: 30000 }
+      "You have reached your API usage limits: your organization has crossed its monthly API usage threshold, set based on your organization's API tier. You will regain access on 2026-09-01 at 00:00 UTC.",
+      'req_018EeWyXxfu5pfWkrYcMdjWG',
+      {},
+      { details: { error_code: 'enforced_spend_limit_reached' } }
     ),
     error: 'rate_limit',
     status: 429,
@@ -176,7 +181,10 @@ if (args[0] === 'auth' && args[1] === 'status') {
 }
 
 if (args.includes('-p') || args.includes('--print')) {
-  if (args.includes('--input-format') && args[args.indexOf('--input-format') + 1] === 'stream-json') {
+  if (
+    args.includes('--input-format') &&
+    args[args.indexOf('--input-format') + 1] === 'stream-json'
+  ) {
     // Streaming print mode is the session protocol below.
   } else {
     write({
@@ -324,7 +332,10 @@ function failTurn(userUuid) {
 }
 
 function controlResponse(requestId, response) {
-  write({ type: 'control_response', response: { subtype: 'success', request_id: requestId, response } });
+  write({
+    type: 'control_response',
+    response: { subtype: 'success', request_id: requestId, response },
+  });
 }
 
 function handleControlRequest(message) {

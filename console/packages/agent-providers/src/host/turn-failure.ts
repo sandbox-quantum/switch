@@ -58,7 +58,7 @@ function stringOrNull(value: unknown): boolean {
 
 /**
  * The parts of a JSON error body: Anthropic's
- * `{"type":"error","error":{"type","message"},"request_id"}`, OpenAI's
+ * `{"type":"error","error":{"type","message","details":{"error_code"}},"request_id"}`, OpenAI's
  * `{"error":{"message","type","param","code"}}` and Google's
  * `{"error":{"code","message","status"}}`. `exact` is false when the body
  * carries anything else (Google's `details`, say), which is then shown raw.
@@ -66,19 +66,23 @@ function stringOrNull(value: unknown): boolean {
 function readBody(body: unknown): Omit<ProviderError, 'status'> & { status: number | null } {
   if (!isRecord(body)) return { status: null, codes: [], message: '', exact: false };
   const error = body.error;
+  if (typeof body.detail === 'string' && onlyKeys(body, ['detail']))
+    return { status: null, codes: [], message: body.detail, exact: true };
   if (!isRecord(error)) {
     const message = typeof body.message === 'string' ? body.message : '';
     return { status: null, codes: [], message, exact: false };
   }
   const message = typeof error.message === 'string' ? error.message : '';
-  const codes = [error.type, error.code, error.status].filter(
+  const details = isRecord(error.details) ? error.details : null;
+  const codes = [error.type, error.code, error.status, details?.error_code].filter(
     (each): each is string => typeof each === 'string'
   );
   const status = typeof error.code === 'number' ? error.code : null;
   const anthropic =
     body.type === 'error' &&
     onlyKeys(body, ['type', 'error', 'request_id']) &&
-    onlyKeys(error, ['type', 'message']) &&
+    onlyKeys(error, ['type', 'message', 'details']) &&
+    (details === null ? error.details === undefined : onlyKeys(details, ['error_code'])) &&
     typeof error.type === 'string';
   const openai =
     onlyKeys(body, ['error']) &&
@@ -99,7 +103,7 @@ function readBody(body: unknown): Omit<ProviderError, 'status'> & { status: numb
 }
 
 export function readProviderError(text: string): ProviderError {
-  const trimmed = text.trim();
+  const trimmed = text.trim().replace(/^[A-Z][A-Za-z]*Error: (?!\d{3}\b)/, '');
   const brace = trimmed.indexOf('{');
   if (brace >= 0 && trimmed.endsWith('}')) {
     let body: unknown;
@@ -119,29 +123,146 @@ export function readProviderError(text: string): ProviderError {
   return { status: status ? Number(status[1]) : null, codes: [], message: trimmed, exact: true };
 }
 
-const USAGE_LIMIT_TEXT =
-  /usage limit (?:reached|exceeded)|hit your (?:[\w-]+ )*limit|usage_limit_exceeded|usageLimitExceeded/i;
-const OUT_OF_QUOTA =
-  /insufficient_quota|exceeded your current quota|credit balance is too low|billing_hard_limit|out of credits|RESOURCE_EXHAUSTED/i;
-const MODEL_UNAVAILABLE =
-  /model_not_found|model_not_in_accessible_catalog|model is not supported when using|does not have access to (?:the )?model|model: [\w.:/-]+ (?:not found|does not exist)/i;
-const TOO_LARGE =
-  /request_too_large|request too large|exceeds [\d.]+ ?mb limit|prompt is too long|context_length_exceeded|maximum context length|context window/i;
-const RATE_LIMITED =
-  /rate_limit_error|rate_limit_exceeded|rate[ -]limit(?:ed)?\b|too many requests/i;
-const PERMISSION = /permission_error|permission_denied|\bforbidden\b/i;
-const SIGN_IN =
-  /authentication_error|invalid_api_key|invalid x-api-key|invalid api key|incorrect api key|oauth token has expired|token (?:has )?expired|please run \/login|not (?:logged|signed) in|unauthenticated/i;
-const OVERLOADED =
-  /overloaded_error|overloaded|service unavailable|api_error|internal server error/i;
-const NETWORK =
-  /econnrefused|econnreset|econnaborted|etimedout|enotfound|eai_again|socket hang up|fetch failed/i;
+// Each pattern below matches only wording read from a real source, named
+// beside it: the CLI's own binary or bundle, its open-source code, or the
+// vendor's documented error types and codes. Text nobody has seen a provider
+// send is not matched; such an error is shown as it came.
+
+const USAGE_LIMIT_TEXT = new RegExp(
+  [
+    // Claude Code's and Codex's own words ("You've hit your 5-hour limit",
+    // "You’ve hit your usage limit"), and the OpenAI error code Codex reads.
+    /you[’']ve hit your (?:[\w-]+ )*limit/,
+    /usage_limit_reached/,
+    // OpenCode Go's rolling limit (Zen en.ts goSubscriptionRollingLimitExceeded).
+    /usage limit reached/,
+    // Cursor CLI's bundle.
+    /upgrade your plan to continue/,
+  ]
+    .map((each) => each.source)
+    .join('|'),
+  'i'
+);
+const OUT_OF_QUOTA = new RegExp(
+  [
+    // OpenAI's documented code and message; Codex's own wording of them.
+    /insufficient_quota|exceeded your current quota|quota exceeded/,
+    // Anthropic's documented billing_error type and spend-cap error code, and
+    // Claude Code's "Credit balance is too low".
+    /billing_error|enforced_spend_limit_reached|credit balance is too low/,
+    // Anthropic's spend limits ("Rate limits" docs): "You have reached your
+    // [specified] [workspace] API usage limits".
+    /reached your (?:specified )?(?:workspace )?API usage limits/,
+    // Codex ("Your workspace is out of credits") and Antigravity ("out of
+    // prepaid AI credits", "AI credits balance is too low", "exhausted your quota").
+    /out of (?:prepaid AI )?credits|credits balance is too low|exhausted your quota/,
+    // OpenCode Zen (en.ts insufficientBalance, workspaceMonthlyLimitReached).
+    /insufficient balance|reached its monthly spending limit/,
+    // Cursor CLI's bundle.
+    /add a payment method to continue/,
+  ]
+    .map((each) => each.source)
+    .join('|'),
+  'i'
+);
+const MODEL_UNAVAILABLE = new RegExp(
+  [
+    // OpenAI's documented code and message.
+    /model_not_found|does not exist or you do not have access/,
+    // Codex's tests ("The 'x' model is not supported when using Codex with a
+    // ChatGPT account") and OpenCode Zen ("Model x is not supported").
+    /model is not supported when using|\bmodel [\w.:/-]+ is not supported/,
+    // Antigravity.
+    /requested model was not found/,
+  ]
+    .map((each) => each.source)
+    .join('|'),
+  'i'
+);
+const TOO_LARGE = new RegExp(
+  [
+    // Anthropic's documented request_too_large; Claude Code's "Request too
+    // large", "Prompt is too long" and "exceeds 30.000MB limit".
+    /request_too_large|request too large|prompt is too long|exceeds [\d.]+ ?mb limit/,
+    // OpenAI's documented code and message; Codex's "context window".
+    /context_length_exceeded|maximum context length|context window/,
+  ]
+    .map((each) => each.source)
+    .join('|'),
+  'i'
+);
+const RATE_LIMITED = new RegExp(
+  [
+    // Anthropic's and OpenAI's documented types; Codex's and OpenCode Zen's
+    // "Rate limit exceeded", OpenAI's "Rate limit reached", HTTP 429's reason.
+    /rate_limit_error|rate_limit_exceeded|rate limit (?:exceeded|reached)|too many requests/,
+  ]
+    .map((each) => each.source)
+    .join('|'),
+  'i'
+);
+const PERMISSION = new RegExp(
+  [
+    // Anthropic's documented type, Google's documented status.
+    /permission_error|PERMISSION_DENIED/,
+    // Codex, for a ChatGPT plan without Codex; Antigravity's VALIDATION_REQUIRED.
+    /to use Codex with your ChatGPT plan, upgrade|verification required/,
+  ]
+    .map((each) => each.source)
+    .join('|'),
+  'i'
+);
+const SIGN_IN = new RegExp(
+  [
+    // Anthropic's and OpenAI's documented types and messages; Claude Code's
+    // "Invalid API key · Please run /login"; OpenCode Zen's "Invalid API key.".
+    /authentication_error|invalid_api_key|invalid api key|incorrect api key|please run \/login/,
+    // Google's documented status.
+    /UNAUTHENTICATED/,
+    // Codex (login/src/auth/manager.rs).
+    /token could not be refreshed/,
+    // OpenCode: the AI SDK's "… API key is missing", OpenCode's gateway 401.
+    /api key is missing|authentication token may be missing or expired/,
+    // Antigravity; Cursor CLI's bundle.
+    /authentication (?:expired|required)|please sign in to continue/,
+  ]
+    .map((each) => each.source)
+    .join('|'),
+  'i'
+);
+const OVERLOADED = new RegExp(
+  [
+    // Anthropic's documented overloaded_error and api_error; OpenCode's
+    // "Provider is overloaded".
+    /overloaded|api_error/,
+    // Codex ("Selected model is at capacity", "experiencing high demand").
+    /at capacity|high demand/,
+    // Antigravity, for a rate limit and for a model out of capacity alike.
+    /high traffic right now/,
+  ]
+    .map((each) => each.source)
+    .join('|'),
+  'i'
+);
+const NETWORK = new RegExp(
+  [
+    // Node's error codes and messages; Claude Code's "Connection error".
+    /econnrefused|econnreset|econnaborted|etimedout|enotfound|eai_again|socket hang up|fetch failed|connection error/,
+    // OpenCode (the AI SDK's "Cannot connect to API", its own "Connection reset by server").
+    /cannot connect to api|connection reset by server/,
+    // Codex (reqwest's "error sending request"); Antigravity.
+    /error sending request|network issue connecting/,
+  ]
+    .map((each) => each.source)
+    .join('|'),
+  'i'
+);
 
 function modelNamed(text: string): string | null {
   const quoted = /\bthe ['"`]([\w.:/-]+)['"`] model\b/i.exec(text);
   if (quoted) return quoted[1]!;
-  const labelled = /\bmodel[: ]+['"`]?([\w.:/-]*\d[\w.:/-]*)['"`]?/i.exec(text);
-  return labelled ? labelled[1]! : null;
+  const labelled = /\bmodels?[: /]+['"`]?([\w.:/-]*\d[\w.:/-]*)['"`]?/i.exec(text);
+  return labelled ? labelled[1]!.replace(/[.:]+$/, '') : null;
 }
 
 function patternOf(
@@ -221,7 +342,7 @@ function headlineFor(
       return `This ${who === UNNAMED ? 'model provider' : who} account can't use ${model ?? 'the model this agent runs'}. Pick another model in the agent's settings.`;
     }
     case 'too_large':
-      return 'The conversation is too long for the model. Use !reset to start a fresh session, then send your message again.';
+      return 'The conversation is too long for the model. Use `!reset` to start a fresh session, then send your message again.';
     case 'rate_limited':
       return `${who} is rate-limiting this account. This usually clears within a minute; if it keeps happening, the subscription's usage limit has probably been reached.`;
     case 'permission_denied':
@@ -261,16 +382,36 @@ export function explainTurnFailure(input: {
 
 /**
  * The details under a headline, as room text every platform renders: the
- * provider's own words, then anything not understood, verbatim in a code
- * block. Empty when there is nothing to add.
+ * provider's own words as a quote, then anything not understood, verbatim, in
+ * a code block. Empty when there is nothing to add.
  */
 export function failureDetails(failure: TurnFailure, provider: string, limit: number): string {
   const parts: string[] = [];
   if (failure.providerMessage)
-    parts.push(`${providerName(provider)} said: ${cap(failure.providerMessage, limit)}`);
-  if (failure.raw)
-    parts.push(`\`\`\`\n${cap(failure.raw, limit).replace(/```/g, '`\u200b``')}\n\`\`\``);
+    parts.push(`${providerName(provider)} said:\n${quote(cap(failure.providerMessage, limit))}`);
+  if (failure.raw) parts.push(codeBlock(cap(failure.raw, limit)));
   return parts.join('\n\n');
+}
+
+/**
+ * An error nothing here recognised, as it came: a code block when it carries
+ * JSON or spans lines, a quote otherwise.
+ */
+export function rawError(text: string, limit: number): string {
+  const capped = cap(text, limit);
+  return /[{}\n]/.test(capped) ? codeBlock(capped) : quote(capped);
+}
+
+/** Text as a Markdown quote, every line of it. */
+export function quote(text: string): string {
+  return text
+    .split('\n')
+    .map((line) => (line.trim() ? `> ${line}` : '>'))
+    .join('\n');
+}
+
+function codeBlock(text: string): string {
+  return `\`\`\`\n${text.replace(/```/g, '`\u200b``')}\n\`\`\``;
 }
 
 export function cap(text: string, limit: number): string {

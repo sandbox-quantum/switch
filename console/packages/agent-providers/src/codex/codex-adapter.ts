@@ -24,6 +24,7 @@ import type {
   RequestType,
   SessionStatus,
   TokenUsage,
+  TurnErrorKind,
   TurnOutcome,
   UsageLimit,
   UserInputAnswers,
@@ -67,6 +68,7 @@ import {
   type CodexThreadOpenResponse,
   type CodexThreadStatusChangedNotification,
   type CodexToolRequestUserInputParams,
+  type CodexTurnError,
   type CodexTurnNotification,
   type CodexTurnStartResponse,
   type CodexTurnSteerResponse,
@@ -336,12 +338,58 @@ function turnOutcomeOf(status: CodexTurnNotification['turn']['status']): TurnOut
 }
 
 /**
- * A failed turn Codex classifies as the account's usage limit. Codex gives
- * the reset time only in the message's own words.
+ * A failed turn Codex classifies as the account's usage limit. Codex files
+ * quota, billing and plan errors under `usageLimitExceeded` too, each with
+ * wording of its own; only the usage limit's begins "You’ve hit your usage
+ * limit" (codex-rs `protocol/src/error.rs`). Codex gives the reset time only
+ * in the message's own words.
  */
 export function codexUsageLimit(turn: CodexTurnNotification['turn']): UsageLimit | null {
-  if (turn.status !== 'failed') return null;
-  return turn.error?.codexErrorInfo === 'usageLimitExceeded' ? { resetsAt: null } : null;
+  if (turn.status !== 'failed' || turn.error?.codexErrorInfo !== 'usageLimitExceeded') return null;
+  return /^You[’']ve hit your usage limit/.test(turn.error.message) ? { resetsAt: null } : null;
+}
+
+/**
+ * The kind of failure Codex's own `codexErrorInfo` names (codex-rs
+ * `app-server-protocol` v2 `CodexErrorInfo`), so the room is told without
+ * reading the message. Null for a variant that says nothing a person can act
+ * on, or that the message says better.
+ */
+export function codexErrorKind(info: CodexTurnError['codexErrorInfo']): TurnErrorKind | null {
+  if (typeof info === 'string') {
+    switch (info) {
+      case 'contextWindowExceeded':
+        return 'too_large';
+      case 'rateLimitExceeded':
+      case 'flexUnavailable':
+        return 'rate_limited';
+      case 'serverOverloaded':
+      case 'policyCapacityUnavailable':
+        return 'overloaded';
+      case 'unauthorized':
+        return 'auth';
+      default:
+        return null;
+    }
+  }
+  if (!info || typeof info !== 'object') return null;
+  const [variant, body] = Object.entries(info)[0] ?? [];
+  const status =
+    body &&
+    typeof body === 'object' &&
+    'httpStatusCode' in body &&
+    typeof body.httpStatusCode === 'number'
+      ? body.httpStatusCode
+      : null;
+  if (variant === 'responseTooManyFailedAttempts')
+    return status === 429 ? 'rate_limited' : status !== null && status >= 500 ? 'overloaded' : null;
+  if (variant === 'httpConnectionFailed' || variant === 'responseStreamConnectionFailed') {
+    if (status === null) return 'network';
+    if (status === 429) return 'rate_limited';
+    if (status === 401) return 'auth';
+    if (status >= 500) return 'overloaded';
+  }
+  return null;
 }
 
 /**
@@ -1024,12 +1072,17 @@ export class CodexAdapter implements ProviderAdapter {
       state.deltaBuffers.clear();
       if (!turnId) return;
       const usageLimit = codexUsageLimit(payload.turn);
+      const errorKind =
+        payload.turn.status === 'failed'
+          ? codexErrorKind(payload.turn.error?.codexErrorInfo)
+          : null;
       this.emit(state, {
         type: 'turn.completed',
         turnId,
         outcome,
         ...(message ? { message } : {}),
         ...(usageLimit ? { usageLimit } : {}),
+        ...(errorKind ? { errorKind } : {}),
         usage: this.takeUsage(state),
         raw: { source: CODEX_SERVER_NOTIFICATIONS.turnCompleted, payload },
       });

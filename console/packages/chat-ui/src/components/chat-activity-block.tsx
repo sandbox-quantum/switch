@@ -109,21 +109,57 @@ export function turnEndLabel(label: string, reason: string | null): ReactNode {
 
 /**
  * The host's reason for a failed turn, split where it puts the details
- * (the provider's own words, the raw error) under its first paragraph.
+ * (the provider's own words, the raw error) under its first paragraph. A
+ * reason that is only the error as it came (a quote or a code block) is all
+ * details, headed by its own text.
  */
 export function splitEndReason(reason: string): { headline: string; details: string | null } {
+  if (/^(>|```)/.test(reason)) {
+    const first = detailParts(reason)[0];
+    return { headline: first?.text ?? reason, details: reason };
+  }
   const at = reason.indexOf('\n\n');
   if (at < 0) return { headline: reason, details: null };
   const details = reason.slice(at + 2).trim();
   return { headline: reason.slice(0, at).trim(), details: details || null };
 }
 
-/** The details' plain paragraphs and fenced code blocks, in order, fences removed. */
-export function detailParts(details: string): { code: boolean; text: string }[] {
-  return details
-    .split(/^```[^\n]*$/m)
-    .map((text, index) => ({ code: index % 2 === 1, text: text.trim() }))
-    .filter((part) => part.text !== '');
+export type DetailPart = { kind: 'text' | 'quote' | 'code'; text: string };
+
+/**
+ * The details' paragraphs, quotes (`> ` lines) and fenced code blocks, in
+ * order, their markers removed.
+ */
+export function detailParts(details: string): DetailPart[] {
+  const parts: DetailPart[] = [];
+  details.split(/^```[^\n]*$/m).forEach((chunk, index) => {
+    if (index % 2 === 1) {
+      const text = chunk.replace(/^\n|\n$/g, '');
+      if (text.trim()) parts.push({ kind: 'code', text });
+      return;
+    }
+    let lines: string[] = [];
+    let quoted = false;
+    const flush = () => {
+      const text = lines.join('\n').trim();
+      if (text) parts.push({ kind: quoted ? 'quote' : 'text', text });
+      lines = [];
+    };
+    for (const line of chunk.split('\n')) {
+      const isQuote = /^>( |$)/.test(line);
+      if (line.trim() === '' && !quoted) {
+        flush();
+        continue;
+      }
+      if (isQuote !== quoted) {
+        flush();
+        quoted = isQuote;
+      }
+      lines.push(isQuote ? line.replace(/^> ?/, '') : line);
+    }
+    flush();
+  });
+  return parts;
 }
 
 /**
@@ -153,13 +189,22 @@ export function TurnEndRow({
     >
       {open && split && reason && (
         <WorkLogDetails>
-          <p className="text-sm break-words whitespace-pre-wrap text-foreground-muted select-text">
-            {split.headline}
-          </p>
+          {split.details !== reason && (
+            <p className="text-sm break-words whitespace-pre-wrap text-foreground-muted select-text">
+              {split.headline}
+            </p>
+          )}
           {split.details &&
             detailParts(split.details).map((part, index) =>
-              part.code ? (
+              part.kind === 'code' ? (
                 <WorkLogPre key={index}>{part.text}</WorkLogPre>
+              ) : part.kind === 'quote' ? (
+                <blockquote
+                  key={index}
+                  className="border-l-2 border-border pl-2 text-xs break-words whitespace-pre-wrap text-foreground-muted select-text"
+                >
+                  {part.text}
+                </blockquote>
               ) : (
                 <p
                   key={index}

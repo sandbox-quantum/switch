@@ -204,15 +204,23 @@ describe('the folded tool calls', () => {
 });
 
 describe('a failed turn’s reason', () => {
-  it('splits the headline from the details, and the details into words and code', () => {
+  it('splits the headline from the details, and the details into words, quotes and code', () => {
     const reason =
-      'Claude is overloaded.\n\nClaude said: Busy.\n\n```\nAPI Error: 529 {"x":1}\n```';
+      'Claude is overloaded.\n\nClaude said:\n> Busy.\n> Try later.\n\n```\nAPI Error: 529 {"x":1}\n```';
     const { headline, details } = splitEndReason(reason);
     expect(headline).toBe('Claude is overloaded.');
     expect(detailParts(details!)).toEqual([
-      { code: false, text: 'Claude said: Busy.' },
-      { code: true, text: 'API Error: 529 {"x":1}' },
+      { kind: 'text', text: 'Claude said:' },
+      { kind: 'quote', text: 'Busy.\nTry later.' },
+      { kind: 'code', text: 'API Error: 529 {"x":1}' },
     ]);
     expect(splitEndReason('Not signed in.')).toEqual({ headline: 'Not signed in.', details: null });
+  });
+
+  it('heads an error that came as it was with its own text', () => {
+    expect(splitEndReason('> Tool runner crashed')).toEqual({
+      headline: 'Tool runner crashed',
+      details: '> Tool runner crashed',
+    });
   });
 });

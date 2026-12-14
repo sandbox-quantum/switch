@@ -1313,3 +1313,28 @@ it('keeps child completion on its original turn when a later turn waits for it',
   ).toMatchObject({ turnId: 'first', item: { status: 'completed' } });
   await adapter.stopAll();
 });
+
+it('names the failure from Codex’s own error info, not its words', async () => {
+  const { codexErrorKind, codexUsageLimit } = await import('./codex-adapter');
+  expect(codexErrorKind('contextWindowExceeded')).toBe('too_large');
+  expect(codexErrorKind('serverOverloaded')).toBe('overloaded');
+  expect(codexErrorKind('unauthorized')).toBe('auth');
+  expect(codexErrorKind({ responseTooManyFailedAttempts: { httpStatusCode: 429 } })).toBe(
+    'rate_limited'
+  );
+  expect(codexErrorKind({ httpConnectionFailed: { httpStatusCode: 502 } })).toBe('overloaded');
+  expect(codexErrorKind({ httpConnectionFailed: { httpStatusCode: null } })).toBe('network');
+  expect(codexErrorKind('other')).toBeNull();
+  const failed = (message: string) => ({
+    id: 't',
+    status: 'failed' as const,
+    error: { message, codexErrorInfo: 'usageLimitExceeded' },
+  });
+  expect(codexUsageLimit(failed('You’ve hit your usage limit. Try again at 4:14 PM.'))).toEqual({
+    resetsAt: null,
+  });
+  // Codex files quota and plan errors under the same info, in words of their own.
+  expect(
+    codexUsageLimit(failed('Quota exceeded. Check your plan and billing details.'))
+  ).toBeNull();
+});

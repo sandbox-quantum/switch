@@ -74,7 +74,7 @@ describe('explainTurnFailure', () => {
 
   it('recognises a usage limit by its wording when the adapter did not', () => {
     expect(
-      explain('Codex usage limit reached. Try again later.', { provider: 'codex' }).pattern
+      explain('5-hour usage limit reached. Resets in 2hr 15min.', { provider: 'opencode' }).pattern
     ).toBe('usage_limit');
   });
 
@@ -86,7 +86,7 @@ describe('explainTurnFailure', () => {
       'API Error: 400 {"type":"error","error":{"type":"invalid_request_error","message":"Your credit balance is too low to access the Anthropic API."}}',
     ],
     [
-      '{"error":{"code":429,"message":"Resource has been exhausted (e.g. check quota).","status":"RESOURCE_EXHAUSTED"}}',
+      'API Error: 429 {"type":"error","error":{"type":"rate_limit_error","message":"You have reached your API usage limits: ...","details":{"error_code":"enforced_spend_limit_reached"}},"request_id":"req_1"}',
     ],
   ])('says the account is out of quota or credit: %s', (message) => {
     expect(explain(message).pattern).toBe('out_of_quota');
@@ -140,10 +140,7 @@ describe('explainTurnFailure', () => {
       'overloaded',
     ],
     ['Prompt is too long', 'too_large'],
-    [
-      'request to https://api.example/v1 failed, reason: connect ECONNREFUSED 127.0.0.1:443',
-      'network',
-    ],
+    ['Connection error. fetch failed: connect ECONNREFUSED 192.0.2.10:443', 'network'],
   ] as const)('recognises %s', (message, pattern) => {
     expect(explain(message).pattern).toBe(pattern);
   });
@@ -172,7 +169,89 @@ describe('failureDetails', () => {
   it('puts the provider’s words, then anything not understood in a code block', () => {
     const message = '{"error":{"code":503,"message":"Busy.","status":"UNAVAILABLE","details":[]}}';
     expect(failureDetails(explain(message, { provider: 'codex' }), 'codex', 1000)).toBe(
-      `Codex said: Busy.\n\n\`\`\`\n${message}\n\`\`\``
+      `Codex said:\n> Busy.\n\n\`\`\`\n${message}\n\`\`\``
     );
+  });
+});
+
+describe('the errors other CLIs send', () => {
+  it.each([
+    // Antigravity (agy 1.5.30's binary)
+    ['You have exhausted your quota on this model.', 'out_of_quota'],
+    ['Your AI credits balance is too low to continue.', 'out_of_quota'],
+    [
+      'Your organization is out of prepaid AI credits. Contact your administrator to add more credits.',
+      'out_of_quota',
+    ],
+    [
+      'Our servers are experiencing high traffic right now, please try again in a minute.',
+      'overloaded',
+    ],
+    [
+      'The requested model was not found, or your project does not have access to it.',
+      'model_unavailable',
+    ],
+    ['Verification Required', 'permission_denied'],
+    ['Authentication expired. Please log back in.', 'sign_in_rejected'],
+    ['Authentication required', 'sign_in_rejected'],
+    ['There was a network issue connecting to the server, please try again.', 'network'],
+    // Codex (openai/codex rust-v0.169.0)
+    [
+      '{"detail":"The \'gpt-6.1-sol\' model is not supported when using Codex with a ChatGPT account."}',
+      'model_unavailable',
+    ],
+    ['exceeded retry limit, last status: 429 Too Many Requests, request id: req_1', 'rate_limited'],
+    ['unexpected status 502 Bad Gateway: Unknown error, url: https://api.example/v1', 'overloaded'],
+    ['Selected model is at capacity. Please try a different model.', 'overloaded'],
+    ['We’re currently experiencing high demand, which may cause temporary errors.', 'overloaded'],
+    ['Quota exceeded. Check your plan and billing details.', 'out_of_quota'],
+    [
+      'Your workspace is out of credits. Ask your workspace owner to refill in order to continue.',
+      'out_of_quota',
+    ],
+    [
+      'To use Codex with your ChatGPT plan, upgrade to Plus: https://chatgpt.com/explore/plus.',
+      'permission_denied',
+    ],
+    [
+      'Your access token could not be refreshed because your refresh token has expired. Please log out and sign in again.',
+      'sign_in_rejected',
+    ],
+    // OpenCode 1.19.6 and Zen
+    ['Insufficient balance. Manage your billing here: https://opencode.ai/billing', 'out_of_quota'],
+    ['Your workspace has reached its monthly spending limit of $50.', 'out_of_quota'],
+    ['Model gpt-5-pro is not supported', 'model_unavailable'],
+    ['Rate limit exceeded. Please try again later.', 'rate_limited'],
+    ['Invalid API key.', 'sign_in_rejected'],
+    [
+      "Anthropic API key is missing. Pass it using the 'apiKey' parameter or the ANTHROPIC_API_KEY environment variable.",
+      'sign_in_rejected',
+    ],
+    [
+      'Cannot connect to API: Unable to connect. Is the computer able to access the url?',
+      'network',
+    ],
+    ['Connection reset by server', 'network'],
+    // Cursor CLI's bundle
+    ['Upgrade your plan to continue', 'usage_limit'],
+    ['Add a payment method to continue', 'out_of_quota'],
+    ['Please sign in to continue', 'sign_in_rejected'],
+  ] as const)('recognises %s', (message, pattern) => {
+    expect(explain(message).pattern).toBe(pattern);
+  });
+
+  it('leaves the error class out of the provider’s words', () => {
+    expect(explain('APIError: Overloaded').providerMessage).toBe('Overloaded');
+  });
+
+  it('names the model OpenCode Zen does not offer', () => {
+    expect(explain('Model gpt-5-pro is not supported', { provider: 'opencode' }).headline).toBe(
+      "This model provider account can't use gpt-5-pro. Pick another model in the agent's settings."
+    );
+  });
+
+  it('does not guess at wording no provider was seen to send', () => {
+    expect(explain('The usage limit has been reached').pattern).toBeNull();
+    expect(explain('dial tcp 192.0.2.10:443: connect: connection refused').pattern).toBeNull();
   });
 });

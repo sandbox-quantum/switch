@@ -1811,14 +1811,14 @@ it('tells the room a turn failed after the agent acted, when no post landed', as
     type: 'turn.completed',
     turnId: 'acted',
     outcome: 'error',
-    message: 'Upgrade your plan to continue',
+    message: 'Tool runner crashed',
     usage: [],
   });
   await until(() => expect(reply).toHaveBeenCalledOnce());
   expect(reply).toHaveBeenCalledWith({
     roomId: 'room',
     threadId: 'thread',
-    body: 'I finished without replying. The turn failed: Upgrade your plan to continue',
+    body: 'I finished without replying. The turn failed:\n> Tool runner crashed',
   });
 });
 
@@ -1858,7 +1858,7 @@ it('tells the room once, in its thread, that a turn failed without posting', asy
     type: 'turn.completed',
     turnId: 'turn',
     outcome: 'error',
-    message: 'Upgrade your plan to continue',
+    message: 'Tool runner crashed',
     usage: [],
   });
   await until(() =>
@@ -1867,7 +1867,7 @@ it('tells the room once, in its thread, that a turn failed without posting', asy
   expect(reply).toHaveBeenCalledExactlyOnceWith({
     roomId: 'room',
     threadId: 'thread',
-    body: 'I finished without replying. The turn failed: Upgrade your plan to continue',
+    body: 'I finished without replying. The turn failed:\n> Tool runner crashed',
   });
   expect(await roomReplyRecords(root)).toEqual([{ type: 'room-reply', commandId: 'turn' }]);
 
@@ -1890,7 +1890,7 @@ it('tells the room to !reset when the provider refused the turn for size', async
   expect(reply).toHaveBeenCalledWith({
     roomId: 'room',
     threadId: 'thread',
-    body: `I finished without replying. The turn failed: The conversation is too long for the model. Use !reset to start a fresh session, then send your message again.\n\nCursor said: ${error}`,
+    body: `I finished without replying. The turn failed: The conversation is too long for the model. Use \`!reset\` to start a fresh session, then send your message again.\n\nCursor said:\n> ${error}`,
   });
   await host.shutdown();
 });
@@ -1914,7 +1914,7 @@ it('tells the room the agent stopped at its usage limit, and when it resets, tho
   expect(reply).toHaveBeenCalledWith({
     roomId: 'room',
     threadId: 'thread',
-    body: `I stopped before finishing: Cursor's usage limit for this account is used up. It resets at 2026-11-11 08:40 UTC; address me again after that, or raise the plan's limit.\n\nCursor said: ${notice}`,
+    body: `I stopped before finishing: Cursor's usage limit for this account is used up. It resets at 2026-11-11 08:40 UTC; address me again after that, or raise the plan's limit.\n\nCursor said:\n> ${notice}`,
   });
   expect(host.snapshot().turns[0]?.status).toBe('error');
   expect(await roomReplyRecords(root)).toEqual([{ type: 'room-reply', commandId: 'limited' }]);
@@ -1943,7 +1943,7 @@ it('leaves a room turn alone when the agent posted to the room during it', async
   expect(reply).toHaveBeenCalledWith({
     roomId: 'room',
     threadId: null,
-    body: 'I finished without replying. The turn failed: boom',
+    body: 'I finished without replying. The turn failed:\n> boom',
   });
 });
 
@@ -1956,14 +1956,14 @@ it('tells the room a failed turn with nothing to show failed, and why', async ()
     type: 'turn.completed',
     turnId: 'failed',
     outcome: 'error',
-    message: 'Not signed in.',
+    message: 'Please sign in to continue',
     usage: [],
   });
   await until(() => expect(reply).toHaveBeenCalledOnce());
   expect(reply).toHaveBeenCalledWith({
     roomId: 'room',
     threadId: 'thread',
-    body: "I finished without replying. The turn failed: Cursor rejected the agent's sign-in. The agent's owner needs to sign in again on its machine.\n\nCursor said: Not signed in.",
+    body: "I finished without replying. The turn failed: Cursor rejected the agent's sign-in. The agent's owner needs to sign in again on its machine.\n\nCursor said:\n> Please sign in to continue",
   });
 });
 
@@ -1974,7 +1974,7 @@ it('tells the room a turn that never reached the provider failed', async () => {
   await host.command(roomMessage('unsent', null));
   await until(() => expect(reply).toHaveBeenCalledOnce());
   expect(reply.mock.calls[0]![0].body).toBe(
-    'I finished without replying. The turn failed: Error: quota exhausted'
+    'I finished without replying. The turn failed:\n> Error: quota exhausted'
   );
 });
 
@@ -2032,21 +2032,21 @@ it('says a turn failed, and why, or only that it finished; nothing for one stopp
   expect(reply('interrupted', 'Stopped by a person')).toBeNull();
   expect(reply('error', null)).toBe('I finished without replying. The turn failed.');
   expect(reply('error', 'Other error')).toBe(
-    'I finished without replying. The turn failed: Other error'
+    'I finished without replying. The turn failed:\n> Other error'
   );
 });
 
 it('leads a failure it recognises with what it means, the provider’s words under it', () => {
   const tooLarge = 'API Error: 400 The message size (30296644 bytes) exceeds 30.000MB limit.';
   expect(unpostedReply('error', tooLarge, explain('claude', tooLarge), 'claude')).toBe(
-    'I finished without replying. The turn failed: The conversation is too long for the model. Use !reset to start a fresh session, then send your message again.' +
-      `\n\nClaude said: ${tooLarge}`
+    'I finished without replying. The turn failed: The conversation is too long for the model. Use `!reset` to start a fresh session, then send your message again.' +
+      `\n\nClaude said:\n> ${tooLarge}`
   );
   const throttled =
     'API Error: 429 {"type":"error","error":{"type":"rate_limit_error","message":"Number of requests has exceeded your rate limit."},"request_id":"req_1"}';
   expect(unpostedReply('error', throttled, explain('claude', throttled), 'claude')).toBe(
     "I finished without replying. The turn failed: Claude is rate-limiting this account. This usually clears within a minute; if it keeps happening, the subscription's usage limit has probably been reached." +
-      '\n\nClaude said: Number of requests has exceeded your rate limit.'
+      '\n\nClaude said:\n> Number of requests has exceeded your rate limit.'
   );
 });
 
@@ -2065,7 +2065,7 @@ it('says the agent stopped at its usage limit, without a reset time the provider
     "I stopped before finishing: Claude's usage limit for this account is used up. Address me again after it resets, or raise the plan's limit."
   );
   expect(limited('Try again at 8:40 AM.')).toBe(
-    "I stopped before finishing: Claude's usage limit for this account is used up. Address me again after it resets, or raise the plan's limit.\n\nClaude said: Try again at 8:40 AM."
+    "I stopped before finishing: Claude's usage limit for this account is used up. Address me again after it resets, or raise the plan's limit.\n\nClaude said:\n> Try again at 8:40 AM."
   );
 });
 

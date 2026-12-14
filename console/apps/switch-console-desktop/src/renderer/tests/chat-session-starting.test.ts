@@ -267,8 +267,10 @@ describe('turn-end notices', () => {
     );
     // The host posts only a failed turn now; the others are still read, for
     // the notices older hosts left in a chat's history.
-    expect(source).toContain(`\`${UNPOSTED_REPLY_MESSAGE} ${TURN_FAILED_PHRASE}\${reason}\``);
-    expect(source).toContain("? `: ${cap(detail.trim(), 1000)}` : '.'");
+    expect(source).toContain(`'${UNPOSTED_REPLY_MESSAGE} ${TURN_FAILED_PHRASE}.'`);
+    expect(source).toContain(
+      `\`${UNPOSTED_REPLY_MESSAGE} ${TURN_FAILED_PHRASE}:\\n\${rawError(detail.trim(), 1000)}\``
+    );
     expect(source).toContain(
       `\`${UNPOSTED_REPLY_MESSAGE} ${TURN_FAILED_PHRASE}: \${failure.headline}\``
     );

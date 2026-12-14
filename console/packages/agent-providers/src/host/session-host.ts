@@ -39,7 +39,13 @@ import { ReasoningBuffer, type HostReasoningList } from './reasoning-buffer';
 import type { Redactions } from './redaction';
 import { ToolDetailBuffer } from './tool-detail-buffer';
 import { TURN_ERROR_KINDS, type TurnErrorKind, turnErrorKind } from './turn-error-kind';
-import { cap, explainTurnFailure, failureDetails, type TurnFailure } from './turn-failure';
+import {
+  cap,
+  explainTurnFailure,
+  failureDetails,
+  rawError,
+  type TurnFailure,
+} from './turn-failure';
 
 export const hostInboxRecordSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('accepted'), command: commandSchema }),
@@ -2155,8 +2161,8 @@ export function unpostedReply(
       failure,
       provider
     );
-  const reason = detail?.trim() ? `: ${cap(detail.trim(), 1000)}` : '.';
-  return `I finished without replying. The turn failed${reason}`;
+  if (!detail?.trim()) return 'I finished without replying. The turn failed.';
+  return `I finished without replying. The turn failed:\n${rawError(detail.trim(), 1000)}`;
 }
 
 /**

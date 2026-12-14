@@ -438,10 +438,11 @@ export function turnEndNotice(message: ChatMessage): TurnEndNotice | null {
   ] as const) {
     if (rest === `${phrase}.`) return { outcome, reason: null };
     // An interrupt is the person's Stop; the provider's raw reason for it says nothing more.
-    if (rest.startsWith(`${phrase}: `))
+    // The reason follows on the same line, or (the error as it came) on the next.
+    if (rest.startsWith(`${phrase}: `) || rest.startsWith(`${phrase}:\n`))
       return {
         outcome,
-        reason: outcome === 'interrupted' ? null : rest.slice(phrase.length + 2).trim(),
+        reason: outcome === 'interrupted' ? null : rest.slice(phrase.length + 1).trim(),
       };
   }
   return null;
