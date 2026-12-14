@@ -345,6 +345,27 @@ class TestPlatformAddressing:
         }
         assert (await _decide(client, content=notice)).allowed is False
 
+    async def test_a_relay_failure_marker_from_a_non_platform_sender_is_not_let_in(
+        self,
+    ) -> None:
+        policy = {"rules": [{"users": ["ext-3"], "agents": []}]}
+        notice = {
+            **admin_extra_content(AdminMessageType.RELAY_FAILED),
+            RELAY_FAILED_ABOUT_KEY: "a-fixer",
+        }
+        principals: tuple[tuple[str, str, list[str]] | None, ...] = (
+            ("user", "someone-else", []),
+            ("agent", "agent-7", []),
+            None,
+        )
+        for principal in principals:
+            client = _allowed_client(policy=policy, principal=principal)
+            decision = await _decide(client, content=notice)
+            assert decision.allowed is False
+            assert decision.refusal == _ADDRESSING_DENIED_MESSAGE
+        allowed_user = _allowed_client(policy=policy, principal=("user", "ext-3", []))
+        assert (await _decide(allowed_user, content=notice)).allowed is True
+
     async def test_open_policy_denies_bare_platform(self) -> None:
         client = _allowed_client(policy=None, principal=("platform", "c1", []))
         decision = await _decide(client, content=PLATFORM_CONTENT)
