@@ -82,6 +82,14 @@ export function skillFolders(
           { dir: agents, hidden: false },
         ],
       };
+    case 'qwen':
+      return {
+        repo: repo('.qwen', '.agents'),
+        home: [
+          { dir: join(env.QWEN_HOME || join(home, '.qwen'), 'skills'), hidden: false },
+          { dir: agents, hidden: false },
+        ],
+      };
     case 'pi':
       return {
         repo: repo('.pi', '.agents'),

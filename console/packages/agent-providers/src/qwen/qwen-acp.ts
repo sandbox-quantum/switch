@@ -5,6 +5,7 @@ import type { AcpPermissionRequest, AcpSessionResult, AcpToolCall } from '../acp
 import type { UserInputQuestion } from '../events';
 import { readiness, type ProviderReadiness, type SignInCheckInput } from '../readiness';
 import { JsonRpcError, noopLogger, StdioJsonRpcClient } from '../transport/stdio-json-rpc';
+import { qwenSkillsDefaults } from './skills';
 
 // Running `qwen` in a terminal opens its "Connect a Provider" dialog when no
 // provider is set up; `/auth` inside it changes one that is. Qwen Code 0.26
@@ -158,7 +159,17 @@ export const qwenAcp: AcpProviderHooks = {
     approvals: true,
     userInput: true,
   },
-  launch: ({ binaryPath, env }) => ({ command: binaryPath, args: ['--acp'], env }),
+  launch: async ({ binaryPath, env, skillsDir }) => {
+    if (!skillsDir) return { command: binaryPath, args: ['--acp'], env };
+    const defaults = await qwenSkillsDefaults(env, skillsDir);
+    return {
+      command: binaryPath,
+      args: ['--acp'],
+      env: { ...env, ...defaults.env },
+      cleanup: defaults.cleanup,
+    };
+  },
+  nativeSkillsDir: true,
   loginCommand: QWEN_LOGIN,
   terminalLogin: true,
   // Qwen reads its provider settings from QWEN_HOME (default ~/.qwen), and

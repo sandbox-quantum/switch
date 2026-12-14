@@ -1,4 +1,6 @@
 import type * as fs from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { beforeEach, expect, it, vi } from 'vitest';
 import type { RuntimeMode } from '../adapter';
 import { FakeAppServer } from '../codex/fake-app-server';
@@ -453,4 +455,33 @@ it('keeps a built-in tool typed by its ACP kind', async () => {
     item: { id: 'sh', type: 'command_execution' },
   });
   expect(qwenAcp.itemType?.({ toolCallId: 'x', _meta: { toolName: 'read_file' } })).toBe(undefined);
+});
+
+it('adds the session skills folder to a copy of the machine’s system defaults, removed afterwards', async () => {
+  const { mkdtemp, readFile, rm, stat, writeFile } =
+    await vi.importActual<typeof fs>('node:fs/promises');
+  const root = await mkdtemp(join(tmpdir(), 'qwen-skills-'));
+  try {
+    const machine = join(root, 'system-defaults.json');
+    await writeFile(
+      machine,
+      '{ // the machine\'s\n "model": { "name": "m" }, "skills": { "directories": ["/team"] } }'
+    );
+    const launch = await qwenAcp.launch({
+      binaryPath: 'qwen',
+      cwd: '/work',
+      env: { QWEN_CODE_SYSTEM_DEFAULTS_PATH: machine },
+      skillsDir: '/session/skills',
+    });
+    const copy = launch.env.QWEN_CODE_SYSTEM_DEFAULTS_PATH!;
+    expect(copy).not.toBe(machine);
+    expect(JSON.parse(await readFile(copy, 'utf8'))).toEqual({
+      model: { name: 'm' },
+      skills: { directories: ['/team', '/session/skills'] },
+    });
+    await launch.cleanup!();
+    await expect(stat(copy)).rejects.toThrow();
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
 });

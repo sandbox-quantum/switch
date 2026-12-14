@@ -31,6 +31,7 @@ it('puts a repository skill first, then the Switch skill, then one in the home f
     ['copilot', '.github/skills', '.copilot/skills', true],
     ['junie', '.junie/skills', '.junie/skills', true],
     ['mistral-vibe', '.vibe/skills', '.vibe/skills', true],
+    ['qwen', '.qwen/skills', '.qwen/skills', true],
   ];
   for (const [provider, repoDir, homeDir, homeShown] of cases) {
     await rm(root, { recursive: true, force: true });
