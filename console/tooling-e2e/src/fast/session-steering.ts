@@ -40,8 +40,14 @@ export const sessionSteeringAndApprovals: FastScenario = {
     owner: 'platform',
     requires: [],
   },
-  async run({ fixtures, switchClient }) {
-    const agent = await fixtures.agent('steer');
+  async run({ fixtures, names, switchClient }) {
+    const agent = await switchClient.registerAgentAsUser({
+      name: names.name('steer'),
+      description: `Switch end-to-end harness steering agent (run ${names.runId}).`,
+    });
+    fixtures.defer(`the steering agent ${agent.name}`, () =>
+      switchClient.deleteAgentByName(agent.name)
+    );
     const roomId = await switchClient.createDirectChat(agent.id);
     fixtures.defer(`the steering chat room ${roomId}`, async () => {
       const [code, detail] = await statusOf(() => switchClient.deleteRoom(roomId));
