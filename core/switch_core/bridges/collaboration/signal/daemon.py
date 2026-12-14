@@ -132,6 +132,16 @@ class SignalAccount:
     aci: str
 
 
+@dataclass(frozen=True)
+class AccountListing:
+    """What `listAccounts` answered: the accounts it named by ACI, and how
+    many entries it gave that named none, which a caller deciding what is
+    missing from the daemon cannot account for."""
+
+    accounts: list[SignalAccount]
+    unreadable: int
+
+
 def daemon_origin(url: str) -> str:
     """`url` as scheme, host and port, so two spellings of one address
     compare equal. Raises `ValueError` for an address with no host."""
@@ -331,16 +341,22 @@ class SignalDaemon:
         return version
 
     async def list_accounts(self) -> list[SignalAccount]:
+        return (await self.account_listing()).accounts
+
+    async def account_listing(self) -> AccountListing:
         result = await self.call("listAccounts", {}, account=None, timeout=_RPC_TIMEOUT)
         if not isinstance(result, list):
             raise SignalDaemonError(0, "signal-cli listed no accounts", result)
         accounts: list[SignalAccount] = []
+        unreadable = 0
         for item in result:
             if not isinstance(item, dict):
+                unreadable += 1
                 continue
             raw = item.get("aci") or item.get("uuid")
             aci = normalize_aci(raw) if isinstance(raw, str) else None
             if aci is None:
+                unreadable += 1
                 continue
             number = item.get("number")
             accounts.append(
@@ -349,7 +365,7 @@ class SignalDaemon:
                     aci=aci,
                 )
             )
-        return accounts
+        return AccountListing(accounts=accounts, unreadable=unreadable)
 
     async def start_link(self) -> str:
         result = await self.call(
@@ -385,13 +401,27 @@ class SignalDaemon:
     async def delete_local_account_data(self, account: str) -> None:
         """Delete the daemon's copy of `account`: its keys, sessions and
         messages. `ignoreRegistered`, because without it signal-cli shuts the
-        account down and then refuses, leaving the keys on disk."""
-        await self.call(
-            "deleteLocalAccountData",
-            {"ignoreRegistered": True},
-            account=account,
-            timeout=_RPC_TIMEOUT,
-        )
+        account down and then refuses, leaving the keys on disk.
+
+        An account the daemon no longer has is already deleted, so asking
+        again succeeds; signal-cli's "no such account" is taken at its word
+        only once the account list agrees."""
+        try:
+            await self.call(
+                "deleteLocalAccountData",
+                {"ignoreRegistered": True},
+                account=account,
+                timeout=_RPC_TIMEOUT,
+            )
+        except SignalDaemonError as exc:
+            if exc.code != INVALID_PARAMS:
+                raise
+            wanted = normalize_aci(account)
+            if any(
+                held.aci == wanted or held.number == account
+                for held in await self.list_accounts()
+            ):
+                raise
 
     async def forget_contact(self, account: str, recipient: str) -> None:
         """Forget everything `account` keeps about `recipient`."""
