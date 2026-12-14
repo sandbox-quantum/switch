@@ -109,7 +109,7 @@ const CASES = {
     status: 429,
   }),
   network: () => ({
-    text: 'Connection error. fetch failed: connect ECONNREFUSED 160.79.104.10:443',
+    text: 'Connection error. fetch failed: connect ECONNREFUSED 192.0.2.10:443',
     error: 'unknown',
     status: null,
   }),
