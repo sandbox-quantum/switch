@@ -10,6 +10,8 @@ import {
   type NewMessagingApp,
   WebhookAddressStep,
 } from "@switch-console/chat-ui/components/connect-messaging-app";
+import type { DeviceLinkHost } from "@switch-console/chat-ui/components/link-device-panel";
+import { SignalOwnAppGuide } from "@switch-console/chat-ui/components/signal-own-app-guide";
 import { SlackOwnAppGuide, type SlackSetupShot } from "@switch-console/chat-ui/components/slack-own-app-guide";
 import { bridgeConfigFields, privateAddress } from "@switch-console/chat-ui/model/connect-messaging-app";
 import { Button } from "@switch-console/chat-ui/primitives/button";
@@ -22,11 +24,15 @@ import {
   ApiError,
   beginAppInstall,
   beginChatClaim,
+  beginMessagingAppLink,
+  cancelMessagingAppLink,
+  checkSignalDaemon,
   checkSlackTokens,
   createBridge,
   fetchBridges,
   fetchBridgeTypes,
   fetchInstallablePlatforms,
+  fetchMessagingAppLink,
   fetchSlackOwnAppSetup,
 } from "../../data/api";
 import { platformLabel } from "../../theme/format";
@@ -125,6 +131,12 @@ async function messagingAppTypes() {
   }));
 }
 
+const LINK_CALLS: Pick<DeviceLinkHost, "beginLink" | "readLink" | "cancelLink"> = {
+  beginLink: beginMessagingAppLink,
+  readLink: fetchMessagingAppLink,
+  cancelLink: cancelMessagingAppLink,
+};
+
 function WebConfirmButton(props: { onClick: () => void; disabled: boolean; children: ReactNode }) {
   return <Button {...props} />;
 }
@@ -132,7 +144,8 @@ function WebConfirmButton(props: { onClick: () => void; disabled: boolean; child
 /**
  * Console's Connect a messaging app dialog, on the web: Switch's own apps in
  * one click first, then your own app, with Slack's setup walked through and
- * its tokens checked as they are pasted. A click outside leaves it open, as
+ * its tokens checked as they are pasted, and Signal's daemon checked and a
+ * phone linked to it. A click outside leaves it open, as
  * in Console; Escape closes it unless a connect is under way.
  */
 export default function RegisterMessagingAppDialog({ open, initialType, onClose, onSuccess }: Props) {
@@ -203,6 +216,7 @@ function ConnectApp({
           connected: each.connected,
           canAddChat: each.can_add_chat,
         })),
+        linkable: found.linkable ?? [],
       };
     },
     enabled: canAdminTenant,
@@ -245,41 +259,56 @@ function ConnectApp({
       const claim = await beginChatClaim(key);
       return { url: claim.url, code: claim.code, botHandle: claim.bot_handle };
     },
+    ...LINK_CALLS,
     createBridge: createApp,
     setCloseGuard: setGuarded,
-    renderOwnAppGuide: (props) => (
-      <SlackOwnAppGuide
-        {...props}
-        host={{
-          scope: tenantId,
-          thisServer: WORDS.thisServer,
-          setup: async () => {
-            const setup = await fetchSlackOwnAppSetup();
-            return {
-              createUrl: setup.create_url,
-              manifestJson: setup.manifest ? JSON.stringify(setup.manifest, null, 2) : null,
-            };
-          },
-          checkTokens: async ({ botToken, appToken }) => {
-            const checked = await checkSlackTokens(botToken, appToken);
-            return {
-              workspaceId: checked.workspace_id,
-              workspaceName: checked.workspace_name,
-              botName: checked.bot_name,
-            };
-          },
-          docsUrl: docsUrl("slack"),
-          openExternal,
-          describeError,
-          // The picture opens full size in a tab, where Console expands it in place.
-          renderShot: (shot, alt) => (
-            <a href={SHOTS[shot]} target="_blank" rel="noopener noreferrer" className="block">
-              <img src={SHOTS[shot]} alt={alt} className="w-full rounded-lg" />
-            </a>
-          ),
-        }}
-      />
-    ),
+    renderOwnAppGuide: ({ platform: guided, ...props }) =>
+      guided === "signal" ? (
+        <SignalOwnAppGuide
+          {...props}
+          host={{
+            scope: tenantId,
+            platformLabel,
+            describeError,
+            ...LINK_CALLS,
+            checkDaemon: checkSignalDaemon,
+            docsUrl: docsUrl("signal"),
+            openExternal,
+          }}
+        />
+      ) : (
+        <SlackOwnAppGuide
+          {...props}
+          host={{
+            scope: tenantId,
+            thisServer: WORDS.thisServer,
+            setup: async () => {
+              const setup = await fetchSlackOwnAppSetup();
+              return {
+                createUrl: setup.create_url,
+                manifestJson: setup.manifest ? JSON.stringify(setup.manifest, null, 2) : null,
+              };
+            },
+            checkTokens: async ({ botToken, appToken }) => {
+              const checked = await checkSlackTokens(botToken, appToken);
+              return {
+                workspaceId: checked.workspace_id,
+                workspaceName: checked.workspace_name,
+                botName: checked.bot_name,
+              };
+            },
+            docsUrl: docsUrl("slack"),
+            openExternal,
+            describeError,
+            // The picture opens full size in a tab, where Console expands it in place.
+            renderShot: (shot, alt) => (
+              <a href={SHOTS[shot]} target="_blank" rel="noopener noreferrer" className="block">
+                <img src={SHOTS[shot]} alt={alt} className="w-full rounded-lg" />
+              </a>
+            ),
+          }}
+        />
+      ),
     renderWebhookStep: ({ platform: key, webhookUrl }) => (
       <WebhookAddressStep label={platformLabel(key)} webhookUrl={webhookUrl} words={WORDS} />
     ),

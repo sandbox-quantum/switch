@@ -19,6 +19,7 @@ import { log } from '@renderer/utils/logger';
 import type { CreateBridgeResult } from '@shared/core/switch-servers/switch-servers';
 import { bridgeTypesQueryKey, fetchBridgeTypes } from './bridge-platforms-loader';
 import { CONSOLE_MESSAGING_APP_WORDS, unreachableFromInternet } from './connect-form-fields';
+import { linkCalls } from './device-link-calls';
 import { offerAccountLinkAfterConnect } from './offer-account-link';
 import { OwnAppGuide } from './own-app-guide';
 import { switchRoomsStore } from './switch-rooms-store';
@@ -119,6 +120,7 @@ export const ConnectMessagingAppModal = observer(function ConnectMessagingAppMod
           log.warn('Could not report a messaging app install', { error: String(cause) })
         ),
     beginChatClaim: (platform) => rpc.workspaces.beginChatClaim({ workspaceId: ws, platform }),
+    ...linkCalls(ws),
     createBridge: async (app) => {
       const result = await rpc.workspaces.createBridge({ workspaceId: ws, ...app });
       return result.kind === 'created'

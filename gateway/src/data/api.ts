@@ -8,7 +8,20 @@ import {
   decisionTestOutcomeFromJson,
   defaultRoutingFromJson,
 } from "@switch-console/chat-ui/client/decision-routing-wire";
+import {
+  deviceLinkBody,
+  deviceLinkFromJson,
+  deviceLinkRefusal,
+  deviceLinkStartedFromJson,
+  signalDaemonCheckedFromJson,
+} from "@switch-console/chat-ui/client/device-links-wire";
 import type { RoomAutoRouteJson, RoomRoutingJson } from "@switch-console/chat-ui/client/room-settings-client";
+import type {
+  DeviceLink,
+  DeviceLinkStart,
+  OwnDaemon,
+  SignalDaemonChecked,
+} from "@switch-console/chat-ui/contracts/switch-servers";
 import type { CustomConnectorFacts } from "@switch-console/chat-ui/contracts/connectors";
 import type {
   CustomConnectorAuth,
@@ -1635,18 +1648,77 @@ export interface ClaimablePlatform {
 }
 
 // The OAuth platforms, offered to a tenant admin only, as the list they have
-// always been read as — with the claim-based platforms carried alongside, from
-// the same response, rather than fetched a second time.
+// always been read as — with the claim-based platforms and the ones linked as
+// a device of the team's phone carried alongside, from the same response,
+// rather than fetched a second time. A server that predates either sends none.
 export type InstallablePlatforms = string[] & {
   claimable?: ClaimablePlatform[];
+  linkable?: string[];
 };
 
 export async function fetchInstallablePlatforms(): Promise<InstallablePlatforms> {
   const res = await fetchJson<{
     platforms: string[];
     claimable?: ClaimablePlatform[];
+    linkable?: string[];
   }>("/messaging-apps");
-  return Object.assign([...res.platforms], { claimable: res.claimable ?? [] });
+  return Object.assign([...res.platforms], { claimable: res.claimable ?? [], linkable: res.linkable ?? [] });
+}
+
+function linksPath(platform: string): string {
+  return `${BASE}/messaging-apps/${encodeURIComponent(platform)}/links`;
+}
+
+// Starts linking a phone to `platform`: against Switch's own daemon with no
+// `ownDaemon`, or the workspace's own. The server waits for the daemon to make
+// a code, so this waits as long as any slow call. A refusal the person can act
+// on (another link under way, too many this hour, the daemon refusing) comes
+// back as such, with when to try again where the server says; anything else
+// throws.
+export async function beginMessagingAppLink(
+  platform: string,
+  ownDaemon: OwnDaemon | null,
+): Promise<DeviceLinkStart> {
+  const res = await gatewayFetch(
+    linksPath(platform),
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(deviceLinkBody(ownDaemon)),
+    },
+    LONG_REQUEST_TIMEOUT_MS,
+  );
+  if (res.ok) return { kind: "started", link: deviceLinkStartedFromJson(await res.json()) };
+  const body: unknown = await res
+    .clone()
+    .json()
+    .catch(() => null);
+  const refusal = deviceLinkRefusal(res.status, body);
+  if (refusal !== null) return refusal;
+  throw await failure(res);
+}
+
+// Where a link has got to: waiting for its scan, linked (with the account, or
+// the new connection and the phone's confirmation), or ended.
+export async function fetchMessagingAppLink(platform: string, linkId: string): Promise<DeviceLink> {
+  const res = await gatewayFetch(`${linksPath(platform)}/${encodeURIComponent(linkId)}`);
+  if (!res.ok) throw await failure(res);
+  return deviceLinkFromJson(await res.json());
+}
+
+export async function cancelMessagingAppLink(platform: string, linkId: string): Promise<void> {
+  const res = await gatewayFetch(`${linksPath(platform)}/${encodeURIComponent(linkId)}`, { method: "DELETE" });
+  if (!res.ok) throw await failure(res);
+}
+
+/** Whether a workspace's own signal-cli daemon answers, its version and accounts. A refusal says why in plain words. */
+export async function checkSignalDaemon(daemon: OwnDaemon): Promise<SignalDaemonChecked> {
+  return signalDaemonCheckedFromJson(
+    await jsonRequest<unknown>("/collaborations/setup/signal/check", "POST", {
+      daemon_url: daemon.daemonUrl,
+      daemon_secret: daemon.daemonSecret,
+    }),
+  );
 }
 
 export async function fetchInstalledApps(): Promise<InstalledApp[]> {

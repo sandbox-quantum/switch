@@ -1,4 +1,10 @@
 import type {
+  DeviceLink,
+  DeviceLinkStart,
+  OwnDaemon,
+  SignalDaemonChecked,
+} from '@switch-console/chat-ui/contracts/switch-servers';
+import type {
   CustomConnectorAuth,
   CustomConnectorEdit,
   NewCustomConnector,
@@ -31,6 +37,10 @@ import {
   checkSlackTokens,
   fetchSlackOwnAppSetup,
   beginChatClaim,
+  beginMessagingAppLink,
+  cancelMessagingAppLink,
+  checkSignalDaemon,
+  fetchMessagingAppLink,
   changeTemplateRun,
   createRoomFromTemplate,
   runTemplateDocument,
@@ -753,6 +763,48 @@ export const workspacesController = createRPCController({
   beginChatClaim: (params: { workspaceId: string; platform: string }): Promise<ChatClaim> =>
     withReachableWorkspaceSession(params.workspaceId, (server) =>
       beginChatClaim(server, params.platform)
+    ),
+
+  /**
+   * Start linking a phone as a device (Signal): against the server's own app
+   * with no `ownDaemon`, or against the workspace's own daemon. `ownDaemon`
+   * carries the daemon's secret: do not log `params`.
+   */
+  beginMessagingAppLink: (params: {
+    workspaceId: string;
+    platform: string;
+    ownDaemon: OwnDaemon | null;
+  }): Promise<DeviceLinkStart> =>
+    withReachableWorkspaceSession(params.workspaceId, (server) =>
+      beginMessagingAppLink(server, params.platform, params.ownDaemon)
+    ),
+
+  readMessagingAppLink: (params: {
+    workspaceId: string;
+    platform: string;
+    linkId: string;
+  }): Promise<DeviceLink> =>
+    withReachableWorkspaceSession(params.workspaceId, (server) =>
+      fetchMessagingAppLink(server, params.platform, params.linkId)
+    ),
+
+  cancelMessagingAppLink: (params: {
+    workspaceId: string;
+    platform: string;
+    linkId: string;
+  }): Promise<void> =>
+    withReachableWorkspaceSession(params.workspaceId, (server) =>
+      cancelMessagingAppLink(server, params.platform, params.linkId)
+    ),
+
+  /** Whether a workspace's own signal-cli daemon answers, and its accounts. Do not log the secret. */
+  checkSignalDaemon: (params: {
+    workspaceId: string;
+    daemonUrl: string;
+    daemonSecret: string | null;
+  }): Promise<SignalDaemonChecked> =>
+    withReachableWorkspaceSession(params.workspaceId, (server) =>
+      checkSignalDaemon(server, { daemonUrl: params.daemonUrl, daemonSecret: params.daemonSecret })
     ),
 
   listConnectedChats: (params: {
