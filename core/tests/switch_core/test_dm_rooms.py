@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Iterator
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
@@ -10,12 +11,15 @@ from switch_core import room_service
 from switch_core.bridges.collaboration.adapter import PlatformAdapter
 from switch_core.bridges.collaboration.models import ChannelCreationUnsupported
 from switch_core.room_service import RoomCreateConfig, RoomService
+from switch_core.tenant_context import tenant_scope
 
 
 @pytest.fixture(autouse=True)
-def _rooms_not_counted(monkeypatch: pytest.MonkeyPatch) -> None:
+def _rooms_not_counted(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     """These fakes bind no tenant; the room quota is tested in test_quotas."""
     monkeypatch.setattr(room_service, "require_room_room", AsyncMock())
+    with tenant_scope("room-tenant"):
+        yield
 
 
 # A DM room is a 1:1 "direct" room provisioned outbound onto a bridge (on Slack,
@@ -139,6 +143,7 @@ class _FakeBridgeStore:
     async def get(self, session: Any, bridge_id: str) -> Any:
         return SimpleNamespace(
             id=bridge_id,
+            tenant_id="room-tenant",
             type="fake",
             display_name=bridge_id,
             channel_creation_enabled=self._enabled,

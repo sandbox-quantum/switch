@@ -170,8 +170,9 @@ export function unitCredentialsPath(
 
 /** The home directory `path` is under, where agents cannot reach; null when it is under none. */
 export function homeRootOf(path: string, homes: string[]): string | null {
+  const resolved = resolve(path);
   for (const home of [...HOME_ROOTS, ...homes])
-    if (path === home || isWithin(home, path)) return home;
+    if (resolved === resolve(home) || isWithin(home, resolved)) return home;
   return null;
 }
 

@@ -25,9 +25,11 @@ from switch_core.bridges.collaboration.models import (
     PendingFile,
 )
 from switch_core.bridges.collaboration.slack.adapter import (
+    _SLACK_FILE_HOST_RE,
     SlackAdapter,
     SlackConnectionConfig,
     SlackUser,
+    _is_slack_file_host,
 )
 
 from .agent_senders import every_sender_an_agent
@@ -263,7 +265,10 @@ def test_a_download_stops_at_the_size_limit(served: list[_Served]) -> None:
     [
         "https://example.com/x",
         "https://attacker-slack.com/x",
+        "https://attacker-slack.com/files/image.png",
+        "https://evilslack.com/x",
         "https://evil-slack-gov.com/x",
+        "https://fake-slack-gov.com/x",
         "https://.slack.com/x",
         "https://attacker.com\\.slack.com/x",
         "https://@files.slack.com/x",
@@ -283,6 +288,27 @@ def test_a_url_off_slacks_hosts_is_refused(served: list[_Served], url: str) -> N
             )
         )
     assert served[0].requests == []
+
+
+def test_slack_file_host_validation_rejects_lookalike_suffix_domains() -> None:
+    for invalid_host in (
+        "attacker-slack.com",
+        "evilslack.com",
+        "fake-slack-gov.com",
+        "evilslack-gov.com",
+        ".slack.com",
+        "files..slack.com",
+    ):
+        assert _SLACK_FILE_HOST_RE.match(invalid_host) is None
+        assert not _is_slack_file_host(invalid_host)
+    for valid_host in (
+        "slack.com",
+        "files.slack.com",
+        "slack-gov.com",
+        "files.slack-gov.com",
+    ):
+        assert _SLACK_FILE_HOST_RE.fullmatch(valid_host) is not None
+        assert _is_slack_file_host(valid_host)
 
 
 # ── Inbound threading ────────────────────────────────────────────────────────

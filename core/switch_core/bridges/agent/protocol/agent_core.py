@@ -5612,9 +5612,12 @@ class AgentCore:
                 raise ValueError(
                     "channel_type must be 'channel_public' or 'channel_private'"
                 )
+            bound = current_tenant_id()
             async with self.session_factory() as session:
                 bridge = await self.bridge_store.get(session, bridge_id)
-                if bridge is None:
+                if bridge is None or (
+                    bound is not None and getattr(bridge, "tenant_id", bound) != bound
+                ):
                     raise ValueError(f"Bridge not found: {bridge_id}")
                 _agent, acting = await self._resolve_acting_identity(session, agent_id)
             await self.room_service.change_bridge(
