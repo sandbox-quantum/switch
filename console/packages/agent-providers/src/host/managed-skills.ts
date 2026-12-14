@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { realpathSync } from 'node:fs';
 import { chmod, lstat, mkdir, readdir, realpath, rm } from 'node:fs/promises';
 import { dirname, isAbsolute, join, parse, posix, relative, sep } from 'node:path';
 import { Document, isMap, parseDocument } from 'yaml';
@@ -338,14 +339,19 @@ export async function removeSessionSkillsDir(root: string): Promise<void> {
 /**
  * The skills folder an adapter lets the agent read without asking: the one
  * `prepareSessionSkillsDir` gave, only while nothing along it is a link, as
- * its real path (the form the agent's paths are checked in, `pathScope`), or
+ * its real path (`realpathSync.native`, as `pathScope` checks the agent's paths), or
  * null. On Windows a path can also differ from its real one by spelling
  * alone (`RUNNER~1` for `runneradmin`), so there each part is looked at.
  */
 export async function noAskSkillsDir(dir: string | undefined): Promise<string | null> {
   if (!dir || !isAbsolute(dir)) return null;
-  const real = await realpath(dir).catch(() => null);
-  if (real === null) return null;
+  // Resolved as `pathScope` resolves the agent's paths, so both are in one form.
+  let real: string;
+  try {
+    real = realpathSync.native(dir);
+  } catch {
+    return null;
+  }
   if (real === dir) return dir;
   if (process.platform !== 'win32') return null;
   const { root } = parse(dir);
