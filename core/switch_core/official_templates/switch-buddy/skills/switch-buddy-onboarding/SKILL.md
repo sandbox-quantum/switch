@@ -101,7 +101,7 @@ once their WhatsApp account is linked. Never suggest a WhatsApp group, a WhatsAp
 inviting an agent there: WhatsApp has none of them in Switch, so their agents' rooms go in
 Switch or on another app. Where something you'd send there could land more than 24 hours
 after they last wrote to the number, say it won't reach them on WhatsApp until they write
-again. Read `.switch/skills/switch-buddy-channels/SKILL.md` § "WhatsApp" for setup and
+again. Read `switch-buddy-channels` § "WhatsApp" for setup and
 linking.
 
 ## Offering choices
