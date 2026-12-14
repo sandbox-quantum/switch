@@ -1,11 +1,14 @@
 import { beforeAll, describe, expect, it } from 'vitest';
+import { REPLICA_KINDS, Replicas } from '../clients/replicas.ts';
 import { describeEnv } from '../core/env.ts';
+import { HistoryCheck } from '../core/history.ts';
 import { RunContext } from '../core/run.ts';
 import { admit, assertValidHeaders } from '../core/scenario.ts';
 import {
   describeServerLogCheck,
   expectNoServerErrors,
   ServerLogWatch,
+  setAsideExpected,
 } from '../core/server-log.ts';
 import { resolveLane, type LaneResolution } from '../core/suite.ts';
 import { Fixtures } from '../fixtures/fixtures.ts';
@@ -26,6 +29,7 @@ import { probeSessionRoutes } from './session-required.ts';
 assertValidHeaders(FAST_SCENARIOS.map((scenario) => scenario.header));
 
 const run = new RunContext();
+const historyCheck = HistoryCheck.fromEnv(process.env);
 let lane: LaneResolution;
 let watch: ServerLogWatch;
 
@@ -55,23 +59,59 @@ describe('fast lane', () => {
       }
 
       const names = run.scope();
+      if (!names.wipeable && env.environment !== 'ephemeral') {
+        throw new Error(
+          `${scenario.header.id} would be scenario number ${run.scopesTaken} of this run, past the ` +
+            `letters the scheduled wipe recognises; on '${env.environment}' what it leaves behind ` +
+            'would never be cleared. Run fewer scenarios at once.'
+        );
+      }
       const fixtures = new Fixtures(env, names, switchClient, mattermost);
       const log = (message: string): void => console.log(`[${scenario.header.id}] ${message}`);
+      const replicas =
+        scenario.header.requires.includes('replicas') && env.replicas !== null
+          ? new Replicas(env.replicas, log)
+          : null;
       const observer = watch.begin(switchClient, names.tag, scenario.header.id);
       let failure: unknown = null;
       let leftovers: string[];
       try {
         try {
-          await scenario.run({ env, names, switchClient, mattermost, fixtures, log });
+          await scenario.run({ env, names, switchClient, mattermost, fixtures, replicas, log });
         } catch (error) {
           failure = error;
+        }
+        // First, so the history check and the teardown run on two healthy
+        // replicas, and so the next scenario does.
+        if (replicas !== null) {
+          try {
+            await replicas.restore(REPLICA_KINDS);
+          } catch (error) {
+            if (failure === null) failure = error;
+            else log(`restoring the replicas: ${error instanceof Error ? error.message : String(error)}`);
+          }
+        }
+        // Before teardown, which deletes the agents and with them their own
+        // events, and whether or not the scenario failed: a failing run's
+        // history is the one most worth reading.
+        if (historyCheck !== null) {
+          try {
+            await historyCheck.verify(names.tag);
+          } catch (error) {
+            if (failure === null) failure = error;
+            else log(`history: ${error instanceof Error ? error.message : String(error)}`);
+          }
         }
         leftovers = await fixtures.teardown();
       } finally {
         observer.stop();
       }
       for (const line of leftovers) log(`teardown: ${line}`);
-      const serverErrors = observer.errors(failure, log);
+      const serverErrors = setAsideExpected(
+        observer.errors(failure, log),
+        scenario.expectedServerErrors ?? [],
+        log
+      );
       // The scenario's own failure is the root cause and is reported as is; a
       // leak, then a server error, is the verdict only when nothing else went
       // wrong.
@@ -161,6 +201,16 @@ describe('fast lane, derived checks', () => {
     if (!env.keepArtifacts) expect(leftovers, 'teardown left artefacts behind').toEqual([]);
     expectNoServerErrors(serverErrors, observer.tag, 'while this ran');
   }, 180_000);
+
+  // A check over an empty history passes anything, so say the run gave it agents' own events.
+  it('the history checks saw agents\' own events', async (context) => {
+    if (historyCheck === null) return context.skip('SWITCH_E2E_HISTORY_CHECK is not set');
+    if (historyCheck.checks === 0) return context.skip('no scenario ran, so no history was checked');
+    expect(
+      historyCheck.mostEvents,
+      'when each scenario was checked none had left an agent an own event, so the checks looked at no delivery'
+    ).toBeGreaterThan(0);
+  });
 
   // Last, so they see whatever the run left the server in.
   it('the server is still ready after the run', async (context) => {

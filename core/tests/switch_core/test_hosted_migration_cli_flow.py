@@ -101,7 +101,9 @@ class Cli:
             async def dispose(self) -> None:
                 return None
 
-        monkeypatch.setattr(cli, "create_engine_from_config", lambda _c: Engine())
+        monkeypatch.setattr(
+            cli, "create_engine_from_config", lambda _c, _name: Engine()
+        )
         monkeypatch.setattr(cli, "create_session_factory", lambda _e: world.factory)
         monkeypatch.setattr(cli, "_migrations", lambda _c, _f: world.migrations)
 

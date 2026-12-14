@@ -24,6 +24,9 @@ afterEach(async () => {
 });
 
 describe('a login kept on the box', () => {
+  /**
+   * @property controller.removed-login-stops-agents
+   */
   it('is signed out by removing its files, gone or not, and nothing else', async () => {
     await writeKeptLogin(home, 'antigravity', {
       '.gemini/antigravity-cli/antigravity-oauth-token': 't',
@@ -55,6 +58,9 @@ describe('a login kept on the box', () => {
     expect((await stat(join(home, '.config/cursor'))).mode & 0o777).toBe(0o700);
   });
 
+  /**
+   * @property controller.removed-login-stops-agents
+   */
   it('replaces an older Antigravity login whole, and never writes through a planted link', async () => {
     const token = join(home, '.gemini/antigravity-cli/antigravity-oauth-token');
     const scope = join(home, '.config/antigravity/credential-user-scope');
@@ -73,6 +79,9 @@ describe('a login kept on the box', () => {
     expect(await readFile(elsewhere, 'utf8')).toBe('untouched');
   });
 
+  /**
+   * @property controller.removed-login-stops-agents
+   */
   it('refuses any other file, and a login without its main file, writing nothing', async () => {
     await mkdir(join(home, '.config'), { recursive: true });
     await expect(

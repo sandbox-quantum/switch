@@ -61,10 +61,10 @@ async def _violate_a_constraint(engine: AsyncEngine) -> IntegrityError:
 )
 async def test_a_logged_database_error_leaves_the_bound_values_out(
     postgres_url: str,
-    build: Callable[[SwitchConfig], AsyncEngine],
+    build: Callable[[SwitchConfig, str], AsyncEngine],
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    engine = build(_config_for(postgres_url))
+    engine = build(_config_for(postgres_url), "test hidden-parameters")
     try:
         error = await _violate_a_constraint(engine)
     finally:

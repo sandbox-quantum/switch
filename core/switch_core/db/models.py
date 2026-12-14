@@ -1733,6 +1733,9 @@ room_agents = Table(
     # Room-scoped alias: `@<alias>` addresses this agent in this room exactly
     # like its real name. Null when the agent has no alias here.
     Column("alias", Text, nullable=True),
+    # What a managed agent runs with in this room in place of its definition's
+    # (`management/room_settings.py`). Null when it runs here as defined.
+    Column("settings", JSONB, nullable=True),
     ForeignKeyConstraint(
         ["tenant_id", "room_id"],
         ["rooms.tenant_id", "rooms.id"],
@@ -4051,8 +4054,16 @@ class AgentEventRow(TenantScoped, Base):
     type: Mapped[str] = mapped_column(Text, nullable=False)
     payload: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
     notifiable: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    # `clock_timestamp()`, not `now()`, which is when the transaction began. A
+    # transaction that began earlier can number its event later, so with `now()`
+    # a higher `seq` could be older than a lower one. `expire` deletes by
+    # `created_at` and `check_cursor` takes everything numbered below what it
+    # kept to be gone, so that could delete the higher and keep the lower, and a
+    # resuming reader would skip the lower without being told. The numbering
+    # transaction holds the agent's head row until it commits, so each event is
+    # inserted after every lower one.
     created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.now(), nullable=False
+        DateTime(timezone=True), server_default=func.clock_timestamp(), nullable=False
     )
 
 

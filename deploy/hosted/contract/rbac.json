@@ -431,6 +431,14 @@
       },
       {
         "group": "",
+        "name": "switch-enrol",
+        "namespace": "(box)",
+        "resource": "secrets",
+        "subresource": "",
+        "verb": "get"
+      },
+      {
+        "group": "",
         "name": "box-map",
         "namespace": "switch-hosted",
         "resource": "secrets",

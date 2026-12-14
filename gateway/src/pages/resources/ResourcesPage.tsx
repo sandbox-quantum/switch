@@ -3,6 +3,8 @@ import { Box, Button, Tab, Tabs, Typography } from "@mui/material";
 import { useState } from "react";
 import { Navigate, useLocation, useNavigate, useSearchParams } from "react-router";
 import PageHeader from "../../components/PageHeader";
+import { useAuth } from "../../data/AuthContext";
+import { SKILLS } from "../../data/featureFlags";
 import CreateDocumentDialog from "./CreateDocumentDialog";
 import CreatePackageDialog from "./CreatePackageDialog";
 import CreateReferenceDialog from "./CreateReferenceDialog";
@@ -35,7 +37,9 @@ export default function ResourcesPage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const { hash } = useLocation();
   const tabParam = searchParams.get("tab");
-  const active = TABS.find((t) => t.value === tabParam) ?? TABS[0];
+  const skillsOn = useAuth().capabilities.features[SKILLS];
+  const tabs = skillsOn ? TABS : TABS.filter((t) => t.value !== "skills");
+  const active = tabs.find((t) => t.value === tabParam) ?? TABS[0];
   const tab: ResourceTab = active.value;
   const [createOpen, setCreateOpen] = useState(false);
   const [refreshKey, setRefreshKey] = useState(0);
@@ -107,7 +111,7 @@ export default function ResourcesPage() {
         allowScrollButtonsMobile
         sx={{ mb: 2, borderBottom: 1, borderColor: "divider" }}
       >
-        {TABS.map((t) => (
+        {tabs.map((t) => (
           <Tab key={t.value} label={t.label} value={t.value} />
         ))}
       </Tabs>

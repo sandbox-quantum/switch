@@ -45,7 +45,7 @@ from switch_core.bridges.collaboration.own_app_setup import (
     slack_manifest,
 )
 from switch_core.config import SwitchConfig
-from switch_core.db.audit import AuditAction, record_audit_event
+from switch_core.db.audit import AuditAction, record_audit_event, seconds_since_last
 from switch_core.db.models import (
     CollaborationBridge,
     ExternalUser,
@@ -474,6 +474,72 @@ async def set_default_bridge(
     )
     await session.commit()
 
+    return await _detail(
+        bridge,
+        room_count=await room_store.count_by_bridge(session, bridge_id),
+        collab_lifecycle=collab_lifecycle,
+        administers=True,
+    )
+
+
+RESTART_COOLDOWN_SECONDS = 30
+
+
+@router.post("/{bridge_id}/restart")
+async def restart_bridge(
+    bridge_id: str,
+    session: Annotated[AsyncSession, Depends(get_session)],
+    bridge_store: Annotated[CollaborationBridgeStore, Depends(get_bridge_store)],
+    room_store: Annotated[RoomStore, Depends(get_room_store)],
+    collab_lifecycle: Annotated[
+        CollaborationBridgeLifecycleService, Depends(get_collab_lifecycle)
+    ],
+    user: Annotated[User, Depends(require_tenant_admin)],
+) -> BridgeDetail:
+    """Stop and start a messaging app in every process.
+
+    What an adapter decided about its platform at start stays decided until it
+    is rebuilt: a Slack workspace that refused agent user groups is not asked
+    again, even once its admin allows them. This is how an admin asks again
+    without changing a setting or waiting for a deploy.
+
+    One restart of an app per `RESTART_COOLDOWN_SECONDS`, whichever process
+    takes the request: each one drops the app's connection and repeats its
+    start-up calls to the platform, and an app shared by every workspace
+    spends one allowance there for all of them."""
+    bridge = await bridge_store.get(session, bridge_id)
+    if bridge is None:
+        raise HTTPException(status_code=404, detail="Bridge not found")
+    since = await seconds_since_last(
+        session, action=AuditAction.BRIDGE_RESTARTED, target_id=bridge_id
+    )
+    if since is not None and since < RESTART_COOLDOWN_SECONDS:
+        wait = math.ceil(RESTART_COOLDOWN_SECONDS - since)
+        raise HTTPException(
+            status_code=429,
+            detail=(
+                f"This app was restarted {math.floor(since)} seconds ago. "
+                f"Try again in {wait} seconds."
+            ),
+            headers={"Retry-After": str(wait)},
+        )
+    await record_audit_event(
+        session,
+        tenant_id=bridge.tenant_id,
+        actor_user_id=user.id,
+        action=AuditAction.BRIDGE_RESTARTED,
+        target_type="collaboration_bridge",
+        target_id=bridge_id,
+        details=None,
+    )
+    await session.commit()
+
+    try:
+        await collab_lifecycle.restart(bridge_id)
+    except BridgeStartRefused as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except (BridgeClaimConflict, BridgeCredentialError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     return await _detail(
         bridge,
         room_count=await room_store.count_by_bridge(session, bridge_id),
