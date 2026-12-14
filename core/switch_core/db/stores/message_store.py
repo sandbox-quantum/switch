@@ -2,6 +2,7 @@ from collections.abc import Collection
 from dataclasses import dataclass
 from datetime import datetime
 
+from antithesis.assertions import always
 from sqlalchemy import (
     ColumnElement,
     and_,
@@ -203,7 +204,14 @@ class MessageStore:
         lock = _LOCK_ROOM_ANNOUNCED_BY_WRITER if announced_by_writer else _LOCK_ROOM
         await lock.all(session, {"room_id": room_id})
         head = await _ROOM_HEAD.all(session, {"room_id": room_id})
-        return int(head[0].head) + 1
+        prev_head = int(head[0].head)
+        next_seq = prev_head + 1
+        always(
+            prev_head >= 0 and next_seq == prev_head + 1,
+            "bus.room-seq-dense: room seq is allocated one above the committed head under the room lock",
+            {"room_id": room_id, "prev_head": prev_head, "next_seq": next_seq},
+        )
+        return next_seq
 
     async def head_seq(
         self,
