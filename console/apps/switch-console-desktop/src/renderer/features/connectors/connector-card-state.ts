@@ -1,7 +1,8 @@
-import type {
-  ConnectorCardView,
-  ConnectorFix,
-  ConnectorTone,
+import {
+  type ConnectorCardView,
+  type ConnectorFix,
+  type ConnectorTone,
+  customCardView,
 } from '@switch-console/chat-ui/contracts/connectors';
 import type { ConnectionCatalogEntry } from '@shared/core/switch-servers/connection-catalog';
 import type { ConnectorAppsPage } from '@shared/core/switch-servers/dashboard-pages';
@@ -92,12 +93,16 @@ function appNotSetUpState(
   entry: ConnectionCatalogEntry,
   setUp: ConnectorAppSetUp
 ): ConnectorCardState {
+  // Named where it is another connector's app (Google Docs signs in through
+  // Google Workspace's), so the person knows which one to set up.
+  const app = entry.app === null || entry.app.slug === entry.slug ? null : entry.app.name;
+  const its = app === null ? 'its app' : `the ${app} app`;
   switch (setUp.by) {
     case 'viewer':
       return {
         kind: 'needs_setup',
         label: 'Needs setup',
-        detail: `Set up its app once, and everyone on this server can connect ${entry.name}.`,
+        detail: `Set up ${its} once, and everyone on this server can connect ${entry.name}.`,
         tone: 'muted',
         fix: 'set_up',
       };
@@ -106,7 +111,9 @@ function appNotSetUpState(
         kind: 'unavailable',
         label: 'Unavailable',
         detail:
-          'An admin of your organization sets it up in Organization settings › Connector apps.',
+          app === null
+            ? 'An admin of your organization sets it up in Organization settings › Connector apps.'
+            : `An admin of your organization sets up ${its} in Organization settings › Connector apps.`,
         tone: 'muted',
         fix: null,
       };
@@ -114,8 +121,7 @@ function appNotSetUpState(
       return {
         kind: 'unavailable',
         label: 'Unavailable',
-        detail:
-          'Whoever runs your Switch server sets up its app with the switch-connector-apps command, where Switch runs.',
+        detail: `Whoever runs your Switch server sets up ${its} with the switch-connector-apps command, where Switch runs.`,
         tone: 'muted',
         fix: null,
       };
@@ -123,7 +129,10 @@ function appNotSetUpState(
       return {
         kind: 'unavailable',
         label: 'Unavailable',
-        detail: 'Ask whoever runs your Switch server to set it up.',
+        detail:
+          app === null
+            ? 'Ask whoever runs your Switch server to set it up.'
+            : `Ask whoever runs your Switch server to set up ${its}.`,
         tone: 'muted',
         fix: null,
       };
@@ -246,7 +255,7 @@ const BLOCKED: ReadonlySet<ConnectorCardKind> = new Set([
 /**
  * A catalog entry as the shared catalog draws its card: its one state, with
  * the badge only where its control does not already say it, and the control
- * {@link cardQuickAction} picks.
+ * {@link cardQuickAction} picks. A custom connector's says whose it is.
  */
 export function connectorCardView(
   entry: ConnectionCatalogEntry,
@@ -254,19 +263,37 @@ export function connectorCardView(
   busy: boolean
 ): ConnectorCardView {
   const state = connectorCardState(entry, viewer);
-  return {
+  // Listed only while connected, and not connected anew: it says so in
+  // place of its state.
+  const replaced = entry.replaced_by.length > 0;
+  const usable = state.kind === 'connect' || state.kind === 'connected';
+  // Reaches less than the service as a whole (an access profile's limit):
+  // said before connecting and after.
+  const limit = usable && !replaced ? entry.access_limit : null;
+  const card: ConnectorCardView = {
     slug: entry.slug,
     name: entry.name,
     description: entry.description,
-    meta: entry.category,
+    meta: entry.category ?? '',
     comingSoon: state.kind === 'coming_soon',
     blocked: BLOCKED.has(state.kind),
-    badge:
-      state.kind !== 'connect' && state.kind !== 'connected'
+    badge: replaced
+      ? { label: 'Legacy', tone: 'muted' }
+      : !usable
         ? { label: state.label, tone: state.tone }
-        : null,
-    detail: state.detail,
+        : limit !== null
+          ? { label: 'Limited', tone: 'muted' }
+          : null,
+    detail: replaced
+      ? state.kind === 'connected'
+        ? 'Now separate connectors. Yours keeps working.'
+        : state.kind === 'reconnect'
+          ? 'Now separate connectors. Yours stopped working; connect them instead.'
+          : 'Now separate connectors.'
+      : (state.detail ?? limit),
     quick: cardQuickAction(entry, state),
     busy,
+    iconUrl: null,
   };
+  return entry.custom ? customCardView(card, entry.custom) : card;
 }

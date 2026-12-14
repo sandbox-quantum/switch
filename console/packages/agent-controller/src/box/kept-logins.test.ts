@@ -2,7 +2,15 @@ import { mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { forgetKeptLogin, isKeptLoginProvider, writeKeptLogin } from './kept-logins';
+import type { GivenLogin } from '../sealed-logins';
+import {
+  forgetKeptLogin,
+  isKeptLoginProvider,
+  keptGivenLogin,
+  keptLoginEnvironment,
+  keptLoginVariables,
+  writeKeptLogin,
+} from './kept-logins';
 
 let home: string;
 
@@ -15,6 +23,9 @@ afterEach(async () => {
 });
 
 describe('a login kept on the box', () => {
+  /**
+   * @property controller.removed-login-stops-agents
+   */
   it('is signed out by removing its files, gone or not, and nothing else', async () => {
     await writeKeptLogin(home, 'antigravity', {
       '.gemini/antigravity-cli/antigravity-oauth-token': 't',
@@ -46,6 +57,9 @@ describe('a login kept on the box', () => {
     expect((await stat(join(home, '.config/cursor'))).mode & 0o777).toBe(0o700);
   });
 
+  /**
+   * @property controller.removed-login-stops-agents
+   */
   it('replaces an older Antigravity login whole, and never writes through a planted link', async () => {
     const token = join(home, '.gemini/antigravity-cli/antigravity-oauth-token');
     const scope = join(home, '.config/antigravity/credential-user-scope');
@@ -64,6 +78,9 @@ describe('a login kept on the box', () => {
     expect(await readFile(elsewhere, 'utf8')).toBe('untouched');
   });
 
+  /**
+   * @property controller.removed-login-stops-agents
+   */
   it('refuses any other file, and a login without its main file, writing nothing', async () => {
     await mkdir(join(home, '.config'), { recursive: true });
     await expect(
@@ -81,5 +98,41 @@ describe('a login kept on the box', () => {
     await expect(stat(join(home, '.config/antigravity'))).rejects.toMatchObject({
       code: 'ENOENT',
     });
+  });
+});
+
+describe('a key kept in the agents’ environment on a box', () => {
+  const login = (provider: string, kind = 'api-key'): GivenLogin =>
+    ({ status: 'connected', revision: '1', provider, kind, credential: 'the-key' }) as GivenLogin;
+
+  it('is each kept provider’s key, in the variable its CLI reads', () => {
+    expect(keptLoginEnvironment('/root', login('copilot'))).toEqual({
+      COPILOT_GITHUB_TOKEN: 'the-key',
+    });
+    expect(keptLoginEnvironment('/root', login('droid'))).toEqual({ FACTORY_API_KEY: 'the-key' });
+    expect(keptLoginEnvironment('/root', login('cline'))).toEqual({
+      CLINE_API_KEY: 'the-key',
+      CLINE_PROVIDER: 'cline',
+      CLINE_MODEL: '',
+    });
+    expect(keptLoginEnvironment('/root', login('junie'))).toEqual({ JUNIE_API_KEY: 'the-key' });
+  });
+
+  it('is no gateway provider’s login, no kind a box doesn’t take, and not Cursor’s key', () => {
+    expect(keptGivenLogin(login('claude'))).toBe(false);
+    expect(keptGivenLogin(login('codex'))).toBe(false);
+    expect(keptGivenLogin(login('copilot', 'auth-json'))).toBe(false);
+    // Cursor is kept, but a box signs it in only through its browser.
+    expect(keptGivenLogin(login('cursor'))).toBe(false);
+    expect(keptLoginEnvironment('/root', login('cursor'))).toBeNull();
+    expect(keptGivenLogin(login('kiro'))).toBe(false);
+  });
+
+  it('crosses into the agents container only in its own provider’s variable', () => {
+    expect(keptLoginVariables('copilot')).toEqual(['COPILOT_GITHUB_TOKEN']);
+    expect(keptLoginVariables('junie')).toEqual(['JUNIE_API_KEY']);
+    expect(keptLoginVariables('claude')).toEqual([]);
+    expect(keptLoginVariables('cursor')).toEqual([]);
+    expect(keptLoginVariables('kiro')).toEqual([]);
   });
 });

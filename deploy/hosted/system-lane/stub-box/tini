@@ -1,0 +1,3 @@
+#!/bin/sh
+# The agents container's command in the box template: here it only keeps the container running.
+while :; do sleep 3600; done

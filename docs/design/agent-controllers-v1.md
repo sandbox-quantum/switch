@@ -104,7 +104,7 @@ Controller access token (`{id}` must match the token's `cid`, otherwise `403 for
   - Honours `If-None-Match`; returns `200` with an `ETag` header, or `304`.
 - `PUT  /v1/management/controllers/{id}/status`
   - Body: a `StatusReport`.
-  - Returns `{assignment_revision, report_within_s, controller_release}`.
+  - Returns `{assignment_revision, report_within_s, controller_release, offered_providers}`: `offered_providers` is the providers the deployment's feature flags offer, and a box offers a flagged provider only once it names it.
     `controller_release` is `{version, url, sha256}`, the controller package the
     deployment names (`CONTROLLER_RELEASE_*`), or null when it names none and for a
     `console` controller, which updates with Switch Console.
@@ -214,7 +214,10 @@ Any change that affects a controller bumps its `assignment_revision` and nudges 
 `auto_mode` asks the provider for its own automatic review: safe actions run, risky ones
 still ask a person. Left out on create, it is the provider's default for a new agent
 (`new_agent_auto_mode` in `providers/registry.py`): `true`, except `false` for `opencode`,
-whose auto mode has no review and answers every permission ask itself. `auto_approve` is bypass, every permission
+whose auto mode has no review and answers every permission ask itself, for `droid`, whose
+auto mode runs commands up to a risk level, for `copilot`, whose Assisted review can let a
+risky command through, and for the providers with no auto mode
+(`supports_auto_mode` false: `cursor`, `pi`, `kiro`, `cline`, `deepseek-harness`, `hermes`). `auto_approve` is bypass, every permission
 check skipped, and wins over `auto_mode`. A definition stored before `auto_mode` existed has
 no such key and reads as `false` (`schemas.stored_definition`): the managed-agent view, the
 assignment entry and an agent's update all fill it in that way, so an existing agent keeps
@@ -250,6 +253,24 @@ apply, rather than starting the agent without it.
   `provider` needs an `advanced_config` the new provider takes.
 
 The assignment entry adds the agent's `name`, `display_name` and `icon_url`, read from the agents row.
+
+### Settings for one room
+An agent can run differently in one room than its definition says. Its membership of the
+room (`room_agents.settings`, `management/room_settings.py`) can hold a `model`, an
+`advanced_config` merged over the definition's key by key, and `instructions` added after
+the definition's. Provider, directory, approval mode and the advanced settings that widen
+what the agent may do (`permissionMode`, `tools`, `disallowedTools`, `isolation`,
+`webSearch`) are refused for one room: they stay the definition's. The settings go with
+the membership, and are checked against the agent's provider when set.
+
+The assignment entry's definition carries them as `room_settings`, by room id, only when
+the agent has some, so a controller from before them drops the field unread. A change
+bumps the definition's revision and its controller's `assignment_revision`. The controller
+works out a definition per room into the watcher's template (`rooms`, written only when
+there are some), and the host starts each session with its room's definition in place of
+the agent's. A session saved under an earlier one is restarted on its own conversation
+once idle, as for a change to the definition itself, so only that room's conversation
+restarts.
 
 ### Reason codes
 These are the codes from the contract, plus `forbidden`, `invalid_credential`, `enrollment_code_invalid`,
@@ -364,7 +385,7 @@ exactly the answer a missing one does.
   - Nothing an agent runs outlives the controller: stopping the controller stops every agent host and session, and the next run starts them again from their journals and confirmed cursors.
 - **Status:** sent on every change, and every `report_within_s`.
   - Machine: os, arch, disk, memory, sessions, and `workspaces_dir` (`~/.switch/agents/<server>`, absolute).
-  - Providers: installed via a PATH lookup, auth via the bundle's `--probe`, cached for 10 min. `provider.recheck` forces a probe.
+  - Providers: installed via a PATH lookup, auth via the bundle's `--probe`, cached for 10 min (a CLI not found, for a minute). `provider.recheck` reads the login shell's PATH again and forces a probe.
   - Agents: read from each running agent host's state and `supervisor/failure.json`, mapped to the contract's process states and reason codes, with `directory`, the working directory its agent host was configured with.
 - **Operations:** `agent.restart` restarts the agent host. `provider.recheck` forces a probe and reports.
 - **Provider logins given to the machine** (`sealed-logins.ts`, contract §5): `enroll` makes an

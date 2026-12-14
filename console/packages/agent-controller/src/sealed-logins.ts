@@ -21,14 +21,16 @@ const keyPairSchema = z.strictObject({ publicKey: z.string(), privateKey: z.stri
 
 /**
  * This machine's sealing keypair, from the secret store, made and kept there
- * when it has none. Null for a store that does not outlive the process (a
- * credential handed over by a parent): a key made there would be lost at the
- * next start, while Switch went on sealing to it.
+ * when it has none. A store that does not outlive the process (a credential
+ * handed over by a parent) has one only where the parent handed it over too,
+ * as it keeps it across starts (Switch Console, `--sealing-key-stdin`); null
+ * where it did not: a key made there would be lost at the next start, while
+ * Switch went on sealing to it.
  */
 export async function sealingKeys(secrets: SecretStore): Promise<SealingKeyPair | null> {
-  if (!secrets.persistent) return null;
   const saved = await secrets.get(SEALING_KEY);
   if (saved !== null) return keyPairSchema.parse(JSON.parse(saved));
+  if (!secrets.persistent) return null;
   const keys = generateSealingKeyPair();
   await secrets.set(SEALING_KEY, JSON.stringify(keys));
   return keys;

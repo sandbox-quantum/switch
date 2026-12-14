@@ -4,7 +4,9 @@ import { MACHINE_REST_BADGE, cloudRest, deviceRest } from "@switch-console/chat-
 import { Link as RouterLink } from "react-router";
 import PageBanner from "../../components/PageBanner";
 import PageHeader from "../../components/PageHeader";
-import { type CloudMachine, fetchProviders, providerLabel } from "../../data/management";
+import { useAuth } from "../../data/AuthContext";
+import { ADDITIONAL_AGENT_PROVIDERS } from "../../data/featureFlags";
+import { type CloudMachine, fetchProviders, providerLabel, providerSupport } from "../../data/management";
 import { fetchHostedMachines } from "../get-started/onboarding";
 import { GET_STARTED } from "../get-started/paths";
 import { DeviceProviders, PROVIDERS_KEY, deviceName, providersQueryClient, useOwnDevices } from "./DeviceProviders";
@@ -38,6 +40,8 @@ export default function AIProvidersPage() {
 }
 
 function AIProviders() {
+  const { capabilities } = useAuth();
+  const signedInWarnings = capabilities.features[ADDITIONAL_AGENT_PROVIDERS];
   const devices = useOwnDevices();
   const providers = useQuery({ queryKey: [...PROVIDERS_KEY, "list"], queryFn: fetchProviders });
   const hosted = useQuery({
@@ -50,6 +54,7 @@ function AIProviders() {
   const restLabel = (deviceId: string) =>
     cloudRestLabel(hosted.data?.machines.find((machine) => machine.controller_id === deviceId));
   const label = (provider: string) => providerLabel(providers.data ?? [], provider);
+  const support = (provider: string) => providerSupport(providers.data ?? [], provider);
   const list = devices.data ?? [];
   const cloudToSetUp = hosted.data?.available === true && !list.some((device) => device.kind === "ec2");
   const now = Date.now();
@@ -77,7 +82,7 @@ function AIProviders() {
             <Typography variant="subtitle1" sx={{ fontWeight: 600 }}>
               You have no devices yet
             </Typography>
-            <Typography variant="body2" color="text.secondary" sx={{ mb: 1.5 }}>
+            <Typography variant="body2" sx={{ color: "text.secondary", mb: 1.5 }}>
               Add a computer that runs your agents, then connect its AI providers here.
             </Typography>
             <Button variant="outlined" component={RouterLink} to="/settings/devices">
@@ -98,13 +103,13 @@ function AIProviders() {
                 </Typography>
                 <Typography
                   variant="body2"
-                  color="text.secondary"
                   title={rest ? MACHINE_REST_BADGE[rest].title : undefined}
+                  sx={{ color: "text.secondary" }}
                 >
                   {shown}
                 </Typography>
               </Stack>
-              <DeviceProviders device={device} label={label} />
+              <DeviceProviders device={device} label={label} support={support} signedInWarnings={signedInWarnings} />
             </Card>
           );
         })}
@@ -113,7 +118,7 @@ function AIProviders() {
             <Typography variant="subtitle1" component="h2" sx={{ fontWeight: 600 }}>
               Switch Cloud
             </Typography>
-            <Typography variant="body2" color="text.secondary" sx={{ mb: 1.5 }}>
+            <Typography variant="body2" sx={{ color: "text.secondary", mb: 1.5 }}>
               Your Switch Cloud device isn't set up yet. Set it up, then connect an AI provider to it here.
             </Typography>
             <Button variant="outlined" component={RouterLink} to={GET_STARTED}>
@@ -130,7 +135,7 @@ function AIProviders() {
         sx={{ mb: 3 }}
         title={<Typography variant="h5">AI providers</Typography>}
         description={
-          <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>
+          <Typography variant="body2" sx={{ color: "text.secondary", mt: 1 }}>
             Connect your AI provider accounts to your devices, so the agents there can use them. A login you give is
             sealed in this browser for that one device: Switch only passes it on.
           </Typography>

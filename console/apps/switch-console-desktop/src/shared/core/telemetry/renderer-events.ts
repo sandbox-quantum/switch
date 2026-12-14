@@ -161,6 +161,7 @@ export type RendererTelemetryEvents = {
       | 'droid'
       | 'cline'
       | 'junie'
+      | 'hermes'
       | 'none';
     rehearsal: boolean;
   };

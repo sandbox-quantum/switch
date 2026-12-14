@@ -1,4 +1,4 @@
-import type { BridgeConfigField } from '../contracts/switch-servers';
+import type { BridgeConfigField, MessagingAppType } from '../contracts/switch-servers';
 
 /** Field names that hold a credential and are typed masked, where the schema
  * gives no `format: "password"` hint. */
@@ -73,6 +73,16 @@ const FIELD_LABELS: Record<string, Readonly<Record<string, string>>> = {
     tenant_id: 'Directory (tenant) ID',
     team_id: 'Team ID',
     public_base_url: 'Public HTTPS address',
+  },
+  google_chat: {
+    service_account_json: 'Service account key (JSON)',
+    project_id: 'Google Cloud project ID',
+    subscription_id: 'Pub/Sub subscription',
+    topic_id: 'Pub/Sub topic',
+    user_client_id: 'OAuth client ID',
+    user_client_secret: 'OAuth client secret',
+    user_refresh_token: 'OAuth refresh token',
+    slash_command_map: 'Slash command map',
   },
 };
 
@@ -165,6 +175,34 @@ export function privateAddress(url: string): boolean {
     host.endsWith('.local') ||
     PRIVATE_HOST.test(host)
   );
+}
+
+/**
+ * Whether a platform delivers its messages by calling Switch, so it can only
+ * work with a Switch it can reach from the internet: one whose connections
+ * receive webhooks, or Microsoft Teams, which pushes to a listener of its own
+ * rather than to the webhook address the server gives a connection, so its
+ * type does not say so.
+ */
+export function needsPublicAddress(
+  type: Pick<MessagingAppType, 'key' | 'receivesWebhooks'>
+): boolean {
+  return type.receivesWebhooks || type.key === 'teams';
+}
+
+/**
+ * Why a platform that calls Switch would deliver nothing here, or null when it
+ * can: `unset` where the server says it has no public address for it, and
+ * `private` where the server doesn't say and Switch is reached at a private
+ * address, so is most likely not reachable from the internet either.
+ */
+export function publicAddressMissing(
+  type: Pick<MessagingAppType, 'key' | 'receivesWebhooks' | 'publicAddress'>,
+  serverUnreachable: boolean
+): 'unset' | 'private' | null {
+  if (!needsPublicAddress(type)) return null;
+  if (type.publicAddress !== null) return type.publicAddress ? null : 'unset';
+  return serverUnreachable ? 'private' : null;
 }
 
 /** The platforms whose own-app setup is walked through step by step. */

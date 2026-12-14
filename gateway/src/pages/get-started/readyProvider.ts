@@ -9,7 +9,15 @@ import {
   fetchProviders,
 } from "../../data/management";
 import { useOwnManagedAgents } from "./buddyPresence";
-import { CLOUD_DEVICE_PROVIDERS, fetchHostedMachines } from "./onboarding";
+import { fetchHostedMachines } from "./onboarding";
+
+/**
+ * Which signed-in provider to offer first when the person's own agents don't
+ * say: a preference, not which providers Switch Cloud runs (each provider's
+ * `cloud` says that). One not named comes after these, in the order Switch
+ * lists it.
+ */
+const OFFER_FIRST: readonly string[] = ["claude", "codex", "opencode", "cursor", "antigravity"];
 
 /** A provider the device reports installed and signed in. */
 export function signedIn(controller: Controller | null, provider: string): boolean {
@@ -64,8 +72,7 @@ export interface ReadyProvider {
  * The provider to offer from what the device last reported. A device that is
  * asleep still has its last report, and its logins with it. Of several signed
  * in: the one the person's own agents on that device used most recently (the
- * last one changed), then the order every Switch Cloud device installs them
- * in, then the order Switch lists them in.
+ * last one changed), then `OFFER_FIRST`, then the order Switch lists them in.
  */
 export function readyProviderOf(report: CloudDeviceReport, agents: ManagedAgent[] | null): ReadyProvider {
   if (!report.hasDevice) return { state: "none", provider: null };
@@ -81,16 +88,16 @@ export function readyProviderOf(report: CloudDeviceReport, agents: ManagedAgent[
     if (Number.isNaN(at)) continue;
     lastUsed.set(agent.definition.provider, Math.max(lastUsed.get(agent.definition.provider) ?? at, at));
   }
-  const installOrder = (id: string) => {
-    const index = CLOUD_DEVICE_PROVIDERS.indexOf(id);
-    return index === -1 ? CLOUD_DEVICE_PROVIDERS.length : index;
+  const preference = (id: string) => {
+    const index = OFFER_FIRST.indexOf(id);
+    return index === -1 ? OFFER_FIRST.length : index;
   };
   const [first] = ready
     .map((each, listed) => ({ each, listed }))
     .sort(
       (a, b) =>
         (lastUsed.get(b.each.id) ?? -Infinity) - (lastUsed.get(a.each.id) ?? -Infinity) ||
-        installOrder(a.each.id) - installOrder(b.each.id) ||
+        preference(a.each.id) - preference(b.each.id) ||
         a.listed - b.listed,
     );
   return { state: "ready", provider: { id: first.each.id, label: first.each.label } };

@@ -2,36 +2,26 @@ import { definePlugin, registerPluginBehavior } from '@switch-console/core/agent
 import { homebrewOption, npmDependency } from '@switch-console/core/agents/plugins/helpers';
 import { icon } from './icon';
 
-const QWEN_PACKAGE = '@qwen-code/qwen-code';
+/**
+ * The Qwen Code release Install puts on a device. Update moves to npm's
+ * latest, and sessions run with Qwen's own update check off.
+ */
+export const QWEN_VERSION = '0.29.7';
 
 /**
  * Qwen Code from npm or Homebrew, as its README offers. On Linux npm installs
- * into the user prefix: the default global prefix there needs root, and
- * `$HOME/.local/bin` is already on the PATH Switch Console captures for a
- * remote host (see OpenCode's plugin).
+ * into the user prefix (`linuxUserPrefix`). Homebrew installs its own latest.
  */
 const QWEN_HOST_DEPENDENCY = (() => {
   const brew = homebrewOption({ formula: 'qwen-code' });
-  const base = npmDependency({
+  return npmDependency({
     id: 'qwen',
-    package: QWEN_PACKAGE,
+    package: '@qwen-code/qwen-code',
+    version: QWEN_VERSION,
+    versionEnv: { QWEN_CODE_SKIP_UPDATE_CHECK_ONCE: 'true' },
+    linuxUserPrefix: true,
     extraOptions: { macos: [brew], linux: [brew] },
   });
-  return {
-    ...base,
-    installCommands: {
-      ...base.installCommands,
-      linux: [
-        {
-          method: 'npm' as const,
-          command: `npm install -g --prefix "$HOME/.local" ${QWEN_PACKAGE}`,
-          uninstallCommand: `npm uninstall -g --prefix "$HOME/.local" ${QWEN_PACKAGE}`,
-          recommended: true,
-        },
-        brew,
-      ],
-    },
-  };
 })();
 
 export const plugin = definePlugin(

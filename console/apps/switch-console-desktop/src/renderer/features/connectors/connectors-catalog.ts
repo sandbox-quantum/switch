@@ -24,7 +24,8 @@ export function isYours(entry: ConnectionCatalogEntry): boolean {
 /**
  * The catalog cards a tab lists, narrowed by the search. Yours holds what the
  * person has connected; Discover holds the whole catalog, connected services
- * included, so a search there finds anything.
+ * included, so a search there finds anything. A service other connectors
+ * replace is listed only while the person still has it connected.
  */
 export function connectorsInTab(
   entries: ConnectionCatalogEntry[],
@@ -34,9 +35,10 @@ export function connectorsInTab(
   const needle = query.trim().toLocaleLowerCase();
   const inTab = entries.filter(
     (entry) =>
+      (entry.replaced_by.length === 0 || isYours(entry)) &&
       (tab === 'discover' || isYours(entry)) &&
       (!needle ||
-        [entry.name, entry.category, entry.description].some((text) =>
+        [entry.name, entry.publisher ?? '', entry.category ?? '', entry.description].some((text) =>
           text.toLocaleLowerCase().includes(needle)
         ))
   );
@@ -116,18 +118,20 @@ export function workspaceOffNotice(
 /**
  * The profile's way to connect: connect, sign in again (also on a connected
  * sign-in, to change the account or consent again), paste a new token or
- * keys in place of ones the vendor refused, or replace a connected key.
- * GitHub chooses another account from its own step. None while the workspace has the
+ * keys in place of ones the vendor refused, or replace a connected key; a
+ * connected server that takes no credentials has nothing to redo. GitHub chooses another account from its own step. None while the workspace has the
  * service off, whose notice says what to do instead, nor where the server
  * says nothing can be connected until its app is set up, or ever on this
  * server, nor for a key Switch never hands to agents. Another reason the
  * server gives does not take it away: a service can often be connected where
- * it cannot be granted, and the button is disabled where it cannot.
+ * it cannot be granted, and the button is disabled where it cannot. None for
+ * a service other connectors replace, which is not connected anew.
  */
 export function profileConnectAction(
   entry: ConnectionCatalogEntry
 ): 'connect' | 'reconnect' | 'paste_again' | 'replace' | null {
   if (entry.status === 'coming_soon' || entry.workspace_enabled === false) return null;
+  if (entry.replaced_by.length > 0) return null;
   if (
     entry.unavailable_code === 'app_not_set_up' ||
     entry.unavailable_code === 'needs_https' ||
@@ -137,16 +141,9 @@ export function profileConnectAction(
   if (entry.status === 'not_connected') return 'connect';
   if (entry.status === 'needs_reauthorization')
     return pasteAgainMethod(entry) === null ? 'reconnect' : 'paste_again';
+  if (entry.auth_type === 'none') return null;
   if (entry.auth_type === 'api_key') return 'replace';
   return entry.slug === 'github' ? null : 'reconnect';
-}
-
-/** What the sign-in dialog says when the person signs in again to a connected service. */
-export function reconnectNote(entry: Pick<ConnectionCatalogEntry, 'slug' | 'name'>): string {
-  const again = `Each agent then needs ${entry.name} turned on again.`;
-  return entry.slug === 'notion'
-    ? `Choosing another ${entry.name} workspace replaces this connection. ${again}`
-    : `Signing in to another ${entry.name} account replaces this one. ${again}`;
 }
 
 /**
@@ -173,7 +170,7 @@ export function connectedAsLine(entry: ConnectionCatalogEntry): string | null {
       ? entry.external_identity
         ? `Connected with ${entry.external_identity}`
         : 'Connected with your key'
-      : entry.external_identity
+      : entry.external_identity && entry.auth_type !== 'none'
         ? `Connected ${pasted ? 'with' : 'as'} ${entry.external_identity}`
         : 'Connected';
   const named = (entry.external_identity ?? '').split(' · ');

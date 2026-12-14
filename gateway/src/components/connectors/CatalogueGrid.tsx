@@ -51,7 +51,7 @@ export default function CatalogueGrid<T extends CatalogueConnector>({
           type="search"
           value={query}
           onChange={(event) => onQueryChange(event.target.value)}
-          placeholder="Search by name, category or description"
+          placeholder="Search by name, publisher, category or description"
           sx={{ flex: 1, minWidth: 0 }}
           slotProps={{
             htmlInput: { "aria-label": "Search connectors" },
@@ -69,7 +69,7 @@ export default function CatalogueGrid<T extends CatalogueConnector>({
           away from the field being typed in. */}
       <Box role="status" aria-live="polite">
         {shown === 0 ? (
-          <Typography variant="body2" color="text.secondary" sx={{ mt: 4 }}>
+          <Typography variant="body2" sx={{ color: "text.secondary", mt: 4 }}>
             {emptyMessage}
           </Typography>
         ) : (
@@ -81,7 +81,7 @@ export default function CatalogueGrid<T extends CatalogueConnector>({
       {visibleSoon.length > 0 && (
         <Box component="section" aria-labelledby="catalogue-coming-soon" sx={{ mt: 2 }}>
           <SectionTitle id="catalogue-coming-soon" title="Coming soon" count={visibleSoon.length} />
-          <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5 }}>
+          <Typography variant="body2" sx={{ color: "text.secondary", mt: 0.5 }}>
             Not available yet. They appear above once they can be connected.
           </Typography>
           <Grid connectors={visibleSoon} renderCard={renderCard} />
@@ -109,7 +109,7 @@ function SectionTitle({ id, title, count }: { id: string; title: string; count: 
       <Typography id={id} variant="h6" component="h2" sx={{ fontSize: 16, fontWeight: 600 }}>
         {title}
       </Typography>
-      <Typography variant="body2" color="text.secondary">
+      <Typography variant="body2" sx={{ color: "text.secondary" }}>
         {count}
       </Typography>
     </Stack>

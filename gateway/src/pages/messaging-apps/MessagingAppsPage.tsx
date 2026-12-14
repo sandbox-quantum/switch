@@ -1,4 +1,4 @@
-import { Copy, ExternalLink, Link, Plus, ShieldCheck, Trash2, Unplug, Users } from "lucide-react";
+import { Copy, ExternalLink, Link, Plus, RotateCw, ShieldCheck, Trash2, Unplug, Users } from "lucide-react";
 import {
   Alert,
   Box,
@@ -27,6 +27,7 @@ import {
   fetchBridges,
   fetchUnconfirmedLinks,
   requireLinkConfirmation,
+  restartBridge,
   type UnconfirmedLink,
   updateBridge,
 } from "../../data/api";
@@ -190,7 +191,7 @@ export default function MessagingAppsPage() {
         sx={{ mb: 3 }}
         title={<Typography variant="h5">Messaging apps</Typography>}
         description={
-          <Typography variant="body2" color="text.secondary" mt={0.5}>
+          <Typography variant="body2" sx={{ color: "text.secondary", mt: 0.5 }}>
             {`The messaging apps available to people in ${workspaceName}. Admins control which messaging apps are enabled and members link their own accounts.`}
           </Typography>
         }
@@ -216,7 +217,7 @@ export default function MessagingAppsPage() {
         />
       )}
 
-      <Box mt={isAdmin ? 5 : 0}>
+      <Box sx={{ mt: isAdmin ? 5 : 0 }}>
         {linkProblem !== null && (
           <Alert severity="warning" sx={{ mb: 2 }} onClose={() => setLinkProblem(null)}>
             {linkProblem}
@@ -273,6 +274,7 @@ function ConnectedApps({
   const [savingId, setSavingId] = useState<string | null>(null);
   const [notice, setNotice] = useState<Notice | null>(null);
   const [approvingId, setApprovingId] = useState<string | null>(null);
+  const [restartingId, setRestartingId] = useState<string | null>(null);
   const [installTarget, setInstallTarget] = useState<BridgeDetail | null>(null);
   const [teamsTarget, setTeamsTarget] = useState<BridgeDetail | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<BridgeDetail | null>(null);
@@ -344,6 +346,22 @@ function ConnectedApps({
       setNotice({ severity: "error", text: e instanceof Error ? e.message : "Failed to start the install" });
     } finally {
       setApprovingId(null);
+    }
+  };
+
+  const restart = async (app: BridgeDetail) => {
+    setRestartingId(app.bridge_id);
+    try {
+      await restartBridge(app.bridge_id);
+      setNotice({ severity: "success", text: `Restarted ${app.display_name}.` });
+    } catch (e) {
+      setNotice({
+        severity: "error",
+        text: `Could not restart ${app.display_name}: ${e instanceof Error ? e.message : String(e)}`,
+      });
+    } finally {
+      setRestartingId(null);
+      onChanged();
     }
   };
 
@@ -435,6 +453,14 @@ function ConnectedApps({
           });
         }
       }
+      if (row.can_manage) {
+        actions.push({
+          label: restartingId === row.bridge_id ? "Restarting…" : "Restart",
+          icon: <RotateCw size={18} />,
+          onClick: () => void restart(row),
+          disabledReason: restartingId === row.bridge_id ? "Already restarting." : null,
+        });
+      }
       const backing = installsBacking(row, installs);
       if (backing.length > 0) {
         for (const install of backing) {
@@ -457,7 +483,7 @@ function ConnectedApps({
       }
       return actions;
     },
-    [olderLinks, installs],
+    [olderLinks, installs, restartingId],
   );
 
   const columns = useMemo<TableColumn<AppRow>[]>(
@@ -468,7 +494,7 @@ function ConnectedApps({
         flex: 1,
         minWidth: 180,
         renderCell: ({ row }) => (
-          <Stack direction="row" spacing={1} alignItems="center" sx={{ height: "100%", minWidth: 0 }}>
+          <Stack direction="row" spacing={1} sx={{ alignItems: "center", height: "100%", minWidth: 0 }}>
             <Typography variant="body2" noWrap sx={{ fontWeight: 500 }}>
               {row.display_name}
             </Typography>
@@ -559,7 +585,7 @@ function ConnectedApps({
 
   return (
     <Box component="section" aria-label={`Connected to ${workspaceName}`}>
-      <Typography variant="h6" component="h2" mb={2}>
+      <Typography variant="h6" component="h2" sx={{ mb: 2 }}>
         Connected to {workspaceName}
       </Typography>
 
@@ -700,7 +726,7 @@ function GreetingsSwitch({ row, tabIndex }: { row: AppRow; tabIndex: number }) {
 function ChannelCreationSwitch({ row, tabIndex }: { row: AppRow; tabIndex: number }) {
   const { savingId, save } = useRowControls();
   return (
-    <Stack direction="row" alignItems="center" spacing={0.5} sx={{ height: "100%" }}>
+    <Stack direction="row" spacing={0.5} sx={{ alignItems: "center", height: "100%" }}>
       <Switch
         size="small"
         checked={row.channel_creation_supported && row.channel_creation_enabled}

@@ -18,7 +18,7 @@ vi.mock('./servers-store', () => ({ getSessionCookie }));
 vi.mock('./auth', () => ({ refreshSession, reauthenticateManagedServer }));
 vi.mock('./console-identity', () => ({ consoleIdentityHeaders: async () => ({}) }));
 
-const { updateBridgeOnServer } = await import('./update-bridge');
+const { restartBridgeOnServer, updateBridgeOnServer } = await import('./update-bridge');
 
 const SERVER = {
   id: 'srv-1',
@@ -210,5 +210,45 @@ describe('updateBridgeOnServer', () => {
     fetchMock.mockResolvedValue(response(500, 'Internal Server Error'));
 
     await expect(updateBridgeOnServer(SERVER, PARAMS)).rejects.toMatchObject({ status: 500 });
+  });
+});
+
+describe('restartBridgeOnServer', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.stubGlobal('fetch', fetchMock);
+    getSessionCookie.mockResolvedValue(validJwt());
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('POSTs to the bridge’s restart route and returns the bridge', async () => {
+    fetchMock.mockResolvedValue(response(200, UPDATED));
+
+    const result = await restartBridgeOnServer(SERVER, 'bridge-1');
+
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe('https://switch.example.com/gateway/collaborations/bridge-1/restart');
+    expect(init.method).toBe('POST');
+    expect(result).toMatchObject({ kind: 'updated', bridge: { id: 'bridge-1' } });
+  });
+
+  it('reports a bridge that cannot start again as invalid, with the server’s reason', async () => {
+    fetchMock.mockResolvedValue(response(422, { detail: 'The bot token was revoked.' }));
+
+    await expect(restartBridgeOnServer(SERVER, 'bridge-1')).resolves.toEqual({
+      kind: 'invalid',
+      message: 'The bot token was revoked.',
+    });
+  });
+
+  it('reports a non-admin as forbidden', async () => {
+    fetchMock.mockResolvedValue(response(403, { detail: 'Admin access required' }));
+
+    await expect(restartBridgeOnServer(SERVER, 'bridge-1')).resolves.toEqual({
+      kind: 'forbidden',
+    });
   });
 });

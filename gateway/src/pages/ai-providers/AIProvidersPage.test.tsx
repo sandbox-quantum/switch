@@ -2,9 +2,16 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CloudMachine, Controller, ProviderStatus } from "../../data/management";
-import { answer } from "../../test/signedIn";
+import { ALL_OFF } from "../../data/featureFlags";
+import { answer, signedInAs } from "../../test/signedIn";
 import AIProvidersPage, { cloudRestLabel } from "./AIProvidersPage";
 import { providersQueryClient } from "./DeviceProviders";
+import { servedProvider } from "../../test/servedProviders";
+
+vi.mock("../../data/AuthContext", () => ({ useAuth: vi.fn() }));
+
+/** The experimental providers on (`additional_agent_providers`). */
+const EXPERIMENTAL_ON = { ...ALL_OFF, additional_agent_providers: true };
 
 function report(provider: string, extra: Partial<ProviderStatus> = {}): ProviderStatus {
   return {
@@ -69,8 +76,8 @@ function cloudMachine(extra: Partial<CloudMachine> = {}): CloudMachine {
 
 const PROVIDERS = {
   providers: [
-    { id: "claude", label: "Claude Code", advanced_fields: [] },
-    { id: "codex", label: "Codex", advanced_fields: [] },
+    servedProvider("claude", "Claude Code"),
+    servedProvider("codex", "Codex"),
   ],
 };
 
@@ -99,6 +106,7 @@ function providerRow(name: string): HTMLElement {
 describe("AIProvidersPage", () => {
   beforeEach(() => {
     vi.stubGlobal("isSecureContext", true);
+    signedInAs("member");
   });
 
   afterEach(() => {
@@ -131,6 +139,97 @@ describe("AIProvidersPage", () => {
     expect(screen.getByText(/Switch can't install a provider on laptop/)).toBeTruthy();
   });
 
+  it("says a login Switch gave that its provider turned down was not accepted, not expired", async () => {
+    const reason = "The copilot login given to this machine was not accepted: GitHub Copilot didn't accept this token.";
+    answer({
+      "GET /management/controllers": [
+        200,
+        [
+          device("laptop", [
+            report("copilot", { auth: "missing", auth_source: "sealed", auth_problem: reason }),
+            report("codex", { auth: "expired", auth_source: "sealed" }),
+          ]),
+        ],
+      ],
+      "GET /management/providers": [200, PROVIDERS],
+      "GET /hosted-machines": [200, { available: false, machines: [] }],
+    });
+    renderPage();
+
+    await waitFor(() => expect(providerRow("copilot").textContent).toContain("Login not accepted"));
+    expect(within(providerRow("copilot")).getByTitle(reason)).toBeTruthy();
+    expect(providerRow("copilot").textContent).not.toContain("expired");
+    expect(providerRow("Codex").textContent).toContain("Sign-in expired");
+  });
+
+  it("says a sign-in it could not confirm is not confirmed, with the device's reason, never signed in", async () => {
+    const reason =
+      "Copilot CLI is signed in to https://github.com as octocat, with its token in the system keychain, which this check can't read. Recheck tries it with one request.";
+    answer({
+      "GET /management/controllers": [
+        200,
+        [device("laptop", [report("copilot", { auth: "unconfirmed", auth_source: null, auth_problem: reason })])],
+      ],
+      "GET /management/providers": [200, PROVIDERS],
+      "GET /hosted-machines": [200, { available: false, machines: [] }],
+    });
+    renderPage();
+
+    await waitFor(() => expect(providerRow("copilot").textContent).toContain("Sign-in not confirmed"));
+    expect(providerRow("copilot").textContent).not.toContain("Signed in");
+    expect(providerRow("copilot").textContent).not.toContain("On the device");
+    // The device's reason, on the sign-in cell.
+    expect(within(providerRow("copilot")).getByTitle(reason)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Recheck copilot on laptop" })).toBeTruthy();
+  });
+
+  it("says a signed-in Kiro uses its stored login over its key, on the sign-in cell, still signed in", async () => {
+    signedInAs("member", EXPERIMENTAL_ON);
+    const warning =
+      "Signed in to Kiro CLI with the login stored on this device, which Kiro uses instead of the KIRO_API_KEY it was given. Run kiro-cli logout on this device to use the key.";
+    answer({
+      "GET /management/controllers": [200, [device("laptop", [report("kiro", { auth_problem: warning })])]],
+      "GET /management/providers": [200, PROVIDERS],
+      "GET /hosted-machines": [200, { available: false, machines: [] }],
+    });
+    renderPage();
+
+    await waitFor(() => expect(providerRow("kiro").textContent).toContain("Signed in"));
+    expect(providerRow("kiro").textContent).toContain("On the device");
+    expect(within(providerRow("kiro")).getByTitle(warning)).toBeTruthy();
+  });
+
+  it("says nothing beside a signed-in provider without the experimental providers, as before them", async () => {
+    // A device says why a login given to it is not used while its own works, and Kiro why it
+    // uses its stored login: shown beside "Signed in" only with additional_agent_providers on.
+    const unused = "The claude login given to this machine is not used: it can't be opened here.";
+    const warning = "Signed in to Kiro CLI with the login stored on this device.";
+    const routes = {
+      "GET /management/controllers": [
+        200,
+        [device("laptop", [report("claude", { auth_problem: unused }), report("kiro", { auth_problem: warning })])],
+      ],
+      "GET /management/providers": [200, PROVIDERS],
+      "GET /hosted-machines": [200, { available: false, machines: [] }],
+    } as const;
+    answer(routes as never);
+    renderPage();
+
+    await waitFor(() => expect(providerRow("Claude Code").textContent).toContain("Signed in"));
+    expect(within(providerRow("Claude Code")).queryByTitle(unused)).toBeNull();
+    expect(providerRow("kiro").textContent).toContain("Signed in");
+    expect(within(providerRow("kiro")).queryByTitle(warning)).toBeNull();
+
+    cleanup();
+    providersQueryClient.clear();
+    signedInAs("member", EXPERIMENTAL_ON);
+    answer(routes as never);
+    renderPage();
+
+    await waitFor(() => expect(within(providerRow("Claude Code")).getByTitle(unused)).toBeTruthy());
+    expect(within(providerRow("kiro")).getByTitle(warning)).toBeTruthy();
+  });
+
   it("rechecks a provider and shows when the device last checked it", async () => {
     const calls = answer({
       "GET /management/controllers": [
@@ -149,6 +248,27 @@ describe("AIProvidersPage", () => {
     await waitFor(() => expect(providerRow("Codex").textContent).toContain("Just now"));
     expect(calls.filter((call) => call.method === "POST").map((call) => call.body)).toEqual([
       { controller_id: "laptop", agent_id: null, kind: "provider.recheck", params: { provider: "codex" } },
+    ]);
+  });
+
+  it("rechecks a provider the device reported not installed, and shows it installed once found", async () => {
+    const calls = answer({
+      "GET /management/controllers": [
+        [200, [device("laptop", [report("kiro", { installed: false, version: null })])]],
+        [200, [device("laptop", [report("kiro", { version: "1.4.0" })])]],
+      ],
+      "GET /management/providers": [200, PROVIDERS],
+      "GET /hosted-machines": [200, { available: false, machines: [] }],
+      "POST /management/operations": [201, { id: "op1" }],
+      "GET /management/operations": [200, [{ id: "op1", state: "succeeded", result: { outcome: "ok" } }]],
+    });
+    renderPage();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Recheck kiro on laptop" }));
+
+    await waitFor(() => expect(providerRow("kiro").textContent).toContain("Installed · v1.4.0"));
+    expect(calls.filter((call) => call.method === "POST").map((call) => call.body)).toEqual([
+      { controller_id: "laptop", agent_id: null, kind: "provider.recheck", params: { provider: "kiro" } },
     ]);
   });
 
@@ -291,8 +411,8 @@ describe("AIProvidersPage", () => {
         200,
         {
           providers: [
-            { id: "cursor", label: "Cursor CLI", advanced_fields: [] },
-            { id: "antigravity", label: "Antigravity", advanced_fields: [] },
+            servedProvider("cursor", "Cursor CLI"),
+            servedProvider("antigravity", "Antigravity"),
           ],
         },
       ],
@@ -307,6 +427,65 @@ describe("AIProvidersPage", () => {
     expect(screen.getByRole("button", { name: "Start sign-in" })).toBeTruthy();
     expect(screen.queryByLabelText("API key")).toBeNull();
     expect(within(providerRow("Antigravity")).getByRole("button", { name: /^Sign in$/ })).toBeTruthy();
+  });
+
+  it("gives a flagged provider its own key on Switch Cloud, by its own name and hint, with no browser sign-in", async () => {
+    const key = await sealingKey();
+    const calls = answer({
+      "GET /management/controllers": [
+        200,
+        [device("cloud-1", [report("copilot", { auth: "missing" })], { kind: "ec2", public_key: key })],
+      ],
+      "GET /management/providers": [200, { providers: [servedProvider("copilot", "GitHub Copilot")] }],
+      "GET /hosted-machines": [200, { available: true, machines: [] }],
+      "PUT /management/controllers/cloud-1/provider-logins/copilot": [200, { operation: { id: "op9" } }],
+      "GET /management/operations": [200, [{ id: "op9", state: "succeeded", result: { outcome: "ok" } }]],
+    });
+    renderPage();
+    await waitFor(
+      () => fireEvent.click(within(providerRow("GitHub Copilot")).getByRole("button", { name: /^Sign in$/ })),
+      { timeout: 5000 },
+    );
+    expect(screen.queryByRole("button", { name: "Start sign-in" })).toBeNull();
+    expect(screen.getByText(/Copilot Requests permission/)).toBeTruthy();
+    const form = screen.getByRole("group", { name: "" });
+    fireEvent.change(within(form).getByLabelText("GitHub token", { selector: "input" }), {
+      target: { value: "github_pat_not_real" },
+    });
+    fireEvent.click(within(form).getByRole("button", { name: "Sign in" }));
+    expect(await screen.findByText(/GitHub Copilot signs in on/)).toBeTruthy();
+    const given = calls.find((call) => call.method === "PUT");
+    expect(JSON.stringify(given?.body)).not.toContain("github_pat_not_real");
+  });
+
+  it("gives Goose on Switch Cloud an Anthropic or OpenAI key for the gateway, with no endpoint of its own", async () => {
+    const key = await sealingKey();
+    const calls = answer({
+      "GET /management/controllers": [
+        200,
+        [device("cloud-1", [report("goose", { auth: "missing" })], { kind: "ec2", public_key: key })],
+      ],
+      "GET /management/providers": [200, { providers: [servedProvider("goose", "Goose")] }],
+      "GET /hosted-machines": [200, { available: true, machines: [] }],
+      "PUT /management/controllers/cloud-1/provider-logins/goose": [200, { operation: { id: "op11" } }],
+      "GET /management/operations": [200, [{ id: "op11", state: "succeeded", result: { outcome: "ok" } }]],
+    });
+    renderPage();
+    await waitFor(
+      () => fireEvent.click(within(providerRow("Goose")).getByRole("button", { name: /^Sign in$/ })),
+      { timeout: 5000 },
+    );
+    const form = screen.getByRole("group", { name: "" });
+    expect(within(form).getByRole("combobox", { name: "Model provider" }).textContent).toContain("Anthropic");
+    expect(within(form).queryByLabelText("Endpoint")).toBeNull();
+    fireEvent.change(within(form).getByLabelText("API key", { selector: "input" }), {
+      target: { value: "sk-ant-not-real" },
+    });
+    fireEvent.change(within(form).getByLabelText("Model"), { target: { value: "claude-sonnet-5" } });
+    fireEvent.click(within(form).getByRole("button", { name: "Sign in" }));
+    expect(await screen.findByText(/Goose signs in on/)).toBeTruthy();
+    const given = calls.find((call) => call.method === "PUT");
+    expect(JSON.stringify(given?.body)).not.toContain("sk-ant-not-real");
   });
 
   it("never replaces a working login: Sign in only while the provider isn't signed in", async () => {
@@ -375,8 +554,8 @@ describe("AIProvidersPage", () => {
         200,
         {
           providers: [
-            { id: "cursor", label: "Cursor CLI", advanced_fields: [] },
-            { id: "codex", label: "Codex", advanced_fields: [] },
+            servedProvider("cursor", "Cursor CLI"),
+            servedProvider("codex", "Codex"),
           ],
         },
       ],

@@ -73,16 +73,31 @@ export function mapCodexItem(raw: CodexThreadItem, lifecycle: ItemLifecycle): Pr
         payload: { changes: item.changes },
       };
     }
-    case 'mcpToolCall':
+    case 'mcpToolCall': {
+      let title = `${item.server}.${item.tool}`;
+      if (
+        item.tool === 'read_skill' &&
+        item.arguments &&
+        typeof item.arguments === 'object' &&
+        !Array.isArray(item.arguments)
+      ) {
+        const args = item.arguments as Record<string, unknown>;
+        const skillName = typeof args.name === 'string' ? args.name.trim() : '';
+        const skillPath = typeof args.path === 'string' ? args.path.trim() : '';
+        if (skillName) {
+          title = skillPath ? `read_skill: ${skillName}/${skillPath}` : `read_skill: ${skillName}`;
+        }
+      }
       return {
         id: item.id,
         type: 'mcp_tool_call',
         status: statusOf(item.status),
-        title: `${item.server}.${item.tool}`,
+        title,
         toolName: item.tool,
         text: item.error?.message,
         payload: { server: item.server },
       };
+    }
     case 'dynamicToolCall':
       return {
         id: item.id,

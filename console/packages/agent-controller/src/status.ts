@@ -4,14 +4,16 @@ import { join } from 'node:path';
 import {
   execProvider,
   findOnPath,
+  keepsSignInFiles,
   type ProviderReadiness,
+  providerRuntime,
   providerUnsupportedReason,
   readCliToolStatuses,
   SIGN_IN_ON_CLOUD,
-  verifyClaudeSignIn,
+  withSelfUpdateOff,
+  worthTrying,
 } from '@switch-console/agent-providers';
 import { pluginRegistry } from '@switch-console/plugins/agents';
-import { KEPT_LOGIN_FILES } from '@switch-console/plugins/browser-sign-in';
 import type { LoginCheck, LoginVerdict } from './box/login-check';
 import type { MeminfoReading } from './box/meminfo';
 import type { RestState } from './box/rest';
@@ -24,6 +26,8 @@ import {
   type Assignment,
   CONTROLLER_FEATURES,
   type Platform,
+  RESTART_FEATURE,
+  UNSUPERVISED_FEATURE,
   type ProcessState,
   isProvider,
   PROTOCOL_VERSION,
@@ -38,6 +42,18 @@ import type { GivenLogin, LoginProblem, SealedLogins } from './sealed-logins';
 import type { AgentRow, ControllerStore } from './store';
 
 export const PROVIDER_TTL_MS = 10 * 60 * 1000;
+/**
+ * How long a check that found no CLI stands: looking again is only PATH
+ * lookups, so a CLI installed while the controller runs is found within about
+ * a minute rather than at the next ten-minute check.
+ */
+export const MISSING_PROVIDER_TTL_MS = 60 * 1000;
+/**
+ * A check this close to its expiry counts as expired, so a sweep that runs a
+ * little early (a timer firing on the TTL itself) does not leave it a whole
+ * further period.
+ */
+export const STALE_SLACK_MS = 5_000;
 // A first run may unpack the CLI's own runtime (OpenCode's Bun) before printing.
 const VERSION_TIMEOUT_MS = 30_000;
 const DETAIL_LIMIT = 1000;
@@ -157,17 +173,38 @@ export class PathProviderLocator implements ProviderLocator {
         return { path: candidate, version: null, versionProblem: null };
       return {
         path: candidate,
-        ...(await readVersion(candidate, dependency.versionArgs ?? ['--version'], this.probeHome)),
+        ...(await readVersion(
+          candidate,
+          dependency.versionArgs ?? ['--version'],
+          { ...homeEnv(dependency.versionHomeEnv ?? {}), ...dependency.versionEnv },
+          this.probeHome
+        )),
       };
     }
     return null;
   }
 }
 
+/**
+ * `relative`'s variables as paths under this process's home, leaving out any
+ * its environment sets: they name where a CLI installed into this home keeps
+ * its builds, which the probe's own home would hide.
+ */
+function homeEnv(relative: Readonly<Record<string, string>>): Record<string, string> {
+  const home = process.env.HOME;
+  if (!home) return {};
+  return Object.fromEntries(
+    Object.entries(relative)
+      .filter(([name]) => !process.env[name])
+      .map(([name, path]) => [name, join(home, path)])
+  );
+}
+
 /** The version a CLI prints, or why none could be read. */
 async function readVersion(
   binary: string,
   args: string[],
+  versionEnv: Readonly<Record<string, string>>,
   home: string
 ): Promise<{ version: string | null; versionProblem: string | null }> {
   try {
@@ -176,6 +213,7 @@ async function readVersion(
       timeout: VERSION_TIMEOUT_MS,
       env: {
         ...process.env,
+        ...versionEnv,
         HOME: home,
         XDG_CONFIG_HOME: join(home, '.config'),
         XDG_DATA_HOME: join(home, '.local', 'share'),
@@ -241,7 +279,14 @@ export function providerStatusFrom(
   const said = readiness.message ? { auth_problem: readiness.message.slice(0, 300) } : {};
   switch (readiness.status) {
     case 'authenticated':
-      return { ...base, auth: 'ok', auth_source: 'local' };
+      // Signed in, but not with the login the person may expect (Kiro's
+      // stored login over its KIRO_API_KEY): said beside "signed in".
+      return {
+        ...base,
+        auth: 'ok',
+        auth_source: 'local',
+        ...(readiness.warning ? { auth_problem: readiness.warning.slice(0, 300) } : {}),
+      };
     case 'unauthenticated':
     case 'unconfigured':
       return {
@@ -252,6 +297,8 @@ export function providerStatusFrom(
         ...said,
         ...(readiness.loginHelps === false ? { login_helps: false } : {}),
       };
+    case 'unconfirmed':
+      return { ...base, auth: 'unconfirmed', auth_source: null, ...said };
     case 'unknown':
       return {
         ...base,
@@ -270,10 +317,20 @@ export function providerStatusFrom(
 /** Provider checks made elsewhere, for {@link ProviderStatuses.seed}: each status and where its CLI was found. */
 export type ProviderSeed = { status: ProviderStatus; path: string | null }[];
 
+/**
+ * What a test prompt (`verifySignIn`) last said of the machine's own login,
+ * and what the CLI's own check said when it ran. The verdict stands for as
+ * long as the CLI's check goes on saying the same, so a periodic check, which
+ * never sends one, does not undo it.
+ */
+type TestedLogin = { checked: string; verdict: ProviderReadiness };
+
 type ProviderEntry = {
   status: ProviderStatus;
   path: string | null;
   at: number;
+  /** The test prompt's verdict on the machine's own login, while it stands. */
+  tested: TestedLogin | null;
   login: GivenLogin | null;
   problem:
     | LoginProblem
@@ -281,7 +338,23 @@ type ProviderEntry = {
     | null;
   /** Which check this is, in the order they started. */
   sequence: number;
+  /**
+   * The sign-in check of a given login did not run: checked again before the
+   * login is next used, but swept no sooner than any other check.
+   */
+  unchecked: boolean;
 };
+
+/** Whether a check has outlived its TTL (shorter for a CLI not found), less the slack. */
+function expired(entry: Pick<ProviderEntry, 'status' | 'at'>, now: number): boolean {
+  const ttl = entry.status.installed ? PROVIDER_TTL_MS : MISSING_PROVIDER_TTL_MS;
+  return now - entry.at >= ttl - STALE_SLACK_MS;
+}
+
+/** Whether a check is to be made again before what it found is used. */
+function due(entry: ProviderEntry | undefined, now: number): boolean {
+  return !entry || entry.unchecked || expired(entry, now);
+}
 
 /**
  * Why a given login can't be used on this machine, and what to give instead, in
@@ -294,6 +367,8 @@ export function unusableLoginMessage(login: Pick<GivenLogin, 'provider' | 'kind'
     return 'Switch Cloud uses an OpenCode sign-in file only when it holds a ChatGPT sign-in. Give OpenCode an OpenCode Go API key instead.';
   if (login.provider === 'claude' && login.kind === 'vertex')
     return "Switch Cloud can't use Vertex AI in this login's region. Give it a Claude setup token or API key, or a Vertex AI login in a region with its own endpoint.";
+  if (login.kind === 'model-key')
+    return `Switch Cloud runs ${login.provider} only on an Anthropic or OpenAI API key, with no endpoint of its own. Give it one of those instead.`;
   return `Switch Cloud can't use this ${login.provider} login. Give it an API key instead.`;
 }
 
@@ -306,6 +381,20 @@ export function loginRejected(provider: Provider, verdict: 'rejected' | 'unsubsc
   return provider === 'codex'
     ? "OpenAI didn't accept this key. Check it's copied in full and still active."
     : "Google didn't accept this key.";
+}
+
+/**
+ * `status` for a given login its provider turned down before it ever signed in
+ * here: not signed in, saying why, rather than expired.
+ */
+function notAccepted(status: ProviderStatus, message: string): ProviderStatus {
+  return {
+    ...status,
+    auth: 'missing',
+    auth_source: 'sealed',
+    reason: 'provider_login_missing',
+    auth_problem: message.slice(0, 300),
+  };
 }
 
 function loginNotChecked(provider: Provider): string {
@@ -321,7 +410,7 @@ export const REFUSAL_RECHECK_GAP_MS = 5 * 60 * 1000;
 
 /**
  * Each provider's installation and login, checked at most every ten minutes
- * unless a recheck is forced. A check that finds something different calls
+ * (a CLI not found, every minute) unless a recheck is forced. A check that finds something different calls
  * `onChange`, so the next status report carries it.
  *
  * The machine's own login comes first: an agent uses a login Switch gave the
@@ -331,11 +420,18 @@ export const REFUSAL_RECHECK_GAP_MS = 5 * 60 * 1000;
 export class ProviderStatuses {
   private readonly entries = new Map<Provider, ProviderEntry>();
   private refreshing: Promise<void> | null = null;
+  /** What the test prompt said of each provider's given login when it was given or rechecked, by revision. */
+  private readonly givenTests = new Map<
+    Provider,
+    { revision: string; verdict: ProviderReadiness }
+  >();
   /** Each provider's given-login verdict, by revision (`loginVerdict`). */
   private readonly verdicts = new Map<
     Provider,
     { revision: string; verdict: Exclude<LoginVerdict, 'unreachable'> }
   >();
+  /** The revision of each provider's given login once it has signed in here. */
+  private readonly accepted = new Map<Provider, string>();
   private givenDisabled = false;
   private checks = 0;
   /** The last refusal each agent reported (`signInRefused`), so each is acted on once. */
@@ -345,8 +441,12 @@ export class ProviderStatuses {
 
   constructor(
     private readonly deps: {
-      /** The providers this controller offers (`providersFor`): the only ones checked or reported. */
-      providers: readonly Provider[];
+      /**
+       * The providers this controller offers (`providersFor`, and on a box
+       * `offeredOnBox`): the only ones checked or reported. A function where
+       * that can change while it runs (a box, as its server says).
+       */
+      providers: readonly Provider[] | (() => readonly Provider[]);
       /**
        * Box mode: a given login's own check (`checkLogin`), the gateway's
        * `usable`, and a sign-in check that did not run being held rather than
@@ -357,11 +457,13 @@ export class ProviderStatuses {
       runtime: Pick<AgentRuntime, 'probe'>;
       /**
        * A real test of a provider's own login (one short prompt), for those
-       * whose status command only says a login is there. Null when the
-       * provider has none. Costs a request, so `check` runs it only when
-       * asked to or when the login was not already known to work.
+       * whose status command only says a login is there, or cannot read it.
+       * Null when the provider has none, or nothing to try. Costs a request,
+       * so `check` runs it only when asked to (a login given or rechecked),
+       * and, for a provider whose runtime says so (`verifyOnStart`: Claude
+       * Code), on any check while its login is not known to work.
        */
-      verify?: (provider: Provider, binaryPath: string) => Promise<ProviderReadiness> | null;
+      verify?: (provider: Provider, binaryPath: string) => Promise<ProviderReadiness | null> | null;
       /** The logins Switch gives this machine; null when it cannot open any. */
       sealed: SealedLogins | null;
       /**
@@ -382,6 +484,12 @@ export class ProviderStatuses {
     }
   ) {}
 
+  /** The providers offered now (`providers`). */
+  offered(): readonly Provider[] {
+    const { providers } = this.deps;
+    return typeof providers === 'function' ? providers() : providers;
+  }
+
   /**
    * Takes provider checks made before this controller started (Switch
    * Console's, as onboarding opens) as its own, so its first report already
@@ -396,21 +504,23 @@ export class ProviderStatuses {
     for (const { status, path } of seeds) {
       if (
         !isProvider(status.provider) ||
-        !this.deps.providers.includes(status.provider) ||
+        !this.offered().includes(status.provider) ||
         this.entries.has(status.provider)
       )
         continue;
       const own = status.auth === 'ok' && status.auth_source === 'local';
       if (!own && status.installed) continue;
       const at = Date.parse(status.checked_at);
-      if (!Number.isFinite(at) || this.deps.now() - at >= PROVIDER_TTL_MS) continue;
+      if (!Number.isFinite(at) || expired({ status, at }, this.deps.now())) continue;
       this.entries.set(status.provider, {
         status,
         path,
         at,
+        tested: null,
         login: null,
         problem: null,
         sequence: 0,
+        unchecked: false,
       });
       changed = true;
     }
@@ -444,9 +554,12 @@ export class ProviderStatuses {
       ...previous,
       status,
       at,
+      // A new login: what a test said of the one before is not about it.
+      tested: null,
       login: null,
       problem: null,
       sequence: ++this.checks,
+      unchecked: false,
     });
     if (fingerprintProvider(previous.status) !== fingerprintProvider(status)) this.deps.onChange();
     return status;
@@ -454,7 +567,7 @@ export class ProviderStatuses {
 
   /** Every check made so far, with where each provider's CLI was found: what `seed` takes. */
   results(): ProviderSeed {
-    return this.deps.providers.flatMap((provider) => {
+    return this.offered().flatMap((provider) => {
       const entry = this.entries.get(provider);
       return entry ? [{ status: entry.status, path: entry.path }] : [];
     });
@@ -462,24 +575,37 @@ export class ProviderStatuses {
 
   /**
    * Checks one provider now, its own login first, then one given to the
-   * machine. With `verify`, a login the provider says it has is also tried
-   * with a test prompt; with `verify: false`, never; without either, only when
-   * it was not already known to work.
+   * machine. With `verify` (a login given or rechecked), a login the provider
+   * says it has, or may have, is also tried with a test prompt where it has
+   * one. So is the machine's own login on any check while it is not known
+   * to work here, for a provider whose runtime asks for that
+   * (`verifyOnStart`: Claude Code), unless `verify` is false. Otherwise
+   * never, as on a periodic check, and the last test's verdict stands for as
+   * long as the CLI's own check says the same.
    */
   async check(provider: Provider, options: { verify?: boolean } = {}): Promise<ProviderStatus> {
     const sequence = ++this.checks;
     const at = this.deps.now();
     const checkedAt = new Date(at).toISOString();
+    const unasked = this.testDue(provider) && options.verify !== false;
     const located = await this.deps.locator.locate(provider);
-    let readiness = located ? await this.probe(provider, located.path, null) : null;
-    const knownToWork = this.entries.get(provider)?.status;
-    if (
-      located &&
-      readiness?.status === 'authenticated' &&
-      options.verify !== false &&
-      (options.verify || !(knownToWork?.auth === 'ok' && knownToWork.auth_source === 'local'))
-    )
-      readiness = (await this.tryLogin(provider, located.path)) ?? readiness;
+    const own = located ? await this.probe(provider, located.path, null) : null;
+    const checked = own ? `${own.status}\n${own.message}` : null;
+    let readiness = own;
+    let tested: TestedLogin | null = null;
+    if (located && own && checked !== null && worthTrying(own.status)) {
+      const verdict =
+        options.verify === true || unasked ? await this.tryLogin(provider, located.path) : null;
+      const held = this.entries.get(provider)?.tested;
+      if (verdict) {
+        readiness = verdict;
+        // A test that could not tell is shown once, not kept.
+        if (verdict.status !== 'unknown') tested = { checked, verdict };
+      } else if (held && held.checked === checked) {
+        readiness = held.verdict;
+        tested = held;
+      }
+    }
     let status = providerStatusFrom(provider, located, readiness, checkedAt);
     let login: GivenLogin | null = null;
     let problem: ProviderEntry['problem'] = null;
@@ -517,6 +643,18 @@ export class ProviderStatuses {
         let signedIn = await this.probe(provider, located.path, given.login, {
           verify: options.verify === true,
         });
+        const heldTest = this.givenTests.get(provider);
+        if (options.verify === true) {
+          if (signedIn && signedIn.status !== 'unknown')
+            this.givenTests.set(provider, { revision: given.login.revision, verdict: signedIn });
+        } else if (
+          signedIn?.status === 'authenticated' &&
+          heldTest?.revision === given.login.revision &&
+          heldTest.verdict.status !== 'authenticated'
+        )
+          // The test this login failed when it was given or rechecked stands:
+          // a periodic check sends none, and the CLI's own check takes a key as given.
+          signedIn = heldTest.verdict;
         let verdict: LoginVerdict = 'ok';
         if (this.deps.box && signedIn?.status === 'authenticated') {
           verdict = await this.loginVerdict(provider, given.login, options.verify === true);
@@ -524,24 +662,32 @@ export class ProviderStatuses {
             // Nothing is known about the key: handled as a check that didn't run.
             signedIn = { status: 'unknown', message: '', models: [] };
         }
+        // Expired only once it has worked here: a login that never signed in
+        // was not accepted, which the person who gave it is told as such.
+        const workedBefore = this.accepted.get(provider) === given.login.revision;
         if (verdict === 'rejected' || verdict === 'unsubscribed') {
           problem = { code: 'login_rejected', message: loginRejected(provider, verdict) };
-          status = {
-            ...status,
-            auth: 'expired',
-            auth_source: 'sealed',
-            reason: 'provider_login_expired',
-            auth_problem: loginRejected(provider, verdict),
-          };
+          status = workedBefore
+            ? {
+                ...status,
+                auth: 'expired',
+                auth_source: 'sealed',
+                reason: 'provider_login_expired',
+                auth_problem: loginRejected(provider, verdict),
+              }
+            : notAccepted(status, problem.message);
         } else if (signedIn?.status === 'authenticated') {
           login = given.login;
-          // What the machine's own check said is not about the login agents use now.
+          this.accepted.set(provider, given.login.revision);
+          // What the machine's own check said is not about the login agents
+          // use now; what the check with that login warns of is (a login kept
+          // on the machine that wins over the given key, say).
           status = {
             ...status,
             auth: 'ok',
             auth_source: 'sealed',
             reason: undefined,
-            auth_problem: undefined,
+            auth_problem: signedIn.warning?.slice(0, 300),
           };
         } else if (this.deps.box && (signedIn === null || signedIn.status === 'unknown')) {
           // The sign-in check did not run: on a split box, the agents
@@ -581,6 +727,12 @@ export class ProviderStatuses {
                     ? loginNotChecked(provider)
                     : `The sign-in check of the ${provider} login given to this machine did not run.`,
               };
+        } else if (signedIn?.status === 'unauthenticated' && !workedBefore) {
+          problem = {
+            code: 'login_rejected',
+            message: `The ${provider} login given to this machine was not accepted${signedIn.message ? `: ${signedIn.message}` : '.'}`,
+          };
+          status = notAccepted(status, problem.message);
         } else {
           problem = {
             code: 'provider_login_expired',
@@ -595,14 +747,17 @@ export class ProviderStatuses {
           };
         }
       } else if (given) {
-        // Cursor and Antigravity keep their login on a box, never given: their own check is the whole answer.
+        // A provider whose browser sign-in a box keeps (Cursor, Antigravity) is never given one there: its own check is the whole answer.
         const keptOnBox =
           this.deps.box &&
           given.problem.code === 'provider_login_missing' &&
-          Object.hasOwn(KEPT_LOGIN_FILES, provider);
+          keepsSignInFiles(providerRuntime(provider).box);
         if (!keptOnBox) {
           problem = given.problem;
-          status = { ...status, auth_problem: problem.message.slice(0, 300) };
+          // A check that says signing in would not help (Node too old for the
+          // CLI, say) says what to fix; that no login was given does not.
+          if (status.login_helps !== false || problem.code !== 'provider_login_missing')
+            status = { ...status, auth_problem: problem.message.slice(0, 300) };
         }
       } else {
         const held = this.entries.get(provider);
@@ -637,11 +792,12 @@ export class ProviderStatuses {
     this.entries.set(provider, {
       status,
       path: located?.path ?? null,
-      // A check that couldn't try the given login is stale at once.
-      at: unchecked ? at - PROVIDER_TTL_MS : at,
+      at,
+      tested,
       login,
       problem,
       sequence,
+      unchecked,
     });
     if (
       !previous ||
@@ -658,8 +814,7 @@ export class ProviderStatuses {
    * Checks first when the provider never was, or the check is stale.
    */
   async givenLogin(provider: Provider): Promise<GivenLogin | null> {
-    const entry = this.entries.get(provider);
-    if (!entry || this.deps.now() - entry.at >= PROVIDER_TTL_MS) await this.check(provider);
+    if (due(this.entries.get(provider), this.deps.now())) await this.check(provider);
     return this.entries.get(provider)?.login ?? null;
   }
 
@@ -783,6 +938,20 @@ export class ProviderStatuses {
     return verdict;
   }
 
+  /**
+   * Whether a check of `provider` tries its own login with a test prompt
+   * unasked: for a provider whose runtime asks for that (`verifyOnStart`:
+   * Claude Code), on every check while its login is not known to work here
+   * (as a check Console made, `seed`, or the last one, may say), as before
+   * the flagged providers' work. So a login that failed its test is tried
+   * again on the next periodic check, and one known to work costs nothing.
+   */
+  private testDue(provider: Provider): boolean {
+    if (providerRuntime(provider).verifyOnStart !== true) return false;
+    const known = this.entries.get(provider)?.status;
+    return !(known?.auth === 'ok' && known.auth_source === 'local');
+  }
+
   /** The test prompt's answer, or null when the provider has none or it could not run. */
   private async tryLogin(provider: Provider, path: string): Promise<ProviderReadiness | null> {
     try {
@@ -839,7 +1008,7 @@ export class ProviderStatuses {
   /** Where each provider's CLI was found at its last check, or `not found`. */
   locations(): Partial<Record<Provider, string>> {
     return Object.fromEntries(
-      this.deps.providers.flatMap((provider) => {
+      this.offered().flatMap((provider) => {
         const entry = this.entries.get(provider);
         return entry ? [[provider, entry.path ?? 'not found']] : [];
       })
@@ -847,16 +1016,20 @@ export class ProviderStatuses {
   }
 
   async checkAll(options: { verify?: boolean } = {}): Promise<void> {
-    await Promise.all(this.deps.providers.map((provider) => this.check(provider, options)));
+    await Promise.all(this.offered().map((provider) => this.check(provider, options)));
   }
 
-  /** Checks every provider whose last check is older than the TTL, all at once. */
+  /**
+   * Checks every provider never checked or whose last check has expired
+   * (`expired`), all at once, unless a sweep is already running. Cheap enough
+   * to call every few seconds: most sweeps find nothing to check.
+   */
   async refreshStale(): Promise<void> {
     this.refreshing ??= Promise.all(
-      this.deps.providers
+      this.offered()
         .filter((provider) => {
           const entry = this.entries.get(provider);
-          return !entry || this.deps.now() - entry.at >= PROVIDER_TTL_MS;
+          return !entry || expired(entry, this.deps.now());
         })
         .map((provider) => this.check(provider))
     )
@@ -869,7 +1042,7 @@ export class ProviderStatuses {
 
   /** What is known now; providers not checked yet are left out rather than guessed. */
   snapshot(): ProviderStatus[] {
-    return this.deps.providers.flatMap((provider) => {
+    return this.offered().flatMap((provider) => {
       const entry = this.entries.get(provider);
       return entry ? [entry.status] : [];
     });
@@ -878,7 +1051,7 @@ export class ProviderStatuses {
   /** The provider's CLI as last located, checking first when it never was or the check is stale. */
   async binaryPath(provider: Provider): Promise<string | null> {
     const entry = this.entries.get(provider);
-    if (entry && this.deps.now() - entry.at < PROVIDER_TTL_MS && entry.path) return entry.path;
+    if (!due(entry, this.deps.now()) && entry?.path) return entry.path;
     const located = await this.deps.locator.locate(provider);
     return located?.path ?? null;
   }
@@ -1075,6 +1248,8 @@ export class StatusCollector {
       deviceId: string | null;
       version: string;
       updatedBy: UpdatedBy;
+      /** Whether something starts this controller again once it ends (`RESTART_FEATURE`, else `UNSUPERVISED_FEATURE`). */
+      supervised: boolean;
       now: () => number;
       /** Told each agent's awake count from its health, for the box valve's floor. */
       onAgentAwake?: (agentId: string, awake: number) => void;
@@ -1219,7 +1394,10 @@ export class StatusCollector {
         assignment_revision: assignment?.revision ?? 0,
         updated_by: this.deps.updatedBy,
         started_at: this.startedAt,
-        features: [...CONTROLLER_FEATURES],
+        features: [
+          ...CONTROLLER_FEATURES,
+          this.deps.supervised ? RESTART_FEATURE : UNSUPERVISED_FEATURE,
+        ],
       },
       machine: {
         platform: contractPlatform(),
@@ -1357,25 +1535,31 @@ export function statusFingerprint(report: Omit<StatusReport, 'seq'>): string {
 }
 
 /**
- * The test prompt for the providers that have one, run in `cwd` with this
- * process's environment: Claude Code, whose status command only says a login
- * is there.
+ * The test prompt of each provider that has one (`verifySignIn`), run in
+ * `cwd` with this process's environment: Claude Code's, whose status command
+ * only says a login is there, and those of CLIs that take a key as given or
+ * keep a login where their check cannot read it.
  */
 export function providerLoginTest(
   cwd: string
-): (provider: Provider, binaryPath: string) => Promise<ProviderReadiness> | null {
-  return (provider, binaryPath) =>
-    provider === 'claude'
-      ? verifyClaudeSignIn({
+): (provider: Provider, binaryPath: string) => Promise<ProviderReadiness | null> | null {
+  return (provider, binaryPath) => {
+    const runtime = providerRuntime(provider);
+    return runtime.verifySignIn
+      ? runtime.verifySignIn({
           binaryPath,
           cwd,
-          env: Object.fromEntries(
-            Object.entries(process.env).filter(
-              (entry): entry is [string, string] => entry[1] !== undefined
+          env: withSelfUpdateOff(
+            provider,
+            Object.fromEntries(
+              Object.entries(process.env).filter(
+                (entry): entry is [string, string] => entry[1] !== undefined
+              )
             )
           ),
         })
       : null;
+  };
 }
 
 /** The box valve's memory problem, for the report: absent when there is none. */

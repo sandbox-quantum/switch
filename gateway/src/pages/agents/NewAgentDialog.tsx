@@ -8,7 +8,7 @@ import {
 import { deviceRest } from "@switch-console/chat-ui/model/cloud-machine-state";
 import { NO_PROVIDER_PERMISSIONS, type NewAgentFormState } from "@switch-console/chat-ui/model/new-agent-form";
 import { defaultAgentPolicy } from "@switch-console/chat-ui/model/owner-policy";
-import { providerReportSettled } from "@switch-console/chat-ui/model/provider-catalogue";
+import { offCloudTag, providerReportSettled } from "@switch-console/chat-ui/model/provider-catalogue";
 import { Button } from "@switch-console/chat-ui/primitives/button";
 import { Dialog, DialogContent } from "@switch-console/chat-ui/primitives/dialog";
 import { QueryClientProvider, useQuery } from "@tanstack/react-query";
@@ -30,6 +30,8 @@ import {
   createManagedAgent,
   fetchProviders,
   providerAutoModeUnreviewed,
+  providerNewAgentAutoApprove,
+  providerSupport,
   providerHasAutoMode,
 } from "../../data/management";
 import {
@@ -217,6 +219,7 @@ function NewAgent({
     devicesError: wakeError ?? hosted.error ?? devices.error,
     providers: providers.data?.map((each) => ({ id: each.id, name: each.label, fields: each.advanced_fields })),
     providersError: providers.error,
+    offCloud: (provider) => offCloudTag(providerSupport(providers.data ?? [], provider)),
     takenNames: new Set((agents.data ?? []).map((agent) => agent.name)),
     machineWord: "device",
     takenWhere: "here",
@@ -224,10 +227,11 @@ function NewAgent({
     formRules: { namePattern: AGENT_NAME_PATTERN, slugify: slugifyAgentName },
     permissionsFor: (provider) => {
       if (provider === null) return NO_PROVIDER_PERMISSIONS;
-      const supportsAutoMode = providerHasAutoMode(provider);
-      const unreviewed = providerAutoModeUnreviewed(provider);
+      const info = providers.data?.find((each) => each.id === provider);
+      const supportsAutoMode = providerHasAutoMode(info);
+      const unreviewed = providerAutoModeUnreviewed(info);
       return {
-        autoApprove: !supportsAutoMode,
+        autoApprove: providerNewAgentAutoApprove(info),
         autoMode: supportsAutoMode && !unreviewed,
         supportsAutoMode,
         unreviewedAutoMode: unreviewed ? providerName(provider) : null,
@@ -255,7 +259,7 @@ function NewAgent({
       />
     ),
     providerIcon: (provider) => <ProviderIcon provider={provider} size={22} />,
-    loginOffered,
+    loginOffered: (provider) => loginOffered(providerSupport(providers.data ?? [], provider)),
     giveLogin: (device, provider, close) => {
       const controller = controllers.find((each) => each.id === device.id);
       return (
@@ -264,6 +268,7 @@ function NewAgent({
             device={controller}
             provider={provider}
             providerName={providerName(provider)}
+            support={providerSupport(providers.data ?? [], provider)}
             onClose={close}
             ready={() => Promise.resolve()}
           />

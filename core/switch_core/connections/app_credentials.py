@@ -39,6 +39,7 @@ changed on its next re-check.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
@@ -63,6 +64,8 @@ from switch_core.connections.loader import (
     Connection,
     ConnectionDefinition,
     RedirectMode,
+    app_name,
+    app_owner,
 )
 from switch_core.connections.registry import (
     ClientRegistration,
@@ -196,11 +199,13 @@ class AppSpec:
 
 
 def app_specs(catalog: Mapping[str, Connection]) -> dict[str, AppSpec]:
+    """The apps the operator sets up, by the entry that owns each: an entry
+    that signs in through another's app (`shares_app`) has none of its own."""
     specs = {}
     for slug, entry in catalog.items():
         definition = entry.definition
         kind = app_kind(definition)
-        if not definition.enabled or kind is None:
+        if not definition.enabled or kind is None or app_owner(definition) != slug:
             continue
         variables: tuple[str, ...]
         if kind == "github_app":
@@ -211,7 +216,7 @@ def app_specs(catalog: Mapping[str, Connection]) -> dict[str, AppSpec]:
             variables = (
                 client_settings_variable(definition.auth.oauth.client_settings),
             )
-        specs[slug] = AppSpec(slug, definition.name, kind, variables)
+        specs[slug] = AppSpec(slug, app_name(catalog, definition), kind, variables)
     if sum(spec.kind == "github_app" for spec in specs.values()) > 1:
         raise ValueError("The catalog names more than one GitHub App service.")
     return specs
@@ -402,6 +407,11 @@ class ConnectorApps:
         # When each service's saved row was last changed, as this process
         # resolved it; None where there was no row.
         self._resolved_at: dict[str, datetime | None] = {}
+        # One resolve of a service's app at a time, from reading its row to
+        # putting the app to work. Two at once (a save here and the re-read
+        # an announcement queued) could finish in the other order, and the
+        # one that read the older row would put the older app back.
+        self._resolving: dict[str, asyncio.Lock] = {}
         self._signals: ConnectorAppSignals | None = None
 
     @property
@@ -449,8 +459,15 @@ class ConnectorApps:
             self._effective[service] = effective
             self._resolved_at[service] = _changed_at(rows.get(service))
 
+    def _lock(self, service: str) -> asyncio.Lock:
+        return self._resolving.setdefault(service, asyncio.Lock())
+
     async def reload(self, service: str) -> EffectiveCredentials:
         """Resolve one service's app again, after its row changed."""
+        async with self._lock(service):
+            return await self._reload_locked(service)
+
+    async def _reload_locked(self, service: str) -> EffectiveCredentials:
         spec = self.specs[service]
         async with self._session_factory() as session:
             row = await self._store.get(session, service)
@@ -485,18 +502,21 @@ class ConnectorApps:
     async def apply(
         self, service: str, *, broker: ServiceBroker, state: State
     ) -> EffectiveCredentials:
-        """Resolve `service`'s app again and put it to work at once."""
-        effective = await self.reload(service)
-        broker.replace_adapter(
-            service,
-            self.build(
-                service,
-                github_app=effective.github_app,
-                oauth_client=effective.oauth_client,
-            ),
-        )
-        if effective.spec.kind == "github_app":
-            install_github_app(state, effective.github_app)
+        """Resolve `service`'s app again and put it to work at once, for it
+        and every entry that signs in through it."""
+        async with self._lock(service):
+            effective = await self._reload_locked(service)
+            for user in self.users(service):
+                broker.replace_adapter(
+                    user,
+                    self.build(
+                        user,
+                        github_app=effective.github_app,
+                        oauth_client=effective.oauth_client,
+                    ),
+                )
+            if effective.spec.kind == "github_app":
+                install_github_app(state, effective.github_app)
         return effective
 
     def build(
@@ -516,7 +536,21 @@ class ConnectorApps:
             registration=self._registration,
         )
 
+    def users(self, service: str) -> list[str]:
+        """The entries that sign in through `service`'s app: it, and those
+        that share it."""
+        return [
+            slug
+            for slug, entry in self._catalog.items()
+            if app_owner(entry.definition) == service
+        ]
+
     def effective(self, service: str) -> EffectiveCredentials:
+        """The app `service` signs in through: its own, or the one it
+        shares."""
+        entry = self._catalog.get(service)
+        if entry is not None:
+            service = app_owner(entry.definition)
         effective = self._effective.get(service)
         if effective is None:
             raise KeyError(f"{service} has no connector app, or apps are not loaded.")
@@ -529,10 +563,12 @@ class ConnectorApps:
         return None
 
     def oauth_clients(self) -> dict[str, OAuthClientCredentials]:
+        """Each static client, by every entry that signs in through it."""
         return {
-            service: client
+            user: client
             for service in self.specs
             if (client := self.effective(service).oauth_client) is not None
+            for user in self.users(service)
         }
 
     def _configuration(self, spec: AppSpec) -> _Configured | None:

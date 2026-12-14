@@ -11,7 +11,12 @@ const EXISTING = new URL("../../package.json", import.meta.url);
 const MISSING = new URL("../../.no-such-accounts.json", import.meta.url);
 
 async function ask(file: URL, remoteAddress: string) {
-  const answer = { status: 200, headers: {} as Record<string, string>, body: "" };
+  // What Vite's CORS handling has set by the time the route runs.
+  const answer = {
+    status: 200,
+    headers: { "Access-Control-Allow-Origin": "http://localhost:3000" } as Record<string, string>,
+    body: "",
+  };
   const res: DevResponse = {
     set statusCode(status: number) {
       answer.status = status;
@@ -21,6 +26,9 @@ async function ask(file: URL, remoteAddress: string) {
     },
     setHeader: (name, value) => {
       answer.headers[name] = value;
+    },
+    removeHeader: (name) => {
+      delete answer.headers[name];
     },
     end: (body) => {
       answer.body = body;
@@ -36,6 +44,12 @@ describe("the dev server's role accounts route", () => {
     expect(answer.status).toBe(200);
     expect(answer.body).toContain('"name": "switch-gateway"');
     expect(answer.headers["Cache-Control"]).toBe("no-store");
+  });
+
+  it("does not let another local page read the logins", async () => {
+    for (const file of [EXISTING, MISSING]) {
+      expect((await ask(file, "127.0.0.1")).headers).not.toHaveProperty("Access-Control-Allow-Origin");
+    }
   });
 
   it("refuses anyone not on this machine, without reading the file", async () => {

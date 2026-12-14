@@ -128,11 +128,12 @@ export function connectFlowReducer(
 export function allowListHint(
   state: Pick<ConnectFlowState, 'callbackUrl' | 'flow'>,
   name: string
-): { text: string; url: string } | null {
+): { summary: string; text: string; url: string } | null {
   if (state.callbackUrl === null) return null;
   if (state.flow?.status === 'checking' || state.flow?.status === 'failed') return null;
   return {
-    text: `If ${name} shows an error, an admin must allow-list this URL at ${name}.`,
+    summary: `${name} showed an error?`,
+    text: `An admin at ${name} may need to allow this address first:`,
     url: state.callbackUrl,
   };
 }

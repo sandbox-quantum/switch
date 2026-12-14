@@ -4,6 +4,9 @@ import { userEvent } from '@testing-library/user-event';
 import { useState } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { BrowserSignInState } from '../contracts/machine-logins';
+import { browserSignInAccount } from '../model/buddy-setup';
+import { modelKeyOn, providerLoginKinds } from '../model/provider-catalogue';
+import { registeredSupport } from '../model/registered-provider-support.testing';
 import { GiveMachineLogin, type OperationOutcome } from './give-machine-login';
 import {
   type MachineProviderRow,
@@ -166,6 +169,38 @@ describe('MachineProvidersTable', () => {
     finish({ state: 'succeeded' });
     await waitFor(() => expect(screen.getByText('Not signed in')).toBeInTheDocument());
     await waitFor(() => expect(read).toHaveBeenCalledTimes(2));
+  });
+
+  it('rechecks a provider reported not installed, showing it checking', async () => {
+    let finish: (outcome: OperationOutcome) => void = () => {};
+    const app = host({
+      recheckOutcome: vi.fn(
+        () =>
+          new Promise<OperationOutcome>((resolve) => {
+            finish = resolve;
+          })
+      ),
+    });
+    const read = renderWith(
+      <MachineProvidersTable
+        access={ONLINE}
+        machineName="laptop"
+        rows={[
+          row({ provider: 'kiro', name: 'Kiro', installed: false, version: null, canGive: false }),
+        ]}
+        host={app}
+      />
+    );
+    await waitFor(() => expect(read).toHaveBeenCalledTimes(1));
+    expect(screen.getAllByRole('row')[1]).toHaveTextContent('Not installed');
+
+    await userEvent.click(screen.getByRole('button', { name: 'Recheck Kiro on laptop' }));
+    expect(app.recheck).toHaveBeenCalledWith('kiro');
+    await waitFor(() => expect(screen.getByText('Checking…')).toBeInTheDocument());
+
+    finish({ state: 'succeeded' });
+    await waitFor(() => expect(read).toHaveBeenCalledTimes(2));
+    expect(screen.queryByText('Checking…')).toBeNull();
   });
 
   it('shows why a recheck failed, in the machine’s words or the app’s', async () => {
@@ -436,16 +471,23 @@ describe('GiveMachineLogin', () => {
       machineName: 'laptop',
       provider: 'claude',
       providerName: 'Claude',
+      // Whose account each provider's browser sign-in is with, as the registries say.
+      account: browserSignInAccount(
+        registeredSupport(extra.provider ?? 'claude'),
+        extra.providerName ?? 'Claude'
+      ),
       kinds: [
         { value: 'api-key', label: 'API key' },
         { value: 'vertex', label: 'Vertex AI' },
       ],
+      modelKey: null,
       thisComputer: false,
       browser: null,
       browserNote: null,
       queryKey: KEY,
       give: vi.fn(async () => 'op-9'),
       outcome: vi.fn(async (): Promise<OperationOutcome> => ({ state: 'succeeded' })),
+      withdraw: vi.fn(async () => undefined),
       failureText: (_error, fallback) => fallback,
       sealing: null,
       onClose: vi.fn(),
@@ -453,6 +495,95 @@ describe('GiveMachineLogin', () => {
     };
     return props;
   }
+
+  it('gives a model provider key with the model the CLI needs, held back until it has one', async () => {
+    const give = vi.fn(async () => 'op-10');
+    const goose = registeredSupport('goose');
+    renderWith(
+      <GiveMachineLogin
+        {...form({
+          provider: 'goose',
+          providerName: 'Goose',
+          kinds: providerLoginKinds(goose, true),
+          modelKey: goose.modelKey,
+          give,
+        })}
+      />
+    );
+    expect(screen.getByText(/Goose runs on the model provider and model you pick/)).toBeVisible();
+    expect(screen.getByRole('combobox', { name: 'Model provider' })).toHaveTextContent('Anthropic');
+    await userEvent.type(screen.getByLabelText('API key', { selector: 'input' }), 'sk-test');
+    const signIn = screen.getByRole('button', { name: 'Sign in' });
+    expect(signIn).toBeDisabled();
+    await userEvent.type(screen.getByLabelText('Model'), 'claude-sonnet-5');
+    expect(screen.getByLabelText('Endpoint')).toBeVisible();
+    await userEvent.click(signIn);
+    expect(give).toHaveBeenCalledWith({
+      source: 'model-key',
+      provider: 'anthropic',
+      key: 'sk-test',
+      model: 'claude-sonnet-5',
+      baseUrl: '',
+      region: '',
+    });
+  });
+
+  it('says where an OpenAI key goes by whether the form asks for an endpoint: none on Switch Cloud', () => {
+    const qwen = registeredSupport('qwen');
+    const props = form({
+      provider: 'qwen',
+      providerName: 'Qwen Code',
+      kinds: providerLoginKinds(qwen, true, true),
+      modelKey: modelKeyOn(qwen, true),
+    });
+    renderWith(<GiveMachineLogin {...props} />);
+    expect(screen.getByRole('combobox', { name: 'Model provider' })).toHaveTextContent('OpenAI');
+    expect(screen.getByText('An OpenAI API key, made at platform.openai.com.')).toBeVisible();
+    expect(screen.queryByText(/endpoint below/)).toBeNull();
+    expect(screen.queryByLabelText('Endpoint')).toBeNull();
+    cleanup();
+
+    renderWith(
+      <GiveMachineLogin
+        {...props}
+        kinds={providerLoginKinds(qwen, true)}
+        modelKey={modelKeyOn(qwen, false)}
+      />
+    );
+    expect(screen.getByText(/speaks OpenAI’s API at the endpoint below/)).toBeVisible();
+    expect(screen.getByLabelText('Endpoint')).toBeVisible();
+  });
+
+  it("names a provider's own key and where it comes from", () => {
+    renderWith(
+      <GiveMachineLogin
+        {...form({
+          provider: 'droid',
+          providerName: 'Factory Droid',
+          kinds: providerLoginKinds(registeredSupport('droid'), true),
+        })}
+      />
+    );
+    expect(screen.getByText(/Paste a Factory API key/)).toBeVisible();
+    expect(screen.queryByRole('combobox', { name: 'Model provider' })).toBeNull();
+  });
+
+  it('never offers Pi a Claude subscription, and takes an endpoint for Anthropic or OpenAI', () => {
+    const pi = registeredSupport('pi');
+    renderWith(
+      <GiveMachineLogin
+        {...form({
+          provider: 'pi',
+          providerName: 'Pi',
+          kinds: providerLoginKinds(pi, true),
+          modelKey: pi.modelKey,
+        })}
+      />
+    );
+    expect(screen.getByText(/Claude Free, Pro and Max subscriptions cannot be used/)).toBeVisible();
+    expect(screen.getByLabelText('Endpoint')).toBeVisible();
+    expect(screen.getByText('Model (optional)')).toBeVisible();
+  });
 
   it('keeps the key in its field while the machine checks it, and only the outcome once signed in', async () => {
     let answer: OperationOutcome = { state: 'pending' };
@@ -491,6 +622,64 @@ describe('GiveMachineLogin', () => {
     const field = screen.getByLabelText('API key', { selector: 'input' });
     expect(field).toHaveValue('sk-typo');
     expect(field).toBeEnabled();
+  });
+
+  it('takes back a login the provider turned down, once, keeping it in its field to correct', async () => {
+    const props = form({
+      outcome: vi.fn(async (): Promise<OperationOutcome> => ({
+        state: 'failed',
+        code: 'login_rejected',
+        message: 'GitHub Copilot did not accept this token.',
+      })),
+    });
+    renderWith(<GiveMachineLogin {...props} />);
+    await userEvent.type(screen.getByLabelText('API key', { selector: 'input' }), 'not-a-token');
+    await userEvent.click(screen.getByRole('button', { name: 'Sign in' }));
+    expect(await screen.findByText('GitHub Copilot did not accept this token.')).toBeVisible();
+    expect(await screen.findByText('Switch did not keep this login on laptop.')).toBeVisible();
+    expect(props.withdraw).toHaveBeenCalledTimes(1);
+    expect(screen.getByLabelText('API key', { selector: 'input' })).toHaveValue('not-a-token');
+    expect(screen.getByRole('button', { name: 'Sign in' })).toBeEnabled();
+  });
+
+  it.each(['provider_login_expired', 'login_not_checked', undefined])(
+    'keeps a login the machine could not confirm (%s)',
+    async (code) => {
+      const props = form({
+        outcome: vi.fn(async (): Promise<OperationOutcome> => ({
+          state: 'failed',
+          message: 'It could not be checked.',
+          ...(code ? { code } : {}),
+        })),
+      });
+      renderWith(<GiveMachineLogin {...props} />);
+      await userEvent.type(screen.getByLabelText('API key', { selector: 'input' }), 'sk-test');
+      await userEvent.click(screen.getByRole('button', { name: 'Sign in' }));
+      expect(await screen.findByText('It could not be checked.')).toBeVisible();
+      expect(props.withdraw).not.toHaveBeenCalled();
+      expect(screen.queryByText(/did not keep this login/)).toBeNull();
+    }
+  );
+
+  it('says so when a turned-down login could not be taken back', async () => {
+    const props = form({
+      outcome: vi.fn(async (): Promise<OperationOutcome> => ({
+        state: 'failed',
+        code: 'login_rejected',
+        message: 'Refused.',
+      })),
+      withdraw: vi.fn(async () => {
+        throw new Error('offline');
+      }),
+    });
+    renderWith(<GiveMachineLogin {...props} />);
+    await userEvent.type(screen.getByLabelText('API key', { selector: 'input' }), 'sk-test');
+    await userEvent.click(screen.getByRole('button', { name: 'Sign in' }));
+    expect(
+      await screen.findByText(
+        "Switch could not take this login back from laptop. Remove it from the provider's row."
+      )
+    ).toBeVisible();
   });
 
   it('gives the key typed in, says the provider signs in, and reads the machines again', async () => {

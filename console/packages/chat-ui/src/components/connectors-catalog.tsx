@@ -74,7 +74,7 @@ export function ConnectorsCatalog({
             <Search
               containerClassName="w-full"
               aria-label="Search connectors"
-              placeholder="Search by name, category or description"
+              placeholder="Search by name, publisher, category or description"
               value={query}
               onChange={(event) => onQueryChange(event.target.value)}
             />
@@ -240,6 +240,7 @@ function ConnectorCard({ card, host }: { card: ConnectorCardView; host: Connecto
       Icon={host.Icon}
       slug={card.slug}
       name={card.name}
+      iconUrl={card.iconUrl}
       inert={card.comingSoon}
       onOpen={() => host.open(card.slug)}
       control={

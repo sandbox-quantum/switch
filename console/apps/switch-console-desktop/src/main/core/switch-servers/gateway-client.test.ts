@@ -72,6 +72,10 @@ const {
   connectServiceWithKey,
   connectServiceWithPaste,
   disconnectService,
+  createCustomConnector,
+  removeCustomConnector,
+  fetchCustomConnectorTools,
+  testCustomConnector,
   acceptInvitation,
   acceptPendingInvitation,
   addBridgeTeam,
@@ -228,6 +232,7 @@ const CONNECTOR_APP = {
   redirect_uris: ['https://switch.example.com/gateway/provider-connections/github/callback'],
   needs_public_url: true,
   scopes: [],
+  serves: [],
   setup_blocked: null,
   read_only: false,
   lacks_write: [],
@@ -1598,6 +1603,7 @@ describe('GitHub connection transport', () => {
       unavailable_reason: 'GitHub can be connected on this server but not granted to agents.',
       status: 'needs_reauthorization',
       consent: 'write',
+      connect_levels: ['read', 'write'],
       external_identity: 'ada-gh',
     };
     fetchMock.mockResolvedValueOnce(
@@ -1661,9 +1667,14 @@ describe('GitHub connection transport', () => {
         reconnect_reason: null,
         choices: null,
         consent: 'write',
+        connect_levels: ['read', 'write'],
+        replaced_by: [],
+        access_limit: null,
+        app: null,
         // A server without the workspace switch: no workspace layer.
         workspace_enabled: null,
         organization_locked: false,
+        custom: null,
         sign_in_app: null,
         app_in_review: false,
       },
@@ -1875,8 +1886,13 @@ describe('GitHub connection transport', () => {
         reconnect_reason: null,
         choices: null,
         consent: null,
+        connect_levels: [],
+        replaced_by: [],
+        access_limit: null,
+        app: null,
         workspace_enabled: null,
         organization_locked: false,
+        custom: null,
         sign_in_app: null,
         app_in_review: false,
       },
@@ -1967,6 +1983,7 @@ describe('GitHub connection transport', () => {
         unavailable_reason: 'Example is not set up on this server.',
         can_change: false,
         organization_locked: true,
+        replaced_by: ['new-example'],
       },
       {
         slug: 'other',
@@ -1989,6 +2006,7 @@ describe('GitHub connection transport', () => {
         unavailable_reason: null,
         can_change: true,
         organization_locked: false,
+        replaced_by: [],
       },
     ]);
     expect((fetchMock.mock.calls.at(-1) as unknown as [string])[0]).toBe(
@@ -2012,6 +2030,7 @@ describe('GitHub connection transport', () => {
       unavailable_reason: null,
       can_change: false,
       organization_locked: false,
+      replaced_by: [],
     };
     fetchMock.mockResolvedValueOnce(
       new Response(JSON.stringify({ can_change: false, services: [service] }))
@@ -2265,7 +2284,7 @@ describe('GitHub connection transport', () => {
 describe('a service sign-in', () => {
   const state = 'a'.repeat(43);
   const start = { port: 12345, state, completion_secret: 'b'.repeat(43) };
-  const input = { ...start, choices: {} };
+  const input = { ...start, choices: {}, level: null };
   const flows = 'https://switch.example.com/gateway/service-connections/example/flows';
   // An older server that still keeps its dashboard on a host of its own.
   const SPLIT = {
@@ -2313,6 +2332,7 @@ describe('a service sign-in', () => {
     await startServiceConnection(SERVER, 'example', {
       ...start,
       choices: { site: 'datadoghq.eu' },
+      level: null,
     });
     const [url, init] = fetchMock.mock.calls.at(-1) as unknown as [string, RequestInit];
     expect(url).toBe(flows);
@@ -2320,6 +2340,26 @@ describe('a service sign-in', () => {
       ...start,
       choices: { site: 'datadoghq.eu' },
     });
+  });
+
+  it('sends the level the person picked, and none where they picked none', async () => {
+    answer({
+      id: state,
+      mode: 'loopback',
+      url: vendor({ state, redirect_uri: 'http://127.0.0.1:12345/switch-services/callback' }),
+    });
+    await startServiceConnection(SERVER, 'example', { ...input, level: 'read' });
+    const [, picked] = fetchMock.mock.calls.at(-1) as unknown as [string, RequestInit];
+    expect(JSON.parse(picked.body as string)).toEqual({ ...start, level: 'read' });
+
+    answer({
+      id: state,
+      mode: 'loopback',
+      url: vendor({ state, redirect_uri: 'http://127.0.0.1:12345/switch-services/callback' }),
+    });
+    await startServiceConnection(SERVER, 'example', input);
+    const [, unpicked] = fetchMock.mock.calls.at(-1) as unknown as [string, RequestInit];
+    expect(JSON.parse(unpicked.body as string)).toEqual(start);
   });
 
   it('hands on the vendor’s refusal on the service’s own route', async () => {
@@ -2349,6 +2389,7 @@ describe('a service sign-in', () => {
       mode: 'core',
       url: `${flows}/authorize?state=${state}`,
       callback_url: null,
+      callback_service: null,
     });
   });
 
@@ -2361,6 +2402,31 @@ describe('a service sign-in', () => {
     });
     expect((await startServiceConnection(SERVER, 'example', input)).callback_url).toBe(
       `${flows}/callback`
+    );
+  });
+
+  it('accepts the callback of the app the service signs in through, where the server names it', async () => {
+    const shared = `${flows.replace('/example/', '/example-suite/')}/callback`;
+    answer({
+      id: state,
+      mode: 'core',
+      url: `${flows}/authorize?state=${state}`,
+      callback_url: shared,
+      callback_service: 'example-suite',
+    });
+    expect((await startServiceConnection(SERVER, 'example', input)).callback_url).toBe(shared);
+  });
+
+  it('refuses a callback other than the one of the service the server names', async () => {
+    answer({
+      id: state,
+      mode: 'core',
+      url: `${flows}/authorize?state=${state}`,
+      callback_url: `${flows.replace('/example/', '/other/')}/callback`,
+      callback_service: 'example-suite',
+    });
+    await expect(startServiceConnection(SERVER, 'example', input)).rejects.toThrow(
+      'invalid sign-in URL'
     );
   });
 
@@ -2554,6 +2620,93 @@ describe('a service sign-in', () => {
     const [url, init] = fetchMock.mock.calls.at(-1) as unknown as [string, RequestInit];
     expect(url).toBe('https://switch.example.com/gateway/service-connections/example');
     expect(init.method).toBe('DELETE');
+  });
+});
+
+describe('custom connectors', () => {
+  const answer = (body: object) =>
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify(body)));
+  const lastCall = () => fetchMock.mock.calls.at(-1) as unknown as [string, RequestInit];
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.stubGlobal('fetch', fetchMock);
+    getSessionCookie.mockResolvedValue(makeJwt(7200));
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  const custom = {
+    audience: 'personal',
+    added_by: { id: 'u1', name: 'Ada' },
+    added_at: '2026-12-01T10:00:00Z',
+    url: 'https://mcp.acme.example/mcp',
+    header_name: null,
+    header_prefix: null,
+    icon_data_url: null,
+    can_edit: true,
+    can_change_audience: false,
+  };
+
+  it('adds one and reads back the new entry as the catalog lists it', async () => {
+    answer({
+      slug: 'custom-0a1b2c3d',
+      name: 'Acme',
+      category: 'Data',
+      description: 'Public tools.',
+      enabled: true,
+      auth_type: 'none',
+      connectable: true,
+      unavailable_reason: null,
+      status: 'active',
+      custom,
+    });
+    const connector = {
+      url: 'https://mcp.acme.example/mcp',
+      auth_type: 'none' as const,
+      header_name: null,
+      header_prefix: null,
+      api_key: null,
+      name: 'Acme',
+      description: 'Public tools.',
+      category: 'Data',
+      links: null,
+      icon_data_url: null,
+      audience: 'personal' as const,
+    };
+    expect(await createCustomConnector(SERVER, connector)).toMatchObject({
+      slug: 'custom-0a1b2c3d',
+      status: 'connected',
+      custom,
+    });
+    const [url, init] = lastCall();
+    expect(url).toBe('https://switch.example.com/gateway/custom-connectors');
+    expect(init.method).toBe('POST');
+    expect(bodyOf(lastCall())).toEqual(connector);
+  });
+
+  it('tries a server, lists its tools, and removes one with what could not be revoked', async () => {
+    const tools = [{ name: 'read_wiki', description: 'Reads.', changes_data: false }];
+    answer({ tools, sign_in_ready: null });
+    const auth = {
+      url: 'https://mcp.acme.example/mcp',
+      auth_type: 'api_key' as const,
+      header_name: 'Authorization',
+      header_prefix: 'Bearer ',
+      api_key: 'synthetic-key',
+    };
+    expect(await testCustomConnector(SERVER, auth)).toEqual({ tools, sign_in_ready: null });
+    expect(bodyOf(lastCall())).toEqual(auth);
+
+    answer({ tools });
+    expect(await fetchCustomConnectorTools(SERVER, 'custom-0a1b2c3d')).toEqual(tools);
+    expect(lastCall()[0]).toBe(
+      'https://switch.example.com/gateway/custom-connectors/custom-0a1b2c3d/tools'
+    );
+
+    answer({ warnings: ['Revoke the key in Acme.'] });
+    expect(await removeCustomConnector(SERVER, 'custom-0a1b2c3d')).toEqual([
+      'Revoke the key in Acme.',
+    ]);
+    expect(lastCall()[1].method).toBe('DELETE');
   });
 });
 

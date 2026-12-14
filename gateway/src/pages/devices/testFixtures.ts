@@ -140,7 +140,7 @@ export function serve(
   agents: WorkspaceManagedAgent[] = [],
   machines: CloudMachine[] = [],
   removed: Controller[] = [],
-  more: Record<string, [number, unknown]> = {},
+  more: Record<string, [number, unknown] | [number, unknown][]> = {},
 ) {
   return answer({
     "GET /management/workspace": [200, { devices, managed_agents: agents, operations: [] }],

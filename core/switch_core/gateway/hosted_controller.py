@@ -387,6 +387,18 @@ def _errored_unclaimed(machine: CloudMachine, now: datetime, idle_minutes: int) 
     )
 
 
+def _retention_lapsed(machine: CloudMachine, now: datetime) -> bool:
+    """Whether a retained machine is down and past its retention, so its disk
+    goes. A v1 machine reports `retained`; a box never does: the box scaler
+    reports any box it holds at 0 as `stopped` (`box_scaler.decide`), so a
+    retained box is down once it is `stopped`. Either may be in `error`."""
+    if not retention_expired(machine, now):
+        return False
+    if machine.state in {"retained", "error"}:
+        return True
+    return machine.backend == "box" and machine.state == "stopped"
+
+
 def _needs_sweep(machine: CloudMachine, now: datetime, idle_minutes: int) -> bool:
     """Whether Switch has a lifecycle change to make to the machine. Never for
     one an administrator holds stopped: its disk stays until they release it."""
@@ -395,7 +407,7 @@ def _needs_sweep(machine: CloudMachine, now: datetime, idle_minutes: int) -> boo
         or _connect_timed_out(machine, now)
         or _start_timed_out(machine, now)
         or (given_up(machine) and now - machine.updated_at > LATE_GRACE)
-        or (machine.state in {"retained", "error"} and retention_expired(machine, now))
+        or _retention_lapsed(machine, now)
         or _errored_unclaimed(machine, now, idle_minutes)
         or idle_sleeping(machine)
         or (
@@ -498,7 +510,7 @@ async def _sweep(
             machine.id,
             machine.error_code,
         )
-    elif machine.state in {"retained", "error"} and retention_expired(machine, now):
+    elif _retention_lapsed(machine, now):
         machine.desired_state = "deleted"
         bump_revision(machine, now)
         await _revoke_box_controllers(factory, machine, workspaces)
@@ -1255,7 +1267,14 @@ async def observe(
         # The box scaler never deletes a box: at 0 it reports `stopped`, so
         # that's when a box machine wanted deleted counts as deleted, whatever
         # state (an error included) it was in. Its disk is still there, and
-        # `box_deleted` records that it needs removing.
+        # `box_deleted` records that it needs removing. Its controllers are
+        # revoked first, whatever wanted it deleted and whether or not that
+        # path's own revoke was made: a revoke that fails fails the report,
+        # which the scaler makes again, so no box counts deleted with a live
+        # credential on its disk.
+        await _revoke_box_controllers(
+            factory, machine, await workspaces_on(factory, machine.id, every_row=True)
+        )
         await box_deleted(session, machine, now)
         await session.commit()
         return machine_item(machine)

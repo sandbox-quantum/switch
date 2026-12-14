@@ -23,6 +23,7 @@ import {
   type ConnectorViewer,
   connectorAppSetUp,
   connectorCardState,
+  connectorCardView,
 } from '@renderer/features/connectors/connector-card-state';
 import {
   disconnectCopy,
@@ -37,7 +38,6 @@ import {
   keyAccessText,
   moreOnDiscover,
   profileConnectAction,
-  reconnectNote,
   signInLabel,
   tokenLifetimeLabel,
   workspaceOffNotice,
@@ -106,8 +106,13 @@ function entry(overrides: Partial<ConnectionCatalogEntry> = {}): ConnectionCatal
     external_identity: null,
     choices: null,
     consent: null,
+    connect_levels: [],
+    replaced_by: [],
+    access_limit: null,
+    app: null,
     workspace_enabled: true,
     organization_locked: false,
+    custom: null,
     ...overrides,
   };
 }
@@ -316,6 +321,20 @@ describe('what each person is told about a connector that cannot be used', () =>
       });
   });
 
+  it('names the app a connector shares, for whoever sets it up and everyone else', () => {
+    const docs = {
+      ...notSetUp,
+      name: 'Google Docs',
+      app: { slug: 'google-workspace', name: 'Google' },
+    };
+    expect(connectorCardState(docs, OPERATOR).detail).toBe(
+      'Set up the Google app once, and everyone on this server can connect Google Docs.'
+    );
+    expect(connectorCardState(docs, MEMBER).detail).toBe(
+      'Ask whoever runs your Switch server to set up the Google app.'
+    );
+  });
+
   it('offers Set up to whoever the server says may, operator or not', () => {
     const orgAdmin: ConnectorViewer = {
       ...ADMIN,
@@ -469,6 +488,10 @@ describe('what each person is told about a connector that cannot be used', () =>
       unavailable_reason: 'Datadog keys do not expire.',
       unavailable_code: 'key_never_expires',
     });
+    expect(profileConnectAction(entry({ replaced_by: ['docs'] }))).toBeNull();
+    expect(
+      profileConnectAction(entry({ replaced_by: ['docs'], status: 'needs_reauthorization' }))
+    ).toBeNull();
     expect(profileConnectAction(key)).toBeNull();
     expect(profileConnectAction({ ...key, status: 'connected' })).toBeNull();
   });
@@ -568,12 +591,16 @@ describe('the Yours and Discover tabs', () => {
     ]);
   });
 
-  it('searches within the tab by name, category or description', () => {
+  it('searches within the tab by name, publisher, category or description', () => {
     expect(names(connectorsInTab(catalog, 'discover', 'project'))).toEqual(['Atlassian', 'Linear']);
     expect(names(connectorsInTab(catalog, 'yours', 'project'))).toEqual(['Linear']);
     expect(names(connectorsInTab(catalog, 'yours', 'atlas'))).toEqual([]);
     expect(names(connectorsInTab(catalog, 'discover', ' NOTION '))).toEqual(['Notion']);
     expect(names(connectorsInTab(catalog, 'discover', 'incidents'))).toEqual(['Datadog']);
+    const bigquery = entry({ slug: 'bigquery', name: 'BigQuery', publisher: 'Google' });
+    expect(names(connectorsInTab([...catalog, bigquery], 'discover', 'google'))).toEqual([
+      'BigQuery',
+    ]);
   });
 
   it('knows whether Discover has more than Yours for a search, coming soon included', () => {
@@ -582,6 +609,16 @@ describe('the Yours and Discover tabs', () => {
     expect(moreOnDiscover(catalog, 'datadog')).toBe(false);
     expect(moreOnDiscover(catalog, 'zzz')).toBe(false);
     expect(moreOnDiscover([entry({ status: 'connected' })], '')).toBe(false);
+  });
+
+  it('lists a connector others replace only while the person still has it connected', () => {
+    const replaced = entry({ slug: 'suite', name: 'Suite', replaced_by: ['docs'] });
+    const docs = entry({ slug: 'docs', name: 'Docs' });
+    expect(names(connectorsInTab([replaced, docs], 'discover', ''))).toEqual(['Docs']);
+    const kept = { ...replaced, status: 'connected' as const };
+    expect(names(connectorsInTab([kept, docs], 'discover', ''))).toEqual(['Suite', 'Docs']);
+    expect(names(connectorsInTab([kept, docs], 'yours', ''))).toEqual(['Suite']);
+    expect(moreOnDiscover([replaced], '')).toBe(false);
   });
 
   it('words the way to Discover with and without a search', () => {
@@ -625,6 +662,42 @@ describe("a card's own control", () => {
   });
 });
 
+describe('a custom connector', () => {
+  const custom = {
+    audience: 'personal' as const,
+    added_by: { id: 'u2', name: 'Grace' },
+    added_at: '2026-12-01T10:00:00Z',
+    url: 'https://mcp.acme.example/mcp',
+    header_name: null,
+    header_prefix: null,
+    icon_data_url: 'data:image/png;base64,AAAA',
+    can_edit: true,
+    can_change_audience: false,
+  };
+
+  it('shows its own icon, whose it is and who added it on its card', () => {
+    expect(connectorCardView(entry({ custom }), MEMBER, false)).toMatchObject({
+      iconUrl: custom.icon_data_url,
+      badge: { label: 'Custom', tone: 'muted' },
+      detail: 'Added by Grace',
+      quick: 'connect',
+    });
+  });
+
+  it('shows its host for a missing description, and no category beside whose it is', () => {
+    expect(
+      connectorCardView(entry({ custom, description: '', category: null }), MEMBER, false)
+    ).toMatchObject({ description: 'mcp.acme.example', meta: '' });
+  });
+
+  it('offers to connect one that takes no credentials, and nothing to redo once connected', () => {
+    expect(profileConnectAction(entry({ auth_type: 'none', custom }))).toBe('connect');
+    expect(
+      profileConnectAction(entry({ auth_type: 'none', custom, status: 'connected' }))
+    ).toBeNull();
+  });
+});
+
 describe('the profile', () => {
   it('says who the connection is as, and what was allowed', () => {
     expect(connectedAsLine(entry())).toBeNull();
@@ -637,6 +710,16 @@ describe('the profile', () => {
     expect(connectedAsLine(entry({ status: 'needs_reauthorization', consent: null }))).toBe(
       'Connected'
     );
+    expect(
+      connectedAsLine(
+        entry({
+          auth_type: 'none',
+          status: 'connected',
+          external_identity: 'Deepwiki',
+          consent: 'write',
+        })
+      )
+    ).toBe('Connected · Read and write');
     expect(
       connectedAsLine(
         entry({
@@ -790,15 +873,6 @@ describe('the profile', () => {
     expect(
       profileConnectAction(entry({ workspace_enabled: false, status: 'needs_reauthorization' }))
     ).toBeNull();
-  });
-
-  it('says what signing in again to another account does', () => {
-    expect(reconnectNote(entry())).toBe(
-      'Signing in to another Example account replaces this one. Each agent then needs Example turned on again.'
-    );
-    expect(reconnectNote(entry({ slug: 'notion', name: 'Notion' }))).toBe(
-      'Choosing another Notion workspace replaces this connection. Each agent then needs Notion turned on again.'
-    );
   });
 
   it('says what a pasted connection reaches and how long it lasts, in place of a level', () => {
@@ -1163,7 +1237,8 @@ describe('the sign-in flow', () => {
       { type: 'started', flowId: 'flow-1', callbackUrl: callback }
     );
     const hint = {
-      text: 'If Atlassian shows an error, an admin must allow-list this URL at Atlassian.',
+      summary: 'Atlassian showed an error?',
+      text: 'An admin at Atlassian may need to allow this address first:',
       url: callback,
     };
     expect(allowListHint(started, 'Atlassian')).toEqual(hint);

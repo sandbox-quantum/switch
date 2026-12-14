@@ -1,7 +1,8 @@
 # SDK sessions
 
-Console uses a shared SDK host implementation for Claude Code, Codex, OpenCode,
-Antigravity, Cursor, DeepSeek Harness, Pi, Kiro CLI and Junie. Local sessions and sessions reached through SSH run
+Console uses a shared SDK host implementation for every provider: Claude Code, Codex,
+OpenCode, Antigravity and Cursor, and the experimental DeepSeek Harness, Pi, GitHub Copilot,
+Kiro CLI, Mistral Vibe, Goose, Qwen Code, Factory Droid, Cline and Junie. Local sessions and sessions reached through SSH run
 the same host code, but not in the same process tree: an SSH session's host is
 deployed to the remote machine and detached from Console, while a local
 session's host is supervised by Console itself. SSH, ProxyCommand and ProxyJump
@@ -354,9 +355,12 @@ Switch Console used to install keeps using it, with its own `antigravity-acp
 --login`, until `agy` is installed. Conversations saved by that runtime, or by
 the older CLI runtime, cannot be resumed by `agy`; reset the conversation to
 start fresh while preserving its transcript.
-DeepSeek Harness runs `dsh --profile acp` (`npm install -g @deepseek-ai/dsh`)
-with the DeepSeek API key it finds on the execution host: saved under Models in
-`dsh web`, or `DEEPSEEK_API_KEY`. Outside full access every tool asks first except
+DeepSeek Harness runs `dsh --profile acp` (`npm install -g @deepseek-ai/dsh@0.2.2-rc.5`,
+on Node 24.9 or later) with the DeepSeek API key it finds on the execution host:
+saved under Models in `dsh web`, which wins, or `DEEPSEEK_API_KEY`. Switch can
+give it one (the key form, Give login), or a model provider's key and model
+instead, which runs its sessions on that provider through a `--patch` overlay.
+Outside full access every tool asks first except
 those that only read or search files: commands, edits, workflows, web fetches
 and MCP calls among them, through a small dsh plugin Switch mounts with
 `--patch`, and the runtime mode decides each request. dsh refuses to start if
@@ -466,12 +470,18 @@ Together they select the session's runtime mode (`runtimeModeFor` in
 `@switch-console/agent-providers`): `full-access` with bypass on, `auto` with
 only auto mode on, `approval-required` with both off. New agents start with auto
 mode on and bypass off, on this computer, on SSH hosts and as managed agents,
-except OpenCode agents, which start with both off (`newAgentAutoMode` on the
-provider's runtime in `@switch-console/agent-providers`, read through
-`newAgentPermissions`). OpenCode has no automatic review: in auto mode the
-adapter answers every permission ask itself, as OpenCode's own `--auto` does,
-so no one sees a command before it runs. Its owner can still turn auto mode
-on, and the switch says what that means.
+except OpenCode, Factory Droid and GitHub Copilot agents, which start with
+both off (`newAgentAutoMode` on the provider's runtime in
+`@switch-console/agent-providers`, read through `newAgentPermissions`). In
+auto mode the OpenCode adapter answers every permission ask itself, as
+OpenCode's own `--auto` does, and Droid runs edits, installs, builds and git
+pushes at its medium autonomy level, so no one sees those commands before they
+run; Copilot runs on its Assisted review, which weighs what the prompt asked
+and can let a risky command through. Their owners can still turn auto mode on,
+and the switch says what that means. Pi, Kiro, Cline, DeepSeek Harness and
+Hermes have no review for auto mode to turn on (`supportsAutoMode` false), so auto mode is
+not offered and their agents start with both off; Cursor, which has no auto
+mode either, starts with bypass on (`newAgentAutoApprove`).
 Agents that existed before auto mode keep the behaviour they had: auto mode
 reads as off for them until someone turns it on.
 
@@ -496,7 +506,9 @@ that machine. An inconclusive check produces a warning; it is not treated as a
 missing login. Existing sessions are not stopped when a setup check fails.
 
 Claude uses its native auth status command. Codex uses app-server account status.
-Cursor uses its native account status output. Kiro reads `kiro-cli whoami`
+Cursor uses its native account status output (`agent about`); Grok Build, which Cursor became,
+reads the first line of `grok models` (for `grok` with the server's `grok_build` flag on, and for
+an `agent` whose `about` answers with Grok Build's version either way). Kiro reads `kiro-cli whoami`
 and, when that cannot answer, the agent's handshake, which a signed-out Kiro
 answers with its `kiro-login` method. Antigravity initializes an empty
 session without sending a prompt, and returns its native model list. Pi lists the

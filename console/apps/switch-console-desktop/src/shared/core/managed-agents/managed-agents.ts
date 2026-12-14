@@ -20,6 +20,10 @@ export type ManagedAgentView = {
   machine: ManagedMachine | null;
   desiredState: 'running' | 'stopped';
   revision: number;
+  /** Whether the signed-in user owns and may edit this managed agent; undefined from older servers. */
+  canEdit?: boolean;
+  /** Whether the agent's controller advertises isolated multi-file skill delivery (`skills.isolated`). */
+  controllerSupportsSkills?: boolean;
   /**
    * The template that created it, as the server's record of that run has it:
    * null for an agent no template run the server vouches for created, and
@@ -73,6 +77,13 @@ export function isCloudMachine(machine: Pick<ManagedMachine, 'kind'>): boolean {
 /** A provider on a machine, as the machine last reported it. */
 /** `MachineProvider.problem` for a provider whose CLI the machine did not find. */
 export const PROVIDER_NOT_INSTALLED = 'not installed';
+
+/**
+ * `MachineProvider.problem` for a login kept where the machine's check can't
+ * read it (an OS keychain): it may well work, and a Recheck tries it with one
+ * request, but it is not shown as signed in until then.
+ */
+export const LOGIN_NOT_CONFIRMED = 'login not confirmed';
 
 export type MachineProvider = {
   /** The Switch definition provider id (`claude`, `codex`, …). */

@@ -701,10 +701,23 @@ def test_a_download_stops_at_the_size_limit(served: list[_Served]) -> None:
     assert served[0].chunks_sent == 3
 
 
-def test_a_url_off_discords_hosts_is_refused(served: list[_Served]) -> None:
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://example.com/f.bin",
+        "https://attackerdiscordapp.com/payload.png",
+        "https://evil-discordapp.com/f.bin",
+        "https://evil-discordapp.net/internal-probe",
+        "https://maliciousdiscordapp.net/f.bin",
+        "https://.discordapp.com/f.bin",
+        "https://attacker.com\\.discordapp.com/f.bin",
+        "https://@cdn.discordapp.com/f.bin",
+    ],
+)
+def test_a_url_off_discords_hosts_is_refused(served: list[_Served], url: str) -> None:
     served.append(_Served(b"x"))
     with pytest.raises(ValueError, match="not a Discord file URL"):
-        _run(_adapter().download_inbound_file(_pending("https://example.com/f.bin")))
+        _run(_adapter().download_inbound_file(_pending(url)))
     assert served[0].requests == []
 
 
@@ -723,7 +736,7 @@ def test_send_message_posts_via_webhook_with_agent_identity() -> None:
     assert len(webhook.sent) == 1
     call = webhook.sent[0]
     assert call["content"] == "**hello**"
-    assert call["username"] == "my-agent (AI agent)"
+    assert call["username"] == "my-agent"
     assert "my-agent" in call["avatar_url"]
     assert call["suppress_embeds"] is True
     assert call["wait"] is True
@@ -965,7 +978,7 @@ def test_long_message_is_split_across_posts_not_dropped() -> None:
     assert all(len(c["content"]) <= 2000 for c in webhook.sent)
     assert "\n".join(c["content"] for c in webhook.sent) == body
     # Every part keeps the agent's identity.
-    assert {c["username"] for c in webhook.sent} == {"my-agent (AI agent)"}
+    assert {c["username"] for c in webhook.sent} == {"my-agent"}
     # The ref is the FIRST part: replies thread under where the message starts.
     assert ref == f"{CHANNEL_ID}:901"
 
@@ -1189,7 +1202,7 @@ def test_send_message_to_dm_falls_back_to_bot_post() -> None:
 
     ref = _run(adapter.send_message(str(dm.id), "my-agent", "hi"))
 
-    assert dm.sent[0]["content"] == "**my-agent (AI agent)**: hi"
+    assert dm.sent[0]["content"] == "**my-agent**: hi"
     assert ref == f"{dm.id}:501"
 
 
@@ -1217,7 +1230,7 @@ def test_send_attachment_posts_via_webhook_with_agent_identity() -> None:
     assert len(webhook.sent) == 1
     call = webhook.sent[0]
     assert call["content"] == "look **here**"
-    assert call["username"] == "my-agent (AI agent)"
+    assert call["username"] == "my-agent"
     assert "my-agent" in call["avatar_url"]
     assert isinstance(call["file"], discord.File)
     assert call["file"].filename == "shot.png"
@@ -1278,7 +1291,7 @@ def test_send_attachment_to_dm_posts_file_as_bot() -> None:
         )
     )
 
-    assert dm.sent[0]["content"] == "**my-agent (AI agent)**: hi"
+    assert dm.sent[0]["content"] == "**my-agent**: hi"
     assert dm.sent[0]["file"].filename == "shot.png"
     assert ref == f"{dm.id}:501"
 
@@ -1353,7 +1366,7 @@ def test_a_long_caption_in_a_dm_is_posted_before_its_file() -> None:
 
     *parts, file_post = dm.sent
     assert parts and all("file" not in part for part in parts)
-    assert file_post["content"] == "**my-agent (AI agent)**"
+    assert file_post["content"] == "**my-agent**"
     assert file_post["file"].filename == "notes.md"
     assert ref == f"{dm.id}:501"
 

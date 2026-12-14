@@ -1,4 +1,5 @@
 import { sealedLoginSchema } from '@switch-console/agent-providers';
+import { GROK_BUILD_FLAG } from '@switch-console/shared';
 import { z } from 'zod';
 import { PROVIDERS } from './providers';
 
@@ -23,8 +24,21 @@ export const PROTOCOL_VERSION = 2;
  * so Switch offers only what it accepts: every controller reports the same
  * version. A controller older than the field lists nothing.
  * `provider.login.browser`: it runs a `provider.login` with `method: "browser"`.
+ * `skills.isolated`: it delivers multi-file skills per session without writing into `<cwd>`.
  */
-export const CONTROLLER_FEATURES = ['provider.login.browser'] as const;
+export const CONTROLLER_FEATURES = ['provider.login.browser', 'skills.isolated'] as const;
+/**
+ * Listed too by a supervised controller (run by Switch Console or as a
+ * service): it runs a `controller.restart`, since something starts it again
+ * once it ends.
+ */
+export const RESTART_FEATURE = 'controller.restart';
+/**
+ * Listed instead by a controller run by hand: it refuses a `controller.restart`
+ * (`not_supervised`). Releases older than both list neither, so Switch can't
+ * tell which they are.
+ */
+export const UNSUPERVISED_FEATURE = 'controller.unsupervised';
 /** How Switch bounds the list: at most 32 names, each of this form. */
 export const MAX_CONTROLLER_FEATURES = 32;
 export const CONTROLLER_FEATURE_PATTERN = /^[a-z0-9][a-z0-9._-]{0,63}$/;
@@ -132,12 +146,22 @@ export const enrollResponseSchema = z.object({
   credential: id,
   /** Switch took over the device this install already was, with its agents. */
   adopted: z.boolean().optional(),
+  /**
+   * The workspace the enrollment code belonged to. A server from before it
+   * leaves it out.
+   */
+  workspace: z.object({ id, name: z.string() }).optional(),
 });
 export type EnrollResponse = z.infer<typeof enrollResponseSchema>;
 
 export const tokenRequestSchema = z.object({ credential: id });
 
-export const tokenResponseSchema = z.object({ access_token: id, expires_at: time });
+export const tokenResponseSchema = z.object({
+  access_token: id,
+  expires_at: time,
+  /** The controller's workspace. A server from before it leaves it out. */
+  workspace: z.object({ id, name: z.string() }).optional(),
+});
 export type TokenResponse = z.infer<typeof tokenResponseSchema>;
 
 export const credentialRotateResponseSchema = z.object({ credential: id });
@@ -192,12 +216,16 @@ export const agentDefinitionSchema = z.object({
     z.union([z.string(), z.number(), z.boolean(), z.array(z.string())])
   ),
   instructions: z.string(),
-  /** Template/agent skills (`{ name, content }`), installed as `<name>/SKILL.md`. */
+  /** Switch-managed skills (system & attached Library skills) installed only for Switch sessions. */
   skills: z
     .array(
       z.object({
         name: z.string().regex(/^[a-z0-9][a-z0-9_-]{0,63}$/),
         content: z.string(),
+        files: z
+          .record(z.string(), z.string())
+          .nullish()
+          .transform((v) => (v && Object.keys(v).length > 0 ? v : undefined)),
       })
     )
     .optional(),
@@ -207,6 +235,27 @@ export const agentDefinitionSchema = z.object({
   directory: z.string().nullable(),
   /** `shared`: the agent host runs in this controller's process; `isolated`: in a process of its own. */
   isolation: receivedEnum(['shared', 'isolated']),
+  /**
+   * What the agent runs with in particular rooms in place of the above, by
+   * room id: a model, advanced configuration merged over the agent's, and
+   * instructions added to the agent's. Absent when it has none, and from
+   * servers older than it.
+   */
+  room_settings: z
+    .record(
+      z.string().min(1),
+      z.object({
+        model: z.string().optional(),
+        advanced_config: z
+          .record(
+            z.string().min(1),
+            z.union([z.string(), z.number(), z.boolean(), z.array(z.string())])
+          )
+          .optional(),
+        instructions: z.string().optional(),
+      })
+    )
+    .optional(),
 });
 export type Isolation = 'shared' | 'isolated';
 export type AgentDefinition = z.infer<typeof agentDefinitionSchema>;
@@ -246,7 +295,8 @@ export const providerStatusSchema = z.object({
   provider: z.string().refine(isProvider, { message: 'Not a provider this controller runs.' }),
   installed: z.boolean(),
   version: z.string().nullable(),
-  auth: z.enum(['ok', 'expired', 'missing', 'unknown']),
+  /** `unconfirmed`: the CLI keeps a login where its check cannot read it (the OS keychain). */
+  auth: z.enum(['ok', 'expired', 'missing', 'unconfirmed', 'unknown']),
   auth_source: z.enum(['local', 'sealed']).nullable(),
   checked_at: time,
   reason: reasonCode.optional(),
@@ -396,8 +446,34 @@ export const statusResponseSchema = z.object({
    * `readControllerRelease` reads it.
    */
   controller_release: z.unknown().optional(),
+  /**
+   * The deployment's flags a controller acts on itself, each on or off; absent
+   * from older servers. Kept unread here, as `controller_release` is:
+   * `grokBuildFrom` reads it.
+   */
+  feature_flags: z.unknown().optional(),
+  /**
+   * The providers the server's feature flags offer: a box offers a flagged
+   * provider only once this names it (`offeredOnBox`). Absent from a server
+   * that predates it, and read as absent when malformed, so it cannot fail
+   * the whole response.
+   */
+  offered_providers: z.array(z.string().max(100)).max(200).optional().catch(undefined),
 });
 export type StatusResponse = z.infer<typeof statusResponseSchema>;
+
+/**
+ * Whether a status answer's `feature_flags` turns `grok_build` on, which makes
+ * the `cursor` provider Grok Build on this machine. Anything else, a server
+ * that does not send it among them, is off.
+ */
+export function grokBuildFrom(flags: unknown): boolean {
+  return (
+    typeof flags === 'object' &&
+    flags !== null &&
+    (flags as Record<string, unknown>)[GROK_BUILD_FLAG] === true
+  );
+}
 
 // §4 Operations
 
