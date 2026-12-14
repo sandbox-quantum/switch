@@ -95,6 +95,10 @@ def validate_skill_title(value: str | None) -> str | None:
     cleaned = value.strip()
     if not cleaned:
         return None
+    if not any(
+        ch not in _ALLOWED_TITLE_FORMAT_CHARS and not ch.isspace() for ch in cleaned
+    ):
+        raise ValueError("skill title must contain at least one visible character")
     max_chars = get_skill_limits().max_title_chars
     if len(cleaned) > max_chars:
         raise ValueError(f"skill title must be at most {max_chars} characters")

@@ -41,7 +41,7 @@ function serverRange(declaration: SwitchServerDeclaration | null): ContractRange
 }
 
 export const SKILLS_MIN_GATEWAY_REVISION = 14;
-export const SKILLS_IMPORT_MIN_GATEWAY_REVISION = 16;
+export const SKILLS_IMPORT_MIN_GATEWAY_REVISION = 17;
 
 /** Whether the connected Switch server speaks gateway-api >= 14 (Library skills MVP). */
 export function serverSupportsSkills(
@@ -52,7 +52,7 @@ export function serverSupportsSkills(
   return compat.kind === 'compatible' && compat.revision >= SKILLS_MIN_GATEWAY_REVISION;
 }
 
-/** Whether the connected Switch server speaks gateway-api >= 16 (multi-file skills, import & re-import). */
+/** Whether the connected Switch server speaks gateway-api >= 17 (multi-file skills, import & re-import). */
 export function serverSupportsSkillsImport(
   declaration: SwitchServerDeclaration | null | undefined,
   consoleSide: ConsoleGatewaySide = THIS_CONSOLE

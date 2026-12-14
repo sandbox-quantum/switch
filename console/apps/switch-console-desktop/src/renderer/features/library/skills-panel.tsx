@@ -73,7 +73,7 @@ export function SkillsPanel({
   importNonce?: number;
   /** Incremented when clicking the active Skills tab to return to the list. */
   resetNonce?: number;
-  /** Whether the connected server speaks gateway-api >= 16. */
+  /** Whether the connected server speaks gateway-api >= 17. */
   supportsImport?: boolean;
 }) {
   const queryClient = useQueryClient();

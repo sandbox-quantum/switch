@@ -1803,7 +1803,13 @@ class TestSkillsPhase2RealApp:
                 )
                 assert r_path.status_code == 422, (bad_name, r_path.text)
 
-            for bad_title in ("Bad\u202eTitle", "Line\nBreak", "Esc\x1bSeq"):
+            for bad_title in (
+                "Bad\u202eTitle",
+                "Line\nBreak",
+                "Esc\x1bSeq",
+                "\u200d",
+                "\u200c \u200d",
+            ):
                 r_bt = await client.post(
                     "/gateway/skills",
                     json={"slug": "bad-title", "title": bad_title, "content": "# hi\n"},
