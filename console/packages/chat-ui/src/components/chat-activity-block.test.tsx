@@ -4,7 +4,7 @@ import type { ChatActivityItem } from '../contracts/activity';
 import { groupTurns, type TurnActivity } from '../model/activity-join';
 import type { AgentActivity } from '../stores/chat-activity-store';
 import { withChatHost } from '../testing';
-import { ChatActivityBlock } from './chat-activity-block';
+import { ChatActivityBlock, detailParts, splitEndReason } from './chat-activity-block';
 
 const at = (second: number) => new Date(Date.UTC(2026, 0, 1, 0, 0, second)).toISOString();
 const NOW = Date.parse(at(30));
@@ -200,5 +200,19 @@ describe('the folded tool calls', () => {
     const group = rowWith(container, 'tool call');
     expect(has(group, 'done-mark')).toBe(false);
     expect(group.textContent).not.toContain('Failed');
+  });
+});
+
+describe('a failed turn’s reason', () => {
+  it('splits the headline from the details, and the details into words and code', () => {
+    const reason =
+      'Claude is overloaded.\n\nClaude said: Busy.\n\n```\nAPI Error: 529 {"x":1}\n```';
+    const { headline, details } = splitEndReason(reason);
+    expect(headline).toBe('Claude is overloaded.');
+    expect(detailParts(details!)).toEqual([
+      { code: false, text: 'Claude said: Busy.' },
+      { code: true, text: 'API Error: 529 {"x":1}' },
+    ]);
+    expect(splitEndReason('Not signed in.')).toEqual({ headline: 'Not signed in.', details: null });
   });
 });

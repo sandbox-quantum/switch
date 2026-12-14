@@ -415,6 +415,8 @@ export function liveSessionStartingNotices(
 export const UNPOSTED_REPLY_MESSAGE = 'I finished without replying.';
 export const TURN_FAILED_PHRASE = 'The turn failed';
 export const TURN_INTERRUPTED_PHRASE = 'The turn was interrupted';
+/** What the host posts for a turn the provider stopped at the account's usage limit, then why. */
+export const USAGE_LIMIT_STOP_PHRASE = 'I stopped before finishing:';
 
 export type TurnEndNotice = {
   outcome: 'completed' | 'failed' | 'interrupted';
@@ -424,7 +426,10 @@ export type TurnEndNotice = {
 /** The host's notice of a turn that ended without a reply, or null for any other message. */
 export function turnEndNotice(message: ChatMessage): TurnEndNotice | null {
   const body = message.body.trim();
-  if (message.sender.kind !== 'agent' || !body.startsWith(UNPOSTED_REPLY_MESSAGE)) return null;
+  if (message.sender.kind !== 'agent') return null;
+  if (body.startsWith(USAGE_LIMIT_STOP_PHRASE))
+    return { outcome: 'failed', reason: body.slice(USAGE_LIMIT_STOP_PHRASE.length).trim() || null };
+  if (!body.startsWith(UNPOSTED_REPLY_MESSAGE)) return null;
   const rest = body.slice(UNPOSTED_REPLY_MESSAGE.length).trim();
   if (!rest) return { outcome: 'completed', reason: null };
   for (const [phrase, outcome] of [

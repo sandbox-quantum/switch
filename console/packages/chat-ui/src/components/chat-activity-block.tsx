@@ -118,6 +118,14 @@ export function splitEndReason(reason: string): { headline: string; details: str
   return { headline: reason.slice(0, at).trim(), details: details || null };
 }
 
+/** The details' plain paragraphs and fenced code blocks, in order, fences removed. */
+export function detailParts(details: string): { code: boolean; text: string }[] {
+  return details
+    .split(/^```[^\n]*$/m)
+    .map((text, index) => ({ code: index % 2 === 1, text: text.trim() }))
+    .filter((part) => part.text !== '');
+}
+
 /**
  * How a turn ended, one line, opening to the host's whole reason: the
  * headline in full, then the provider's words and the raw error as they came,
@@ -148,7 +156,19 @@ export function TurnEndRow({
           <p className="text-sm break-words whitespace-pre-wrap text-foreground-muted select-text">
             {split.headline}
           </p>
-          {split.details && <WorkLogPre>{split.details}</WorkLogPre>}
+          {split.details &&
+            detailParts(split.details).map((part, index) =>
+              part.code ? (
+                <WorkLogPre key={index}>{part.text}</WorkLogPre>
+              ) : (
+                <p
+                  key={index}
+                  className="text-xs break-words whitespace-pre-wrap text-foreground-muted select-text"
+                >
+                  {part.text}
+                </p>
+              )
+            )}
           <Button
             className="self-start"
             size="sm"
