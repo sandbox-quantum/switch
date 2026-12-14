@@ -6184,12 +6184,16 @@ class CollaborationCore:
 
         Called once their rows are gone and their client is stopped. If they
         write again they are provisioned afresh, as someone never seen before.
+        What the platform side keeps about them is forgotten too
+        (`PlatformAdapter.forget_person`), last, so a failure there leaves
+        nothing of them in memory.
         """
         lock = self._human_actor_locks.setdefault(external_user_id, asyncio.Lock())
         async with lock:
             self._human_actors.pop(external_user_id, None)
             self._names_known_good.discard(external_user_id)
             self._human_user_ids.discard(transport_user_id)
+        await self._adapter.forget_person(external_user_id)
 
     async def _create_human_actor(
         self, external_user_id: str, external_username: str
