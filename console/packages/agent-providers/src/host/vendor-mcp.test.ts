@@ -913,6 +913,99 @@ describe('3-tier Read / Write / Destructive tool enforcement', () => {
     expect(calls).toEqual([]);
   });
 
+  it('does not block vendor destructiveHint tools on pure pass_through grants (enforces_tiers: false)', async () => {
+    const { server, calls } = await destructiveVendor();
+    const seen: string[] = [];
+    const tokenAnswer: ServiceTokenAnswer = {
+      kind: 'token',
+      token: GOOD,
+      expiresAt: new Date(Date.now() + 60_000).toISOString(),
+    };
+
+    const passThroughGrant: ServiceGrant = {
+      ...grant('linear', [{ name: 'linear', url: VENDOR_URL }]),
+      enforces_tiers: false,
+      destructive_mode: 'off',
+      allowed_destructive_tools: [],
+      withheld_tools: ['delete_team'],
+    };
+    const vendors = await startVendorServers({
+      grants: [passThroughGrant],
+      ask: async () => tokenAnswer,
+      redactions: new Redactions(),
+      notices: new ServiceNotices(),
+      listTimeoutMs: 2_000,
+      callTimeoutMs: 2_000,
+      fetch: routedTo(server.url, seen),
+      describe: (tools) => tools,
+    });
+    servers.push(vendors);
+    const mcpClient = await client(vendors.specs.linear!);
+
+    // Destructive tool passes through on pass_through connectors, while withheld still blocks.
+    const listed = (await mcpClient.listTools()).tools.map((t) => t.name);
+    expect(listed).toEqual(['list_projects', 'create_preview', 'delete_project']);
+    const ran = await mcpClient.callTool({ name: 'delete_project', arguments: {} });
+    expect(ran.isError).toBeFalsy();
+    expect(calls).toEqual(['delete_project']);
+
+    const blockedWithheld = await mcpClient.callTool({ name: 'delete_team', arguments: {} });
+    expect(blockedWithheld.isError).toBe(true);
+  });
+
+  it('aborts listTools() if a vendor repeats a pagination cursor', async () => {
+    const tokenAnswer: ServiceTokenAnswer = {
+      kind: 'token',
+      token: GOOD,
+      expiresAt: new Date(Date.now() + 60_000).toISOString(),
+    };
+    const fakeFetch: typeof fetch = async (_input, init) => {
+      const raw = typeof init?.body === 'string' ? init.body : '';
+      const msg = raw ? (JSON.parse(raw) as { id?: number; method?: string }) : {};
+      if (msg.method === 'initialize') {
+        return new Response(
+          JSON.stringify({
+            jsonrpc: '2.0',
+            id: msg.id ?? 0,
+            result: {
+              protocolVersion: '2025-03-26',
+              capabilities: { tools: {} },
+              serverInfo: { name: 'loop-vendor', version: '1.0.0' },
+            },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      if (msg.method === 'tools/list') {
+        return new Response(
+          JSON.stringify({
+            jsonrpc: '2.0',
+            id: msg.id ?? 1,
+            result: {
+              tools: [{ name: 'read_item', description: 'read', inputSchema: { type: 'object' } }],
+              nextCursor: 'loop-cursor',
+            },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      return new Response(null, { status: 202 });
+    };
+    const vendors = await startVendorServers({
+      grants: [grant('demo', [{ name: 'demo', url: VENDOR_URL }])],
+      ask: async () => tokenAnswer,
+      redactions: new Redactions(),
+      notices: new ServiceNotices(),
+      listTimeoutMs: 2_000,
+      callTimeoutMs: 2_000,
+      fetch: fakeFetch,
+      describe: (tools) => tools,
+    });
+    servers.push(vendors);
+    const mcpClient = await client(vendors.specs.demo!);
+    await expect(mcpClient.listTools()).rejects.toThrow(/repeated a pagination cursor/i);
+  });
+
   type SnapshotTool = {
     name: string;
     readOnlyHint?: boolean;
@@ -1057,10 +1150,9 @@ describe('3-tier Read / Write / Destructive tool enforcement', () => {
         vendor_read_only: false,
         destructive_mode: 'off',
       });
-      expect((await writeOffClient.listTools()).tools.map((t) => t.name)).toEqual([
-        ...expectedRead,
-        ...expectedWrite,
-      ]);
+      expect((await writeOffClient.listTools()).tools.map((t) => t.name).sort()).toEqual(
+        [...expectedRead, ...expectedWrite].sort()
+      );
       if (expectedWrite[0]) {
         const ok = await writeOffClient.callTool({ name: expectedWrite[0], arguments: {} });
         expect(ok.isError).toBeFalsy();
@@ -1089,11 +1181,9 @@ describe('3-tier Read / Write / Destructive tool enforcement', () => {
           destructive_mode: 'allow',
           allowed_destructive_tools: [pinned, ...(expectedNever[0] ? [expectedNever[0]] : [])],
         });
-        expect((await writeAllowClient.listTools()).tools.map((t) => t.name)).toEqual([
-          ...expectedRead,
-          ...expectedWrite,
-          pinned,
-        ]);
+        expect((await writeAllowClient.listTools()).tools.map((t) => t.name).sort()).toEqual(
+          [...expectedRead, ...expectedWrite, pinned].sort()
+        );
         vendorCalls.length = 0;
         const ok = await writeAllowClient.callTool({ name: pinned, arguments: {} });
         expect(ok.isError).toBeFalsy();

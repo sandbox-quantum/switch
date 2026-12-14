@@ -1018,13 +1018,13 @@ class ServiceBroker:
         """The definition of `service` if it is enabled, not switched off on
         this server, and uses Client ID Metadata Document (`registration: cimd`);
         otherwise None."""
-        if (
-            not self.is_enabled(service)
-            or self.server_switched_off(service) is not None
-        ):
+        entry = self._shipped.get(service)
+        if entry is None or not entry.definition.enabled:
             return None
-        entry = self._catalog.get(service)
-        if entry is None:
+        flag = entry.definition.feature_flag
+        if flag is not None and not self._feature_flags.get(flag, False):
+            return None
+        if self.server_switched_off(service) is not None:
             return None
         oauth = entry.definition.auth.oauth
         if oauth is None or oauth.registration != "cimd":
@@ -1046,11 +1046,7 @@ class ServiceBroker:
         definition = self._entry(service).definition
         if not definition.uses_vendor_tool_labels:
             return
-        needs_destructive = definition.tools is not None and (
-            definition.tools.mode == "classified" or bool(definition.tools.destructive)
-        )
-        destructive_ok = (not needs_destructive) or bool(enforces_destructive)
-        if enforces and destructive_ok:
+        if enforces and bool(enforces_destructive):
             return
         name = definition.name
         raise ServiceError(
@@ -2328,6 +2324,12 @@ class ServiceBroker:
                         entry.definition.uses_vendor_tool_labels
                         and mcp is not None
                         and grant.access != "write"
+                    ),
+                    # True where the session host enforces Read / Write /
+                    # Destructive tiers (`vendor_labels` / `classified`);
+                    # false for pure `pass_through` MCP connectors.
+                    "enforces_tiers": (
+                        entry.definition.uses_vendor_tool_labels and mcp is not None
                     ),
                     # Tools no grant is offered whatever the vendor's label.
                     "withheld_tools": (

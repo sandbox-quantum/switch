@@ -234,7 +234,7 @@
       "name": "get-keys",
       "readOnlyHint": true,
       "destructiveHint": false,
-      "expected_tier": "read"
+      "expected_tier": "never"
     },
     {
       "name": "get-layers",

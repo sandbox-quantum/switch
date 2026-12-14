@@ -149,10 +149,7 @@ def build_adapter(
                 oauth.loopback_ports,
             )
             if not uris:
-                raise ServiceSetupError(
-                    f"Connection {slug} signs in only through Core's callback, "
-                    "which needs GATEWAY_PUBLIC_URL."
-                )
+                return None
             return OAuthAdapter(
                 definition,
                 RegisteredClient(

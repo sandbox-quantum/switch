@@ -94,6 +94,12 @@ export const serviceGrantSchema = z.object({
   vendor_read_only: z.boolean().default(false),
   /** Tools of the vendor's MCP servers no grant is offered, whatever their label. */
   withheld_tools: z.array(z.string()).default([]),
+  /**
+   * True where the session enforces Read / Write / Destructive tier filtering
+   * (`vendor_labels` or `classified` modes); false for pure `pass_through`
+   * connectors. Absent from older Switch servers.
+   */
+  enforces_tiers: z.boolean().optional(),
   /** Destructive tool policy for write grants (`off` | `allow`); legacy `ask` maps to `off`. */
   destructive_mode: z
     .enum(['off', 'ask', 'allow'])

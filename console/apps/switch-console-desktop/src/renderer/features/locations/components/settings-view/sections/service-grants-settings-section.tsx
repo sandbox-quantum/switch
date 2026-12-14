@@ -1,3 +1,4 @@
+import type { DestructiveMode } from '@switch-console/chat-ui/contracts/service-grants';
 import { GrantCard, OnOffGrant } from '@switch-console/chat-ui/components/service-grants';
 import {
   ownerOnlyRequest,
@@ -116,9 +117,26 @@ export function ServiceGrantsRow({
       await queryClient.invalidateQueries({ queryKey: grantsKey });
     },
   });
-  const set = (service: string, access: Access | null, resources: Record<string, unknown>) =>
+  const set = (
+    service: string,
+    access: Access | null,
+    resources: Record<string, unknown>,
+    destructive?: { mode: DestructiveMode; allowedTools: string[] }
+  ) =>
     change.mutate(() =>
-      rpc.workspaces.setServiceGrant({ workspaceId, agentId, service, access, resources })
+      rpc.workspaces.setServiceGrant({
+        workspaceId,
+        agentId,
+        service,
+        access,
+        resources,
+        ...(destructive
+          ? {
+              destructive_mode: destructive.mode,
+              allowed_destructive_tools: destructive.allowedTools,
+            }
+          : {}),
+      })
     );
   const remove = (service: string) =>
     change.mutate(async () => {
@@ -219,6 +237,9 @@ export function ServiceGrantsRow({
           busy={change.isPending}
           onTurnOn={(access) => set(service.slug, access, {})}
           onTurnOff={() => remove(service.slug)}
+          onSetDestructive={(mode, allowedTools) =>
+            set(service.slug, 'write', {}, { mode, allowedTools })
+          }
           readToolLevels={() =>
             rpc.workspaces.getToolLevels({ workspaceId, service: service.slug })
           }

@@ -2186,7 +2186,14 @@ class TestVendorLabelledPassThrough:
         assert caught.value.status_code == 403
         assert caught.value.code == "forbidden"
         assert "Update Switch Console" in caught.value.message
-        labelled.broker.require_level_enforcement("example", enforces=True)
+        with pytest.raises(ServiceError) as caught_destructive:
+            labelled.broker.require_level_enforcement(
+                "example", enforces=True, enforces_destructive=False
+            )
+        assert caught_destructive.value.status_code == 403
+        labelled.broker.require_level_enforcement(
+            "example", enforces=True, enforces_destructive=True
+        )
 
     async def test_an_unlabelled_entry_asks_nothing_of_the_host(
         self, session_factory, tmp_path

@@ -292,6 +292,29 @@ describe('OnOffGrant, stacked permission ladder (Concept A)', () => {
     await userEvent.click(screen.getByRole('button', { name: /Allow 1 tool/ }));
     expect(onSetDestructive).toHaveBeenCalledWith('allow', ['delete_customer']);
   });
+
+  it('disables the Destructive switch when a connector reports no destructive tools', async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={client}>
+        <OnOffGrant
+          service={STRIPE}
+          grant={{ ...READ, access: 'write', destructive_mode: 'off' }}
+          agentName="helper"
+          busy={false}
+          onTurnOn={() => {}}
+          onTurnOff={() => {}}
+          onSetDestructive={() => {}}
+          readToolLevels={async () => ({ ...LEVELS, destructive: [] })}
+        />
+      </QueryClientProvider>
+    );
+
+    expect(await screen.findByText('No destructive tools reported.')).toBeTruthy();
+    expect(
+      screen.getByRole('switch', { name: 'Destructive access for Stripe' }).getAttribute('aria-disabled')
+    ).toBe('true');
+  });
 });
 
 describe('OnOffGrant, its badge', () => {

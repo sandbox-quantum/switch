@@ -17,6 +17,7 @@ revision: str = "d9e4f1a2b3c4"
 down_revision: str | Sequence[str] | None = "82b2eb7cd84f"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
+expand_only: bool = True
 
 
 def upgrade() -> None:

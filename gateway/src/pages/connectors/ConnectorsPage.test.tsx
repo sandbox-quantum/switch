@@ -744,13 +744,15 @@ describe("the Connectors catalogue", () => {
     fireEvent.click(screen.getByRole("button", { name: "Show beta result" }));
     expect(screen.getByText("Zoom")).toBeTruthy();
 
-    // Clear search and pick Beta only from the dropdown
+    // Clear search and pick Beta only from the dropdown; searching a stable connector keeps Beta only and shows rescue banner
     fireEvent.change(screen.getByLabelText("Search connectors"), { target: { value: "" } });
     fireEvent.click(screen.getByRole("button", { name: "Stability filter" }));
     fireEvent.click(await screen.findByRole("menuitem", { name: /Beta only/ }));
     expect(screen.getByText("Stripe")).toBeTruthy();
     expect(screen.queryByText("Google Workspace")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Clear" }));
+    fireEvent.change(screen.getByLabelText("Search connectors"), { target: { value: "google" } });
+    expect(screen.getByText(/No beta matches/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Show stable result" }));
     expect(screen.getByText("Google Workspace")).toBeTruthy();
   });
 });

@@ -9,7 +9,7 @@
     { "name": "get_deployment", "readOnlyHint": true, "destructiveHint": false, "expected_tier": "read" },
     { "name": "list_deployment_events", "readOnlyHint": true, "destructiveHint": false, "expected_tier": "read" },
     { "name": "get_runtime_logs", "readOnlyHint": true, "destructiveHint": false, "expected_tier": "read" },
-    { "name": "get_project_env", "readOnlyHint": true, "destructiveHint": false, "expected_tier": "read" },
+    { "name": "get_project_env", "readOnlyHint": true, "destructiveHint": false, "expected_tier": "never" },
     { "name": "search_vercel_documentation", "readOnlyHint": true, "destructiveHint": false, "expected_tier": "read" },
     { "name": "create_git_project", "readOnlyHint": false, "destructiveHint": false, "expected_tier": "write" },
     { "name": "create_board_task", "readOnlyHint": false, "destructiveHint": false, "expected_tier": "write" },

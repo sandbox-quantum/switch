@@ -47,9 +47,10 @@ export default function BrandTile({
         border: "1px solid var(--sw-border)",
         borderRadius: size >= 48 ? "12px" : "10px",
         backgroundColor: "var(--sw-muted)",
-        color: "var(--sw-muted-foreground)",
+        color: "var(--sw-foreground)",
         fontSize: Math.round(size * 0.36),
         fontWeight: 600,
+        letterSpacing: "-0.02em",
       }}
     >
       {logoUrl ? (

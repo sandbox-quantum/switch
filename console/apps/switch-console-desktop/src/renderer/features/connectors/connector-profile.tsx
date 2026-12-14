@@ -174,6 +174,7 @@ export function ConnectorProfile({
         slug={connection.slug}
         name={connection.name}
         iconUrl={card.iconUrl}
+        beta={Boolean(connection.beta)}
         badge={card.badge}
         description={card.description}
         back={back}
@@ -401,7 +402,7 @@ function MoreAbout({ connection }: { connection: ConnectionCatalogEntry }) {
   });
   if (!connection.publisher && links.length === 0 && !custom) return null;
   return (
-    <div className="grid grid-cols-3 gap-6 border-t border-border pt-4">
+    <div className="grid grid-cols-1 gap-6 border-t border-border pt-4 sm:grid-cols-3">
       {connection.publisher && <Fact label="Made by">{connection.publisher}</Fact>}
       {custom && (
         <Fact label="Added by">

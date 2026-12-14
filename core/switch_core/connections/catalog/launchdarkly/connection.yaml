@@ -110,4 +110,5 @@ tools:
     - stop-guarded-rollout
   never:
     - get-sdk-key
+    - get-keys
     - invite-members

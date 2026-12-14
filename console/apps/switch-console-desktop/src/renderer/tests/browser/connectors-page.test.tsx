@@ -449,7 +449,7 @@ it("shows the workspace's catalog, everything on Discover and what the person ha
   expect(page.querySelector('[aria-label="Atlassian connected"]')).not.toBeNull();
 });
 
-it("lists the ones that can't be used here last in their section", async () => {
+it("lists the ones that can't be used here in a separate section below the usable ones", async () => {
   workspaces.getServiceConnections.mockResolvedValue([
     entry({ slug: 'atlassian', name: 'Atlassian', workspace_enabled: false }),
     entry({
@@ -463,11 +463,18 @@ it("lists the ones that can't be used here last in their section", async () => {
   ]);
   const page = await render();
   await vi.waitFor(() => expect(grid(page)).not.toBeNull());
-  const names = [...grid(page)!.querySelectorAll('button')]
+  const readyNames = [...grid(page)!.querySelectorAll('button')]
     .map((b) => b.textContent ?? '')
     .filter((text) => /^(Atlassian|GitHub|Example)/.test(text))
     .map((text) => text.match(/^(Atlassian|GitHub|Example)/)![1]);
-  expect(names).toEqual(['Example', 'Atlassian', 'GitHub']);
+  expect(readyNames).toEqual(['Example']);
+  const setupGrid = page.querySelector<HTMLElement>('[role="group"][aria-label="Connectors needing setup"]');
+  expect(setupGrid).not.toBeNull();
+  const blockedNames = [...setupGrid!.querySelectorAll('button')]
+    .map((b) => b.textContent ?? '')
+    .filter((text) => /^(Atlassian|GitHub|Example)/.test(text))
+    .map((text) => text.match(/^(Atlassian|GitHub|Example)/)![1]);
+  expect(blockedNames).toEqual(['Atlassian', 'GitHub']);
   expect(comingSoonGrid(page)?.textContent).toContain('Linear');
 });
 
@@ -495,9 +502,11 @@ it('marks a service the server cannot use with its reason, without offering to c
   await vi.waitFor(() => expect(grid(page)).not.toBeNull());
   await act(async () => page.querySelector<HTMLElement>('button[aria-label="Discover"]')!.click());
 
-  await vi.waitFor(() => expect(button(/^GitHub/, grid(page)!)).toBeDefined());
-  expect(button(/^GitHub/, grid(page)!)!.textContent).toMatch(/Unavailable/);
-  expect(button(/^GitHub/, grid(page)!)!.textContent).toContain(
+  const setupGrid = () =>
+    page.querySelector<HTMLElement>('[role="group"][aria-label="Connectors needing setup"]');
+  await vi.waitFor(() => expect(button(/^GitHub/, setupGrid()!)).toBeDefined());
+  expect(button(/^GitHub/, setupGrid()!)!.textContent).toMatch(/Unavailable/);
+  expect(button(/^GitHub/, setupGrid()!)!.textContent).toContain(
     'GitHub is not set up on this server.'
   );
   expect(page.querySelector('button[aria-label="Connect GitHub"]')).toBeNull();

@@ -12,6 +12,8 @@ import {
   FormControl,
   FormControlLabel,
   FormLabel,
+  IconButton,
+  InputAdornment,
   Link,
   MenuItem,
   Radio,
@@ -20,7 +22,18 @@ import {
   TextField,
   Typography,
 } from "@mui/material";
-import { ArrowLeft, ArrowUpRight, Copy, ExternalLink, FileX, RotateCw, ShieldCheck } from "lucide-react";
+import {
+  ArrowLeft,
+  ArrowUpRight,
+  Check,
+  ClipboardPaste,
+  Copy,
+  ExternalLink,
+  FileX,
+  RotateCw,
+  ShieldCheck,
+  X,
+} from "lucide-react";
 import { Fragment, type ReactNode, useEffect, useRef, useState } from "react";
 import {
   ApiError,
@@ -120,7 +133,9 @@ export default function ConnectWayDialog({
   // The sign-in is gone (expired, or replaced by a newer one): only a new
   // one can go on.
   const [stale, setStale] = useState(false);
+  const [openedVendor, setOpenedVendor] = useState(false);
   const autoStarted = useRef(false);
+  const addressInputRef = useRef<HTMLInputElement | null>(null);
 
   const startManual = async () => {
     setBusy(true);
@@ -236,21 +251,47 @@ export default function ConnectWayDialog({
 
   if (step.at !== "choose") {
     const checking = step.at === "checking";
+    const pasteFromClipboard = async () => {
+      try {
+        const text = await navigator.clipboard?.readText();
+        if (text) setAddress(text.trim());
+      } catch {
+        addressInputRef.current?.focus();
+      }
+    };
     return (
       <Dialog open onClose={checking ? undefined : close} maxWidth="sm" fullWidth aria-labelledby="manual-title">
-        <DialogTitle id="manual-title" sx={{ display: "flex", alignItems: "center", gap: 1.5, pb: 0.5 }}>
-          <ConnectorIcon slug={connection.slug} name={name} size="md" />
-          Connect {name}
+        <DialogTitle
+          id="manual-title"
+          sx={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 1.5, pb: 0.5 }}
+        >
+          <Box sx={{ display: "flex", alignItems: "center", gap: 1.5, minWidth: 0 }}>
+            <ConnectorIcon slug={connection.slug} name={name} size="md" />
+            <span>Connect {name}</span>
+          </Box>
+          <IconButton aria-label="Close" size="small" onClick={close} disabled={checking}>
+            <X size={18} aria-hidden="true" />
+          </IconButton>
         </DialogTitle>
         <DialogContent>
           <DialogContentText sx={{ mb: 2 }}>Complete these three steps to connect your account.</DialogContentText>
           <Stack component="ol" divider={<Divider component="li" aria-hidden="true" />} spacing={2} sx={{ m: 0, p: 0, listStyle: "none" }}>
-            <StepItem number={1} title={`Sign in to ${vendor}`} hint="Sign in and approve the requested permissions.">
+            <StepItem
+              number={1}
+              active={!openedVendor}
+              done={openedVendor}
+              title={`Sign in to ${vendor}`}
+              hint="Sign in and approve the requested permissions."
+            >
               <Button
-                variant="contained"
+                variant={openedVendor ? "outlined" : "contained"}
                 href={step.url}
                 target="_blank"
                 rel="noopener noreferrer"
+                onClick={() => {
+                  setOpenedVendor(true);
+                  setTimeout(() => addressInputRef.current?.focus(), 0);
+                }}
                 endIcon={<ExternalLink size="0.9em" aria-hidden="true" />}
                 sx={{ alignSelf: "flex-start" }}
               >
@@ -268,9 +309,10 @@ export default function ConnectWayDialog({
             >
               <BrowserExample />
             </StepItem>
-            <StepItem number={3} title="Paste the address">
+            <StepItem number={3} active={openedVendor} title="Paste the address">
               <Stack spacing={1}>
                 <TextField
+                  inputRef={addressInputRef}
                   placeholder="http://127.0.0.1:…"
                   value={address}
                   onChange={(event) => setAddress(event.target.value)}
@@ -279,9 +321,23 @@ export default function ConnectWayDialog({
                   disabled={checking}
                   size="small"
                   fullWidth
-                  autoFocus
                   slotProps={{
                     htmlInput: { "aria-label": "Paste the address" },
+                    input: {
+                      endAdornment: (
+                        <InputAdornment position="end">
+                          <Button
+                            size="small"
+                            disabled={checking}
+                            onClick={() => void pasteFromClipboard()}
+                            startIcon={<ClipboardPaste size={14} aria-hidden="true" />}
+                            sx={{ minWidth: "auto", px: 1, py: 0.25 }}
+                          >
+                            Paste
+                          </Button>
+                        </InputAdornment>
+                      ),
+                    },
                   }}
                 />
                 <Stack direction="row" spacing={0.75} sx={{ alignItems: "flex-start" }}>
@@ -319,21 +375,19 @@ export default function ConnectWayDialog({
         {consoleLink && (
           <>
             <Divider />
-            <Stack spacing={0.5} sx={{ textAlign: "center", py: 1.5, px: 3 }}>
+            <Box sx={{ textAlign: "center", py: 1.5, px: 3 }}>
               <Typography variant="body2" sx={{ color: "text.secondary" }}>
                 {connection.web_allow_list ? "Admin approval required?" : "Prefer 1-click sign-in?"}{" "}
                 <Link href={consoleLink}>
                   Connect in Switch Console instead
                   <ArrowUpRight size="0.9em" aria-hidden="true" style={{ marginLeft: 2, verticalAlign: "-1px" }} />
                 </Link>
-              </Typography>
-              <Typography variant="body2" sx={{ color: "text.secondary" }}>
-                Don't have Switch Console?{" "}
+                {" · "}
                 <Link href={GET_SWITCH_CONSOLE_URL} target="_blank" rel="noreferrer">
                   Get Switch Console
                 </Link>
               </Typography>
-            </Stack>
+            </Box>
           </>
         )}
       </Dialog>
@@ -490,11 +544,15 @@ const radioInBox = { p: 0, mt: "2px", mr: 1.5 } as const;
  * and what to do there. */
 function StepItem({
   number,
+  active = false,
+  done = false,
   title,
   hint,
   children,
 }: {
   number: number;
+  active?: boolean;
+  done?: boolean;
   title: string;
   hint?: string;
   children: ReactNode;
@@ -508,8 +566,8 @@ function StepItem({
           width: 24,
           height: 24,
           borderRadius: "50%",
-          bgcolor: "action.hover",
-          color: "text.primary",
+          bgcolor: done ? "success.main" : active ? "text.primary" : "action.hover",
+          color: done ? "success.contrastText" : active ? "background.paper" : "text.primary",
           fontSize: 13,
           fontWeight: 600,
           display: "flex",
@@ -517,7 +575,7 @@ function StepItem({
           justifyContent: "center",
         }}
       >
-        {number}
+        {done ? <Check size={14} strokeWidth={2.5} /> : number}
       </Box>
       <Stack spacing={1} sx={{ flex: 1, minWidth: 0 }}>
         <Box>
