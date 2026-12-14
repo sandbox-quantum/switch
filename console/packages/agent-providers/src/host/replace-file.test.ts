@@ -78,3 +78,12 @@ it('clears what an interrupted removal left, under a name no CLI loads as a skil
   await sweepRemovals(root);
   expect(await readdir(root)).toEqual(['zebra']);
 });
+
+it.skipIf(process.platform === 'win32')('never sweeps through a link', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'replace-file-'));
+  roots.push(root);
+  await mkdir(join(root, 'elsewhere', '.switch-removing-theirs'), { recursive: true });
+  await symlink(join(root, 'elsewhere'), join(root, 'claude-skills-plugin'));
+  await sweepRemovals(join(root, 'claude-skills-plugin'));
+  expect(await readdir(join(root, 'elsewhere'))).toEqual(['.switch-removing-theirs']);
+});

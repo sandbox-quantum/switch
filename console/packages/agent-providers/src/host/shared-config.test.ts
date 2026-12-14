@@ -680,6 +680,9 @@ describe('the skills of the agent’s service grants', () => {
       const home = join(root, 'home');
       await mkdir(join(home, '.claude', 'skills', 'notes'), { recursive: true });
       await writeFile(join(home, '.claude', 'skills', 'notes', 'SKILL.md'), '# Mine');
+      // What an interrupted removal of an earlier plugin left behind.
+      const leftover = join(root, 'provider-home', 'claude-skills-plugin', '.switch-removing-old');
+      await mkdir(leftover, { recursive: true });
       const config = await configFor(root, 'claude');
       config.start.input.cwd = cwd;
       config.start.input.env.HOME = home;
@@ -704,6 +707,7 @@ describe('the skills of the agent’s service grants', () => {
       expect(claude.input.systemContext).toContain("Use Switch's, `switch-skills:notes`.");
       expect(claude.input.systemContext).not.toContain(home);
       expect(claude.input.systemContext).not.toContain('skill github');
+      await expect(lstat(leftover)).rejects.toThrow();
     } finally {
       await rm(root, { recursive: true, force: true });
     }

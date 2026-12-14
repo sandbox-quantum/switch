@@ -16,6 +16,7 @@ import { prepareCodexSessionHome } from '../codex/home';
 import { prepareOpencodeHome } from '../opencode/home';
 import {
   buildFallbackSkillsContext,
+  connectionSkill,
   isExecutableSkillFile,
   isSafeSkillFilePath,
   managedSkillSchema,
@@ -326,6 +327,17 @@ describe('managed-skills', () => {
       },
     ]);
     expect(clashes).toEqual(['switch-linear']);
+  });
+
+  it('fits a long service name under the prefix, two such names staying apart', () => {
+    const long = 'a'.repeat(60);
+    const first = connectionSkill({ name: `${long}-one`, content: '# One' }).name;
+    const second = connectionSkill({ name: `${long}-two`, content: '# Two' }).name;
+    for (const name of [first, second]) {
+      expect(name.startsWith('switch-')).toBe(true);
+      expect(name.length).toBeLessThanOrEqual(64);
+    }
+    expect(first).not.toBe(second);
   });
 
   it('accepts null, undefined, empty, or omitted files in managedSkillSchema', () => {

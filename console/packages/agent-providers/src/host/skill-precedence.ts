@@ -214,10 +214,23 @@ export async function applySkillPrecedence(
   const levels = await repositoryLevels(folders.cwd);
   const repoDirs = levels.flatMap((level) => folders.repo.map((dir) => join(level, dir)));
   for (const skill of skills) {
-    // A connection's skill has a name of Switch's own (`connectionSkill`),
-    // which nothing of the person's can stand in for.
-    if (RESERVED_SKILL_NAMES.has(skill.name) || skill.fromConnection) {
+    if (RESERVED_SKILL_NAMES.has(skill.name)) {
       result.skills.push(skill);
+      continue;
+    }
+    // A connection's skill (`connectionSkill`) is always written. Should a
+    // skill of the repository's or the person's have its very name, the agent
+    // is told where Switch's copy is, as for a home clash.
+    if (skill.fromConnection) {
+      result.skills.push(skill);
+      for (const dir of [...repoDirs, ...folders.home.map((folder) => folder.dir)])
+        if (await hasSkill(dir, skill.name)) {
+          log(
+            `Another skill is named ${JSON.stringify(skill.name)}, as a connection's skill is; the connection's is used.`
+          );
+          result.home.push({ name: skill.name, path: join(dir, skill.name, 'SKILL.md') });
+          break;
+        }
       continue;
     }
     let inRepo: string | undefined;

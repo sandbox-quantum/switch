@@ -42,11 +42,16 @@ export interface ManagedSkill {
  * A connection's skill as the session gets it: named `switch-<service>`, in
  * its folder and its frontmatter, so no skill of the person's or the
  * repository's, nor one attached to the agent under the service's name, can
- * stand in for it (`applySkillPrecedence` leaves it alone). Its name is kept
- * where the prefix would make it too long for a skill name.
+ * take its place (`applySkillPrecedence` writes it whatever else has the
+ * name). A service name too long for the prefix is shortened, with a hash of
+ * the whole name so two such services still get different names.
  */
 export function connectionSkill(skill: ManagedSkill): ManagedSkill {
-  const name = `switch-${skill.name}`;
+  let name = `switch-${skill.name}`;
+  if (name.length > 64) {
+    const hash = createHash('sha256').update(skill.name).digest('hex').slice(0, 8);
+    name = `switch-${skill.name.slice(0, 64 - 'switch-'.length - hash.length - 1)}-${hash}`;
+  }
   if (!SKILL_NAME_RE.test(name)) return { ...skill, fromConnection: true };
   return { ...skill, name, content: withSkillName(skill.content, name), fromConnection: true };
 }

@@ -77,6 +77,7 @@ const REMOVING_PREFIX = '.switch-removing-';
 
 /** Removes what an interrupted `removeTree` left in `dir`. */
 export async function sweepRemovals(dir: string): Promise<void> {
+  if (!(await lstat(dir).catch(() => null))?.isDirectory()) return;
   const entries = await readdir(dir).catch(() => [] as string[]);
   for (const entry of entries)
     if (entry.startsWith(REMOVING_PREFIX)) await removeTree(join(dir, entry));

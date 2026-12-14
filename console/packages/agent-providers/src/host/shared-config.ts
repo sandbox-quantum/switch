@@ -246,6 +246,7 @@ export async function prepareSharedConfig(
     // is trusted: a link planted there is replaced before anything is written.
     const providerHome = await realDirectoryUnder(root, ['provider-home']);
     await sweepRemovals(providerHome);
+    await sweepRemovals(join(providerHome, 'claude-skills-plugin'));
     if (config.start.provider === 'codex') {
       const sourceHome = codexSourceHome(input.env);
       const prepared = await prepareCodexSessionHome({

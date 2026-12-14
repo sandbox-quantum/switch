@@ -93,6 +93,23 @@ it('reads a relative or ~ home the way Qwen Code and DeepSeek Harness do', () =>
   ]);
 });
 
+it('keeps a connection’s skill even where another has its very name, and says where Switch’s copy is', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'skill-precedence-'));
+  roots.push(root);
+  const cwd = join(root, 'repo');
+  await skill(join(cwd, '.github', 'skills'), 'switch-github');
+  const precedence = await applySkillPrecedence(
+    [{ name: 'switch-github', content: 'Switch', fromConnection: true }],
+    skillFolders('copilot', cwd, { HOME: join(root, 'home') }),
+    () => undefined
+  );
+  expect(precedence.skills.map((s) => s.name)).toEqual(['switch-github']);
+  expect(precedence.repo).toEqual([]);
+  expect(
+    skillPrecedenceContext(precedence, (name) => ({ path: `/session/skills/${name}/SKILL.md` }))
+  ).toContain('open `/session/skills/switch-github/SKILL.md` with your file-read tool');
+});
+
 it('tells the agent which skill to use, and where Switch’s copy is, without the person’s own paths', () => {
   expect(
     skillPrecedenceContext(
