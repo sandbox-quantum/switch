@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from switch_core.agent_templates import plan_template
+from switch_core.agent_templates import plan_template, preview_agent_skills
 from switch_core.db.models import Agent, Skill, require_tenant_id
 from switch_core.db.stores.skill_store import SkillStore
 from switch_core.official_templates import official_template, official_templates
@@ -19,7 +19,6 @@ from switch_core.template_skills import (
     TemplateSkillMissingError,
     TemplateSkillTrustBlockedError,
     build_template_skill_plan,
-    extract_agent_skills_for_preview,
     extract_agent_skills_from_yaml,
     import_and_attach_template_skills,
     official_templates_with_inline_skills,
@@ -754,9 +753,7 @@ agent:
         set_skills_trust_client(NullTrustClient())
 
 
-def test_extract_agent_skills_for_preview_honours_v2_if_filled_and_raises_on_bad_yaml() -> (
-    None
-):
+def test_preview_agent_skills_planner_parity_and_waiting_for_inputs() -> None:
     doc = """version: 2
 params:
   include_b:
@@ -782,12 +779,12 @@ resources:
         description: b
         content: "# b\\n"
 """
-    waiting, entries = extract_agent_skills_for_preview(doc, inputs={}, filled={})
+    waiting, entries = preview_agent_skills(doc, {}, {}, builtins={})
     assert waiting is False
     assert [(slot, name) for slot, name, _ in entries] == [("alpha-bot", "alpha-bot")]
 
-    waiting_both, entries_both = extract_agent_skills_for_preview(
-        doc, inputs={"include_b": True}, filled={}
+    waiting_both, entries_both = preview_agent_skills(
+        doc, {}, {"include_b": True}, builtins={}
     )
     assert waiting_both is False
     assert sorted((slot, name) for slot, name, _ in entries_both) == [
@@ -795,8 +792,8 @@ resources:
         ("beta-bot", "beta-bot"),
     ]
 
-    waiting_filled, entries_filled = extract_agent_skills_for_preview(
-        doc, inputs={"include_b": True}, filled={"slot_a": "existing-alpha"}
+    waiting_filled, entries_filled = preview_agent_skills(
+        doc, {"slot_a": "existing-alpha"}, {"include_b": True}, builtins={}
     )
     assert waiting_filled is False
     assert [(slot, name) for slot, name, _ in entries_filled] == [
@@ -804,11 +801,9 @@ resources:
     ]
 
     with pytest.raises(ValueError):
-        extract_agent_skills_for_preview("version: 2\nresources: [unclosed")
+        preview_agent_skills("version: 2\nresources: [unclosed", {}, {}, builtins={})
 
-
-def test_preview_matches_planner_display_name_builtins_and_waiting_for_inputs() -> None:
-    # 1. v1 agent with only display_name -> slot matches planner's slugified name
+    # v1 display_name-only -> planner's slugified slot
     v1_display_only = """
 agent:
   display_name: Release Helper
@@ -818,13 +813,13 @@ agent:
       description: Release checklist
       content: "# Notes\\n"
 """
-    waiting, entries = extract_agent_skills_for_preview(v1_display_only)
-    assert waiting is False
-    assert [(slot, name) for slot, name, _ in entries] == [
+    w_disp, e_disp = preview_agent_skills(v1_display_only, {}, {}, builtins={})
+    assert w_disp is False
+    assert [(slot, name) for slot, name, _ in e_disp] == [
         ("release-helper", "Release Helper")
     ]
 
-    # 2. v1 and v2 names using builtins like {$creator}
+    # Builtins like {$creator} in v1 and v2
     v1_builtin = """
 agent:
   name: "helper-{$creator}"
@@ -834,11 +829,11 @@ agent:
       description: d
       content: "# hi\\n"
 """
-    waiting_v1, entries_v1 = extract_agent_skills_for_preview(
-        v1_builtin, builtins={"$creator": "alice"}
+    w_v1, e_v1 = preview_agent_skills(
+        v1_builtin, {}, {}, builtins={"$creator": "alice"}
     )
-    assert waiting_v1 is False
-    assert [(slot, name) for slot, name, _ in entries_v1] == [
+    assert w_v1 is False
+    assert [(slot, name) for slot, name, _ in e_v1] == [
         ("helper-alice", "helper-alice")
     ]
 
@@ -853,24 +848,84 @@ resources:
         description: d
         content: "# hi\\n"
 """
-    waiting_v2, entries_v2 = extract_agent_skills_for_preview(
-        v2_builtin, builtins={"$creator": "alice"}
+    w_v2, e_v2 = preview_agent_skills(
+        v2_builtin, {}, {}, builtins={"$creator": "alice"}
     )
-    assert waiting_v2 is False
-    assert [(slot, name) for slot, name, _ in entries_v2] == [
+    assert w_v2 is False
+    assert [(slot, name) for slot, name, _ in e_v2] == [
         ("helper-alice", "helper-alice")
     ]
 
-    # 3. Official templates with required inputs and no skills preview as empty, not 422
+    # Official templates with required inputs and no skills preview cleanly
     for off in official_templates():
-        w, ents = extract_agent_skills_for_preview(
-            off.content, inputs={}, filled={}, builtins={"$creator": "alice"}
+        w, ents = preview_agent_skills(
+            off.content, {}, {}, builtins={"$creator": "alice"}
         )
         assert isinstance(w, bool)
         assert isinstance(ents, list)
 
-    # 4. Template WITH skills whose agent name depends on an unfilled required input -> waiting_for_inputs=True
-    skilled_required = """version: 2
+    # Waiting state for BOTH name and display_name placeholders in BOTH v1 and v2
+    v1_name_param = """
+params:
+  agent_label:
+    type: string
+    required: true
+agent:
+  name: "{agent_label}-bot"
+  instructions: Help.
+  skills:
+    - name: team-skill
+      description: d
+      content: "# team\\n"
+"""
+    assert preview_agent_skills(v1_name_param, {}, {}, builtins={}) == (True, [])
+    w_v1n, e_v1n = preview_agent_skills(
+        v1_name_param, {}, {"agent_label": "ops"}, builtins={}
+    )
+    assert w_v1n is False
+    assert [(s, n) for s, n, _ in e_v1n] == [("ops-bot", "ops-bot")]
+
+    v1_disp_param = """
+params:
+  team:
+    type: string
+    required: true
+agent:
+  display_name: "{team} Helper"
+  instructions: Help.
+  skills:
+    - name: team-skill
+      description: d
+      content: "# team\\n"
+"""
+    assert preview_agent_skills(v1_disp_param, {}, {}, builtins={}) == (True, [])
+    w_v1d, e_v1d = preview_agent_skills(v1_disp_param, {}, {"team": "ops"}, builtins={})
+    assert w_v1d is False
+    assert [(s, n) for s, n, _ in e_v1d] == [("ops-helper", "ops Helper")]
+
+    v2_name_param = """version: 2
+params:
+  agent_label:
+    type: string
+    required: true
+resources:
+  helper:
+    type: agent
+    name: "{agent_label}-bot"
+    instructions: Help.
+    skills:
+      - name: team-skill
+        description: d
+        content: "# team\\n"
+"""
+    assert preview_agent_skills(v2_name_param, {}, {}, builtins={}) == (True, [])
+    w_v2n, e_v2n = preview_agent_skills(
+        v2_name_param, {}, {"agent_label": "ops"}, builtins={}
+    )
+    assert w_v2n is False
+    assert [(s, n) for s, n, _ in e_v2n] == [("ops-bot", "ops-bot")]
+
+    v2_disp_param = """version: 2
 params:
   team:
     type: string
@@ -878,18 +933,17 @@ params:
 resources:
   helper:
     type: agent
-    name: "{team}-helper"
+    display_name: "{team} Helper"
     instructions: Help.
     skills:
       - name: team-skill
         description: d
         content: "# team\\n"
 """
-    waiting_req, entries_req = extract_agent_skills_for_preview(
-        skilled_required, inputs={}, builtins={"$creator": "alice"}
-    )
-    assert waiting_req is True
-    assert entries_req == []
+    assert preview_agent_skills(v2_disp_param, {}, {}, builtins={}) == (True, [])
+    w_v2d, e_v2d = preview_agent_skills(v2_disp_param, {}, {"team": "ops"}, builtins={})
+    assert w_v2d is False
+    assert [(s, n) for s, n, _ in e_v2d] == [("ops-helper", "ops Helper")]
 
 
 async def test_saved_template_per_slot_clash_choice_both_orders(
@@ -1025,7 +1079,7 @@ agent:
     sid = created_ids[0]
 
     # Verify v1 preview (template_id=None) shows "reused" on a repeat run
-    _, preview_entries = extract_agent_skills_for_preview(doc)
+    _, preview_entries = preview_agent_skills(doc, {}, {}, builtins={})
     async with session_factory() as session:
         preview_plan = await build_template_skill_plan(
             session,

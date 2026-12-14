@@ -23,7 +23,11 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from switch_core.agent_templates import TemplateCounts, template_counts
+from switch_core.agent_templates import (
+    TemplateCounts,
+    preview_agent_skills,
+    template_counts,
+)
 from switch_core.authz import (
     Action,
     Principal,
@@ -86,7 +90,6 @@ from switch_core.template_lint import lint_template
 from switch_core.template_skills import (
     SkillPlanStatus,
     build_template_skill_plan,
-    extract_agent_skills_for_preview,
 )
 from switch_core.template_v2 import is_v2_text
 
@@ -663,10 +666,10 @@ async def preview_template(
             text=document,
             inputs=resolved_inputs,
         )
-        waiting_for_inputs, agent_skills = extract_agent_skills_for_preview(
+        waiting_for_inputs, agent_skills = preview_agent_skills(
             document,
-            inputs=resolved_inputs,
-            filled=filled,
+            filled,
+            resolved_inputs,
             builtins=builtins,
         )
         if waiting_for_inputs:

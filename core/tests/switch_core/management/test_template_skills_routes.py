@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 
+import anyio
 import httpx
 import pytest
 from sqlalchemy import select
@@ -12,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 import switch_core.management.template_updates as template_updates_module
 from switch_core.db.models import (
     TENANT_ZERO_ID,
+    Agent,
     AgentDefinition,
     Skill,
     require_tenant_id,
@@ -25,6 +27,7 @@ from switch_core.gateway import dependencies as gw_deps
 from switch_core.gateway import rooms as gateway_rooms
 from switch_core.gateway.rooms import router as rooms_router
 from switch_core.gateway.templates import router as templates_router
+from switch_core.management.errors import ManagementError
 from switch_core.management.schemas import stored_definition
 from switch_core.management.template_updates import TemplateUpdates
 from switch_core.official_templates import OfficialTemplate, official_templates
@@ -545,3 +548,185 @@ resources:
         cookies=cookies_for(owner),
     )
     assert res_dup.status_code == 422, res_dup.text
+
+
+async def test_deferred_start_stops_until_attach_and_undoes_on_start_failure(
+    harness: Harness,
+    http: httpx.AsyncClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    owner = await add_member(harness.session_factory, "frank")
+    controller = await enroll_console(harness, http, owner, name="frank-box")
+    await _online(http, controller)
+
+    doc = """version: 2
+resources:
+  helper:
+    type: agent
+    name: deferred-bot
+    instructions: Help.
+    provider: claude
+    machine: frank-box
+    directory: "{$agents_dir}/{helper.name}"
+    addressing: owner
+    skills:
+      - name: deferred-skill
+        title: Deferred Skill
+        description: Attached before start
+        content: "# Deferred\\n"
+"""
+    port = gateway_rooms.management_port()
+    assert port is not None
+    orig_create = port.create_agent
+    orig_update = port.update_managed_agent
+    events: list[tuple[str, object]] = []
+
+    async def spy_create(tenant_id, owner_id, spec, protocol):
+        events.append(("create", spec.start))
+        return await orig_create(tenant_id, owner_id, spec, protocol)
+
+    async def spy_update(tenant_id, owner_id, agent_id, changes, protocol):
+        async with harness.session_factory() as session:
+            attached = [
+                s.slug for s in await _SKILL_STORE.list_agent_skills(session, agent_id)
+            ]
+        events.append(("start", changes.desired_state, attached))
+        return await orig_update(tenant_id, owner_id, agent_id, changes, protocol)
+
+    monkeypatch.setattr(port, "create_agent", spy_create)
+    monkeypatch.setattr(port, "update_managed_agent", spy_update)
+
+    res = await http.post(
+        "/gateway/rooms/from-template-document",
+        json={"template": doc, "template_name": "deferred-pack", "inputs": {}},
+        cookies=cookies_for(owner),
+    )
+    assert res.status_code == 201, res.text
+    assert events == [
+        ("create", False),
+        ("start", "running", ["deferred-skill"]),
+    ]
+
+    # Now fail the start step with a ManagementError -> 409 run_undone ("starting agents failed")
+    # leaving 0 agents and 0 newly created Library skills.
+    fail_doc = """version: 2
+resources:
+  helper:
+    type: agent
+    name: fail-start-bot
+    instructions: Help.
+    provider: claude
+    machine: frank-box
+    directory: "{$agents_dir}/{helper.name}"
+    addressing: owner
+    skills:
+      - name: fail-start-skill
+        title: Fail Start Skill
+        description: Should be undone
+        content: "# Undo\\n"
+"""
+
+    async def failing_update(tenant_id, owner_id, agent_id, changes, protocol):
+        raise ManagementError(503, "controller_offline", "machine went offline")
+
+    monkeypatch.setattr(port, "update_managed_agent", failing_update)
+    fail_res = await http.post(
+        "/gateway/rooms/from-template-document",
+        json={"template": fail_doc, "template_name": "fail-start-pack", "inputs": {}},
+        cookies=cookies_for(owner),
+    )
+    assert fail_res.status_code == 409, fail_res.text
+    assert fail_res.json()["code"] == "run_undone"
+    assert "starting agents failed: machine went offline" in fail_res.json()["detail"]
+
+    async with harness.session_factory() as session:
+        leftover_agent = (
+            await session.execute(select(Agent).where(Agent.name == "fail-start-bot"))
+        ).scalar_one_or_none()
+        leftover_skill = await _SKILL_STORE.get_by_owner_slug(
+            session, owner.id, "fail-start-skill"
+        )
+    assert leftover_agent is None
+    assert leftover_skill is None
+
+
+async def test_anyio_cancel_scope_during_room_creation_undoes_agents_and_skills(
+    harness: Harness,
+    http: httpx.AsyncClient,
+) -> None:
+    owner = await add_member(harness.session_factory, "grace")
+    controller = await enroll_console(harness, http, owner, name="grace-box")
+    await _online(http, controller)
+
+    cancel_scope_holder: list[anyio.CancelScope] = []
+
+    class _CancellingRooms(_NoRooms):
+        async def read_template(self, text, *, inputs=None, builtins=None):
+            return type(
+                "Parsed",
+                (),
+                {
+                    "spec": type("Spec", (), {"agents": [], "aliases": {}})(),
+                    "kickoff": None,
+                },
+            )()
+
+        async def check_entity_params(self, parsed, *, reader):
+            return None
+
+        async def check_bridges(self, parsed, *, creator):
+            return None
+
+        async def check_invites(self, parsed, *, user_id, agent_id):
+            return None
+
+        async def provision(self, *args, **kwargs):
+            cancel_scope_holder[0].cancel()
+            await anyio.sleep(0)
+            raise AssertionError("should have been cancelled")
+
+    harness.gateway_app.dependency_overrides[gw_deps.get_room_yaml_service] = lambda: (
+        _CancellingRooms()
+    )
+
+    doc = """version: 2
+resources:
+  helper:
+    type: agent
+    name: cancel-room-bot
+    instructions: Help.
+    provider: claude
+    machine: grace-box
+    directory: "{$agents_dir}/{helper.name}"
+    addressing: owner
+    skills:
+      - name: cancel-room-skill
+        title: Cancel Room Skill
+        description: Must be undone on anyio cancel
+        content: "# Cancel\\n"
+  room:
+    type: room
+    name: cancel-room
+    description: Cancel test
+    bridge: "Switch Console"
+    agents:
+      - "{helper.name}"
+"""
+    with anyio.CancelScope() as scope:
+        cancel_scope_holder.append(scope)
+        await http.post(
+            "/gateway/rooms/from-template-document",
+            json={"template": doc, "template_name": "cancel-pack", "inputs": {}},
+            cookies=cookies_for(owner),
+        )
+    assert scope.cancelled_caught
+
+    async with harness.session_factory() as session:
+        leftover_agent = (
+            await session.execute(select(Agent).where(Agent.name == "cancel-room-bot"))
+        ).scalar_one_or_none()
+        leftover_skill = await _SKILL_STORE.get_by_owner_slug(
+            session, owner.id, "cancel-room-skill"
+        )
+    assert leftover_agent is None
+    assert leftover_skill is None

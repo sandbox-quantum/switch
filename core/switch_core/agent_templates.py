@@ -45,7 +45,7 @@ from switch_core.template_runs import (
     Problem,
 )
 from switch_core.template_skills import parse_template_skill_entries
-from switch_core.template_v2 import compile_v2, is_v2, resource_types
+from switch_core.template_v2 import compile_v2, holds, is_v2, resource_types
 from switch_core.template_yaml import load_template_yaml
 
 TemplateKind = Literal["room", "group", "agent"]
@@ -1066,6 +1066,12 @@ def _any_agent_declares_skills(data: dict[str, Any]) -> bool:
     return any(bool(entry.get("skills")) for entry in _agents(data))
 
 
+def _has_unfilled_placeholder(text: Any, values: dict[str, Any]) -> bool:
+    if not text:
+        return False
+    return bool(PLACEHOLDER_RE.search(str(interpolate(str(text), values))))
+
+
 def preview_agent_skills(
     text: str,
     filled: dict[str, str],
@@ -1084,7 +1090,26 @@ def preview_agent_skills(
     if not _any_agent_declares_skills(data):
         return False, []
 
+    pre_values = {**builtins, **_known_values(data, inputs)}
+    pre_values.pop(AGENTS_DIR[1:-1], None)
+
     if is_v2(data):
+        resources = data.get("resources")
+        if isinstance(resources, dict):
+            for key, spec in resources.items():
+                if not isinstance(spec, dict) or spec.get("type") != "agent":
+                    continue
+                if key in filled or not spec.get("skills"):
+                    continue
+                if "if" in spec:
+                    if _has_unfilled_placeholder(spec.get("if"), pre_values):
+                        return True, []
+                    if not holds(spec["if"], pre_values):
+                        continue
+                if _has_unfilled_placeholder(
+                    spec.get("name"), pre_values
+                ) or _has_unfilled_placeholder(spec.get("display_name"), pre_values):
+                    return True, []
         try:
             compiled = compile_v2(text, inputs, builtins)
         except ValueError as exc:
@@ -1100,13 +1125,17 @@ def preview_agent_skills(
 
     result: list[tuple[str, str, list[Any]]] = []
     for index, entry in enumerate(_agents(data)):
+        raw_skills = entry.get("skills")
+        if not raw_skills:
+            continue
+        if _has_unfilled_placeholder(
+            entry.get("name"), values
+        ) or _has_unfilled_placeholder(entry.get("display_name"), values):
+            return True, []
         written = _written_name(entry)
         resolved = _resolved_name(entry, values)
         slot = resolved or written or f"agent {index + 1}"
         if filled.get(written) or filled.get(resolved) or filled.get(slot):
-            continue
-        raw_skills = entry.get("skills")
-        if not raw_skills:
             continue
         if PLACEHOLDER_RE.search(slot):
             return True, []

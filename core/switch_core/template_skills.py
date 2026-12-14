@@ -29,8 +29,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from switch_core.db.models import Skill
-from switch_core.db.models import agent_user_skills as agent_skills
+from switch_core.db.models import Skill, agent_user_skills
 from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.skill_store import SkillStore
 from switch_core.official_templates import (
@@ -250,10 +249,10 @@ def official_templates_with_inline_skills() -> tuple[OfficialTemplate, ...]:
     for template in official_templates():
         if is_buddy_template(template.id):
             continue
-        agent_skills = extract_agent_skills_from_yaml(template.content)
+        extracted_skills = extract_agent_skills_from_yaml(template.content)
         if any(
             spec.kind == "inline"
-            for _slot, _name, specs in agent_skills
+            for _slot, _name, specs in extracted_skills
             for spec in specs
         ):
             result.append(template)
@@ -379,25 +378,6 @@ def parse_template_skill_entries(
             "each skill must be a short-name string or a mapping with string name and content.",
         )
     return specs, None
-
-
-def extract_agent_skills_for_preview(
-    document: str,
-    *,
-    inputs: dict[str, Any] | None = None,
-    filled: dict[str, str] | None = None,
-    builtins: dict[str, str] | None = None,
-) -> tuple[bool, list[tuple[str, str, list[TemplateSkillSpec]]]]:
-    """Return ``(waiting_for_inputs, [(planner_slot, agent_name, skill_specs), ...])``
-    delegating to the template planner so preview and run share one naming path."""
-    from switch_core.agent_templates import preview_agent_skills
-
-    return preview_agent_skills(
-        document,
-        filled or {},
-        inputs or {},
-        builtins=builtins or {},
-    )
 
 
 def extract_agent_skills_from_yaml(
@@ -972,9 +952,9 @@ async def undo_created_template_skills(
                 still_attached = (
                     (
                         await session.execute(
-                            select(agent_skills.c.agent_id).where(
-                                agent_skills.c.skill_id == sid,
-                                agent_skills.c.tenant_id == tenant_id,
+                            select(agent_user_skills.c.agent_id).where(
+                                agent_user_skills.c.skill_id == sid,
+                                agent_user_skills.c.tenant_id == tenant_id,
                             )
                         )
                     )

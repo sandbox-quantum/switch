@@ -96,6 +96,7 @@ from switch_core.template_runs import (
     owner_confirmation_problems,
     pending_addressing,
     room_ids_of,
+    undo_template_run,
 )
 from switch_core.template_skills import (
     PreparedTemplateSkills,
@@ -2143,6 +2144,13 @@ async def _provision_as_agent(
         )
         imported_skills.extend(imported)
 
+    async def _undo_skills() -> None:
+        await undo_created_template_skills(
+            protocol.session_factory,
+            tenant_id=tenant_id,
+            created_skill_ids=created_skill_ids,
+        )
+
     if new_agents:
         if management_port() is not None:
             permission = await management_permission()
@@ -2195,10 +2203,8 @@ async def _provision_as_agent(
                 after_create=_attach_skills if prepared_skills is not None else None,
             )
         except BaseException:
-            await undo_created_template_skills(
-                protocol.session_factory,
-                tenant_id=tenant_id,
-                created_skill_ids=created_skill_ids,
+            await undo_template_run(
+                None, (), "the run failed", undo_skills=_undo_skills
             )
             raise
         out: dict[str, Any] = {"created_agents": _created_view(created)}
@@ -2256,10 +2262,8 @@ async def _provision_as_agent(
                 )
             )
         except BaseException:
-            await undo_created_template_skills(
-                protocol.session_factory,
-                tenant_id=tenant_id,
-                created_skill_ids=created_skill_ids,
+            await undo_template_run(
+                None, (), "the run failed", undo_skills=_undo_skills
             )
             raise
         room_made = opening_rooms_as_made(creator, tenant_id, created, room_addressing)
@@ -2294,31 +2298,21 @@ async def _provision_as_agent(
                     tenant_id, created, room_addressing, room_ids_of(result)
                 )
         except asyncio.CancelledError:
-            if creator is not None and created:
-                await creator.undone(created, "the run was cancelled")
-            await undo_created_template_skills(
-                protocol.session_factory,
-                tenant_id=tenant_id,
-                created_skill_ids=created_skill_ids,
+            await undo_template_run(
+                creator, created, "the run was cancelled", undo_skills=_undo_skills
             )
             raise
         except Exception as error:
-            if creator is None or not created:
-                await undo_created_template_skills(
-                    protocol.session_factory,
-                    tenant_id=tenant_id,
-                    created_skill_ids=created_skill_ids,
-                )
+            undone = await undo_template_run(
+                creator,
+                created,
+                f"the rooms could not be created: {error}",
+                undo_skills=_undo_skills,
+            )
+            if undone is None:
                 raise
-            undone = await creator.undone(
-                created, f"the rooms could not be created: {error}"
-            )
-            await undo_created_template_skills(
-                protocol.session_factory,
-                tenant_id=tenant_id,
-                created_skill_ids=created_skill_ids,
-            )
             raise undone from error
+
     if new_agents:
         result["created_agents"] = _created_view(created)
     if imported_skills:

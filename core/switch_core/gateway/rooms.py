@@ -179,6 +179,7 @@ from switch_core.template_runs import (
     one_buddy_per_person,
     opening_rooms_as_made,
     room_ids_of,
+    undo_template_run,
 )
 from switch_core.template_skills import (
     PreparedTemplateSkills,
@@ -1244,6 +1245,13 @@ async def _run_as_person(
             created_skill_ids_out=created_skill_ids,
         )
 
+    async def _undo_skills() -> None:
+        await undo_created_template_skills(
+            protocol.session_factory,
+            tenant_id=tenant_id,
+            created_skill_ids=created_skill_ids,
+        )
+
     try:
         parsed = None
         builtins: dict[str, str] = {}
@@ -1273,10 +1281,8 @@ async def _run_as_person(
                 after_create=_attach_skills if prepared_skills is not None else None,
             )
         except BaseException:
-            await undo_created_template_skills(
-                protocol.session_factory,
-                tenant_id=tenant_id,
-                created_skill_ids=created_skill_ids,
+            await undo_template_run(
+                None, (), "the run failed", undo_skills=_undo_skills
             )
             raise
         room: ProvisionResult | GroupProvisionResult | None = None
@@ -1312,30 +1318,19 @@ async def _run_as_person(
                         room_ids_of(room.model_dump()),
                     )
             except asyncio.CancelledError:
-                if created:
-                    await creator.undone(created, "the run was cancelled")
-                await undo_created_template_skills(
-                    protocol.session_factory,
-                    tenant_id=tenant_id,
-                    created_skill_ids=created_skill_ids,
+                await undo_template_run(
+                    creator, created, "the run was cancelled", undo_skills=_undo_skills
                 )
                 raise
             except Exception as error:
-                if not created:
-                    await undo_created_template_skills(
-                        protocol.session_factory,
-                        tenant_id=tenant_id,
-                        created_skill_ids=created_skill_ids,
-                    )
+                undone = await undo_template_run(
+                    creator,
+                    created,
+                    f"the rooms could not be created: {error}",
+                    undo_skills=_undo_skills,
+                )
+                if undone is None:
                     raise
-                undone = await creator.undone(
-                    created, f"the rooms could not be created: {error}"
-                )
-                await undo_created_template_skills(
-                    protocol.session_factory,
-                    tenant_id=tenant_id,
-                    created_skill_ids=created_skill_ids,
-                )
                 raise undone from error
     except (AgentsNotCreated, RunUndone) as error:
         return _refused_run(error)

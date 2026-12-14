@@ -24,6 +24,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Literal
 
+import anyio
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession, async_sessionmaker
 
@@ -54,6 +55,7 @@ from switch_core.db.models import (
     TemplateInstallResource,
 )
 from switch_core.db.session_scope import tenant_session
+from switch_core.management.errors import ManagementError
 from switch_core.room_service import FIXED_MEMBERSHIP
 from switch_core.telemetry.buddies import BUDDY_KEY, BUDDY_TEMPLATE_ID, PersonsBuddy
 from switch_core.template_skills import TemplateSkillSpec
@@ -855,7 +857,8 @@ class TemplateAgents:
                         room_id, agent_ids=[result["agent_id"]]
                     )
             except asyncio.CancelledError:
-                await self.undone(created, "the run was cancelled")
+                with anyio.CancelScope(shield=True):
+                    await self.undone(created, "the run was cancelled")
                 raise
             except Exception as error:
                 raise await self.undone(
@@ -864,11 +867,20 @@ class TemplateAgents:
         if after_create is not None:
             try:
                 await after_create(created)
-                for agent in created:
+            except asyncio.CancelledError:
+                with anyio.CancelScope(shield=True):
+                    await self.undone(created, "the run was cancelled")
+                raise
+            except Exception as error:
+                raise await self.undone(
+                    created, f"attaching skills failed: {_reason(error)}"
+                ) from error
+            try:
+                for created_agent in created:
                     await self._management.update_managed_agent(
                         tenant_id,
                         owner_id,
-                        agent.agent_id,
+                        created_agent.agent_id,
                         ManagedAgentChanges(
                             provider=None,
                             model=None,
@@ -884,11 +896,12 @@ class TemplateAgents:
                         self._protocol,
                     )
             except asyncio.CancelledError:
-                await self.undone(created, "the run was cancelled")
+                with anyio.CancelScope(shield=True):
+                    await self.undone(created, "the run was cancelled")
                 raise
             except Exception as error:
                 raise await self.undone(
-                    created, f"attaching skills failed: {_reason(error)}"
+                    created, f"starting agents failed: {_reason(error)}"
                 ) from error
         return await self._listening(tenant_id, created)
 
@@ -1066,10 +1079,28 @@ def _bare(message: str, code: str) -> str:
     return message.rstrip(".")
 
 
+async def undo_template_run(
+    creator: TemplateAgents | None,
+    created: Sequence[CreatedAgent],
+    what: str,
+    *,
+    undo_skills: Callable[[], Awaitable[None]] | None = None,
+) -> RunUndone | None:
+    """Undo created agents first, then unused newly created Library skills,
+    shielded against repeated cancellation (including anyio cancel scopes)."""
+    undone: RunUndone | None = None
+    with anyio.CancelScope(shield=True):
+        if creator is not None and created:
+            undone = await creator.undone(created, what)
+        if undo_skills is not None:
+            await undo_skills()
+    return undone
+
+
 def _reason(error: Exception) -> str:
-    if isinstance(error, ServiceError):
+    if isinstance(error, (ServiceError, ManagementError)):
         return error.message.rstrip(".")
-    if isinstance(error, ValueError):
+    if isinstance(error, (AgentManagementRefused, ValueError)):
         return (str(error) or type(error).__name__).rstrip(".")
     logger.warning("Template run step failed: %s", error, exc_info=True)
     return "an unexpected error occurred"
