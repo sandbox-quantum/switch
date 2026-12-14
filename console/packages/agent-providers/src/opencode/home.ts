@@ -1,10 +1,15 @@
-import { mkdir, mkdtemp, writeFile, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { isAbsolute, join, resolve } from 'node:path';
 import { parse, type ParseError } from 'jsonc-parser/lib/esm/main.js';
 import { writeSkillBundle } from '../host/managed-skills';
 import { linkHomeAsset, linkSkills, optionalText } from '../host/provider-home';
-import { applySkillPrecedence, skillFolders } from '../host/skill-precedence';
+import { removeTree } from '../host/replace-file';
+import {
+  applySkillPrecedence,
+  skillFolders,
+  skillPrecedenceContext,
+} from '../host/skill-precedence';
 import type { OpencodeConfigFile, OpencodePermissionRule } from './config';
 import type { OpencodeSkill } from './server';
 
@@ -31,7 +36,8 @@ export async function prepareOpencodeHome(
   cwd: string
 ): Promise<string> {
   // A skill the repository has its own of is left out (`applySkillPrecedence`).
-  const { skills } = await applySkillPrecedence(sessionSkills, skillFolders('opencode', cwd, env));
+  const precedence = await applySkillPrecedence(sessionSkills, skillFolders('opencode', cwd, env));
+  const { skills } = precedence;
   const source = join(env.XDG_CONFIG_HOME || join(env.HOME || homedir(), '.config'), 'opencode');
   let inherited: Record<string, unknown> = {};
   for (const filename of ['config.json', 'opencode.json', 'opencode.jsonc']) {
@@ -129,10 +135,23 @@ export async function prepareOpencodeHome(
         }
       }
     }
+    // What the agent is told about same-name skills, as an instructions file
+    // OpenCode loads with its own: only this home knows where Switch's copies are.
+    const clashes = skillPrecedenceContext(precedence, (name) =>
+      join(configHome, MANAGED_SKILLS_DIRNAME, name, 'SKILL.md')
+    );
+    if (clashes) {
+      const notes = join(target, 'switch-skill-clashes.md');
+      await writeFile(notes, clashes, { mode: 0o600 });
+      settings.instructions = [
+        ...(Array.isArray(settings.instructions) ? settings.instructions : []),
+        notes,
+      ];
+    }
     await writeFile(join(target, 'opencode.json'), JSON.stringify(settings), { mode: 0o600 });
     return configHome;
   } catch (error) {
-    await rm(configHome, { recursive: true, force: true });
+    await removeTree(configHome);
     throw error;
   }
 }

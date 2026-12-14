@@ -3,7 +3,7 @@ import { chmod, lstat, mkdir, readdir, realpath, rm } from 'node:fs/promises';
 import { dirname, isAbsolute, join, posix } from 'node:path';
 import { z } from 'zod';
 import { dirMode, fileMode } from './host-permissions';
-import { writeFileReplacing } from './replace-file';
+import { removeTree, writeFileReplacing } from './replace-file';
 
 export const SKILL_NAME_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 export const RESERVED_SKILL_NAMES = new Set(['switch']);
@@ -90,16 +90,18 @@ export function isSafeSkillFilePath(relPath: string): boolean {
 /** Write one skill (`SKILL.md` plus any validated companion files) into `dir`. */
 export async function writeSkillBundle(dir: string, skill: ManagedSkill): Promise<void> {
   await mkdir(dir, { recursive: true });
-  await writeFileReplacing(join(dir, 'SKILL.md'), skill.content, fileMode(0o644));
+  // Read-only, so an agent whose workspace includes the folder (Antigravity's
+  // `--add-dir`) cannot change Switch's skills without asking.
+  await writeFileReplacing(join(dir, 'SKILL.md'), skill.content, fileMode(0o444));
   if (!skill.files) return;
   for (const [relPath, content] of Object.entries(skill.files)) {
     if (!isSafeSkillFilePath(relPath)) continue;
     const normalized = posix.normalize(relPath);
     const target = join(dir, ...normalized.split('/'));
     await mkdir(dirname(target), { recursive: true });
-    await writeFileReplacing(target, content, fileMode(0o644));
+    await writeFileReplacing(target, content, fileMode(0o444));
     if (process.platform !== 'win32' && isExecutableSkillFile(normalized)) {
-      await chmod(target, fileMode(0o700));
+      await chmod(target, fileMode(0o500));
     }
   }
 }
@@ -141,7 +143,7 @@ async function removeUnder(root: string, parts: readonly string[]): Promise<void
     path = join(path, part);
     if (!(await lstat(path).catch(() => null))?.isDirectory()) return;
   }
-  await rm(join(path, parts.at(-1)!), { recursive: true, force: true });
+  await removeTree(join(path, parts.at(-1)!));
 }
 
 /**
@@ -160,13 +162,13 @@ async function syncSkillsDir(
     if (!SKILL_NAME_RE.test(skill.name) || RESERVED_SKILL_NAMES.has(skill.name)) continue;
     wanted.add(skill.name);
     const dir = join(skillsRoot, skill.name);
-    await rm(dir, { recursive: true, force: true });
+    await removeTree(dir);
     await writeSkillBundle(dir, skill);
     written.push({ skill, dir });
   }
   for (const entry of existing) {
     if (!wanted.has(entry.name)) {
-      await rm(join(skillsRoot, entry.name), { recursive: true, force: true });
+      await removeTree(join(skillsRoot, entry.name));
     }
   }
   return written;

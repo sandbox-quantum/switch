@@ -1,8 +1,8 @@
 import type { ChildProcess } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { rm } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { ProviderUnavailableError } from '../adapter';
+import { removeTree } from '../host/replace-file';
 import { spawnProvider, stopProvider } from '../provider-process';
 import type { OpencodeConfigFile } from './config';
 import { prepareOpencodeHome } from './home';
@@ -144,7 +144,7 @@ export async function stopOpencodeServer(
   server: Pick<OpencodeServerHandle, 'process' | 'configHome'>
 ): Promise<void> {
   await stopOpencodeProcess(server.process);
-  await rm(server.configHome, { recursive: true, force: true });
+  await removeTree(server.configHome);
 }
 
 /** Stops an OpenCode process, forcing it after two seconds, and releases its pipes. */

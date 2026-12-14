@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { rename, rm, writeFile } from 'node:fs/promises';
+import { chmod, lstat, readdir, rename, rm, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 
 /** What Windows answers while another process has the file open. */
@@ -46,4 +47,25 @@ export async function writeFileReplacing(
   } finally {
     await rm(temporary, { force: true });
   }
+}
+
+/**
+ * Removes `path` and everything in it, as `rm` with `recursive` and `force`
+ * does. Switch writes skill files read-only, which Windows refuses to delete,
+ * so there each file is made writable first; a symbolic link is removed, never
+ * followed.
+ */
+export async function removeTree(path: string): Promise<void> {
+  if (process.platform === 'win32') await makeWritable(path);
+  await rm(path, { recursive: true, force: true });
+}
+
+async function makeWritable(path: string): Promise<void> {
+  const found = await lstat(path).catch(() => null);
+  if (!found || found.isSymbolicLink()) return;
+  if (found.isDirectory()) {
+    for (const entry of await readdir(path)) await makeWritable(join(path, entry));
+    return;
+  }
+  await chmod(path, 0o666).catch(() => undefined);
 }

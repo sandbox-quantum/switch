@@ -84,9 +84,13 @@ describe('managed-skills', () => {
       ]) {
         const st = await lstat(join(dir, ...script.split('/')));
         expect(st.mode & 0o100).toBe(0o100);
+        expect(st.mode & 0o222).toBe(0);
       }
       const docStat = await lstat(join(dir, 'references', 'guide.md'));
       expect(docStat.mode & 0o111).toBe(0);
+      // Read-only, so an agent with the folder in its workspace can't change it unasked.
+      expect(docStat.mode & 0o222).toBe(0);
+      expect((await lstat(join(dir, 'SKILL.md'))).mode & 0o222).toBe(0);
     }
   });
 
@@ -253,6 +257,15 @@ describe('managed-skills', () => {
     );
     expect(context).not.toContain('**switch**');
     expect(context).not.toContain('# Steps');
+    // The read-only files are replaced at the next start and removed at the end.
+    await prepareSessionSkillsDir(root, [
+      {
+        name: 'switch-buddy-onboarding',
+        content: '# Again',
+        files: { 'scripts/check.sh': 'echo 2' },
+      },
+    ]);
+    expect(await readFile(skillFile, 'utf8')).toBe('# Again');
     await removeSessionSkillsDir(root);
     await expect(lstat(dir)).rejects.toThrow();
     expect(await prepareSessionSkillsDir(root, [])).toBeNull();

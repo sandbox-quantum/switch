@@ -26,6 +26,7 @@ it('puts a repository skill first, then the Switch skill, then one in the home f
     ['codex', '.codex/skills', '.codex/skills', false],
     ['opencode', '.opencode/skills', '.config/opencode/skills', false],
     ['opencode', '.agents/skills', '.claude/skills', true],
+    ['opencode', '.opencode/skills', '.agents/skills', true],
     ['cursor', '.agents/skills', '.agents/skills', true],
     ['pi', '.pi/skills', '.pi/agent/skills', true],
     ['copilot', '.github/skills', '.copilot/skills', true],
@@ -92,7 +93,7 @@ it('reads a relative or ~ home the way Qwen Code and DeepSeek Harness do', () =>
   ]);
 });
 
-it('tells the agent which skill to use, by the name it knows the Switch skill by', () => {
+it('tells the agent which skill to use, and where Switch’s copy is, without the person’s own paths', () => {
   expect(
     skillPrecedenceContext(
       {
@@ -100,15 +101,15 @@ it('tells the agent which skill to use, by the name it knows the Switch skill by
         repo: [{ name: 'deploy', path: '/repo/.claude/skills/deploy/SKILL.md' }],
         home: [{ name: 'notes', path: '/home/a/.claude/skills/notes/SKILL.md' }],
       },
-      (name) => `switch-skills:${name}`
+      (name) => `/session/skills/${name}/SKILL.md`
     )
   ).toBe(
     [
       '## Skills with the same name',
       '',
       "- This repository has its own skill deploy (`/repo/.claude/skills/deploy/SKILL.md`), so the Switch skill deploy isn't loaded. Use the repository's.",
-      '- Your own skill notes (`/home/a/.claude/skills/notes/SKILL.md`) has the same name as the Switch skill switch-skills:notes. Use the Switch one.',
+      "- You have your own skill named notes, as does Switch. Use Switch's: open `/session/skills/notes/SKILL.md` with your file-read tool, rather than loading notes with a skill tool, which may give you your own.",
     ].join('\n')
   );
-  expect(skillPrecedenceContext({ skills: [], repo: [], home: [] })).toBeNull();
+  expect(skillPrecedenceContext({ skills: [], repo: [], home: [] }, () => '')).toBeNull();
 });

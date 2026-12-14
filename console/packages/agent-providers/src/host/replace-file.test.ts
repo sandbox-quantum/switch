@@ -2,7 +2,7 @@ import { lstat, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, it } from 'vitest';
-import { writeFileReplacing } from './replace-file';
+import { removeTree, writeFileReplacing } from './replace-file';
 
 const roots: string[] = [];
 afterEach(async () => {
@@ -27,5 +27,24 @@ it.skipIf(process.platform === 'win32')(
     expect(await readFile(elsewhere, 'utf8')).toBe('theirs');
     expect(((await lstat(target)).mode & 0o777).toString(8)).toBe('600');
     expect(await readdir(join(root, 'provider-home'))).toEqual(['config.json']);
+  }
+);
+
+it.skipIf(process.platform === 'win32')(
+  'removes a tree of read-only files, making them writable first where Windows needs it',
+  async () => {
+    const root = await mkdtemp(join(tmpdir(), 'replace-file-'));
+    roots.push(root);
+    const tree = join(root, 'skill');
+    await mkdir(join(tree, 'scripts'), { recursive: true });
+    await writeFileReplacing(join(tree, 'scripts', 'run.sh'), 'echo', 0o444);
+    const platform = process.platform;
+    Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
+    try {
+      await removeTree(tree);
+    } finally {
+      Object.defineProperty(process, 'platform', { value: platform, configurable: true });
+    }
+    await expect(lstat(tree)).rejects.toThrow();
   }
 );

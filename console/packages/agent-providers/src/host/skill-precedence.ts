@@ -68,8 +68,11 @@ export function skillFolders(
         repo: [...repo('.opencode', '.claude', '.agents'), join(cwd, '.opencode', 'skill')],
         home: [
           { dir: config, hidden: true },
-          // OpenCode lists Switch's copy in place of one of these.
-          { dir: agents, hidden: true },
+          // OpenCode 1.18 reads these directly and parses every skill file at
+          // once, so either copy of a duplicate name can win
+          // (packages/opencode/src/skill/index.ts: discoverSkills, then
+          // `add` with `concurrency: "unbounded"`).
+          { dir: agents, hidden: false },
           { dir: join(home, '.claude', 'skills'), hidden: false },
         ],
       };
@@ -223,10 +226,16 @@ export async function applySkillPrecedence(
   return result;
 }
 
-/** What the agent is told about the clashes, or null for none. `skillName` is how the agent knows a Switch skill by name. */
+/**
+ * What the agent is told about the clashes, or null for none. `switchSkill`
+ * gives the absolute path of Switch's SKILL.md for a name: a person's
+ * same-name skill can win where the CLI loads skills by name, so the agent is
+ * told to read Switch's file rather than load that name. The person's own
+ * paths are not shown.
+ */
 export function skillPrecedenceContext(
   precedence: SkillPrecedence,
-  skillName: (name: string) => string = (name) => name
+  switchSkill: (name: string) => string
 ): string | null {
   const lines = [
     ...precedence.repo.map(
@@ -234,8 +243,8 @@ export function skillPrecedenceContext(
         `- This repository has its own skill ${name} (\`${path}\`), so the Switch skill ${name} isn't loaded. Use the repository's.`
     ),
     ...precedence.home.map(
-      ({ name, path }) =>
-        `- Your own skill ${name} (\`${path}\`) has the same name as the Switch skill ${skillName(name)}. Use the Switch one.`
+      ({ name }) =>
+        `- You have your own skill named ${name}, as does Switch. Use Switch's: open \`${switchSkill(name)}\` with your file-read tool, rather than loading ${name} with a skill tool, which may give you your own.`
     ),
   ];
   return lines.length ? ['## Skills with the same name', '', ...lines].join('\n') : null;

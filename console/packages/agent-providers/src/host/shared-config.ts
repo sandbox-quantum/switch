@@ -7,7 +7,7 @@ import { sessionSchema } from '@switch-console/shared/session-v1';
 import { z } from 'zod';
 import type { CodexKeyringLogin, HttpMcpServerSpec, ProviderSessionStartInput } from '../adapter';
 import { codexSourceHome, managedCodexSandbox, prepareCodexSessionHome } from '../codex/home';
-import { providerRuntime, withSelfUpdateOff } from '../providers/registry';
+import { providerBinary, providerRuntime, withSelfUpdateOff } from '../providers/registry';
 import { codexKeyringReaderEnvironment } from './agent-env';
 import { agentHasOwnUser } from './host-permissions';
 import {
@@ -232,14 +232,15 @@ export async function prepareSharedConfig(
     // the session, so a resume takes the grants as they are then. A skill the
     // repository has its own of is left out (`applySkillPrecedence`). OpenCode
     // takes its skills through its adapter (`adapterFor`), which applies the
-    // same rule as it writes them; here they are only for what the agent is
-    // told about clashes.
-    const precedence = await applySkillPrecedence(
-      sessionSkills(agentSkills, grantedSkills(services.grants)),
-      skillFolders(provider, input.cwd, input.env),
-      provider === 'opencode' ? () => undefined : undefined
-    );
-    const skills = provider === 'opencode' ? [] : precedence.skills;
+    // same rule as it writes them.
+    const precedence =
+      provider === 'opencode'
+        ? { skills: [], repo: [], home: [] }
+        : await applySkillPrecedence(
+            sessionSkills(agentSkills, grantedSkills(services.grants)),
+            skillFolders(provider, input.cwd, input.env)
+          );
+    const skills = precedence.skills;
     // Every provider's files go under `provider-home`. Only the session root
     // is trusted: a link planted there is replaced before anything is written.
     const providerHome = await realDirectoryUnder(root, ['provider-home']);
@@ -265,21 +266,28 @@ export async function prepareSharedConfig(
       input.env.CODEX_HOME = prepared.home;
     }
     let fallbackSkillsContext: string | null = null;
+    // Where Switch's copy of a skill is, for the clash notes.
+    let switchSkills: string | null = null;
+    if (provider === 'codex') switchSkills = join(input.env.CODEX_HOME!, 'skills');
     if (provider === 'claude') {
       const pluginDir = await prepareClaudeSkillsPlugin(root, config.session.sessionId, skills);
-      if (pluginDir) pluginDirs = [pluginDir];
+      if (pluginDir) {
+        pluginDirs = [pluginDir];
+        switchSkills = join(pluginDir, 'skills');
+      }
     } else if (provider !== 'codex' && provider !== 'opencode') {
       // No skills folder of their own: the files go in one of the session's.
       const runtime = providerRuntime(provider);
       const prepared = await prepareSessionSkillsDir(root, skills, runtime.skillsDirLayout);
       if (prepared) {
         skillsDir = prepared.dir;
+        switchSkills = prepared.dir;
         // One that loads the folder as its own skills needs no index of them.
         const native =
           runtime.nativeSkillsDir === true &&
           ((await runtime.nativeSkillsDirUsable?.(
             input.env,
-            execution.binaryPath ?? provider,
+            providerBinary(provider, execution.binaryPath),
             prepared.dir
           )) ??
             true);
@@ -287,9 +295,11 @@ export async function prepareSharedConfig(
         else fallbackSkillsContext = buildFallbackSkillsContext(prepared.written);
       }
     }
-    const clashes = skillPrecedenceContext(
-      precedence,
-      provider === 'claude' ? (name) => `switch-skills:${name}` : undefined
+    // OpenCode's notes come with its home (`prepareOpencodeHome`), which
+    // knows where it writes Switch's copies.
+    // A home clash always has a copy written, so `switchSkills` is set then.
+    const clashes = skillPrecedenceContext(precedence, (name) =>
+      join(switchSkills ?? '', name, 'SKILL.md')
     );
     input.systemContext = [
       execution.context,

@@ -13,7 +13,7 @@ import {
   writeSkillBundle,
 } from '../host/managed-skills';
 import { linkHomeAsset, linkSkills, optionalText } from '../host/provider-home';
-import { writeFileReplacing } from '../host/replace-file';
+import { removeTree, writeFileReplacing } from '../host/replace-file';
 import type { CodexSandboxMode } from './protocol';
 
 /**
@@ -89,7 +89,7 @@ export async function prepareCodexSessionHome(input: {
     await linkHomeAsset(join(input.sourceHome, name), join(home, name));
   // Earlier builds wrote the Switch skill here; it now arrives as developer
   // instructions, and a leftover copy would only be read again by shell.
-  await rm(join(home, 'skills', 'switch'), { recursive: true, force: true });
+  await removeTree(join(home, 'skills', 'switch'));
   await syncCodexManagedSkills(home, input.sourceHome, input.skills ?? []);
   return { home, keyringLogin };
 }
@@ -117,7 +117,7 @@ async function syncCodexManagedSkills(
       if (Array.isArray(prev)) {
         for (const name of prev) {
           if (typeof name === 'string' && SKILL_NAME_RE.test(name)) {
-            await rm(join(skillsDir, name), { recursive: true, force: true });
+            await removeTree(join(skillsDir, name));
           }
         }
       }
@@ -142,7 +142,7 @@ async function syncCodexManagedSkills(
     const target = join(skillsDir, skill.name);
     // A link to the person's own skill an earlier session left here is
     // removed, never followed.
-    await rm(target, { recursive: true, force: true });
+    await removeTree(target);
     await writeSkillBundle(target, skill);
     installed.push(skill.name);
   }

@@ -95,3 +95,25 @@ it('writes no Switch skill the repository has its own of, and links none of the 
     await rm(root, { recursive: true, force: true });
   }
 });
+
+it('tells the agent where Switch’s copy is when OpenCode may load the person’s own of that name', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'opencode-home-test-'));
+  let prepared: string | null = null;
+  try {
+    await mkdir(join(root, '.agents/skills/qa-clash'), { recursive: true });
+    await writeFile(join(root, '.agents/skills/qa-clash/SKILL.md'), 'Theirs');
+    prepared = await prepareOpencodeHome(
+      buildConfigFile('approval-required', {}, []),
+      [{ name: 'qa-clash', content: 'Switch skill' }],
+      { HOME: root },
+      join(root, 'repo')
+    );
+    const result = JSON.parse(await readFile(join(prepared, 'opencode/opencode.json'), 'utf8'));
+    const notes = await readFile(result.instructions.at(-1), 'utf8');
+    expect(notes).toContain(`open \`${join(prepared, 'managed-skills', 'qa-clash', 'SKILL.md')}\``);
+    expect(notes).not.toContain(join(root, '.agents'));
+  } finally {
+    if (prepared) await rm(prepared, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true });
+  }
+});

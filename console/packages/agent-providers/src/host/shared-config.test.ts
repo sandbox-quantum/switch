@@ -24,7 +24,13 @@ import {
 
 // Whether each CLI's help names the option it would be given (`cliHasFlag`).
 let cliHasTheFlag = true;
-vi.mock('../cli-flag', () => ({ cliHasFlag: async () => cliHasTheFlag }));
+const cliAsked: string[][] = [];
+vi.mock('../cli-flag', () => ({
+  cliHasFlag: async (binaryPath: string, args: string[]) => {
+    cliAsked.push([binaryPath, ...args]);
+    return cliHasTheFlag;
+  },
+}));
 
 const NO_SERVICES = { grants: [], unavailable: null };
 const NO_REDACTIONS = () => {};
@@ -633,6 +639,8 @@ describe('the skills of the agent’s service grants', () => {
       );
       cliHasTheFlag = true;
       expect(olderPi.input.nativeSkillsDir).toBeUndefined();
+      // With no binary of its own, Antigravity's check asks the `agy` its launch runs.
+      expect(cliAsked).toContainEqual(['agy', 'acp', '--help']);
       expect(olderPi.input.systemContext).toContain('Available Switch skills');
       // Without a service endpoint nothing is set up for GitHub.
       expect(claude.input.env.SWITCH_SERVICE_ENDPOINT).toBeUndefined();
@@ -660,6 +668,33 @@ describe('the skills of the agent’s service grants', () => {
       expect(claude.input.systemContext).toContain(
         `This repository has its own skill github (\`${join(root, '.claude', 'skills', 'github', 'SKILL.md')}\`), so the Switch skill github isn't loaded.`
       );
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('point the agent at Switch’s copy where the person has a skill of the same name', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'shared-config-test-'));
+    try {
+      const home = join(root, 'home');
+      await mkdir(join(home, '.claude', 'skills', 'github'), { recursive: true });
+      await writeFile(join(home, '.claude', 'skills', 'github', 'SKILL.md'), '# Mine');
+      const config = await configFor(root, 'claude');
+      config.start.input.env.HOME = home;
+      const claude = await prepareSharedConfig(
+        root,
+        config,
+        runtime,
+        { grants: [GITHUB_GRANT], unavailable: null },
+        null,
+        {},
+        NO_REDACTIONS
+      );
+      const switchCopy = join(claude.input.pluginDirs![0]!, 'skills', 'github', 'SKILL.md');
+      expect(claude.input.systemContext).toContain(
+        `open \`${switchCopy}\` with your file-read tool`
+      );
+      expect(claude.input.systemContext).not.toContain(home);
     } finally {
       await rm(root, { recursive: true, force: true });
     }

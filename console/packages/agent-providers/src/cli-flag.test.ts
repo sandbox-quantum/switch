@@ -1,4 +1,4 @@
-import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, it } from 'vitest';
@@ -27,5 +27,27 @@ it.skipIf(process.platform === 'win32')(
     expect(await cliHasFlag(join(root, 'missing'), ['--help'], '--skill', {})).toBe(false);
     // Asked once per binary, arguments and option.
     expect((await readFile(calls, 'utf8')).trim().split('\n')).toHaveLength(2);
+  }
+);
+
+it.skipIf(process.platform === 'win32')(
+  'asks the CLI each session’s PATH finds, not one name for all',
+  async () => {
+    const root = await mkdtemp(join(tmpdir(), 'cli-flag-'));
+    roots.push(root);
+    for (const [dir, help] of [
+      ['old', '  --model <name>'],
+      ['new', '  --add-dir <dir>'],
+    ] as const) {
+      await mkdir(join(root, dir));
+      await writeFile(join(root, dir, 'probe-cli'), `#!/bin/sh\necho '${help}'\n`);
+      await chmod(join(root, dir, 'probe-cli'), 0o755);
+    }
+    expect(
+      await cliHasFlag('probe-cli', ['--help'], '--add-dir', { PATH: join(root, 'old') })
+    ).toBe(false);
+    expect(
+      await cliHasFlag('probe-cli', ['--help'], '--add-dir', { PATH: join(root, 'new') })
+    ).toBe(true);
   }
 );

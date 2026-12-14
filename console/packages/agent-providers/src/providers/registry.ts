@@ -140,6 +140,11 @@ export interface ProviderRuntime extends ProviderSupport {
     binaryPath: string,
     skillsDir: string
   ): Promise<boolean>;
+  /**
+   * The command a session runs when its agent names no binary: the ACP
+   * hooks' `defaultBinary`, Pi's `pi`. Read through `providerBinary`.
+   */
+  defaultBinary?: string;
   /** See `AcpProviderHooks.skillsDirLayout`. */
   skillsDirLayout?: readonly string[];
   /**
@@ -254,6 +259,7 @@ export function acpProviderRuntime(
     ...(hooks.nativeSkillsDir ? { nativeSkillsDir: true } : {}),
     ...(hooks.nativeSkillsDirUsable ? { nativeSkillsDirUsable: hooks.nativeSkillsDirUsable } : {}),
     ...(hooks.skillsDirLayout ? { skillsDirLayout: hooks.skillsDirLayout } : {}),
+    defaultBinary: hooks.defaultBinary,
     createAdapter: ({ binaryPath, logger }: ProviderRuntimeOptions) =>
       createAcpAdapter(hooks, { binaryPath, logger }),
     checkSignIn: (input: SignInCheckInput) => checkAcpSignIn(hooks, input),
@@ -348,6 +354,7 @@ export const PROVIDER_RUNTIMES: readonly ProviderRuntime[] = [
   {
     ...PI_SUPPORT,
     id: 'pi',
+    defaultBinary: 'pi',
     // `--skill <folder>` (pi/pi-adapter.ts), only for a Pi whose help names
     // it (Pi has had it since 0.50): an older one would not start.
     nativeSkillsDir: true,
@@ -434,6 +441,15 @@ export function providerAgentEnvironment(
   agentStateRoot: string
 ): Record<string, string> {
   return providerRuntime(providerId).agentEnvironment?.(agentStateRoot) ?? {};
+}
+
+/**
+ * The binary a session of `provider` runs: the agent's own, else the
+ * provider's default (what its adapter falls back to: the ACP adapter to its
+ * hooks' `defaultBinary`, Pi's to `pi`). What a check of the CLI must probe.
+ */
+export function providerBinary(provider: string, binaryPath: string | undefined): string {
+  return binaryPath ?? providerRuntime(provider).defaultBinary ?? provider;
 }
 
 export function providerRuntime(id: string): ProviderRuntime {
