@@ -1,0 +1,127 @@
+properties:
+  - id: steering.capability-respected
+    title: Mid-turn messages steer only when the host declares steer capability
+    statement: >
+      A message arriving during an active turn is delivered as `delivery="steered"`
+      only when the host declared `Capability.input == "steer"` and the turn is
+      running without an open approval request, and `delivery="queued"` otherwise;
+      only `user-message` activity items carry a `delivery` value.
+    kind: safety
+    formality: formal
+    spec: steering.qnt::CapabilityRespected
+    levels: [model, code, system]
+    owner: platform
+    status: checked
+  - id: steering.order-preserved
+    title: Steered messages preserve arrival order without duplicates
+    statement: >
+      Steered messages for a turn appear in `TurnView.steered_messages` in exact
+      arrival order and are never duplicated across retries or revision updates.
+    kind: safety
+    formality: formal
+    spec: steering.qnt::OrderPreserved
+    levels: [model, code, system]
+    owner: platform
+    status: checked
+  - id: steering.turn-end-race-no-loss
+    title: A steer racing a turn end is never lost or attached to an ended turn
+    statement: >
+      If a turn ends concurrently with an incoming steer, the message is never
+      silently dropped and never attached to an already-ended turn: it either
+      lands in the turn before it ends or starts/queues a subsequent turn.
+    kind: safety
+    formality: formal
+    spec: steering.qnt::TurnEndRaceNoLoss
+    levels: [model, code, system]
+    owner: platform
+    status: proposed
+    gaps:
+      system: requires driving a real session host through a concurrent turn-end and steer race
+  - id: steering.work-markers-cleared
+    title: Steered work markers clear on every terminal turn outcome
+    statement: >
+      Every steered message carries a work marker while its turn is active and
+      has its marker cleared on every terminal turn outcome (`completed`,
+      `error`, `interrupted`, or orphaned-turn reap after `ORPHANED_TURN_QUIET`).
+    kind: safety
+    formality: formal
+    spec: steering.qnt::WorkMarkersCleared
+    levels: [model, code, system]
+    owner: platform
+    status: checked
+  - id: session.item-revision-monotonic
+    title: Stale or duplicate activity item revisions never regress state
+    statement: >
+      Activity item reports with `revision <= stored_revision` never overwrite
+      stored item state, and out-of-order reports never produce negative elapsed
+      times in `TurnView`.
+    kind: safety
+    formality: formal
+    spec: steering.qnt::ItemRevisionMonotonic
+    levels: [model, code, system]
+    owner: platform
+    status: checked
+  - id: session.turn-ended-terminal
+    title: Ended turns stay terminal and meter at most once
+    statement: >
+      Once a turn enters `TURN_ENDED` (`completed`, `interrupted`, `error`), no
+      non-terminal transition is accepted when terminal fencing is enabled, no
+      new steered message is attached to it, and turn completion is metered at
+      most once.
+    kind: safety
+    formality: formal
+    spec: steering.qnt::TurnEndedTerminal
+    levels: [model, code, system]
+    owner: platform
+    status: proposed
+    gaps:
+      system: terminal turn fencing in report_item is enabled only on a box-cluster deployment, not the ephemeral fast lane
+  - id: session.orphaned-turn-reaped-only-offline
+    title: Orphaned turns are reaped only when offline and past the quiet bound
+    statement: >
+      The orphaned-turn reaper ends a queued or running turn only when its
+      session is offline (no live placement or fresh room heartbeat), has no
+      open approval request, and has been quiet for at least `ORPHANED_TURN_QUIET`
+      (or `ORPHANED_SESSION_QUIET` while another session of the agent is up).
+    kind: safety
+    formality: formal
+    spec: steering.qnt::OrphanedTurnReapedOnlyOffline
+    levels: [model, code, system]
+    owner: platform
+    status: checked
+  - id: session.contract-strict-no-provider-leak
+    title: Session wire contract rejects unknown keys and oversized payloads
+    statement: >
+      Every session v1 wire frame and activity report rejects unknown keys and
+      payloads exceeding `MAX_EVENT_BYTES`, so no provider-native payload is
+      accepted, stored, or rendered.
+    kind: safety
+    formality: semi-formal
+    levels: [code, system]
+    owner: platform
+    status: checked
+  - id: session.approval-authz
+    title: Only actors permitted to address the agent may answer its requests
+    statement: >
+      An answer to an approval or question request is accepted only from a
+      verified actor who may address the agent in the request's room under the
+      agent's addressing policy.
+    kind: safety
+    formality: formal
+    spec: steering.qnt::ApprovalAuthz
+    levels: [model, code, system]
+    owner: platform
+    status: checked
+  - id: session.approval-single-settlement
+    title: An approval or question request settles at most once while unexpired
+    statement: >
+      An open approval or question request transitions to a terminal state
+      (`answered`, `closed`, or `expired`) at most once, only while unexpired
+      (`MAX_APPROVAL_LIFETIME`), and only with an answer matching the asked
+      options or constraints.
+    kind: safety
+    formality: formal
+    spec: steering.qnt::ApprovalSingleSettlement
+    levels: [model, code, system]
+    owner: platform
+    status: checked

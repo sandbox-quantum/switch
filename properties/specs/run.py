@@ -62,6 +62,18 @@ SIGNAL_INVARIANTS = [
     "ReadsEveryRow",
 ]
 
+STEERING_INVARIANTS = [
+    "CapabilityRespected",
+    "OrderPreserved",
+    "TurnEndRaceNoLoss",
+    "WorkMarkersCleared",
+    "ItemRevisionMonotonic",
+    "TurnEndedTerminal",
+    "OrphanedTurnReapedOnlyOffline",
+    "ApprovalAuthz",
+    "ApprovalSingleSettlement",
+]
+
 # Modules in configs.qnt whose every invariant must hold, with those it names,
 # and the ones that take minutes.
 CHECKS = [
@@ -75,6 +87,8 @@ CHECKS = [
     ("lease_eventual", LEASE_TEMPORAL),
     ("hosted_bind_check", BIND_INVARIANTS),
     ("hosted_bind_eventual", BIND_TEMPORAL),
+    ("steering_steer", STEERING_INVARIANTS),
+    ("steering_queue", STEERING_INVARIANTS),
 ]
 DEEP_CHECKS = [
     ("recipients_deep", INVARIANTS),
@@ -124,6 +138,21 @@ MUTANTS = [
     ("mutant_prepare_skips_owner_written", "CodeOnlyForCommittedBox"),
     ("mutant_fail_bind_keeps_pool", "ClaimSettles"),
     ("mutant_deleted_box_never_named", "ClaimSettles"),
+    ("mutant_steer_without_capability", "CapabilityRespected"),
+    ("mutant_steer_with_open_approval", "CapabilityRespected"),
+    ("mutant_duplicate_steer", "OrderPreserved"),
+    ("mutant_reverse_steer_order", "OrderPreserved"),
+    ("mutant_drop_on_turn_end_race", "TurnEndRaceNoLoss"),
+    ("mutant_attach_to_ended_turn", "TurnEndRaceNoLoss"),
+    ("mutant_leak_work_markers", "WorkMarkersCleared"),
+    ("mutant_allow_stale_revision", "ItemRevisionMonotonic"),
+    ("mutant_reopen_ended_turn", "TurnEndedTerminal"),
+    ("mutant_reap_live_session", "OrphanedTurnReapedOnlyOffline"),
+    ("mutant_reap_before_quiet", "OrphanedTurnReapedOnlyOffline"),
+    ("mutant_reap_with_open_approval", "OrphanedTurnReapedOnlyOffline"),
+    ("mutant_skip_approval_authz", "ApprovalAuthz"),
+    ("mutant_double_settle_approval", "ApprovalSingleSettlement"),
+    ("mutant_settle_expired_approval", "ApprovalSingleSettlement"),
 ]
 
 
