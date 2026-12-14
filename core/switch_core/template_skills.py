@@ -228,20 +228,34 @@ def parse_template_skill_entries(
 def extract_agent_skills_from_yaml(
     document: str,
 ) -> list[tuple[str, str, list[TemplateSkillSpec]]]:
-    """Read `(agent_slot, agent_name, skill_specs)` from a template YAML document."""
+    """Read `(agent_slot, agent_name, skill_specs)` from a v1 or v2 template YAML document."""
     try:
         parsed = yaml.safe_load(document)
     except yaml.YAMLError:
         return []
     if not isinstance(parsed, dict):
         return []
-    agents = parsed.get("agents")
-    if not isinstance(agents, dict):
-        return []
+
+    entries: list[tuple[str, dict[str, Any]]] = []
+    resources = parsed.get("resources")
+    if isinstance(resources, dict):
+        for key, entry in resources.items():
+            if isinstance(entry, dict) and entry.get("type") == "agent":
+                entries.append((str(key), entry))
+    else:
+        agents = parsed.get("agents")
+        if isinstance(agents, dict):
+            for slot, entry in agents.items():
+                if isinstance(entry, dict):
+                    entries.append((str(slot), entry))
+        elif isinstance(agents, list):
+            for idx, entry in enumerate(agents):
+                if isinstance(entry, dict):
+                    slot = str(entry.get("name") or f"agent-{idx}")
+                    entries.append((slot, entry))
+
     result: list[tuple[str, str, list[TemplateSkillSpec]]] = []
-    for slot, entry in agents.items():
-        if not isinstance(entry, dict):
-            continue
+    for slot, entry in entries:
         raw_skills = entry.get("skills")
         if not raw_skills:
             continue
@@ -249,7 +263,7 @@ def extract_agent_skills_from_yaml(
         if err or not specs:
             continue
         agent_name = str(entry.get("display_name") or entry.get("name") or slot)
-        result.append((str(slot), agent_name, specs))
+        result.append((slot, agent_name, specs))
     return result
 
 

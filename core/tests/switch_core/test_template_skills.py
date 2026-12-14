@@ -293,6 +293,24 @@ async def test_legacy_inline_and_switch_buddy_remain_compatible(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
     # 1. Legacy inline `{name, content}` parses cleanly in agent_templates
+    # 1. Legacy v1 template with dict agents: and v2 template with resources: both parse
+    v2_doc = """
+version: 2
+resources:
+  helper:
+    type: agent
+    name: v2-helper
+    provider: claude
+    skills:
+      - release-checklist
+      - name: v2-inline
+        content: "# V2\\n"
+"""
+    v2_specs = extract_agent_skills_from_yaml(v2_doc)
+    assert len(v2_specs) == 1
+    assert v2_specs[0][0] == "helper"
+    assert [s.name for s in v2_specs[0][2]] == ["release-checklist", "v2-inline"]
+
     legacy_doc = """
 agents:
   helper:

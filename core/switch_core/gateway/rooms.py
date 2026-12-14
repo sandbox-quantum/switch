@@ -32,6 +32,7 @@ from switch_core.clients.client_lifecycle_service import ClientLifecycleService
 from switch_core.config import SwitchConfig
 from switch_core.content_disposition import UNTRUSTED_FILE_CSP, content_disposition
 from switch_core.db.models import Agent, Room, RoomGroup, User, require_tenant_id
+from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.agent_definition_store import AgentDefinitionStore
 from switch_core.db.stores.agent_store import AgentStore
 from switch_core.db.stores.collaboration_bridge_store import CollaborationBridgeStore
@@ -1050,7 +1051,7 @@ async def run_template_document(
     library_skill_ids_by_slot: dict[str, list[str]] = {}
     new_agent_plans = list(plan.new_agents)
     if not is_buddy_template(template_id):
-        agent_skills = extract_agent_skills_from_yaml(body.template)
+        agent_skills = extract_agent_skills_from_yaml(plan.document or body.template)
         if agent_skills:
             # Close any open read transaction before running Switch Trust checks.
             await session.commit()
@@ -1108,13 +1109,18 @@ async def run_template_document(
             if library_skill_ids_by_slot and isinstance(result, dict):
                 skill_store = SkillStore()
                 attached_agent_ids: list[str] = []
-                async with protocol.session_factory() as attach_session:
+                async with tenant_session(
+                    protocol.session_factory, require_tenant_id()
+                ) as attach_session:
                     for created in result.get("created_agents") or []:
                         slot = created.get("slot")
+                        name = created.get("name")
                         aid = created.get("agent_id")
-                        if not slot or not aid:
+                        if not aid:
                             continue
-                        sids = library_skill_ids_by_slot.get(slot)
+                        sids = (
+                            library_skill_ids_by_slot.get(slot) if slot else None
+                        ) or (library_skill_ids_by_slot.get(name) if name else None)
                         if not sids:
                             continue
                         for sid in sids:
