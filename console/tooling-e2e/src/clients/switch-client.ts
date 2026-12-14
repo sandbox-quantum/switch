@@ -2565,7 +2565,10 @@ export class SwitchClient {
   async setServiceGrant(
     agentId: string,
     service: string,
-    body: { access?: string } = { access: 'read' }
+    body: { access?: string; resources: Record<string, unknown> } = {
+      access: 'read',
+      resources: {},
+    }
   ): Promise<void> {
     await this.gateway<unknown>(
       'PUT',

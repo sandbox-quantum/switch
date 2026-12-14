@@ -291,7 +291,7 @@ export const sessionSteeringAndApprovals: FastScenario = {
     ).toBe(true);
 
     // Non-owner workspace member cannot answer an owner-only agent's approval.
-    const bystander = await fixtures.account('appr-bystander');
+    const bystander = await fixtures.account('byst');
     const [unauthStatus] = await statusOf(() =>
       bystander.client.answerApproval(agent.id, sessionId, requestId, 'yes')
     );

@@ -431,7 +431,7 @@ def _build_mcp_tools() -> dict[str, Any]:
     tools = [
         {
             "name": name,
-            "description": op.description,
+            "description": inspect.cleandoc(op.description),
             "parameters": op.input_schema,
         }
         for name, op in sorted(declared_operations().items())
