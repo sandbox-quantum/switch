@@ -7355,9 +7355,10 @@ version of their own to them without also giving them a release of their own.
   one refusal as the service being turned off, which agy meets with the model
   list built into it, as agy 1.5.29 did. Every other call goes to Google
   unchanged, so an account that may use the project keeps Google's live list.
-  A Vertex AI login given or rechecked lists agy's models to make sure, and a
-  session agy offers no models says why, and what to grant, instead of asking
-  for a model agy does not know.
+  A Vertex AI login given or rechecked lists agy's models to make sure, and
+  says when agy is on its built-in list and what to grant for the live one;
+  a Vertex AI session agy offers no models says why, and what to grant,
+  instead of asking for a model agy does not know.
 - **A refused connection is shown where you are looking.** When the server
   turns down the details in Connect a messaging app, the dialog scrolls to
   its reason. On a long form the reason sat below the last field, so pressing
@@ -10705,8 +10706,9 @@ tags; see RELEASING.md.
   (`serviceusage.services.use`), leaving agy no models. The agent host now
   answers that one refusal as the service being turned off, so agy uses the
   model list built into it, as agy 1.5.29 did; every other call goes to Google
-  unchanged. Checking a Vertex AI login lists agy's models, and a session agy
-  offers no models says why.
+  unchanged. Checking a Vertex AI login lists agy's models and says when agy
+  is on its built-in list, and a Vertex AI session agy offers no models says
+  why.
 - **Each Qwen Code agent keeps its saved memory to itself.** Qwen Code keeps
   the memory it saves once per machine, so every Qwen agent on a machine read
   what the others had saved. Each agent's sessions now keep it in

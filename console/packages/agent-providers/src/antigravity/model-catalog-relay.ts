@@ -7,6 +7,7 @@ import {
 } from 'node:http';
 import { request as httpsRequest } from 'node:https';
 import type { AddressInfo } from 'node:net';
+import { pipeline } from 'node:stream/promises';
 import { z } from 'zod';
 
 /**
@@ -97,6 +98,18 @@ async function readAll(stream: IncomingMessage): Promise<Buffer> {
   return Buffer.concat(chunks);
 }
 
+/**
+ * Where a call agy made to the relay goes: its path and query on `upstream`,
+ * never another host, whatever form agy's request target takes.
+ */
+function upstreamTarget(upstream: string, requestTarget: string): URL {
+  const asked = new URL(requestTarget, 'http://relay.invalid');
+  const target = new URL(upstream);
+  target.pathname = asked.pathname;
+  target.search = asked.search;
+  return target;
+}
+
 export interface ModelCatalogRelay {
   /** The address agy is sent to instead of `upstream`. */
   url: string;
@@ -116,14 +129,21 @@ export interface ModelCatalogRelay {
  * answers only that refusal of the catalog as "turned off", so agy runs on its
  * built-in catalog, as agy 1.5.29 always did. An account that may use the
  * project keeps the live catalog and Business AI Code's admin controls.
- * `onRefused` is called the first time it answers so.
+ *
+ * It adds no timeout of its own: a call takes as long as it would going to
+ * Google directly, under agy's own limits. Either side ending a call early
+ * ends the other side too, so agy never waits on an answer that cannot come.
+ * `onRefused` is called the first time it answers a refusal as "turned off";
+ * `onError` for a failure of the relay itself after it started.
  */
 export async function startModelCatalogRelay(options: {
   upstream: string;
   onRefused: () => void;
+  onError: (error: Error) => void;
 }): Promise<ModelCatalogRelay> {
   let refused = false;
   const fail = (outgoing: ServerResponse, error: Error) => {
+    if (outgoing.destroyed || outgoing.writableEnded) return;
     if (outgoing.headersSent) {
       outgoing.destroy(error);
       return;
@@ -139,21 +159,29 @@ export async function startModelCatalogRelay(options: {
     );
   };
   const relay = (incoming: IncomingMessage, outgoing: ServerResponse) => {
-    const target = new URL(incoming.url ?? '/', options.upstream);
+    const target = upstreamTarget(options.upstream, incoming.url ?? '/');
     const catalog = target.pathname.endsWith(':fetchDefaultConfig');
     const headers = forwardable(incoming.headers);
     // A refusal is read before it is answered, so it must come back unencoded.
+    // One that comes back encoded anyway is not read, and goes to agy as sent.
     if (catalog) delete headers['accept-encoding'];
     const send = target.protocol === 'https:' ? httpsRequest : httpRequest;
-    const upstream = send(target, { method: incoming.method, headers }, (answer) => {
+    const upstream = send(target, { method: incoming.method, headers });
+    outgoing.on('close', () => {
+      if (!outgoing.writableFinished) upstream.destroy();
+    });
+    upstream.on('error', (error) => fail(outgoing, error));
+    upstream.on('response', (answer) => {
       const status = answer.statusCode ?? 502;
       if (!catalog || status !== 403) {
         outgoing.writeHead(status, forwardable(answer.headers));
-        answer.pipe(outgoing);
+        // A cut on either side destroys the other, which is how agy learns of it.
+        pipeline(answer, outgoing).catch(() => {});
         return;
       }
       readAll(answer).then(
         (body) => {
+          if (outgoing.destroyed) return;
           if (!refusedUseOfProject(body)) {
             outgoing.writeHead(status, forwardable(answer.headers));
             outgoing.end(body);
@@ -169,8 +197,8 @@ export async function startModelCatalogRelay(options: {
         (error: Error) => fail(outgoing, error)
       );
     });
-    upstream.on('error', (error) => fail(outgoing, error));
-    incoming.pipe(upstream);
+    // An upload agy abandons destroys the call to Google, which `fail` then answers.
+    pipeline(incoming, upstream).catch(() => {});
   };
   const server = createServer(relay);
   await new Promise<void>((resolve, reject) => {
@@ -180,13 +208,15 @@ export async function startModelCatalogRelay(options: {
       resolve();
     });
   });
+  server.on('error', options.onError);
   const { port } = server.address() as AddressInfo;
+  let closed: Promise<void> | undefined;
   return {
     url: `http://127.0.0.1:${port}`,
     close: () =>
-      new Promise<void>((resolve, reject) => {
+      (closed ??= new Promise<void>((resolve, reject) => {
         server.close((error) => (error ? reject(error) : resolve()));
         server.closeAllConnections();
-      }),
+      })),
   };
 }

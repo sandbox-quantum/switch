@@ -5,6 +5,7 @@ import { FakeAppServer } from '../codex/fake-app-server';
 import type { ProviderRuntimeEvent } from '../events';
 import * as providerProcess from '../provider-process';
 import { loginWontHelp, readiness } from '../readiness';
+import * as catalogRelay from './model-catalog-relay';
 
 vi.mock('node:fs/promises', async (original) => ({
   ...(await original<typeof fs>()),
@@ -67,6 +68,7 @@ vi.mock('node:child_process', () => ({
     server.replyAlways('session/resume', () => ({}));
     server.replyAlways('session/set_mode', () => ({}));
     server.replyAlways('session/set_config_option', () => ({}));
+    server.replyAlways('session/set_model', () => ({}));
     servers.push(server);
     return server;
   },
@@ -843,13 +845,13 @@ it('auto-approves calls to any MCP server the session registered, not only Switc
   expect(events.filter((e) => e.type === 'request.opened')).toHaveLength(0);
 });
 
-it('fails a session agy offered no models, saying why, rather than ask for a model agy does not know', async () => {
+it('fails a Vertex AI session agy offered no models, saying why, rather than ask for a model agy does not know', async () => {
   acp.noModels = true;
   const start = createAntigravityAdapter().startSession({
     sessionId: 'no-models',
     cwd: '/work',
     runtimeMode: 'approval-required',
-    env: {},
+    env: { AGY_ADC_AUTH: 'true', GOOGLE_CLOUD_PROJECT: 'p' },
     mcpServers: {},
     connectorMcpServers: [],
     model: { id: 'gemini-4-carbon-medium' },
@@ -863,18 +865,40 @@ it('fails a session agy offered no models, saying why, rather than ask for a mod
   );
 });
 
+it('asks for the model as before when agy signed in any other way offered no models', async () => {
+  acp.noModels = true;
+  const adapter = createAntigravityAdapter();
+  await adapter.startSession({
+    sessionId: 'google-sign-in',
+    cwd: '/work',
+    runtimeMode: 'approval-required',
+    env: {},
+    mcpServers: {},
+    connectorMcpServers: [],
+    model: { id: 'gemini-4-carbon-medium' },
+  });
+  expect(servers.at(-1)!.received.find((m) => m.method === 'session/set_model')?.params).toEqual({
+    sessionId: 'native',
+    modelId: 'gemini-4-carbon-medium',
+  });
+});
+
 it('starts a session agy offered no models when no model was asked for', async () => {
   acp.noModels = true;
   const { adapter } = await setup(false, false);
   expect(await adapter.listModels('s')).toEqual([]);
 });
 
-it('explains agy’s own words for a missing model list', () => {
-  for (const said of [
-    'Failed to send user message: fetching BAIC default config: PERMISSION_DENIED (code 403)',
-    'Error: timed out waiting for available models',
-  ])
-    expect(antigravityAcp.explainFailure!(said)).toBe(ANTIGRAVITY_VERTEX_NO_MODELS);
+it('explains agy’s own words for a model list Google refused', () => {
+  expect(
+    antigravityAcp.explainFailure!(
+      'Failed to send user message: fetching BAIC default config: PERMISSION_DENIED (code 403)'
+    )
+  ).toBe(ANTIGRAVITY_VERTEX_NO_MODELS);
+  // agy says this for any sign-in that could not list models, so it is not taken for Vertex AI.
+  expect(
+    antigravityAcp.explainFailure!('Error: timed out waiting for available models')
+  ).toBeUndefined();
   expect(antigravityAcp.explainFailure!('Quota exceeded')).toBeUndefined();
 });
 
@@ -905,6 +929,43 @@ describe('trying a Vertex AI login', () => {
           BAICODE_MANAGEMENT_ENDPOINT_URL: expect.stringMatching(/^http:\/\/127\.0\.0\.1:\d+$/),
         }),
       })
+    );
+  });
+
+  it('says agy runs on its built-in model list when Google refused the live one', async () => {
+    let reportRefusal = () => {};
+    const close = vi.fn(async () => {});
+    vi.spyOn(catalogRelay, 'startModelCatalogRelay').mockImplementation(async (options) => {
+      reportRefusal = options.onRefused;
+      return { url: 'http://127.0.0.1:1', close };
+    });
+    vi.spyOn(providerProcess, 'execProvider').mockImplementation(async () => {
+      reportRefusal();
+      return { stdout: 'gemini-4-carbon-medium\tGemini 4 Carbon (Medium)\n', stderr: '' };
+    });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const { message, status } = (await antigravityAcp.verifySignIn!(check(vertex)))!;
+    expect(status).toBe('authenticated');
+    expect(message).toContain('with 1 model.');
+    expect(message).toContain('agy uses the one built into it');
+    expect(message).toContain('roles/serviceusage.serviceUsageConsumer');
+    expect(warn).not.toHaveBeenCalled();
+    expect(close).toHaveBeenCalledOnce();
+  });
+
+  it('keeps its answer when the relay fails to close', async () => {
+    vi.spyOn(catalogRelay, 'startModelCatalogRelay').mockResolvedValue({
+      url: 'http://127.0.0.1:1',
+      close: async () => {
+        throw new Error('close failed');
+      },
+    });
+    vi.spyOn(providerProcess, 'execProvider').mockResolvedValue({
+      stdout: 'gemini-4-carbon-medium\tGemini 4 Carbon (Medium)\n',
+      stderr: '',
+    });
+    expect(await antigravityAcp.verifySignIn!(check(vertex))).toEqual(
+      readiness('authenticated', 'Signed in to Antigravity through Vertex AI, with 1 model.')
     );
   });
 

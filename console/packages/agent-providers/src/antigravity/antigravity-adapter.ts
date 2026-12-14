@@ -21,6 +21,8 @@ import {
   antigravityProfile,
   antigravitySignedIn,
   isLegacyAntigravityRuntime,
+  launchAntigravity,
+  loggedModelCatalogReports,
   signsInWithAdc,
 } from './runtime';
 
@@ -71,9 +73,12 @@ async function agySignedIn(
 export const ANTIGRAVITY_VERTEX_NO_MODELS =
   'Signed in through Vertex AI, agy 1.5.30 and later ask Google for their model list first. If agy still has none, give the account roles/serviceusage.serviceUsageConsumer on the Vertex project as well as roles/aiplatform.user.';
 
-/** What agy says when it has no model list, and Switch's own words for a session that got none. */
-const NO_MODELS =
-  /offered no models for this session|timed out waiting for available models|fetching BAIC default config/i;
+/** What agy says when Google refused its model list, and Switch's own words for a session that got none. */
+const NO_MODELS = /offered no models for this session|fetching BAIC default config/i;
+
+/** What the sign-in check adds when agy runs on its built-in model list. */
+const BUILT_IN_MODELS =
+  'Google refused the live model list, so agy uses the one built into it; give the account roles/serviceusage.serviceUsageConsumer on the Vertex project for the live list and its admin controls.';
 
 /**
  * Lists agy's models with the Vertex AI login the check found, through the
@@ -85,7 +90,13 @@ export async function verifyAntigravitySignIn(
   input: SignInCheckInput
 ): Promise<ProviderReadiness | null> {
   if (isLegacyAntigravityRuntime(input.binaryPath) || !signsInWithAdc(input.env)) return null;
-  const { cleanup, env } = await antigravityLaunch(input);
+  let builtIn = false;
+  const { cleanup, env } = await launchAntigravity(input, {
+    ...loggedModelCatalogReports(input.env),
+    refused: () => {
+      builtIn = true;
+    },
+  });
   try {
     const { stdout } = await execProvider(input.binaryPath, ['models'], {
       cwd: input.cwd,
@@ -97,7 +108,7 @@ export async function verifyAntigravitySignIn(
     return models.length
       ? readiness(
           'authenticated',
-          `Signed in to Antigravity through Vertex AI, with ${models.length} models.`
+          `Signed in to Antigravity through Vertex AI, with ${models.length} ${models.length === 1 ? 'model' : 'models'}.${builtIn ? ` ${BUILT_IN_MODELS}` : ''}`
         )
       : loginWontHelp(
           readiness('unknown', `agy listed no models. ${ANTIGRAVITY_VERTEX_NO_MODELS}`)
@@ -113,7 +124,11 @@ export async function verifyAntigravitySignIn(
       )
     );
   } finally {
-    await cleanup?.();
+    try {
+      await cleanup?.();
+    } catch {
+      // The check's answer stands; a relay that failed to close must not replace it.
+    }
   }
 }
 
@@ -139,7 +154,11 @@ export const antigravityAcp: AcpProviderHooks = {
   // all is new enough. The retired `antigravity-acp` is not known to steer,
   // so its sessions queue.
   steersRunningTurn: (binaryPath) => !isLegacyAntigravityRuntime(binaryPath),
-  listsItsModels: (binaryPath) => !isLegacyAntigravityRuntime(binaryPath),
+  // Signed in through Vertex AI, agy names its models in every session (the
+  // live list or the one built into it), and names none only when it has no
+  // list to run from. That is not known to hold for its other sign-ins.
+  listsItsModels: (binaryPath, env) =>
+    !isLegacyAntigravityRuntime(binaryPath) && signsInWithAdc(env),
   explainFailure: (message) => (NO_MODELS.test(message) ? ANTIGRAVITY_VERTEX_NO_MODELS : undefined),
   launch: antigravityLaunch,
   loginCommand: AGY_LOGIN,

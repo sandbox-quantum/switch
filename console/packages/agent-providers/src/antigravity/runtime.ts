@@ -80,18 +80,46 @@ export async function antigravitySignedIn(profile: string): Promise<boolean> {
  * Vertex AI login has it do: `AGY_ADC_AUTH`, read as Go reads a boolean.
  */
 export function signsInWithAdc(env: Record<string, string>): boolean {
-  return /^(1|t|true)$/i.test(env.AGY_ADC_AUTH ?? '');
+  return /^(1|t|T|true|TRUE|True)$/.test(env.AGY_ADC_AUTH ?? '');
+}
+
+/** What a Vertex AI session's model catalog relay reports as it runs. */
+export interface ModelCatalogReports {
+  /** Google refused agy's live model catalog, so agy uses the one built into it. */
+  refused(): void;
+  /** The relay itself failed after it started. */
+  failed(error: Error): void;
+}
+
+/** Model catalog reports written to the host's log. */
+export function loggedModelCatalogReports(env: Record<string, string>): ModelCatalogReports {
+  const project = env.GOOGLE_CLOUD_PROJECT;
+  return {
+    refused: () =>
+      console.warn(
+        `Google refused Antigravity's model catalog request${project ? ` for Vertex AI project ${project}` : ''}: the account may not use the project (serviceusage.services.use, which roles/serviceusage.serviceUsageConsumer grants). Antigravity uses the model list built into agy.`
+      ),
+    failed: (error) => console.error(`Antigravity's model catalog relay failed: ${error.message}`),
+  };
 }
 
 /**
  * How Antigravity runs. Google's `agy` serves ACP as `agy acp`, with the
  * user's own profile and sign-in; signed in through Vertex AI, its model
  * catalog calls go through a relay (`startModelCatalogRelay`) that lives as
- * long as the process. A legacy `antigravity-acp` runs in its own profile
- * directory, set up for OAuth on first use, and is killed when it prints a
- * sign-in link instead of answering.
+ * long as the process and reports to the host's log. A legacy
+ * `antigravity-acp` runs in its own profile directory, set up for OAuth on
+ * first use, and is killed when it prints a sign-in link instead of answering.
  */
-export async function antigravityLaunch(input: AcpLaunchInput): Promise<AcpLaunch> {
+export function antigravityLaunch(input: AcpLaunchInput): Promise<AcpLaunch> {
+  return launchAntigravity(input, loggedModelCatalogReports(input.env));
+}
+
+/** `antigravityLaunch`, with the model catalog relay reporting to `reports`. */
+export async function launchAntigravity(
+  input: AcpLaunchInput,
+  reports: ModelCatalogReports
+): Promise<AcpLaunch> {
   if (isAntigravityIdeLauncher(input.binaryPath))
     throw new Error(
       'The selected executable is the Antigravity IDE launcher, which does not serve ACP. Install Google’s agy CLI and select it in provider setup.'
@@ -100,13 +128,10 @@ export async function antigravityLaunch(input: AcpLaunchInput): Promise<AcpLaunc
     const env = { ...input.env, BROWSER: 'false' };
     if (!signsInWithAdc(input.env) || BAIC_URL_VARIABLES.some((name) => input.env[name]))
       return { command: input.binaryPath, args: ['acp'], env };
-    const project = input.env.GOOGLE_CLOUD_PROJECT;
     const relay = await startModelCatalogRelay({
       upstream: BAIC_MANAGEMENT_URL,
-      onRefused: () =>
-        console.warn(
-          `Google refused Antigravity's model catalog request${project ? ` for Vertex AI project ${project}` : ''}: the account may not use the project (serviceusage.services.use, which roles/serviceusage.serviceUsageConsumer grants). Antigravity uses the model list built into agy.`
-        ),
+      onRefused: reports.refused,
+      onError: reports.failed,
     });
     return {
       command: input.binaryPath,

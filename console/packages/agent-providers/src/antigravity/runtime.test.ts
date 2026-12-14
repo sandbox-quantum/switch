@@ -1,12 +1,13 @@
 import { mkdtemp, readFile, rm, writeFile, mkdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, expect, it } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
 import {
   antigravityLaunch,
   antigravityProfile,
   antigravitySignedIn,
   isLegacyAntigravityRuntime,
+  loggedModelCatalogReports,
   signsInWithAdc,
 } from './runtime';
 
@@ -82,10 +83,24 @@ it('gives no relay to agy signed in any other way, to one pointed elsewhere on p
   expect(legacy.cleanup).toBeUndefined();
 });
 
+it('logs what the relay reports: a refused catalog as a warning naming the project, its own failure as an error', () => {
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+  const reports = loggedModelCatalogReports({ GOOGLE_CLOUD_PROJECT: 'p' });
+  reports.refused();
+  expect(warn).toHaveBeenCalledWith(expect.stringContaining('for Vertex AI project p'));
+  expect(warn).toHaveBeenCalledWith(
+    expect.stringContaining('roles/serviceusage.serviceUsageConsumer')
+  );
+  reports.failed(new Error('accept EMFILE'));
+  expect(error).toHaveBeenCalledWith("Antigravity's model catalog relay failed: accept EMFILE");
+  vi.restoreAllMocks();
+});
+
 it('reads AGY_ADC_AUTH as agy does', () => {
-  for (const value of ['true', 'TRUE', 'True', '1', 't'])
+  for (const value of ['true', 'TRUE', 'True', '1', 't', 'T'])
     expect(signsInWithAdc({ AGY_ADC_AUTH: value })).toBe(true);
-  for (const value of ['', 'false', '0', 'yes'])
+  for (const value of ['', 'false', '0', 'yes', 'tRUE'])
     expect(signsInWithAdc({ AGY_ADC_AUTH: value })).toBe(false);
   expect(signsInWithAdc({})).toBe(false);
 });

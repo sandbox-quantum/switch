@@ -134,12 +134,13 @@ export interface AcpProviderHooks {
    */
   steersRunningTurn?(binaryPath: string): boolean;
   /**
-   * Whether every session of the executable at `binaryPath` says which models
-   * it offers, so one that offers none cannot run the model it was started
-   * with: the session then fails saying so, and `explainFailure` can say why,
-   * instead of asking the agent for a model it does not know.
+   * Whether every session of the executable at `binaryPath`, run with `env`,
+   * says which models it offers, so one that offers none cannot run the model
+   * it was started with: the session then fails saying so, and
+   * `explainFailure` can say why, instead of asking the agent for a model it
+   * does not know.
    */
-  listsItsModels?(binaryPath: string): boolean;
+  listsItsModels?(binaryPath: string, env: Record<string, string>): boolean;
   /** The command, arguments and environment to run the agent with. May prepare the host first. */
   launch(input: AcpLaunchInput): Promise<AcpLaunch> | AcpLaunch;
   /**
