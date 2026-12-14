@@ -819,6 +819,8 @@ class MattermostAdapter(PlatformAdapter):
     def __init__(self, *, config: MattermostConnectionConfig) -> None:
         super().__init__()
         self._config = config
+        self._tenant_id: str | None = None
+        self._bridge_id: str | None = None
 
         self._admin_driver: Driver | None = None
         self._team_id: str = ""
@@ -989,10 +991,36 @@ class MattermostAdapter(PlatformAdapter):
         self._admin_bot_token_id = None
         await asyncio.gather(*(self._revoke_token(t) for t in token_ids))
 
+    def set_tenant_id(self, tenant_id: str) -> None:
+        self._tenant_id = tenant_id
+
+    def set_bridge_id(self, bridge_id: str) -> None:
+        self._bridge_id = bridge_id
+
+    def _token_scope(self) -> str:
+        parts: list[str] = []
+        if self._tenant_id:
+            parts.append(f"tenant={self._tenant_id}")
+        if self._bridge_id:
+            parts.append(f"bridge={self._bridge_id}")
+        return " ".join(parts) if parts else f"team={self._config.team_name}"
+
+    def _admin_bot_token_description(self) -> str:
+        return f"Switch admin bot token ({self._token_scope()})"
+
+    def _agent_bot_token_description(self) -> str:
+        return f"Switch bridge token ({self._token_scope()})"
+
     async def _revoke_token(self, token_id: str) -> None:
         try:
             await self._mm_api("post", "/users/tokens/revoke", {"token_id": token_id})
-        except Exception:
+        except Exception as exc:
+            if (
+                self.classify_error(exc) == "not_found"
+                or "already revoked" in str(exc).lower()
+            ):
+                logger.debug("Mattermost token %s was already revoked", token_id)
+                return
             logger.exception(
                 "Failed to revoke Mattermost token %s; it stays valid until an "
                 "admin revokes it",
@@ -1000,13 +1028,15 @@ class MattermostAdapter(PlatformAdapter):
             )
 
     async def _revoke_other_switch_tokens(
-        self, bot_id: str, description_prefix: str, keep: str
+        self, bot_id: str, description: str, keep: str
     ) -> None:
-        """Revoke the Switch tokens on `bot_id` other than `keep`.
+        """Revoke the Switch tokens on `bot_id` with `description` other than `keep`.
 
-        Earlier runs leave theirs behind: a crash skips stop(), and a process
-        taking the bridge over never knew the previous holder's ids. Only the
-        bridge holder mints tokens, so none of them is in use."""
+        Earlier runs of this same bridge leave theirs behind: a crash skips
+        stop(), and a process taking the bridge over never knew the previous
+        holder's ids. Matching the exact scoped description leaves tokens
+        minted by other Switch workspaces or deployments on the same
+        Mattermost server untouched."""
         stale: list[str] = []
         try:
             page = 0
@@ -1020,7 +1050,7 @@ class MattermostAdapter(PlatformAdapter):
                     str(token["id"])
                     for token in tokens
                     if token["id"] != keep
-                    and str(token.get("description", "")).startswith(description_prefix)
+                    and str(token.get("description", "")) == description
                 )
                 if len(tokens) < _TOKEN_PAGE_SIZE:
                     break
@@ -4111,11 +4141,12 @@ class MattermostAdapter(PlatformAdapter):
             logger.info("Found Mattermost bot identity %s (quiet)", agent_name)
             return
 
+        token_description = self._agent_bot_token_description()
         try:
             token_resp = await self._mm_api(
                 "post",
                 f"/users/{bot_id}/tokens",
-                {"description": f"Switch bridge token for {agent_name}"},
+                {"description": token_description},
             )
             token: str = str(token_resp["token"])
             token_id = str(token_resp["id"])
@@ -4123,7 +4154,7 @@ class MattermostAdapter(PlatformAdapter):
             logger.exception("Failed to create token for bot %s: %s", agent_name, e)
             return
         await self._revoke_other_switch_tokens(
-            bot_id, "Switch bridge token for ", keep=token_id
+            bot_id, token_description, keep=token_id
         )
 
         self._agent_bots[agent_name] = {
@@ -4381,11 +4412,12 @@ class MattermostAdapter(PlatformAdapter):
             self._admin_bot_id = bot_id
             self._bridge_bot_ids.add(bot_id)
             return
+        token_description = self._admin_bot_token_description()
         try:
             token_resp = await self._mm_api(
                 "post",
                 f"/users/{bot_id}/tokens",
-                {"description": "Switch admin bot token"},
+                {"description": token_description},
             )
             token = str(token_resp["token"])
             self._admin_bot_token_id = str(token_resp["id"])
@@ -4393,7 +4425,7 @@ class MattermostAdapter(PlatformAdapter):
             logger.exception("Failed to create token for Switch Admin bot")
             return
         await self._revoke_other_switch_tokens(
-            bot_id, "Switch admin bot token", keep=self._admin_bot_token_id
+            bot_id, token_description, keep=self._admin_bot_token_id
         )
 
         self._admin_bot_id = bot_id

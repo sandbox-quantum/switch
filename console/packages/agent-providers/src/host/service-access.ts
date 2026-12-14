@@ -1,4 +1,4 @@
-import { agentFetch, RelayNotProvenError } from '@sandboxaq/switch-agent-runtime';
+import { agentFetch, isRelayToken, RelayNotProvenError } from '@sandboxaq/switch-agent-runtime';
 import { z } from 'zod';
 import { validServiceToken } from './service-github';
 
@@ -171,7 +171,19 @@ export async function readServiceGrants(
     switchEndpoint.endpoint.replace(/\/$/, '') +
     `/agents/${encodeURIComponent(switchEndpoint.agentId)}/service-grants`;
   if ((noGrantsRoute.get(url) ?? 0) > Date.now()) return [];
-  const origin = new URL(switchEndpoint.endpoint).origin;
+  let origin: string;
+  try {
+    const parsed = new URL(switchEndpoint.endpoint);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') throw new Error('bad scheme');
+    origin = parsed.origin;
+  } catch {
+    throw new Error(
+      `This agent's service grants were not read: invalid Switch endpoint URL (${cleanText(switchEndpoint.endpoint, REASON_MAX_CHARS)}).`
+    );
+  }
+  const target = isRelayToken(switchEndpoint.token)
+    ? `the agent controller's relay at ${origin}`
+    : `the Switch server at ${origin}`;
   let response: Response;
   try {
     response = await agentFetch(
@@ -187,7 +199,7 @@ export async function readServiceGrants(
     if (error instanceof RelayNotProvenError)
       throw new Error(`This agent's service grants were not read: ${error.message}`);
     throw new Error(
-      `Couldn't reach the Switch server at ${origin} to read this agent's service grants (${networkDetail(error)}).`
+      `Couldn't reach ${target} to read this agent's service grants (${networkDetail(error)}).`
     );
   }
   if (response.status === 404) {
@@ -295,7 +307,7 @@ async function grantsBodyReason(
     }
   } else {
     const trimmed = text.trim();
-    if (trimmed && trimmed.length <= 200 && !trimmed.startsWith('<')) message = trimmed;
+    if (trimmed && !trimmed.startsWith('<')) message = trimmed;
   }
   const cleanedCode = code === null ? null : cleanCode(code);
   const cleanedMessage = message === null ? null : cleanText(message, REASON_MAX_CHARS) || null;
@@ -311,8 +323,8 @@ const NETWORK_CODES: Record<string, string> = {
   ECONNRESET: 'connection reset',
   ENOTFOUND: 'address not found',
   EAI_AGAIN: 'address not found',
-  ETIMEDOUT: `no answer within ${GRANTS_TIMEOUT_MS / 1000} s`,
-  UND_ERR_CONNECT_TIMEOUT: `no answer within ${GRANTS_TIMEOUT_MS / 1000} s`,
+  ETIMEDOUT: 'connection timed out',
+  UND_ERR_CONNECT_TIMEOUT: 'connection timed out',
 };
 
 /**

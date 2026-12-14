@@ -39,6 +39,8 @@ describe.skipIf(process.platform === 'win32')('on macOS and Linux', () => {
   });
 
   it('ends the CLIs it started when a signal ends the process, and still ends by that signal', async () => {
+    const signals = ['SIGTERM', 'SIGINT', 'SIGHUP'] as const;
+    const before = new Map(signals.map((s) => [s, new Set(process.listeners(s))]));
     const raised = vi.spyOn(process, 'kill').mockImplementation(() => true);
     try {
       stopProvidersOnTermination();
@@ -70,8 +72,11 @@ describe.skipIf(process.platform === 'win32')('on macOS and Linux', () => {
       expect(raised.mock.calls).toEqual([[process.pid, 'SIGTERM']]);
     } finally {
       raised.mockRestore();
-      for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP'] as const)
-        process.removeAllListeners(signal);
+      for (const signal of signals) {
+        const existing = before.get(signal)!;
+        for (const listener of process.listeners(signal))
+          if (!existing.has(listener)) process.off(signal, listener as NodeJS.SignalsListener);
+      }
     }
   });
 });

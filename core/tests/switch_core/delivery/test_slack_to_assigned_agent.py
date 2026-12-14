@@ -242,7 +242,7 @@ def _message(ts: str, text: str, **fields: object) -> dict[str, object]:
     }
 
 
-def _rich(url: str, label: str | None, prefix: str = "") -> list[dict[str, object]]:
+def _rich(url: str, label: str | None, prefix: str) -> list[dict[str, object]]:
     """The rich_text block Slack sends with a post holding a link, after
     `prefix` text when there is one."""
     elements: list[dict[str, object]] = []
@@ -375,7 +375,7 @@ class TestLinks:
 
     async def test_a_bare_link_alone(self, slack: SlackRoom) -> None:
         rows = await slack.post(
-            _message("1700000009.000100", f"<{URL}>", blocks=_rich(URL, None))
+            _message("1700000009.000100", f"<{URL}>", blocks=_rich(URL, None, ""))
         )
 
         assert len(rows) == 1
@@ -387,7 +387,7 @@ class TestLinks:
             _message(
                 "1700000005.000100",
                 f"<{URL}|org/repo#1>",
-                blocks=_rich(URL, "org/repo#1"),
+                blocks=_rich(URL, "org/repo#1", ""),
             )
         )
 
@@ -401,7 +401,9 @@ class TestUnfurl:
         """Slack sends the post, then the same post again as an edit once the
         link is unfurled: the post reaches the agent, the edit adds nothing."""
         post = _message(
-            "1700000007.000100", f"<{URL}|org/repo#1>", blocks=_rich(URL, "org/repo#1")
+            "1700000007.000100",
+            f"<{URL}|org/repo#1>",
+            blocks=_rich(URL, "org/repo#1", ""),
         )
         unfurl = {
             "from_url": URL,

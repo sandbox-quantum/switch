@@ -218,8 +218,47 @@ describe('readServiceGrants', () => {
     expect(await grantsError(throwing(failedWith('ENOTFOUND', 'getaddrinfo ENOTFOUND')))).toContain(
       '(address not found)'
     );
+    expect(await grantsError(throwing(failedWith('ETIMEDOUT', 'connect ETIMEDOUT')))).toBe(
+      `${UNREACHABLE} (connection timed out).`
+    );
+    expect(
+      await grantsError(throwing(failedWith('UND_ERR_CONNECT_TIMEOUT', 'Connect Timeout Error')))
+    ).toBe(`${UNREACHABLE} (connection timed out).`);
     expect(await grantsError(throwing(failedWith('UND_ERR_SOCKET', 'other side closed')))).toBe(
       `${UNREACHABLE} (UND_ERR_SOCKET).`
+    );
+  });
+
+  it('names the agent controller relay when a relayed grants request cannot connect', async () => {
+    const relayed = {
+      endpoint: 'http://127.0.0.1:41234',
+      token: 'swlr_agent-token',
+      agentId: 'agent 1',
+    };
+    const error = await readServiceGrants(
+      relayed,
+      throwing(failedWith('ECONNREFUSED', 'connect ECONNREFUSED 127.0.0.1:41234'))
+    ).then(
+      () => {
+        throw new Error('the grants were read');
+      },
+      (failure: unknown) => failure
+    );
+    expect(error instanceof Error ? error.message : String(error)).toBe(
+      "Couldn't reach the agent controller's relay at http://127.0.0.1:41234 to read this agent's service grants (connection refused)."
+    );
+  });
+
+  it('names the service-grants request when the Switch endpoint URL is malformed', async () => {
+    const malformed = { ...SWITCH, endpoint: 'switch.local:8000/api' };
+    const error = await readServiceGrants(malformed, throwing(new Error('unused'))).then(
+      () => {
+        throw new Error('the grants were read');
+      },
+      (failure: unknown) => failure
+    );
+    expect(error instanceof Error ? error.message : String(error)).toBe(
+      "This agent's service grants were not read: invalid Switch endpoint URL (switch.local:8000/api)."
     );
   });
 
@@ -336,6 +375,12 @@ describe('readServiceGrants', () => {
     expect(await grantsError(answering(429, { detail: long }))).toBe(
       `${REFUSED} (HTTP 429, ${'b'.repeat(300)}…).`
     );
+    expect(await grantsError(answeringText(403, 'c'.repeat(250)))).toBe(
+      `${REFUSED} (HTTP 403, ${'c'.repeat(250)}).`
+    );
+    expect(await grantsError(answeringText(403, 'd'.repeat(400)))).toBe(
+      `${REFUSED} (HTTP 403, ${'d'.repeat(300)}…).`
+    );
     const multiline = new TypeError('fetch failed', { cause: new Error('socket\nhang up') });
     expect(await grantsError(throwing(multiline))).toBe(`${UNREACHABLE} (socket hang up).`);
   });
@@ -375,7 +420,7 @@ describe('readServiceGrants', () => {
       { highWaterMark: 0 }
     );
     const huge = vi.fn<typeof fetch>(async () => new Response(body, { status: 403 }));
-    expect(await grantsError(huge)).toBe(`${REFUSED} (HTTP 403).`);
+    expect(await grantsError(huge)).toBe(`${REFUSED} (HTTP 403, ${'a'.repeat(300)}…).`);
     expect(pulled).toBeLessThanOrEqual(8 * 1024);
   });
 

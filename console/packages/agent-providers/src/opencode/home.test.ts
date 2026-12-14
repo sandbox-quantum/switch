@@ -67,6 +67,8 @@ it('preserves native JSONC configuration, skills, MCP, paths and credentials', a
 it.skipIf(process.platform === 'win32')(
   'removes the switch-opencode-* temp folder when a termination signal ends the process',
   async () => {
+    const signals = ['SIGTERM', 'SIGINT', 'SIGHUP'] as const;
+    const before = new Map(signals.map((s) => [s, new Set(process.listeners(s))]));
     const root = await mkdtemp(join(tmpdir(), 'opencode-home-term-'));
     const raised = vi.spyOn(process, 'kill').mockImplementation(() => true);
     let prepared: string | null = null;
@@ -83,8 +85,11 @@ it.skipIf(process.platform === 'win32')(
       expect(raised.mock.calls).toEqual([[process.pid, 'SIGTERM']]);
     } finally {
       raised.mockRestore();
-      for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP'] as const)
-        process.removeAllListeners(signal);
+      for (const signal of signals) {
+        const existing = before.get(signal)!;
+        for (const listener of process.listeners(signal))
+          if (!existing.has(listener)) process.off(signal, listener as NodeJS.SignalsListener);
+      }
       if (prepared) await removeOpencodeHome(prepared);
       await rm(root, { recursive: true, force: true });
     }

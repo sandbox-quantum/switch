@@ -11,8 +11,12 @@ Without revocation those tokens pile up indefinitely. Two properties are tested:
 from __future__ import annotations
 
 import asyncio
+import logging
 from types import SimpleNamespace
 from typing import Any
+
+import pytest
+from mattermostdriver.exceptions import ResourceNotFound
 
 from switch_core.bridges.collaboration.adapter import AgentIdentity
 from switch_core.bridges.collaboration.mattermost.adapter import (
@@ -112,8 +116,14 @@ class _SilentBot:
         await asyncio.Event().wait()
 
 
+_TENANT_ID = "tenant-1"
+_BRIDGE_ID = "bridge-1"
+_AGENT_TOKEN_DESC = f"Switch bridge token (tenant={_TENANT_ID} bridge={_BRIDGE_ID})"
+_ADMIN_TOKEN_DESC = f"Switch admin bot token (tenant={_TENANT_ID} bridge={_BRIDGE_ID})"
+
+
 def _adapter(
-    stale_tokens_by_bot: dict[str, list[dict[str, Any]]] | None = None,
+    stale_tokens_by_bot: dict[str, list[dict[str, Any]]],
 ) -> tuple[MattermostAdapter, _TokenAwareAdmin]:
     bridge = _bridge(_agent("switchdev", "Switch Dev"), _agent("worker", "Worker"))
     adapter = MattermostAdapter(
@@ -124,7 +134,9 @@ def _adapter(
             team_name="team",
         )
     )
-    admin = _TokenAwareAdmin(stale_tokens_by_bot or {})
+    adapter.set_tenant_id(_TENANT_ID)
+    adapter.set_bridge_id(_BRIDGE_ID)
+    admin = _TokenAwareAdmin(stale_tokens_by_bot)
     adapter._admin_driver = admin  # type: ignore[assignment]
     adapter._team_id = "team-1"
     adapter.set_agent_presentation_resolver(bridge._agent_presentation)
@@ -141,7 +153,7 @@ def _adapter(
 
 
 def test_stop_revokes_agent_bot_token() -> None:
-    adapter, admin = _adapter()
+    adapter, admin = _adapter({})
 
     async def go() -> None:
         adapter._main_loop = asyncio.get_running_loop()
@@ -154,7 +166,7 @@ def test_stop_revokes_agent_bot_token() -> None:
 
 
 def test_stop_revokes_tokens_for_all_agent_bots() -> None:
-    adapter, admin = _adapter()
+    adapter, admin = _adapter({})
 
     async def go() -> None:
         adapter._main_loop = asyncio.get_running_loop()
@@ -168,7 +180,7 @@ def test_stop_revokes_tokens_for_all_agent_bots() -> None:
 
 
 def test_remove_agent_identity_revokes_its_token() -> None:
-    adapter, admin = _adapter()
+    adapter, admin = _adapter({})
 
     async def go() -> None:
         adapter._main_loop = asyncio.get_running_loop()
@@ -186,10 +198,10 @@ def test_remove_agent_identity_revokes_its_token() -> None:
 
 def test_stale_switch_tokens_are_revoked_but_the_new_one_kept() -> None:
     stale = [
-        {"id": "old-tok-1", "description": "Switch bridge token for switchdev"},
-        {"id": "old-tok-2", "description": "Switch bridge token for switchdev"},
+        {"id": "old-tok-1", "description": _AGENT_TOKEN_DESC},
+        {"id": "old-tok-2", "description": _AGENT_TOKEN_DESC},
     ]
-    adapter, admin = _adapter(stale_tokens_by_bot={"bot-switchdev": stale})
+    adapter, admin = _adapter({"bot-switchdev": stale})
 
     async def go() -> None:
         adapter._main_loop = asyncio.get_running_loop()
@@ -201,12 +213,16 @@ def test_stale_switch_tokens_are_revoked_but_the_new_one_kept() -> None:
     assert adapter._agent_bots["switchdev"]["token_id"] == "tok-1"
 
 
-def test_non_switch_tokens_are_not_revoked_on_start() -> None:
+def test_non_switch_and_other_workspace_tokens_are_not_revoked_on_start() -> None:
     stale = [
         {"id": "user-tok-1", "description": "My personal token"},
-        {"id": "old-tok-1", "description": "Switch bridge token for switchdev"},
+        {
+            "id": "other-ws-tok",
+            "description": "Switch bridge token (tenant=other-tenant bridge=other-bridge)",
+        },
+        {"id": "old-tok-1", "description": _AGENT_TOKEN_DESC},
     ]
-    adapter, admin = _adapter(stale_tokens_by_bot={"bot-switchdev": stale})
+    adapter, admin = _adapter({"bot-switchdev": stale})
 
     async def go() -> None:
         adapter._main_loop = asyncio.get_running_loop()
@@ -214,12 +230,11 @@ def test_non_switch_tokens_are_not_revoked_on_start() -> None:
 
     _run(go())
 
-    assert "user-tok-1" not in admin.revoked
-    assert "old-tok-1" in admin.revoked
+    assert admin.revoked == ["old-tok-1"]
 
 
 def test_no_stale_tokens_means_no_revocations() -> None:
-    adapter, admin = _adapter()
+    adapter, admin = _adapter({})
 
     async def go() -> None:
         adapter._main_loop = asyncio.get_running_loop()
@@ -232,10 +247,9 @@ def test_no_stale_tokens_means_no_revocations() -> None:
 
 def test_stale_tokens_are_found_past_the_first_page() -> None:
     stale = [
-        {"id": f"old-tok-{n}", "description": "Switch bridge token for switchdev"}
-        for n in range(250)
+        {"id": f"old-tok-{n}", "description": _AGENT_TOKEN_DESC} for n in range(250)
     ]
-    adapter, admin = _adapter(stale_tokens_by_bot={"bot-switchdev": stale})
+    adapter, admin = _adapter({"bot-switchdev": stale})
 
     async def go() -> None:
         adapter._main_loop = asyncio.get_running_loop()
@@ -247,9 +261,15 @@ def test_stale_tokens_are_found_past_the_first_page() -> None:
     assert sorted(admin.revoked) == sorted(f"old-tok-{n}" for n in range(250))
 
 
-def test_admin_bot_keeps_only_its_new_token() -> None:
-    stale = [{"id": "old-admin-tok", "description": "Switch admin bot token"}]
-    adapter, admin = _adapter(stale_tokens_by_bot={"bot-switch-admin": stale})
+def test_admin_bot_keeps_only_its_new_token_and_leaves_other_deployments_alone() -> None:
+    stale = [
+        {"id": "old-admin-tok", "description": _ADMIN_TOKEN_DESC},
+        {
+            "id": "other-deploy-admin-tok",
+            "description": "Switch admin bot token (tenant=other-tenant bridge=other-bridge)",
+        },
+    ]
+    adapter, admin = _adapter({"bot-switch-admin": stale})
 
     async def go() -> None:
         adapter._main_loop = asyncio.get_running_loop()
@@ -263,7 +283,7 @@ def test_admin_bot_keeps_only_its_new_token() -> None:
 
 
 def test_a_renamed_agent_still_has_its_token_revoked_on_removal() -> None:
-    adapter, admin = _adapter()
+    adapter, admin = _adapter({})
     renamed = AgentIdentity(
         agent_id="agent-1",
         name="switchdev2",
@@ -280,3 +300,30 @@ def test_a_renamed_agent_still_has_its_token_revoked_on_removal() -> None:
     _run(go())
 
     assert admin.revoked == ["tok-1"]
+
+
+def test_already_revoked_token_on_handover_does_not_log_error(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    adapter, admin = _adapter({})
+
+    async def go() -> None:
+        adapter._main_loop = asyncio.get_running_loop()
+        await adapter.create_agent_identity(_SWITCHDEV)
+
+        orig_respond = admin._respond
+
+        def respond_already_revoked(
+            method: str, endpoint: str, options: dict[str, Any] | None
+        ) -> Any:
+            if method == "post" and endpoint == "/users/tokens/revoke":
+                raise ResourceNotFound("token not found")
+            return orig_respond(method, endpoint, options)
+
+        admin._respond = respond_already_revoked  # type: ignore[method-assign]
+        with caplog.at_level(logging.ERROR):
+            await adapter.stop()
+
+    _run(go())
+
+    assert caplog.records == []

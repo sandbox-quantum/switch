@@ -73,6 +73,22 @@ export function onProviderTermination(cleanup: () => void): () => void {
 }
 
 /**
+ * Runs every registered termination cleanup synchronously, ignoring errors so
+ * shutdown is never blocked. Safe to call from signal or `process.on('exit')`
+ * handlers.
+ */
+export function runProviderCleanups(): void {
+  for (const cleanup of [...cleanups]) {
+    cleanups.delete(cleanup);
+    try {
+      cleanup();
+    } catch {
+      // Best-effort: never block process exit or re-raising the termination signal.
+    }
+  }
+}
+
+/**
  * For a process that runs one short job and is ended from outside when the
  * job overruns (a provider check, a model listing): a signal that ends it
  * ends the CLIs it started and runs registered cleanups first. Without this
@@ -87,13 +103,7 @@ export function stopProvidersOnTermination(): void {
   for (const signal of TERMINATIONS)
     process.once(signal, () => {
       for (const child of running) child.kill('SIGKILL');
-      for (const cleanup of [...cleanups]) {
-        try {
-          cleanup();
-        } catch {
-          // Best-effort: never block re-raising the termination signal.
-        }
-      }
+      runProviderCleanups();
       process.kill(process.pid, signal);
     });
 }
