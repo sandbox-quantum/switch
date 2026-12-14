@@ -128,6 +128,14 @@ export function skillFolders(
           },
         ],
       };
+    case 'antigravity':
+      return {
+        repo: repo('.agents', '.agent'),
+        home: [
+          { dir: agents, hidden: false },
+          { dir: join(home, '.gemini', 'config', 'skills'), hidden: false },
+        ],
+      };
     case 'pi':
       return {
         repo: repo('.pi', '.agents'),

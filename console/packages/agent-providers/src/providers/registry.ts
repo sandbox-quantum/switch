@@ -134,7 +134,9 @@ export interface ProviderRuntime extends ProviderSupport {
    */
   nativeSkillsDir?: boolean;
   /** See `AcpProviderHooks.nativeSkillsDirUsable`. */
-  nativeSkillsDirUsable?(env: Record<string, string>): Promise<boolean>;
+  nativeSkillsDirUsable?(env: Record<string, string>, binaryPath: string): Promise<boolean>;
+  /** See `AcpProviderHooks.skillsDirLayout`. */
+  skillsDirLayout?: readonly string[];
   /**
    * Whether a new agent on this provider starts in auto mode. False where
    * nothing reviews an action before it runs in auto mode: room text reaches
@@ -246,6 +248,7 @@ export function acpProviderRuntime(
     unsupportedPlatforms: hooks.unsupportedPlatforms ?? {},
     ...(hooks.nativeSkillsDir ? { nativeSkillsDir: true } : {}),
     ...(hooks.nativeSkillsDirUsable ? { nativeSkillsDirUsable: hooks.nativeSkillsDirUsable } : {}),
+    ...(hooks.skillsDirLayout ? { skillsDirLayout: hooks.skillsDirLayout } : {}),
     createAdapter: ({ binaryPath, logger }: ProviderRuntimeOptions) =>
       createAcpAdapter(hooks, { binaryPath, logger }),
     checkSignIn: (input: SignInCheckInput) => checkAcpSignIn(hooks, input),

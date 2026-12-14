@@ -83,7 +83,9 @@ export async function antigravityLaunch(input: AcpLaunchInput): Promise<AcpLaunc
   if (!isLegacyAntigravityRuntime(input.binaryPath))
     return {
       command: input.binaryPath,
-      args: ['acp'],
+      // agy lists the skills in `<dir>/.agents/skills` of a folder added to
+      // its workspace (`skillsDirLayout`; checked live with agy 1.5.29).
+      args: ['acp', ...(input.skillsDir ? ['--add-dir', dirname(dirname(input.skillsDir))] : [])],
       env: { ...input.env, BROWSER: 'false' },
     };
   const profile = antigravityProfile(input.env);

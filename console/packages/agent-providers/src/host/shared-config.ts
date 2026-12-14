@@ -269,14 +269,15 @@ export async function prepareSharedConfig(
       if (pluginDir) pluginDirs = [pluginDir];
     } else if (provider !== 'codex' && provider !== 'opencode') {
       // No skills folder of their own: the files go in one of the session's.
-      const prepared = await prepareSessionSkillsDir(root, skills);
+      const runtime = providerRuntime(provider);
+      const prepared = await prepareSessionSkillsDir(root, skills, runtime.skillsDirLayout);
       if (prepared) {
         skillsDir = prepared.dir;
         // One that loads the folder as its own skills needs no index of them.
-        const runtime = providerRuntime(provider);
         const native =
           runtime.nativeSkillsDir === true &&
-          ((await runtime.nativeSkillsDirUsable?.(input.env)) ?? true);
+          ((await runtime.nativeSkillsDirUsable?.(input.env, execution.binaryPath ?? provider)) ??
+            true);
         if (!native) fallbackSkillsContext = buildFallbackSkillsContext(prepared.written);
       }
     }

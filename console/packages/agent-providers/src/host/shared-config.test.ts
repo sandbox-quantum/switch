@@ -608,7 +608,11 @@ describe('the skills of the agent’s service grants', () => {
           {},
           NO_REDACTIONS
         );
-        expect(native.input.skillsDir, provider).toBe(cursor.input.skillsDir);
+        expect(native.input.skillsDir!.startsWith(cursor.input.skillsDir!), provider).toBe(true);
+        expect(
+          await readFile(join(native.input.skillsDir!, 'github', 'SKILL.md'), 'utf8'),
+          provider
+        ).toBe(GITHUB_SKILL.content);
         expect(native.input.systemContext, provider).toBe('Switch skill text');
       }
       // Without a service endpoint nothing is set up for GitHub.

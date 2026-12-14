@@ -152,7 +152,14 @@ export interface AcpProviderHooks {
    * whose way in can be unusable on a machine (Qwen Code's system defaults).
    * When it says no, the context lists the skills instead.
    */
-  nativeSkillsDirUsable?(env: Record<string, string>): Promise<boolean>;
+  nativeSkillsDirUsable?(env: Record<string, string>, binaryPath: string): Promise<boolean>;
+  /**
+   * Folders under the session skills folder that the skills go in, for an
+   * agent that finds them only at a fixed place inside a folder it is given
+   * (Antigravity: `<folder>/.agents/skills`). `skillsDir` is then the
+   * innermost one.
+   */
+  skillsDirLayout?: readonly string[];
   /**
    * The agent ignores the MCP servers a client sends in `session/new` and
    * reads its own configuration instead, so `launch` writes the session's

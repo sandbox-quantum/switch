@@ -230,9 +230,12 @@ const SESSION_SKILLS_PARTS = ['provider-home', 'switch-skills'];
  */
 export async function prepareSessionSkillsDir(
   root: string,
-  skills: readonly ManagedSkill[]
+  skills: readonly ManagedSkill[],
+  layout: readonly string[] = []
 ): Promise<{ dir: string; written: Array<{ skill: ManagedSkill; dir: string }> } | null> {
-  const dir = await realDirectoryUnder(root, SESSION_SKILLS_PARTS);
+  // A layout another session used is replaced: only this one's folders stay.
+  await removeUnder(root, SESSION_SKILLS_PARTS);
+  const dir = await realDirectoryUnder(root, [...SESSION_SKILLS_PARTS, ...layout]);
   const written = await syncSkillsDir(dir, skills);
   if (written.length > 0) return { dir, written };
   await removeUnder(root, SESSION_SKILLS_PARTS);

@@ -81,6 +81,12 @@ export const antigravityAcp: AcpProviderHooks = {
   // so its sessions queue.
   steersRunningTurn: (binaryPath) => !isLegacyAntigravityRuntime(binaryPath),
   launch: antigravityLaunch,
+  nativeSkillsDir: true,
+  skillsDirLayout: ['.agents', 'skills'],
+  // Only `agy acp` is known to load them; the retired `antigravity-acp` gets
+  // the index.
+  nativeSkillsDirUsable: (_env, binaryPath) =>
+    Promise.resolve(!isLegacyAntigravityRuntime(binaryPath)),
   loginCommand: AGY_LOGIN,
   loginCommandFor: antigravityLoginCommand,
   // agy 1.5 connects to HTTP MCP servers, headers included, without declaring
