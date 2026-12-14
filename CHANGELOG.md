@@ -124,6 +124,21 @@ version of their own to them without also giving them a release of their own.
   images on each merge to `main` that touches the box or its workers, tagged
   `dev-<sha>` plus a moving `dev`, signed from its own workflow file. Tagged
   `switch-box-v` releases for pilot and production are unchanged.
+- **Signal on a team account, through the official Switch app or your own
+  daemon.** A person who has linked their Signal account writes to the team's
+  Signal account and reaches their switch-buddy; a Signal group becomes a room
+  when a linked teammate adds the account to it, and Switch leaves any other
+  group. Strangers get a short hello at most once a day (never the phone's own
+  contacts), and nobody's phone number is shown. A workspace admin connects
+  by scanning a QR code with the team's phone, on the server's daemon
+  (`signal.enabled` in the Helm chart, or the `signal` compose profile, run
+  from the new `switch-signal-cli` image) or on a signal-cli daemon of their
+  own, and the connection relays nothing until that phone sends the code
+  Switch shows to Note to Self. Approvals and questions get Signal polls.
+  Signal now has its own flag, `signal_messaging`: a server that offered it
+  through `additional_messaging_platforms` adds that flag. A Signal
+  connection made by an earlier release, with its allow-list, stays paused
+  until it is connected again.
 
 #### Changed
 - **Google Chat threads stay threads.** A reply in a Google Chat thread

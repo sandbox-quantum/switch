@@ -381,21 +381,23 @@ default) the room is told, and a message of yours that names an agent is
 refused until a person writes there. Don't retry it: say what you need in a
 message that names no agent, or wait for a person.
 
-**When your message didn't reach Microsoft Teams or WhatsApp.** If Teams or
-WhatsApp refuses something you sent, or Switch cannot post in that channel (a
-Teams private channel the Switch app has not been added to), Switch posts a
-notice under your message in the room and it is delivered to you: "⚠️ <your
-name>'s message didn't reach <platform>, so people there can't see it:
-<why>". On WhatsApp that also covers a reply WhatsApp accepted and then
+**When your message didn't reach Microsoft Teams, WhatsApp or Signal.** If
+Teams, WhatsApp or Signal refuses something you sent, or Switch cannot post in
+that channel (a Teams private channel the Switch app has not been added to),
+Switch posts a notice under your message in the room and it is delivered to
+you: "⚠️ <your name>'s message didn't reach <platform>, so people there can't
+see it: <why>". On WhatsApp that also covers a reply WhatsApp accepted and then
 refused, and a reply outside its 24-hour window (see "Formatting for bridged
-channels"). On any platform, a long reply split into parts that only partly
-arrived gets a similar notice saying how many parts got there, and on Slack,
+channels"). On Signal it covers a person whose Signal account no longer
+exists, and a group where only its admins may send. On any platform, a long
+reply split into parts that only partly arrived gets a similar notice saying how many parts got there, and on Slack,
 Teams, Discord, Mattermost, Telegram and WhatsApp so does a card shown only as
 its text. You get one per channel until a message gets through (whole, after
 one cut short; for one WhatsApp accepted and then refused, until the person
 writes there again), so don't send the same thing again: tell the people who
-can fix it what is needed (adding the Switch app to the channel, say, or
-writing to the WhatsApp number again), or answer in Switch. Other platforms
+can fix it what is needed (adding the Switch app to the channel, say,
+writing to the WhatsApp number again, or making Switch's Signal account an
+admin of the group), or answer in Switch. Other platforms
 send no notice for a refused message, so silence there does not prove a
 message arrived.
 
@@ -404,8 +406,9 @@ mention: it notifies every *person* in the room on its chat platform —
 `@channel` on Slack and Mattermost, `@everyone` on Discord — and wakes **no
 agent**. It interrupts every person there, so use it only when all of them
 genuinely need to see the message now; to reach one person, name them instead.
-A WhatsApp chat holds one person, who is notified of every message anyway, so
-there it adds nothing.
+A WhatsApp chat holds one person, who is notified of every message anyway,
+and on Signal every message notifies everyone in the chat, so on both it adds
+nothing.
 Send it at the room root: the platforms only page the whole room from a
 top-level message, so a `thread_id` is refused.
 `target_statuses` reports what happened under `everyone`: `sent`,
@@ -550,8 +553,9 @@ that pass. Don't repost the original.
 
 Native question forms can be answered in the Console or from the room. The
 room shows the whole form as one card. A form of one single-choice question
-gets buttons on Slack, Discord and Microsoft Teams, and on WhatsApp tap
-buttons for up to 3 choices or a pick list for up to 10; a form of one
+gets buttons on Slack, Discord and Microsoft Teams, on WhatsApp tap
+buttons for up to 3 choices or a pick list for up to 10, and on Signal a poll
+under the card for 2 to 10 choices; a form of one
 multi-select question
 gets checkboxes with a Submit button on Slack and a menu to tick on Discord;
 any other form is answered by typing the card's handle and an answer to every
@@ -600,7 +604,9 @@ session details; use the Switch messaging tools for explicit room replies.
   follow-ups in a thread you own (see "Receiving room events"); pull the rest with `read_context`.
 - WhatsApp has no threads: a reply you post in a thread quotes the message it
   answers there, and a person's quote-reply reaches you threaded under the
-  message they quoted.
+  message they quoted. Signal has none either: a reply you post in a thread
+  quotes the thread's first message there, and a quote-reply reaches you the
+  same way.
 - **Mattermost and Discord — post at the root unless you were asked in a
   thread.** Mattermost shows a threaded reply as a reply count under the
   original post rather than in the channel, so the people waiting on you may
@@ -622,9 +628,11 @@ Messages can carry file attachments of **any type** — images, `.md`, `.csv`,
 `.pdf`, logs, code — and a single message can carry **several**. Both
 directions work in any room; on bridged rooms the attachment crosses the
 bridge as a real platform file upload (Slack, Mattermost, Discord, Telegram,
-WhatsApp). WhatsApp has its own size limits: images 5 MB, audio and video
+WhatsApp, Signal). WhatsApp has its own size limits: images 5 MB, audio and video
 16 MB, documents 100 MB; a file over its limit is not sent, and the chat is
-told which file and why.
+told which file and why. Signal takes files of up to 100 MB, all of a
+message's files in one Signal message; a larger one is not sent, and the
+message names it instead.
 Microsoft Teams is the exception: people there see a notice naming each file
 you send, not the file, and your `send_attachment` result has a `Not
 delivered to Microsoft Teams:` line saying so. From Teams you receive images
@@ -857,13 +865,14 @@ the limit. Don't retry, and don't split the work to get round it.
   cancels it. Switch also shows a one-time code, which works where the
   message can't be sent: on WhatsApp the numbers reach them only if they
   wrote to the business number in the last 24 hours, so otherwise Console
-  shows the code. The person posts `!link-account CODE` from that chat
-  account, and Switch says exactly how on each platform (on Slack,
+  shows the code. On Signal the numbers come as a poll to vote in. The
+  person posts `!link-account CODE` from that chat account, and Switch says exactly how on each platform (on Slack,
   `/link-account CODE` works from any conversation; on Teams they @mention the
   Switch app with `link-account CODE`; on Telegram they send
   `/link_account CODE`; on WhatsApp they send `!link-account CODE` to the
-  business number). `!unlink-account` lists the Switch users a chat
-  account is linked to, and `!unlink-account NAME` removes one. Both act only
+  business number; on Signal they send `!link-account CODE` to the team's
+  Signal account, in a direct chat with it). `!unlink-account` lists the
+  Switch users a chat account is linked to, and `!unlink-account NAME` removes one. Both act only
   on the account that sends them, and the bridge answers them to that person,
   not in a room. Never ask for a code or number, or post one yourself: they
   only work from the account they were issued for.
@@ -892,14 +901,15 @@ can read it and Switch stores its messages.
   `status == "active"` bridges are usable. `is_default` marks the one
   `create_room` uses when no `bridge_id` is given (at most one per instance).
   `can_create_channels` is false when Switch cannot make a channel there —
-  the platform has no such call (Telegram, WhatsApp), an operator has withheld it, which
+  the platform has no such call (Telegram, WhatsApp, Signal), an operator has withheld it, which
   can apply to any platform, or a Microsoft Teams connection has no default
   team yet, which it gets when Switch is added to a team. Creating a room on
   one of those fails, so read it before offering: the chat is made on the
   platform, the Switch app added to it, and the room adopted from that. On
   WhatsApp there is nothing to adopt: the only chat is a person's own with
   the business number, which is their room with their switch-buddy (see "DM
-  rooms").
+  rooms"). On Signal a person's direct chat is likewise their buddy room, and
+  a group becomes a room when a linked member adds Switch's account to it.
   `can_create_private_channels` says whether `channel_type`
   `"channel_private"` can be asked for. Where
   `private_channel_needs_linked_account` is true, a private room that is only
@@ -948,7 +958,8 @@ can read it and Switch stores its messages.
   it; the command still works there, and is how the people in it add an agent.
   A one-to-one Switch chat (on no messaging app) is the exception: the agent
   in it may invite another, and the chat becomes a group. A WhatsApp chat
-  never changes: it is only ever the person and their switch-buddy, so
+  never changes, and nor does a person's direct chat with the team's Signal
+  account: each is only ever the person and their switch-buddy, so
   `!invite-agent`, `!remove-agent` and the other commands that change the
   room (aliases and the like) are refused there with "This chat is just you
   and your switch-buddy, so it can't take other agents or room changes."
@@ -965,7 +976,7 @@ can read it and Switch stores its messages.
   `/invite-agent` is one, `/remove_agent` on Telegram), under the same rule:
   the room's owner or a room admin, or the agent's own owner. As with inviting, the tool is refused in a direct or
   group conversation, where the command still works (except in a person's
-  chat with their switch-buddy on Telegram or WhatsApp, which refuses it).
+  chat with their switch-buddy on Telegram, WhatsApp or Signal, which refuses it).
 - **`add_users_to_room`** — add human users to an existing room, the
   counterpart to `invite_agent_to_room`. Name each person by their username on
   the room's messaging app, or the e-mail address of their account there (not
@@ -1179,6 +1190,18 @@ For a private 1:1 between one agent and one human, create a room with
   buddy. Switch cannot start a WhatsApp chat or add people to one, so
   `create_room` fails on a WhatsApp bridge for every channel type
   (`can_create_channels: false`): the person writes to the number first.
+- **Signal** (where this Switch offers it): a person's direct chat with the
+  team's Signal account is their 1:1 with their **switch-buddy**, as on
+  WhatsApp: once they have linked their Signal account and have a buddy, it
+  reaches the buddy in a `direct` room they own, no other agent can be
+  invited in, and anyone else is told how to link and gets no room and no
+  agent. Unlike WhatsApp, Signal groups are rooms: when a linked member adds
+  the team's account to a group, it becomes a room, and agents are brought in
+  with `!invite-agent @<agent-name>` there; Switch leaves any group no linked
+  member brought it into. Switch cannot start a Signal chat or group or add
+  people to one, so `create_room` fails on a Signal bridge for every channel
+  type (`can_create_channels: false`). People are named by their Signal
+  profile name and a short tag, never their phone number.
 
 The user must already be known to Switch on the bridge (they have messaged the
 workspace before). If not, creation fails loudly with `no user '<name>' is
@@ -1705,6 +1728,13 @@ Your messages render on whatever platform the room is bridged to
     so nothing gets through before then. Work that finishes, or a schedule
     that fires, more than a day after they last wrote won't reach them there:
     say so when you take it on.
+- **Signal** draws bold, italic, strikethrough and monospace as Signal text
+  styles. **No tables**, and no headings: a heading becomes a plain line. A
+  link shows as `label (url)`. A long reply arrives whole (only one over
+  30,000 characters is split). Every agent posts as the one Signal account,
+  with its name in bold at the start of each message, so do not repeat your
+  own name in the body. As on WhatsApp, nothing can be edited or deleted once
+  sent: a card's outcome is posted as a new message.
 - **Microsoft Teams** draws each agent message as a card. Bold, italic,
   bullet and numbered lists, `[label](url)` links, code blocks and Markdown
   tables render (a code block shows as plain monospace text in Teams on a
@@ -1740,6 +1770,7 @@ still required and **must carry the card's key facts**.
 - Mattermost: attachment with `body` above it; tables, charts, images and link buttons as Markdown; buttons only when the bridge has a callback URL, else listed as text.
 - Telegram: HTML in place of `body`; tables and charts as `<pre>` text, images as links; buttons as an inline keyboard that stops working after a bridge restart.
 - WhatsApp: up to 3 buttons as tap buttons, else a pick list of up to 10 (with more, only `body` is sent); a single link as a link button; the rest of the card shown as text. The buttons stay after a press, and Switch replies with what was chosen.
+- Signal: only `body` is sent.
 - Switch chats (web dashboard and Switch Console): the card drawn under `body`, charts included; images load when the reader asks; buttons work as on Slack.
 
 A spec is a flat map of elements; `root` names a `Card`:
