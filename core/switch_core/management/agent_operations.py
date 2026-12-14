@@ -13,6 +13,7 @@ another person's machine is never matched, so it reads as not existing.
 from __future__ import annotations
 
 import logging
+from collections.abc import Mapping
 from typing import Any
 
 from pydantic import ValidationError
@@ -34,6 +35,11 @@ from switch_core.management import reason_codes
 from switch_core.management.advanced_config import provider_fields
 from switch_core.management.errors import ManagementError
 from switch_core.management.placement import is_revoked, provider_auth
+from switch_core.management.room_settings import (
+    ROOM_REFUSED_ADVANCED_KEYS,
+    RoomAgentSettings,
+    merged_settings,
+)
 from switch_core.management.schemas import (
     CreateManagedAgentRequest,
     DefinitionV1,
@@ -216,6 +222,13 @@ class ManagementAgentOperations:
             raise AgentManagementRefused(
                 reason_codes.VALIDATION_ERROR, str(exc)
             ) from exc
+
+    def room_settings_fields(self, provider: str) -> list[dict[str, Any]]:
+        return [
+            field
+            for field in self.advanced_config_fields(provider)
+            if field["key"] not in ROOM_REFUSED_ADVANCED_KEYS
+        ]
 
     async def _resolve_machine(
         self,
@@ -603,6 +616,89 @@ class ManagementAgentOperations:
         if entry is None:
             raise RuntimeError(f"managed agent {agent_id} vanished while updating it")
         return entry
+
+    async def room_settings(
+        self, tenant_id: str, agent_id: str, room_id: str
+    ) -> dict[str, Any] | None:
+        async with tenant_session(self._session_factory, tenant_id) as session:
+            return await self._service.room_settings(
+                session, tenant_id, agent_id, room_id
+            )
+
+    async def changed_room_settings(
+        self,
+        tenant_id: str,
+        agent_id: str,
+        room_id: str,
+        change: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        async with tenant_session(self._session_factory, tenant_id) as session:
+            row = await self._service.definitions.get_for_agent(
+                session, tenant_id, agent_id
+            )
+            if row is None:
+                raise AgentManagementRefused(
+                    reason_codes.VALIDATION_ERROR,
+                    f"{NOTHING_CHANGED}: this agent is not one Switch runs on a "
+                    "machine, so it has no settings Switch can change for one room.",
+                )
+            if agent_id not in await self._service.rooms.get_agent_ids(
+                session, room_id
+            ):
+                raise AgentManagementRefused(
+                    reason_codes.NOT_FOUND,
+                    f"{NOTHING_CHANGED}: the agent is not in that room.",
+                )
+            current = await self._service.room_settings(
+                session, tenant_id, agent_id, room_id
+            )
+        try:
+            asked = RoomAgentSettings.model_validate(dict(change))
+            if asked.is_empty():
+                raise ValueError(
+                    "say what to change: a model, advanced settings or instructions"
+                )
+            merged = merged_settings(current, asked)
+            merged.check_for(str(row.definition.get("provider")))
+        except ValidationError as exc:
+            raise AgentManagementRefused(
+                reason_codes.VALIDATION_ERROR,
+                f"{NOTHING_CHANGED}: {_validation_message(exc)}.",
+            ) from exc
+        except ValueError as exc:
+            raise AgentManagementRefused(
+                reason_codes.VALIDATION_ERROR, f"{NOTHING_CHANGED}: {exc}."
+            ) from exc
+        stored = merged.stored()
+        if stored is None:
+            raise RuntimeError("Room settings merged from a change came out empty")
+        return stored
+
+    async def set_room_settings(
+        self,
+        tenant_id: str,
+        agent_id: str,
+        room_id: str,
+        settings: Mapping[str, Any] | None,
+    ) -> dict[str, Any] | None:
+        async with tenant_session(self._session_factory, tenant_id) as session:
+            try:
+                return await self._service.set_room_settings(
+                    session,
+                    tenant_id,
+                    agent_id,
+                    room_id,
+                    RoomAgentSettings.model_validate(dict(settings or {})),
+                )
+            except ValidationError as exc:
+                raise AgentManagementRefused(
+                    reason_codes.VALIDATION_ERROR,
+                    f"{NOTHING_CHANGED}: {_validation_message(exc)}.",
+                ) from exc
+            except ManagementError as exc:
+                raise AgentManagementRefused(
+                    exc.code, f"{NOTHING_CHANGED}: {exc.message}"
+                ) from exc
 
 
 #: The refusals `agent_create_refused` names; any other code reports `other`.

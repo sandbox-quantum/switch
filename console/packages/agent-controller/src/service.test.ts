@@ -14,6 +14,7 @@ const SPEC: ServiceSpec = {
   node: '/usr/bin/node',
   cli: '/home/me/.local/lib/node_modules/switch-agent-controller/cli.mjs',
   dataDir: '/srv/controller data',
+  workspace: null,
   envFile: '/home/me/agents.env',
   sharedHostBundle: null,
   releasesDir: null,
@@ -30,6 +31,17 @@ describe('systemdUnit', () => {
     expect(unit).toContain('Restart=on-failure');
     expect(unit).toContain('RestartPreventExitStatus=2 3 4 5 6');
     expect(unit).not.toContain('--launchd');
+  });
+
+  it('names a controller of a workspace by its data directory and workspace', () => {
+    const unit = systemdUnit({
+      ...SPEC,
+      dataDir: '/srv/controller data/workspace-controllers/switch.example.com/workspace-ws-1',
+      workspace: { dataDir: '/srv/controller data', argument: 'switch.example.com/ws-1' },
+    });
+    expect(unit).toContain(
+      '"run" "--data-dir" "/srv/controller data" "--workspace" "switch.example.com/ws-1" "--env-file"'
+    );
   });
 
   it('runs through the releases directory, and tells the controller where it is', () => {

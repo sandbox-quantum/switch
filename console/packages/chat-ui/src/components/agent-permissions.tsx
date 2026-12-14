@@ -12,7 +12,7 @@ export const PERMISSION_COPY = {
     description: 'Safe actions run on their own; risky ones ask you first.',
     overridden: 'Bypass permissions is on and overrides it.',
     infoLabel: 'More info about auto mode',
-    info: "The agent's provider reviews each action before it runs: Claude, Codex and Junie use their own automatic review, Antigravity and Pi approve edits and ask before commands, and DeepSeek Harness, which has no reviewer of its own, asks before every tool except those that only read or search files. OpenCode has no review: in auto mode every action runs without asking, so a new OpenCode agent starts with it off. Applies to every session, including ones started automatically.",
+    info: "The agent's provider reviews each action before it runs: Claude Code, Codex, Goose, Junie, Qwen Code and Mistral Vibe use their own automatic review, and Antigravity approves edits and asks before commands. OpenCode and Factory Droid have no review, and GitHub Copilot's can let a risky command through: in auto mode they can run commands without asking, so a new agent on any of them starts with it off. Cursor, Pi, Kiro, Cline, DeepSeek Harness and Hermes have no review of their own for auto mode to turn on, so they offer none. Applies to every session, including ones started automatically.",
   },
   autoApprove: {
     title: 'Bypass permissions',
@@ -24,8 +24,8 @@ export const PERMISSION_COPY = {
 
 /**
  * What the auto mode row says for agents whose providers include `unreviewed`,
- * the names of those whose auto mode nothing reviews (OpenCode): it warns that
- * every action, commands included, then runs without asking, in place of the
+ * the names of those whose auto mode can run a risky command unasked
+ * (OpenCode, Factory Droid, GitHub Copilot): it warns of that, in place of the
  * usual line.
  */
 export function autoModeDescription(unreviewed: readonly string[], overridden: boolean): string {
@@ -34,7 +34,7 @@ export function autoModeDescription(unreviewed: readonly string[], overridden: b
   const line =
     names.length === 0
       ? copy.description
-      : `${names.join(' and ')} ${names.length === 1 ? 'has' : 'have'} no automatic review: with this on, every action runs without asking, commands included.`;
+      : `With this on, ${names.join(' and ')} can run risky commands without asking you.`;
   return overridden ? `${line} ${copy.overridden}` : line;
 }
 

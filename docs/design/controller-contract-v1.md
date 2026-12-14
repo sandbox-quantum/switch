@@ -36,11 +36,14 @@ POST /v1/management/controllers/enroll               auth: one of the proofs bel
          | { kind: "machine_secret", assertion: string }  // Switch EC2, from the boot secret
     controller: { kind: "console" | "daemon" | "ec2", name: string, platform: Platform, version: string },
     public_key: { alg: "X25519", key: base64 } }     // used to seal provider logins to this controller
-  → 201 { controller_id: string, credential: string } // credential returned once, stored in the local secret store
+  → 201 { controller_id: string, credential: string, // credential returned once, stored in the local secret store
+           adopted: boolean,                         // took over this device's existing controller
+           workspace: { id: string, name: string } } // the code's workspace; the CLI keeps one data folder per workspace
 
 POST /v1/management/controllers/{id}/token           auth: none (credential in body)
   { credential: string }
-  → 200 { access_token: string, expires_at: Time }    // about 1h. Claims: controller_id, owner_id, tenant_id
+  → 200 { access_token: string, expires_at: Time,     // about 1h. Claims: controller_id, owner_id, tenant_id
+           workspace: { id: string, name: string } } // the controller's workspace, for one enrolled before enroll named it
 
 POST /v1/management/controllers/{id}/credential/rotate   → 200 { credential: string }
 PATCH /v1/management/controllers/{id}                     auth: the controller's access token
@@ -122,7 +125,8 @@ PUT /v1/management/controllers/{id}/status
   → 200 {
       assignment_revision: number,                 // tells the controller if it's behind
       report_within_s: number,
-      controller_release: ControllerRelease | null // the release to run; null = none named
+      controller_release: ControllerRelease | null, // the release to run; null = none named
+      feature_flags?: Record<string, boolean>      // the deployment's flags a controller acts on itself
     }
 ```
 
@@ -147,6 +151,13 @@ Switch Console updates is always told null: one of kind `console` (Console's own
 or one whose last status said `controller.updated_by: "console"` (one Console runs
 on an SSH host, which enrolls as a `daemon`). It ships with Console and updates
 with it.
+
+`feature_flags` carries the flags a controller acts on itself
+(`CONTROLLER_FEATURE_FLAGS` in Core), each on or off: today only `grok_build`,
+which makes the `cursor` provider Grok Build on the machine (it looks for
+`grok` before Cursor's `agent`, installs Grok Build's CLI and takes an xAI API
+key). A controller treats a flag it is not sent as off, and one older than the
+field ignores it.
 
 ```ts
 type StatusReport = {

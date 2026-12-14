@@ -1254,6 +1254,7 @@ describe('selecting the workspace’s tenant before the call', () => {
       workspaceId: 'ws',
       service: 'example',
       choices: { site: 'eu.example.test' },
+      level: 'read',
     });
     await workspacesController.getServiceFlow(flow);
     await workspacesController.cancelServiceConnection(flow);
@@ -1269,6 +1270,7 @@ describe('selecting the workspace’s tenant before the call', () => {
       srv,
       'example',
       { site: 'eu.example.test' },
+      'read',
       expect.any(Function)
     );
     expect(serviceBrowserFlow.getServiceBrowserFlow).toHaveBeenCalledWith(srv, 'example', 'flow-1');

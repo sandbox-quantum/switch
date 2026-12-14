@@ -141,7 +141,7 @@ def test_a_dumped_spec_round_trips() -> None:
 
 
 def test_text_carries_every_string() -> None:
-    text = to_text(parse_ui_spec(_full()))
+    text = to_text(parse_ui_spec(_full()), with_buttons=True)
 
     for expected in [
         "Weekly deploys",
@@ -164,6 +164,14 @@ def test_text_carries_every_string() -> None:
         "[Open dashboard](https://dash.example/x)",
     ]:
         assert expected in text
+
+
+def test_text_can_leave_the_buttons_to_the_platform() -> None:
+    text = to_text(parse_ui_spec(_full()), with_buttons=False)
+
+    assert "Deploys are **up 12%**." in text
+    assert "Approve" not in text
+    assert "Open dashboard" not in text
 
 
 def test_block_count() -> None:

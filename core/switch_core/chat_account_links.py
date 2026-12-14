@@ -8,9 +8,11 @@ handlers in `bridges/agent/commands.py` call the same functions, for a command
 typed somewhere else.
 """
 
+from __future__ import annotations
+
 import logging
 from collections.abc import Callable, Mapping
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 from urllib.parse import urlencode
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -27,6 +29,9 @@ from switch_core.telemetry.attribution import chat_account_key
 from switch_core.telemetry.people import as_person, hours_since
 from switch_core.telemetry.service import TelemetryService, emit_after_commit
 from switch_core.telemetry.snapshot import normalise_platform
+
+if TYPE_CHECKING:
+    from switch_core.room_service import RoomService
 
 logger = logging.getLogger(__name__)
 
@@ -239,12 +244,15 @@ async def unlink_account(
     *,
     external_user_store: ExternalUserStore,
     user_store: UserStore,
+    room_service: RoomService,
     account: ExternalUser,
     wanted: str,
     only_here: bool,
 ) -> str | None:
     """List the Switch users this account is linked to, or remove the one
-    `wanted` names, and say what happened.
+    `wanted` names, and say what happened. Their chat with their switch-buddy
+    from this account stops reaching their buddy's room as the link goes
+    (`RoomService.unbridge_buddy_chats`).
 
     Says nothing (None) when the account has no links here and the command
     may have reached other Switch servers too (`only_here`, as for
@@ -312,6 +320,7 @@ async def unlink_account(
     except NoSuchLink:
         # Unlinked some other way while this ran: the outcome asked for.
         return f"This account is no longer linked to Switch user **{name}**."
+    unbridged = await room_service.unbridge_buddy_chats(session, account, user_id)
     await record_audit_event(
         session,
         tenant_id=account.tenant_id,
@@ -326,4 +335,5 @@ async def unlink_account(
         },
     )
     await session.commit()
+    room_service.buddy_chats_unbridged(account.bridge_id, unbridged)
     return f"Unlinked this account from Switch user **{name}**."

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Iterator
 from types import SimpleNamespace
 from typing import Any
 
@@ -7,6 +8,13 @@ import pytest
 
 from switch_core.bridges.collaboration.models import RetireOutcome
 from switch_core.room_service import RoomService
+from switch_core.tenant_context import tenant_scope
+
+
+@pytest.fixture(autouse=True)
+def _bind_room_tenant() -> Iterator[None]:
+    with tenant_scope("room-tenant"):
+        yield
 
 
 class _FakeSessionCM:

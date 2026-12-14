@@ -241,6 +241,33 @@ describe('expandProxyCommandTokens', () => {
         originalHost: 'corp-dev',
       })
     ).toThrow('Resolved hostname contains unsafe characters');
+
+    expect(() =>
+      expandProxyCommandTokens('ssh -W %h:%p bastion', {
+        host: '-Fevil.conf',
+        port: 22,
+        username: 'alice',
+        originalHost: 'corp-dev',
+      })
+    ).toThrow('Resolved hostname contains unsafe characters');
+
+    expect(() =>
+      expandProxyCommandTokens('ssh -W %h:%p -l %r bastion', {
+        host: 'dest.internal',
+        port: 22,
+        username: '-Fevil.conf',
+        originalHost: 'corp-dev',
+      })
+    ).toThrow('Resolved username contains unsafe characters');
+
+    expect(() =>
+      expandProxyCommandTokens('ssh -W %h:%p %n bastion', {
+        host: 'dest.internal',
+        port: 22,
+        username: 'alice',
+        originalHost: '-Fevil.conf',
+      })
+    ).toThrow('Original host contains unsafe characters');
   });
 });
 

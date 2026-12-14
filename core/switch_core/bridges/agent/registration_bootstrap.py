@@ -24,14 +24,28 @@ account's mere existence there proves nothing about who put it there. Both
 entry points here refuse to adopt an existing account at that address unless
 it is provably genuine, and refuse an admin role on top of that as a second,
 independent check.
+
+The genuine account is never deleted, removed from the default workspace,
+made an admin or signed in as (`accounts/service_account.py`, which keeps
+every such rule). Its metadata is the only record of the bootstrap key values
+that were revoked: an account startup seeding created in its place would
+start with none, and reseed a revoked ``AGENT_REGISTRATION_TOKEN`` as if it
+had never been revoked. It also owns the bootstrap key itself, so the key
+outlives every person: removing, deleting or suspending someone never revokes
+it as a side effect. An account at the address that is not genuine may be
+deleted like any other.
 """
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from switch_core.db.models import Agent, ApiKey, User
-from switch_core.db.stores.user_store import UserStore
+
+if TYPE_CHECKING:
+    from switch_core.db.stores.user_store import UserStore
 
 BOOTSTRAP_KEY_TYPE = "bootstrap"
 
@@ -98,17 +112,6 @@ BOOTSTRAP_LAST_SEEDED_HASH_META_KEY = "agent_bootstrap_key_last_hash"
 BOOTSTRAP_REVOKED_HASHES_META_KEY = "agent_bootstrap_revoked_hashes"
 
 
-SERVICE_ACCOUNT_ADMIN_REFUSAL = (
-    "Agents added with the shared registration token act with this account's "
-    "role, so it can't be made an admin."
-)
-"""Why the bootstrap owner is never made a workspace or organization admin.
-The agents it owns act for nobody (`acting_owner_id`), so its role reaches
-none of them through the acting identity; it stays a non-admin so that no
-path reading an agent's owner of record, the gateway's included, finds an
-admin behind every agent added with the shared token."""
-
-
 def is_bootstrap_owner(owner: User) -> bool:
     """Whether `owner` is the account bootstrap-registered agents are owned
     by: a service account, not a person."""
@@ -141,18 +144,22 @@ def _raise_unless_genuine(owner: User) -> None:
             "else claimed the address (a gateway admin, an OIDC login), or "
             "it was created by an earlier revision of this feature that "
             "recorded its own state on the admin's account instead of here "
-            "and so left no evidence on this row to check. Either way, "
-            "there is no gateway endpoint that removes or renames a user: "
-            "this needs a direct edit to the users table before "
-            "agent-registration bootstrap can run."
+            "and so left no evidence on this row to check. If someone else "
+            "claimed it, delete it with `switch-accounts delete "
+            f"{BOOTSTRAP_OWNER_EMAIL} --execute` and restart, and the service "
+            "account is created afresh; the command refuses while the account "
+            "owns agents, devices or open chats. If an earlier revision created "
+            "it, it owns the agents added with the shared token, and deleting "
+            "it deletes them: keep it, and set "
+            f"`{BOOTSTRAP_OWNER_MARKER_META_KEY}` to true in its `metadata` "
+            "in the users table instead."
         )
     if owner.role == "admin":
         raise RuntimeError(
             f"{BOOTSTRAP_OWNER_EMAIL} must never be an admin, but the "
-            "account at that address currently has the admin role. There is "
-            "no gateway endpoint that changes a user's role: this needs a "
-            "direct edit to the users table before agent-registration "
-            "bootstrap can run."
+            "account at that address currently has the admin role. Take it "
+            f"away with `switch-accounts revoke-operator {BOOTSTRAP_OWNER_EMAIL}` "
+            "and restart."
         )
 
 

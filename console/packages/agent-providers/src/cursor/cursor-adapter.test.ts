@@ -1,5 +1,6 @@
 import type * as fs from 'node:fs/promises';
-import { beforeEach, expect, it, vi } from 'vitest';
+import { setGrokBuildEnabled } from '@switch-console/shared';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { FakeAppServer } from '../codex/fake-app-server';
 import type { ProviderRuntimeEvent } from '../events';
 
@@ -8,8 +9,8 @@ vi.mock('node:fs/promises', async (original) => ({
   realpath: async (path: string) => path,
 }));
 const servers: FakeAppServer[] = [];
-/** What the fake agent declares in `initialize`. */
-const acp = { http: true };
+/** What the fake agent declares in `initialize`, and the modes its sessions offer. */
+const acp: { http: boolean; authMethods?: string[]; modes?: string[] } = { http: true };
 vi.mock('node:child_process', () => ({
   spawn: () => {
     const server = new FakeAppServer();
@@ -18,9 +19,13 @@ vi.mock('node:child_process', () => ({
         loadSession: true,
         ...(acp.http ? { mcpCapabilities: { http: true } } : {}),
       },
+      ...(acp.authMethods ? { authMethods: acp.authMethods.map((id) => ({ id })) } : {}),
     }));
     server.replyAlways('authenticate', () => ({}));
-    server.replyAlways('session/new', () => ({ sessionId: 'native' }));
+    server.replyAlways('session/new', () => ({
+      sessionId: 'native',
+      ...(acp.modes ? { modes: { availableModes: acp.modes.map((id) => ({ id })) } } : {}),
+    }));
     server.replyAlways('session/load', () => ({}));
     server.replyAlways('session/set_mode', () => ({}));
     server.replyAlways('session/set_model', () => ({}));
@@ -28,10 +33,21 @@ vi.mock('node:child_process', () => ({
     return server;
   },
 }));
-const { createCursorAdapter, cursorAcp } = await import('./cursor-adapter');
+const {
+  createCursorAdapter,
+  cursorAcp,
+  cursorConversationMissing,
+  cursorMcpServerOf,
+  grokBuildLoginCommand,
+} = await import('./cursor-adapter');
 beforeEach(() => {
   servers.length = 0;
   acp.http = true;
+  delete acp.authMethods;
+  delete acp.modes;
+});
+afterEach(() => {
+  setGrokBuildEnabled(false);
 });
 async function setup(resume = false, env: Record<string, string> = {}) {
   const adapter = createCursorAdapter();
@@ -64,6 +80,86 @@ it('signs in with cursor_login only when it was given no API key', async () => {
   const withKey = await setup(false, { CURSOR_API_KEY: 'crsr_synthetic' });
   expect(withKey.server.received.some((m) => m.method === 'authenticate')).toBe(false);
   expect(withKey.session.nativeSessionId).toBe('native');
+});
+
+it("runs Grok Build's `grok agent stdio`, and `acp` under Cursor's names", async () => {
+  setGrokBuildEnabled(true);
+  const env = { XAI_API_KEY: '', HOME: '/home/u' };
+  expect(await cursorAcp.launch({ binaryPath: '/home/u/.grok/bin/grok', env, cwd: '/' })).toEqual({
+    command: '/home/u/.grok/bin/grok',
+    args: ['agent', 'stdio'],
+    // Grok Build takes a blank XAI_API_KEY as its key, and would replace
+    // itself with its newest release in the background.
+    env: { HOME: '/home/u', GROK_DISABLE_AUTOUPDATER: '1' },
+  });
+  for (const binaryPath of ['/home/u/.local/bin/agent', 'C:\\cursor-agent\\cursor-agent.cmd']) {
+    const launch = await cursorAcp.launch({ binaryPath, env: {}, cwd: '/' });
+    expect(launch.args).toEqual(['acp']);
+    // `agent` may be Grok Build too.
+    expect(launch.env).toEqual({ GROK_DISABLE_AUTOUPDATER: '1' });
+  }
+  expect(
+    (await cursorAcp.launch({ binaryPath: 'C:\\u\\.grok\\bin\\grok.exe', env: {}, cwd: '/' })).args
+  ).toEqual(['agent', 'stdio']);
+});
+
+it("hands sessions GROK_HOME, which moves Grok Build's login out of ~/.grok", async () => {
+  const { PROVIDER_ENV_VARS } = await import('../host/agent-env');
+  expect(cursorAcp.inheritEnv).toEqual(['GROK_HOME']);
+  expect(PROVIDER_ENV_VARS).toContain('GROK_HOME');
+});
+
+it('signs Grok Build in with nothing: it picks its own login, or answers that it has none', async () => {
+  // Grok Build 1.0.106 offers `grok.com` signed out, and its stored login or a
+  // working key besides; Cursor's CLI offers `cursor_login` alone.
+  acp.authMethods = ['grok.com'];
+  const grok = await setup();
+  expect(grok.server.received.some((m) => m.method === 'authenticate')).toBe(false);
+  expect(cursorAcp.authMethodId?.({}, 'agent', ['cached_token', 'grok.com'])).toBeUndefined();
+  expect(cursorAcp.authMethodId?.({}, 'agent', ['cursor_login'])).toBe('cursor_login');
+  expect(cursorAcp.authMethodId?.({}, 'agent', [])).toBe('cursor_login');
+  expect(cursorAcp.authMethodId?.({ CURSOR_API_KEY: 'k' }, 'agent', ['cursor_login'])).toBe(
+    undefined
+  );
+});
+
+it('keeps Grok Build in its agent workflow, which it calls `default`', async () => {
+  acp.modes = ['default', 'plan', 'ask'];
+  const grok = await setup();
+  expect(grok.server.received.find((m) => m.method === 'session/set_mode')?.params).toEqual({
+    sessionId: 'native',
+    modeId: 'default',
+  });
+  expect(
+    cursorAcp.sessionMode?.('auto', { availableModes: [{ id: 'agent' }, { id: 'default' }] })
+  ).toBe('agent');
+});
+
+it('runs Cursor’s `acp`, with the environment it was given, while grok_build is off', async () => {
+  const env = { XAI_API_KEY: '', HOME: '/home/u' };
+  for (const binaryPath of ['/home/u/.grok/bin/grok', '/home/u/.local/bin/agent'])
+    expect(await cursorAcp.launch({ binaryPath, env, cwd: '/' })).toEqual({
+      command: binaryPath,
+      args: ['acp'],
+      env,
+    });
+});
+
+it('is Cursor’s CLI, signed in with `agent login`, while grok_build is off', () => {
+  expect(cursorAcp.label).toBe('Cursor CLI');
+  expect(cursorAcp.loginCommand).toBe('agent login');
+  expect(grokBuildLoginCommand('/home/u/.grok/bin/grok')).toBe('agent login');
+  expect(grokBuildLoginCommand('')).toBe('agent login');
+});
+
+it('signs each CLI in with its own command', () => {
+  setGrokBuildEnabled(true);
+  expect(cursorAcp.label).toBe('Grok Build');
+  expect(cursorAcp.loginCommand).toBe('grok login');
+  expect(grokBuildLoginCommand('/home/u/.grok/bin/grok')).toBe('grok login');
+  expect(grokBuildLoginCommand('/home/u/.local/bin/agent')).toBe('agent login');
+  expect(grokBuildLoginCommand('/usr/local/bin/cursor-agent')).toBe('agent login');
+  expect(grokBuildLoginCommand('')).toBe('grok login');
 });
 
 it('registers session MCP servers and resumes the exact native session', async () => {
@@ -289,6 +385,180 @@ it('auto-approves only correlated tools from session-registered MCP servers', as
     },
   });
   expect(events.filter((e) => e.type === 'request.opened')).toHaveLength(1);
+});
+
+it('auto-approves a session MCP tool Cursor asks about before naming its server', async () => {
+  // Cursor's CLI 2026.12 announces `MCP: tool`, asks with `<server>-<tool>: <tool>`
+  // and only then sends `providerIdentifier`.
+  const { adapter, events, server } = await setup();
+  await adapter.sendTurn({ sessionId: 's', turnId: 't', text: 'post' });
+  server.notify('session/update', {
+    sessionId: 'native',
+    update: {
+      sessionUpdate: 'tool_call',
+      toolCallId: 'call-1',
+      kind: 'other',
+      title: 'MCP: tool',
+      rawInput: {},
+    },
+  });
+  const options = [{ optionId: 'allow-once', name: 'Allow once', kind: 'allow_once' }];
+  server.send({
+    id: 95,
+    method: 'session/request_permission',
+    params: {
+      sessionId: 'native',
+      toolCall: { toolCallId: 'call-1', kind: 'other', title: 'switch-post_message: post_message' },
+      options,
+    },
+  });
+  await flush();
+  expect(events.filter((e) => e.type === 'request.opened')).toHaveLength(0);
+  expect(server.received.find((m) => m.id === 95)?.result).toEqual({
+    outcome: { outcome: 'selected', optionId: 'allow-once' },
+  });
+  // The same shape for a server the session did not register still asks.
+  server.send({
+    id: 96,
+    method: 'session/request_permission',
+    params: {
+      sessionId: 'native',
+      toolCall: { toolCallId: 'call-2', kind: 'other', title: 'other-post_message: post_message' },
+      options,
+    },
+  });
+  await flush();
+  expect(events.filter((e) => e.type === 'request.opened')).toHaveLength(1);
+});
+
+it('places a tool on a session server only by the name Cursor gives it', () => {
+  const servers = new Set(['switch', 'my-server']);
+  expect(
+    cursorMcpServerOf({ toolCallId: 'a', rawInput: { providerIdentifier: 'x' } }, servers)
+  ).toBe('x');
+  expect(
+    cursorMcpServerOf({ toolCallId: 'a', kind: 'other', title: 'my-server-run: run' }, servers)
+  ).toBe('my-server');
+  // Grok Build's `use_tool`, which an `agent` replaced by Grok Build sends with
+  // grok_build off too.
+  expect(
+    cursorMcpServerOf(
+      { toolCallId: 'a', rawInput: { variant: 'UseTool', tool_name: 'my-server__run' } },
+      servers
+    )
+  ).toBe('my-server');
+  expect(
+    cursorMcpServerOf(
+      { toolCallId: 'a', rawInput: { variant: 'UseTool', tool_name: 'other__run' } },
+      servers
+    )
+  ).toBeUndefined();
+  for (const title of ['switch: post_message', 'switch-post_message: other', 'MCP: tool'])
+    expect(cursorMcpServerOf({ toolCallId: 'a', kind: 'other', title }, servers)).toBeUndefined();
+  expect(
+    cursorMcpServerOf({ toolCallId: 'a', kind: 'execute', title: 'switch-x: x' }, servers)
+  ).toBeUndefined();
+});
+
+it('shows Grok Build’s spawn_subagent as a tool call while grok_build is off', () => {
+  const spawn = {
+    toolCallId: 'spawn-1',
+    title: 'spawn_subagent',
+    _meta: { 'x.ai/tool': { version: 1, name: 'spawn_subagent', kind: 'task' } },
+  };
+  expect(cursorAcp.itemType?.(spawn)).toBeUndefined();
+  setGrokBuildEnabled(true);
+  expect(cursorAcp.itemType?.(spawn)).toBe('subagent');
+});
+
+it("auto-approves Grok Build's use_tool on a session MCP server, and shows its subagents", async () => {
+  setGrokBuildEnabled(true);
+  // As Grok Build 1.0.106 sends them.
+  const { adapter, events, server } = await setup();
+  await adapter.sendTurn({ sessionId: 's', turnId: 't', text: 'post' });
+  const useTool = { version: 1, name: 'use_tool', kind: 'use_tool', namespace: 'grok_build' };
+  server.notify('session/update', {
+    sessionId: 'native',
+    update: {
+      sessionUpdate: 'tool_call',
+      toolCallId: 'use-1',
+      title: 'use_tool',
+      rawInput: { tool_name: 'switch__post_message', tool_input: { text: 'hi' } },
+      _meta: { 'x.ai/tool': useTool },
+    },
+  });
+  const options = [{ optionId: 'allow-once', name: 'allow once', kind: 'allow_once' }];
+  for (const [id, toolName] of [
+    [97, 'switch__post_message'],
+    [98, 'other__post_message'],
+  ] as const)
+    server.send({
+      id,
+      method: 'session/request_permission',
+      params: {
+        sessionId: 'native',
+        toolCall: {
+          toolCallId: `use-${id}`,
+          kind: 'other',
+          title: toolName,
+          rawInput: { variant: 'UseTool', tool_name: toolName, tool_input: {} },
+          _meta: { 'x.ai/tool': useTool },
+        },
+        options,
+      },
+    });
+  await flush();
+  expect(server.received.find((m) => m.id === 97)?.result).toEqual({
+    outcome: { outcome: 'selected', optionId: 'allow-once' },
+  });
+  expect(events.filter((e) => e.type === 'request.opened')).toHaveLength(1);
+  expect(events.find((e) => e.type === 'item.started' && e.item.id === 'use-1')).toMatchObject({
+    item: { type: 'mcp_tool_call' },
+  });
+
+  server.notify('session/update', {
+    sessionId: 'native',
+    update: {
+      sessionUpdate: 'tool_call',
+      toolCallId: 'spawn-1',
+      title: 'spawn_subagent',
+      rawInput: { description: 'Read README', prompt: 'Read README.md' },
+      _meta: { 'x.ai/tool': { version: 1, name: 'spawn_subagent', kind: 'task' } },
+    },
+  });
+  server.notify('session/update', {
+    sessionId: 'native',
+    update: { sessionUpdate: 'tool_call_update', toolCallId: 'spawn-1', status: 'completed' },
+  });
+  expect(events.find((e) => e.type === 'item.started' && e.item.id === 'spawn-1')).toMatchObject({
+    item: { type: 'subagent' },
+  });
+  expect(events.find((e) => e.type === 'item.completed' && e.item.id === 'spawn-1')).toMatchObject({
+    item: { type: 'subagent', status: 'completed' },
+  });
+});
+
+it('reads a conversation either CLI no longer has as missing, so a new one can be offered', async () => {
+  const { JsonRpcError } = await import('../transport/stdio-json-rpc');
+  // As each answers `session/load` for a conversation it has not got: Grok
+  // Build 1.0.106 (also for one Cursor's CLI kept), and Cursor's CLI 2026.12.04.
+  expect(
+    cursorConversationMissing(
+      new JsonRpcError(-32603, 'Path not found.', {
+        detail: 'No such file or directory (os error 2)',
+        code: 'FS_NOT_FOUND',
+      })
+    )
+  ).toBe(true);
+  expect(
+    cursorConversationMissing(
+      new JsonRpcError(-32602, 'Invalid params', { message: 'Session "abc" not found' })
+    )
+  ).toBe(true);
+  expect(cursorConversationMissing(new JsonRpcError(-32603, 'Internal error'))).toBe(false);
+  expect(
+    cursorConversationMissing(new JsonRpcError(-32602, 'Invalid params', { message: 'bad cwd' }))
+  ).toBe(false);
 });
 
 it('shows raw tool results and marks native errors as failures', async () => {

@@ -25,6 +25,8 @@ vi.mock('@renderer/lib/ipc', () => ({
 }));
 
 import { AgentConnectionsTab } from '@renderer/features/managed-agents/agent-connections-tab';
+import { modalStore } from '@renderer/lib/modal/modal-store';
+import { appState } from '@renderer/lib/stores/app-state';
 
 const GITHUB = {
   status: 'connected' as const,
@@ -67,6 +69,10 @@ function entry(slug: string, overrides: Partial<ConnectionCatalogEntry>): Connec
     key: null,
     external_identity: null,
     consent: null,
+    connect_levels: [],
+    replaced_by: [],
+    access_limit: null,
+    app: null,
     read_only_reason: null,
     sign_in_choices: null,
     paste: [],
@@ -103,6 +109,7 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
+  sessionStorage.clear();
   if (root) await act(async () => root!.unmount());
   container?.remove();
   container = null;
@@ -264,4 +271,78 @@ it('says once why an on/off service does nothing, and can still turn it off', as
       service: 'example',
     })
   );
+});
+
+it('opens a not-connected service from its chip, and back on the tab opens its drawer once connected', async () => {
+  const navigate = vi.spyOn(appState.navigation, 'navigate').mockImplementation(() => {});
+  const linear = entry('linear', { status: 'not_connected' });
+  const el = await render([github({}), linear], [GITHUB_GRANT]);
+  await vi.waitFor(() => expect(el.querySelector('ul[aria-label="Not connected"]')).not.toBeNull());
+  const chips = el.querySelector('ul[aria-label="Not connected"]')!;
+  expect(el.textContent).toContain(
+    'Not connected yet. Connect it in Connectors to turn it on here.'
+  );
+  await act(async () => button(chips, 'Linear')!.click());
+  expect(navigate).toHaveBeenCalledWith('connectors', {
+    serverId: 'server',
+    connector: 'linear',
+    back: { label: 'helper', view: appState.navigation.currentViewId },
+  });
+  navigate.mockRestore();
+
+  await act(async () => root!.unmount());
+  container!.remove();
+  const back = await render([github({}), { ...linear, status: 'connected' }], [GITHUB_GRANT]);
+  await vi.waitFor(() =>
+    expect(back.querySelector('[role="dialog"]')?.getAttribute('aria-label')).toBe('Linear')
+  );
+  expect(back.querySelector('ul[aria-label="Not connected"]')).toBeNull();
+});
+
+it('says a connection made at Read holds the agent to Read, and opens its page to change it', async () => {
+  const navigate = vi.spyOn(appState.navigation, 'navigate').mockImplementation(() => {});
+  const setModal = vi.spyOn(modalStore, 'setModal').mockImplementation(() => {});
+  const docs = entry('docs', { consent: 'read', connect_levels: ['read', 'write'] });
+  const el = await render(
+    [docs],
+    [{ ...GITHUB_GRANT, service: 'docs', name: 'Docs', resources: {}, summary: 'On.' }]
+  );
+  const drawer = await openDrawer(el, 'Docs');
+
+  expect(drawer.textContent).toContain('Your Docs connection allows only Read.');
+  // Raising the connection reaches every agent with it on, so it is not offered from one agent's tab.
+  expect(button(drawer, 'Reconnect with Read and write')).toBeUndefined();
+  await act(async () => button(drawer, 'Change it on the Docs page')!.click());
+  expect(setModal).not.toHaveBeenCalled();
+  expect(navigate).toHaveBeenCalledWith('connectors', {
+    serverId: 'server',
+    connector: 'docs',
+    back: { label: 'helper', view: appState.navigation.currentViewId },
+  });
+  navigate.mockRestore();
+  setModal.mockRestore();
+});
+
+it('says nothing of the level where the connection already allows writing', async () => {
+  const docs = entry('docs', { consent: 'write', connect_levels: ['read', 'write'] });
+  const el = await render(
+    [docs],
+    [{ ...GITHUB_GRANT, service: 'docs', name: 'Docs', resources: {}, summary: 'On.' }]
+  );
+  const drawer = await openDrawer(el, 'Docs');
+  expect(drawer.textContent).not.toContain('allows only Read');
+});
+
+it('says nothing of the level on a connection others replace', async () => {
+  const docs = entry('docs', {
+    consent: 'read',
+    connect_levels: ['read', 'write'],
+    replaced_by: ['docs-2'],
+  });
+  const el = await render(
+    [docs],
+    [{ ...GITHUB_GRANT, service: 'docs', name: 'Docs', resources: {}, summary: 'On.' }]
+  );
+  const drawer = await openDrawer(el, 'Docs');
+  expect(drawer.textContent).not.toContain('allows only Read');
 });

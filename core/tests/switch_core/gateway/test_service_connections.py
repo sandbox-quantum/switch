@@ -36,6 +36,7 @@ from switch_core.gateway import service_connections
 from tests.conftest import TEST_KEYRING
 from tests.switch_core.connections.fake_vendor import FakeVendor
 from tests.switch_core.connections.service_harness import (
+    BEFORE_SPLIT_CATALOG,
     RESOURCES,
     STORE,
     agent_with_key,
@@ -71,7 +72,9 @@ def vendor() -> FakeVendor:
 def harness(
     session_factory: async_sessionmaker[AsyncSession], vendor: FakeVendor
 ) -> Harness:
-    return build_service_harness(session_factory, vendor, workspace_gate=False)[0]
+    return build_service_harness(
+        session_factory, vendor, workspace_gate=False, catalog=BEFORE_SPLIT_CATALOG
+    )[0]
 
 
 async def _put(harness: Harness, owner, agent_id: str, body: dict, service="github"):
@@ -113,7 +116,7 @@ class TestConnections:
 
         assert response.status_code == 200, response.text
         entries = {entry["slug"]: entry for entry in response.json()["connections"]}
-        assert set(entries) == set(CATALOG)
+        assert set(entries) == set(BEFORE_SPLIT_CATALOG)
         github = entries["github"]
         assert {
             key: github[key]
@@ -579,7 +582,9 @@ def gated(
     session_factory: async_sessionmaker[AsyncSession], vendor: FakeVendor
 ) -> Harness:
     """The harness with the workspace switch applying, as the flag would."""
-    return build_service_harness(session_factory, vendor, workspace_gate=True)[0]
+    return build_service_harness(
+        session_factory, vendor, workspace_gate=True, catalog=BEFORE_SPLIT_CATALOG
+    )[0]
 
 
 async def _switch_off(harness: Harness, service: str, admin_id: str) -> None:

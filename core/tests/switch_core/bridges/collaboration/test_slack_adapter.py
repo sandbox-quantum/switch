@@ -24,9 +24,11 @@ from switch_core.bridges.collaboration.models import (
     PendingFile,
 )
 from switch_core.bridges.collaboration.slack.adapter import (
+    _SLACK_FILE_HOST_RE,
     SlackAdapter,
     SlackConnectionConfig,
     SlackUser,
+    _is_slack_file_host,
 )
 
 from .agent_senders import every_sender_an_agent
@@ -262,7 +264,10 @@ def test_a_download_stops_at_the_size_limit(served: list[_Served]) -> None:
     [
         "https://example.com/x",
         "https://attacker-slack.com/x",
+        "https://attacker-slack.com/files/image.png",
+        "https://evilslack.com/x",
         "https://evil-slack-gov.com/x",
+        "https://fake-slack-gov.com/x",
         "https://.slack.com/x",
         "https://attacker.com\\.slack.com/x",
         "https://@files.slack.com/x",
@@ -282,6 +287,27 @@ def test_a_url_off_slacks_hosts_is_refused(served: list[_Served], url: str) -> N
             )
         )
     assert served[0].requests == []
+
+
+def test_slack_file_host_validation_rejects_lookalike_suffix_domains() -> None:
+    for invalid_host in (
+        "attacker-slack.com",
+        "evilslack.com",
+        "fake-slack-gov.com",
+        "evilslack-gov.com",
+        ".slack.com",
+        "files..slack.com",
+    ):
+        assert _SLACK_FILE_HOST_RE.match(invalid_host) is None
+        assert not _is_slack_file_host(invalid_host)
+    for valid_host in (
+        "slack.com",
+        "files.slack.com",
+        "slack-gov.com",
+        "files.slack-gov.com",
+    ):
+        assert _SLACK_FILE_HOST_RE.fullmatch(valid_host) is not None
+        assert _is_slack_file_host(valid_host)
 
 
 # ── Inbound threading ────────────────────────────────────────────────────────
@@ -1814,7 +1840,7 @@ def test_send_attachment_uploads_file_with_sender_and_caption() -> None:
     assert up["filename"] == "plot.png"
     # Sender identity is preserved in the comment (bolded), caption translated
     # to mrkdwn (** → *).
-    assert up["initial_comment"] == "*agent-a (AI agent)*: the *plot*"
+    assert up["initial_comment"] == "*agent-a*: the *plot*"
     assert up["thread_ts"] == "11.0"
     # The share ts from the upload response becomes the message ref.
     assert ref == "C123:42.1"
@@ -1827,7 +1853,7 @@ def test_send_attachment_without_caption_names_sender_and_file() -> None:
 
     ref = _run(adapter.send_attachment("C123", "agent-a", "cat.png", "image/png", b"x"))
 
-    assert fake.uploads[0]["initial_comment"] == "*agent-a (AI agent)* sent `cat.png`"
+    assert fake.uploads[0]["initial_comment"] == "*agent-a* sent `cat.png`"
     assert fake.uploads[0]["thread_ts"] is None
     # No share info in the response → no ref (threading correlation degraded).
     assert ref is None
@@ -1848,7 +1874,7 @@ def test_send_attachment_upload_failure_falls_back_to_disclosed_text() -> None:
     assert len(fake.calls) == 1
     assert "couldn't be relayed" in fake.calls[0]["text"]
     assert "cat.png" in fake.calls[0]["text"]
-    assert fake.calls[0]["username"] == "agent-a (AI agent)"
+    assert fake.calls[0]["username"] == "agent-a"
     assert ref == "C123:999.9"
 
 

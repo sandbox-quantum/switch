@@ -214,9 +214,8 @@ export function RoomFilters({
       data-testid="room-filters"
       direction="row"
       spacing={2}
-      flexWrap="wrap"
       useFlexGap
-      sx={{ mb: 2, alignItems: "flex-end" }}
+      sx={{ flexWrap: "wrap", mb: 2, alignItems: "flex-end" }}
     >
       <TextField
         label="Search rooms"

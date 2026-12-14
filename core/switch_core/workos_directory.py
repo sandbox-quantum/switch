@@ -748,6 +748,7 @@ class WorkOSDirectory:
                     "statuses": list(_EVERY_STATUS),
                 },
             )
+            if item.get("organization_id") == workos_organization_id
         }
         if "active" in statuses:
             return None

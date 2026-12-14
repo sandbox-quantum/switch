@@ -1,5 +1,9 @@
-import { parseVertexLogin } from '@switch-console/agent-providers';
-import type { BrowserSignInProvider } from '@switch-console/plugins/browser-sign-in';
+import {
+  modelKeyLoginCredential,
+  PROVIDER_RUNTIMES,
+  parseModelKeyLogin,
+  parseVertexLogin,
+} from '@switch-console/agent-providers';
 import type { GivenLogin } from '../sealed-logins';
 import { type ChatgptTokenCache, parseChatgptSignIn } from './chatgpt-tokens';
 import { baseUrlWithToken, type GatewayRoute, upstreamFor } from './provider-gateway';
@@ -28,28 +32,29 @@ export type GatewayPlan = {
 export type LoginCaches = { vertex: VertexTokenCache; chatgpt: ChatgptTokenCache };
 
 /**
- * The providers a box signs in through a browser. Claude Code's sign-in ends
- * in a setup token, and Codex's in a ChatGPT sign-in, which `gatewayPlanFor`
- * fronts (the gateway renews a ChatGPT sign-in itself). Cursor and
- * Antigravity read their login only from their own files, so theirs is kept
- * on the box where the agents' CLI reads it (`kept-logins.ts`): for those two
- * the agents hold the real login, a risk accepted because a box is one
- * person's. OpenCode is given an OpenCode Go API key instead.
+ * The providers a box signs in through a browser (a runtime's
+ * `box.browserSignIn`). A `gateway` provider's sign-in ends in a login
+ * `gatewayPlanFor` fronts: Claude Code's in a setup token, Codex's in a
+ * ChatGPT sign-in (the gateway renews it itself). A `kept` provider (Cursor,
+ * Antigravity) reads its login only from its own files, so it is kept on the
+ * box where the agents' CLI reads it (`kept-logins.ts`): for those the agents
+ * hold the real login, a risk accepted because a box is one person's.
  */
-export const BOX_BROWSER_SIGN_IN: readonly string[] = ['claude', 'codex', 'cursor', 'antigravity'];
+export const BOX_BROWSER_SIGN_IN: readonly string[] = PROVIDER_RUNTIMES.filter(
+  (runtime) => runtime.box?.browserSignIn === true
+).map((runtime) => runtime.id);
 
 /**
- * A host each browser sign-in reaches, asked of the box's egress proxy before
- * the sign-in starts. Each is on the hosted egress lists (`ai-providers` or
- * `provider-clis`), so the proxy refuses a tunnel to it only for the login.
+ * A host each box provider's browser sign-in reaches (`box.signInProxyHost`),
+ * asked of the box's egress proxy before the sign-in starts. Each is on the
+ * hosted egress lists (`ai-providers` or `provider-clis`), so the proxy
+ * refuses a tunnel to it only for the login.
  */
-export const SIGN_IN_PROXY_HOSTS: Record<BrowserSignInProvider, string> = {
-  claude: 'platform.claude.com',
-  codex: 'auth.openai.com',
-  opencode: 'auth.openai.com',
-  cursor: 'api2.cursor.sh',
-  antigravity: 'oauth2.googleapis.com',
-};
+export const SIGN_IN_PROXY_HOSTS: Readonly<Record<string, string>> = Object.fromEntries(
+  PROVIDER_RUNTIMES.flatMap((runtime) =>
+    runtime.box?.signInProxyHost ? [[runtime.id, runtime.box.signInProxyHost] as const] : []
+  )
+);
 /** How often a sign-in asks the box's proxy again while it refuses the login (407). */
 export const SIGN_IN_PROXY_RETRY_MS = 5_000;
 /** How long a sign-in waits for the box's proxy to take its login. */
@@ -211,7 +216,52 @@ export function vertexUpstream(project: string, region: string): string | null {
   }
 }
 
+/**
+ * A model provider's key (`model-key`) for a provider a box fronts through
+ * the gateway (`box.login` of `gateway`, taking `model-key`: Goose, Qwen
+ * Code): only for a model provider the box takes (`box.modelProviders`,
+ * Anthropic or OpenAI), and never with an endpoint of the person's own. The
+ * gateway calls that provider with the key; the CLI is handed the login its
+ * own `loginEnvironment` makes of the gateway as the endpoint and the
+ * agent's token as the key, so it gets the same variables as anywhere else
+ * and never the key.
+ */
+function modelKeyPlan(login: GivenLogin): GatewayPlan | null {
+  const runtime = PROVIDER_RUNTIMES.find((each) => each.id === login.provider);
+  const box = runtime?.box;
+  const environment = runtime?.loginEnvironment;
+  if (!box || box.login !== 'gateway' || !box.loginKinds.includes('model-key') || !environment)
+    return null;
+  const key = parseModelKeyLogin(login.credential);
+  if (key.baseUrl !== undefined || !box.modelProviders.includes(key.provider)) return null;
+  const provider = key.provider;
+  if (provider !== 'anthropic' && provider !== 'openai') return null;
+  return {
+    route: {
+      provider,
+      upstream: upstreamFor(provider),
+      credential: async () =>
+        provider === 'anthropic'
+          ? { header: 'x-api-key', value: key.key }
+          : { header: 'authorization', value: `Bearer ${key.key}` },
+    },
+    env: (endpoint, token) =>
+      environment('', {
+        provider: login.provider,
+        kind: 'model-key',
+        credential: modelKeyLoginCredential({
+          provider,
+          key: token,
+          model: key.model,
+          // As each provider's SDK takes its base URL.
+          baseUrl: provider === 'anthropic' ? endpoint : `${endpoint}/v1`,
+        }),
+      }),
+  };
+}
+
 export function gatewayPlanFor(login: GivenLogin, caches: LoginCaches): GatewayPlan | null {
+  if (login.kind === 'model-key') return modelKeyPlan(login);
   if (login.provider === 'claude' && login.kind === 'api-key')
     return {
       route: {

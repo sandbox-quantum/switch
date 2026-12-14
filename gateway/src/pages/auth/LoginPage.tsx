@@ -44,7 +44,7 @@ interface Arrival {
 }
 
 export const PRODUCT_NAME = "Switch Rooms";
-export const PRIVACY_POLICY_URL = "https://www.sandboxaq.com/privacy-policy";
+export const PRIVACY_POLICY_URL = "https://docs.switchagents.ai/legal/privacy-policy";
 
 /** The sign-in provider's mark, for the providers Switch has one for. */
 function ProviderMark({ label }: { label: string }) {

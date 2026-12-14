@@ -43,8 +43,34 @@ Each item below is gated on box mode, with a test for box on and one showing box
   at start, and a check that runs too long is ended with its whole process group; leftover folders of removed
   agents are deleted after two checks; controller and agent host messages are capped at 1 MiB; a recorded process
   id that answers EPERM counts as alive; no device id is sent.
-- Only the providers the box image carries are offered: Claude Code, Codex, OpenCode, Cursor and Antigravity
-  (`providersFor` in `providers.ts`). Every other provider stays registered, for desktop and self-installed machines.
+- Only the providers the box image carries are offered: Claude Code, Codex, OpenCode, Cursor and Antigravity, and
+  GitHub Copilot, Factory Droid, Cline, Junie, Goose, Qwen Code and Pi (`providersFor` in `providers.ts`, from each
+  runtime's `box`). Every other provider stays registered, for desktop and self-installed machines. The last seven
+  are switch-core's flagged providers (`additional_agent_providers`, `PROVIDER_FLAGS`): the box offers, checks,
+  reports and runs one only once its server's status answer names it among the providers its flags offer
+  (`offered_providers`, `offeredOnBox`). Until then, and from a server that predates saying, the box offers the five
+  every server offers, as before them; a provider operation naming one it doesn't offer is refused and runs nothing.
+- Goose, Qwen Code and Pi sign in on a box with the person's own Anthropic or OpenAI key (`model-key`, with
+  `box.modelProviders`), never with an endpoint of their own. The gateway holds the key and calls Anthropic or OpenAI
+  with it (`modelKeyPlan` in `gateway-logins.ts`); the CLI is given what its own `loginEnvironment` makes of the
+  gateway as the endpoint and the agent's opaque token as the key (Goose's `ANTHROPIC_HOST` or `OPENAI_HOST`, Qwen
+  Code's `ANTHROPIC_BASE_URL` or `OPENAI_BASE_URL`, Pi's `SWITCH_PI_ANTHROPIC_BASE_URL` or `SWITCH_PI_OPENAI_BASE_URL`,
+  which the Switch extension its sessions load registers as that provider's base URL, as Pi reads no endpoint from its
+  environment), so the key never reaches the agents. Pi's other model providers (Google, OpenRouter, Bedrock) are not
+  offered on a box.
+- Cline takes a model key on a person's own computer but not on a box: Cline 3.0.76 ignores `ANTHROPIC_BASE_URL` and
+  `OPENAI_BASE_URL` and reads an endpoint only from its own saved settings, and only for OpenAI, so the gateway can't
+  front its key.
+- Copilot, Droid, Cline and Junie sign in on a box only with the person's own API key, given like any pasted login
+  (`box.login` of `kept`, with `box.loginKinds`): never a subscription, a shared login or a sign-in file. The gateway
+  doesn't speak their APIs, so the key goes in their agents' environment (`keptLoginEnvironment` in
+  `kept-logins.ts`, through the provider's `loginEnvironment`), and the agents' CLI calls the provider itself, on that
+  provider's own egress part. On a split box the key crosses into the agents container only in its provider's own
+  variable, for an agent or sign-in check on that provider (`keptLoginVariables`, `credentialsCrossing`); every other
+  credential still may not. **This relaxes the gateway's rule as Cursor's and Antigravity's kept sign-ins do**: every
+  agent on the box can read the key, so a prompt-injected agent could take it. Accepted because a box is one person's
+  and the key is that person's own. Unlike those two, the key is a login Switch gave: withdrawing it restarts the
+  agents without it, and Switch can take it back.
 - A browser sign-in (`provider.login` with `method: "browser"`) runs for every provider the box carries but
   OpenCode (`BOX_BROWSER_SIGN_IN` in `gateway-logins.ts`). The sign-in CLI runs in the controller; on a split box it gets the
   controller's own proxy login (`SWITCH_CONTROLLER_GATEWAY_PROXY`) in every proxy variable (`HTTPS_PROXY`,
@@ -114,6 +140,11 @@ Each item below is gated on box mode, with a test for box on and one showing box
   egress lists' `ai-providers` part names both, with the other hosts the gateway calls and Claude Code's sign-in
   host (`platform.claude.com`), and a split box gives that part to the controller's login only. Lists made anywhere
   else must name them for the controller's login too.
+- Copilot, Droid, Cline and Junie call their providers themselves too, with the person's key in the agents'
+  environment. Each has a part of its own in the hosted egress lists (`provider-copilot` and the others), on for
+  every box where the egress-lists deployment names `additional_agent_providers` in `FEATURE_FLAGS_ENABLED` (as
+  switch-core's own list does), and for none otherwise. Their hosts are taken from each CLI's pinned build and the vendors' own
+  allow-lists, not watched on a live box; one a CLI reaches beyond those would be refused.
 - Cursor and Antigravity call their providers themselves, from the agents, with the real login on the box (see
   above). The `provider-clis` part names their hosts for every box's agents (and so for the controller, which runs
   their sign-in); a host Cursor's server names for its agent stream beyond those listed would be refused.

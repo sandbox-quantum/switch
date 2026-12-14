@@ -98,6 +98,7 @@ import {
   updateAgentDisplayName,
   renameAgent,
   updateAgentIcon,
+  setRoomAgentSettings,
   syncRoomName,
   updateRoom,
   updateTemplate,
@@ -143,8 +144,21 @@ import {
   getServiceBrowserFlow,
   startServiceBrowserFlow,
 } from '@main/core/switch-servers/service-browser-flow';
+import {
+  attachSkillToAgent,
+  createSkill,
+  deleteSkill,
+  detachSkillFromAgent,
+  fetchAgentSkills,
+  fetchSkill,
+  fetchSkills,
+  updateSkill,
+} from '@main/core/switch-servers/skills-client';
 import { saveTeamsPackage } from '@main/core/switch-servers/teams-package';
-import { updateBridgeOnServer } from '@main/core/switch-servers/update-bridge';
+import {
+  restartBridgeOnServer,
+  updateBridgeOnServer,
+} from '@main/core/switch-servers/update-bridge';
 import { agentTypeOf } from '@main/core/telemetry/agent-type';
 import { bridgePlatformOfType } from '@main/core/telemetry/bridge-platform';
 import type {
@@ -185,8 +199,14 @@ import type {
   SlackOwnAppSetup,
   SlackTokensChecked,
 } from '@shared/core/switch-servers/own-app-setup';
-import type { ServicePaste } from '@shared/core/switch-servers/service-connection';
+import type { ConnectLevel, ServicePaste } from '@shared/core/switch-servers/service-connection';
 import type { ServiceGrant, ServiceGrants } from '@shared/core/switch-servers/service-grants';
+import type {
+  LibrarySkillChanges,
+  LibrarySkillDetail,
+  LibrarySkillInput,
+  LibrarySkillSummary,
+} from '@shared/core/switch-servers/skills';
 import type {
   BridgeInstallState,
   AddressingPolicy,
@@ -234,6 +254,7 @@ import type {
   TeamsTeamsResult,
   UpdateBridgeParams,
   UpdateBridgeResult,
+  SetRoomAgentSettingsParams,
   SyncRoomNameParams,
   UpdateRoomParams,
   LinkedRoom,
@@ -805,6 +826,16 @@ export const workspacesController = createRPCController({
     ),
 
   /**
+   * Restart a messaging app in every server process, so it learns its
+   * platform again: a Slack workspace that has since allowed user groups gets
+   * one per agent. Admin-only.
+   */
+  restartBridge: (params: { workspaceId: string; bridgeId: string }): Promise<UpdateBridgeResult> =>
+    withReachableWorkspaceSession(params.workspaceId, (server) =>
+      restartBridgeOnServer(server, params.bridgeId)
+    ),
+
+  /**
    * Put new tokens on a connection to the workspace's own bot, after the old
    * ones were rotated or leaked. The server keeps the rest of the connection's
    * settings and restarts it with them; its rooms are untouched. Admin-only.
@@ -1174,6 +1205,12 @@ export const workspacesController = createRPCController({
       syncRoomName(server, params.roomId)
     ),
 
+  /** Set what an agent runs with in one room. Refusals propagate in the gateway's own words. */
+  setRoomAgentSettings: (params: SetRoomAgentSettingsParams): Promise<RemoteRoomDetail> =>
+    withReachableWorkspaceSession(params.workspaceId, (server) =>
+      setRoomAgentSettings(server, params.roomId, params.agentId, params.settings)
+    ),
+
   updateRoom: (params: UpdateRoomParams): Promise<RemoteRoomDetail> =>
     withReachableWorkspaceSession(params.workspaceId, (server) =>
       updateRoom(server, params.roomId, {
@@ -1315,6 +1352,58 @@ export const workspacesController = createRPCController({
   }): Promise<RoomDocumentContent> =>
     withWorkspaceSession(params.workspaceId, (server) =>
       fetchRoomDocument(server, params.roomId, params.documentId)
+    ),
+
+  listSkills: (params: { workspaceId: string }): Promise<LibrarySkillSummary[]> =>
+    withWorkspaceSession(params.workspaceId, (server) => fetchSkills(server)),
+
+  getSkill: (params: { workspaceId: string; skillId: string }): Promise<LibrarySkillDetail> =>
+    withWorkspaceSession(params.workspaceId, (server) => fetchSkill(server, params.skillId)),
+
+  createSkill: (params: {
+    workspaceId: string;
+    input: LibrarySkillInput;
+  }): Promise<LibrarySkillDetail> =>
+    withReachableWorkspaceSession(params.workspaceId, (server) =>
+      createSkill(server, params.input)
+    ),
+
+  updateSkill: (params: {
+    workspaceId: string;
+    skillId: string;
+    changes: LibrarySkillChanges;
+  }): Promise<LibrarySkillDetail> =>
+    withReachableWorkspaceSession(params.workspaceId, (server) =>
+      updateSkill(server, params.skillId, params.changes)
+    ),
+
+  deleteSkill: (params: { workspaceId: string; skillId: string }): Promise<void> =>
+    withReachableWorkspaceSession(params.workspaceId, (server) =>
+      deleteSkill(server, params.skillId)
+    ),
+
+  listAgentSkills: (params: {
+    workspaceId: string;
+    agentId: string;
+  }): Promise<LibrarySkillSummary[]> =>
+    withWorkspaceSession(params.workspaceId, (server) => fetchAgentSkills(server, params.agentId)),
+
+  attachAgentSkill: (params: {
+    workspaceId: string;
+    agentId: string;
+    skillId: string;
+  }): Promise<LibrarySkillSummary> =>
+    withReachableWorkspaceSession(params.workspaceId, (server) =>
+      attachSkillToAgent(server, params.agentId, params.skillId)
+    ),
+
+  detachAgentSkill: (params: {
+    workspaceId: string;
+    agentId: string;
+    skillId: string;
+  }): Promise<void> =>
+    withReachableWorkspaceSession(params.workspaceId, (server) =>
+      detachSkillFromAgent(server, params.agentId, params.skillId)
     ),
 
   /** The workspace library's references or documents the signed-in person may read. */
@@ -1842,9 +1931,10 @@ export const workspacesController = createRPCController({
     workspaceId: string;
     service: string;
     choices: Record<string, string>;
+    level: ConnectLevel | null;
   }) =>
     withWorkspaceSession(params.workspaceId, (server) =>
-      startServiceBrowserFlow(server, params.service, params.choices, (url) =>
+      startServiceBrowserFlow(server, params.service, params.choices, params.level, (url) =>
         appService.openExternal(url)
       )
     ),

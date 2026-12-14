@@ -1,19 +1,17 @@
 import { spawnSync } from 'node:child_process';
 import { checkAcpSignIn } from '../acp/acp-adapter';
+import { PROVIDER_ENV_VARS } from '../host/agent-env';
 import { describeConformance, echoMcpServerSpec } from '../testing/index';
 import { createQwenAdapter, qwenAcp } from './qwen-acp';
 
-/** Provider variables Qwen signs in with, passed on because the harness gives the CLI a minimal environment. */
-const QWEN_ENV = [
-  'OPENAI_API_KEY',
-  'OPENAI_BASE_URL',
-  'OPENAI_MODEL',
-  'DASHSCOPE_API_KEY',
-  'BAILIAN_CODING_PLAN_API_KEY',
-  ...(qwenAcp.inheritEnv ?? []),
-];
+/**
+ * The provider variables a session host passes on, passed on here too because
+ * the harness gives the CLI a minimal environment: Qwen signs in with whichever
+ * its settings name (an OpenAI-compatible, Anthropic or Gemini key, DashScope,
+ * a Coding Plan).
+ */
 const env = Object.fromEntries(
-  QWEN_ENV.flatMap((key) => (process.env[key] ? [[key, process.env[key]!]] : []))
+  PROVIDER_ENV_VARS.flatMap((key) => (process.env[key] ? [[key, process.env[key]!]] : []))
 );
 
 describeConformance('qwen', {

@@ -711,6 +711,65 @@ def test_conversation_update_bot_added_fires_app_joined() -> None:
     assert joins[0].added_by_external_user_id == "aad-alice"
 
 
+def _channel_created(channel_id: str) -> dict[str, Any]:
+    return {
+        "type": "conversationUpdate",
+        "serviceUrl": "https://smba.example/amer/",
+        "recipient": {"id": "28:app-123"},
+        "from": {"id": "29:alice", "aadObjectId": "aad-alice"},
+        "conversation": {
+            "id": "19:general@thread.tacv2",
+            "conversationType": "channel",
+        },
+        "channelData": {
+            "eventType": "channelCreated",
+            "channel": {"id": channel_id, "name": "launch"},
+            "team": {"id": "19:general@thread.tacv2", "name": "Engineering"},
+        },
+    }
+
+
+def test_a_new_standard_channel_is_switch_added_there() -> None:
+    """A standard channel shares its team's apps, so Switch is in it from
+    the start, as it would be once added, and the channel gets its room."""
+    from switch_core.bridges.collaboration.models import InboundAppJoin
+
+    adapter = _adapter()
+    joins: list[InboundAppJoin] = []
+
+    async def on_app_joined(join: InboundAppJoin) -> None:
+        joins.append(join)
+
+    adapter._on_app_joined = on_app_joined
+    adapter._channel_type["19:launch@thread.tacv2"] = "channel_public"
+
+    _run(adapter._dispatch_activity(_channel_created("19:launch@thread.tacv2")))
+
+    [join] = joins
+    assert join.channel_id == "19:launch@thread.tacv2"
+    assert join.channel_type == "channel_public"
+    # Whoever created it, by their Entra object id.
+    assert join.added_by_external_user_id == "aad-alice"
+
+
+def test_a_new_private_channel_waits_for_switch_to_be_added() -> None:
+    """A private channel has an app only once someone adds it there."""
+    from switch_core.bridges.collaboration.models import InboundAppJoin
+
+    adapter = _adapter()
+    joins: list[InboundAppJoin] = []
+
+    async def on_app_joined(join: InboundAppJoin) -> None:
+        joins.append(join)
+
+    adapter._on_app_joined = on_app_joined
+    adapter._channel_type["19:secret@thread.tacv2"] = "channel_private"
+
+    _run(adapter._dispatch_activity(_channel_created("19:secret@thread.tacv2")))
+
+    assert joins == []
+
+
 def test_conversation_update_user_added_fires_user_joined() -> None:
     from switch_core.bridges.collaboration.models import InboundUserJoin
 
@@ -1016,10 +1075,9 @@ async def test_message_activity_carries_notification_summary_and_fallback() -> N
     # link/search previews.
     adapter = _adapter()
     activity = await adapter._message_activity("worker", "hello world", [])
-    assert activity["summary"] == "worker (AI agent): hello world"
+    assert activity["summary"] == "worker: hello world"
     assert (
-        activity["attachments"][0]["content"]["fallbackText"]
-        == "worker (AI agent): hello world"
+        activity["attachments"][0]["content"]["fallbackText"] == "worker: hello world"
     )
 
 

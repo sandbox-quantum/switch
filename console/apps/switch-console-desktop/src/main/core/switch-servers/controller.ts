@@ -50,7 +50,7 @@ import type {
   OrganizationsWithoutWorkspace,
   TeamSurveyAnswers,
 } from '@shared/core/switch-servers/onboarding';
-import type { ServicePaste } from '@shared/core/switch-servers/service-connection';
+import type { ConnectLevel, ServicePaste } from '@shared/core/switch-servers/service-connection';
 import {
   type InviteServer,
   SWITCH_CLOUD_NAME,
@@ -787,9 +787,16 @@ export const switchServersController = createRPCController({
     withReachableServerWorkspaceSession(serverId, (server) => cancelGitHubBrowserFlow(server, id)),
   disconnectGitHub: (serverId: string) =>
     withReachableServerWorkspaceSession(serverId, (server) => disconnectGitHub(server)),
-  startServiceConnection: (serverId: string, service: string, choices: Record<string, string>) =>
+  startServiceConnection: (
+    serverId: string,
+    service: string,
+    choices: Record<string, string>,
+    level: ConnectLevel | null
+  ) =>
     withReachableServerWorkspaceSession(serverId, (server) =>
-      startServiceBrowserFlow(server, service, choices, (url) => appService.openExternal(url))
+      startServiceBrowserFlow(server, service, choices, level, (url) =>
+        appService.openExternal(url)
+      )
     ),
   getServiceFlow: (serverId: string, service: string, id: string) =>
     withReachableServerWorkspaceSession(serverId, (server) =>

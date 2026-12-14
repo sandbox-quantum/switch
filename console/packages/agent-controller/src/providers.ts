@@ -1,4 +1,4 @@
-import { providerRuntimeIds } from '@switch-console/agent-providers';
+import { PROVIDER_RUNTIMES, providerRuntimeIds } from '@switch-console/agent-providers';
 import { pluginRegistry } from '@switch-console/plugins/agents';
 
 /**
@@ -31,17 +31,14 @@ export const PROVIDERS: readonly string[] = registeredProviders(
 );
 
 /**
- * The providers a box offers: those its image carries the CLIs for, or may.
- * Every other provider stays registered, for desktop and self-installed machines; a box
- * neither reports it nor runs an agent that names it.
+ * The providers a box offers: those its image carries the CLIs for, or may
+ * (a runtime's `box`). Every other provider stays registered, for desktop and
+ * self-installed machines; a box neither reports it nor runs an agent that
+ * names it.
  */
-export const BOX_PROVIDERS: readonly string[] = [
-  'claude',
-  'codex',
-  'opencode',
-  'cursor',
-  'antigravity',
-];
+export const BOX_PROVIDERS: readonly string[] = PROVIDER_RUNTIMES.filter(
+  (runtime) => runtime.box !== null
+).map((runtime) => runtime.id);
 
 /**
  * The providers this controller offers: every registered one, or in box mode
@@ -57,4 +54,41 @@ export function providersFor(
   const missing = boxProviders.filter((id) => !registered.includes(id));
   if (missing.length) throw new Error(`Box providers with no registration: ${missing.join(', ')}.`);
   return registered.filter((id) => boxProviders.includes(id));
+}
+
+/**
+ * The providers a Switch server offers only with a feature flag on, each with
+ * its flag; every other provider every server offers. The same as each
+ * entry's `flag` in switch-core's `providers/registry.py`, which a core test
+ * holds this to.
+ */
+export const PROVIDER_FLAGS: Readonly<Record<string, string>> = {
+  'deepseek-harness': 'additional_agent_providers',
+  pi: 'additional_agent_providers',
+  copilot: 'additional_agent_providers',
+  kiro: 'additional_agent_providers',
+  'mistral-vibe': 'additional_agent_providers',
+  goose: 'additional_agent_providers',
+  qwen: 'additional_agent_providers',
+  droid: 'additional_agent_providers',
+  cline: 'additional_agent_providers',
+  junie: 'additional_agent_providers',
+  hermes: 'additional_agent_providers',
+};
+
+/**
+ * What a box offers of `providers` (`providersFor(true)`): a provider every
+ * server offers, and a flagged one (`PROVIDER_FLAGS`) only once the server
+ * names it among those its flags offer (`offered_providers` in its status
+ * answer). Null, as until the server has said or from a server that predates
+ * saying: none of the flagged ones. So with the flag off a box neither checks,
+ * reports nor runs a flagged provider, though its image carries the CLI.
+ */
+export function offeredOnBox(
+  providers: readonly string[],
+  serverOffers: readonly string[] | null
+): readonly string[] {
+  return providers.filter(
+    (id) => PROVIDER_FLAGS[id] === undefined || (serverOffers?.includes(id) ?? false)
+  );
 }

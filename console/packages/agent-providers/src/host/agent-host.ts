@@ -238,6 +238,7 @@ function sessionFrom(template: SharedHostConfig, sessionId: string): SharedHostC
     config.start.input.env.SWITCHDASH_SESSION_ID = sessionId;
   delete config.start.input.resume;
   delete config.grant;
+  delete config.rooms;
   return config;
 }
 
@@ -375,11 +376,40 @@ export async function stopSupersededSessions(
  * (`execution.agentDefinition`, a subagent watched under its parent) keeps the
  * agent it runs as: the template's definition is its parent's.
  */
+/**
+ * `template` as its agent's definition stands in `roomId`: with that room's
+ * definition (`rooms`) in place of the agent's own when it has settings of
+ * its own there, and `template` itself otherwise.
+ */
+export function forRoom(template: SharedHostConfig, roomId: string | null): SharedHostConfig {
+  const room = roomId === null ? undefined : template.rooms?.[roomId];
+  if (!room) return template;
+  const next = structuredClone(template);
+  if (room.model) next.start.input.model = structuredClone(room.model);
+  else delete next.start.input.model;
+  if (room.agentName) next.start.input.agentName = room.agentName;
+  else delete next.start.input.agentName;
+  if (room.agentDefinition)
+    next.start.input.agentDefinition = structuredClone(room.agentDefinition);
+  else delete next.start.input.agentDefinition;
+  if (next.execution) {
+    next.execution.codexConfig = room.codexConfig;
+    next.execution.skill = room.skill;
+    next.execution.context = room.context;
+    if (room.instructions === undefined) delete next.execution.instructions;
+    else next.execution.instructions = room.instructions;
+  }
+  return next;
+}
+
 export function withDefinitionOf(
   config: SharedHostConfig,
-  template: SharedHostConfig
+  watcherTemplate: SharedHostConfig,
+  roomId: string | null
 ): SharedHostConfig {
+  const template = forRoom(watcherTemplate, roomId);
   const next = structuredClone(config);
+  delete next.rooms;
   const model = template.start.input.model;
   if (model) next.start.input.model = structuredClone(model);
   else delete next.start.input.model;
@@ -409,6 +439,8 @@ export function withDefinitionOf(
     if (template.execution.instructions === undefined) delete next.execution.instructions;
     else next.execution.instructions = template.execution.instructions;
     next.execution.skill = template.execution.skill;
+    if (template.execution.skills === undefined) delete next.execution.skills;
+    else next.execution.skills = structuredClone(template.execution.skills);
     next.execution.codexConfig = template.execution.codexConfig;
     if (template.execution.defaultCodexSandbox === undefined)
       delete next.execution.defaultCodexSandbox;
@@ -417,9 +449,21 @@ export function withDefinitionOf(
   return next;
 }
 
-/** Whether `config` was saved under a definition other than the one `template` carries. */
-export function definitionChanged(config: SharedHostConfig, template: SharedHostConfig): boolean {
-  return !isDeepStrictEqual(withDefinitionOf(config, template), config);
+/** Whether `config`, a session in `roomId`, was saved under a definition other than the one `template` carries there. */
+export function definitionChanged(
+  config: SharedHostConfig,
+  template: SharedHostConfig,
+  roomId: string | null
+): boolean {
+  return !isDeepStrictEqual(withDefinitionOf(config, template, roomId), config);
+}
+
+/** The room a session serves: where it is placed, or the room it was started to answer. */
+export function roomOfSession(
+  config: SharedHostConfig,
+  placedIn: (sessionId: string) => string | null
+): string | null {
+  return placedIn(config.session.sessionId) ?? config.grant?.roomId ?? null;
 }
 
 /**
@@ -457,7 +501,8 @@ async function sessionConfigAt(sessionRoot: string): Promise<SharedHostConfig | 
  */
 export async function redefinedSessions(
   sessionIds: string[],
-  template: SharedHostConfig
+  template: SharedHostConfig,
+  placedIn: (sessionId: string) => string | null
 ): Promise<{ root: string; config: SharedHostConfig }[]> {
   const found: { root: string; config: SharedHostConfig }[] = [];
   for (const sessionId of new Set(sessionIds)) {
@@ -465,7 +510,7 @@ export async function redefinedSessions(
     const config = await sessionConfigAt(root);
     if (!config) continue;
     if (config.session.agentId !== template.session.agentId) continue;
-    if (!definitionChanged(config, template)) continue;
+    if (!definitionChanged(config, template, roomOfSession(config, placedIn))) continue;
     if (!(await liveSupervisor(root))) continue;
     found.push({ root, config });
   }
@@ -1163,6 +1208,9 @@ export async function runAgentHost(
       token: credentials.SWITCH_API_TOKEN,
     };
     const placements = await SessionPlacements.open(root, () => assignments.placements());
+    /** The room whose settings a session of this agent runs under (`forRoom`). */
+    const roomOf = (config: SharedHostConfig): string | null =>
+      roomOfSession(config, (sessionId) => placements.roomOf(sessionId));
     /**
      * This agent's sessions whose host runs here and has not said it is idle:
      * the ones an agent controller restarting now would cut off mid-turn.
@@ -1661,7 +1709,7 @@ export async function runAgentHost(
       );
       await ensureSharedProcess({
         root: sessionRoot,
-        config: reachableBy(withDefinitionOf(saved, current), connectionId),
+        config: reachableBy(withDefinitionOf(saved, current, roomOf(saved)), connectionId),
         resuming: true,
         watcher: false,
         restart: true,
@@ -1703,7 +1751,10 @@ export async function runAgentHost(
       const start = async () =>
         ensureSharedProcess({
           root: sessionRoot,
-          config: reachableBy(withDefinitionOf(config, await currentTemplate()), connectionId),
+          config: reachableBy(
+            withDefinitionOf(config, await currentTemplate(), roomOf(config)),
+            connectionId
+          ),
           resuming: false,
           watcher: false,
           restart: false,
@@ -1775,7 +1826,10 @@ export async function runAgentHost(
           try {
             await ensureSharedProcess({
               root: sessionRoot,
-              config: reachableBy(withDefinitionOf(config, await currentTemplate()), connectionId),
+              config: reachableBy(
+                withDefinitionOf(config, await currentTemplate(), roomOf(config)),
+                connectionId
+              ),
               resuming: false,
               watcher: false,
               restart: false,
@@ -1828,7 +1882,8 @@ export async function runAgentHost(
       (
         await redefinedSessions(
           assignments.sessions().map((config) => config.session.sessionId),
-          template
+          template,
+          (sessionId) => placements.roomOf(sessionId)
         )
       ).filter((entry) => !stoppedRoots.has(entry.root)),
       supervision
@@ -2976,7 +3031,7 @@ export async function runAgentHost(
         const retiring = otherIdentity(saved, current);
         if (
           !retiring &&
-          !definitionChanged(saved, current) &&
+          !definitionChanged(saved, current, roomOf(saved)) &&
           !(await servicesStale(sessionRoot, servicesNow))
         )
           continue;
@@ -3005,7 +3060,7 @@ export async function runAgentHost(
         try {
           await ensureSharedProcess({
             root: sessionRoot,
-            config: reachableBy(withDefinitionOf(saved, current), connectionId),
+            config: reachableBy(withDefinitionOf(saved, current, roomOf(saved)), connectionId),
             resuming: true,
             watcher: false,
             restart: true,
