@@ -486,7 +486,7 @@ function SkillCard({
           {skill.deliveryWarning && (
             <Badge
               variant="outline"
-              className="border-amber-500/50 bg-amber-500/10 text-amber-800 dark:text-amber-200"
+              className="border-amber-500/50 bg-amber-500/10 text-amber-800 emdark:text-amber-200"
             >
               Header error
             </Badge>

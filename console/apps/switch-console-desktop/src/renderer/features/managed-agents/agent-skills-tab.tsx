@@ -323,7 +323,7 @@ export function AgentSkillsTab({
                   <div className="pointer-events-none relative min-w-0">
                     <div className="flex flex-wrap items-center gap-2">
                       {kept && (
-                        <Snowflake className="size-3.5 shrink-0 text-amber-700 dark:text-amber-300" />
+                        <Snowflake className="size-3.5 shrink-0 text-amber-700 emdark:text-amber-300" />
                       )}
                       <span className="font-medium text-foreground">{skill.title}</span>
                       <span className="text-muted-foreground font-mono text-xs">{skill.slug}</span>

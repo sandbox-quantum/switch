@@ -36,7 +36,7 @@ export function SharedBadge({ mine = false }: { mine?: boolean }) {
   const badge = (
     <Badge
       variant="outline"
-      className="pointer-events-auto relative border-blue-500/30 bg-blue-500/10 text-blue-700 dark:text-blue-300"
+      className="pointer-events-auto relative border-blue-500/30 bg-blue-500/10 text-blue-700 emdark:text-blue-300"
     >
       <Users />
       Shared
@@ -58,7 +58,7 @@ export function KeptBadge() {
   return (
     <Badge
       variant="outline"
-      className="border-amber-500/50 bg-amber-500/10 text-amber-800 dark:text-amber-200"
+      className="border-amber-500/50 bg-amber-500/10 text-amber-800 emdark:text-amber-200"
     >
       <Snowflake />
       No longer updated
@@ -77,7 +77,7 @@ export function SkillWhen({ iso, now }: { iso: string; now: Date }) {
 
 const CALLOUT_TONE = {
   neutral: 'border-border bg-card text-foreground-muted',
-  amber: 'border-amber-500/30 bg-amber-500/5 text-amber-950 dark:text-amber-100',
+  amber: 'border-amber-500/30 bg-amber-500/5 text-amber-950 emdark:text-amber-100',
 } as const;
 
 /** A note under a skill's heading about who can change it and what reaches agents. */
@@ -113,7 +113,7 @@ export function SkillAgentChips({ agents }: { agents: readonly LibrarySkillAttac
           <Bot className="text-muted-foreground size-3.5" />
           {agent.displayName || agent.name}
           {agent.controllerSupportsSkills === false && (
-            <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-900 dark:text-amber-200">
+            <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-900 emdark:text-amber-200">
               not active yet
             </span>
           )}
