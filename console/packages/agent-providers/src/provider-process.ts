@@ -55,14 +55,30 @@ export function spawnProvider(
 /** The provider processes `spawnProvider` started that have not exited. */
 const running = new Set<ChildProcess>();
 
+/** Synchronous cleanups (such as removing temp config homes) to run on termination. */
+const cleanups = new Set<() => void>();
+
 const TERMINATIONS = ['SIGTERM', 'SIGINT', 'SIGHUP'] as const;
+
+/**
+ * Registers a synchronous cleanup to run if a termination signal ends the
+ * process while `stopProvidersOnTermination` is active. Returns a function
+ * that unregisters the cleanup once normal teardown handles it.
+ */
+export function onProviderTermination(cleanup: () => void): () => void {
+  cleanups.add(cleanup);
+  return () => {
+    cleanups.delete(cleanup);
+  };
+}
 
 /**
  * For a process that runs one short job and is ended from outside when the
  * job overruns (a provider check, a model listing): a signal that ends it
- * ends the CLIs it started first. Without this they outlive it, since a
- * `finally` never runs in a process a signal ends, and a server such as
- * `opencode serve` then runs until someone kills it by hand.
+ * ends the CLIs it started and runs registered cleanups first. Without this
+ * they outlive it, since a `finally` never runs in a process a signal ends,
+ * and a server such as `opencode serve` (and its temp config home) would be
+ * left behind.
  *
  * The process still ends by the signal, so whoever sent it sees the same
  * result. Windows delivers no such signal to handle.
@@ -71,6 +87,13 @@ export function stopProvidersOnTermination(): void {
   for (const signal of TERMINATIONS)
     process.once(signal, () => {
       for (const child of running) child.kill('SIGKILL');
+      for (const cleanup of [...cleanups]) {
+        try {
+          cleanup();
+        } catch {
+          // Best-effort: never block re-raising the termination signal.
+        }
+      }
       process.kill(process.pid, signal);
     });
 }
