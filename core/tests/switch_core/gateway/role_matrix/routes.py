@@ -78,6 +78,7 @@ def delete(
 G = "/gateway"
 FLOW = {"port": 39231, "state": "{flow_state}", "completion_secret": "{flow_secret}"}
 W = f"{G}/tenants/{{tenant}}"
+CC_PATH = f"{G}/custom-connectors/custom-00000000"
 
 # Each persona acting on its own account or its own things.
 SELF = anyone()
@@ -963,6 +964,12 @@ ROUTES: dict[str, Case] = {
         owner_or_operator(refused=404),
         json={"receives_join_events": True},
     ),
+    "PUT /gateway/rooms/{room_id}/agents/{agent_id}/settings": put(
+        f"{G}/rooms/{{room_agent}}/agents/{{agent}}/settings",
+        owner_or_operator(ok=409, refused=404),
+        json={"model": "opus"},
+        why="Past the permission check it is refused here: the agent is not one Switch runs on a machine.",
+    ),
     "DELETE /gateway/rooms/{room_id}/agents/{agent_id}": delete(
         f"{G}/rooms/{{room_agent}}/agents/{{agent}}", owner_or_operator(refused=404)
     ),
@@ -1258,6 +1265,9 @@ ROUTES: dict[str, Case] = {
     ),
     "POST /gateway/collaborations/{bridge_id}/default": post(
         f"{G}/collaborations/{{bridge}}/default", admins()
+    ),
+    "POST /gateway/collaborations/{bridge_id}/restart": post(
+        f"{G}/collaborations/{{bridge}}/restart", admins()
     ),
     "DELETE /gateway/collaborations/{bridge_id}": delete(
         f"{G}/collaborations/{{bridge}}", admins()
@@ -1575,6 +1585,60 @@ ROUTES: dict[str, Case] = {
             "error_description": None,
         },
         why="Its owner's; refused then, the secret not being the one it was started with.",
+    ),
+    "POST /gateway/custom-connectors/inspect": post(
+        f"{G}/custom-connectors/inspect",
+        anyone(ok=422),
+        json={"url": "https://localhost/mcp"},
+        why="Anyone may look an address up; this one is refused before anything is fetched.",
+    ),
+    "POST /gateway/custom-connectors/icon": post(
+        f"{G}/custom-connectors/icon",
+        anyone(ok=422),
+        json={"url": "https://localhost/mcp"},
+        why="Anyone may fetch an address's icon; this one is refused before anything is fetched.",
+    ),
+    "POST /gateway/custom-connectors/test": post(
+        f"{G}/custom-connectors/test",
+        anyone(ok=422),
+        json={"url": "https://localhost/mcp", "auth_type": "none"},
+        why="Anyone may try an address; this one is refused before anything is fetched.",
+    ),
+    "POST /gateway/custom-connectors": post(
+        f"{G}/custom-connectors",
+        admins(ok=422),
+        json={
+            "url": "https://localhost/mcp",
+            "name": "Matrix",
+            "description": "",
+            "category": None,
+            "auth_type": "none",
+            "audience": "workspace",
+            "links": None,
+            "icon_data_url": None,
+        },
+        why="Only an admin adds one for the whole workspace; refused then, the address being no full domain name.",
+    ),
+    "PATCH /gateway/custom-connectors/{slug}": patch(
+        CC_PATH,
+        anyone(ok=404),
+        json={"name": "Matrix"},
+        why="Its adder's, or an admin's; there is no such connector here.",
+    ),
+    "DELETE /gateway/custom-connectors/{slug}": delete(
+        CC_PATH,
+        anyone(ok=404),
+        why="Its adder's, or an admin's; there is no such connector here.",
+    ),
+    "GET /gateway/custom-connectors/{slug}/tools": get(
+        f"{CC_PATH}/tools",
+        anyone(ok=404),
+        why="Listed with the caller's own connection; there is no such connector here.",
+    ),
+    "POST /gateway/custom-connectors/{slug}/connect": post(
+        f"{CC_PATH}/connect",
+        anyone(ok=404),
+        why="The caller's own connection; there is no such connector here.",
     ),
     "GET /gateway/provider-connections/github": get(
         f"{G}/provider-connections/github", SELF

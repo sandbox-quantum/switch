@@ -29,9 +29,14 @@ def _cut(text: str, limit: int) -> int:
         if at > limit // 2:
             return at
     cut = limit
-    while 0 < cut < len(text) and text[cut - 1] == "`" and text[cut] == "`":
+    while (
+        cut > limit // 2
+        and cut < len(text)
+        and text[cut - 1] == "`"
+        and text[cut] == "`"
+    ):
         cut -= 1
-    return cut or limit
+    return cut if cut > limit // 2 else limit
 
 
 def _drop_separator(text: str) -> str:

@@ -17,6 +17,7 @@ export function ConnectorTile({
   slug,
   name,
   badge,
+  iconUrl,
   inert,
   muted,
   onOpen,
@@ -28,6 +29,8 @@ export function ConnectorTile({
   name: string;
   /** Optional inline badge beside the title (e.g. Beta). */
   badge?: ReactNode;
+  /** Its own logo (a custom connector's); null to draw the app's mark. */
+  iconUrl?: string | null;
   /** Opening nothing: a service not built yet. Its section and badge say so. */
   inert: boolean;
   /** Subtle muted surface for connectors that are blocked or waiting on setup. */
@@ -54,7 +57,7 @@ export function ConnectorTile({
         !inert && onOpen && 'hover:border-border-1 hover:bg-background-tertiary-2'
       )}
     >
-      <Icon slug={slug} name={name} size="lg" />
+      <Icon slug={slug} name={name} size="lg" iconUrl={iconUrl} />
       {onOpen ? (
         <button
           type="button"

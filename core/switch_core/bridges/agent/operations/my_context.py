@@ -306,6 +306,7 @@ async def get_my_context() -> dict[str, Any]:
         services = await _services(
             session,
             protocol,
+            owner.id,
             connections,
             agents,
             grants,
@@ -466,6 +467,7 @@ def _dashboard_url(base_url: str | None, tenant_id: str, path: str) -> str | Non
 async def _services(
     session: AsyncSession,
     protocol: Any,
+    owner_id: str,
     connections: dict[str, ServiceConnection],
     agents: list[Agent],
     grants: dict[str, list[str]],
@@ -478,8 +480,18 @@ async def _services(
     if broker is None:
         return []
     names = {agent.id: agent.display_name or agent.name for agent in agents}
+    custom = broker.custom_connectors
+    # The owner's own connectors and the workspace's, beside the catalog's.
+    listed = [
+        *broker.catalog.values(),
+        *(
+            []
+            if custom is None
+            else [entry.connection for entry in custom.visible_to(owner_id)]
+        ),
+    ]
     entries = []
-    for entry in broker.catalog.values():
+    for entry in listed:
         definition = entry.definition
         if not broker.is_enabled(definition.slug):
             continue

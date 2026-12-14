@@ -67,6 +67,7 @@ function entry(slug: string, category: string): ConnectionCatalogEntry {
     app: null,
     workspace_enabled: true,
     organization_locked: false,
+    custom: null,
   };
 }
 

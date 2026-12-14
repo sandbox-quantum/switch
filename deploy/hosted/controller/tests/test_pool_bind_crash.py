@@ -6,7 +6,7 @@ it finds depends on what Core decided meanwhile:
 
 - the claim still open (the lease ran out in time): the bind carries on and
   ends bound once (test_box_operator.py covers this for B1 to B3);
-- the claim closed (Core's 30 s bind timeout): nothing more is written. Before
+- the claim closed (Core's bind timeout, `BIND_TIMEOUT`): nothing more is written. Before
   `owner_writing` the box stays a pool box nobody owns (reapable); from
   `owner_writing` on it's the person's, but never live (no box-map entry);
 - a crash after B4: the retry finds it all done and changes nothing.

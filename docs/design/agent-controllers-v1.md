@@ -254,6 +254,24 @@ apply, rather than starting the agent without it.
 
 The assignment entry adds the agent's `name`, `display_name` and `icon_url`, read from the agents row.
 
+### Settings for one room
+An agent can run differently in one room than its definition says. Its membership of the
+room (`room_agents.settings`, `management/room_settings.py`) can hold a `model`, an
+`advanced_config` merged over the definition's key by key, and `instructions` added after
+the definition's. Provider, directory, approval mode and the advanced settings that widen
+what the agent may do (`permissionMode`, `tools`, `disallowedTools`, `isolation`,
+`webSearch`) are refused for one room: they stay the definition's. The settings go with
+the membership, and are checked against the agent's provider when set.
+
+The assignment entry's definition carries them as `room_settings`, by room id, only when
+the agent has some, so a controller from before them drops the field unread. A change
+bumps the definition's revision and its controller's `assignment_revision`. The controller
+works out a definition per room into the watcher's template (`rooms`, written only when
+there are some), and the host starts each session with its room's definition in place of
+the agent's. A session saved under an earlier one is restarted on its own conversation
+once idle, as for a change to the definition itself, so only that room's conversation
+restarts.
+
 ### Reason codes
 These are the codes from the contract, plus `forbidden`, `invalid_credential`, `enrollment_code_invalid`,
 `operation_unsupported`, `not_found` and `validation_error`.
@@ -367,7 +385,7 @@ exactly the answer a missing one does.
   - Nothing an agent runs outlives the controller: stopping the controller stops every agent host and session, and the next run starts them again from their journals and confirmed cursors.
 - **Status:** sent on every change, and every `report_within_s`.
   - Machine: os, arch, disk, memory, sessions, and `workspaces_dir` (`~/.switch/agents/<server>`, absolute).
-  - Providers: installed via a PATH lookup, auth via the bundle's `--probe`, cached for 10 min. `provider.recheck` forces a probe.
+  - Providers: installed via a PATH lookup, auth via the bundle's `--probe`, cached for 10 min (a CLI not found, for a minute). `provider.recheck` reads the login shell's PATH again and forces a probe.
   - Agents: read from each running agent host's state and `supervisor/failure.json`, mapped to the contract's process states and reason codes, with `directory`, the working directory its agent host was configured with.
 - **Operations:** `agent.restart` restarts the agent host. `provider.recheck` forces a probe and reports.
 - **Provider logins given to the machine** (`sealed-logins.ts`, contract §5): `enroll` makes an

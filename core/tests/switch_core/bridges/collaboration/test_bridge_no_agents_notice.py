@@ -136,11 +136,15 @@ def _fake_bridge(  # noqa: ANN202
         _room_tenants={},
         _bridge_display_name="Switch",
         _bridge_id="bridge-1",
+        _bridge_type="slack",
         _inbound_limits=DEFAULT_INBOUND_LIMITS,
         notices=notices,
         invite_notices=invite_notices,
         asked=asked,
         soon=[],
+    )
+    bridge.log_scope = lambda channel_id=None: CollaborationCore.log_scope(
+        bridge, channel_id
     )
     bridge._post_no_agents_notice = lambda room_id, channel_id, added_by: (
         CollaborationCore._post_no_agents_notice(bridge, room_id, channel_id, added_by)

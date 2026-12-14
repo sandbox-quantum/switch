@@ -1,3 +1,8 @@
+import type {
+  CustomConnectorAuth,
+  CustomConnectorEdit,
+  NewCustomConnector,
+} from '@switch-console/chat-ui/model/custom-connectors';
 import { managedAgentLocator } from '@main/core/agent-migration/managed-agent-location';
 import { appService } from '@main/core/app/service';
 import { backfillAgentIcons } from '@main/core/switch-servers/backfill-agent-icons';
@@ -82,6 +87,14 @@ import {
   getGitHubConnection,
   connectServiceWithKey,
   connectServiceWithPaste,
+  connectCustomConnector,
+  createCustomConnector,
+  fetchCustomConnectorIcon,
+  fetchCustomConnectorTools,
+  inspectCustomConnector,
+  removeCustomConnector,
+  testCustomConnector,
+  updateCustomConnector,
   disconnectGitHub,
   disconnectService,
   setRoomRouting,
@@ -98,6 +111,7 @@ import {
   updateAgentDisplayName,
   renameAgent,
   updateAgentIcon,
+  setRoomAgentSettings,
   syncRoomName,
   updateRoom,
   updateTemplate,
@@ -154,7 +168,10 @@ import {
   updateSkill,
 } from '@main/core/switch-servers/skills-client';
 import { saveTeamsPackage } from '@main/core/switch-servers/teams-package';
-import { updateBridgeOnServer } from '@main/core/switch-servers/update-bridge';
+import {
+  restartBridgeOnServer,
+  updateBridgeOnServer,
+} from '@main/core/switch-servers/update-bridge';
 import { agentTypeOf } from '@main/core/telemetry/agent-type';
 import { bridgePlatformOfType } from '@main/core/telemetry/bridge-platform';
 import type {
@@ -250,6 +267,7 @@ import type {
   TeamsTeamsResult,
   UpdateBridgeParams,
   UpdateBridgeResult,
+  SetRoomAgentSettingsParams,
   SyncRoomNameParams,
   UpdateRoomParams,
   LinkedRoom,
@@ -821,6 +839,16 @@ export const workspacesController = createRPCController({
     ),
 
   /**
+   * Restart a messaging app in every server process, so it learns its
+   * platform again: a Slack workspace that has since allowed user groups gets
+   * one per agent. Admin-only.
+   */
+  restartBridge: (params: { workspaceId: string; bridgeId: string }): Promise<UpdateBridgeResult> =>
+    withReachableWorkspaceSession(params.workspaceId, (server) =>
+      restartBridgeOnServer(server, params.bridgeId)
+    ),
+
+  /**
    * Put new tokens on a connection to the workspace's own bot, after the old
    * ones were rotated or leaked. The server keeps the rest of the connection's
    * settings and restarts it with them; its rooms are untouched. Admin-only.
@@ -1188,6 +1216,12 @@ export const workspacesController = createRPCController({
   syncRoomName: (params: SyncRoomNameParams): Promise<RemoteRoomDetail> =>
     withReachableWorkspaceSession(params.workspaceId, (server) =>
       syncRoomName(server, params.roomId)
+    ),
+
+  /** Set what an agent runs with in one room. Refusals propagate in the gateway's own words. */
+  setRoomAgentSettings: (params: SetRoomAgentSettingsParams): Promise<RemoteRoomDetail> =>
+    withReachableWorkspaceSession(params.workspaceId, (server) =>
+      setRoomAgentSettings(server, params.roomId, params.agentId, params.settings)
     ),
 
   updateRoom: (params: UpdateRoomParams): Promise<RemoteRoomDetail> =>
@@ -1949,6 +1983,56 @@ export const workspacesController = createRPCController({
         fields: params.fields,
         choices: params.choices,
       })
+    ),
+
+  /** Connect a custom connector that takes no credentials in this workspace. */
+  connectCustomConnector: (params: { workspaceId: string; service: string }) =>
+    withWorkspaceSession(params.workspaceId, (server) =>
+      connectCustomConnector(server, params.service)
+    ),
+
+  /** What a custom connector's address answers, before anything is saved, in this workspace. */
+  inspectCustomConnector: (params: { workspaceId: string; url: string }) =>
+    withWorkspaceSession(params.workspaceId, (server) =>
+      inspectCustomConnector(server, params.url)
+    ),
+
+  /** Try a custom connector's server before adding it; the key is used once and never kept. */
+  testCustomConnector: (params: { workspaceId: string; auth: CustomConnectorAuth }) =>
+    withWorkspaceSession(params.workspaceId, (server) => testCustomConnector(server, params.auth)),
+
+  /** A server's own icon, fetched by Switch, as a `data:` URL; null for none. */
+  fetchCustomConnectorIcon: (params: { workspaceId: string; url: string }) =>
+    withWorkspaceSession(params.workspaceId, (server) =>
+      fetchCustomConnectorIcon(server, params.url)
+    ),
+
+  /** Add a custom connector in this workspace; the new entry, as the catalog lists it. */
+  createCustomConnector: (params: { workspaceId: string; connector: NewCustomConnector }) =>
+    withWorkspaceSession(params.workspaceId, (server) =>
+      createCustomConnector(server, params.connector)
+    ),
+
+  /** Edit a custom connector; its adder or a workspace admin only. */
+  updateCustomConnector: (params: {
+    workspaceId: string;
+    service: string;
+    edit: CustomConnectorEdit;
+  }) =>
+    withWorkspaceSession(params.workspaceId, (server) =>
+      updateCustomConnector(server, params.service, params.edit)
+    ),
+
+  /** Remove a custom connector for everyone; what Switch could not revoke at the server. */
+  removeCustomConnector: (params: { workspaceId: string; service: string }) =>
+    withWorkspaceSession(params.workspaceId, (server) =>
+      removeCustomConnector(server, params.service)
+    ),
+
+  /** A custom connector's tools, listed with the signed-in person's own connection. */
+  getCustomConnectorTools: (params: { workspaceId: string; service: string }) =>
+    withWorkspaceSession(params.workspaceId, (server) =>
+      fetchCustomConnectorTools(server, params.service)
     ),
 
   /** Disconnect `service` in this workspace: its grants go with it. */

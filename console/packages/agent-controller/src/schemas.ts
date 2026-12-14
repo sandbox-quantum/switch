@@ -27,6 +27,18 @@ export const PROTOCOL_VERSION = 2;
  * `skills.isolated`: it delivers multi-file skills per session without writing into `<cwd>`.
  */
 export const CONTROLLER_FEATURES = ['provider.login.browser', 'skills.isolated'] as const;
+/**
+ * Listed too by a supervised controller (run by Switch Console or as a
+ * service): it runs a `controller.restart`, since something starts it again
+ * once it ends.
+ */
+export const RESTART_FEATURE = 'controller.restart';
+/**
+ * Listed instead by a controller run by hand: it refuses a `controller.restart`
+ * (`not_supervised`). Releases older than both list neither, so Switch can't
+ * tell which they are.
+ */
+export const UNSUPERVISED_FEATURE = 'controller.unsupervised';
 /** How Switch bounds the list: at most 32 names, each of this form. */
 export const MAX_CONTROLLER_FEATURES = 32;
 export const CONTROLLER_FEATURE_PATTERN = /^[a-z0-9][a-z0-9._-]{0,63}$/;
@@ -134,12 +146,22 @@ export const enrollResponseSchema = z.object({
   credential: id,
   /** Switch took over the device this install already was, with its agents. */
   adopted: z.boolean().optional(),
+  /**
+   * The workspace the enrollment code belonged to. A server from before it
+   * leaves it out.
+   */
+  workspace: z.object({ id, name: z.string() }).optional(),
 });
 export type EnrollResponse = z.infer<typeof enrollResponseSchema>;
 
 export const tokenRequestSchema = z.object({ credential: id });
 
-export const tokenResponseSchema = z.object({ access_token: id, expires_at: time });
+export const tokenResponseSchema = z.object({
+  access_token: id,
+  expires_at: time,
+  /** The controller's workspace. A server from before it leaves it out. */
+  workspace: z.object({ id, name: z.string() }).optional(),
+});
 export type TokenResponse = z.infer<typeof tokenResponseSchema>;
 
 export const credentialRotateResponseSchema = z.object({ credential: id });
@@ -213,6 +235,27 @@ export const agentDefinitionSchema = z.object({
   directory: z.string().nullable(),
   /** `shared`: the agent host runs in this controller's process; `isolated`: in a process of its own. */
   isolation: receivedEnum(['shared', 'isolated']),
+  /**
+   * What the agent runs with in particular rooms in place of the above, by
+   * room id: a model, advanced configuration merged over the agent's, and
+   * instructions added to the agent's. Absent when it has none, and from
+   * servers older than it.
+   */
+  room_settings: z
+    .record(
+      z.string().min(1),
+      z.object({
+        model: z.string().optional(),
+        advanced_config: z
+          .record(
+            z.string().min(1),
+            z.union([z.string(), z.number(), z.boolean(), z.array(z.string())])
+          )
+          .optional(),
+        instructions: z.string().optional(),
+      })
+    )
+    .optional(),
 });
 export type Isolation = 'shared' | 'isolated';
 export type AgentDefinition = z.infer<typeof agentDefinitionSchema>;

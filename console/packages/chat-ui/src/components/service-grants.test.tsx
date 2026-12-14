@@ -20,6 +20,7 @@ const STRIPE: GrantableService = {
   token_lifetime: 3600,
   key: null,
   workspace_enabled: null,
+  custom: null,
   replaced_by: [],
   consent: null,
   connect_levels: [],

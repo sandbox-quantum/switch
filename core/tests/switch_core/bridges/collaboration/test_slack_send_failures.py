@@ -12,6 +12,7 @@ from __future__ import annotations
 from types import SimpleNamespace
 from typing import Any
 
+import httpx
 import pytest
 from slack_sdk.errors import SlackApiError
 
@@ -63,6 +64,25 @@ class _StubWebClient:
         self.uploads.append(kwargs)
         return FakeResponse({"ok": True, "files": []})
 
+    async def files_getUploadURLExternal(self, **kwargs: Any) -> FakeResponse:
+        self.attempts.append(kwargs)
+        refusal = self._script.pop(0) if self._script else None
+        if refusal is not None:
+            assert isinstance(refusal, FakeResponse)
+            raise SlackApiError("refused", refusal)
+        return FakeResponse(
+            {
+                "ok": True,
+                "upload_url": f"https://files.slack.test/{kwargs['filename']}",
+                "file_id": f"F-{kwargs['filename']}",
+            }
+        )
+
+    async def files_completeUploadExternal(self, **kwargs: Any) -> FakeResponse:
+        self.attempts.append(kwargs)
+        self.uploads.append(kwargs)
+        return FakeResponse({"ok": True, "files": []})
+
     async def chat_update(self, **kwargs: Any) -> FakeResponse:
         self.attempts.append(kwargs)
         refusal = self._script.pop(0) if self._script else None
@@ -83,6 +103,9 @@ def _adapter(client: _StubWebClient) -> SlackAdapter:
     )
     adapter.set_tenant_id("tenant-1")
     adapter._web_client = client  # type: ignore[assignment]
+    adapter._upload_http = lambda: httpx.AsyncClient(
+        transport=httpx.MockTransport(lambda _: httpx.Response(200))
+    )
 
     async def rendering(name: str) -> Any:
         return SimpleNamespace(field_label=name, body_label=name, icon_url=None)
@@ -295,7 +318,8 @@ async def test_a_file_slack_keeps_throttling_is_handed_back_not_swapped_for_a_no
 async def test_several_files_slack_keeps_throttling_are_handed_back(
     slept: list[float],
 ) -> None:
-    client = _StubWebClient([_rate_limited("2")] * 3)
+    # Each file's upload URL is refused on every attempt.
+    client = _StubWebClient([_rate_limited("2")] * 6)
     files = [
         OutboundAttachment(filename=name, mimetype="text/plain", data=b"x")
         for name in ("a.txt", "b.txt")
@@ -306,3 +330,20 @@ async def test_several_files_slack_keeps_throttling_are_handed_back(
 
     assert client.uploads == []
     assert client.posted == []
+
+
+async def test_several_files_wait_out_a_rate_limit_and_go_as_one_post(
+    slept: list[float],
+) -> None:
+    client = _StubWebClient([_rate_limited("3")])
+    files = [
+        OutboundAttachment(filename=name, mimetype="text/plain", data=b"x")
+        for name in ("a.txt", "b.txt")
+    ]
+
+    await _adapter(client).send_attachments("C1", "scout", files)
+
+    assert slept == [3.0]
+    # Only the refused upload URL was asked again; both files went in one post.
+    assert len(client.uploads) == 1
+    assert sorted(f["title"] for f in client.uploads[0]["files"]) == ["a.txt", "b.txt"]

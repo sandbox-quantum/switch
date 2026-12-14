@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { setGrokBuildEnabled } from '@switch-console/shared';
 import { afterEach, describe, expect, it } from 'vitest';
-import { loginShellPath, withUserBinDirs } from './login-path';
+import { loginShellPath, withInstallBinDirs, withUserBinDirs } from './login-path';
 
 const dirs: string[] = [];
 
@@ -89,5 +89,20 @@ describe('withUserBinDirs', () => {
     } finally {
       setGrokBuildEnabled(false);
     }
+  });
+});
+
+describe('withInstallBinDirs', () => {
+  it('adds the folders Switch installs CLIs into, whether or not they exist yet', () => {
+    const home = join(tmpdir(), 'login-path-no-such-home');
+    const bin = join(home, '.local', 'bin');
+    const opencode = join(home, '.opencode', 'bin');
+    expect(withInstallBinDirs('/usr/bin', home, 'linux')).toBe(
+      ['/usr/bin', bin, opencode, '/home/linuxbrew/.linuxbrew/bin'].join(delimiter)
+    );
+    expect(withInstallBinDirs([bin, '/usr/bin'].join(delimiter), home, 'darwin')).toBe(
+      [bin, '/usr/bin', opencode, '/opt/homebrew/bin', '/usr/local/bin'].join(delimiter)
+    );
+    expect(withInstallBinDirs('', home, 'win32')).toBe([bin, opencode].join(delimiter));
   });
 });

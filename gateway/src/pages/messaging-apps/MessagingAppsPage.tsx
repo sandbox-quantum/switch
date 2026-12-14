@@ -1,4 +1,4 @@
-import { Copy, ExternalLink, Link, Plus, ShieldCheck, Trash2, Unplug, Users } from "lucide-react";
+import { Copy, ExternalLink, Link, Plus, RotateCw, ShieldCheck, Trash2, Unplug, Users } from "lucide-react";
 import {
   Alert,
   Box,
@@ -27,6 +27,7 @@ import {
   fetchBridges,
   fetchUnconfirmedLinks,
   requireLinkConfirmation,
+  restartBridge,
   type UnconfirmedLink,
   updateBridge,
 } from "../../data/api";
@@ -273,6 +274,7 @@ function ConnectedApps({
   const [savingId, setSavingId] = useState<string | null>(null);
   const [notice, setNotice] = useState<Notice | null>(null);
   const [approvingId, setApprovingId] = useState<string | null>(null);
+  const [restartingId, setRestartingId] = useState<string | null>(null);
   const [installTarget, setInstallTarget] = useState<BridgeDetail | null>(null);
   const [teamsTarget, setTeamsTarget] = useState<BridgeDetail | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<BridgeDetail | null>(null);
@@ -344,6 +346,22 @@ function ConnectedApps({
       setNotice({ severity: "error", text: e instanceof Error ? e.message : "Failed to start the install" });
     } finally {
       setApprovingId(null);
+    }
+  };
+
+  const restart = async (app: BridgeDetail) => {
+    setRestartingId(app.bridge_id);
+    try {
+      await restartBridge(app.bridge_id);
+      setNotice({ severity: "success", text: `Restarted ${app.display_name}.` });
+    } catch (e) {
+      setNotice({
+        severity: "error",
+        text: `Could not restart ${app.display_name}: ${e instanceof Error ? e.message : String(e)}`,
+      });
+    } finally {
+      setRestartingId(null);
+      onChanged();
     }
   };
 
@@ -435,6 +453,14 @@ function ConnectedApps({
           });
         }
       }
+      if (row.can_manage) {
+        actions.push({
+          label: restartingId === row.bridge_id ? "Restarting…" : "Restart",
+          icon: <RotateCw size={18} />,
+          onClick: () => void restart(row),
+          disabledReason: restartingId === row.bridge_id ? "Already restarting." : null,
+        });
+      }
       const backing = installsBacking(row, installs);
       if (backing.length > 0) {
         for (const install of backing) {
@@ -457,7 +483,7 @@ function ConnectedApps({
       }
       return actions;
     },
-    [olderLinks, installs],
+    [olderLinks, installs, restartingId],
   );
 
   const columns = useMemo<TableColumn<AppRow>[]>(

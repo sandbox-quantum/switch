@@ -638,6 +638,7 @@ function ConnectorCard({
           </Badge>
         ) : undefined
       }
+      iconUrl={card.iconUrl}
       inert={card.comingSoon}
       muted={card.blocked}
       onOpen={() => host.open(card.slug)}

@@ -13,6 +13,7 @@ function signedIn({
   setsUpApps = false,
   orgAdmin = false,
   inOrganization = false,
+  customConnectors = false,
 } = {}) {
   vi.mocked(useAuth).mockReturnValue({
     session: {
@@ -24,7 +25,7 @@ function signedIn({
       administersOrganization: orgAdmin,
       inOrganization,
       canManageConnectorApps: setsUpApps,
-      features: {},
+      features: { custom_connectors: customConnectors },
     },
     isOperator: false,
   } as unknown as ReturnType<typeof useAuth>);
@@ -107,6 +108,19 @@ describe("the Connectors catalogue", () => {
     vi.unstubAllGlobals();
     assign.mockClear();
     Object.defineProperty(window, "location", { configurable: true, writable: true, value: originalLocation });
+  });
+
+  it("offers Add custom connector only with the custom_connectors flag on", async () => {
+    answer({ "GET /service-connections": { connections: [google] } });
+    signedIn();
+    renderPage();
+    expect(await screen.findByText("Google Workspace")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Add custom connector" })).toBeNull();
+    cleanup();
+
+    signedIn({ customConnectors: true });
+    renderPage();
+    expect(await screen.findByRole("button", { name: "Add custom connector" })).toBeTruthy();
   });
 
   it("opens on Discover with everything, what isn't built yet last, and Yours has what is connected", async () => {

@@ -138,6 +138,9 @@ _AFTER_SEVENTEENTH = (
     "63672a65f361",  # session-activity posts on platforms that cannot edit
     "9d4e7f12b801",  # skills MVP tables
     "bd4f29bd588b",  # Google products take Google Workspace's settings
+    "a9c4e1f7b2d3",  # room_agents.settings
+    "b61ac7cab64b",  # agent_events.created_at is when the event was inserted
+    "82b2eb7cd84f",  # custom_connectors
     "d9e4f1a2b3c4",  # service_grants.destructive_mode and allowed_destructive_tools
 )
 _HEAD = _AFTER_SEVENTEENTH[-1]
