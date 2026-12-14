@@ -202,3 +202,18 @@ class TestChunking:
         assert all(len(c) <= MAX_MESSAGE for c in chunks)
         assert all(c.count("```") == 2 for c in chunks)
         assert chunks[1].startswith("```\n    line")
+
+    @pytest.mark.parametrize(
+        "prefix",
+        [
+            "```a",
+            "```\n",
+            "x",
+            "```a" + "b" * 3000,
+        ],
+    )
+    def test_a_long_backtick_run_does_not_stall_chunking(self, prefix: str) -> None:
+        body = prefix + "`" * (MAX_MESSAGE * 2)
+        chunks = chunk_message(body)
+        assert len(chunks) >= 2
+        assert all(len(c) <= MAX_MESSAGE for c in chunks)
