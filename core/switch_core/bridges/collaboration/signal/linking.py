@@ -1,0 +1,846 @@
+"""Linking a Signal account to Switch as a linked device of its phone.
+
+Two uses, one flow (`device_links.DeviceLinks`):
+
+- **The official app.** Linked on the server's own daemon, the account becomes
+  the workspace's install the moment the phone finishes: the install row,
+  keyed by the ACI, then the bridge on it. The bridge holds itself paused
+  until the phone confirms it by sending a code to Note to Self (the adapter's
+  `adapter_state["confirmation"]`), which `read` shows.
+- **Own mode.** Linked on the workspace's own daemon, the flow only records
+  the account; the guided form then makes the connection with it the usual
+  way.
+
+How one link runs, and why in this order:
+
+1. The hourly cap, then this workspace's pending link, both before anything
+   asks the daemon for a code.
+2. The daemon's lease. signal-cli keeps the links it has started in a map that
+   is not safe for two at once, so one link holds the daemon from asking for
+   a code until the daemon lets go of it, whatever happens to the flow.
+3. `startLink`, then the flow row, committed, with the address the code shows
+   encrypted.
+4. In the background, `finishLink`, which blocks while the phone scans, up to
+   two minutes; the phone accepts the code for about ninety seconds, which is
+   the flow's expiry. While it waits, the task renews the lease and the
+   flow's heartbeat, so a sweep can tell a flow whose process died from one
+   still waiting.
+
+Cancelling ends the flow at once, but signal-cli still holds the pending link
+and the phone can still finish it, so the task keeps the lease until
+`finishLink` returns and deletes whatever account it made then. The flow row
+is how every process sees a link: `read` works from any of them.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import io
+import logging
+import math
+import uuid
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from typing import Literal
+
+import httpx
+import segno
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from switch_core.bridges.collaboration.device_links import (
+    LinkBusy,
+    LinkConfirmation,
+    LinkedAccount,
+    LinkNotFound,
+    LinkRateLimited,
+    LinkRefused,
+    LinkStarted,
+    LinkStatus,
+    LinkUnreachable,
+    LinkView,
+)
+from switch_core.bridges.collaboration.lifecycle_service import (
+    CollaborationBridgeLifecycleService,
+)
+from switch_core.bridges.collaboration.models import BridgeCredentialError
+from switch_core.bridges.collaboration.signal.config import (
+    check_own_daemon,
+    clean_daemon_url,
+)
+from switch_core.bridges.collaboration.signal.daemon import (
+    IO_ERROR,
+    SignalAccount,
+    SignalDaemon,
+    SignalDaemonError,
+    daemon_origin,
+    normalize_aci,
+)
+from switch_core.bridges.collaboration.signal.install import (
+    HEALTH_CLEARED,
+    PLATFORM,
+    SignalInstaller,
+    account_grant,
+    bridge_name,
+)
+from switch_core.db.audit import AuditAction, record_audit_event
+from switch_core.db.models import CollaborationBridge, MessagingLinkFlow
+from switch_core.db.session_scope import tenant_session
+from switch_core.db.stores.collaboration_bridge_store import CollaborationBridgeStore
+from switch_core.db.stores.messaging_install_store import (
+    INSTALL_DISCONNECTED,
+    MessagingInstallClaimedError,
+    MessagingInstallStore,
+)
+from switch_core.db.stores.messaging_link_flow_store import (
+    LinkFlowPending,
+    LinkMode,
+    MessagingLinkFlowStore,
+    OwnDaemon,
+)
+from switch_core.db.stores.messaging_link_lease_store import (
+    SERVER_DAEMON,
+    MessagingLinkLeaseStore,
+)
+from switch_core.db.tenant_lookup import tenant_of_messaging_install
+from switch_core.outbound import OutboundPolicy
+from switch_core.tenant_context import tenant_scope
+
+logger = logging.getLogger(__name__)
+
+#: How many links one workspace may start in an hour. A link that fails or
+#: runs out counts too: each one is a code shown and a device the phone may
+#: add.
+LINKS_PER_HOUR = 10
+_HOUR = timedelta(hours=1)
+
+#: How long the phone accepts a code. signal-cli's `finishLink` waits longer
+#: (up to two minutes) before it gives up.
+LINK_WINDOW = timedelta(seconds=90)
+
+#: The name the phone lists the linked device under.
+DEVICE_NAME = "Switch"
+
+#: How often the waiting task renews the daemon's lease and the flow's
+#: heartbeat, and how long each renewal holds. The first hold covers asking
+#: for the code, which may take signal-cli 30 s.
+HEARTBEAT_SECONDS = 10.0
+LEASE_TTL = timedelta(seconds=45)
+START_LEASE_TTL = timedelta(seconds=60)
+
+_ALREADY_EXISTS = "user already exists"
+
+_Outcome = Literal["linked", "expired", "failed"]
+
+
+@dataclass(frozen=True)
+class _Link:
+    """One link this process is waiting on."""
+
+    id: str
+    tenant_id: str
+    mode: LinkMode
+    daemon: SignalDaemon
+    lease: str
+    link_uri: str
+
+
+class _NotInstalled(Exception):
+    """An official link that linked the phone and could not become the
+    workspace's connection, in words for its admin. `discard` says whether
+    the account it made is to be deleted again."""
+
+    def __init__(self, message: str, *, discard: bool) -> None:
+        super().__init__(message)
+        self.discard = discard
+
+
+def qr_svg(link_uri: str) -> str:
+    """The link address as a QR code: one self-contained SVG, with no
+    stylesheet, script or external reference."""
+    out = io.BytesIO()
+    segno.make(link_uri, error="m").save(
+        out, kind="svg", scale=6, border=2, xmldecl=False, svgns=True, nl=False
+    )
+    return out.getvalue().decode()
+
+
+class SignalLinks:
+    """The link flow of the Signal app, official and own, on every process."""
+
+    def __init__(
+        self,
+        *,
+        installer: SignalInstaller,
+        session_factory: async_sessionmaker[AsyncSession],
+        flows: MessagingLinkFlowStore,
+        leases: MessagingLinkLeaseStore,
+        installs: MessagingInstallStore,
+        bridges: CollaborationBridgeStore,
+        lifecycle: CollaborationBridgeLifecycleService,
+        outbound_policy: OutboundPolicy,
+        holder: str,
+    ) -> None:
+        self._installer = installer
+        self._session_factory = session_factory
+        self._flows = flows
+        self._leases = leases
+        self._installs = installs
+        self._bridges = bridges
+        self._lifecycle = lifecycle
+        self._policy = outbound_policy
+        self._holder = holder
+        self._tasks: set[asyncio.Task[None]] = set()
+
+    async def aclose(self) -> None:
+        """Stop waiting on every link here. Each lets go of its lease as it
+        stops; a flow left waiting is expired by the sweep once its
+        heartbeat stops."""
+        tasks = list(self._tasks)
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+    # ── Starting ─────────────────────────────────────────────────────────────
+
+    async def start(
+        self, *, tenant_id: str, user_id: str, own_daemon: OwnDaemon | None
+    ) -> LinkStarted:
+        if own_daemon is None:
+            daemon = self._installer.daemon
+            lease = SERVER_DAEMON
+            mode: LinkMode = "official"
+        else:
+            own_daemon, daemon, lease = await self._own_daemon(own_daemon)
+            mode = "own"
+        flow_id = str(uuid.uuid4())
+        try:
+            started = await self._start(
+                tenant_id=tenant_id,
+                user_id=user_id,
+                flow_id=flow_id,
+                mode=mode,
+                own_daemon=own_daemon,
+                daemon=daemon,
+                lease=lease,
+            )
+        except BaseException:
+            if mode == "own":
+                await daemon.aclose()
+            raise
+        link = _Link(
+            id=flow_id,
+            tenant_id=tenant_id,
+            mode=mode,
+            daemon=daemon,
+            lease=lease,
+            link_uri=started[1],
+        )
+        task = asyncio.create_task(self._wait(link), name=f"signal-link-{flow_id}")
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+        return started[0]
+
+    async def _own_daemon(self, own: OwnDaemon) -> tuple[OwnDaemon, SignalDaemon, str]:
+        """The workspace's daemon as entered, trimmed, once it is checked as a
+        connection to it would be (allowed, reachable, recent and
+        multi-account); a client for it; and the name of its lease: its
+        origin, so two spellings of one daemon share one."""
+        try:
+            url = clean_daemon_url(own.daemon_url)
+            if url is None:
+                raise ValueError("enter the address your signal-cli daemon is at")
+            lease = daemon_origin(url)
+            await check_own_daemon(url, own.daemon_secret, self._policy)
+            daemon = SignalDaemon.for_workspace(url, own.daemon_secret, self._policy)
+        except (BridgeCredentialError, ValueError) as exc:
+            raise LinkRefused(str(exc)) from exc
+        return OwnDaemon(daemon_url=url, daemon_secret=own.daemon_secret), daemon, lease
+
+    async def _start(
+        self,
+        *,
+        tenant_id: str,
+        user_id: str,
+        flow_id: str,
+        mode: LinkMode,
+        own_daemon: OwnDaemon | None,
+        daemon: SignalDaemon,
+        lease: str,
+    ) -> tuple[LinkStarted, str]:
+        async with tenant_session(self._session_factory, tenant_id) as session:
+            await self._refuse_over_cap(session)
+            await self._refuse_pending(session)
+            taken = await self._leases.try_acquire(
+                session,
+                daemon=lease,
+                flow_id=flow_id,
+                holder=self._holder,
+                ttl=START_LEASE_TTL,
+            )
+            if not taken:
+                held = await self._leases.held_for(session, lease)
+                raise LinkBusy(
+                    "The Signal daemon is linking another phone right now. Try "
+                    "again in a moment.",
+                    reason="daemon",
+                    retry_after_seconds=_seconds(held),
+                )
+            await session.commit()
+
+        try:
+            link_uri = await self._ask_for_code(daemon, mode)
+            async with tenant_session(self._session_factory, tenant_id) as session:
+                try:
+                    flow = await self._flows.create_pending(
+                        session,
+                        flow_id=flow_id,
+                        platform=PLATFORM,
+                        mode=mode,
+                        created_by_user_id=user_id,
+                        link_uri=link_uri,
+                        own_daemon=own_daemon,
+                        ttl=LINK_WINDOW,
+                    )
+                except LinkFlowPending as pending:
+                    raise LinkBusy(
+                        str(pending),
+                        reason="workspace",
+                        retry_after_seconds=_seconds_until(pending.flow.expires_at),
+                    ) from pending
+                if mode == "official":
+                    await record_audit_event(
+                        session,
+                        tenant_id=tenant_id,
+                        actor_user_id=user_id,
+                        action=AuditAction.MESSAGING_INSTALL_STARTED,
+                        target_type="messaging_install",
+                        target_id=None,
+                        details={"platform": PLATFORM, "link_flow_id": flow_id},
+                    )
+                expires_at = flow.expires_at
+                await session.commit()
+        except BaseException:
+            await self._release(lease, flow_id)
+            raise
+        logger.info(
+            "Started a %s Signal link %s for workspace %s", mode, flow_id, tenant_id
+        )
+        return (
+            LinkStarted(
+                id=flow_id,
+                status="waiting_for_scan",
+                qr_svg=qr_svg(link_uri),
+                expires_at=expires_at,
+            ),
+            link_uri,
+        )
+
+    async def _refuse_over_cap(self, session: AsyncSession) -> None:
+        started = await self._flows.count_started_since(
+            session, platform=PLATFORM, since=_HOUR
+        )
+        if started < LINKS_PER_HOUR:
+            return
+        frees = await self._flows.until_one_frees(
+            session, platform=PLATFORM, since=_HOUR
+        )
+        raise LinkRateLimited(
+            f"This workspace started {started} Signal links in the last hour, "
+            f"which is as many as it may. Try again later.",
+            retry_after_seconds=_seconds(frees),
+        )
+
+    async def _refuse_pending(self, session: AsyncSession) -> None:
+        """Another link of this workspace whose code the phone still accepts.
+        One past that is left to the lease: a process still waiting on the
+        daemon holds it, and one that is gone left it to lapse."""
+        pending = await self._flows.waiting(session, platform=PLATFORM)
+        if pending is None or pending.expires_at <= datetime.now(UTC):
+            return
+        raise LinkBusy(
+            "Another Signal link is already waiting for its code to be scanned "
+            "in this workspace. Finish or cancel it first.",
+            reason="workspace",
+            retry_after_seconds=_seconds_until(pending.expires_at),
+        )
+
+    async def _ask_for_code(self, daemon: SignalDaemon, mode: LinkMode) -> str:
+        whose = "The server's Signal daemon" if mode == "official" else "Your daemon"
+        try:
+            return await daemon.start_link()
+        except SignalDaemonError as exc:
+            raise LinkRefused(
+                f"{whose} would not start a link: {exc.message}."
+            ) from exc
+        except httpx.HTTPError as exc:
+            raise LinkUnreachable(
+                f"{whose} could not be reached to start a link ({exc!r})."
+            ) from exc
+
+    # ── Waiting on the phone ─────────────────────────────────────────────────
+
+    async def _wait(self, link: _Link) -> None:
+        """Wait for `finishLink`, keeping the lease and heartbeat, then end
+        the flow. Background work: a failure is logged, never raised."""
+        finishing = asyncio.create_task(
+            link.daemon.finish_link(link.link_uri, DEVICE_NAME)
+        )
+        try:
+            noticed = False
+            while True:
+                done, _ = await asyncio.wait({finishing}, timeout=HEARTBEAT_SECONDS)
+                if finishing in done:
+                    break
+                if not await self._beat(link) and not noticed:
+                    noticed = True
+                    logger.info(
+                        "Signal link %s ended while the daemon still holds it; "
+                        "waiting for the daemon to let go",
+                        link.id,
+                    )
+            await self._finished(link, finishing)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("Signal link %s failed unexpectedly", link.id)
+            await self._fail_quietly(
+                link, "Switch failed while finishing the link. Try again."
+            )
+        finally:
+            if not finishing.done():
+                finishing.cancel()
+            await self._release(link.lease, link.id)
+            if link.mode == "own":
+                await link.daemon.aclose()
+
+    async def _beat(self, link: _Link) -> bool:
+        """Renew the lease and the heartbeat; whether the flow still waits."""
+        async with tenant_session(self._session_factory, link.tenant_id) as session:
+            waiting = await self._flows.heartbeat(session, link.id)
+            renewed = await self._leases.renew(
+                session,
+                daemon=link.lease,
+                flow_id=link.id,
+                holder=self._holder,
+                ttl=LEASE_TTL,
+            )
+            await session.commit()
+        if not renewed:
+            logger.error(
+                "Signal link %s lost its lease on daemon %s while the daemon was "
+                "still finishing it; another link may run beside it",
+                link.id,
+                link.lease,
+            )
+        return waiting
+
+    async def _finished(
+        self, link: _Link, finishing: asyncio.Task[SignalAccount]
+    ) -> None:
+        try:
+            account = finishing.result()
+        except SignalDaemonError as exc:
+            await self._refused(link, exc)
+            return
+        except httpx.TimeoutException:
+            await self._end(link, "expired", error=None)
+            return
+        except httpx.HTTPError as exc:
+            await self._end(
+                link,
+                "failed",
+                error=(
+                    "Switch lost contact with the Signal daemon while waiting for "
+                    f"the phone ({exc!r}). Try again."
+                ),
+            )
+            return
+        await self._linked(link, account)
+
+    async def _refused(self, link: _Link, exc: SignalDaemonError) -> None:
+        if exc.code == IO_ERROR:
+            await self._end(link, "expired", error=None)
+            return
+        if _ALREADY_EXISTS in exc.message.lower():
+            error = (
+                "That Signal account is already connected to Switch on this server."
+                if link.mode == "official"
+                else "Your daemon already has that Signal account. Pick it from "
+                "the daemon's accounts instead of linking it again."
+            )
+        else:
+            error = f"Signal refused the link: {exc.message}."
+        await self._end(link, "failed", error=error)
+
+    async def _end(self, link: _Link, outcome: _Outcome, *, error: str | None) -> None:
+        async with tenant_session(self._session_factory, link.tenant_id) as session:
+            if outcome == "expired":
+                ended = await self._flows.expire(session, link.id)
+            else:
+                ended = await self._flows.fail(session, link.id, error=error or "")
+            await session.commit()
+        logger.info(
+            "Signal link %s ended %s%s",
+            link.id,
+            outcome if ended is not None else f"{outcome} (it had already ended)",
+            f": {error}" if error else "",
+        )
+
+    async def _fail_quietly(self, link: _Link, error: str) -> None:
+        try:
+            async with tenant_session(self._session_factory, link.tenant_id) as session:
+                await self._flows.fail(session, link.id, error=error)
+                await self._flows.fail_unbridged(session, link.id, error=error)
+                await session.commit()
+        except Exception:
+            logger.exception("Could not record Signal link %s as failed", link.id)
+
+    # ── The phone linked ─────────────────────────────────────────────────────
+
+    async def _linked(self, link: _Link, account: SignalAccount) -> None:
+        """Record the account at once, whatever happens next; refuse what an
+        official link may not become before the flow counts as linked; then
+        make the install and bridge."""
+        async with tenant_session(self._session_factory, link.tenant_id) as session:
+            await self._flows.set_account(
+                session,
+                link.id,
+                account_aci=account.aci,
+                account_number=account.number,
+            )
+            await session.commit()
+
+        if link.mode == "official":
+            try:
+                await self._refuse_install(link, account)
+            except _NotInstalled as refused:
+                await self._refuse_linked(link, account, refused, linked=False)
+                return
+
+        async with tenant_session(self._session_factory, link.tenant_id) as session:
+            marked = await self._flows.mark_linked(session, link.id)
+            await session.commit()
+        if marked is None:
+            logger.info(
+                "Signal link %s was cancelled or ran out before the phone "
+                "finished it; deleting the account it made",
+                link.id,
+            )
+            await self._discard(link, account)
+            return
+        if link.mode == "own":
+            logger.info("Linked a phone to workspace %s's own daemon", link.tenant_id)
+            return
+        created_by = marked.created_by_user_id
+        try:
+            with tenant_scope(link.tenant_id):
+                bridge_id = await self._install(link, account, created_by)
+        except _NotInstalled as refused:
+            await self._refuse_linked(link, account, refused, linked=True)
+            return
+        logger.info(
+            "Linked Signal account %s to workspace %s as bridge %s",
+            account.aci,
+            link.tenant_id,
+            bridge_id,
+        )
+
+    async def _refuse_install(self, link: _Link, account: SignalAccount) -> None:
+        """What an official link may not become: an account another workspace
+        holds, or a second account for a workspace that has one."""
+        holder = await tenant_of_messaging_install(
+            self._session_factory, PLATFORM, account.aci
+        )
+        if holder is not None and holder != link.tenant_id:
+            raise _NotInstalled(
+                "That Signal account is already connected to another Switch "
+                "workspace on this server.",
+                discard=False,
+            )
+        async with tenant_session(self._session_factory, link.tenant_id) as session:
+            live = await self._installs.list_active(session, platform=PLATFORM)
+        if live and live[0].external_workspace_id != account.aci:
+            raise _NotInstalled(
+                "This workspace's Signal connection uses a different account. "
+                "Disconnect Signal first to switch accounts.",
+                discard=True,
+            )
+
+    async def _refuse_linked(
+        self,
+        link: _Link,
+        account: SignalAccount,
+        refused: _NotInstalled,
+        *,
+        linked: bool,
+    ) -> None:
+        async with tenant_session(self._session_factory, link.tenant_id) as session:
+            if linked:
+                await self._flows.fail_unbridged(session, link.id, error=str(refused))
+            else:
+                await self._flows.fail(session, link.id, error=str(refused))
+            await session.commit()
+        logger.warning(
+            "Signal link %s linked account %s and was refused: %s",
+            link.id,
+            account.aci,
+            refused,
+        )
+        if refused.discard:
+            await self._discard(link, account)
+
+    async def _install(
+        self, link: _Link, account: SignalAccount, created_by: str | None
+    ) -> str:
+        """The workspace's install of the account and its bridge, or a
+        relink of the install it already has. Returns the bridge's id."""
+        async with tenant_session(self._session_factory, link.tenant_id) as session:
+            live = await self._installs.get_for_workspace(
+                session, platform=PLATFORM, external_workspace_id=account.aci
+            )
+            if live is not None:
+                await self._installs.refresh(
+                    session,
+                    install_id=live.id,
+                    scopes="",
+                    platform_data=HEALTH_CLEARED,
+                )
+                await session.commit()
+                install_id, bridge_id = live.id, live.bridge_id
+            else:
+                install_id, bridge_id = None, None
+        if install_id is not None and bridge_id is not None:
+            await self._relinked(link, bridge_id)
+            return bridge_id
+        if created_by is None:
+            raise _NotInstalled(
+                "The admin who started this link no longer has an account, so "
+                "Switch can't record who connected Signal. Start again.",
+                discard=install_id is None,
+            )
+        if install_id is None:
+            install_id = await self._record_install(link, account, created_by)
+        return await self._build_bridge(link, account, install_id, created_by)
+
+    async def _relinked(self, link: _Link, bridge_id: str) -> None:
+        """The same account linked again after it was lost: its bridge reads
+        it afresh."""
+        try:
+            await self._lifecycle.restart(bridge_id)
+        except Exception as exc:
+            logger.exception(
+                "Bridge %s did not restart after its Signal account was linked again",
+                bridge_id,
+            )
+            raise _NotInstalled(
+                "Switch linked the account again, but the connection could not "
+                f"restart to use it ({exc}). Restart it, or try again.",
+                discard=False,
+            ) from exc
+        async with tenant_session(self._session_factory, link.tenant_id) as session:
+            await self._flows.set_bridge(session, link.id, bridge_id)
+            await session.commit()
+
+    async def _record_install(
+        self, link: _Link, account: SignalAccount, created_by: str
+    ) -> str:
+        """Claim the account for the workspace. The unique indexes decide:
+        one workspace per account, one Signal install per workspace."""
+        async with tenant_session(self._session_factory, link.tenant_id) as session:
+            try:
+                install = await self._installs.record_install(
+                    session,
+                    platform=PLATFORM,
+                    external_workspace_id=account.aci,
+                    encrypted_bot_token=None,
+                    scopes="",
+                    platform_data={},
+                    user_id=created_by,
+                )
+            except MessagingInstallClaimedError as exc:
+                raise _NotInstalled(
+                    "That Signal account is already connected to another Switch "
+                    "workspace on this server.",
+                    discard=False,
+                ) from exc
+            except IntegrityError as exc:
+                raise _NotInstalled(
+                    "This workspace connected a different Signal account while "
+                    "this one was linking. Disconnect Signal first to switch "
+                    "accounts.",
+                    discard=True,
+                ) from exc
+            install_id = install.id
+            await session.commit()
+        return install_id
+
+    async def _build_bridge(
+        self, link: _Link, account: SignalAccount, install_id: str, created_by: str
+    ) -> str:
+        """Register the bridge on the install, and point both the install and
+        the flow at it. A bridge that cannot be registered ends the install,
+        so it holds the account for nothing no longer."""
+        grant = account_grant(account)
+        try:
+            bridge = await self._lifecycle.register(
+                bridge_type=PLATFORM,
+                display_name=grant.workspace_name,
+                connection_config=self._installer.connection_config(grant),
+                channel_creation_enabled=False,
+                preconfigured=False,
+            )
+        except Exception as exc:
+            logger.exception(
+                "The bridge for Signal account %s could not be registered",
+                account.aci,
+            )
+            async with tenant_session(self._session_factory, link.tenant_id) as session:
+                await self._installs.end(
+                    session, install_id=install_id, status=INSTALL_DISCONNECTED
+                )
+                await session.commit()
+            raise _NotInstalled(
+                f"Switch linked the phone but could not set up the connection "
+                f"({exc}). Try again.",
+                discard=True,
+            ) from exc
+        async with tenant_session(self._session_factory, link.tenant_id) as session:
+            await self._installs.attach_bridge(
+                session, install_id=install_id, bridge_id=bridge.id
+            )
+            await record_audit_event(
+                session,
+                tenant_id=link.tenant_id,
+                actor_user_id=created_by,
+                action=AuditAction.MESSAGING_INSTALL_CONNECTED,
+                target_type="messaging_install",
+                target_id=install_id,
+                details={
+                    "platform": PLATFORM,
+                    "external_workspace_id": account.aci,
+                    "workspace_name": bridge_name(account),
+                    "bridge_id": bridge.id,
+                    "scopes": "",
+                    "link_flow_id": link.id,
+                },
+            )
+            await self._flows.set_bridge(session, link.id, bridge.id)
+            await session.commit()
+        return bridge.id
+
+    async def _discard(self, link: _Link, account: SignalAccount) -> None:
+        """Delete an account a link made and nothing is to use. Never one a
+        live install holds, in any workspace: on the server's daemon that is
+        another workspace's connection. A failure is left to the sweep on
+        the server's daemon, which finds the account on this flow."""
+        if link.mode == "official":
+            holder = await tenant_of_messaging_install(
+                self._session_factory, PLATFORM, account.aci
+            )
+            if holder is not None:
+                logger.warning(
+                    "Left Signal account %s on the server's daemon: workspace %s "
+                    "holds it",
+                    account.aci,
+                    holder,
+                )
+                return
+        try:
+            await link.daemon.delete_local_account_data(account.aci)
+        except (SignalDaemonError, httpx.HTTPError):
+            logger.exception(
+                "Could not delete Signal account %s that link %s made%s",
+                account.aci,
+                link.id,
+                "; the sweep tries again" if link.mode == "official" else "",
+            )
+            return
+        logger.info("Deleted Signal account %s that link %s made", account.aci, link.id)
+
+    async def _release(self, lease: str, flow_id: str) -> None:
+        try:
+            async with self._session_factory() as session:
+                await self._leases.release(
+                    session, daemon=lease, flow_id=flow_id, holder=self._holder
+                )
+                await session.commit()
+        except Exception:
+            logger.exception(
+                "Could not let go of the lease on Signal daemon %s for link %s; "
+                "it lapses on its own",
+                lease,
+                flow_id,
+            )
+
+    # ── Reading and cancelling ───────────────────────────────────────────────
+
+    async def read(self, *, tenant_id: str, flow_id: str) -> LinkView:
+        async with tenant_session(self._session_factory, tenant_id) as session:
+            flow = await self._flow(session, flow_id)
+            bridge = (
+                None
+                if flow.bridge_id is None
+                else await self._bridges.get(session, flow.bridge_id)
+            )
+            return _view(flow, bridge)
+
+    async def cancel(self, *, tenant_id: str, flow_id: str) -> None:
+        async with tenant_session(self._session_factory, tenant_id) as session:
+            await self._flow(session, flow_id)
+            cancelled = await self._flows.cancel(session, flow_id)
+            await session.commit()
+        if cancelled is not None:
+            logger.info("Cancelled Signal link %s in workspace %s", flow_id, tenant_id)
+
+    async def _flow(self, session: AsyncSession, flow_id: str) -> MessagingLinkFlow:
+        flow = await self._flows.get(session, flow_id)
+        if flow is None or flow.platform != PLATFORM:
+            raise LinkNotFound(f"No Signal link {flow_id} in this workspace.")
+        return flow
+
+
+def _view(flow: MessagingLinkFlow, bridge: CollaborationBridge | None) -> LinkView:
+    status: LinkStatus = flow.status  # type: ignore[assignment]
+    account = (
+        None
+        if flow.account_aci is None
+        else LinkedAccount(number=flow.account_number, aci=flow.account_aci)
+    )
+    return LinkView(
+        id=flow.id,
+        status=status,
+        expires_at=flow.expires_at,
+        error=flow.error,
+        account=account,
+        bridge_id=flow.bridge_id,
+        confirmation=_confirmation(bridge, flow.account_aci),
+    )
+
+
+def _confirmation(
+    bridge: CollaborationBridge | None, aci: str | None
+) -> LinkConfirmation | None:
+    """The code the bridge asked its phone to send, once it has made one for
+    this account."""
+    if bridge is None or aci is None:
+        return None
+    stored = (bridge.adapter_state or {}).get("confirmation")
+    if not isinstance(stored, dict) or not isinstance(stored.get("code"), str):
+        return None
+    if normalize_aci(str(stored.get("account") or "")) != normalize_aci(aci):
+        return None
+    return LinkConfirmation(
+        code=stored["code"], confirmed=bool(stored.get("confirmed_at"))
+    )
+
+
+def _seconds(remaining: timedelta | None) -> int:
+    if remaining is None:
+        return 1
+    return max(1, math.ceil(remaining.total_seconds()))
+
+
+def _seconds_until(moment: datetime) -> int:
+    return _seconds(moment - datetime.now(UTC))

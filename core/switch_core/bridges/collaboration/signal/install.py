@@ -1,0 +1,206 @@
+"""The official Signal app: the server's own signal-cli daemon, holding each
+workspace's linked account.
+
+Signal has no OAuth, no webhooks and no bot to add. A workspace installs the
+app by linking the daemon as a device of the phone that holds its team
+account (`linking.py`), and the install row that link writes, keyed by the
+account's ACI and never its number, is what says which workspace owns the
+account: the unique index on `messaging_installs` lets one workspace hold an
+account, and a second one lets a workspace hold one Signal install.
+
+Every shared Signal bridge runs on the one daemon, handed to it as it starts
+(`attach_if_shared`), and may start only for its tenant's live install of its
+account (`workspace_of_bridge`). Disconnecting deletes the daemon's copy of
+the account (`release`); so does the bridge's own `withdraw`.
+"""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import Mapping
+from typing import ClassVar
+
+import httpx
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from switch_core.bridges.collaboration.adapter import PlatformAdapter
+from switch_core.bridges.collaboration.install import (
+    InboundWebhook,
+    InstallGrant,
+    MessagingAppInstaller,
+    MessagingInstallError,
+    WebhookAuthenticityError,
+    WebhookEndpoint,
+    WebhookPayloadError,
+)
+from switch_core.bridges.collaboration.signal.adapter import SignalAdapter
+from switch_core.bridges.collaboration.signal.daemon import (
+    SignalAccount,
+    SignalDaemon,
+    SignalDaemonError,
+    normalize_aci,
+)
+from switch_core.db.session_scope import tenant_session
+from switch_core.db.stores.messaging_install_store import MessagingInstallStore
+
+logger = logging.getLogger(__name__)
+
+PLATFORM = "signal"
+
+#: What the health check keeps on an install whose account the daemon no
+#: longer lists (`upkeep.py`): when it was first missed, and when the
+#: workspace was told to link it again. Both are cleared when it is back.
+ACCOUNT_MISSING_SINCE = "account_missing_since"
+RELINK_NEEDED_SINCE = "relink_needed_since"
+HEALTH_CLEARED: Mapping[str, object] = {
+    ACCOUNT_MISSING_SINCE: None,
+    RELINK_NEEDED_SINCE: None,
+}
+
+
+def bridge_name(account: SignalAccount) -> str:
+    """What the connection is called: the team's own number, or for an
+    account with none, the start of its ACI."""
+    return account.number or f"Signal account {account.aci[:8]}"
+
+
+def account_grant(account: SignalAccount) -> InstallGrant:
+    """A linked account in the shape the rest of an install takes. The
+    number rides in `platform_data` only as far as the connection config;
+    the install row is keyed by the ACI and keeps none of it."""
+    return InstallGrant(
+        external_workspace_id=account.aci,
+        workspace_name=bridge_name(account),
+        bot_token=None,
+        scopes="",
+        platform_data={"number": account.number},
+    )
+
+
+class SignalInstaller(MessagingAppInstaller):
+    platform: ClassVar[str] = PLATFORM
+    # Events come over each account's stream from the daemon, not webhooks.
+    webhook_endpoints: ClassVar[frozenset[WebhookEndpoint]] = frozenset()
+    installs_by_link = True
+
+    def __init__(
+        self,
+        *,
+        daemon: SignalDaemon,
+        session_factory: async_sessionmaker[AsyncSession],
+        installs: MessagingInstallStore,
+    ) -> None:
+        self._daemon = daemon
+        self._session_factory = session_factory
+        self._installs = installs
+
+    @property
+    def daemon(self) -> SignalDaemon:
+        return self._daemon
+
+    def authorize_url(self, *, state: str, redirect_uri: str) -> str:
+        raise MessagingInstallError(
+            "Signal is installed by linking a phone, not through a consent screen"
+        )
+
+    async def redeem(self, *, code: str, redirect_uri: str) -> InstallGrant:
+        raise MessagingInstallError(
+            "Signal is installed by linking a phone; there is no code to redeem"
+        )
+
+    async def revoke(self, *, bot_token: str) -> None:
+        raise MessagingInstallError("A Signal install holds no token to revoke")
+
+    async def verify_webhook(
+        self,
+        *,
+        endpoint: WebhookEndpoint,
+        headers: Mapping[str, str],
+        query: Mapping[str, str],
+        body: bytes,
+    ) -> None:
+        raise WebhookAuthenticityError("The official Signal app takes no webhooks")
+
+    def parse_webhook(
+        self,
+        *,
+        endpoint: WebhookEndpoint,
+        headers: Mapping[str, str],
+        query: Mapping[str, str],
+        body: bytes,
+    ) -> list[InboundWebhook]:
+        raise WebhookPayloadError("The official Signal app takes no webhooks")
+
+    def workspace_of_event(self, payload: Mapping[str, object]) -> str:
+        raise WebhookPayloadError("The official Signal app takes no webhooks")
+
+    def revocation_of_event(self, payload: Mapping[str, object]) -> str | None:
+        return None
+
+    def workspace_of_bridge(
+        self, connection_config: Mapping[str, object]
+    ) -> str | None:
+        """A shared connection names the account it reads by ACI, and only
+        its tenant's live install of that account lets it start. An own
+        connection reaches only its own daemon."""
+        if connection_config.get("event_delivery") != "shared":
+            return None
+        account = connection_config.get("account")
+        if not isinstance(account, str) or normalize_aci(account) is None:
+            raise MessagingInstallError(
+                "A connection on the official Signal app names no account ACI"
+            )
+        return normalize_aci(account)
+
+    async def release(self, *, external_workspace_id: str) -> None:
+        """Delete the daemon's copy of the account: its keys, sessions and
+        messages. Already gone counts as done. Any other failure leaves the
+        keys on the daemon and refuses the disconnect, to be tried again."""
+        try:
+            await self._daemon.delete_local_account_data(external_workspace_id)
+        except SignalDaemonError as exc:
+            raise MessagingInstallError(
+                f"The server's Signal daemon would not delete account "
+                f"{external_workspace_id}: {exc}. Its keys are still on the "
+                "daemon; disconnect again to retry."
+            ) from exc
+        except httpx.HTTPError as exc:
+            raise MessagingInstallError(
+                f"The server's Signal daemon could not be reached to delete "
+                f"account {external_workspace_id} ({exc!r}). Its keys are still "
+                "on the daemon; disconnect again to retry."
+            ) from exc
+        logger.info(
+            "Deleted Signal account %s from the server's daemon",
+            external_workspace_id,
+        )
+
+    def shared_connection(self) -> SignalDaemon:
+        return self._daemon
+
+    def connection_config(self, grant: InstallGrant) -> dict[str, object]:
+        number = grant.platform_data.get("number")
+        return {
+            "event_delivery": "shared",
+            "account": grant.external_workspace_id,
+            "number": number if isinstance(number, str) else None,
+        }
+
+    def attach_if_shared(self, adapter: PlatformAdapter) -> None:
+        """Bridge-starting listener: hand a connection on the official app
+        the server's daemon, and the way to ask whether its account must be
+        linked again."""
+        if isinstance(adapter, SignalAdapter) and adapter.on_server_daemon:
+            adapter.attach_shared_connection(self._daemon)
+            adapter.set_relink_check(self.relink_needed)
+
+    async def relink_needed(self, tenant_id: str, account: str) -> bool:
+        """Whether the health check found `tenant_id`'s account gone from the
+        daemon twice running, and wants it linked again."""
+        async with tenant_session(self._session_factory, tenant_id) as session:
+            install = await self._installs.get_for_workspace(
+                session, platform=PLATFORM, external_workspace_id=account
+            )
+        return install is not None and bool(
+            install.platform_data.get(RELINK_NEEDED_SINCE)
+        )

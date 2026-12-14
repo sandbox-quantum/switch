@@ -134,9 +134,9 @@ async def get_my_context() -> dict[str, Any]:
         on a room on that app.
         `how_to_add` lists every platform this server can connect, each
         {platform, name, path, who}. `path` is "official_app" when this server
-        offers the Switch app for it (Add to Slack, or adding the bot to a
-        chat) and "own_app" when someone has to create an app on the
-        platform and paste its tokens. `who` is "admins" or "anyone".
+        offers the Switch app for it (Add to Slack, adding the bot to a
+        chat, or linking a phone to Switch for Signal) and "own_app" when
+        someone has to create an app on the platform and paste its tokens. `who` is "admins" or "anyone".
 
         `services`: what agents can be given access to (GitHub and the like),
         each {slug, name, link, url, available, unavailable_reason,

@@ -68,6 +68,7 @@ from switch_core.bridges.collaboration.adapter import (
     PlatformAdapter,
     SupportsSharedConnection,
 )
+from switch_core.bridges.collaboration.device_links import DeviceLinks
 from switch_core.bridges.collaboration.install import (
     ClaimAnswer,
     ClaimProposal,
@@ -272,10 +273,16 @@ async def let_go_at_platform(
     A tokenless install has nothing to revoke, and a connected bridge lets go
     of the platform itself as it is removed. One that is not running, or still
     starting, cannot, so the installer does it. So does a claimed chat, whose
-    bridge is the tenant's and is not removed with it."""
+    bridge is the tenant's and is not removed with it, and a linked account,
+    whose keys must not outlive a disconnect that reported success: a bridge
+    letting go as it is removed is only logged when it fails."""
     if bot_token is not None:
         await installer.revoke(bot_token=bot_token)
-    elif installer.installs_by_claim or not bridge_connected:
+    elif (
+        installer.installs_by_claim
+        or installer.installs_by_link
+        or not bridge_connected
+    ):
         await installer.release(external_workspace_id=external_workspace_id)
 
 
@@ -293,7 +300,9 @@ class MessagingInstallService:
         # deployment, or a test, with none of those platforms passes neither.
         users: UserStore = UserStore(),
         rooms: RoomDetacher | None = None,
-        public_origin: str,
+        # None on a deployment whose only app needs no public address (a
+        # linked one); asked for only where a redirect is built.
+        public_origin: str | None,
         keyring: Keyring,
     ) -> None:
         self._session_factory = session_factory
@@ -311,6 +320,7 @@ class MessagingInstallService:
         self._lifecycle = lifecycle
         self._public_origin = public_origin
         self._keyring = keyring
+        self._device_links: dict[str, DeviceLinks] = {}
 
     def _redirect_uri(self, platform: str) -> str:
         """Where the platform sends the browser back to.
@@ -321,6 +331,12 @@ class MessagingInstallService:
         app. Deriving it from `request.url` would produce the gateway's
         hostname on the first leg and a redirect the platform refuses.
         """
+        if self._public_origin is None:
+            raise MessagingInstallError(
+                f"Installing the {platform} app needs this server's public "
+                "address, which MESSAGING_PUBLIC_URL sets and this server does "
+                "not have."
+            )
         return public_url(self._public_origin, oauth_callback_path(platform))
 
     def installer(self, platform: str) -> MessagingAppInstaller:
@@ -328,6 +344,25 @@ class MessagingInstallService:
 
     def platforms(self) -> list[str]:
         return self._installers.platforms()
+
+    def add_device_links(self, platform: str, links: DeviceLinks) -> None:
+        """Serve the link flow of a platform whose installer `installs_by_link`."""
+        if not self._installers.get(platform).installs_by_link:
+            raise MessagingInstallError(
+                f"{platform} is not installed by linking a device"
+            )
+        self._device_links[platform] = links
+
+    def device_links(self, platform: str) -> DeviceLinks:
+        """The link flow of a platform installed by linking a device, or raise
+        `MessagingInstallError` as for a platform with no app."""
+        installer = self._installers.get(platform)
+        links = self._device_links.get(platform)
+        if not installer.installs_by_link or links is None:
+            raise MessagingInstallError(
+                f"{platform} is not installed by linking a device on this server"
+            )
+        return links
 
     async def begin(self, session: AsyncSession, *, platform: str, user_id: str) -> str:
         """Start an install and return where to send the browser.
@@ -337,6 +372,10 @@ class MessagingInstallService:
         which they could name another.
         """
         installer = self._installers.get(platform)
+        if installer.installs_by_link:
+            raise MessagingInstallError(
+                f"{platform} is installed by linking a phone, not by signing in"
+            )
         token = await self._mint_state(session, platform=platform, user_id=user_id)
         return installer.authorize_url(
             state=token, redirect_uri=self._redirect_uri(platform)

@@ -354,6 +354,14 @@ class MessagingAppInstaller(ABC):
     #: removes it, by deleting it.
     installs_by_claim: ClassVar[bool] = False
 
+    #: Whether a workspace is installed by linking Switch as a device of the
+    #: phone that holds its account (`device_links.py`), with no consent
+    #: screen and no bot to add. A linked install is one connection, an
+    #: admin's, like an OAuth install, so everything that tells the two
+    #: apart from a claim treats it as OAuth; what differs is how it begins
+    #: and that `release` runs on every disconnect.
+    installs_by_link: ClassVar[bool] = False
+
     #: Whether events from workspaces nobody has installed are routine here.
     #: Off for a platform whose app is only ever in workspaces that installed
     #: it, so such an event is worth a warning each time. On for one whose app
@@ -533,7 +541,10 @@ class MessagingAppInstaller(ABC):
         called only when the install's bridge is not running to do it itself
         (`PlatformAdapter.withdraw`) — or, for a platform that `installs_by_claim`,
         always, since its bridge serves the tenant's other workspaces and is not
-        removed with this one. A no-op where there is nothing on
+        removed with this one. For one that `installs_by_link`, always too:
+        what it lets go of is the account's keys, and a failure there must
+        refuse the disconnect, where `withdraw` failing is only logged. So it
+        must be safe to run twice. A no-op where there is nothing on
         the platform to undo. Best effort: raise `MessagingInstallError` to
         say what was left behind, and the disconnect is refused so it can be
         tried again.
