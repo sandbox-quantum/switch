@@ -34,7 +34,8 @@ export type BoxModelLoginInput = Extract<MachineLoginInput, { source: 'model-key
  * (or, for Vertex AI, a service account key), with what that model
  * provider needs, sealed by the app (`give`) under the model provider's
  * box login id and taken up by the box. Giving one for a model provider the
- * box already has a login for replaces it.
+ * box already has a login for replaces it. One the box refuses is taken back
+ * (`withdraw`), as a provider's own login is.
  */
 export function GiveBoxModelLogin({
   machineName,
@@ -42,6 +43,7 @@ export function GiveBoxModelLogin({
   queryKey,
   give,
   outcome,
+  withdraw,
   failureText,
   sealing,
   onClose,
@@ -53,10 +55,14 @@ export function GiveBoxModelLogin({
   /** Seals and sends the login for its model provider; answers the operation the box takes it up with. */
   give: (login: BoxModelLoginInput) => Promise<string>;
   outcome: (operationId: string) => Promise<OperationOutcome>;
+  /** Takes back the box's login for `provider`: one the box refused is never kept. */
+  withdraw: (provider: ModelProvider) => Promise<void>;
   failureText: (error: unknown, fallback: string) => string;
   sealing: { note: ReactNode; ready: boolean } | null;
   onClose: () => void;
 }) {
+  // The model provider of the login last given, which a refusal takes back.
+  const given = useRef<ModelProvider | null>(null);
   // None while the providers it runs are still read: there is nothing to give it a login for yet.
   if (modelProviders.length === 0)
     return (
@@ -78,9 +84,11 @@ export function GiveBoxModelLogin({
       queryKey={queryKey}
       give={(login) => {
         if (login.source !== 'model-key') throw new Error('A model login is a model provider key.');
+        given.current = login.provider;
         return give(login);
       }}
       outcome={outcome}
+      withdraw={() => (given.current ? withdraw(given.current) : Promise.resolve())}
       failureText={failureText}
       sealing={sealing}
       onClose={onClose}

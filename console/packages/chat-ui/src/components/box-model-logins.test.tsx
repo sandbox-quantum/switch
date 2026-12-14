@@ -179,6 +179,7 @@ describe('the box model login form', () => {
         queryKey={['test']}
         give={vi.fn()}
         outcome={async (): Promise<OperationOutcome> => ({ state: 'succeeded' })}
+        withdraw={vi.fn(async () => {})}
         failureText={(_error, fallback) => fallback}
         sealing={null}
         onClose={() => {}}
@@ -196,6 +197,7 @@ describe('the box model login form', () => {
         queryKey={['test']}
         give={give}
         outcome={async (): Promise<OperationOutcome> => ({ state: 'succeeded' })}
+        withdraw={vi.fn(async () => {})}
         failureText={(_error, fallback) => fallback}
         sealing={null}
         onClose={() => {}}
@@ -231,5 +233,36 @@ describe('the box model login form', () => {
         'Switch Cloud has the login. Providers there without a login of their own use it.'
       )
     ).toBeVisible();
+  });
+
+  it('takes back a model login the box refused, under the model provider it was for', async () => {
+    const withdraw = vi.fn(async (_provider: ModelProvider) => {});
+    withQueries(
+      <GiveBoxModelLogin
+        machineName="Switch Cloud"
+        modelProviders={['anthropic', 'amazon-bedrock']}
+        queryKey={['test']}
+        give={vi.fn(async () => 'op-1')}
+        outcome={async (): Promise<OperationOutcome> => ({
+          state: 'failed',
+          code: 'login_rejected',
+          message: "Anthropic didn't accept this key.",
+        })}
+        withdraw={withdraw}
+        failureText={(_error, fallback) => fallback}
+        sealing={null}
+        onClose={() => {}}
+      />
+    );
+    fireEvent.change(screen.getByLabelText('API key', { selector: 'input' }), {
+      target: { value: 'test-key' },
+    });
+    fireEvent.change(screen.getByLabelText('Model'), { target: { value: 'claude-sonnet-5' } });
+    await userEvent.click(screen.getByRole('button', { name: 'Sign in' }));
+    expect(
+      await screen.findByText('Switch did not keep this login on Switch Cloud.')
+    ).toBeVisible();
+    expect(withdraw).toHaveBeenCalledTimes(1);
+    expect(withdraw).toHaveBeenCalledWith('anthropic');
   });
 });

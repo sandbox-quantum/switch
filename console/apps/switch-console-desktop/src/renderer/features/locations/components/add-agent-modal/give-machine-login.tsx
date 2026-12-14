@@ -404,6 +404,9 @@ export function GiveBoxModelLoginForm({
       outcome={(operationId) =>
         rpc.managedAgents.machineLoginOutcome({ serverId, machineId: machine.id, operationId })
       }
+      withdraw={(modelProvider) =>
+        rpc.managedAgents.removeBoxModelLogin({ serverId, machineId: machine.id, modelProvider })
+      }
       failureText={failureText}
       sealing={sealing}
       onClose={onClose}

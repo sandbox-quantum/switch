@@ -60,6 +60,7 @@ function renderForm(
         queryKey={['test']}
         give={give}
         outcome={async (): Promise<OperationOutcome> => ({ state: 'pending' })}
+        withdraw={async () => {}}
         failureText={(_error, fallback) => fallback}
         sealing={null}
         onClose={() => {}}

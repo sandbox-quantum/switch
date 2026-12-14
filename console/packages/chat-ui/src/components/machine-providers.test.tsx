@@ -529,7 +529,7 @@ describe('GiveMachineLogin', () => {
     });
   });
 
-  it('says where an OpenAI key goes by whether the form asks for an endpoint: none on Switch Cloud', () => {
+  it('says where an OpenAI key goes by whether the form asks for an endpoint: none on Switch Cloud', async () => {
     const qwen = registeredSupport('qwen');
     const props = form({
       provider: 'qwen',
@@ -537,7 +537,13 @@ describe('GiveMachineLogin', () => {
       kinds: providerLoginKinds(qwen, true, true),
       modelKey: modelKeyOn(qwen, true),
     });
+    // Qwen takes other model providers' keys too: OpenAI is picked.
+    const pickOpenAI = async () => {
+      await userEvent.click(screen.getByRole('combobox', { name: 'Model provider' }));
+      await userEvent.click(await screen.findByRole('option', { name: 'OpenAI' }));
+    };
     renderWith(<GiveMachineLogin {...props} />);
+    await pickOpenAI();
     expect(screen.getByRole('combobox', { name: 'Model provider' })).toHaveTextContent('OpenAI');
     expect(screen.getByText('An OpenAI API key, made at platform.openai.com.')).toBeVisible();
     expect(screen.queryByText(/endpoint below/)).toBeNull();
@@ -551,6 +557,7 @@ describe('GiveMachineLogin', () => {
         modelKey={modelKeyOn(qwen, false)}
       />
     );
+    await pickOpenAI();
     expect(screen.getByText(/speaks OpenAI’s API at the endpoint below/)).toBeVisible();
     expect(screen.getByLabelText('Endpoint')).toBeVisible();
   });

@@ -396,7 +396,8 @@ describe('a provider signing in with the box’s model login', () => {
   it('says a picked box login failed when it is the one the provider was refused on', async () => {
     give('model:anthropic', 'model-key', key('anthropic', { model: 'claude-sonnet-5' }));
     const { providers } = statuses({ check: async () => 'rejected' });
-    expect((await providers.check('cline', { verify: true })).auth).toBe('expired');
+    // Never accepted here, so not signed in rather than expired.
+    expect((await providers.check('cline', { verify: true })).auth).toBe('missing');
     await expect(providers.givenLogin('cline', 'anthropic')).rejects.toThrow(
       /^The box's Anthropic login didn't work/
     );
@@ -407,7 +408,8 @@ describe('a provider signing in with the box’s model login', () => {
     give('model:xai', 'model-key', key('xai', { model: 'grok-4' }));
     const { providers } = statuses({ check: async () => 'rejected' });
     expect(await providers.check('goose', { verify: true })).toMatchObject({
-      auth: 'expired',
+      auth: 'missing',
+      reason: 'provider_login_missing',
       auth_source: 'sealed',
       box_model_login: 'xai',
       auth_problem: expect.stringMatching(

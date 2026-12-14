@@ -844,7 +844,13 @@ export async function runController(
         const usedBy = through
           .filter((status) => status.auth === 'ok')
           .map((status) => status.provider);
-        const refused = through.find((status) => status.reason === 'provider_login_expired');
+        // Refused: expired, or not accepted where it never signed in here.
+        const refused = through.find(
+          (status) =>
+            status.reason === 'provider_login_expired' ||
+            (status.auth !== 'ok' &&
+              providers.loginProblem(status.provider as Provider)?.code === 'login_rejected')
+        );
         if (usedBy.length === 0 && refused)
           return failedResult(
             'login_rejected',

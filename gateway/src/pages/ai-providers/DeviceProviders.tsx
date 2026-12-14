@@ -473,6 +473,7 @@ function DeviceModelLogins({
               failed: `${name} could not take that login.`,
             })
           }
+          withdraw={(provider) => removeGivenLogin(device.id, modelLoginId(provider))}
           failureText={failureText}
           sealing={null}
           onClose={onClose}
