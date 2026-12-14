@@ -39,6 +39,11 @@ describe('pathScope', () => {
     expect(scopeIn(work, join(home, '.zshrc'))).toBe('outside');
     expect(scopeIn(work, '~/.ssh/id_ed25519')).toBe('outside');
     expect(scopeIn(work, '/etc/hosts')).toBe('outside');
+    expect(scopeIn(work, '\\Windows\\System32\\config')).toBe('outside');
+    expect(scopeIn(work, '/Users/admin/.ssh/id_rsa')).toBe('outside');
+    expect(scopeIn(work, '\\ProgramData\\Switch')).toBe('outside');
+    expect(scopeIn(work, 'C:..\\secret')).toBe('outside');
+    expect(scopeIn(work, 'D:secret')).toBe('outside');
   });
 
   it('follows links, a dangling one included, to where they lead', () => {

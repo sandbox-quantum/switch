@@ -31,7 +31,7 @@ export function pathScope(
   const { cwd, env } = scope;
   const home = homeOf(env);
   const expanded = expandHome(path, home);
-  const real = realTarget(isAbsolute(expanded) ? expanded : `${cwd}${sep}${expanded}`);
+  const real = realTarget(anchor(cwd, expanded));
   if (real === null) return { scope: 'outside', real: resolve(cwd, path) };
   if (!isWithin(cwd, real) || hardLinked(real)) return { scope: 'outside', real };
   if (relative(cwd, real).toLowerCase().split(sep).includes('.git'))
@@ -44,7 +44,14 @@ export function pathScope(
 /** Whether `target` is `root` or inside it. */
 export function isWithin(root: string, target: string): boolean {
   const path = relative(root, target);
-  return path === '' || (path !== '..' && !path.startsWith(`..${sep}`) && !isAbsolute(path));
+  return (
+    path === '' ||
+    (path !== '..' &&
+      !path.startsWith(`..${sep}`) &&
+      !isAbsolute(path) &&
+      !path.startsWith('\\') &&
+      !/^[A-Za-z]:/.test(path))
+  );
 }
 
 function homeOf(env: Record<string, string>): string | null {
@@ -104,14 +111,36 @@ function hardLinked(real: string): boolean {
 /** Links followed through a dangling one before giving up, as the system does at 40. */
 const MAX_LINKS = 40;
 
+function rootOf(path: string): string {
+  return (
+    parse(path).root || /^[A-Za-z]:[\\/]|^[\\/]{2}[^\\/]+[\\/][^\\/]+[\\/]?/.exec(path)?.[0] || ''
+  );
+}
+
+function anchor(base: string, target: string): string | null {
+  if (target === '') return base;
+  if (/^[A-Za-z]:/.test(target)) {
+    return sep === '\\' && /^[A-Za-z]:[\\/]/.test(target) ? target : null;
+  }
+  if (target.startsWith('/') || target.startsWith('\\')) {
+    if (sep === '/') return target.startsWith('/') ? target : null;
+    if (rootOf(target).length > 1) return target;
+    const baseRoot = rootOf(base);
+    if (baseRoot.length <= 1) return null;
+    return `${baseRoot.replace(/[\\/]+$/, '')}${sep}${target.replace(/^[\\/]+/, '')}`;
+  }
+  return `${base}${sep}${target}`;
+}
+
 /**
  * `path` with every symbolic link in its existing part followed, a dangling
  * one included, since writing through it creates its target; null if that
  * fails.
  */
-function realTarget(path: string): string | null {
-  if (!isAbsolute(path)) return null;
-  const { root } = parse(path);
+function realTarget(path: string | null): string | null {
+  if (path === null || !isAbsolute(path)) return null;
+  const root = rootOf(path);
+  if (root === '' || (sep === '\\' && root.length <= 1)) return null;
   let current: string;
   try {
     current = realpathSync.native(root);
@@ -143,14 +172,17 @@ function realTarget(path: string): string | null {
       if (link !== null) {
         if (links >= MAX_LINKS) return null;
         links += 1;
-        if (isAbsolute(link)) {
-          const parsed = parse(link);
+        if (link.startsWith('/') || link.startsWith('\\') || /^[A-Za-z]:/.test(link)) {
+          const anchored = anchor(current, link);
+          if (anchored === null || !isAbsolute(anchored)) return null;
+          const linkRoot = rootOf(anchored);
+          if (linkRoot === '' || (sep === '\\' && linkRoot.length <= 1)) return null;
           try {
-            current = realpathSync.native(parsed.root);
+            current = realpathSync.native(linkRoot);
           } catch {
             return null;
           }
-          segments.unshift(...splitSegments(link.slice(parsed.root.length)));
+          segments.unshift(...splitSegments(anchored.slice(linkRoot.length)));
         } else {
           segments.unshift(...splitSegments(link));
         }
