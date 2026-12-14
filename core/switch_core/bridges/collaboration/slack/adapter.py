@@ -439,6 +439,15 @@ _SLACK_FILE_HOST_RE = re.compile(
     r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$"
 )
 
+
+def _is_slack_file_domain(host: str) -> bool:
+    """Whether `host` is an exact Slack file domain or a dot-separated subdomain
+    (rejecting lookalike suffixes such as `attacker-slack.com`)."""
+    return bool(_SLACK_FILE_HOST_RE.fullmatch(host)) and any(
+        host == domain or host.endswith(f".{domain}") for domain in _SLACK_FILE_DOMAINS
+    )
+
+
 # A turn whose end never arrives — the agent died, the session was dropped —
 # leaves its stream open with nothing to close it. Far more than this many at
 # once is a bridge holding turns nobody is waiting on, so the oldest goes.
@@ -5466,7 +5475,7 @@ class SlackAdapter(PlatformAdapter):
             port = parts.port
         except ValueError as exc:
             raise ValueError(f"{url!r} is not a Slack file URL") from exc
-        host = (parts.hostname or "").lower().rstrip(".")
+        host = (parts.hostname or "").lower().removesuffix(".")
         if (
             "\\" in url
             or any(ch.isspace() or ord(ch) < 0x20 for ch in url)
@@ -5475,11 +5484,7 @@ class SlackAdapter(PlatformAdapter):
             or "@" in parts.netloc
             or parts.username
             or parts.password
-            or not _SLACK_FILE_HOST_RE.fullmatch(host)
-            or not any(
-                host == domain or host.endswith(f".{domain}")
-                for domain in _SLACK_FILE_DOMAINS
-            )
+            or not _is_slack_file_domain(host)
         ):
             raise ValueError(f"{url!r} is not a Slack file URL")
         async with (

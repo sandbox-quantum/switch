@@ -262,8 +262,11 @@ def test_a_download_stops_at_the_size_limit(served: list[_Served]) -> None:
     [
         "https://example.com/x",
         "https://attacker-slack.com/x",
+        "https://evil-slack.com/x",
         "https://evil-slack-gov.com/x",
+        "https://attacker-slack-gov.com/x",
         "https://.slack.com/x",
+        "https://files.slack.com../x",
         "https://attacker.com\\.slack.com/x",
         "https://@files.slack.com/x",
     ],
