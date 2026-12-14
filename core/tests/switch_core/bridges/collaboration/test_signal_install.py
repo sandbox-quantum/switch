@@ -23,11 +23,13 @@ from switch_core.bridges.collaboration.signal.adapter import (
     SignalConnectionConfig,
 )
 from switch_core.bridges.collaboration.signal.install import SignalInstaller
+from switch_core.config import SwitchConfig
 from switch_core.db.stores.messaging_event_store import MessagingEventReceiptStore
 from switch_core.db.stores.messaging_install_store import MessagingInstallStore
 from switch_core.gateway.collaborations import check_signal_daemon
 from switch_core.gateway.schemas import SignalDaemonCheck
 from switch_core.outbound import OutboundPolicy
+from switch_core.purge_organization import messaging_installers
 from tests.conftest import RLSHarness
 
 from .signal_fakes import FakeSignalCli
@@ -272,3 +274,54 @@ class TestOwnDaemonCheck:
         with pytest.raises(HTTPException) as refused:
             await self._check("http://127.0.0.1:8080", own.secret, offered=False)
         assert refused.value.status_code == 404
+
+
+class TestTheServersApp:
+    """A server offers the official app, and its purge releases accounts,
+    exactly when it has a daemon; and a server whose only app is Signal
+    needs no public address, since nothing redirects to it."""
+
+    @staticmethod
+    def _config(**overrides: object) -> SwitchConfig:
+        return SwitchConfig(  # type: ignore[arg-type]
+            db_host="db",
+            db_port="5432",
+            db_user="postgres",
+            db_password="pw",
+            db_name="switch",
+            id_server_name="switch.local",
+            agent_registration_token="token",
+            secret_keys="test:" + "x" * 40,
+            gateway_admin_email="admin@example.com",
+            gateway_admin_password="pw",
+            **overrides,
+        )
+
+    async def test_the_purge_releases_signal_accounts_where_there_is_a_daemon(
+        self,
+    ) -> None:
+        config = self._config(
+            signal_daemon_url="http://signal-daemon.test:8080",
+            signal_daemon_secret="s" * 40,
+        )
+        assert config.messaging_public_url is None
+        try:
+            registry = await messaging_installers(config, None)  # type: ignore[arg-type]
+            installer = registry.get("signal")
+            assert isinstance(installer, SignalInstaller)
+            assert installer.installs_by_link
+            await installer.daemon.aclose()
+        finally:
+            daemon_module._server_daemons.clear()
+
+    async def test_no_daemon_no_signal(self) -> None:
+        registry = await messaging_installers(self._config(), None)  # type: ignore[arg-type]
+        assert "signal" not in registry.platforms()
+
+    async def test_a_sign_in_install_still_needs_the_public_address(
+        self, rls_harness: RLSHarness, fake: FakeSignalCli
+    ) -> None:
+        world = await make_world(rls_harness, fake)
+        service = _service(world)
+        with pytest.raises(MessagingInstallError):
+            service._redirect_uri("slack")
