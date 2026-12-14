@@ -169,7 +169,8 @@ def _gated(dependant: Dependant | None) -> bool:
 
 
 def _apps() -> dict[str, Any]:
-    gateway = _app()
+    # Flags that mount routes are on, so the walk sees every route.
+    gateway = _app(feature_flags_enabled="skills")
     mount_gateway_routes(gateway)  # as `Management.install` does
     bridge, _ = create_agent_bridge_app(
         agent_store=object(),  # type: ignore[arg-type]

@@ -97,7 +97,7 @@ from switch_core.db.stores.skill_store import SkillStore
 from switch_core.db.stores.switch_core_process_store import SwitchCoreProcessStore
 from switch_core.db.stores.template_install_store import TemplateInstallStore
 from switch_core.db.tenant_lookup import tenants_with_login_checks_to_sweep
-from switch_core.feature_flags import CONTROLLER_FEATURE_FLAGS
+from switch_core.feature_flags import CONTROLLER_FEATURE_FLAGS, skills_enabled
 from switch_core.gateway.cloud_controllers import (
     enroll_revoked_again,
     machine_of_controller,
@@ -906,6 +906,7 @@ class ManagementService:
                 session, [agent.id for _, agent in rows]
             )
             if supports_isolated_skills(controller)
+            and skills_enabled(getattr(self.settings, "feature_flags", None) or {})
             else {}
         )
 

@@ -29,8 +29,8 @@ describe("Resources → Skills tab", () => {
     const tenant = { id: "t1", slug: "acme", name: "Acme", role: "member" };
     vi.mocked(useAuth).mockReturnValue({
       session: { user: { id: "u1", name: "Ada" }, tenant, tenants: [tenant], state: "ready" } as unknown as Session,
-      capabilities: { administersWorkspace: false },
-    } as ReturnType<typeof useAuth>);
+      capabilities: { administersWorkspace: false, features: { skills: true } },
+    } as unknown as ReturnType<typeof useAuth>);
   });
 
   afterEach(() => {

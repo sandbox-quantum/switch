@@ -61,6 +61,9 @@ vi.mock('@renderer/lib/hooks/useTheme', () => ({
   useTheme: () => ({ effectiveTheme: 'emlight' }),
 }));
 vi.mock('@renderer/lib/hooks/use-toast', () => ({ toast: () => {} }));
+vi.mock('@renderer/lib/hooks/useFeatureFlags', () => ({
+  useFeatureFlags: () => ({ skills: false }),
+}));
 vi.mock('@renderer/features/switch-rooms/open-room', () => ({ openRoom: async () => {} }));
 vi.mock('@renderer/features/workspaces/workspaces-store', () => ({
   workspacesStore: { idOnServerInScope: () => 'ws', serverIdFor: () => 'srv', activeId: 'ws' },
@@ -352,6 +355,13 @@ describe('the Library page', () => {
   it('calls the page Resources, as the gateway does', async () => {
     await render(libraryView.MainPanel);
     expect(container.querySelector('h1, h2')?.textContent).toBe('Resources');
+  });
+
+  it('does not mention skills where the server has them off', async () => {
+    await render(libraryView.MainPanel);
+    expect(container.textContent).toContain('References, documents, and collections');
+    expect(button('Skills')).toBeUndefined();
+    expect(container.querySelector('[aria-label*="skills"]')).toBeNull();
   });
 
   it('says so when there is nothing yet', async () => {

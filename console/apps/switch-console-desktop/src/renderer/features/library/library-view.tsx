@@ -31,6 +31,7 @@ import { administersWorkspaceInScope } from '@renderer/features/switch-servers/w
 import { workspacesStore } from '@renderer/features/workspaces/workspaces-store';
 import { FilterSelect } from '@renderer/lib/components/filter-select';
 import { failureText } from '@renderer/lib/errors/describe-failure';
+import { useFeatureFlags } from '@renderer/lib/hooks/useFeatureFlags';
 import { rpc } from '@renderer/lib/ipc';
 import { useNavigate, useParams } from '@renderer/lib/layout/navigation-provider';
 import { useShowModal } from '@renderer/lib/modal/modal-provider';
@@ -93,8 +94,10 @@ const LibraryPanel = observer(function LibraryPanel() {
   const showDelete = useShowModal('deleteLibraryItemModal');
   const showType = useShowModal('referenceTypeModal');
   const serverDeclaration = switchServersStore.statusFor(serverId)?.user?.server;
-  const skillsSupported = serverSupportsSkills(serverDeclaration);
-  const skillsImportSupported = serverSupportsSkillsImport(serverDeclaration);
+  const skillsFlag = useFeatureFlags(serverId).skills;
+  const skillsSupported = skillsFlag === true && serverSupportsSkills(serverDeclaration);
+  const skillsImportSupported =
+    skillsFlag === true && serverSupportsSkillsImport(serverDeclaration);
   const offeredKinds = skillsSupported ? KINDS : KINDS.filter((k) => k.value !== 'skills');
   const [tab, setTab] = useState<LibraryTab>(
     initialKind === 'skills' && !skillsSupported ? 'references' : (initialKind ?? 'references')
@@ -151,7 +154,11 @@ const LibraryPanel = observer(function LibraryPanel() {
     <ServerPage
       width={LIST_PAGE_WIDTH}
       title="Resources"
-      description="References, documents, skills, and collections for your agents and rooms."
+      description={
+        skillsSupported
+          ? 'References, documents, skills, and collections for your agents and rooms.'
+          : 'References, documents, and collections for your agents and rooms.'
+      }
       action={
         onSkills && skillsImportSupported ? (
           <DropdownMenu>
@@ -201,7 +208,11 @@ const LibraryPanel = observer(function LibraryPanel() {
       ) : (
         <div className="flex flex-col gap-4">
           <SegmentedControl
-            ariaLabel="References, documents, skills, packages or reference types"
+            ariaLabel={
+              skillsSupported
+                ? 'References, documents, skills, packages or reference types'
+                : 'References, documents, packages or reference types'
+            }
             value={tab}
             onChange={(next) => {
               if (next === tab) return;
