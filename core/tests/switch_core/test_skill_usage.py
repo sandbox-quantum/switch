@@ -620,3 +620,117 @@ def test_skill_loaded_catalogue_rejects_free_text_and_identifiers() -> None:
                 "delivery_route": "native_claude",
             },
         )
+
+
+def test_skill_delivery_allowlist_matches_host_shared_config() -> None:
+    """Hold core's `skill_delivery` allowlist in lockstep with `host/shared-config.ts`."""
+    import re
+    from pathlib import Path
+
+    from switch_core.providers.registry import (
+        agent_providers,
+        tracked_skill_providers,
+    )
+
+    repo_root = Path(__file__).resolve().parents[3]
+    shared_config = (
+        repo_root / "console/packages/agent-providers/src/host/shared-config.ts"
+    ).read_text(encoding="utf-8")
+
+    file_only_match = re.search(
+        r"FILE_ONLY_SKILL_PROVIDERS[^=]*=\s*new Set\(\[([^\]]*)\]\)", shared_config
+    )
+    native_match = re.search(
+        r"NATIVE_SKILL_PROVIDERS[^=]*=\s*new Set\(\[([^\]]*)\]\)", shared_config
+    )
+    assert file_only_match is not None
+    assert native_match is not None
+
+    host_file_only = set(re.findall(r"'([^']+)'", file_only_match.group(1)))
+    host_native = set(re.findall(r"'([^']+)'", native_match.group(1)))
+
+    core_file_only = {p.id for p in agent_providers() if p.skill_delivery == "files"}
+    core_native = {
+        p.id
+        for p in agent_providers()
+        if p.skill_delivery in {"native_claude", "native_opencode"}
+    }
+    assert core_file_only == host_file_only
+    assert core_native == host_native
+    assert "codex" not in tracked_skill_providers()
+    assert {"claude", "opencode", "pi"} <= tracked_skill_providers()
+
+
+async def test_has_tracked_agents_on_codex_only_vs_mixed_skill(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    user_id, codex_agent_id, codex_only_skill_id = await _seed_skill_and_agent(
+        session_factory,
+        provider="codex",
+        slug="codex-only-skill",
+    )
+    tenant_id = require_tenant_id()
+    async with tenant_session(session_factory, tenant_id) as session, session.begin():
+        claude_agent = await add_agent(
+            session, name="claude-mixed-bot", owner_id=user_id
+        )
+        session.add(
+            AgentDefinition(
+                tenant_id=tenant_id,
+                agent_id=claude_agent.id,
+                owner_id=user_id,
+                controller_id=None,
+                revision=1,
+                desired_state="running",
+                definition={"provider": "claude", "instructions": "Helpful."},
+            )
+        )
+        mixed_skill = Skill(
+            tenant_id=tenant_id,
+            slug="mixed-agents-skill",
+            title="Mixed agents skill",
+            description="Attached to both Codex and Claude.",
+            owner_id=user_id,
+            source_kind="manual",
+        )
+        mixed_bundle = await _SKILL_STORE.create_with_files(
+            session,
+            mixed_skill,
+            content="---\nname: mixed-agents-skill\ndescription: Mixed.\n---\n# Mixed\n",
+        )
+        await _SKILL_STORE.attach_to_agent(
+            session, codex_agent_id, mixed_bundle.skill.id
+        )
+        await _SKILL_STORE.attach_to_agent(
+            session, claude_agent.id, mixed_bundle.skill.id
+        )
+        mixed_skill_id = mixed_bundle.skill.id
+
+    async with tenant_session(session_factory, tenant_id) as session:
+        user = await _USER_STORE.get(session, user_id)
+        assert user is not None
+        listed = {
+            s.id: s
+            for s in await list_skills(user=user, session=session, store=_SKILL_STORE)
+        }
+        assert listed[codex_only_skill_id].attached_agents_count == 1
+        assert listed[codex_only_skill_id].has_tracked_agents is False
+        assert listed[mixed_skill_id].attached_agents_count == 2
+        assert listed[mixed_skill_id].has_tracked_agents is True
+
+        codex_detail = await get_skill(
+            skill_id=codex_only_skill_id,
+            user=user,
+            session=session,
+            store=_SKILL_STORE,
+            user_store=_USER_STORE,
+        )
+        assert codex_detail.has_tracked_agents is False
+        mixed_detail = await get_skill(
+            skill_id=mixed_skill_id,
+            user=user,
+            session=session,
+            store=_SKILL_STORE,
+            user_store=_USER_STORE,
+        )
+        assert mixed_detail.has_tracked_agents is True

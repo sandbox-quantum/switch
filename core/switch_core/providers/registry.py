@@ -228,6 +228,15 @@ class AgentProvider:
     """What it is while the variant's flag is on. Read it through
     `provider_with_flags`, as `offered_providers` does."""
 
+    skill_delivery: Literal[
+        "native_claude", "native_opencode", "mcp_read_skill", "files"
+    ] = "mcp_read_skill"
+    """How the execution host delivers Switch-managed skills to this provider.
+    `native_claude` and `native_opencode` report loads via completed `Skill: <name>`
+    session activity; `mcp_read_skill` gives the agent a `read_skill` index;
+    `files` writes local files without a load signal (`codex`). Held in lockstep
+    with `host/shared-config.ts` by a test."""
+
     def __post_init__(self) -> None:
         if self.new_agent_auto_approve and self.supports_auto_mode:
             raise ValueError(
@@ -260,6 +269,7 @@ AGENT_PROVIDERS: tuple[AgentProvider, ...] = (
             ),
         ),
         known_agent_type="claude-code",
+        skill_delivery="native_claude",
         advanced_fields=CLAUDE_FIELDS,
         tools=(
             ToolSpec(name="Bash", description="Executes shell commands"),
@@ -294,6 +304,7 @@ AGENT_PROVIDERS: tuple[AgentProvider, ...] = (
         ),
         local_sign_in=True,
         connector_type="Codex CLI",
+        skill_delivery="files",
         advanced_fields=CODEX_FIELDS,
         tools=(
             ToolSpec(name="Shell", description="Executes shell commands"),
@@ -306,6 +317,7 @@ AGENT_PROVIDERS: tuple[AgentProvider, ...] = (
         label="OpenCode",
         sign_in_command="opencode auth login",
         flag=None,
+        skill_delivery="native_opencode",
         login_kinds=("api-key", "auth-json"),
         browser_sign_in=BrowserSignIn(account="ChatGPT"),
         # On a box it signs in with an OpenCode Go API key only; a ChatGPT
@@ -754,6 +766,18 @@ AGENT_PROVIDERS: tuple[AgentProvider, ...] = (
 def agent_providers() -> tuple[AgentProvider, ...]:
     """Every provider, in the order a client offers them."""
     return AGENT_PROVIDERS
+
+
+def tracked_skill_providers() -> frozenset[str]:
+    """Provider IDs whose Switch-managed skill loads are counted server-side."""
+    return frozenset(p.id for p in AGENT_PROVIDERS if p.skill_delivery != "files")
+
+
+def tracked_skill_runtimes() -> frozenset[str]:
+    """Known agent runtimes whose Switch-managed skill loads are counted server-side."""
+    return frozenset(
+        p.known_agent_type for p in AGENT_PROVIDERS if p.skill_delivery != "files"
+    )
 
 
 def provider_ids() -> list[str]:

@@ -29,6 +29,7 @@ from switch_core.db.models import (
     Skill,
     Tenant,
     User,
+    agent_user_skills,
     require_tenant_id,
 )
 from switch_core.db.stores.agent_definition_store import AgentDefinitionStore
@@ -52,6 +53,10 @@ from switch_core.gateway.dependencies import (
 )
 from switch_core.gateway.organizations import require_organization_admin
 from switch_core.outbound import OutboundPolicy
+from switch_core.providers.registry import (
+    tracked_skill_providers,
+    tracked_skill_runtimes,
+)
 from switch_core.skill_import import (
     MAX_FOLDER_UPLOAD_BYTES,
     MAX_IMPORT_DOWNLOAD_BYTES,
@@ -106,9 +111,17 @@ def get_skill_store() -> SkillStore:
 
 
 _ISOLATED_SKILLS_FEATURE = "skills.isolated"
-# Providers that receive skills as local files and never invoke `read_skill`
-# or emit native `Skill: <slug>` session activity; usage is not tracked for them.
-_UNTRACKED_SKILL_RUNTIMES = frozenset({"codex"})
+# Allowlist of providers and runtimes whose skill loads are counted server-side
+# (native Claude/OpenCode activity or `read_skill` index). Derived directly from
+# `providers/registry.py`, held in lockstep with `host/shared-config.ts`.
+_TRACKED_SKILL_PROVIDERS = tracked_skill_providers()
+_TRACKED_SKILL_RUNTIMES = tracked_skill_runtimes()
+
+
+def _is_agent_usage_tracked(provider: str, metadata: dict | None) -> bool:
+    if provider:
+        return provider in _TRACKED_SKILL_PROVIDERS
+    return normalise_known_agent_type(metadata) in _TRACKED_SKILL_RUNTIMES
 
 
 class SkillAttachedAgent(BaseModel):
@@ -141,6 +154,7 @@ class SkillSummary(BaseModel):
     template_update_available: bool = False
     usage_30d_count: int = 0
     last_used_at: str | None = None
+    has_tracked_agents: bool = False
     agent_usage_30d_count: int | None = None
     agent_last_used_at: str | None = None
     usage_tracked: bool | None = None
@@ -337,6 +351,7 @@ def _to_summary(
     file_count: int,
     saved_by_agent_name: str | None = None,
     usage: SkillUsageSummary | None = None,
+    has_tracked_agents: bool = False,
     agent_usage: SkillUsageSummary | None = None,
     usage_tracked: bool | None = None,
     attached_at: datetime | None = None,
@@ -365,6 +380,7 @@ def _to_summary(
             if usage is not None and usage.last_used_at is not None
             else None
         ),
+        has_tracked_agents=has_tracked_agents,
         agent_usage_30d_count=(
             agent_usage.usage_30d_count if agent_usage is not None else None
         ),
@@ -383,7 +399,7 @@ def _to_summary(
 async def _agent_usage_tracked(
     session: AsyncSession, agents: list[Agent]
 ) -> dict[str, bool]:
-    """Return whether skill loads can be counted for each agent."""
+    """Return whether skill loads are counted for each agent (allowlist)."""
     if not agents:
         return {}
     tenant_id = require_tenant_id()
@@ -402,17 +418,55 @@ async def _agent_usage_tracked(
     provider_by_agent = {
         aid: (prov or "").strip() for aid, prov in rows if isinstance(prov, str)
     }
-    tracked: dict[str, bool] = {}
-    for agent in agents:
-        provider = provider_by_agent.get(agent.id, "")
-        runtime = normalise_known_agent_type(
-            agent.metadata_ if isinstance(agent.metadata_, dict) else None
+    return {
+        agent.id: _is_agent_usage_tracked(
+            provider_by_agent.get(agent.id, ""),
+            agent.metadata_ if isinstance(agent.metadata_, dict) else None,
         )
-        tracked[agent.id] = (
-            provider not in _UNTRACKED_SKILL_RUNTIMES
-            and runtime not in _UNTRACKED_SKILL_RUNTIMES
+        for agent in agents
+    }
+
+
+async def _skills_have_tracked_agents(
+    session: AsyncSession, skill_ids: list[str]
+) -> dict[str, bool]:
+    """Batch-check whether each skill has at least one usage-tracked attached agent."""
+    if not skill_ids:
+        return {}
+    tenant_id = require_tenant_id()
+    rows = (
+        await session.execute(
+            select(
+                agent_user_skills.c.skill_id,
+                Agent.metadata_,
+                AgentDefinition.definition["provider"].astext,
+            )
+            .join(
+                Agent,
+                (Agent.id == agent_user_skills.c.agent_id)
+                & (Agent.tenant_id == agent_user_skills.c.tenant_id),
+            )
+            .outerjoin(
+                AgentDefinition,
+                (AgentDefinition.agent_id == Agent.id)
+                & (AgentDefinition.tenant_id == Agent.tenant_id),
+            )
+            .where(
+                agent_user_skills.c.tenant_id == tenant_id,
+                agent_user_skills.c.skill_id.in_(skill_ids),
+            )
         )
-    return tracked
+    ).all()
+    result: dict[str, bool] = {}
+    for skill_id, metadata, raw_provider in rows:
+        if result.get(skill_id):
+            continue
+        provider = raw_provider.strip() if isinstance(raw_provider, str) else ""
+        if _is_agent_usage_tracked(
+            provider, metadata if isinstance(metadata, dict) else None
+        ):
+            result[skill_id] = True
+    return result
 
 
 async def _controller_skill_support(
@@ -488,6 +542,7 @@ def _to_detail(
             if usage is not None and usage.last_used_at is not None
             else None
         ),
+        has_tracked_agents=any(tracked.get(a.id, False) for a in attached_agents),
         created_at=str(skill.created_at),
         updated_at=str(skill.updated_at),
         content=bundle.content,
@@ -510,7 +565,7 @@ def _to_detail(
                     )
                     else None
                 ),
-                usage_tracked=tracked.get(a.id, True),
+                usage_tracked=tracked.get(a.id, False),
             )
             for a in attached_agents
         ],
@@ -1259,6 +1314,7 @@ async def list_skills(
     file_counts = await store.file_counts(session, ids)
     agent_names = await _saved_by_agent_names(session, skills)
     usage_map = await _usage_store.summarize_for_skills(session, ids)
+    has_tracked_map = await _skills_have_tracked_agents(session, ids)
     return [
         _to_summary(
             s,
@@ -1269,6 +1325,7 @@ async def list_skills(
             if s.saved_by_agent_id
             else None,
             usage=usage_map.get(s.id),
+            has_tracked_agents=has_tracked_map.get(s.id, False),
         )
         for s in skills
     ]
@@ -1577,7 +1634,8 @@ async def list_agent_skills(
     agent_usage_map = await _usage_store.summarize_for_agent_skills(
         session, agent_id, ids
     )
-    tracked = (await _agent_usage_tracked(session, [agent])).get(agent.id, True)
+    tracked = (await _agent_usage_tracked(session, [agent])).get(agent.id, False)
+    has_tracked_map = await _skills_have_tracked_agents(session, ids)
     attached_at_map = await store.attached_at_for_agent(session, agent_id)
     return [
         _to_summary(
@@ -1586,6 +1644,7 @@ async def list_agent_skills(
             attached_agents_count=counts.get(s.id, 0),
             file_count=file_counts.get(s.id, 1),
             usage=total_usage_map.get(s.id),
+            has_tracked_agents=has_tracked_map.get(s.id, False),
             agent_usage=agent_usage_map.get(s.id) or SkillUsageSummary(),
             usage_tracked=tracked,
             attached_at=attached_at_map.get(s.id),
@@ -1630,7 +1689,8 @@ async def attach_skill_to_agent(
     agent_usage_map = await _usage_store.summarize_for_agent_skills(
         session, agent_id, [skill.id]
     )
-    tracked = (await _agent_usage_tracked(session, [agent])).get(agent.id, True)
+    tracked = (await _agent_usage_tracked(session, [agent])).get(agent.id, False)
+    has_tracked_map = await _skills_have_tracked_agents(session, [skill.id])
     attached_at_map = await store.attached_at_for_agent(session, agent_id)
     return _to_summary(
         skill,
@@ -1638,6 +1698,7 @@ async def attach_skill_to_agent(
         attached_agents_count=counts.get(skill.id, 0),
         file_count=file_counts.get(skill.id, 1),
         usage=total_usage_map.get(skill.id),
+        has_tracked_agents=has_tracked_map.get(skill.id, False),
         agent_usage=agent_usage_map.get(skill.id) or SkillUsageSummary(),
         usage_tracked=tracked,
         attached_at=attached_at_map.get(skill.id),

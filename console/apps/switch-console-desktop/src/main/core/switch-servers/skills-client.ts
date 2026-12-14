@@ -37,6 +37,7 @@ type SkillSummaryJson = {
   template_id?: string | null;
   usage_30d_count?: number | null;
   last_used_at?: string | null;
+  has_tracked_agents?: boolean | null;
   agent_usage_30d_count?: number | null;
   agent_last_used_at?: string | null;
   usage_tracked?: boolean | null;
@@ -131,6 +132,7 @@ function mapSummary(r: SkillSummaryJson): LibrarySkillSummary {
     templateId: r.template_id ?? null,
     usage30dCount: typeof r.usage_30d_count === 'number' ? r.usage_30d_count : null,
     lastUsedAt: r.last_used_at ?? null,
+    hasTrackedAgents: typeof r.has_tracked_agents === 'boolean' ? r.has_tracked_agents : null,
     agentUsage30dCount:
       typeof r.agent_usage_30d_count === 'number' ? r.agent_usage_30d_count : null,
     agentLastUsedAt: r.agent_last_used_at ?? null,

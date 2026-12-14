@@ -31,6 +31,7 @@ export type LibrarySkillSummary = {
   templateId: string | null;
   usage30dCount: number | null;
   lastUsedAt: string | null;
+  hasTrackedAgents: boolean | null;
   agentUsage30dCount: number | null;
   agentLastUsedAt: string | null;
   usageTracked: boolean | null;

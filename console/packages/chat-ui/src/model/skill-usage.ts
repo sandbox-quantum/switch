@@ -70,6 +70,8 @@ export function formatSkillUsageSummary(input: {
   count: number | null | undefined;
   lastUsedAt?: string | null;
   createdAt?: string | null;
+  attachedAgentsCount?: number;
+  hasTrackedAgents?: boolean | null;
   now?: Date;
   separator?: 'dot' | 'comma';
 }): SkillUsageLabel | null {
@@ -77,6 +79,9 @@ export function formatSkillUsageSummary(input: {
   const now = input.now ?? new Date();
   const count = Math.max(0, Math.floor(input.count));
   if (count === 0) {
+    if ((input.attachedAgentsCount ?? 0) > 0 && input.hasTrackedAgents === false) {
+      return null;
+    }
     if (isWithin24Hours(input.createdAt, now)) {
       return { text: 'New', tone: 'muted' };
     }
@@ -146,12 +151,17 @@ export function formatSkillUsageTableCell(input: {
   count: number | null | undefined;
   lastUsedAt?: string | null;
   createdAt?: string | null;
+  attachedAgentsCount?: number;
+  hasTrackedAgents?: boolean | null;
   now?: Date;
 }): SkillUsageLabel | null {
   if (input.count == null) return null;
   const now = input.now ?? new Date();
   const count = Math.max(0, Math.floor(input.count));
   if (count === 0) {
+    if ((input.attachedAgentsCount ?? 0) > 0 && input.hasTrackedAgents === false) {
+      return null;
+    }
     if (isWithin24Hours(input.createdAt, now)) {
       return { text: 'New', tone: 'muted' };
     }

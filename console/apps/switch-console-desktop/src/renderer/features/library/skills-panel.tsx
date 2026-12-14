@@ -306,6 +306,8 @@ export function SkillsPanel({
                       count: skill.usage30dCount,
                       lastUsedAt: skill.lastUsedAt,
                       createdAt: skill.createdAt,
+                      attachedAgentsCount: skill.attachedAgentsCount,
+                      hasTrackedAgents: skill.hasTrackedAgents,
                     });
                     if (!usage) return null;
                     return (
@@ -438,6 +440,8 @@ function SkillDetailView({
             count: skill.usage30dCount,
             lastUsedAt: skill.lastUsedAt,
             createdAt: skill.createdAt,
+            attachedAgentsCount: skill.attachedAgentsCount,
+            hasTrackedAgents: skill.hasTrackedAgents,
           }) ?? undefined
         }
         trustStatus={skill.trustStatus}

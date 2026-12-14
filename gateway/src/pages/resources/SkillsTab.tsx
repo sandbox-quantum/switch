@@ -69,6 +69,8 @@ export default function SkillsTab({ refreshKey, onImport }: Props) {
             count: row.usage_30d_count,
             lastUsedAt: row.last_used_at,
             createdAt: row.created_at,
+            attachedAgentsCount: row.attached_agents_count,
+            hasTrackedAgents: row.has_tracked_agents,
           });
           if (!cell) return null;
           return (

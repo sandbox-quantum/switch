@@ -3706,6 +3706,7 @@ export interface SkillSummary {
   template_id?: string | null;
   usage_30d_count?: number | null;
   last_used_at?: string | null;
+  has_tracked_agents?: boolean | null;
   agent_usage_30d_count?: number | null;
   agent_last_used_at?: string | null;
   usage_tracked?: boolean | null;

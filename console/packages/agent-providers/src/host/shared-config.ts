@@ -31,6 +31,12 @@ import {
   writeGitHubWrapper,
 } from './service-github';
 
+/** Providers whose Switch-managed skills are written as local files with no load signal. */
+export const FILE_ONLY_SKILL_PROVIDERS: ReadonlySet<string> = new Set(['codex']);
+
+/** Providers that load Switch-managed skills natively and report `Skill: <name>` activity. */
+export const NATIVE_SKILL_PROVIDERS: ReadonlySet<string> = new Set(['claude', 'opencode']);
+
 /**
  * What an agent's definition makes of a session in one room where the agent
  * has settings of its own (another model, advanced configuration, extra
@@ -254,7 +260,10 @@ export async function prepareSharedConfig(
         agentSkills
       );
       if (pluginDir) pluginDirs = [pluginDir];
-    } else if (config.start.provider !== 'codex' && config.start.provider !== 'opencode') {
+    } else if (
+      !FILE_ONLY_SKILL_PROVIDERS.has(config.start.provider) &&
+      !NATIVE_SKILL_PROVIDERS.has(config.start.provider)
+    ) {
       fallbackSkillsContext = buildFallbackSkillsContext(agentSkills);
     }
     // The skills of the agent's grants join the context for every provider

@@ -288,6 +288,8 @@ export default function SkillDetailPage() {
               count: skill.usage_30d_count,
               lastUsedAt: skill.last_used_at,
               createdAt: skill.created_at,
+              attachedAgentsCount: skill.attached_agents_count,
+              hasTrackedAgents: skill.has_tracked_agents,
               separator: "comma",
             });
             if (!usage) return null;

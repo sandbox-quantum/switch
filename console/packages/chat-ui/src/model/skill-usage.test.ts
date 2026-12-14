@@ -41,6 +41,41 @@ describe('skill-usage formatting', () => {
     const todayMorning = new Date(2026, 11, 14, 11, 15, 0).toISOString();
 
     expect(formatSkillUsageSummary({ count: null, createdAt: fiveDaysAgo, now })).toBeNull();
+    // Skill with only untracked (e.g. Codex) agents hides zero-use summary,
+    // while a skill with 0 agents keeps "Never used in 30 days" and non-zero loads still show.
+    expect(
+      formatSkillUsageSummary({
+        count: 0,
+        createdAt: fiveDaysAgo,
+        attachedAgentsCount: 1,
+        hasTrackedAgents: false,
+        now,
+      })
+    ).toBeNull();
+    expect(
+      formatSkillUsageSummary({
+        count: 0,
+        createdAt: fiveDaysAgo,
+        attachedAgentsCount: 0,
+        hasTrackedAgents: false,
+        now,
+      })
+    ).toEqual({
+      text: 'Never used in 30 days',
+      tone: 'amber',
+    });
+    expect(
+      formatSkillUsageSummary({
+        count: 1,
+        lastUsedAt: todayMorning,
+        attachedAgentsCount: 1,
+        hasTrackedAgents: false,
+        now,
+      })
+    ).toEqual({
+      text: 'Used once in 30 days · last used today at 11:15',
+      tone: 'default',
+    });
     expect(formatSkillUsageSummary({ count: 0, createdAt: twoHoursAgo, now })).toEqual({
       text: 'New',
       tone: 'muted',
@@ -148,6 +183,15 @@ describe('skill-usage formatting', () => {
     const todayMorning = new Date(2026, 11, 14, 11, 15, 0).toISOString();
 
     expect(formatSkillUsageTableCell({ count: null, createdAt: fiveDaysAgo, now })).toBeNull();
+    expect(
+      formatSkillUsageTableCell({
+        count: 0,
+        createdAt: fiveDaysAgo,
+        attachedAgentsCount: 2,
+        hasTrackedAgents: false,
+        now,
+      })
+    ).toBeNull();
     expect(formatSkillUsageTableCell({ count: 14, lastUsedAt: todayMorning, now })).toEqual({
       text: '14 · last today',
       tone: 'default',

@@ -296,8 +296,9 @@ merged into.
   admin added them to, and their switch-buddy. Nothing else: an agent's own
   actions and an app's posts are the deployment's.
 - **`on_behalf`.** An event credited to a person who did not do it just now
-  carries `on_behalf` = true: their agent connecting or taking a turn
-  (`agent_connected`, `agent_disconnected`, `turn_ended`), a request their
+  carries `on_behalf` = true: their agent connecting, taking a turn, or loading
+  a skill (`agent_connected`, `agent_disconnected`, `turn_ended`,
+  `skill_loaded`), a request their
   agent made (`approval_requested`), an approval nobody answered, a session
   someone or something else started for their agent (`session_started`), their
   cloud machine (`cloud_machine_*`), a device's provider login
@@ -1669,7 +1670,8 @@ gateway routes under `/gateway`
 - `skill_loaded` — an agent loaded a skill, either through Switch's
   `read_skill` MCP tool (`SKILL.md` reads only; companion file reads are not
   counted) or natively through Claude Code or OpenCode's `Skill` tool reported
-  as a completed `tool-activity` item titled `Skill: <name>`. Carries only
+  as a completed `tool-activity` item titled `Skill: <name>`. Credited to the
+  agent's owner with `on_behalf` = true, matching `turn_ended`. Carries only
   closed enums: `skill_origin` (`library`, `system`, `local`), `known_agent_type`
   (known runtime), and `delivery_route` (`mcp_read_skill`, `native_claude`,
   `native_opencode`) — never skill names, slugs, content, emails, or IDs.
