@@ -597,3 +597,38 @@ class TestGoogleChatLineBreaks:
 
         assert keep_line_breaks("one  \ntwo") == "one  \ntwo"
         assert keep_line_breaks(keep_line_breaks("one\ntwo")) == "one  \ntwo"
+
+    @pytest.mark.asyncio
+    async def test_many_short_lines_go_out_within_googles_size_limit(self) -> None:
+        """Keeping a break adds two bytes a line. Added after the message was
+        split, 2,300 short lines measured at 29,899 bytes went out as 34,497,
+        past the 32,000 Google takes, and Google refused the whole message."""
+        lines = ["x" * 12] * 2300
+        adapter = _adapter_answering(
+            [httpx.Response(200, json=_POSTED), httpx.Response(200, json=_POSTED)]
+        )
+
+        await adapter.send_message("spaces/S1", "scout", "\n".join(lines))
+
+        texts = [body["text"] for body in _sent(adapter)]
+        assert len(texts) == 2
+        assert all(len(text.encode("utf-8")) <= 30_000 for text in texts)
+        assert "".join(texts).count("x" * 12) == 2300
+        # Every line but the last still ends in a hard break.
+        assert "".join(texts).count("x  \n") == 2299
+
+    def test_a_message_is_split_after_its_line_breaks_are_kept(self) -> None:
+        from switch_core.bridges.collaboration.google_chat.formatting import (
+            MAX_CHAT_MESSAGE_BYTES,
+            keep_line_breaks,
+            message_chunks,
+        )
+
+        text = "\n".join(["x" * 12] * 2300)
+        assert len(text.encode("utf-8")) < MAX_CHAT_MESSAGE_BYTES
+
+        chunks = message_chunks(text)
+
+        assert len(chunks) == 2
+        assert all(len(c.encode("utf-8")) <= MAX_CHAT_MESSAGE_BYTES for c in chunks)
+        assert "".join(chunks) == keep_line_breaks(text)

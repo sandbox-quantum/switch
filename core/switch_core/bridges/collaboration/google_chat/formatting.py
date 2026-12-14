@@ -101,6 +101,18 @@ def split_message_chunks(
     return chunks
 
 
+def message_chunks(text: str) -> list[str]:
+    """`text` as the messages Google Chat takes it in: its line breaks kept
+    (`keep_line_breaks`), then split (`split_message_chunks`).
+
+    In that order, because keeping a break adds two bytes to the line. Added
+    after the split, a part with many short lines went out larger than it was
+    measured and past Google's 32,000 bytes, which Google refuses whole. The
+    parts are sent as they are (`create_message(line_breaks_kept=True)`).
+    """
+    return split_message_chunks(keep_line_breaks(text))
+
+
 def is_app_user(user: dict[str, Any]) -> bool:
     """Whether a Chat API user is an app rather than a person."""
     return user.get("type") == "BOT" or user.get("name") == "users/app"

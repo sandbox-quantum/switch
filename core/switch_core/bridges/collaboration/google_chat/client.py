@@ -358,11 +358,13 @@ class GoogleChatClient:
         thread_name: str | None = None,
         message_reply_option: str = "REPLY_MESSAGE_FALLBACK_TO_NEW_THREAD",
         private_viewer: str | None = None,
+        line_breaks_kept: bool = False,
     ) -> dict[str, Any]:
         """Post a message or card to a Google Chat space.
 
         With `private_viewer`, a `users/…` name, only that person and the app
-        see it.
+        see it. `line_breaks_kept`: `text` is a part from `message_chunks`,
+        which kept its line breaks before measuring it, so it is sent as it is.
         """
         space_name = self._normalize_space_name(space_id)
         url = f"{self.chat_api_base}/{space_name}/messages"
@@ -372,7 +374,7 @@ class GoogleChatClient:
 
         body: dict[str, Any] = {}
         if text:
-            body["text"] = keep_line_breaks(text)
+            body["text"] = text if line_breaks_kept else keep_line_breaks(text)
             body["markupSyntax"] = MARKUP_SYNTAX
         if cards_v2:
             body["cardsV2"] = cards_v2

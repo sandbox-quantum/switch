@@ -53,8 +53,8 @@ from switch_core.bridges.collaboration.google_chat.consumer import (
 )
 from switch_core.bridges.collaboration.google_chat.formatting import (
     ThreadsSeen,
+    message_chunks,
     space_of_message,
-    split_message_chunks,
 )
 from switch_core.bridges.collaboration.google_chat.subscriptions import (
     WorkspaceEventsManager,
@@ -536,7 +536,7 @@ class GoogleChatAdapter(PlatformAdapter):
             gap = "\n\n" if _STARTS_WITH_BLOCK.match(content) else " "
             body_text = f"**{label}**:{gap}{content}"
 
-        chunks = split_message_chunks(_defuse_raw_mentions(body_text))
+        chunks = message_chunks(_defuse_raw_mentions(body_text))
         first_ref: str | None = None
         thread_root_id = await self._thread_or_top(thread_root_id)
 
@@ -549,6 +549,7 @@ class GoogleChatAdapter(PlatformAdapter):
                     space_id=channel_id,
                     text=chunk,
                     thread_name=thread_root_id,
+                    line_breaks_kept=True,
                     **card,
                 )
             except (BridgeOperationError, httpx.HTTPError) as exc:
@@ -773,7 +774,7 @@ class GoogleChatAdapter(PlatformAdapter):
                 f"{user_id!r} names no Google Chat user to show a message to"
             )
         thread = await self._thread_or_top(thread_root_id)
-        for chunk in split_message_chunks(self.translate_outbound(content)):
+        for chunk in message_chunks(self.translate_outbound(content)):
             try:
                 try:
                     await self.client.create_message(
@@ -781,6 +782,7 @@ class GoogleChatAdapter(PlatformAdapter):
                         text=chunk,
                         thread_name=thread,
                         private_viewer=user_id,
+                        line_breaks_kept=True,
                     )
                 except GoogleChatRefused as refused:
                     if thread is None or refused.status != 400:
@@ -793,7 +795,10 @@ class GoogleChatAdapter(PlatformAdapter):
                     )
                     thread = None
                     await self.client.create_message(
-                        space_id=channel_id, text=chunk, private_viewer=user_id
+                        space_id=channel_id,
+                        text=chunk,
+                        private_viewer=user_id,
+                        line_breaks_kept=True,
                     )
             except GoogleChatRefused as refused:
                 if refused.status in (400, 403, 404):

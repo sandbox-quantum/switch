@@ -40,6 +40,7 @@ from switch_core.bridges.collaboration.google_chat.consumer import (
     MAX_HANDLER_ATTEMPTS,
 )
 from switch_core.bridges.collaboration.google_chat.formatting import (
+    keep_line_breaks,
     split_message_chunks,
     strip_bot_mention,
 )
@@ -1579,6 +1580,7 @@ class TestGoogleChatFormattingAndThreading:
             space_id="spaces/S1",
             text="**Scout**: Replying to thread",
             thread_name="spaces/S1/threads/T123",
+            line_breaks_kept=True,
         )
 
     @pytest.mark.asyncio
@@ -1659,8 +1661,9 @@ class TestGoogleChatFormattingAndThreading:
 
         await adapter.send_message("spaces/S1", "Scout", content)
 
+        # The list's lines carry the hard break the adapter keeps them with.
         assert adapter.client.create_message.call_args.kwargs["text"] == (
-            f"**Scout**:\n\n{content}"
+            f"**Scout**:\n\n{keep_line_breaks(content)}"
         )
 
     @pytest.mark.asyncio
