@@ -177,10 +177,7 @@ export async function readSkillFolderSafe(
   }
 
   await walk(confinedDir, '');
-  if (
-    entries.length === 0 ||
-    !hasRootOrWrapperSkillMd(entries.map((e) => e.relativePath))
-  ) {
+  if (entries.length === 0 || !hasRootOrWrapperSkillMd(entries.map((e) => e.relativePath))) {
     throw new Error("There's no SKILL.md in that folder.");
   }
   return { folderName, entries, skippedFiles };

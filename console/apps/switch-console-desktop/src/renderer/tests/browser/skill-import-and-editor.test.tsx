@@ -3,9 +3,13 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { RpcError } from '@shared/lib/ipc/rpc-error';
-import { SkillFilesEditor, hasCompanionFileErrors, rowsFromFilesMap } from '@renderer/features/library/skill-files-editor';
+import {
+  SkillFilesEditor,
+  hasCompanionFileErrors,
+  rowsFromFilesMap,
+} from '@renderer/features/library/skill-files-editor';
 import { SkillImportDialog } from '@renderer/features/library/skill-import-dialog';
+import { RpcError } from '@shared/lib/ipc/rpc-error';
 
 vi.hoisted(() => {
   window.electronAPI ??= {
@@ -106,9 +110,7 @@ describe('Console SkillImportDialog & SkillFilesEditor (interactive)', () => {
         },
       });
 
-    await mount(
-      <SkillImportDialog workspaceId="ws-1" onClose={vi.fn()} onImported={onImported} />
-    );
+    await mount(<SkillImportDialog workspaceId="ws-1" onClose={vi.fn()} onImported={onImported} />);
 
     expect(document.body.textContent).not.toContain('GitHub');
 
@@ -193,9 +195,7 @@ describe('Console SkillImportDialog & SkillFilesEditor (interactive)', () => {
       findButton(/^Replace skill$/i).click();
     });
 
-    expect(document.body.textContent).toContain(
-      'This skill changed since you opened the preview.'
-    );
+    expect(document.body.textContent).toContain('This skill changed since you opened the preview.');
     expect(document.body.textContent).not.toContain('Switch gateway returned');
     expect(findButton(/^Continue$/i)).toBeTruthy();
   });

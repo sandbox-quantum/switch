@@ -194,7 +194,8 @@ export function SkillFilesEditor({
       if (!isAllowedSkillFileName(name)) {
         refused.push({
           name,
-          reason: 'skills can only hold text and script files (.md, .txt, .json, .yaml, .sh, .py, .js, .ps1).',
+          reason:
+            'skills can only hold text and script files (.md, .txt, .json, .yaml, .sh, .py, .js, .ps1).',
         });
         continue;
       }
@@ -562,7 +563,9 @@ export function SkillFilesEditor({
                 )}
                 {pathErr && <p className="px-8 pb-1.5 text-[11px] text-destructive">{pathErr}</p>}
                 {!row.removed &&
-                  !(unchangedFiles !== undefined && unchangedFiles[row.path.trim()] === row.content) &&
+                  !(
+                    unchangedFiles !== undefined && unchangedFiles[row.path.trim()] === row.content
+                  ) &&
                   utf8ByteLength(row.content) > limits.maxFileBytes && (
                     <p className="px-8 pb-1.5 text-[11px] text-destructive">
                       This file is {formatSkillBytes(utf8ByteLength(row.content))}. Companion files

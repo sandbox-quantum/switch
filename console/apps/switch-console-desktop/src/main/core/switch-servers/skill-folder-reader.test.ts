@@ -3,8 +3,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { DEFAULT_SKILL_LIMITS } from '@switch-console/chat-ui/model/skill-files';
 import { afterEach, describe, expect, it } from 'vitest';
-import { clearPickedSkillFolderPaths, recordPickedSkillFolderPath } from './skill-fs-picker';
 import { readSkillFolderSafe } from './skill-folder-reader';
+import { clearPickedSkillFolderPaths, recordPickedSkillFolderPath } from './skill-fs-picker';
 
 const tempDirs: string[] = [];
 

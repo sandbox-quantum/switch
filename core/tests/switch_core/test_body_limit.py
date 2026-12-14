@@ -364,7 +364,7 @@ def test_helm_skill_limits_render_as_decimal_integers() -> None:
     # Confirm SwitchConfig rejects Helm's float64 scientific notation while accepting integer strings.
     base_kwargs = {
         "db_host": "localhost",
-        "db_port": 5432,
+        "db_port": "5432",
         "db_user": "switch",
         "db_password": "pw",
         "db_name": "switch",
@@ -375,7 +375,11 @@ def test_helm_skill_limits_render_as_decimal_integers() -> None:
         "gateway_admin_password": "password123456",
         "controller_token_secret": "b" * 32,
     }
-    with pytest.raises(Exception):
+    valid = SwitchConfig.model_validate(
+        {**base_kwargs, "skill_upload_max_bytes": "26214400"}
+    )
+    assert valid.skill_upload_max_bytes == 26214400
+    with pytest.raises(Exception, match="skill_upload_max_bytes"):
         SwitchConfig.model_validate(
             {**base_kwargs, "skill_upload_max_bytes": "2.62144e+07"}
         )
