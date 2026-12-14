@@ -181,14 +181,17 @@ export default function AttachSkillDialog({ skill, onClose, onDone }: Props) {
                       />
                     }
                     label={
-                      <Typography variant="body2" component="span" sx={{ overflowWrap: "anywhere" }}>
-                        {agentLabel(agent)}
+                      // The reason follows the name, or drops under it whole where the two don't fit.
+                      <Box component="span" sx={{ display: "flex", flexWrap: "wrap", alignItems: "baseline", columnGap: 1 }}>
+                        <Typography variant="body2" component="span" sx={{ overflowWrap: "anywhere" }}>
+                          {agentLabel(agent)}
+                        </Typography>
                         {block && (
-                          <Typography variant="caption" component="span" sx={{ color: "text.secondary", ml: 1 }}>
+                          <Typography variant="caption" component="span" sx={{ color: "text.secondary" }}>
                             {block.text}
                           </Typography>
                         )}
-                      </Typography>
+                      </Box>
                     }
                   />
                   {typeof result === "string" && (
