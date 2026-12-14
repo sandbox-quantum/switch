@@ -97,6 +97,7 @@ export function LinkDevicePanel({
   ownDaemon,
   renderStart,
   onShown,
+  onBridge,
   onLinked,
   onDone,
   onCancel,
@@ -108,6 +109,12 @@ export function LinkDevicePanel({
   renderStart: (props: LinkStartProps) => ReactNode;
   /** Called once a code is on screen. */
   onShown: () => void;
+  /**
+   * Called once, when the server's own app first reports the connection the
+   * link made: it exists, and counts as installed, from the scan, though it
+   * stays paused until the phone confirms it. Null where nothing listens.
+   */
+  onBridge: ((bridgeId: string) => void) | null;
   /** Called once: with the account for an own daemon, or once the phone has confirmed. */
   onLinked: (link: DeviceLink) => void;
   /** Ends the flow once it is done, from a Done button; null to draw none. */
@@ -165,6 +172,14 @@ export function LinkDevicePanel({
     },
     []
   );
+
+  const bridged = useRef<string | null>(null);
+  useEffect(() => {
+    const bridgeId = link?.bridgeId ?? null;
+    if (onBridge === null || bridgeId === null || bridged.current === bridgeId) return;
+    bridged.current = bridgeId;
+    onBridge(bridgeId);
+  }, [link, onBridge]);
 
   const reported = useRef<string | null>(null);
   useEffect(() => {

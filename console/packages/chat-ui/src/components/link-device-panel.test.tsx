@@ -46,11 +46,13 @@ function show(
   host: DeviceLinkHost,
   {
     ownDaemon = null,
+    onBridge = vi.fn(),
     onLinked = vi.fn(),
     onDone = vi.fn(),
     onCancel = null,
   }: {
     ownDaemon?: OwnDaemon | null;
+    onBridge?: ((bridgeId: string) => void) | null;
     onLinked?: (link: DeviceLink) => void;
     onDone?: ((link: DeviceLink) => void) | null;
     onCancel?: (() => void) | null;
@@ -65,6 +67,7 @@ function show(
         platform="signal"
         ownDaemon={ownDaemon}
         onShown={onShown}
+        onBridge={onBridge}
         onLinked={onLinked}
         onDone={onDone}
         onCancel={onCancel}
@@ -79,7 +82,7 @@ function show(
       />
     </QueryClientProvider>
   );
-  return { ...view, onShown, onLinked, onDone };
+  return { ...view, onShown, onBridge, onLinked, onDone };
 }
 
 async function start() {
@@ -271,10 +274,13 @@ describe('LinkDevicePanel', () => {
           })
         ),
     });
-    const { onLinked, onDone } = show(host);
+    const { onBridge, onLinked, onDone } = show(host);
     await start();
 
     expect(await screen.findByText('482913')).toBeTruthy();
+    // The connection exists from the scan, confirmed or not: reported once.
+    expect(onBridge).toHaveBeenCalledTimes(1);
+    expect(onBridge).toHaveBeenCalledWith('b-1');
     expect(screen.getByText(/Send this code to Note to Self in Signal on that phone/)).toBeTruthy();
     expect(
       screen.getByText(/Messages sent before you confirm are not delivered later/)
@@ -290,6 +296,7 @@ describe('LinkDevicePanel', () => {
     expect(screen.getByText(/link your own Signal account/)).toBeTruthy();
     expect(onLinked).toHaveBeenCalledTimes(1);
     expect(onLinked).toHaveBeenCalledWith(expect.objectContaining({ bridgeId: 'b-1' }));
+    expect(onBridge).toHaveBeenCalledTimes(1);
     fireEvent.click(done);
     expect(onDone).toHaveBeenCalledWith(expect.objectContaining({ bridgeId: 'b-1' }));
   }, 10_000);
@@ -310,10 +317,12 @@ describe('LinkDevicePanel', () => {
       ),
     });
     const onCancel = vi.fn();
-    const { onLinked } = show(host, { ownDaemon, onDone: null, onCancel });
+    const onBridge = vi.fn();
+    const { onLinked } = show(host, { ownDaemon, onBridge, onDone: null, onCancel });
     await start();
 
     expect(await screen.findByText('Linked +15550199.')).toBeTruthy();
+    expect(onBridge).not.toHaveBeenCalled();
     expect(host.beginLink).toHaveBeenCalledWith('signal', ownDaemon);
     expect(onLinked).toHaveBeenCalledWith(
       expect.objectContaining({ account: { number: '+15550199', aci: 'aci-new' } })

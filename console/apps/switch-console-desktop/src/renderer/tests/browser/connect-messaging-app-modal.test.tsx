@@ -476,7 +476,7 @@ describe('linking Signal from the dialog', () => {
     });
   });
 
-  it('asks for the confirmation code, and counts nothing until it arrives', async () => {
+  it('asks for the confirmation code, counting the install from the scan', async () => {
     readMessagingAppLink.mockResolvedValue(linked(false));
     const el = await render();
 
@@ -485,11 +485,22 @@ describe('linking Signal from the dialog', () => {
 
     expect(el.textContent).toContain('Note to Self');
     expect(el.textContent).toContain('Messages sent before you confirm are not delivered later');
-    expect(messagingAppInstalled).not.toHaveBeenCalled();
+    // The server installed it at the scan; the phone's confirmation unpauses it.
+    expect(messagingAppInstalled).toHaveBeenCalledTimes(1);
+    expect(messagingAppInstalled).toHaveBeenCalledWith({ workspaceId: 'ws-1', bridgeId: 'b-sig' });
     expect(onSuccess).not.toHaveBeenCalled();
   });
 
-  it('counts the install once confirmed, and hands back the connection on Done', async () => {
+  it('counts nothing before the scan', async () => {
+    const el = await render();
+
+    await act(async () => button(el, 'Connect Signal').click());
+    await until(() => expect(readMessagingAppLink).toHaveBeenCalled());
+
+    expect(messagingAppInstalled).not.toHaveBeenCalled();
+  });
+
+  it('counts the install once, and hands back the connection on Done', async () => {
     readMessagingAppLink.mockResolvedValue(linked(true));
     const el = await render();
 
