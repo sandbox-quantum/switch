@@ -2160,14 +2160,26 @@ class CollaborationBridgeLifecycleService:
         self._announce_restart(bridge_id)
 
     async def restarted_elsewhere(self, bridge_id: str) -> None:
-        """Another process restarted the bridge: try it again here if it is
-        not running, even from a row this process saw refused or crash.
+        """Another process restarted the bridge: restart this process's copy
+        too, or try it again from a row this process saw refused or crash.
+
+        A restart reaches whichever process took the request, and that may be
+        a quiet copy: what an adapter settles once as it starts, such as
+        whether it may manage roles on its platform, is settled in the process
+        holding the bridge. So a copy running here is rebuilt as well.
 
         A restart does not change the row, so `reconcile_bridge` alone would
-        leave a copy that was refused or crashed here as it is."""
+        leave every copy here as it is."""
+        if self._owned.stopping:
+            return
         self._refused_rows.pop(bridge_id, None)
-        if self._running(bridge_id) is None:
-            self._started_rows.pop(bridge_id, None)
+        if self._running(bridge_id) is not None:
+            logger.info(
+                "Collaboration bridge %s was restarted elsewhere; restarting it",
+                bridge_id,
+            )
+            await self.stop(bridge_id, reason="restart")
+        self._started_rows.pop(bridge_id, None)
         await self.reconcile_bridge(bridge_id)
 
     async def stop_all(self) -> None:
