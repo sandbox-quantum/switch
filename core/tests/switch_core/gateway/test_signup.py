@@ -96,6 +96,7 @@ async def signup_app(session_factory):
         keyring=TEST_KEYRING,
         gateway_cookie_secure=False,
         **LOGIN_LIMIT_DEFAULTS,
+        gateway_allow_account_deletion=False,
         gateway_allow_test_account_reset=False,
         dashboard_base_url="https://switch.example.com",
         gateway_email_confirmations_per_day=500,

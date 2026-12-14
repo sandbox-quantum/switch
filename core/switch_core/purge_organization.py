@@ -17,9 +17,12 @@ holds for it, when its owner asks (`accounts/organization_purge.py`).
   alone.
 
 `ORGANIZATION` is its id, slug or WorkOS organization id. Before it
-deletes anything it has Switch Trust delete what it holds, and once
-Switch's side is done it takes the organization out of WorkOS
-(`accounts/purge_elsewhere.py`).
+deletes anything it has Switch Trust delete what it holds. By default it
+leaves WorkOS untouched — another product sharing the WorkOS environment
+(such as Switch Trust) may still depend on the organization — and lists what
+remains there, exiting 4. Pass `--delete-workos` to take the organization
+out of WorkOS too (`accounts/purge_elsewhere.py`), once you have confirmed
+no Switch Trust tenant depends on it.
 
 Exit codes:
 
@@ -276,7 +279,11 @@ def _account_of(plan: PurgePlan, user_id: str) -> str:
 
 
 def _print_outcome(
-    plan: PurgePlan, outcome: PurgeOutcome, elsewhere: ElsewhereOutcome | None
+    plan: PurgePlan,
+    outcome: PurgeOutcome,
+    elsewhere: ElsewhereOutcome | None,
+    *,
+    workos_opt_in_skipped: bool = False,
 ) -> None:
     for warning in outcome.warnings:
         print(f"WARNING: {warning}")
@@ -319,8 +326,14 @@ def _print_outcome(
         if leftover.empty:
             print("  WorkOS: nothing there for this organization.")
         else:
+            reason = (
+                "--delete-workos was not passed (confirm no Switch Trust tenant "
+                "depends on this WorkOS organization before deleting it)"
+                if workos_opt_in_skipped
+                else "This server has no WORKOS_API_KEY"
+            )
             print(
-                "  WorkOS: NOT CLEANED. This server has no WORKOS_API_KEY. Remove "
+                f"  WorkOS: NOT CLEANED. {reason}. Remove "
                 "these there by hand, if its sign-in is WorkOS:"
             )
             if leftover.organization:
@@ -385,7 +398,11 @@ def _print_trust_stopped(plan: PurgePlan, trust: TrustErasure) -> None:
 
 
 async def _print_dry_run_elsewhere(
-    plan: PurgePlan, elsewhere: PurgeElsewhere, trust_configured: bool
+    plan: PurgePlan,
+    elsewhere: PurgeElsewhere,
+    trust_configured: bool,
+    *,
+    workos_opt_in_skipped: bool = False,
 ) -> None:
     """What `--execute` would do outside Switch. Raises `WorkOSError` when
     WorkOS can't be read."""
@@ -396,8 +413,14 @@ async def _print_dry_run_elsewhere(
     elif plan.workos_organization_id is None and not plan.workos_users:
         print("\nWorkOS: nothing there for this organization.")
     else:
+        reason = (
+            "--delete-workos was not passed (pass it only after confirming no "
+            "Switch Trust tenant depends on this WorkOS organization)"
+            if workos_opt_in_skipped
+            else "this server has no WORKOS_API_KEY"
+        )
         print(
-            "\nWorkOS: this server has no WORKOS_API_KEY, so nothing there will "
+            f"\nWorkOS: {reason}, so nothing there will "
             "change; the purge will list these to remove by hand and exit 4:"
         )
         if plan.workos_organization_id:
@@ -427,7 +450,12 @@ async def _print_dry_run_elsewhere(
 
 
 async def execute(
-    purge: OrganizationPurge, elsewhere: PurgeElsewhere, plan: PurgePlan, request: str
+    purge: OrganizationPurge,
+    elsewhere: PurgeElsewhere,
+    plan: PurgePlan,
+    request: str,
+    *,
+    workos_opt_in_skipped: bool = False,
 ) -> int:
     """Purge what `plan` found, print the receipt, and return the exit code.
 
@@ -445,7 +473,12 @@ async def execute(
         return 1
     outcome = await purge.delete(plan, request, outcome)
     elsewhere_outcome = await elsewhere.run(plan, request, trust)
-    _print_outcome(plan, outcome, elsewhere_outcome)
+    _print_outcome(
+        plan,
+        outcome,
+        elsewhere_outcome,
+        workos_opt_in_skipped=workos_opt_in_skipped,
+    )
     if outcome.failed_accounts or elsewhere_outcome.failed:
         return 1
     return EXIT_LEFT_BY_HAND if elsewhere_outcome.left_by_hand else 0
@@ -503,6 +536,12 @@ async def _run(config: SwitchConfig, arguments: argparse.Namespace) -> int:
         return 2
     if arguments.include_default_workspace and not arguments.export:
         print("--include-default-workspace goes with --export only", file=sys.stderr)
+        return 2
+    if arguments.delete_workos and arguments.export:
+        print("--delete-workos does not go with --export", file=sys.stderr)
+        return 2
+    if arguments.delete_workos and not config.workos_api_key:
+        print("--delete-workos needs WORKOS_API_KEY", file=sys.stderr)
         return 2
     process_id = f"organization-purge-{uuid.uuid4().hex[:8]}"
     engine = create_engine_from_config(config, connection_name(process_id, "pool"))
@@ -571,25 +610,37 @@ async def _run(config: SwitchConfig, arguments: argparse.Namespace) -> int:
                 _print_plan(plan)
                 # Read before the purge: the organization's Switch Trust
                 # settings go with its rows, so Trust is erased before them.
+                workos_opt_in_skipped = bool(
+                    config.workos_api_key and not arguments.delete_workos
+                )
                 elsewhere = PurgeElsewhere(
                     session_factory=session_factory,
                     workos=WorkOSOffboarding(
                         http, config.workos_api_key, config.workos_api_url
                     )
-                    if config.workos_api_key
+                    if config.workos_api_key and arguments.delete_workos
                     else None,
                     trust=await trust_client.session_eraser(plan.organization_id),
                     sign_in_issuer=config.identity_issuer,
                 )
                 if not arguments.execute:
                     await _print_dry_run_elsewhere(
-                        plan, elsewhere, elsewhere.trust is not None
+                        plan,
+                        elsewhere,
+                        elsewhere.trust is not None,
+                        workos_opt_in_skipped=workos_opt_in_skipped,
                     )
                     print(
                         "\nNothing changed. Add --execute --request REFERENCE to purge."
                     )
                     return 1 if plan.refusals else 0
-                return await execute(purge, elsewhere, plan, arguments.request)
+                return await execute(
+                    purge,
+                    elsewhere,
+                    plan,
+                    arguments.request,
+                    workos_opt_in_skipped=workos_opt_in_skipped,
+                )
             except PurgeRefused as refused:
                 print(f"\nRefused: {refused}", file=sys.stderr)
                 return 1
@@ -632,6 +683,13 @@ def main() -> None:
         "--request",
         help="Which request this answers (a ticket or similar reference), "
         "kept in the server's audit log.",
+    )
+    parser.add_argument(
+        "--delete-workos",
+        action="store_true",
+        help="Also remove the organization, its memberships and unused users "
+        "from WorkOS. Off by default: pass only after confirming no Switch "
+        "Trust tenant depends on this WorkOS organization.",
     )
     parser.add_argument(
         "--include-default-workspace",

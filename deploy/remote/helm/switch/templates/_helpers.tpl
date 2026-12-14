@@ -925,6 +925,10 @@ nothing on an AuthKit sign-in's button: shown as the dashboard's own default. */
   value: {{ .Values.switchCore.signupEnabled | quote }}
 - name: GATEWAY_SIGNUP_MAX_PER_HOUR
   value: {{ .Values.switchCore.signupMaxPerHour | quote }}
+{{- if .Values.switchCore.allowAccountDeletion }}
+- name: GATEWAY_ALLOW_ACCOUNT_DELETION
+  value: "true"
+{{- end }}
 {{- if .Values.switchCore.allowTestAccountReset }}
 - name: GATEWAY_ALLOW_TEST_ACCOUNT_RESET
   value: "true"

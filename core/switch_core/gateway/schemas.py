@@ -2272,6 +2272,7 @@ class AuthConfigResponse(BaseModel):
     # `hosted_agents`: also under "open" sign-up, where the account
     # starts in no workspace and the dashboard has it create one.
     web_signup_enabled: bool
+    account_deletion_enabled: bool
     test_account_reset_enabled: bool
     oidc_enabled: bool
     oidc_provider_label: str | None

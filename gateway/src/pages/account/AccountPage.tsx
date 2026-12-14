@@ -66,11 +66,18 @@ function AccountSections({ me, onRenamed }: { me: Me; onRenamed: (me: Me) => voi
   const { logout, recheck } = useAuth();
   const [passwordOpen, setPasswordOpen] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState<"delete" | "reset" | null>(null);
+  const [accountDeletionEnabled, setAccountDeletionEnabled] = useState(false);
   const [testServer, setTestServer] = useState(false);
   useEffect(() => {
     fetchAuthConfig().then(
-      (config) => setTestServer(config?.test_account_reset_enabled === true),
-      () => setTestServer(false),
+      (config) => {
+        setAccountDeletionEnabled(config?.account_deletion_enabled === true);
+        setTestServer(config?.test_account_reset_enabled === true);
+      },
+      () => {
+        setAccountDeletionEnabled(false);
+        setTestServer(false);
+      },
     );
   }, []);
   const [notice, setNotice] = useState<string | null>(null);
@@ -146,15 +153,17 @@ function AccountSections({ me, onRenamed }: { me: Me; onRenamed: (me: Me) => voi
             Sign out
           </Button>
         </AccountCard>
-        <AccountCard
-          title="Delete account"
-          description="Removes you from every workspace you're in, and deletes the agents you own and the connector accounts you connected."
-          error={null}
-        >
-          <Button variant="outlined" color="error" onClick={() => setDeleteOpen("delete")}>
-            Delete account
-          </Button>
-        </AccountCard>
+        {accountDeletionEnabled && (
+          <AccountCard
+            title="Delete account"
+            description="Removes you from every workspace you're in, and deletes the agents you own and the connector accounts you connected."
+            error={null}
+          >
+            <Button variant="outlined" color="error" onClick={() => setDeleteOpen("delete")}>
+              Delete account
+            </Button>
+          </AccountCard>
+        )}
         {testServer && (
           <AccountCard
             title="Reset test account"

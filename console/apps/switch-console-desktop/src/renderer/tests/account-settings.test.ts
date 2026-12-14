@@ -5,13 +5,20 @@ import { describe, expect, it, vi } from 'vitest';
 import { AccountSettingsPage } from '@renderer/features/settings/pages/account-page';
 import type { SignedInServer } from '@renderer/features/settings/pages/settings-server';
 
-const capability = vi.hoisted(() => ({ enabled: undefined as boolean | undefined, dev: true }));
+const capability = vi.hoisted(() => ({
+  enabled: undefined as boolean | undefined,
+  deleteEnabled: undefined as boolean | undefined,
+  dev: true,
+}));
 vi.mock('@renderer/lib/ipc', () => ({ rpc: {} }));
 vi.mock('@renderer/lib/dev-tools', () => ({ showDevTools: () => capability.dev }));
 vi.mock('@renderer/lib/modal/modal-provider', () => ({ useShowModal: () => vi.fn() }));
 vi.mock('@renderer/features/switch-servers/switch-servers-store', () => ({
   switchServersStore: {
-    authConfigFor: () => ({ testAccountResetEnabled: capability.enabled }),
+    authConfigFor: () => ({
+      accountDeletionEnabled: capability.deleteEnabled,
+      testAccountResetEnabled: capability.enabled,
+    }),
   },
 }));
 vi.mock('@renderer/features/settings/pages/settings-server', () => ({
@@ -39,7 +46,7 @@ describe('test-account reset visibility', () => {
     [true, undefined, false],
     [false, true, false],
   ] as const)('dev build %s, server capability %s', (dev, enabled, visible) => {
-    Object.assign(capability, { dev, enabled });
+    Object.assign(capability, { dev, enabled, deleteEnabled: false });
     const html = renderToStaticMarkup(
       createElement(
         QueryClientProvider,
@@ -48,7 +55,25 @@ describe('test-account reset visibility', () => {
       )
     );
     expect(html.includes('Reset test account')).toBe(visible);
-    expect(html).toContain('Delete my account');
+    expect(html).not.toContain('Delete my account');
     expect(html).toContain('Your organizations');
+  });
+});
+
+describe('account deletion visibility', () => {
+  it.each([
+    [true, true],
+    [false, false],
+    [undefined, false],
+  ] as const)('server capability %s', (deleteEnabled, visible) => {
+    Object.assign(capability, { dev: false, enabled: false, deleteEnabled });
+    const html = renderToStaticMarkup(
+      createElement(
+        QueryClientProvider,
+        { client: new QueryClient() },
+        createElement(AccountSettingsPage)
+      )
+    );
+    expect(html.includes('Delete my account')).toBe(visible);
   });
 });
