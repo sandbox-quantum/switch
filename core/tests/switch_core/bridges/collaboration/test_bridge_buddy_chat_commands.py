@@ -50,6 +50,7 @@ from switch_core.db.stores.room_store import RoomStore
 from switch_core.db.stores.user_store import UserStore
 from switch_core.ui_spec import UI_ACTION_PREFIX
 from tests.buddy_chat_rooms import BuddyChatBridges, room_service
+from tests.switch_core.bridges.collaboration.lobby_pacing import with_lobby_pacing
 
 CHAT = "D-ada"
 
@@ -209,6 +210,7 @@ async def _core(
     core._mapping_stamped = {}
     core._reloaded_stamp = 0
     core._pending_message_maps = {}
+    with_lobby_pacing(core)
 
     async def remember_nobody(sender_id: str, sender_name: str) -> None:
         return None

@@ -9,6 +9,7 @@ from switch_core.bridges.collaboration.collaboration_core import (
     CollaborationCore,
 )
 from switch_core.bridges.collaboration.models import InboundCommand, InboundMessage
+from tests.switch_core.bridges.collaboration.lobby_pacing import with_lobby_pacing
 
 
 async def _not_handed_in(_msg: object) -> bool:
@@ -62,13 +63,7 @@ def _adapter_fake(directory: bool = True) -> SimpleNamespace:
 
 
 def _lobby_bridge(adapter: SimpleNamespace) -> SimpleNamespace:
-    bridge = SimpleNamespace(
-        _adapter=adapter, _lobby_notice_sent={}, _channel_to_room={}
-    )
-    bridge._lobby_notice_due = lambda sender_id: CollaborationCore._lobby_notice_due(
-        bridge,  # type: ignore[arg-type]
-        sender_id,
-    )
+    bridge = with_lobby_pacing(SimpleNamespace(_adapter=adapter, _channel_to_room={}))
     bridge._buddy_room_for_command = CollaborationCore._buddy_room_for_command.__get__(
         bridge
     )
@@ -180,12 +175,14 @@ async def _lobby_command(
     async def _remember_lobby_sender(sender_id: str, sender_name: str) -> None:
         return None
 
-    bridge = SimpleNamespace(
-        _adapter=adapter,
-        _remember_lobby_sender=_remember_lobby_sender,
-        _create_room_for_channel=_create_room_for_channel,
-        _channel_to_room={},
-        _channel_locks={},
+    bridge = with_lobby_pacing(
+        SimpleNamespace(
+            _adapter=adapter,
+            _remember_lobby_sender=_remember_lobby_sender,
+            _create_room_for_channel=_create_room_for_channel,
+            _channel_to_room={},
+            _channel_locks={},
+        )
     )
     bridge._buddy_room_for_command = CollaborationCore._buddy_room_for_command.__get__(
         bridge
@@ -244,7 +241,7 @@ async def test_a_command_in_the_direct_chat_is_answered_every_time(
 
     bridge = _lobby_bridge(adapter)
     bridge._remember_lobby_sender = _remember_lobby_sender
-    bridge._lobby_notice_due("U1")
+    bridge._note_told("U1")
     for _ in range(2):
         await CollaborationCore._handle_inbound_command(
             bridge,
