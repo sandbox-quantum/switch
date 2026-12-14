@@ -22,6 +22,7 @@ from switch_core.db.models import (
 )
 from tests.switch_core.connections.fake_vendor import FakeVendor
 from tests.switch_core.connections.service_harness import (
+    BEFORE_SPLIT_CATALOG,
     RESOURCES,
     STORE,
     adopt,
@@ -51,7 +52,9 @@ def vendor() -> FakeVendor:
 def harness(
     session_factory: async_sessionmaker[AsyncSession], vendor: FakeVendor
 ) -> Harness:
-    return build_service_harness(session_factory, vendor, workspace_gate=False)[0]
+    return build_service_harness(
+        session_factory, vendor, workspace_gate=False, catalog=BEFORE_SPLIT_CATALOG
+    )[0]
 
 
 async def _fetch(harness: Harness, agent_id: str, headers: dict[str, str]):

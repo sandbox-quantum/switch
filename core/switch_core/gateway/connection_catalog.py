@@ -4,7 +4,7 @@ from fastapi import APIRouter, Depends
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from switch_core.connections.loader import CATALOG
+from switch_core.connections.broker import ServiceBroker, get_service_broker
 from switch_core.db.models import ServiceConnection, User, require_tenant_id
 from switch_core.gateway.auth import get_current_user
 from switch_core.gateway.dependencies import get_session
@@ -16,6 +16,7 @@ router = APIRouter(prefix="/provider-connections")
 async def catalog(
     user: Annotated[User, Depends(get_current_user)],
     session: Annotated[AsyncSession, Depends(get_session)],
+    broker: Annotated[ServiceBroker, Depends(get_service_broker)],
 ) -> dict:
     """The catalog as a Console from before service connections reads it:
     every enabled service is listed as enabled. Today's Console reads it only
@@ -26,12 +27,12 @@ async def catalog(
             select(ServiceConnection.service).where(
                 ServiceConnection.tenant_id == require_tenant_id(),
                 ServiceConnection.user_id == user.id,
-                ServiceConnection.service.in_(list(CATALOG)),
+                ServiceConnection.service.in_(list(broker.catalog)),
             )
         )
     )
     entries = []
-    for entry in CATALOG.values():
+    for entry in broker.catalog.values():
         definition = entry.definition
         enabled = definition.enabled
         entries.append(

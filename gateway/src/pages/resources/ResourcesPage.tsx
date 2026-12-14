@@ -7,10 +7,12 @@ import CreateDocumentDialog from "./CreateDocumentDialog";
 import CreatePackageDialog from "./CreatePackageDialog";
 import CreateReferenceDialog from "./CreateReferenceDialog";
 import CreateReferenceTypeDialog from "./CreateReferenceTypeDialog";
+import CreateSkillDialog from "./CreateSkillDialog";
 import DocumentsTab from "./DocumentsTab";
 import PackagesTab from "./PackagesTab";
 import ReferencesTab from "./ReferencesTab";
 import ReferenceTypesTab from "./ReferenceTypesTab";
+import SkillsTab from "./SkillsTab";
 
 // One list drives the tab bar, the URL parameter, the type and the create
 // button's label. They belong together: a tab listed in one and missed in
@@ -20,6 +22,7 @@ const TABS = [
   { value: "references", label: "References", newLabel: "New reference" },
   { value: "types", label: "Reference types", newLabel: "New reference type" },
   { value: "documents", label: "Documents", newLabel: "New document" },
+  { value: "skills", label: "Skills", newLabel: "New skill" },
   { value: "packages", label: "Packages", newLabel: "New package" },
 ] as const;
 
@@ -53,6 +56,12 @@ export default function ResourcesPage() {
     setCreateOpen(false);
     setRefreshKey((k) => k + 1);
     navigate(`/resources/documents/${id}`);
+  };
+
+  const handleSkillCreated = (id: string) => {
+    setCreateOpen(false);
+    setRefreshKey((k) => k + 1);
+    navigate(`/resources/skills/${id}`);
   };
 
   const handlePackageCreated = (id: string) => {
@@ -107,6 +116,7 @@ export default function ResourcesPage() {
         {tab === "references" && <ReferencesTab refreshKey={refreshKey} />}
         {tab === "types" && <ReferenceTypesTab refreshKey={refreshKey} />}
         {tab === "documents" && <DocumentsTab refreshKey={refreshKey} />}
+        {tab === "skills" && <SkillsTab refreshKey={refreshKey} />}
         {tab === "packages" && <PackagesTab refreshKey={refreshKey} />}
       </Box>
 
@@ -131,6 +141,13 @@ export default function ResourcesPage() {
           open
           onClose={() => setCreateOpen(false)}
           onCreated={handleDocumentCreated}
+        />
+      )}
+      {createOpen && tab === "skills" && (
+        <CreateSkillDialog
+          open
+          onClose={() => setCreateOpen(false)}
+          onCreated={handleSkillCreated}
         />
       )}
       {createOpen && tab === "packages" && (

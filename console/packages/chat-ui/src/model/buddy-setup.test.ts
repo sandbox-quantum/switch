@@ -8,12 +8,13 @@ import {
   sealedLoginNote,
 } from './buddy-setup';
 import { machineProviderOptions, type LoginKindOption } from './provider-catalogue';
+import { registeredSupport } from './registered-provider-support.testing';
 
 const OFFERED = [
   { id: 'claude', name: 'Claude Code' },
   { id: 'codex', name: 'Codex' },
   { id: 'cursor', name: 'Cursor' },
-  { id: 'pi', name: 'Pi' },
+  { id: 'hermes', name: 'Hermes Agent' },
 ];
 const BROWSER: LoginKindOption = { value: 'browser', label: 'Sign in with browser' };
 
@@ -27,6 +28,7 @@ function choices(
     cloud: true,
     started: options.started,
     logins: () => ({ kinds: options.logins ?? [BROWSER], browserNote: null }),
+    support: registeredSupport,
   });
 }
 
@@ -40,7 +42,21 @@ describe('the providers to pick for switch-buddy on a cloud box', () => {
       'claude: Not signed in',
       'codex: Not signed in',
       'cursor: Not signed in',
-      'pi: Available once Switch Cloud has started (disabled)',
+      'hermes: Available once Switch Cloud has started (disabled)',
+    ]);
+  });
+
+  it('says a sign-in the machine could not confirm is not confirmed, still to pick', () => {
+    const list = choices(
+      [
+        { provider: 'claude', ready: false, problem: 'sign-in not confirmed' },
+        { provider: 'codex', ready: false, problem: 'login not confirmed' },
+      ],
+      { settled: false, started: true }
+    );
+    expect(tags(list).slice(0, 2)).toEqual([
+      'claude: Sign-in not confirmed',
+      'codex: Sign-in not confirmed',
     ]);
   });
 
@@ -49,7 +65,7 @@ describe('the providers to pick for switch-buddy on a cloud box', () => {
       [
         { provider: 'claude', ready: true, problem: null },
         { provider: 'codex', ready: false, problem: 'not signed in' },
-        { provider: 'pi', ready: false, problem: 'not installed' },
+        { provider: 'hermes', ready: false, problem: 'not installed' },
       ],
       { settled: false, started: true }
     );
@@ -57,18 +73,52 @@ describe('the providers to pick for switch-buddy on a cloud box', () => {
       'claude: Signed in on Switch Cloud',
       'codex: Not signed in',
       'cursor: Not signed in',
-      'pi: Coming soon (disabled)',
+      'hermes: Coming soon (disabled)',
     ]);
     expect(list[0]!.tone).toBe('ready');
   });
 
   it('checks one no cloud box installs once the box is up, and calls it coming soon once settled', () => {
     expect(tags(choices([], { settled: false, started: true })).at(-1)).toBe(
-      'pi: Checking Switch Cloud… (disabled)'
+      'hermes: Checking Switch Cloud… (disabled)'
     );
     expect(tags(choices([], { settled: true, started: true })).at(-1)).toBe(
-      'pi: Coming soon (disabled)'
+      'hermes: Coming soon (disabled)'
     );
+  });
+
+  it('says Kiro, kept off Switch Cloud, runs on your own computer, before and after the box reports', () => {
+    const kiro = (settled: boolean, started: boolean) =>
+      providerChoices({
+        options: machineProviderOptions([{ id: 'kiro', name: 'Kiro' }], [], settled),
+        deviceName: 'Switch Cloud',
+        cloud: true,
+        started,
+        logins: () => ({ kinds: [], browserNote: null }),
+        support: registeredSupport,
+      });
+    for (const [settled, started] of [
+      [false, false],
+      [false, true],
+      [true, true],
+    ] as const)
+      expect(tags(kiro(settled, started))).toEqual(['kiro: Runs on your own computer (disabled)']);
+  });
+
+  it('says DeepSeek Harness, kept off Switch Cloud while it is a preview, runs on your own computer', () => {
+    const dsh = providerChoices({
+      options: machineProviderOptions(
+        [{ id: 'deepseek-harness', name: 'DeepSeek Harness' }],
+        [],
+        true
+      ),
+      deviceName: 'Switch Cloud',
+      cloud: true,
+      started: true,
+      logins: () => ({ kinds: [], browserNote: null }),
+      support: registeredSupport,
+    });
+    expect(tags(dsh)).toEqual(['deepseek-harness: Runs on your own computer (disabled)']);
   });
 
   it('cannot pick one with no login to give from here', () => {
@@ -89,12 +139,15 @@ describe('what buddy says', () => {
   });
 
   it('names the account a browser sign-in is with', () => {
-    expect(browserSignInAccount('claude', 'Claude Code')).toBe('Claude');
-    expect(browserSignInAccount('codex', 'Codex')).toBe('ChatGPT');
-    expect(browserSignInAccount('opencode', 'OpenCode')).toBe('ChatGPT');
-    expect(browserSignInAccount('cursor', 'Cursor')).toBe('Cursor');
-    expect(browserSignInAccount('antigravity', 'Antigravity')).toBe('Google');
-    expect(browserSignInAccount('kiro', 'Kiro CLI')).toBe('Kiro CLI');
+    const account = (id: string, name: string) => browserSignInAccount(registeredSupport(id), name);
+    expect(account('claude', 'Claude Code')).toBe('Claude');
+    expect(account('codex', 'Codex')).toBe('ChatGPT');
+    expect(account('opencode', 'OpenCode')).toBe('ChatGPT');
+    expect(account('cursor', 'Cursor')).toBe('Cursor');
+    expect(account('antigravity', 'Antigravity')).toBe('Google');
+    expect(account('kiro', 'Kiro CLI')).toBe('AWS Builder ID');
+    // One with no browser sign-in of its own is named as itself.
+    expect(account('hermes', 'Hermes Agent')).toBe('Hermes Agent');
   });
 
   it('sets itself up out loud: the sign-in it needs, the wait, a long one, and done', () => {

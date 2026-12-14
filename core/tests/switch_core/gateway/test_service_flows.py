@@ -2793,11 +2793,6 @@ class TestChoices:
         self, session_factory, tmp_path, monkeypatch
     ) -> None:
         world = _sites_world(session_factory, tmp_path / "catalog", web=False)
-        # The list answers the catalog the server loaded at import.
-        monkeypatch.setattr(
-            "switch_core.gateway.service_connections.CATALOG",
-            load_catalog(tmp_path / "catalog"),
-        )
         ada = await add_member(session_factory, "ada")
         grace = await add_member(session_factory, "grace")
         async with world.harness.client() as client:
@@ -2909,7 +2904,7 @@ class TestConsentMarkers:
         assert await _connection(session_factory, ada.id) is None
 
     async def test_a_short_grant_says_what_the_entry_asks_to_tick(
-        self, session_factory, tmp_path
+        self, session_factory, tmp_path, caplog
     ) -> None:
         entry = OAUTH_ENTRY.replace(
             "    redirect: [loopback, core]\n",
@@ -2928,6 +2923,15 @@ class TestConsentMarkers:
                 'and tick "Items" on its page.'
             )
         assert await _connection(session_factory, ada.id) is None
+        # The flow is deleted once dismissed: the log keeps why it failed.
+        failures = [
+            record.getMessage()
+            for record in caplog.records
+            if record.levelname == "WARNING" and "sign-in failed" in record.getMessage()
+        ]
+        assert len(failures) == 1
+        assert failures[0].startswith("example sign-in failed: ")
+        assert "Example granted less than Switch needs to read." in failures[0]
 
     async def test_a_write_only_entry_connects_as_write(
         self, session_factory, tmp_path

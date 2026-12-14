@@ -328,6 +328,7 @@ async function openAgent(
 /** The dashboard's sections of an agent's page, by the section each is in Console. */
 const DASHBOARD_AGENT_SECTIONS: Record<AgentSection, string> = {
   settings: 'settings',
+  skills: 'skills',
   connections: 'connectors',
 };
 

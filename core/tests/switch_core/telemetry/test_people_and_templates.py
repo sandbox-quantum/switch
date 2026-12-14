@@ -12,7 +12,6 @@ import pytest
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.bridges.collaboration.collaboration_core import CollaborationCore
-from switch_core.bridges.collaboration.models import InboundMessage
 from switch_core.db.models import (
     TENANT_ZERO_ID,
     AgentController,
@@ -259,18 +258,6 @@ async def test_who_a_chat_account_is_is_read_once(
     assert again == people[0]
 
 
-def _message(sender_id: str, *, from_app: bool) -> InboundMessage:
-    return InboundMessage(
-        channel_id="C1",
-        channel_type="channel_public",
-        sender_id=sender_id,
-        sender_name="ada",
-        content="hi",
-        message_ref="m1",
-        sender_is_app=from_app,
-    )
-
-
 @pytest.mark.parametrize("linked", [True, False])
 async def test_a_message_is_its_senders_by_their_chat_account(
     session_factory: async_sessionmaker[AsyncSession], linked: bool
@@ -285,7 +272,7 @@ async def test_a_message_is_its_senders_by_their_chat_account(
 
     with attributed("messaging_app", person=None):
         await CollaborationCore._attribute_sender(  # type: ignore[arg-type]
-            core, _message(account.external_user_id, from_app=False)
+            core, account.external_user_id, from_app=False
         )
         bound = current_attribution()
 
@@ -306,7 +293,7 @@ async def test_an_apps_message_is_no_ones(
 
     with attributed("messaging_app", person=None):
         await CollaborationCore._attribute_sender(  # type: ignore[arg-type]
-            core, _message(account.external_user_id, from_app=True)
+            core, account.external_user_id, from_app=True
         )
         bound = current_attribution()
 
@@ -326,7 +313,7 @@ async def test_an_account_several_people_post_as_is_no_ones(
 
     with attributed("messaging_app", person=None):
         await CollaborationCore._attribute_sender(  # type: ignore[arg-type]
-            core, _message(account.external_user_id, from_app=False)
+            core, account.external_user_id, from_app=False
         )
         bound = current_attribution()
 
@@ -347,15 +334,15 @@ async def test_nothing_of_an_earlier_sender_is_left_on_the_next(
 
     with attributed("messaging_app", person=None):
         await CollaborationCore._attribute_sender(  # type: ignore[arg-type]
-            core, _message(linked.external_user_id, from_app=False)
+            core, linked.external_user_id, from_app=False
         )
         assert current_attribution().person == people[0]
         await CollaborationCore._attribute_sender(  # type: ignore[arg-type]
-            core, _message(stranger, from_app=False)
+            core, stranger, from_app=False
         )
         after_stranger = current_attribution()
         await CollaborationCore._attribute_sender(  # type: ignore[arg-type]
-            core, _message(stranger, from_app=True)
+            core, stranger, from_app=True
         )
         after_app = current_attribution()
 

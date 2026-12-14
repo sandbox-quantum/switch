@@ -7,7 +7,7 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
-from switch_core.feature_flags import ADDITIONAL_AGENT_PROVIDERS
+from switch_core.feature_flags import ADDITIONAL_AGENT_PROVIDERS, GROK_BUILD
 from switch_core.management.advanced_config import validate_advanced_config
 from switch_core.management.schemas import DefinitionV1
 from switch_core.providers.schema import advanced_config_schema, providers_schema
@@ -18,8 +18,8 @@ def test_a_definition_refuses_a_provider_switch_does_not_run() -> None:
         DefinitionV1(provider="gemini")
     assert (
         "unknown provider 'gemini'; one of claude, codex, opencode, antigravity, cursor, "
-        "deepseek-harness, pi, copilot, kiro, mistral-vibe, goose, qwen, droid, cline, junie"
-        in str(raised.value)
+        "deepseek-harness, pi, copilot, kiro, mistral-vibe, goose, qwen, droid, cline, junie, "
+        "hermes" in str(raised.value)
     )
 
 
@@ -42,6 +42,7 @@ def test_the_served_provider_list() -> None:
         ("droid", "Factory Droid"),
         ("cline", "Cline CLI"),
         ("junie", "Junie"),
+        ("hermes", "Hermes Agent"),
     ]
     by_id = {provider["id"]: provider for provider in providers}
     served = advanced_config_schema()["providers"]
@@ -50,6 +51,19 @@ def test_the_served_provider_list() -> None:
     assert by_id["cursor"]["advanced_fields"] == []
     assert by_id["kiro"]["advanced_fields"] == []
     assert by_id["droid"]["advanced_fields"] == []
+
+
+def test_the_served_provider_list_names_cursor_grok_build_with_its_flag_on() -> None:
+    def labels(flags: dict[str, bool]) -> dict[str, str]:
+        served = providers_schema({ADDITIONAL_AGENT_PROVIDERS: False, **flags})
+        return {p["id"]: p["label"] for p in served["providers"]}
+
+    assert labels({GROK_BUILD: True})["cursor"] == "Grok Build (formerly Cursor)"
+    assert labels({GROK_BUILD: False})["cursor"] == "Cursor CLI"
+    on, off = labels({GROK_BUILD: True}), labels({GROK_BUILD: False})
+    assert {k: v for k, v in on.items() if k != "cursor"} == {
+        k: v for k, v in off.items() if k != "cursor"
+    }
 
 
 def test_the_served_provider_list_without_the_additional_providers() -> None:
@@ -83,6 +97,7 @@ def test_the_served_schema() -> None:
         "droid",
         "cline",
         "junie",
+        "hermes",
     }
     assert [field["key"] for field in providers["claude"]["fields"]] == [
         "tools",
@@ -112,6 +127,7 @@ def test_the_served_schema() -> None:
     assert providers["qwen"] == {"fields": []}
     assert providers["droid"] == {"fields": []}
     assert providers["junie"] == {"fields": []}
+    assert providers["hermes"] == {"fields": []}
     claude = {field["key"]: field for field in providers["claude"]["fields"]}
     assert claude["isolation"] == {
         "key": "isolation",

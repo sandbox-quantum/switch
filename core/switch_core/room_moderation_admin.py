@@ -183,6 +183,7 @@ async def _router(
             ),
             telemetry=telemetry,
             announcer=None,
+            feature_flags=config.feature_flags,
         ),
         message_store=message_store,
         client_store=ClientStore(),

@@ -51,12 +51,14 @@
     "pause_room_schedule",
     "post_message",
     "read_context",
+    "read_skill",
     "release_role",
     "remove_agent_from_room",
     "remove_agent_service",
     "remove_users_from_room",
     "request_agent_deletion",
     "request_agent_rule",
+    "request_room_settings",
     "run_template",
     "save_template",
     "send_targeted_message",
@@ -83,6 +85,11 @@
     },
     {
       "route": "DELETE /gateway/agents/{agent_id}/service-grants/{service}",
+      "auth": "session",
+      "flags": []
+    },
+    {
+      "route": "DELETE /gateway/agents/{agent_id}/skills/{skill_id}",
       "auth": "session",
       "flags": []
     },
@@ -312,6 +319,11 @@
       "flags": []
     },
     {
+      "route": "DELETE /gateway/skills/{skill_id}",
+      "auth": "session",
+      "flags": []
+    },
+    {
       "route": "DELETE /gateway/templates/{template_id}",
       "auth": "session",
       "flags": []
@@ -393,6 +405,11 @@
     },
     {
       "route": "GET /gateway/agents/{agent_id}/service-grants",
+      "auth": "session",
+      "flags": []
+    },
+    {
+      "route": "GET /gateway/agents/{agent_id}/skills",
       "auth": "session",
       "flags": []
     },
@@ -1033,6 +1050,16 @@
       ]
     },
     {
+      "route": "GET /gateway/skills",
+      "auth": "session",
+      "flags": []
+    },
+    {
+      "route": "GET /gateway/skills/{skill_id}",
+      "auth": "session",
+      "flags": []
+    },
+    {
       "route": "GET /gateway/template-runs",
       "auth": "session",
       "flags": []
@@ -1238,6 +1265,11 @@
       "flags": []
     },
     {
+      "route": "PATCH /gateway/skills/{skill_id}",
+      "auth": "session",
+      "flags": []
+    },
+    {
       "route": "PATCH /gateway/templates/{template_id}",
       "auth": "session",
       "flags": []
@@ -1284,6 +1316,11 @@
     },
     {
       "route": "POST /gateway/agents/{agent_id}/service-grants/{service}/drop",
+      "auth": "session",
+      "flags": []
+    },
+    {
+      "route": "POST /gateway/agents/{agent_id}/skills/{skill_id}",
       "auth": "session",
       "flags": []
     },
@@ -1449,6 +1486,11 @@
     },
     {
       "route": "POST /gateway/collaborations/{bridge_id}/identities/{external_user_row_id}/verify-session",
+      "auth": "session",
+      "flags": []
+    },
+    {
+      "route": "POST /gateway/collaborations/{bridge_id}/restart",
       "auth": "session",
       "flags": []
     },
@@ -1947,6 +1989,11 @@
       ]
     },
     {
+      "route": "POST /gateway/skills",
+      "auth": "session",
+      "flags": []
+    },
+    {
       "route": "POST /gateway/support/requests",
       "auth": "session",
       "flags": [
@@ -2155,6 +2202,11 @@
     },
     {
       "route": "PUT /gateway/rooms/{room_id}/admins/{target_user_id}",
+      "auth": "session",
+      "flags": []
+    },
+    {
+      "route": "PUT /gateway/rooms/{room_id}/agents/{agent_id}/settings",
       "auth": "session",
       "flags": []
     },

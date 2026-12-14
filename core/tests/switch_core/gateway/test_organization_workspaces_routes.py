@@ -417,6 +417,7 @@ class TestItsMembers:
             "name": "Second",
             "role": "admin",
             "archived": False,
+            "remove_blocked_reason": None,
         }
         assert org_admin.status_code == 409
         assert unknown.status_code == 404

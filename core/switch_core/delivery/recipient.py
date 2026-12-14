@@ -23,7 +23,7 @@ import logging
 import re
 import time
 from collections.abc import Awaitable, Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple, Protocol
 
@@ -113,6 +113,8 @@ from switch_core.gateway.known_agents import known_agent_for
 from switch_core.observability.catalogue import OBSERVER_FAILURES
 from switch_core.observability.metrics import metrics
 from switch_core.observability.throttle import WarningThrottle
+from switch_core.providers.registry import provider_with_flags
+from switch_core.telemetry.attribution import Attribution, current_attribution
 from switch_core.transport import (
     InboundCustomEvent,
     InboundEvent,
@@ -238,6 +240,9 @@ class RecipientServices:
     # writes once they have committed (`announcer.py`). Without one, the
     # triggers announce them from inside the transaction, as they did.
     announcer: Announcer | None = None
+    # The deployment's feature flags, for what a reply names that one decides
+    # (the sign-in command of a provider with a variant). Unset, all are off.
+    feature_flags: Mapping[str, bool] = field(default_factory=dict)
 
 
 class SwitchNotices(Protocol):
@@ -354,7 +359,7 @@ def _passive_message(owner_handle: str | None, asker_handle: str) -> str:
 def _start_from_console_message(
     agent_name: str,
     room_name: str,
-    sign_in_command: str,
+    sign_in_command: str | None,
     owner_handle: str | None,
     asker_handle: str,
     other_room_names: list[str] | None,
@@ -368,8 +373,9 @@ def _start_from_console_message(
     what the reply says, naming the room to connect the session to. A CLI
     started by hand in a terminal gets none of the Switch tools, which is why
     no terminal command is offered; the provider's sign-in command is, since a
-    signed-out CLI is the usual reason Console cannot start one. The owner is
-    named where the action is, and called "you" when they are the one asking.
+    signed-out CLI is the usual reason Console cannot start one. A provider
+    with none offered (Pi) is signed in from Switch Console instead. The owner
+    is named where the action is, and called "you" when they are the one asking.
     """
     actor = _owner_actor(owner_handle, asker_handle)
     sentence_actor = actor if actor.startswith("@") else actor.capitalize()
@@ -377,6 +383,9 @@ def _start_from_console_message(
     sign_in = (
         "If Switch Console says I'm signed out, sign me in first with "
         f"`{sign_in_command}` on the device I run on."
+        if sign_in_command is not None
+        else "If Switch Console says I'm signed out, sign me in first from "
+        "Settings → AI providers in Switch Console."
     )
     if connected_not_live:
         return (
@@ -692,6 +701,7 @@ class AgentRecipient:
         self._connections = services.connections
         self._message_telemetry = services.message_telemetry
         self.telemetry = services.telemetry
+        self._feature_flags = services.feature_flags
         self._frontend_base_url = (
             services.frontend_base_url.rstrip("/")
             if services.frontend_base_url
@@ -772,6 +782,10 @@ class AgentRecipient:
         the message stays the room's conversation.
         """
         meta = self._meta
+        # Who wrote it, read while the writer's work is still this task's:
+        # what the message is reported as, once it has committed and the
+        # writer's context is gone.
+        asked = current_attribution()
         thread_id = event.thread_root_id
         if platform_replies_in_channel(event.content):
             # A threaded kickoff that wants its work in the channel: the agent
@@ -818,6 +832,7 @@ class AgentRecipient:
                 refusal=refusal,
                 thread_id=thread_id,
                 reply_thread_root=reply_thread_root,
+                asked=asked,
             )
 
         return Delivery(
@@ -846,12 +861,13 @@ class AgentRecipient:
         can be followed in the server's log.
         """
         meta = self._meta
+        asked = current_attribution()
         if not await self._follows(session, event, decision):
             return NOTHING
 
         async def after(row: InboundEvent) -> None:
             assert isinstance(row, InboundMessage)
-            await self._after_follow_up(row, has_attachment=False)
+            await self._after_follow_up(row, has_attachment=False, asked=asked)
 
         sender_role = await self._sender_role(session, event.sender, event.content)
         notice = await self._switch_notice(session)
@@ -930,6 +946,9 @@ class AgentRecipient:
         with no session gets no "unavailable" notice.
         """
         meta = self._meta
+        # Decided after the message committed, away from its writer: a routed
+        # message is reported with no source of its own (`system`).
+        asked = current_attribution()
         agent = await self._fresh_agent(session)
         gate = await self._gate_addressed(session, agent, event, meta)
         if not gate.addressed:
@@ -947,7 +966,7 @@ class AgentRecipient:
 
         async def after(row: InboundEvent) -> None:
             assert isinstance(row, InboundMessage)
-            await self._after_follow_up(row, has_attachment=False)
+            await self._after_follow_up(row, has_attachment=False, asked=asked)
 
         sender_role = await self._sender_role(session, event.sender, event.content)
         notice = await self._switch_notice(session)
@@ -967,7 +986,7 @@ class AgentRecipient:
         )
 
     async def _after_follow_up(
-        self, event: InboundMessage, *, has_attachment: bool
+        self, event: InboundMessage, *, has_attachment: bool, asked: Attribution
     ) -> None:
         """What a follow-up leaves to do once it has committed: wake the
         agent's cloud machine if it is asleep, so a session can start, and
@@ -979,7 +998,11 @@ class AgentRecipient:
         if not agent_live:
             await self._wake_for_follow_up()
         self._report_addressed(
-            meta, event, agent_live=agent_live, has_attachment=has_attachment
+            meta,
+            event,
+            agent_live=agent_live,
+            has_attachment=has_attachment,
+            asked=asked,
         )
         await _note_addressed(self, event)
 
@@ -1004,6 +1027,7 @@ class AgentRecipient:
         refusal: str | None,
         thread_id: str | None,
         reply_thread_root: str | None,
+        asked: Attribution,
     ) -> None:
         """What a message leaves the agent to say once it has committed.
 
@@ -1047,7 +1071,7 @@ class AgentRecipient:
 
         if addressed:
             self._report_addressed(
-                meta, event, agent_live=agent_live, has_attachment=False
+                meta, event, agent_live=agent_live, has_attachment=False, asked=asked
             )
             await _note_addressed(self, event)
 
@@ -1132,6 +1156,7 @@ class AgentRecipient:
         body how many files arrived.
         """
         meta = self._meta
+        asked = current_attribution()
         anchor = post_anchor(files, lead)
         gate = _GateOutcome(addressed=False, refusal=None)
         followed = False
@@ -1227,9 +1252,11 @@ class AgentRecipient:
                 p for p in parts if p.event_id == lead.event_id
             )
             if followed:
-                await self._after_follow_up(anchored, has_attachment=True)
+                await self._after_follow_up(anchored, has_attachment=True, asked=asked)
             else:
-                await self._after_post(anchored, gate=gate, thread_id=thread_id)
+                await self._after_post(
+                    anchored, gate=gate, thread_id=thread_id, asked=asked
+                )
 
         return Delivery(
             own_event=own_event if delivered else None,
@@ -1238,7 +1265,12 @@ class AgentRecipient:
         )
 
     async def _after_post(
-        self, anchor: InboundMedia, *, gate: _GateOutcome, thread_id: str | None
+        self,
+        anchor: InboundMedia,
+        *,
+        gate: _GateOutcome,
+        thread_id: str | None,
+        asked: Attribution,
     ) -> None:
         """What a post leaves the agent to say once it has committed: a
         refusal, and the report that it was asked something."""
@@ -1261,7 +1293,7 @@ class AgentRecipient:
             )
         if gate.addressed:
             self._report_addressed(
-                meta, anchor, agent_live=agent_live, has_attachment=True
+                meta, anchor, agent_live=agent_live, has_attachment=True, asked=asked
             )
             await _note_addressed(self, anchor)
 
@@ -1959,7 +1991,9 @@ class AgentRecipient:
             return _start_from_console_message(
                 agent.name,
                 meta.name,
-                spec_options[0].provider.sign_in_command,
+                provider_with_flags(
+                    spec_options[0].provider, self._feature_flags
+                ).sign_in_command,
                 await self.owner_handle_in(session, agent, meta.bridge_id),
                 asker_handle,
                 other_room_names,
@@ -2187,8 +2221,10 @@ class AgentRecipient:
         *,
         agent_live: bool,
         has_attachment: bool,
+        asked: Attribution,
     ) -> None:
-        """Count a message this agent was asked to act on.
+        """Count a message this agent was asked to act on, as whoever's work
+        wrote it (`asked`, read while it was being written).
 
         Every message let through the addressing policy and budget, whether or
         not the agent could take it, so an offline or stopped agent is still
@@ -2220,6 +2256,7 @@ class AgentRecipient:
                 agent_metadata=self.agent.metadata_,
                 agent_live=agent_live,
                 has_attachment=has_attachment,
+                attribution=asked,
             )
         except Exception:
             metrics().increment(OBSERVER_FAILURES, {"actor": "agent"})

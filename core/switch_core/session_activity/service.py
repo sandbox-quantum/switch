@@ -33,6 +33,8 @@ from switch_core.db.models import (
     Agent,
     AgentSessionActivityItem,
     ApprovalRequest,
+    Client,
+    ExternalUser,
     UsageMetric,
     require_tenant_id,
 )
@@ -887,12 +889,22 @@ class AgentSessionActivityService:
         )
 
     async def _linked_person(self, db: AsyncSession, mxid: str) -> str | None:
-        """The Switch account that claimed a platform answerer's chat account,
-        when exactly one did."""
-        principal = await self._addressing.resolve_sender(db, mxid)
-        if principal is None or len(principal.user_ids) != 1:
+        """The Switch account a platform answerer's chat account is linked to,
+        when exactly one person has confirmed it: their answer is reported as
+        theirs, and the chat account with it, which Amplitude merges into that
+        account for good, so a claim nobody confirmed never counts."""
+        account = (
+            await db.execute(
+                select(ExternalUser.id)
+                .join(Client, Client.id == ExternalUser.client_id)
+                .where(Client.transport_user_id == mxid)
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+        if account is None:
             return None
-        return principal.user_ids[0]
+        claimants = await self._external_users.verified_claimant_ids(db, account)
+        return claimants[0] if len(claimants) == 1 else None
 
     async def _require_request(
         self, db: AsyncSession, agent_id: str, session_id: str, request_id: str

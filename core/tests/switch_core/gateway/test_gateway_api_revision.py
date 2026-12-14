@@ -49,9 +49,11 @@ NOT_GATEWAY_API = frozenset(
 )
 # Bodies in a shared module that only an agent controller sends: part of its
 # status report, or a box's renewed login, so versioned by the controller
-# protocol too.
+# protocol too. An agent's settings in a room are no request body at all: no
+# route takes them, and they are set from the room.
 NOT_GATEWAY_API_BODIES = frozenset(
     {
+        "switch_core.management.room_settings.RoomAgentSettings",
         "switch_core.management.schemas.AgentLetGo",
         "switch_core.management.sealed_logins.ReplaceSealedLoginRequest",
     }

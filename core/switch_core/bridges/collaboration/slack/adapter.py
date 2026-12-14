@@ -435,9 +435,44 @@ class SlackConnectionConfig(BridgeConnectionConfig):
 
 # Where Slack serves private files from, commercial and GovSlack.
 _SLACK_FILE_DOMAINS = ("slack.com", "slack-gov.com")
+_SLACK_FILE_DOMAIN_SUFFIXES = (".slack.com", ".slack-gov.com")
 _SLACK_FILE_HOST_RE = re.compile(
-    r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$"
+    r"^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*(?:slack\.com|slack-gov\.com)$"
 )
+
+
+def _is_slack_file_host(host: str) -> bool:
+    """Whether `host` is a valid Slack file domain or subdomain."""
+    normalized = host.lower().removesuffix(".")
+    return bool(
+        _SLACK_FILE_HOST_RE.fullmatch(normalized)
+        and (
+            normalized in _SLACK_FILE_DOMAINS
+            or normalized.endswith(_SLACK_FILE_DOMAIN_SUFFIXES)
+        )
+    )
+
+
+def _validate_slack_file_url(url: str) -> None:
+    """Refuse any URL whose host is not Slack's own private file service."""
+    try:
+        parts = urlsplit(url)
+        port = parts.port
+    except ValueError as exc:
+        raise ValueError(f"{url!r} is not a Slack file URL") from exc
+    host = parts.hostname or ""
+    if (
+        "\\" in url
+        or any(ch.isspace() or ord(ch) < 0x20 for ch in url)
+        or parts.scheme != "https"
+        or port not in (None, 443)
+        or "@" in parts.netloc
+        or parts.username
+        or parts.password
+        or not _is_slack_file_host(host)
+    ):
+        raise ValueError(f"{url!r} is not a Slack file URL")
+
 
 # A turn whose end never arrives — the agent died, the session was dropped —
 # leaves its stream open with nothing to close it. Far more than this many at
@@ -786,6 +821,7 @@ class SlackAdapter(PlatformAdapter):
     # A quiet Slack bridge opens no Socket Mode connection. One over the
     # Events API opens none anywhere: Slack posts each event to one process.
     keeps_quiet_unless_listening: ClassVar[bool] = True
+    direct_chats_are_buddy_chats: ClassVar[bool] = True
     # Agents' user groups are made and kept in line by the process holding
     # the bridge; a quiet copy only reads them (`learn_agent_identities`).
     provisions_identities_when_quiet: ClassVar[bool] = False
@@ -841,8 +877,6 @@ class SlackAdapter(PlatformAdapter):
     #: `chat.postEphemeral`: in the channel, to one member alone.
     private_notice_delivery: ClassVar[PrivateNoticeDelivery] = "ephemeral"
 
-    # Slack's own cap on a display name; a longer `username` is cut short.
-    sender_field_limit: ClassVar[int | None] = 80
     #: Cheap on a stream in a way it never was on an edit. An append is rate
     #: limited at 100+/min and redraws nothing, so the clock ticks in the one
     #: message without disturbing what is open in front of a reader.
@@ -5462,27 +5496,7 @@ class SlackAdapter(PlatformAdapter):
         and the URL is read out of an event rather than built here.
         """
         url = file.source
-        try:
-            parts = urlsplit(url)
-            port = parts.port
-        except ValueError as exc:
-            raise ValueError(f"{url!r} is not a Slack file URL") from exc
-        host = (parts.hostname or "").lower().rstrip(".")
-        if (
-            "\\" in url
-            or any(ch.isspace() or ord(ch) < 0x20 for ch in url)
-            or parts.scheme != "https"
-            or port not in (None, 443)
-            or "@" in parts.netloc
-            or parts.username
-            or parts.password
-            or not _SLACK_FILE_HOST_RE.fullmatch(host)
-            or not any(
-                host == domain or host.endswith(f".{domain}")
-                for domain in _SLACK_FILE_DOMAINS
-            )
-        ):
-            raise ValueError(f"{url!r} is not a Slack file URL")
+        _validate_slack_file_url(url)
         async with (
             httpx.AsyncClient(follow_redirects=False) as client,
             client.stream(

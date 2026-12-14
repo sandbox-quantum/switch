@@ -6,7 +6,7 @@ from collections.abc import AsyncIterator
 from dataclasses import dataclass
 
 import pytest
-from sqlalchemy import insert
+from sqlalchemy import func, insert
 from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.pool import NullPool
 
@@ -117,7 +117,13 @@ async def make_person(db, *, claimed_by: str | None) -> str:
     db.add(account)
     await db.flush()
     if claimed_by is not None:
-        db.add(ExternalUserClaim(external_user_id=account.id, user_id=claimed_by))
+        db.add(
+            ExternalUserClaim(
+                external_user_id=account.id,
+                user_id=claimed_by,
+                verified_at=func.now(),
+            )
+        )
         await db.flush()
     return person.transport_user_id
 

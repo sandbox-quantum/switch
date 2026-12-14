@@ -19,7 +19,6 @@ import discord
 
 from switch_core.ui_spec import (
     ANSWERER_NAME_MAX,
-    UI_ACTION_PREFIX,
     ActionsProps,
     ButtonProps,
     CardProps,
@@ -33,7 +32,7 @@ from switch_core.ui_spec import (
     TableProps,
     TextProps,
     UISpec,
-    button_action,
+    button_press_id,
 )
 
 EMBED_TITLE_MAX = 256
@@ -62,23 +61,6 @@ def escape_card_text(text: str) -> str:
     zero-width space after the `<` (Discord has no escape for it), and
     `@everyone`/`@here` the way discord.py does."""
     return discord.utils.escape_mentions(text.replace("<", "<\u200b"))
-
-
-def card_custom_id(action_id: str, value: str) -> str:
-    """What a card button carries, from which `parse_card_custom_id` gives back
-    its `button_action`. The value is left out when it is the button's id."""
-    if value == action_id.removeprefix(UI_ACTION_PREFIX):
-        return action_id
-    return f"{action_id} {value}"
-
-
-def parse_card_custom_id(custom_id: str) -> tuple[str, str] | None:
-    """The (action id, value) a card button press carries, or None if it is not
-    a card button. A button id has no space, so the first one ends it."""
-    if not custom_id.startswith(UI_ACTION_PREFIX):
-        return None
-    action_id, separator, value = custom_id.partition(" ")
-    return action_id, value if separator else action_id.removeprefix(UI_ACTION_PREFIX)
 
 
 def _grid(
@@ -313,7 +295,7 @@ def ui_spec_to_message(
                         f"button {b.label!r} cannot be pressed on a message this "
                         "application does not own"
                     )
-                custom_id = card_custom_id(*button_action(b))
+                custom_id = button_press_id(b)
                 if len(custom_id) > CUSTOM_ID_MAX:
                     raise ValueError(
                         f"button {b.label!r} would carry {len(custom_id)} characters "

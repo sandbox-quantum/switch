@@ -11,6 +11,7 @@ so each test can say exactly what the command asked for.
 
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from types import SimpleNamespace
 from typing import Any
@@ -19,10 +20,13 @@ import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from switch_core import platform_access
+from switch_core.bridges.agent import commands
 from switch_core.bridges.agent.commands import (
     COMMANDS_BY_NAME,
     _cmd_delete_agent,
     _cmd_rename_agent,
+    _manage_authority,
 )
 from switch_core.bridges.agent.protocol.agent_core import (
     AgentDeletionResult,
@@ -48,6 +52,8 @@ from switch_core.db.stores.client_store import ClientStore
 from switch_core.db.stores.external_user_store import ExternalUserStore
 from switch_core.db.stores.room_store import RoomStore
 from switch_core.db.stores.user_store import UserStore
+from switch_core.delivery.addressing import SenderPrincipal
+from switch_core.tenant_context import tenant_scope
 from tests.switch_core.bridges.agent.protocol.registration_harness import (
     make_service,
     register,
@@ -456,6 +462,20 @@ class TestDeleteCommand:
         assert world.core.deleted == []
         assert all("Only the agent's owner" in reply for reply in world.replies)
 
+    async def test_a_workspace_admin_deletes(self, world: _World) -> None:
+        await _delete(world, "@notes-taker", world.admin_chat)
+        await _delete(world, "@notes-taker confirm", world.admin_chat)
+
+        assert world.core.deleted == [world.agent_id]
+        assert world.replies[1].startswith("Deleted **Notes Taker")
+
+    async def test_the_operator_deletes(self, world: _World) -> None:
+        await _delete(world, "@notes-taker", world.operator_chat)
+        await _delete(world, "@notes-taker confirm", world.operator_chat)
+
+        assert world.core.deleted == [world.agent_id]
+        assert world.replies[1].startswith("Deleted **Notes Taker")
+
     async def test_a_failed_clean_up_is_reported(self, world: _World) -> None:
         world.core.bridge_failures = ["slack: Slack is down"]
 
@@ -631,3 +651,285 @@ class TestRegistration:
         spec = COMMANDS_BY_NAME["rename-agent"].args_spec
         assert [arg.name for arg in spec] == ["agent", "new_name", "display_name"]
         assert spec[-1].free_text and not spec[-1].required
+
+
+class TestManageAuthority:
+    """Unit tests for `_manage_authority`, `_cmd_rename_agent`, and
+    `_cmd_delete_agent` authorization enforcement across roles."""
+
+    def _setup(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        *,
+        owner_id: str | None = "u-owner",
+    ) -> SimpleNamespace:
+        users = {
+            "u-owner": SimpleNamespace(id="u-owner", role="user"),
+            "u-member": SimpleNamespace(id="u-member", role="user"),
+            "u-member-legacy": SimpleNamespace(id="u-member-legacy", role="member"),
+            "u-admin": SimpleNamespace(id="u-admin", role="user"),
+            "u-operator": SimpleNamespace(id="u-operator", role="admin"),
+        }
+        senders: dict[str, SenderPrincipal | None] = {
+            "@owner:test": SenderPrincipal("user", "ext-owner", ["u-owner"], None),
+            "@member:test": SenderPrincipal("user", "ext-member", ["u-member"], None),
+            "@member-legacy:test": SenderPrincipal(
+                "user", "ext-member-legacy", ["u-member-legacy"], None
+            ),
+            "@admin:test": SenderPrincipal("user", "ext-admin", ["u-admin"], None),
+            "@operator:test": SenderPrincipal(
+                "user", "ext-operator", ["u-operator"], None
+            ),
+            "@unlinked:test": SenderPrincipal("user", "ext-unlinked", [], None),
+            "@agent:test": SenderPrincipal("agent", "a-other", [], "u-owner"),
+        }
+        agent = SimpleNamespace(
+            id="agent-1",
+            name="notes-taker",
+            display_name="Notes Taker",
+            owner_id=owner_id,
+        )
+        audit_records: list[dict[str, Any]] = []
+        replies: list[str] = []
+        core = _FakeCore()
+
+        @asynccontextmanager
+        async def _session_factory():  # type: ignore[no-untyped-def]
+            async def _commit() -> None:
+                return None
+
+            yield SimpleNamespace(commit=_commit)
+
+        @asynccontextmanager
+        async def _tenant_session(_factory: Any, _tenant_id: str):  # type: ignore[no-untyped-def]
+            async def _commit() -> None:
+                return None
+
+            yield SimpleNamespace(commit=_commit)
+
+        async def _record_audit_event(_session: Any, **kw: Any) -> None:
+            audit_records.append(kw)
+
+        monkeypatch.setattr(platform_access, "tenant_session", _tenant_session)
+        monkeypatch.setattr(platform_access, "record_audit_event", _record_audit_event)
+        monkeypatch.setattr(commands, "record_audit_event", _record_audit_event)
+        monkeypatch.setattr(
+            commands,
+            "_command_resolver",
+            lambda _host: SimpleNamespace(
+                resolve_sender=lambda _session, uid: self._awaitable(senders.get(uid))
+            ),
+        )
+
+        async def _get_user(_session: Any, user_id: str) -> Any:
+            return users.get(user_id)
+
+        async def _administers_by_role(
+            _session: Any, _tenant_id: str, user_id: str
+        ) -> bool:
+            return user_id == "u-admin"
+
+        async def _get_by_name_insensitive(_session: Any, name: str) -> Any:
+            return agent if name.lower() == agent.name else None
+
+        async def _get_rooms_for_agent(_session: Any, _agent_id: str) -> list[Any]:
+            return []
+
+        async def _reply_command(_room_id: str, body: str, **_kw: Any) -> None:
+            replies.append(body)
+
+        async def _resolve_room_meta(_room_id: str) -> Any:
+            return SimpleNamespace(room_id=_SWITCH_ROOM_ID)
+
+        host = SimpleNamespace(
+            session_factory=_session_factory,
+            actor=SimpleNamespace(
+                session_factory=_session_factory,
+                client_store=SimpleNamespace(),
+                send_admin=lambda *_a, **_kw: self._awaitable(None),
+            ),
+            _user_store=SimpleNamespace(
+                get=_get_user,
+                administers_by_role=_administers_by_role,
+            ),
+            _agent_store=SimpleNamespace(
+                get_by_name_insensitive=_get_by_name_insensitive,
+            ),
+            _room_store=SimpleNamespace(
+                get_rooms_for_agent=_get_rooms_for_agent,
+            ),
+            _resolve_room_meta=_resolve_room_meta,
+            _agent_requests=AgentRequests(),
+            _agent_admin=SimpleNamespace(core=core),
+            reply_command=_reply_command,
+        )
+
+        return SimpleNamespace(
+            host=host,
+            agent=agent,
+            core=core,
+            replies=replies,
+            audit_records=audit_records,
+        )
+
+    @staticmethod
+    async def _awaitable(val: Any) -> Any:
+        return val
+
+    @pytest.mark.parametrize("sender", ["@member:test", "@member-legacy:test"])
+    async def test_non_admin_member_cannot_delete_or_rename_another_owners_agent(
+        self, monkeypatch: pytest.MonkeyPatch, sender: str
+    ) -> None:
+        env = self._setup(monkeypatch)
+        with tenant_scope(TENANT_ZERO_ID):
+            await _cmd_delete_agent(
+                env.host,
+                _ROOM,  # type: ignore[arg-type]
+                _event("delete-agent", "@notes-taker", sender),
+                False,
+            )
+            await _cmd_delete_agent(
+                env.host,
+                _ROOM,  # type: ignore[arg-type]
+                _event("delete-agent", "@notes-taker confirm", sender),
+                False,
+            )
+            await _cmd_rename_agent(
+                env.host,
+                _ROOM,  # type: ignore[arg-type]
+                _event("rename-agent", "@notes-taker hijacked", sender),
+                False,
+            )
+
+        assert env.core.deleted == []
+        assert env.core.renamed == []
+        assert env.audit_records == []
+        assert (
+            "Only the agent's owner or a workspace admin can delete it."
+            in env.replies[0]
+        )
+        assert (
+            "Only the agent's owner or a workspace admin can delete it."
+            in env.replies[1]
+        )
+        assert "Only the agent's owner can rename it." in env.replies[2]
+
+    async def test_workspace_admin_can_delete_but_cannot_rename_another_owners_agent(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        env = self._setup(monkeypatch)
+        with tenant_scope(TENANT_ZERO_ID):
+            await _cmd_rename_agent(
+                env.host,
+                _ROOM,  # type: ignore[arg-type]
+                _event("rename-agent", "@notes-taker hijacked", "@admin:test"),
+                False,
+            )
+            await _cmd_delete_agent(
+                env.host,
+                _ROOM,  # type: ignore[arg-type]
+                _event("delete-agent", "@notes-taker", "@admin:test"),
+                False,
+            )
+            await _cmd_delete_agent(
+                env.host,
+                _ROOM,  # type: ignore[arg-type]
+                _event("delete-agent", "@notes-taker confirm", "@admin:test"),
+                False,
+            )
+
+        assert env.core.renamed == []
+        assert "Only the agent's owner can rename it." in env.replies[0]
+        assert env.core.deleted == ["agent-1"]
+        assert [r["action"] for r in env.audit_records] == ["agent.deleted"]
+        assert env.audit_records[0]["actor_user_id"] == "u-admin"
+
+    async def test_operator_can_rename_and_delete_on_record(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        env = self._setup(monkeypatch)
+        with tenant_scope(TENANT_ZERO_ID):
+            await _cmd_rename_agent(
+                env.host,
+                _ROOM,  # type: ignore[arg-type]
+                _event("rename-agent", "@notes-taker renamed", "@operator:test"),
+                False,
+            )
+            await _cmd_delete_agent(
+                env.host,
+                _ROOM,  # type: ignore[arg-type]
+                _event("delete-agent", "@notes-taker", "@operator:test"),
+                False,
+            )
+            await _cmd_delete_agent(
+                env.host,
+                _ROOM,  # type: ignore[arg-type]
+                _event("delete-agent", "@notes-taker confirm", "@operator:test"),
+                False,
+            )
+
+        assert len(env.core.renamed) == 1
+        assert env.core.deleted == ["agent-1"]
+        actions = [r["action"] for r in env.audit_records]
+        assert "platform.access" in actions
+        assert "agent.deleted" in actions
+
+    async def test_owner_can_rename_and_delete_without_platform_access_record(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        env = self._setup(monkeypatch)
+        with tenant_scope(TENANT_ZERO_ID):
+            await _cmd_rename_agent(
+                env.host,
+                _ROOM,  # type: ignore[arg-type]
+                _event("rename-agent", "@notes-taker renamed", "@owner:test"),
+                False,
+            )
+            await _cmd_delete_agent(
+                env.host,
+                _ROOM,  # type: ignore[arg-type]
+                _event("delete-agent", "@notes-taker", "@owner:test"),
+                False,
+            )
+            await _cmd_delete_agent(
+                env.host,
+                _ROOM,  # type: ignore[arg-type]
+                _event("delete-agent", "@notes-taker confirm", "@owner:test"),
+                False,
+            )
+
+        assert len(env.core.renamed) == 1
+        assert env.core.deleted == ["agent-1"]
+        assert [r["action"] for r in env.audit_records] == ["agent.deleted"]
+        assert env.audit_records[0]["actor_user_id"] == "u-owner"
+
+    async def test_null_owner_agent_is_not_owned_by_regular_member(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        env = self._setup(monkeypatch, owner_id=None)
+        with tenant_scope(TENANT_ZERO_ID):
+            del_auth = await _manage_authority(
+                env.host,
+                SimpleNamespace(),  # type: ignore[arg-type]
+                _event("delete-agent", "@notes-taker", "@member:test"),
+                env.agent,
+                deleting=True,
+            )
+            ren_auth = await _manage_authority(
+                env.host,
+                SimpleNamespace(),  # type: ignore[arg-type]
+                _event("rename-agent", "@notes-taker x", "@member:test"),
+                env.agent,
+                deleting=False,
+            )
+            admin_del = await _manage_authority(
+                env.host,
+                SimpleNamespace(),  # type: ignore[arg-type]
+                _event("delete-agent", "@notes-taker", "@admin:test"),
+                env.agent,
+                deleting=True,
+            )
+
+        assert del_auth.user_id is None and del_auth.refusal is not None
+        assert ren_auth.user_id is None and ren_auth.refusal is not None
+        assert admin_del.user_id == "u-admin" and admin_del.refusal is None

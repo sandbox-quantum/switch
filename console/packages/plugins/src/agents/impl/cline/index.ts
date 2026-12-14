@@ -2,6 +2,13 @@ import { definePlugin, registerPluginBehavior } from '@switch-console/core/agent
 import { npmDependency } from '@switch-console/core/agents/plugins/helpers';
 import { icon } from './icon';
 
+/**
+ * The Cline CLI release Install puts on a device: an exact 3.x, since the npm
+ * name `cline` once belonged to an unrelated package. Update moves to npm's
+ * latest, and sessions run with Cline's own updating off.
+ */
+export const CLINE_VERSION = '3.0.76';
+
 export const plugin = definePlugin(
   {
     id: 'cline',
@@ -18,7 +25,13 @@ export const plugin = definePlugin(
     effort: {
       kind: 'none',
     },
-    hostDependency: npmDependency({ id: 'cline', package: 'cline' }),
+    hostDependency: npmDependency({
+      id: 'cline',
+      package: 'cline',
+      version: CLINE_VERSION,
+      versionEnv: { CLINE_NO_AUTO_UPDATE: '1' },
+      linuxUserPrefix: true,
+    }),
     mcp: {
       kind: 'none',
     },
