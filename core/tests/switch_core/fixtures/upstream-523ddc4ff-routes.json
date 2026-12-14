@@ -79,6 +79,10 @@
   ],
   [
    "DELETE",
+   "/messaging-apps/{platform}/links/{link_id}"
+  ],
+  [
+   "DELETE",
    "/organizations/current/connector-apps/{service}"
   ],
   [
@@ -492,6 +496,10 @@
   [
    "GET",
    "/messaging-apps/installs"
+  ],
+  [
+   "GET",
+   "/messaging-apps/{platform}/links/{link_id}"
   ],
   [
    "GET",
@@ -1023,6 +1031,10 @@
   ],
   [
    "POST",
+   "/collaborations/setup/signal/check"
+  ],
+  [
+   "POST",
    "/collaborations/setup/slack/check"
   ],
   [
@@ -1128,6 +1140,10 @@
   [
    "POST",
    "/messaging-apps/{platform}/install"
+  ],
+  [
+   "POST",
+   "/messaging-apps/{platform}/links"
   ],
   [
    "POST",
