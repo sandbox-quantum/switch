@@ -1,10 +1,16 @@
 import { generateKeyPairSync } from 'node:crypto';
+import { bedrockLoginCredential, modelKeyLoginCredential } from '@switch-console/agent-providers';
 import { vertexCredentialFixture } from '@switch-console/agent-providers/testing';
 import { describe, expect, it } from 'vitest';
 import type { GivenLogin } from '../sealed-logins';
 import {
+  answerReason,
+  type AskProvider,
   givenLoginCheck,
+  type KeyAnswer,
+  type KeyAsk,
   type KeyStatus,
+  proxiedAsk,
   proxiedOpenAiModels,
   proxiedOpenCodeGoUsage,
   verdictFor,
@@ -48,7 +54,10 @@ function checkWith(answer: { status: number; body: unknown } | 'network') {
 
 describe('the given-login check', () => {
   it('passes a Vertex key Google gives a token for, asking Google once', async () => {
-    const { calls, check } = checkWith({ status: 200, body: { access_token: 'ya29.OK' } });
+    const { calls, check } = checkWith({
+      status: 200,
+      body: { access_token: 'fake-google-access-token' },
+    });
     expect(await check(vertex())).toBe('ok');
     expect(calls).toEqual(['https://oauth2.googleapis.com/token']);
   });
@@ -60,13 +69,19 @@ describe('the given-login check', () => {
 
   it('rejects a key that cannot sign the request, without asking Google', async () => {
     // The fixture's private key is a placeholder that signs nothing.
-    const { calls, check } = checkWith({ status: 200, body: { access_token: 'ya29.OK' } });
+    const { calls, check } = checkWith({
+      status: 200,
+      body: { access_token: 'fake-google-access-token' },
+    });
     expect(await check(vertex({ ...SIGNING_KEY, private_key: 'not a key' }))).toBe('rejected');
     expect(calls).toEqual([]);
   });
 
   it('rejects a key naming a token endpoint other than Google’s, without asking', async () => {
-    const { calls, check } = checkWith({ status: 200, body: { access_token: 'ya29.OK' } });
+    const { calls, check } = checkWith({
+      status: 200,
+      body: { access_token: 'fake-google-access-token' },
+    });
     expect(await check(vertex({ ...SIGNING_KEY, token_uri: 'https://example.test/token' }))).toBe(
       'rejected'
     );
@@ -97,7 +112,10 @@ describe('the given-login check', () => {
   });
 
   it('rejects a Vertex login whose credential is not one', async () => {
-    const { check } = checkWith({ status: 200, body: { access_token: 'ya29.OK' } });
+    const { check } = checkWith({
+      status: 200,
+      body: { access_token: 'fake-google-access-token' },
+    });
     expect(await check({ ...vertex(), credential: '{"not":"vertex"}' })).toBe('rejected');
   });
 
@@ -266,6 +284,288 @@ describe('the given-login check of an OpenCode Go key', () => {
       {
         url: 'https://opencode.ai/inference/go/v1/usage',
         headers: { authorization: 'Bearer oc_sk_test-key-0001', accept: 'application/json' },
+      },
+    ]);
+  });
+});
+
+describe('the given-login check of a model provider key', () => {
+  const KEY = 'MODELKEY-not-a-real-secret';
+
+  /** A check whose model providers answer `answer`, recording what was asked. */
+  function asking(answer: KeyAnswer | 'network') {
+    const asked: KeyAsk[] = [];
+    const ask: AskProvider = async (request) => {
+      asked.push(request);
+      if (answer === 'network') throw new Error(`connect ECONNREFUSED ${KEY}`);
+      return answer;
+    };
+    const tokens = (credentials: object) =>
+      new VertexTokens(credentials as never, {
+        post: async () => ({ status: 200, body: { access_token: 'fake-google-access-token' } }),
+      });
+    return {
+      asked,
+      check: givenLoginCheck(
+        tokens,
+        async () => 200,
+        async () => 200,
+        ask
+      ),
+    };
+  }
+
+  const modelKey = (provider: string, cli = 'goose', fields: Record<string, string> = {}) =>
+    ({
+      status: 'connected',
+      provider: cli,
+      revision: '1',
+      kind: 'model-key',
+      credential: modelKeyLoginCredential({ provider, key: KEY, model: 'some-model', ...fields }),
+    }) as GivenLogin;
+
+  it.each([
+    ['xai', 'GET https://api.x.ai/v1/models'],
+    ['groq', 'GET https://api.groq.com/openai/v1/models'],
+    ['openrouter', 'GET https://openrouter.ai/api/v1/key'],
+    ['google', 'GET https://generativelanguage.googleapis.com/v1beta/models'],
+    ['openai', 'GET https://api.openai.com/v1/models'],
+    ['anthropic', 'GET https://api.anthropic.com/v1/models'],
+  ])('tries a %s key by listing its models (%s)', async (provider, request) => {
+    const { asked, check } = asking({ status: 200, reason: null });
+    expect(await check(modelKey(provider))).toBe('ok');
+    expect(asked.map((each) => `${each.method} ${each.url}`)).toEqual([request]);
+    // The key goes only in the header the model provider takes it in.
+    const header = JSON.stringify(asked[0]!.headers);
+    expect(header).toContain(KEY);
+    expect(asked[0]!.url).not.toContain(KEY);
+  });
+
+  it('tries a Bedrock key with a one-token Converse on its model, in its region', async () => {
+    const { asked, check } = asking({ status: 200, reason: null });
+    expect(
+      await check(
+        modelKey('amazon-bedrock', 'pi', {
+          region: 'eu-central-1',
+          model: 'eu.anthropic.claude-sonnet-5',
+        })
+      )
+    ).toBe('ok');
+    expect(asked[0]).toMatchObject({
+      method: 'POST',
+      url: 'https://bedrock-runtime.eu-central-1.amazonaws.com/model/eu.anthropic.claude-sonnet-5/converse',
+      headers: { authorization: `Bearer ${KEY}` },
+    });
+    expect(JSON.parse(asked[0]!.body!)).toMatchObject({ inferenceConfig: { maxTokens: 1 } });
+  });
+
+  it("tries Qwen's Bedrock key on Mantle, as Qwen calls it", async () => {
+    const { asked, check } = asking({ status: 200, reason: null });
+    await check(
+      modelKey('amazon-bedrock', 'qwen', {
+        region: 'eu-west-1',
+        model: 'eu.anthropic.claude-sonnet-5',
+      })
+    );
+    expect(asked[0]).toMatchObject({
+      method: 'POST',
+      url: 'https://bedrock-mantle.eu-west-1.api.aws/anthropic/v1/messages',
+    });
+    expect(JSON.parse(asked[0]!.body!)).toMatchObject({
+      model: 'anthropic.claude-sonnet-5',
+      max_tokens: 1,
+    });
+  });
+
+  it("tries Claude Code's Bedrock login the same way", async () => {
+    const { asked, check } = asking({ status: 403, reason: 'UnrecognizedClientException' });
+    const verdict = await check({
+      status: 'connected',
+      provider: 'claude',
+      revision: '1',
+      kind: 'bedrock',
+      credential: bedrockLoginCredential({
+        key: KEY,
+        region: 'us-east-1',
+        model: 'us.anthropic.claude-sonnet-5',
+      }),
+    } as GivenLogin);
+    expect(verdict).toBe('rejected');
+    expect(asked[0]!.url).toBe(
+      'https://bedrock-runtime.us-east-1.amazonaws.com/model/us.anthropic.claude-sonnet-5/converse'
+    );
+  });
+
+  it('asks nothing of a Bedrock key that names no model: its first call tries it', async () => {
+    const { asked, check } = asking('network');
+    const login = {
+      status: 'connected',
+      provider: 'claude',
+      revision: '1',
+      kind: 'bedrock',
+      credential: bedrockLoginCredential({ key: KEY, region: 'us-east-1' }),
+    } as GivenLogin;
+    expect(await check(login)).toBe('ok');
+    expect(asked).toEqual([]);
+  });
+
+  it('refuses a Bedrock or Vertex AI key in a region the gateway has no host for, asking nothing', async () => {
+    const { asked, check } = asking({ status: 200, reason: null });
+    expect(
+      await check(
+        modelKey('amazon-bedrock', 'pi', {
+          region: 'us-gov-west-1',
+          model: 'us.anthropic.claude-sonnet-5',
+        })
+      )
+    ).toBe('rejected');
+    expect(
+      await check({
+        status: 'connected',
+        provider: 'junie',
+        revision: '1',
+        kind: 'model-key',
+        credential: modelKeyLoginCredential({
+          provider: 'vertex',
+          key: JSON.stringify(SIGNING_KEY),
+          project: 'example-project',
+          region: 'mars-central1',
+        }),
+      } as GivenLogin)
+    ).toBe('rejected');
+    expect(asked).toEqual([]);
+  });
+
+  it('tries a Vertex AI model key by getting a token from Google', async () => {
+    const { asked, check } = asking('network');
+    const login = {
+      status: 'connected',
+      provider: 'pi',
+      revision: '1',
+      kind: 'model-key',
+      credential: modelKeyLoginCredential({
+        provider: 'vertex',
+        key: JSON.stringify(SIGNING_KEY),
+        project: 'example-project',
+        region: 'europe-west1',
+      }),
+    } as GivenLogin;
+    expect(await check(login)).toBe('ok');
+    expect(asked).toEqual([]);
+  });
+
+  // Recorded refusals: what each model provider answers a key it doesn't take.
+  it.each<[string, KeyAnswer, string, Record<string, string>?]>([
+    ['xai', { status: 400, reason: null }, 'unreachable'],
+    ['xai', { status: 400, reason: 'invalid-argument' }, 'rejected'],
+    ['xai', { status: 401, reason: null }, 'rejected'],
+    ['groq', { status: 401, reason: 'invalid_api_key' }, 'rejected'],
+    ['openrouter', { status: 401, reason: null }, 'rejected'],
+    ['google', { status: 400, reason: 'API_KEY_INVALID' }, 'rejected'],
+    ['google', { status: 400, reason: 'INVALID_ARGUMENT' }, 'unreachable'],
+    ['google', { status: 403, reason: 'PERMISSION_DENIED' }, 'rejected'],
+    [
+      'amazon-bedrock',
+      { status: 403, reason: 'AccessDeniedException' },
+      'rejected',
+      { region: 'eu-central-1' },
+    ],
+    [
+      'amazon-bedrock',
+      { status: 400, reason: 'ValidationException' },
+      'rejected',
+      { region: 'eu-central-1' },
+    ],
+    [
+      'amazon-bedrock',
+      { status: 429, reason: 'ThrottlingException' },
+      'unreachable',
+      { region: 'eu-central-1' },
+    ],
+    ['openai', { status: 503, reason: null }, 'unreachable'],
+  ])('%s answering %o is %s', async (provider, answer, verdict, fields) => {
+    const { check } = asking(answer);
+    expect(await check(modelKey(provider, 'cline', fields))).toBe(verdict);
+  });
+
+  it('knows nothing of the key when the model provider cannot be reached, and never says what was sent', async () => {
+    const { check } = asking('network');
+    expect(await check(modelKey('xai'))).toBe('unreachable');
+  });
+
+  it('reads a refusal’s reason in the model provider’s own fixed words, never its message', () => {
+    expect(
+      answerReason(
+        JSON.stringify({
+          error: {
+            code: 400,
+            message: `API key not valid: ${KEY}`,
+            status: 'INVALID_ARGUMENT',
+            details: [{ reason: 'API_KEY_INVALID' }],
+          },
+        }),
+        undefined
+      )
+    ).toBe('API_KEY_INVALID');
+    expect(
+      answerReason(
+        '{"message":"The security token included in the request is invalid."}',
+        'UnrecognizedClientException:http://x'
+      )
+    ).toBe('UnrecognizedClientException');
+    expect(
+      answerReason(
+        JSON.stringify({ error: { type: 'authentication_error', message: KEY } }),
+        undefined
+      )
+    ).toBe('authentication_error');
+    expect(
+      answerReason(JSON.stringify({ error: { message: `Incorrect API key ${KEY}` } }), undefined)
+    ).toBeNull();
+    // xAI's refusal of a key (HTTP 400): its code at the top level, its message never read.
+    expect(
+      answerReason(
+        JSON.stringify({ code: 'invalid-argument', error: `Incorrect API key provided: ${KEY}` }),
+        undefined
+      )
+    ).toBe('invalid-argument');
+    expect(answerReason('not json', undefined)).toBeNull();
+  });
+
+  it('sends the request through the box’s proxy and reads a refusal’s reason', async () => {
+    const sent: { url: string; method: string; body: string | undefined }[] = [];
+    const ask = proxiedAsk(async (url, options) => {
+      let body: string | undefined;
+      return {
+        request: {
+          end: (chunk?: string) => {
+            body = chunk;
+            sent.push({ url: url.toString(), method: options.method, body });
+          },
+          destroy: () => {},
+        } as never,
+        response: Promise.resolve(
+          Object.assign(
+            (async function* () {
+              yield JSON.stringify({ error: { details: [{ reason: 'API_KEY_INVALID' }] } });
+            })(),
+            { statusCode: 400, headers: {}, resume: () => {} }
+          ) as never
+        ),
+      };
+    });
+    expect(
+      await ask({
+        url: 'https://generativelanguage.googleapis.com/v1beta/models',
+        method: 'GET',
+        headers: {},
+      })
+    ).toEqual({ status: 400, reason: 'API_KEY_INVALID' });
+    expect(sent).toEqual([
+      {
+        url: 'https://generativelanguage.googleapis.com/v1beta/models',
+        method: 'GET',
+        body: undefined,
       },
     ]);
   });

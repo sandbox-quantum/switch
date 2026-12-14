@@ -84,6 +84,8 @@ def _provider_reports(controller: AgentController) -> list[dict[str, Any]]:
             "checked_at": _reported_text(entry.get("checked_at")),
             "reason": _reported_text(entry.get("reason")),
             "auth_problem": _reported_text(entry.get("auth_problem")),
+            # Signed in through the box's model login for this model provider.
+            "box_model_login": _reported_text(entry.get("box_model_login")),
         }
         for entry in (providers if isinstance(providers, list) else [])[
             :_REPORTED_PROVIDERS_MAX

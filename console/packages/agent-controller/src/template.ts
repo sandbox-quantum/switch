@@ -12,6 +12,7 @@ import {
   sharedConfigSchema,
 } from '@switch-console/agent-providers';
 import { advancedConfigProblem, sessionLaunchConfig } from '@switch-console/plugins/agents';
+import { MODEL_LOGIN_FIELD } from './model-logins';
 import type { AgentDefinition, Provider } from './schemas';
 
 /** By provider and executable: whether a session can steer can follow the executable. */
@@ -49,7 +50,7 @@ export function advancedConfigDefinitionProblem(
   provider: Provider,
   definition: Pick<AgentDefinition, 'name' | 'model' | 'advanced_config' | 'instructions'>
 ): string | null {
-  const problem = advancedConfigProblem(provider, definition.advanced_config);
+  const problem = advancedConfigProblem(provider, providerSettings(definition.advanced_config));
   if (problem) return problem;
   const agent = launchFor(provider, definition, '').agent;
   if (!agent) return null;
@@ -81,7 +82,7 @@ function launchFor(
     description: '',
     cwd,
     model: definition.model,
-    advancedConfig: definition.advanced_config,
+    advancedConfig: providerSettings(definition.advanced_config),
     instructions: definition.instructions,
   });
 }
@@ -125,6 +126,18 @@ function roomDefinition(launch: ReturnType<typeof launchFor>): RoomDefinition {
     context: launch.context,
     instructions: launch.instructions,
   };
+}
+
+/**
+ * An agent's advanced configuration but the box model login it picks
+ * (`modelLogin`), which the controller reads to choose its login
+ * (`modelLoginOf`) and no provider's session applies.
+ */
+function providerSettings(
+  config: AgentDefinition['advanced_config']
+): AgentDefinition['advanced_config'] {
+  const { [MODEL_LOGIN_FIELD]: _picked, ...rest } = config;
+  return rest;
 }
 
 /**

@@ -313,6 +313,9 @@ be done is refused with every problem and its reason code (such as
 `name_taken`, `connector_not_connected`), and nothing is created. When the
 rooms then fail, the agents the run created are deleted again. An agent
 running a template needs its owner's "can manage agents" capability. On a
+Switch Cloud machine, a model login its owner gave the machine once (with
+the `additional_agent_providers` flag on) signs in every provider there that
+can use that model provider, unless the provider has a login of its own. On a
 server without agent management, Switch Console creates the agents itself,
 on this computer or an SSH host, as before.
 
