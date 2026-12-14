@@ -1,69 +1,110 @@
-import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { DEFAULT_SKILL_LIMITS } from '@switch-console/chat-ui/model/skill-files';
 import { afterEach, describe, expect, it } from 'vitest';
 import { readSkillFolderSafe } from './skill-folder-reader';
 
 const tempDirs: string[] = [];
 
+async function makeHomeWithSkill(folderName = 'my-skill'): Promise<{ home: string; root: string }> {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'skill-folder-home-'));
+  tempDirs.push(home);
+  const root = path.join(home, folderName);
+  await mkdir(root, { recursive: true });
+  return { home, root };
+}
+
 afterEach(async () => {
   while (tempDirs.length > 0) {
     const dir = tempDirs.pop();
-    if (dir) await rm(dir, { recursive: true, force: true });
+    if (dir) {
+      await chmod(dir, 0o700).catch(() => undefined);
+      await rm(dir, { recursive: true, force: true });
+    }
   }
 });
 
 describe('readSkillFolderSafe', () => {
-  it('skips symlinks, dot-folders, hidden files, and disallowed types with reasons', async () => {
-    const root = await mkdtemp(path.join(os.tmpdir(), 'skill-folder-test-'));
-    tempDirs.push(root);
+  it('allows runnable scripts and skips symlinks, dot-folders, hidden files, and disallowed types', async () => {
+    const { home, root } = await makeHomeWithSkill();
 
     await writeFile(path.join(root, 'SKILL.md'), '# Skill\n');
     await mkdir(path.join(root, 'references'));
     await writeFile(path.join(root, 'references', 'guide.md'), '# Guide\n');
     await writeFile(path.join(root, 'LICENSE'), 'MIT\n');
     await writeFile(path.join(root, 'script.py'), 'print(1)\n');
+    await writeFile(path.join(root, 'run.sh'), '#!/bin/sh\necho hi\n');
+    await writeFile(path.join(root, 'page.html'), '<html></html>\n');
     await writeFile(path.join(root, '.env'), 'SECRET=1\n');
     await mkdir(path.join(root, '.git'));
     await writeFile(path.join(root, '.git', 'config'), '[core]\n');
     await symlink('/etc/hosts', path.join(root, 'escape.md'));
 
-    const result = await readSkillFolderSafe(root);
+    const result = await readSkillFolderSafe(root, { homeDir: home });
     const paths = result.entries.map((e) => e.relativePath).sort();
-    expect(paths).toEqual(['LICENSE', 'SKILL.md', 'references/guide.md']);
+    expect(paths).toEqual(['LICENSE', 'SKILL.md', 'references/guide.md', 'run.sh', 'script.py']);
     expect(result.skippedFiles).toEqual([
       { path: '.env', reason: 'hidden file' },
       { path: '.git/', reason: 'hidden folder' },
       { path: 'escape.md', reason: 'symlink' },
-      { path: 'script.py', reason: 'not a text file type skills allow' },
+      { path: 'page.html', reason: 'not a text or script file type skills allow' },
     ]);
   });
 
-  it('rejects folders with no allowed files with the right message', async () => {
-    const root = await mkdtemp(path.join(os.tmpdir(), 'skill-folder-empty-'));
-    tempDirs.push(root);
+  it('rejects folders with allowed files but no root SKILL.md locally before upload', async () => {
+    const { home, root } = await makeHomeWithSkill('no-skill-md');
+    await writeFile(path.join(root, 'notes.md'), '# Just notes\n');
+    await expect(readSkillFolderSafe(root, { homeDir: home })).rejects.toThrow(
+      "There's no SKILL.md in that folder."
+    );
+  });
 
-    await writeFile(path.join(root, 'photo.png'), 'png');
-    await expect(readSkillFolderSafe(root)).rejects.toThrow("There's no SKILL.md in that folder.");
+  it('skips an unreadable file or subfolder instead of aborting the whole folder read', async () => {
+    if (process.platform === 'win32' || process.getuid?.() === 0) return;
+    const { home, root } = await makeHomeWithSkill('partial-perm');
+    await writeFile(path.join(root, 'SKILL.md'), '# Skill\n');
+    const lockedFile = path.join(root, 'locked.md');
+    await writeFile(lockedFile, 'secret');
+    await chmod(lockedFile, 0o000);
+    const lockedDir = path.join(root, 'locked-dir');
+    await mkdir(lockedDir);
+    await writeFile(path.join(lockedDir, 'a.md'), 'hi');
+    await chmod(lockedDir, 0o000);
+
+    try {
+      const result = await readSkillFolderSafe(root, { homeDir: home });
+      expect(result.entries.map((e) => e.relativePath)).toEqual(['SKILL.md']);
+      expect(result.skippedFiles).toEqual([
+        { path: 'locked-dir/', reason: 'unreadable folder' },
+        { path: 'locked.md', reason: 'unreadable file' },
+      ]);
+    } finally {
+      await chmod(lockedFile, 0o600).catch(() => undefined);
+      await chmod(lockedDir, 0o700).catch(() => undefined);
+    }
   });
 
   it('caps how many entries the folder walk reads', async () => {
-    const root = await mkdtemp(path.join(os.tmpdir(), 'skill-folder-cap-'));
-    tempDirs.push(root);
-
+    const { home, root } = await makeHomeWithSkill('cap');
     await writeFile(path.join(root, 'SKILL.md'), '# Skill\n');
     await writeFile(path.join(root, 'a.md'), 'a');
     await writeFile(path.join(root, 'b.md'), 'b');
-    await expect(readSkillFolderSafe(root, 2)).rejects.toThrow(/too many files to scan/);
+    await expect(readSkillFolderSafe(root, { maxWalkEntries: 2, homeDir: home })).rejects.toThrow(
+      /too many files to scan/
+    );
   });
 
-  it('rejects folders exceeding 512 KB of skill files', async () => {
-    const root = await mkdtemp(path.join(os.tmpdir(), 'skill-folder-big-'));
-    tempDirs.push(root);
-
+  it('enforces configurable uploadMaxBytes limit', async () => {
+    const { home, root } = await makeHomeWithSkill('big');
     await writeFile(path.join(root, 'SKILL.md'), '# Skill\n');
-    await writeFile(path.join(root, 'huge.md'), 'x'.repeat(520 * 1024));
+    await writeFile(path.join(root, 'huge.md'), 'x'.repeat(2048));
 
-    await expect(readSkillFolderSafe(root)).rejects.toThrow(/512 KB/);
+    await expect(
+      readSkillFolderSafe(root, {
+        homeDir: home,
+        limits: { ...DEFAULT_SKILL_LIMITS, uploadMaxBytes: 1024 },
+      })
+    ).rejects.toThrow(/1 KB/);
   });
 });

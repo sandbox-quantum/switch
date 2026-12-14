@@ -1,9 +1,4 @@
-import {
-  formatSkillApiError,
-  MAX_SKILL_BYTES,
-  splitTrustBlockedError,
-  utf8ByteLength,
-} from '@switch-console/chat-ui/model/skill-files';
+import { MAX_SKILL_BYTES, utf8ByteLength } from '@switch-console/chat-ui/model/skill-files';
 import {
   parseSkillFrontmatter,
   setFrontmatterKeyInPlace,
@@ -21,10 +16,8 @@ import {
 } from '@switch-console/chat-ui/primitives/dropdown-menu';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
-  AlertTriangle,
   ArrowLeft,
   Bot,
-  Info,
   MoreVertical,
   Plus,
   RefreshCw,
@@ -99,6 +92,7 @@ export function SkillsPanel({
   useEffect(() => {
     if (importNonce > lastImportNonceRef.current) {
       lastImportNonceRef.current = importNonce;
+      setCreating(false);
       setImportOpen(true);
       if (skillId) navigate('library', { serverId, kind: 'skills' });
     }
@@ -359,6 +353,25 @@ function SkillDetailView({
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [reimportOpen, setReimportOpen] = useState(false);
   const [reimportNonce, setReimportNonce] = useState(0);
+  const [hasUnsavedEdits, setHasUnsavedEdits] = useState(false);
+  const confirm = useShowModal('confirmActionModal');
+
+  const handleOpenReimport = () => {
+    if (!hasUnsavedEdits) {
+      setReimportOpen(true);
+      return;
+    }
+    confirm({
+      title: 'Discard unsaved edits?',
+      description: 'You have unsaved changes to this skill. Re-importing will discard them.',
+      cancelLabel: 'Stay',
+      confirmLabel: 'Discard and re-import',
+      onSuccess: () => {
+        setHasUnsavedEdits(false);
+        setReimportOpen(true);
+      },
+    });
+  };
 
   const remove = useMutation({
     mutationFn: () => rpc.workspaces.deleteSkill({ workspaceId, skillId }),
@@ -401,11 +414,10 @@ function SkillDetailView({
         supportsFiles={supportsImport}
         sourceUrl={skill.sourceUrl}
         sourceDate={skill.importedAt}
-        trustStatus={skill.trustStatus}
-        trustNote={skill.trustNote}
+        onDirtyChange={setHasUnsavedEdits}
         headerRight={
           supportsImport ? (
-            <Button type="button" variant="outline" size="sm" onClick={() => setReimportOpen(true)}>
+            <Button type="button" variant="outline" size="sm" onClick={handleOpenReimport}>
               <RefreshCw className="size-3.5" />
               Re-import…
             </Button>
@@ -518,10 +530,9 @@ function SkillEditor({
   supportsFiles = true,
   sourceUrl,
   sourceDate,
-  trustStatus,
-  trustNote,
   headerRight,
   initial,
+  onDirtyChange,
   onBack,
   onSubmit,
   footerLeft,
@@ -531,8 +542,6 @@ function SkillEditor({
   supportsFiles?: boolean;
   sourceUrl?: string | null;
   sourceDate?: string | null;
-  trustStatus?: 'clean' | 'alerted' | 'errored' | null;
-  trustNote?: string | null;
   headerRight?: React.ReactNode;
   initial?: {
     slug: string;
@@ -541,6 +550,7 @@ function SkillEditor({
     content: string;
     files?: Record<string, string>;
   };
+  onDirtyChange?: (dirty: boolean) => void;
   onBack: () => void;
   onSubmit: (values: {
     slug: string;
@@ -565,6 +575,10 @@ function SkillEditor({
   const [dirty, setDirty] = useState(false);
   const confirm = useShowModal('confirmActionModal');
   const isNew = initial === undefined;
+
+  useEffect(() => {
+    onDirtyChange?.(dirty);
+  }, [dirty, onDirtyChange]);
 
   useEffect(() => {
     if (!dirty) return;
@@ -693,7 +707,7 @@ function SkillEditor({
       setDirty(false);
       setSaved(true);
     } catch (err) {
-      setError(formatSkillApiError(err, 'Could not save skill.'));
+      setError(failureText(err, 'Could not save the skill.'));
     } finally {
       setSaving(false);
     }
@@ -730,37 +744,9 @@ function SkillEditor({
         </div>
       </div>
 
-      {trustStatus === 'alerted' && (
-        <div className="flex items-start gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-950 dark:text-amber-100">
-          <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
-          <span>
-            <strong>Switch Trust flagged this skill when it was saved.</strong>{' '}
-            {trustNote ? `${trustNote}. ` : ''}It&apos;s saved and agents can use it.
-          </span>
-        </div>
-      )}
-      {trustStatus === 'errored' && (
-        <div className="bg-muted/40 flex items-start gap-2 rounded-md border border-border px-3 py-2 text-xs text-foreground-muted">
-          <Info className="mt-0.5 size-3.5 shrink-0" />
-          <span>
-            Switch Trust couldn&apos;t fully check this skill when it was saved. It&apos;s saved as
-            is.
-          </span>
-        </div>
-      )}
-
       {error && (
         <div className="rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-sm text-destructive">
-          {(() => {
-            const trust = splitTrustBlockedError(error);
-            if (!trust) return error;
-            return (
-              <>
-                <p className="font-semibold">{trust.headline}</p>
-                {trust.body && <p className="mt-1 text-xs">{trust.body}</p>}
-              </>
-            );
-          })()}
+          {error}
         </div>
       )}
 

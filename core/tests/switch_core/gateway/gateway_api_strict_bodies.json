@@ -227,9 +227,6 @@
       "slug",
       "title"
     ],
-    "switch_core.gateway.skills.SkillsGitHubImportToggleRequest": [
-      "github_import_enabled"
-    ],
     "switch_core.gateway.workspace_services.SwitchBody": [
       "enabled"
     ],

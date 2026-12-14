@@ -2,6 +2,8 @@
  * Library skills stored in Switch and attached to managed agents.
  */
 
+export type { SkillLimits } from '@switch-console/chat-ui/model/skill-files';
+
 export type LibrarySkillAttachedAgent = {
   id: string;
   name: string;
@@ -21,8 +23,6 @@ export type LibrarySkillSummary = {
   sourceUrl: string | null;
   sourceKind: string | null;
   importedAt: string | null;
-  trustStatus: 'clean' | 'alerted' | 'errored' | null;
-  trustNote: string | null;
   createdAt: string;
   updatedAt: string;
 };
@@ -44,14 +44,6 @@ export type LibrarySkillInput = {
 
 export type LibrarySkillChanges = Partial<LibrarySkillInput>;
 
-export type WorkspaceSkillsSettings = {
-  githubImportEnabled: boolean;
-  workspaceGithubImportEnabled: boolean;
-  orgGithubImportEnabled: boolean;
-  serverFlagEnabled: boolean;
-  organizationName: string | null;
-};
-
 export type SkillImportSkippedFile = {
   path: string;
   reason: string;
@@ -70,6 +62,7 @@ export type SkillReimportDiff = {
 
 export type SkillImportConfirmation = {
   requiresConfirmation: true;
+  previewSha256: string;
   slug: string;
   suggestedSlug: string;
   existingSkillId: string | null;
@@ -84,6 +77,7 @@ export type SkillImportConfirmation = {
 
 export type SkillReimportConfirmation = {
   requiresConfirmation: true;
+  previewSha256: string;
   skillId: string;
   slug: string;
   title: string;
@@ -107,7 +101,6 @@ export type SkillReimportResult = LibrarySkillDetail & {
 };
 
 export type SkillImportSource =
-  | { kind: 'github'; url: string }
   | { kind: 'zip'; filePath: string }
   | { kind: 'folder'; dirPath: string };
 

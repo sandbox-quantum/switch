@@ -2,10 +2,19 @@ import { createHash } from 'node:crypto';
 import { chmod, mkdir, readdir, rm, writeFile } from 'node:fs/promises';
 import { dirname, isAbsolute, join, posix } from 'node:path';
 import { z } from 'zod';
-import { dirMode } from './host-permissions';
+import { dirMode, fileMode } from './host-permissions';
 
 export const SKILL_NAME_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 export const RESERVED_SKILL_NAMES = new Set(['switch']);
+export const EXECUTABLE_SKILL_EXTENSIONS = new Set(['.sh', '.py', '.js', '.ps1']);
+
+/** Return true when `relPath` is a runnable script that should be written executable on disk. */
+export function isExecutableSkillFile(relPath: string): boolean {
+  const base = posix.basename(relPath);
+  const dot = base.lastIndexOf('.');
+  if (dot <= 0) return false;
+  return EXECUTABLE_SKILL_EXTENSIONS.has(base.slice(dot).toLowerCase());
+}
 
 export const managedSkillSchema = z.strictObject({
   name: z.string().regex(SKILL_NAME_RE),
@@ -44,7 +53,8 @@ export function isSafeSkillFilePath(relPath: string): boolean {
     normalized === '..' ||
     normalized.startsWith('../') ||
     normalized.startsWith('/') ||
-    normalized.toLowerCase() === 'skill.md'
+    normalized.toLowerCase() === 'skill.md' ||
+    normalized.split('/')[0]?.toLowerCase() === 'skill.md'
   ) {
     return false;
   }
@@ -62,6 +72,9 @@ export async function writeSkillBundle(dir: string, skill: ManagedSkill): Promis
     const target = join(dir, ...normalized.split('/'));
     await mkdir(dirname(target), { recursive: true });
     await writeFile(target, content, 'utf8');
+    if (process.platform !== 'win32' && isExecutableSkillFile(normalized)) {
+      await chmod(target, fileMode(0o700));
+    }
   }
 }
 

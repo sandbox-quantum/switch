@@ -18,7 +18,6 @@ import OrganizationAuditSection from "./OrganizationAuditSection";
 import { FreeBetaPanel } from "../../components/FreeBeta";
 import OrganizationConnectorsSettings from "./connectors/OrganizationConnectorsSettings";
 import OrganizationIssuesNotice from "./OrganizationIssuesNotice";
-import OrganizationSkillsSettingsSection from "./OrganizationSkillsSettingsSection";
 import OrganizationDevicesSettings from "./devices/OrganizationDevicesSettings";
 import OrganizationGuardrails from "./guardrails/OrganizationGuardrails";
 import OrganizationUsersSettings from "./users/OrganizationUsersSettings";
@@ -108,10 +107,6 @@ export function OrganizationGeneralPage() {
               rename(organization.members_from_directory ? normalizedOrgName(draft) : draft)
             }
             validate={organization.members_from_directory ? orgNameProblem : undefined}
-          />
-          <OrganizationSkillsSettingsSection
-            administers={organization.administers}
-            organizationName={organization.name}
           />
         </Stack>
       )}

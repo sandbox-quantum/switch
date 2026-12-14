@@ -12,16 +12,12 @@ export const SWITCH_CLOUD = "switch_cloud";
  *  the served providers list already leaves them out without it; this is for
  *  what the dashboard shows of a provider a device reports. */
 export const ADDITIONAL_AGENT_PROVIDERS = "additional_agent_providers";
-/** Importing Library skills from public GitHub repos (zip and folder upload
- *  are always on). */
-export const SKILLS_GITHUB_IMPORT = "skills_github_import";
 
 const KNOWN = [
   AGENT_MANAGEMENT,
   HOSTED_AGENTS,
   SWITCH_CLOUD,
   ADDITIONAL_AGENT_PROVIDERS,
-  SKILLS_GITHUB_IMPORT,
 ] as const;
 
 export type FeatureFlagKey = (typeof KNOWN)[number];

@@ -309,7 +309,6 @@ class OrganizationPurge:
                         select(Room.id).where(Room.tenant_id == tenant_id)
                     )
                 )
-                trust_sessions.add(f"skills:{tenant_id}")
                 member_ids.update(
                     await session.scalars(
                         select(TenantMember.user_id).where(

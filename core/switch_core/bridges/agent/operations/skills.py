@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from typing import Any
 
 from sqlalchemy import select
@@ -19,6 +20,7 @@ from switch_core.skill_validation import (
 )
 
 _SKILL_STORE = SkillStore()
+_logger = logging.getLogger(__name__)
 
 
 @operation
@@ -67,16 +69,28 @@ async def read_skill(name: str, path: str | None = None) -> dict[str, Any]:
         bundles = (await _SKILL_STORE.list_bundles_for_agents(session, [agent_id])).get(
             agent_id, []
         )
-        wire_attached = [
-            {
-                "name": b.skill.slug,
-                "content": render_skill_markdown(
+        wire_attached: list[dict[str, Any]] = []
+        for b in bundles:
+            try:
+                rendered = render_skill_markdown(
                     b.skill.slug, b.skill.description, b.content
-                ),
-                **({"files": dict(b.files)} if b.files else {}),
-            }
-            for b in bundles
-        ]
+                )
+            except ValueError:
+                _logger.warning(
+                    "Skipping unrenderable skill %s (%r) for agent %s",
+                    b.skill.id,
+                    b.skill.slug,
+                    agent_id,
+                    exc_info=True,
+                )
+                continue
+            wire_attached.append(
+                {
+                    "name": b.skill.slug,
+                    "content": rendered,
+                    **({"files": dict(b.files)} if b.files else {}),
+                }
+            )
         merged = merge_assignment_skills(base_skills, wire_attached)
         for entry in merged:
             if not isinstance(entry, dict) or entry.get("name") != slug:

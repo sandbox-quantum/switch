@@ -133,9 +133,6 @@ class Organization(Base):
         Text, unique=True, nullable=True
     )
     customer_id: Mapped[str | None] = mapped_column(Text, unique=True, nullable=True)
-    skills_github_import_enabled: Mapped[bool] = mapped_column(
-        Boolean, server_default="true", nullable=False, default=True
-    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
@@ -217,9 +214,6 @@ class Tenant(Base):
     # (`WorkspaceServiceSetting`) is on.
     services_on_by_default: Mapped[bool] = mapped_column(
         Boolean, server_default="true", nullable=False
-    )
-    skills_github_import_enabled: Mapped[bool] = mapped_column(
-        Boolean, server_default="true", nullable=False, default=True
     )
     # Nullable until every process writes it: a release from before
     # organizations creates workspaces without one.
@@ -1650,8 +1644,6 @@ class Skill(TenantScoped, Base):
     imported_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
-    trust_status: Mapped[str | None] = mapped_column(Text, nullable=True)
-    trust_note: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )

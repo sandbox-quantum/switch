@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { filterWebFolderFiles, validateCompanionFilePath } from "./skillFiles";
+import { DEFAULT_SKILL_LIMITS, filterWebFolderFiles, validateCompanionFilePath } from "./skillFiles";
 
 function makeWebFile(name: string, relPath: string, body: string): File {
   const f = new File([body], name, { type: "text/plain" });
@@ -8,7 +8,7 @@ function makeWebFile(name: string, relPath: string, body: string): File {
 }
 
 describe("filterWebFolderFiles", () => {
-  it("skips dot-folders and disallowed types locally before upload", () => {
+  it("allows runnable scripts and skips dot-folders and disallowed types locally before upload", () => {
     const result = filterWebFolderFiles([
       makeWebFile("SKILL.md", "my-skill/SKILL.md", "# Skill"),
       makeWebFile("notes.md", "my-skill/refs/notes.md", "# Notes"),
@@ -16,6 +16,7 @@ describe("filterWebFolderFiles", () => {
       makeWebFile("config", "my-skill/.git/config", "[core]"),
       makeWebFile("ci.yml", "my-skill/.github/workflows/ci.yml", "name: ci"),
       makeWebFile("run.py", "my-skill/scripts/run.py", "print(1)"),
+      makeWebFile("page.html", "my-skill/page.html", "<html></html>"),
     ]);
 
     expect(result.folderName).toBe("my-skill");
@@ -23,11 +24,12 @@ describe("filterWebFolderFiles", () => {
       "SKILL.md",
       "refs/notes.md",
       "LICENSE",
+      "scripts/run.py",
     ]);
     expect(result.skippedFiles).toEqual([
       { path: ".git/", reason: "hidden folder" },
       { path: ".github/", reason: "hidden folder" },
-      { path: "scripts/run.py", reason: "not a text file type skills allow" },
+      { path: "page.html", reason: "not a text or script file type skills allow" },
     ]);
   });
 
@@ -37,36 +39,49 @@ describe("filterWebFolderFiles", () => {
     ).toThrow("There's no SKILL.md in that folder.");
   });
 
-  it("rejects folders over 512 KB locally", () => {
+  it("enforces configurable uploadMaxBytes locally", () => {
     expect(() =>
-      filterWebFolderFiles([
-        makeWebFile("SKILL.md", "big/SKILL.md", "# Big"),
-        makeWebFile("huge.md", "big/huge.md", "x".repeat(520 * 1024)),
-      ]),
-    ).toThrow(/512 KB/);
+      filterWebFolderFiles(
+        [
+          makeWebFile("SKILL.md", "big/SKILL.md", "# Big"),
+          makeWebFile("huge.md", "big/huge.md", "x".repeat(2048)),
+        ],
+        undefined,
+        { ...DEFAULT_SKILL_LIMITS, uploadMaxBytes: 1024 },
+      ),
+    ).toThrow(/1 KB/);
   });
 });
 
 describe("validateCompanionFilePath", () => {
-  it("catches script extensions, case collisions, reserved names, and dot prefixes", () => {
-    expect(validateCompanionFilePath("deploy.sh", [])).toContain("Scripts can't be added yet.");
+  it("allows runnable scripts and catches disallowed types, case/Unicode collisions, reserved names, SKILL.md prefix, and dot prefixes", () => {
+    expect(validateCompanionFilePath("deploy.sh", [])).toBeNull();
+    expect(validateCompanionFilePath("scripts/run.py", [])).toBeNull();
+    expect(validateCompanionFilePath("scripts/build.js", [])).toBeNull();
+    expect(validateCompanionFilePath("scripts/setup.ps1", [])).toBeNull();
+    expect(validateCompanionFilePath("page.html", [])).toContain("text and script files");
+    expect(validateCompanionFilePath("SKILL.md/x.md", [])).toContain("can't also be a folder");
     expect(validateCompanionFilePath("References/Steps.md", ["references/steps.md"])).toContain(
-      "Names can't differ only in capitals.",
+      "capitals",
     );
+    expect(
+      validateCompanionFilePath("café.md".normalize("NFD"), ["café.md".normalize("NFC")]),
+    ).toContain("capitals");
+    expect(validateCompanionFilePath("STRASSE.md", ["straße.md"])).toContain("capitals");
     expect(validateCompanionFilePath("CON.txt", [])).toContain("reserved on Windows");
     expect(validateCompanionFilePath(".github/ci.yml", [])).toContain("start with a dot");
     expect(validateCompanionFilePath("references/steps.md", ["other.md"])).toBeNull();
   });
 
-  it("accepts unchanged existing disallowed paths while still blocking traversal and new scripts", () => {
+  it("accepts unchanged existing disallowed paths while still blocking traversal and new disallowed types", () => {
     expect(
-      validateCompanionFilePath("scripts/run.py", [], { allowExistingPath: true }),
+      validateCompanionFilePath("pages/legacy.html", [], { allowExistingPath: true }),
     ).toBeNull();
     expect(
-      validateCompanionFilePath("../escape.py", [], { allowExistingPath: true }),
+      validateCompanionFilePath("../escape.html", [], { allowExistingPath: true }),
     ).not.toBeNull();
     expect(
-      validateCompanionFilePath("scripts/new.py", [], { allowExistingPath: false }),
-    ).toContain("Scripts can't be added yet.");
+      validateCompanionFilePath("pages/new.html", [], { allowExistingPath: false }),
+    ).toContain("text and script files");
   });
 });

@@ -113,7 +113,6 @@ class AuditAction(StrEnum):
     AGENT_DELETED = "agent.deleted"
     WORKSPACE_SERVICE_ENABLED = "workspace_service.enabled"
     WORKSPACE_SERVICE_DISABLED = "workspace_service.disabled"
-    WORKSPACE_SKILLS_GITHUB_IMPORT_CHANGED = "workspace_skills.github_import_changed"
     # Switch posted "I was restarted…" in a room as a managed agent: for its
     # controller or for a box that never came back.
     AGENT_RESTART_NOTICE_POSTED = "agent.restart_notice_posted"
@@ -242,7 +241,6 @@ class OrganizationAuditAction(StrEnum):
     # act as one of its admins. No longer recorded: kept so the events
     # recorded before can still be read.
     DIRECTORY_SIGN_IN = "organization.directory_sign_in"
-    SKILLS_GITHUB_IMPORT_CHANGED = "organization.skills_github_import_changed"
 
 
 class OrganizationIssueKind(StrEnum):

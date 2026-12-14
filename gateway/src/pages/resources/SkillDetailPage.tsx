@@ -37,7 +37,6 @@ import SkillFilesEditor, {
 import {
   MAX_SKILL_BYTES,
   formatSkillApiError,
-  splitTrustBlockedError,
   utf8ByteLength,
 } from "./skillFiles";
 
@@ -271,51 +270,9 @@ export default function SkillDetailPage() {
         </Typography>
       </Box>
 
-      {skill.trust_status === "alerted" && (
-        <Alert severity="warning">
-          <strong>Switch Trust flagged this skill when it was saved.</strong>{" "}
-          {skill.trust_note ? `${skill.trust_note}. ` : ""}It&apos;s saved and agents can use it.
-        </Alert>
-      )}
-      {skill.trust_status === "errored" && (
-        <Box
-          role="status"
-          sx={{
-            border: 1,
-            borderColor: "divider",
-            borderRadius: 1,
-            bgcolor: "action.hover",
-            px: 2,
-            py: 1.25,
-          }}
-        >
-          <Typography variant="body2" sx={{ color: "text.secondary" }}>
-            Switch Trust couldn&apos;t fully check this skill when it was saved. It&apos;s saved as
-            is.
-          </Typography>
-        </Box>
-      )}
-
       <form onSubmit={handleSave}>
         <Stack spacing={2.5}>
-          {saveError && (
-            <Alert severity="error">
-              {(() => {
-                const trust = splitTrustBlockedError(saveError);
-                if (!trust) return saveError;
-                return (
-                  <>
-                    <strong>{trust.headline}</strong>
-                    {trust.body ? (
-                      <Typography variant="body2" sx={{ mt: 0.5 }}>
-                        {trust.body}
-                      </Typography>
-                    ) : null}
-                  </>
-                );
-              })()}
-            </Alert>
-          )}
+          {saveError && <Alert severity="error">{saveError}</Alert>}
           <Stack direction={{ xs: "column", sm: "row" }} spacing={2}>
             <TextField
               label="Title (optional)"

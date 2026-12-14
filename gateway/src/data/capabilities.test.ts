@@ -58,7 +58,6 @@ describe("featureFlagsFrom", () => {
       hosted_agents: false,
       switch_cloud: false,
       additional_agent_providers: false,
-      skills_github_import: false,
     });
   });
 });

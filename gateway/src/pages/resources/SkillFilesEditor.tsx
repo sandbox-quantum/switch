@@ -111,6 +111,7 @@ export default function SkillFilesEditor({ rows, mainContent, disabled, onChange
   const [pendingReplaces, setPendingReplaces] = useState<PendingReplace[]>([]);
   const [menuAnchor, setMenuAnchor] = useState<{ el: HTMLElement; rowId: string } | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const rowFocusRefs = useRef<Map<string, HTMLButtonElement | null>>(new Map());
 
   const activeRows = rows.filter((r) => !r.removed);
   const activeCount = activeRows.length;
@@ -160,10 +161,16 @@ export default function SkillFilesEditor({ rows, mainContent, disabled, onChange
   };
 
   const cancelRename = (row: EditableCompanionFile) => {
-    if (row.isNew && !renameOriginalPath.trim() && !row.content) {
+    const removedRow = row.isNew && !renameOriginalPath.trim() && !row.content;
+    if (removedRow) {
       onChange(rows.filter((r) => r.id !== row.id));
     }
     setRenamingId(null);
+    if (!removedRow) {
+      queueMicrotask(() => {
+        rowFocusRefs.current.get(row.id)?.focus();
+      });
+    }
   };
 
   const handleAddFiles = async (fileList: FileList | null) => {
@@ -387,6 +394,10 @@ export default function SkillFilesEditor({ rows, mainContent, disabled, onChange
                   }}
                 >
                   <IconButton
+                    ref={(el) => {
+                      if (el) rowFocusRefs.current.set(row.id, el);
+                      else rowFocusRefs.current.delete(row.id);
+                    }}
                     size="small"
                     disabled={row.removed}
                     aria-label={isOpen ? `Collapse ${row.path || "file"}` : `Open ${row.path || "file"}`}
@@ -558,6 +569,8 @@ export default function SkillFilesEditor({ rows, mainContent, disabled, onChange
       <Menu
         open={Boolean(menuAnchor)}
         anchorEl={menuAnchor?.el}
+        disableRestoreFocus
+        disableEnforceFocus
         onClose={() => setMenuAnchor(null)}
       >
         {(() => {
@@ -568,7 +581,7 @@ export default function SkillFilesEditor({ rows, mainContent, disabled, onChange
               key="rename"
               onClick={() => {
                 setMenuAnchor(null);
-                startRename(targetRow);
+                setTimeout(() => startRename(targetRow), 0);
               }}
             >
               Rename

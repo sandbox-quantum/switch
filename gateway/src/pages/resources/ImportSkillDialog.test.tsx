@@ -1,0 +1,117 @@
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ApiError } from "../../data/api";
+import ImportSkillDialog from "./ImportSkillDialog";
+
+const loadSkillLimitsMock = vi.fn();
+const importSkillMock = vi.fn();
+const reimportSkillMock = vi.fn();
+
+vi.mock("../../data/api", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../data/api")>();
+  return {
+    ...actual,
+    loadSkillLimits: (...args: unknown[]) => loadSkillLimitsMock(...args),
+    importSkill: (...args: unknown[]) => importSkillMock(...args),
+    reimportSkill: (...args: unknown[]) => reimportSkillMock(...args),
+  };
+});
+
+describe("ImportSkillDialog", () => {
+  afterEach(() => {
+    cleanup();
+  });
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    loadSkillLimitsMock.mockResolvedValue({
+      upload_max_bytes: 10 * 1024 * 1024,
+      max_skill_bytes: 64 * 1024,
+      max_file_bytes: 64 * 1024,
+      max_total_bytes: 256 * 1024,
+      max_extra_files: 20,
+      max_skills_per_agent: 16,
+    });
+  });
+
+  it("renders zip/folder dropzone with server limit and no GitHub input", async () => {
+    render(<ImportSkillDialog open onClose={vi.fn()} />);
+    expect(screen.getByText(/Drop a folder or a \.zip here/i)).toBeTruthy();
+    expect(screen.queryByLabelText(/GitHub link/i)).toBeNull();
+    await waitFor(() => {
+      expect(screen.getByText(/up to 10 MB/i)).toBeTruthy();
+    });
+  });
+
+  it("displays candidate_paths when multiple skills are found in subfolders", async () => {
+    importSkillMock.mockRejectedValueOnce(
+      new ApiError(
+        400,
+        {
+          error_code: "multiple_skills_found",
+          message: "No SKILL.md at the root, but skills were found in subfolders.",
+          candidate_paths: ["skills/alpha", "skills/beta"],
+        },
+        "No SKILL.md at the root, but skills were found in subfolders.",
+      ),
+    );
+
+    render(<ImportSkillDialog open onClose={vi.fn()} />);
+    const zipInput = document.querySelector('input[accept=".zip"]') as HTMLInputElement;
+    const file = new File(["PK"], "bundle.zip", { type: "application/zip" });
+    fireEvent.change(zipInput, { target: { files: [file] } });
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+
+    await waitFor(() => {
+      expect(screen.getByText(/skills were found in subfolders/i)).toBeTruthy();
+      expect(screen.getByText("skills/alpha")).toBeTruthy();
+      expect(screen.getByText("skills/beta")).toBeTruthy();
+    });
+  });
+
+  it("threads preview_sha256 into confirm and handles 409 preview_changed", async () => {
+    importSkillMock.mockResolvedValueOnce({
+      requires_confirmation: true,
+      preview_sha256: "sha-abc-123",
+      slug: "release",
+      suggested_slug: "release",
+      existing_skill_id: null,
+      title: "Release",
+      description: "Steps",
+      source_kind: "zip",
+      files: [{ path: "SKILL.md", size_bytes: 42 }],
+      total_size_bytes: 42,
+      skipped_files: [],
+    });
+    importSkillMock.mockRejectedValueOnce(
+      new ApiError(
+        409,
+        {
+          error_code: "preview_changed",
+          message: "The skill files changed since the preview.",
+        },
+        "The skill files changed since the preview.",
+      ),
+    );
+
+    render(<ImportSkillDialog open onClose={vi.fn()} />);
+    const zipInput = document.querySelector('input[accept=".zip"]') as HTMLInputElement;
+    const file = new File(["PK"], "release.zip", { type: "application/zip" });
+    fireEvent.change(zipInput, { target: { files: [file] } });
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+
+    await waitFor(() => {
+      expect(screen.getByText(/Import "release"/i)).toBeTruthy();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /^Import 1 file$/i }));
+
+    await waitFor(() => {
+      expect(importSkillMock).toHaveBeenLastCalledWith(
+        expect.objectContaining({ kind: "zip" }),
+        expect.objectContaining({ confirm: true, previewSha256: "sha-abc-123" }),
+      );
+      expect(screen.getByText(/changed since the preview/i)).toBeTruthy();
+    });
+  });
+});

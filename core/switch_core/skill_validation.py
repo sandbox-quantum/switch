@@ -6,22 +6,27 @@ import hashlib
 import logging
 import posixpath
 import re
+import unicodedata
 from typing import Any
 
 import yaml
+
+from switch_core.skill_limits import DEFAULT_SKILL_LIMITS, get_skill_limits
 
 _logger = logging.getLogger(__name__)
 
 SKILL_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 RESERVED_SKILL_NAMES = frozenset({"switch"})
-MAX_SKILLS = 16
-MAX_SKILL_BYTES = 64 * 1024
-MAX_SKILL_EXTRA_FILES = 20
-MAX_SKILL_TOTAL_BYTES = 256 * 1024
+MAX_SKILLS = DEFAULT_SKILL_LIMITS.max_skills_per_agent
+MAX_SKILL_BYTES = DEFAULT_SKILL_LIMITS.max_skill_bytes
+MAX_SKILL_FILE_BYTES = DEFAULT_SKILL_LIMITS.max_file_bytes
+MAX_SKILL_EXTRA_FILES = DEFAULT_SKILL_LIMITS.max_extra_files
+MAX_SKILL_TOTAL_BYTES = DEFAULT_SKILL_LIMITS.max_total_bytes
 MAX_SKILL_PATH_SEGMENT_BYTES = 255
 MAX_SKILL_PATH_TOTAL_BYTES = 512
 MAX_SKILL_DESCRIPTION_CHARS = 1024
 
+SCRIPT_SKILL_FILE_EXTENSIONS = frozenset({".sh", ".py", ".js", ".ps1"})
 ALLOWED_SKILL_FILE_EXTENSIONS = frozenset(
     {
         ".md",
@@ -44,12 +49,12 @@ ALLOWED_SKILL_FILE_EXTENSIONS = frozenset(
         ".rst",
         ".adoc",
         ".tex",
+        *SCRIPT_SKILL_FILE_EXTENSIONS,
     }
 )
 ALLOWED_SKILL_EXTENSIONLESS_NAMES = frozenset(
     {"LICENSE", "README", "CHANGELOG", "NOTICE", "AUTHORS"}
 )
-SCRIPT_SKILL_FILE_EXTENSIONS = frozenset({".sh", ".py", ".js", ".ps1"})
 
 _WINDOWS_RESERVED_NAMES = frozenset(
     {
@@ -93,8 +98,9 @@ def validate_skill_description(value: str) -> str:
 def validate_skill_content(value: str) -> str:
     if "\x00" in value:
         raise ValueError("binary skill files are not supported yet")
-    if len(value.encode()) > MAX_SKILL_BYTES:
-        raise ValueError(f"skill content must be at most {MAX_SKILL_BYTES} bytes")
+    limit = get_skill_limits().max_skill_bytes
+    if len(value.encode()) > limit:
+        raise ValueError(f"skill content must be at most {limit} bytes")
     return value
 
 
@@ -106,6 +112,11 @@ def is_allowed_skill_file_name(basename: str) -> bool:
     return ext.lower() in ALLOWED_SKILL_FILE_EXTENSIONS
 
 
+def _path_collision_key(path: str) -> str:
+    """Normalize a relative path for case- and Unicode-insensitive collision checks."""
+    return unicodedata.normalize("NFC", path).casefold()
+
+
 def classify_skill_file_path_issue(
     rel_path: str, *, allow_main: bool = False
 ) -> tuple[str, str] | None:
@@ -113,10 +124,16 @@ def classify_skill_file_path_issue(
 
     Returns ``(code, message)`` or ``None`` if valid.
     """
-    if rel_path.lower() == "skill.md":
+    if rel_path.casefold() == "skill.md":
         if allow_main:
             return None
         return ("main_file", "SKILL.md is the main file. Choose another name.")
+
+    if rel_path.split("/", 1)[0].casefold() == "skill.md":
+        return (
+            "main_file",
+            "SKILL.md is the main file, so it can't also be a folder.",
+        )
 
     if len(rel_path.encode("utf-8")) > MAX_SKILL_PATH_TOTAL_BYTES:
         return (
@@ -149,16 +166,9 @@ def classify_skill_file_path_issue(
 
     basename = segments[-1]
     if not is_allowed_skill_file_name(basename):
-        _, ext = posixpath.splitext(basename)
-        if ext.lower() in SCRIPT_SKILL_FILE_EXTENSIONS:
-            return (
-                "disallowed_type",
-                "Skills can only hold text files, such as .md, .txt, .json, .yaml or .csv. "
-                "Scripts can't be added yet.",
-            )
         return (
             "disallowed_type",
-            "Skills can only hold text files, such as .md, .txt, .json, .yaml or .csv.",
+            "Skills can only hold text and script files, such as .md, .txt, .json, .yaml, .sh or .py.",
         )
     return None
 
@@ -184,10 +194,12 @@ def normalize_skill_file_path(
         or normalized.startswith("/")
     ):
         raise ValueError(f"invalid skill file path: {rel_path!r}")
-    if normalized.lower() == "skill.md":
+    if normalized.casefold() == "skill.md":
         if allow_main:
             return "SKILL.md"
         raise ValueError("SKILL.md is the main file. Choose another name.")
+    if normalized.split("/", 1)[0].casefold() == "skill.md":
+        raise ValueError("SKILL.md is the main file, so it can't also be a folder.")
     if enforce_allowlist:
         issue = classify_skill_file_path_issue(normalized, allow_main=allow_main)
         if issue is not None:
@@ -196,26 +208,28 @@ def normalize_skill_file_path(
 
 
 def check_skill_file_collisions(paths: list[str]) -> None:
-    """Refuse case-insensitive duplicates and file/folder prefix collisions."""
-    seen_lower: dict[str, str] = {}
+    """Refuse Unicode/case-insensitive duplicates and file/folder prefix collisions."""
+    seen: dict[str, str] = {}
     folder_prefixes: dict[str, str] = {}
     for p in paths:
-        lower = p.lower()
-        if lower == "skill.md":
+        key = _path_collision_key(p)
+        if key == "skill.md":
             raise ValueError("SKILL.md is the main file. Choose another name.")
-        if lower in seen_lower:
+        if key.startswith("skill.md/"):
+            raise ValueError("SKILL.md is the main file, so it can't also be a folder.")
+        if key in seen:
             raise ValueError(
-                f"There's already a file called {seen_lower[lower]}. "
-                "Names can't differ only in capitals."
+                f"There's already a file called {seen[key]}. "
+                "Names can't differ only in capitals or accents."
             )
-        seen_lower[lower] = p
+        seen[key] = p
         parts = p.split("/")
         for i in range(1, len(parts)):
             prefix = "/".join(parts[:i])
-            folder_prefixes.setdefault(prefix.lower(), prefix)
+            folder_prefixes.setdefault(_path_collision_key(prefix), prefix)
 
-    for lower, original in seen_lower.items():
-        if lower in folder_prefixes:
+    for key, original in seen.items():
+        if key in folder_prefixes:
             raise ValueError(
                 f'"{original}" is already a folder, so it can\'t also be a file.'
             )
@@ -229,16 +243,21 @@ def validate_skill_files(
 ) -> dict[str, str] | None:
     if value is None:
         return None
-    if len(value) > MAX_SKILL_EXTRA_FILES:
+    limits = get_skill_limits()
+    if len(value) > limits.max_extra_files:
         raise ValueError(
-            f"skill files must contain at most {MAX_SKILL_EXTRA_FILES} extra files"
+            f"skill files must contain at most {limits.max_extra_files} extra files"
         )
     existing = allowed_existing_paths or set()
     normalized_files: dict[str, str] = {}
-    seen_lower: dict[str, str] = {}
+    seen: dict[str, str] = {}
     for rel_path, file_content in value.items():
         if "\x00" in file_content:
             raise ValueError(f"binary skill file {rel_path!r} is not supported yet")
+        if len(file_content.encode("utf-8")) > limits.max_file_bytes:
+            raise ValueError(
+                f"skill file {rel_path!r} must be at most {limits.max_file_bytes} bytes"
+            )
         safe_path = normalize_skill_file_path(
             rel_path, allow_main=False, enforce_allowlist=False
         )
@@ -248,13 +267,13 @@ def validate_skill_files(
             )
         else:
             normalized = safe_path
-        lower = normalized.lower()
-        if lower in seen_lower:
+        key = _path_collision_key(normalized)
+        if key in seen:
             raise ValueError(
-                f"There's already a file called {seen_lower[lower]}. "
-                "Names can't differ only in capitals."
+                f"There's already a file called {seen[key]}. "
+                "Names can't differ only in capitals or accents."
             )
-        seen_lower[lower] = normalized
+        seen[key] = normalized
         normalized_files[normalized] = file_content
     check_skill_file_collisions(list(normalized_files.keys()))
     return normalized_files
@@ -275,10 +294,9 @@ def validate_skill_total_bytes(content: str, files: dict[str, str] | None) -> No
     total = len(content.encode())
     if files:
         total += sum(len(v.encode()) for v in files.values())
-    if total > MAX_SKILL_TOTAL_BYTES:
-        raise ValueError(
-            f"skill total size must be at most {MAX_SKILL_TOTAL_BYTES} bytes"
-        )
+    limit = get_skill_limits().max_total_bytes
+    if total > limit:
+        raise ValueError(f"skill total size must be at most {limit} bytes")
 
 
 def _parse_frontmatter_dict(content: str) -> dict[str, object]:
@@ -442,6 +460,49 @@ def _set_frontmatter_key_in_place(lines: list[str], key: str, value: str) -> lis
     return out
 
 
+def _verify_frontmatter_header(
+    raw_header: str, *, expected_slug: str | None = None
+) -> None:
+    """Verify `raw_header` is a clean YAML block mapping without complex or duplicate keys."""
+    if not raw_header.strip():
+        if expected_slug is not None:
+            raise ValueError("Rendered SKILL.md frontmatter is empty")
+        return
+    for line in raw_header.splitlines():
+        if line.lstrip(" \t").startswith("?") and (
+            len(line.lstrip(" \t")) == 1 or line.lstrip(" \t")[1] in (" ", "\t")
+        ):
+            raise ValueError(
+                "SKILL.md frontmatter uses an unsupported complex YAML key"
+            )
+    try:
+        node = yaml.compose(raw_header)
+    except yaml.YAMLError as exc:
+        raise ValueError(f"Invalid YAML frontmatter in SKILL.md: {exc}") from exc
+    if node is not None:
+        if not isinstance(node, yaml.MappingNode):
+            raise ValueError("SKILL.md frontmatter must be a YAML mapping")
+        seen_keys: set[str] = set()
+        for key_node, _val_node in node.value:
+            if not isinstance(key_node, yaml.ScalarNode):
+                raise ValueError("SKILL.md frontmatter keys must be plain strings")
+            key_str = str(key_node.value)
+            if key_str in seen_keys:
+                raise ValueError(f"SKILL.md frontmatter has duplicate key {key_str!r}")
+            seen_keys.add(key_str)
+    try:
+        parsed = yaml.safe_load(raw_header)
+    except yaml.YAMLError as exc:
+        raise ValueError(f"Invalid YAML frontmatter in SKILL.md: {exc}") from exc
+    if parsed is not None and not isinstance(parsed, dict):
+        raise ValueError("SKILL.md frontmatter must be a YAML mapping")
+    if expected_slug is not None:
+        if not isinstance(parsed, dict) or parsed.get("name") != expected_slug:
+            raise ValueError(
+                f"SKILL.md frontmatter name must match skill slug {expected_slug!r}"
+            )
+
+
 def render_skill_markdown(
     slug: str,
     description: str,
@@ -463,26 +524,20 @@ def render_skill_markdown(
     if match:
         nl = match.group(1)
         raw_header = match.group(2) or ""
-        if raw_header.strip():
-            try:
-                parsed = yaml.safe_load(raw_header)
-            except yaml.YAMLError as exc:
-                raise ValueError(
-                    f"Invalid YAML frontmatter in SKILL.md: {exc}"
-                ) from exc
-            if parsed is not None and not isinstance(parsed, dict):
-                raise ValueError("SKILL.md frontmatter must be a YAML mapping")
+        _verify_frontmatter_header(raw_header)
         header_lines = raw_header.splitlines() if raw_header else []
         header_lines = _set_frontmatter_key_in_place(header_lines, "name", slug)
         header_lines = _set_frontmatter_key_in_place(
             header_lines, "description", effective_desc
         )
         new_header = nl.join(header_lines)
+        _verify_frontmatter_header(new_header, expected_slug=slug)
         body = content[match.end() :].lstrip("\r\n")
         if body:
             return f"---{nl}{new_header}{nl}---{nl}{nl}{body}"
         return f"---{nl}{new_header}{nl}---{nl}"
     header = f"name: {_yaml_scalar(slug)}\ndescription: {_yaml_scalar(effective_desc)}"
+    _verify_frontmatter_header(header, expected_slug=slug)
     body_clean = content.lstrip("\r\n")
     return (
         f"---\n{header}\n---\n\n{body_clean}" if body_clean else f"---\n{header}\n---\n"
@@ -515,15 +570,16 @@ def merge_assignment_skills(
             continue
         seen.add(name)
         merged.append(_clean_wire_skill(skill))
+    max_skills = get_skill_limits().max_skills_per_agent
     for skill in attached_skills or []:
         name = str(skill.get("name") or "")
         if not name or name in seen:
             continue
-        if len(merged) >= MAX_SKILLS:
+        if len(merged) >= max_skills:
             _logger.warning(
-                "Dropping attached skill %r: agent already at MAX_SKILLS (%d)",
+                "Dropping attached skill %r: agent already at max_skills_per_agent (%d)",
                 name,
-                MAX_SKILLS,
+                max_skills,
             )
             continue
         seen.add(name)

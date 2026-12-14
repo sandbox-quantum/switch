@@ -7,7 +7,6 @@ import {
   DialogTitle,
   Stack,
   TextField,
-  Typography,
 } from "@mui/material";
 import { useState } from "react";
 import { createSkill } from "../../data/api";
@@ -27,7 +26,6 @@ import SkillFilesEditor, {
 import {
   MAX_SKILL_BYTES,
   formatSkillApiError,
-  splitTrustBlockedError,
   utf8ByteLength,
 } from "./skillFiles";
 
@@ -161,20 +159,7 @@ export default function CreateSkillDialog({ open, onClose, onCreated }: Props) {
         <Stack spacing={2} sx={{ flex: 1, minHeight: 0 }}>
           {error && (
             <Alert severity="error" sx={{ flexShrink: 0 }}>
-              {(() => {
-                const trust = splitTrustBlockedError(error);
-                if (!trust) return error;
-                return (
-                  <>
-                    <strong>{trust.headline}</strong>
-                    {trust.body ? (
-                      <Typography variant="body2" sx={{ mt: 0.5 }}>
-                        {trust.body}
-                      </Typography>
-                    ) : null}
-                  </>
-                );
-              })()}
+              {error}
             </Alert>
           )}
           <Stack direction={{ xs: "column", sm: "row" }} spacing={2} sx={{ flexShrink: 0 }}>

@@ -44,6 +44,7 @@ from switch_core.management.device_identity import DEVICE_ID_PATTERN
 from switch_core.management.sealed_logins import PublicKey, key_id
 from switch_core.process_lease import ProcessLeases
 from switch_core.providers.registry import AgentProviderId, with_new_agent_auto_mode
+from switch_core.skill_limits import get_skill_limits
 from switch_core.skill_validation import (
     MAX_SKILL_BYTES as MAX_SKILL_BYTES,
 )
@@ -54,14 +55,13 @@ from switch_core.skill_validation import (
     MAX_SKILL_TOTAL_BYTES as MAX_SKILL_TOTAL_BYTES,
 )
 from switch_core.skill_validation import (
-    MAX_SKILLS,
+    merge_assignment_skills as _merge_assignment_skills,
+)
+from switch_core.skill_validation import (
     validate_skill_content,
     validate_skill_files,
     validate_skill_name,
     validate_skill_total_bytes,
-)
-from switch_core.skill_validation import (
-    merge_assignment_skills as _merge_assignment_skills,
 )
 from switch_core.text_limits import bytes_refusal, json_bytes, length_refusal
 from switch_core.working_directory import check_directory
@@ -241,8 +241,9 @@ class DefinitionV1(_GatewayBody):
     @field_validator("skills")
     @classmethod
     def _skills_fit(cls, value: list[SkillV1]) -> list[SkillV1]:
-        if len(value) > MAX_SKILLS:
-            raise ValueError(f"skills must contain at most {MAX_SKILLS} entries")
+        max_skills = get_skill_limits().max_skills_per_agent
+        if len(value) > max_skills:
+            raise ValueError(f"skills must contain at most {max_skills} entries")
         names = [s.name for s in value]
         if len(names) != len(set(names)):
             raise ValueError("skill names must be unique")

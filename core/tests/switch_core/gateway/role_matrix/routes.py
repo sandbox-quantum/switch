@@ -219,27 +219,22 @@ ROUTES: dict[str, Case] = {
         owner(),
         "Skills are private to their owner; others are told 404.",
     ),
-    "GET /gateway/skills/settings": get(
-        f"{G}/skills/settings",
+    "GET /gateway/skills/limits": get(
+        f"{G}/skills/limits",
         anyone(),
-        why="Every member reads whether GitHub skill import is available; only admins change it.",
-    ),
-    "PATCH /gateway/skills/settings": patch(
-        f"{G}/skills/settings",
-        admins(),
-        json={"github_import_enabled": True},
+        why="Every authenticated member reads the server-configured skill size and count limits.",
     ),
     "POST /gateway/skills/import": post(
         f"{G}/skills/import",
-        anyone(ok=400),
-        json={"url": "https://not-github.example/x"},
-        why="The matrix enables every feature flag, so a non-GitHub URL reaches URL validation (400); flag-off 403 is covered in test_skills_routes.py.",
+        anyone(ok=415),
+        json={"not": "multipart"},
+        why="Import takes multipart/form-data (zip or folder); a JSON body reaches content-type validation (415).",
     ),
     "POST /gateway/skills/{skill_id}/reimport": post(
         f"{G}/skills/{{skill}}/reimport",
-        owner(ok=400),
-        json={"url": "https://not-github.example/x"},
-        why="Skills are private to their owner; others are told 404, while the owner reaches URL validation (400).",
+        owner(ok=415),
+        json={"not": "multipart"},
+        why="Skills are private to their owner; others are told 404, while the owner reaches content-type validation (415).",
     ),
     "POST /gateway/agents/register": post(
         f"{G}/agents/register",
@@ -688,14 +683,6 @@ ROUTES: dict[str, Case] = {
     ),
     "GET /gateway/organizations/current/guardrails": get(
         f"{G}/organizations/current/guardrails", org_admin()
-    ),
-    "GET /gateway/organizations/current/skills-settings": get(
-        f"{G}/organizations/current/skills-settings", org_admin()
-    ),
-    "PATCH /gateway/organizations/current/skills-settings": patch(
-        f"{G}/organizations/current/skills-settings",
-        org_admin(),
-        json={"github_import_enabled": True},
     ),
     "PUT /gateway/organizations/current/guardrails": put(
         f"{G}/organizations/current/guardrails",

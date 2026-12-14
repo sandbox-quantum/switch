@@ -144,6 +144,7 @@ import {
   getServiceBrowserFlow,
   startServiceBrowserFlow,
 } from '@main/core/switch-servers/service-browser-flow';
+import { recordPickedSkillZipPath } from '@main/core/switch-servers/skill-fs-picker';
 import {
   attachSkillToAgent,
   createSkill,
@@ -151,8 +152,8 @@ import {
   detachSkillFromAgent,
   fetchAgentSkills,
   fetchSkill,
+  fetchSkillLimits,
   fetchSkills,
-  fetchWorkspaceSkillsSettings,
   importSkill,
   reimportSkill,
   updateSkill,
@@ -211,8 +212,8 @@ import type {
   LibrarySkillSummary,
   SkillImportOutcome,
   SkillImportSource,
+  SkillLimits,
   SkillReimportOutcome,
-  WorkspaceSkillsSettings,
 } from '@shared/core/switch-servers/skills';
 import type {
   BridgeInstallState,
@@ -1389,20 +1390,26 @@ export const workspacesController = createRPCController({
       deleteSkill(server, params.skillId)
     ),
 
-  getWorkspaceSkillsSettings: (params: { workspaceId: string }): Promise<WorkspaceSkillsSettings> =>
-    withWorkspaceSession(params.workspaceId, (server) => fetchWorkspaceSkillsSettings(server)),
+  getSkillLimits: (params: { workspaceId: string }): Promise<SkillLimits> =>
+    withWorkspaceSession(params.workspaceId, (server) => fetchSkillLimits(server)),
 
   importSkill: (params: {
     workspaceId: string;
     source: SkillImportSource;
     preview?: boolean;
+    confirm?: boolean;
     confirmSkipped?: boolean;
+    previewSha256?: string;
+    limits?: SkillLimits;
   }): Promise<SkillImportOutcome> =>
     withReachableWorkspaceSession(params.workspaceId, (server) =>
       importSkill(server, {
         source: params.source,
         preview: params.preview,
+        confirm: params.confirm,
         confirmSkipped: params.confirmSkipped,
+        previewSha256: params.previewSha256,
+        limits: params.limits,
       })
     ),
 
@@ -1411,11 +1418,15 @@ export const workspacesController = createRPCController({
     skillId: string;
     source: SkillImportSource;
     confirm?: boolean;
+    previewSha256?: string;
+    limits?: SkillLimits;
   }): Promise<SkillReimportOutcome> =>
     withReachableWorkspaceSession(params.workspaceId, (server) =>
       reimportSkill(server, params.skillId, {
         source: params.source,
         confirm: params.confirm,
+        previewSha256: params.previewSha256,
+        limits: params.limits,
       })
     ),
 
@@ -1425,11 +1436,14 @@ export const workspacesController = createRPCController({
       message: 'Select a folder containing SKILL.md',
     }),
 
-  pickSkillZip: (): Promise<string | undefined> =>
-    appService.openSelectZipFileDialog({
+  pickSkillZip: async (): Promise<string | undefined> => {
+    const picked = await appService.openSelectZipFileDialog({
       title: 'Choose a skill .zip archive',
       message: 'Select a .zip archive containing SKILL.md',
-    }),
+    });
+    if (picked) recordPickedSkillZipPath(picked);
+    return picked;
+  },
 
   listAgentSkills: (params: {
     workspaceId: string;

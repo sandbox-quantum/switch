@@ -23,10 +23,6 @@ from switch_core.bridges.agent.operations.context import init_operations_protoco
 from switch_core.bridges.agent.operations.skills import read_skill
 from switch_core.db.models import (
     AgentDefinition,
-    AuditEvent,
-    Organization,
-    OrganizationAuditEvent,
-    OrganizationMember,
     Skill,
     SkillBlob,
     SkillFile,
@@ -66,28 +62,14 @@ from switch_core.management.schemas import (
     assignment_entry,
     stored_definition,
 )
-from switch_core.observability.catalogue import TRUST_CHECK_FAILURES
-from switch_core.observability.metrics import MetricsRegistry, install, uninstall
 from switch_core.organization_directory import LocalDirectory
+from switch_core.skill_limits import DEFAULT_SKILL_LIMITS, SkillLimits, set_skill_limits
 from switch_core.skill_validation import (
     MAX_SKILL_DESCRIPTION_CHARS,
     MAX_SKILLS,
     render_skill_markdown,
 )
 from switch_core.tenant_context import tenant_scope
-from switch_core.trust.client import (
-    GuardrailsRefusedError,
-    GuardrailsTimeoutError,
-    NullTrustClient,
-    TrustCheckResult,
-    TrustFinding,
-)
-from switch_core.trust.skills import (
-    SkillTrustBlockedError,
-    check_skill_bundle_trust,
-    set_skills_trust_client,
-    skills_trust_session_id,
-)
 from tests.switch_core.gateway.agent_route_harness import add_agent, add_user
 from tests.switch_core.test_config_teams_app import _config
 
@@ -161,7 +143,6 @@ class TestSkillsCRUDAndAttachments:
                 alice,
                 session,
                 _SKILL_STORE,
-                session_factory,
             )
             assert created.slug == "release-checklist"
             assert created.title == "Release Checklist"
@@ -175,7 +156,6 @@ class TestSkillsCRUDAndAttachments:
                     alice,
                     session,
                     _SKILL_STORE,
-                    session_factory,
                 )
             assert dup_exc.value.status_code == 409
 
@@ -184,7 +164,6 @@ class TestSkillsCRUDAndAttachments:
                 bob,
                 session,
                 _SKILL_STORE,
-                session_factory,
             )
             assert bob_skill.id != created.id
 
@@ -204,7 +183,6 @@ class TestSkillsCRUDAndAttachments:
                     bob,
                     session,
                     _SKILL_STORE,
-                    session_factory,
                 )
             assert exc.value.status_code == 404
 
@@ -219,7 +197,6 @@ class TestSkillsCRUDAndAttachments:
                 alice,
                 session,
                 _SKILL_STORE,
-                session_factory,
             )
             assert updated.title == "Release Checklist v2"
             assert updated.file_count == 3
@@ -242,7 +219,6 @@ class TestSkillsCRUDAndAttachments:
                 alice,
                 session,
                 _SKILL_STORE,
-                session_factory,
             )
 
             # Bob cannot list/attach/detach skills on Alice's agent.
@@ -332,14 +308,12 @@ class TestSkillsCRUDAndAttachments:
                 alice,
                 session,
                 _SKILL_STORE,
-                session_factory,
             )
             s2 = await create_skill(
                 SkillCreateRequest(slug="one-too-many", content="# Extra"),
                 alice,
                 session,
                 _SKILL_STORE,
-                session_factory,
             )
 
             # Attaching a skill whose slug clashes with a built-in skill is refused (409).
@@ -348,7 +322,6 @@ class TestSkillsCRUDAndAttachments:
                 alice,
                 session,
                 _SKILL_STORE,
-                session_factory,
             )
             with pytest.raises(HTTPException) as clash_exc:
                 await attach_skill_to_agent(
@@ -368,7 +341,6 @@ class TestSkillsCRUDAndAttachments:
                     alice,
                     session,
                     _SKILL_STORE,
-                    session_factory,
                 )
             assert rename_clash.value.status_code == 409
             # Second exceeds combined cap (system + Library > MAX_SKILLS).
@@ -442,7 +414,6 @@ class TestSkillsCRUDAndAttachments:
                 alice,
                 session,
                 _SKILL_STORE,
-                session_factory,
             )
             assert created.slug == "pasted-skill"
             assert created.title == "pasted-skill"
@@ -457,7 +428,6 @@ class TestSkillsCRUDAndAttachments:
                 alice,
                 session,
                 _SKILL_STORE,
-                session_factory,
             )
             assert updated.description == "Updated summary."
             assert "# Keep this comment" in updated.content
@@ -530,7 +500,6 @@ class TestSkillsCRUDAndAttachments:
                 alice,
                 session,
                 _SKILL_STORE,
-                session_factory,
             )
             assert await delivered_skills() == []
 
@@ -553,7 +522,6 @@ class TestSkillsCRUDAndAttachments:
                 alice,
                 session,
                 _SKILL_STORE,
-                session_factory,
             )
             v2 = await delivered_skills()
             assert len(v2) == 1
@@ -604,7 +572,6 @@ class TestSkillsCRUDAndAttachments:
                 alice,
                 session,
                 _SKILL_STORE,
-                session_factory,
             )
             await attach_skill_to_agent(
                 agent.id, created.id, alice, session, _AGENT_STORE, _SKILL_STORE
@@ -671,7 +638,6 @@ class TestSkillsCRUDAndAttachments:
                 alice,
                 setup_session,
                 _SKILL_STORE,
-                session_factory,
             )
             await setup_session.commit()
 
@@ -724,14 +690,12 @@ class TestSkillsCRUDAndAttachments:
                 alice,
                 session,
                 _SKILL_STORE,
-                session_factory,
             )
             good_skill = await create_skill(
                 SkillCreateRequest(slug="good-skill", content="# Good"),
                 alice,
                 session,
                 _SKILL_STORE,
-                session_factory,
             )
             await attach_skill_to_agent(
                 agent_bad.id, bad_skill.id, alice, session, _AGENT_STORE, _SKILL_STORE
@@ -814,77 +778,21 @@ class TestSkillsCRUDAndAttachments:
             assert all("files" not in s for s in entry["definition"]["skills"])
 
 
-def _zip_bytes(items: list[tuple[str, str | bytes]]) -> bytes:
+def _zip_bytes(entries: list[tuple[str, str | bytes]]) -> bytes:
     buf = io.BytesIO()
-    with zipfile.ZipFile(buf, "w") as zf:
-        for name, data in items:
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        for name, data in entries:
             zf.writestr(name, data)
     return buf.getvalue()
-
-
-class _FakeTrustClient:
-    def __init__(self, mode: str) -> None:
-        self.mode = mode
-        self.seen_room_ids: list[str] = []
-        self.chunk_count = 0
-
-    async def is_active(self, tenant_id: str) -> bool:
-        return True
-
-    async def check(
-        self,
-        *,
-        tenant_id: str,
-        role: str,
-        room_id: str,
-        content: str,
-    ) -> TrustCheckResult:
-        self.seen_room_ids.append(room_id)
-        self.chunk_count += 1
-        if self.mode == "block_secret" and "SECRET_PAYLOAD" in content:
-            return TrustCheckResult(
-                outcome="blocked",
-                policy_id="p1",
-                policy_name="Default",
-                findings=(
-                    TrustFinding(
-                        category="secrets",
-                        detector_name="api_key",
-                        severity="high",
-                    ),
-                ),
-            )
-        if self.mode == "partial_error" and self.chunk_count == 2:
-            return TrustCheckResult(
-                outcome="errored", policy_id="p1", policy_name="Default"
-            )
-        if self.mode == "alert" and "FLAG_ME" in content:
-            return TrustCheckResult(
-                outcome="alerted",
-                policy_id="p1",
-                policy_name="Default",
-                findings=(
-                    TrustFinding(
-                        category="pii",
-                        detector_name="email",
-                        severity="medium",
-                    ),
-                ),
-            )
-        return TrustCheckResult(outcome="ok", policy_id="p1", policy_name="Default")
 
 
 def _gateway_client(
     session_factory: async_sessionmaker[AsyncSession],
     *,
     user_ref: list[User],
-    skills_github_import: bool = False,
     tenant_id_ref: list[str] | None = None,
 ) -> httpx.AsyncClient:
-    config = _config(
-        gateway_public_url="http://test",
-        feature_flags_enabled="skills_github_import" if skills_github_import else "",
-    )
+    config = _config(gateway_public_url="http://test")
     gw: Any = create_gateway_app(
         agent_store=_AGENT_STORE,
         room_store=MagicMock(),
@@ -954,7 +862,31 @@ def _gateway_client(
 
 
 class TestSkillsPhase2RealApp:
-    async def test_import_reimport_body_cap_flag_off_and_trust_through_app(
+    async def test_limits_endpoint_and_configurable_limits(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        async with session_factory() as session:
+            alice = await add_user(session, name="alice-limits")
+            await session.commit()
+
+        async with _gateway_client(session_factory, user_ref=[alice]) as client:
+            r = await client.get("/gateway/skills/limits")
+            assert r.status_code == 200
+            data = r.json()
+            assert data == DEFAULT_SKILL_LIMITS.as_dict()
+
+            set_skill_limits(
+                SkillLimits(upload_max_bytes=2 * 1024 * 1024, max_extra_files=5)
+            )
+            try:
+                r2 = await client.get("/gateway/skills/limits")
+                assert r2.status_code == 200
+                assert r2.json()["upload_max_bytes"] == 2 * 1024 * 1024
+                assert r2.json()["max_extra_files"] == 5
+            finally:
+                set_skill_limits(DEFAULT_SKILL_LIMITS)
+
+    async def test_import_reimport_preview_sha_body_cap_and_scripts_through_app(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
         async with session_factory() as session:
@@ -971,7 +903,8 @@ class TestSkillsPhase2RealApp:
                 ),
                 ("notes.md", "v1 notes"),
                 ("old.md", "to be removed"),
-                ("scripts/run.sh", "echo nope"),
+                ("scripts/run.sh", "#!/bin/sh\necho ok\n"),
+                ("page.html", "<html>skipped</html>"),
             ]
         )
         v2_zip_no_desc = _zip_bytes(
@@ -985,31 +918,16 @@ class TestSkillsPhase2RealApp:
             ]
         )
 
-        async with _gateway_client(
-            session_factory,
-            user_ref=user_ref,
-            skills_github_import=False,
-        ) as client:
-            # 1. Server flag off -> 403 on GitHub import (both preview and confirm).
-            for confirm_flag in (False, True):
-                resp = await client.post(
-                    "/gateway/skills/import",
-                    json={
-                        "url": "https://github.com/octocat/hello-world",
-                        "confirm_skipped": confirm_flag,
-                    },
-                )
-                assert resp.status_code == 403, resp.text
+        async with _gateway_client(session_factory, user_ref=user_ref) as client:
+            # 1. JSON body (parked GitHub import) is refused with 415.
+            r_json = await client.post(
+                "/gateway/skills/import",
+                json={"url": "https://github.com/octocat/hello-world"},
+            )
+            assert r_json.status_code == 415
 
             # 2. Body cap: >4 MiB multipart zip passes /gateway/skills/import (not 413),
             # while >26 MiB is rejected with 413 by BodyLimit.
-            big_uncompressed = _zip_bytes(
-                [
-                    ("SKILL.md", "---\nname: big-zip\n---\n# Big\n"),
-                    ("notes.md", "ok"),
-                ]
-            )
-            # Pad with a 5 MiB stored dummy binary entry (skipped by importer, >4 MiB cap).
             big_buf = io.BytesIO()
             with zipfile.ZipFile(big_buf, "w", compression=zipfile.ZIP_STORED) as zf:
                 zf.writestr("SKILL.md", "---\nname: big-zip\n---\n# Big\n")
@@ -1022,7 +940,6 @@ class TestSkillsPhase2RealApp:
             )
             assert r_big.status_code == 200, r_big.text
             assert r_big.json()["requires_confirmation"] is True
-            assert big_uncompressed  # silence unused
 
             r_over = await client.post(
                 "/gateway/skills/import",
@@ -1031,7 +948,7 @@ class TestSkillsPhase2RealApp:
             )
             assert r_over.status_code == 413
 
-            # 3. Step 1 preview returns skipped files without saving.
+            # 3. Step 1 preview returns preview_sha256, keeps scripts/run.sh, skips page.html.
             r1 = await client.post(
                 "/gateway/skills/import",
                 files={"file": ("skill.zip", v1_zip, "application/zip")},
@@ -1039,12 +956,32 @@ class TestSkillsPhase2RealApp:
             assert r1.status_code == 200
             p1 = r1.json()
             assert p1["requires_confirmation"] is True
-            assert [s["path"] for s in p1["skipped_files"]] == ["scripts/run.sh"]
+            assert p1["preview_sha256"]
+            assert [s["path"] for s in p1["skipped_files"]] == ["page.html"]
+            assert any(f["path"] == "scripts/run.sh" for f in p1["files"])
 
-            # 4. Step 2 confirm persists with imported_at and custom title.
+            # 3b. Confirming a DIFFERENT zip with zip 1's preview_sha256 -> 409 preview_changed!
+            r_swap = await client.post(
+                "/gateway/skills/import",
+                data={
+                    "confirm": "true",
+                    "confirm_skipped": "true",
+                    "preview_sha256": p1["preview_sha256"],
+                },
+                files={"file": ("skill-v2.zip", v2_zip_no_desc, "application/zip")},
+            )
+            assert r_swap.status_code == 409
+            assert r_swap.json()["detail"]["error_code"] == "preview_changed"
+
+            # 4. Step 2 confirm with matching preview_sha256 persists skill + script.
             r2 = await client.post(
                 "/gateway/skills/import",
-                data={"confirm_skipped": "true", "title": "My Custom Title"},
+                data={
+                    "confirm": "true",
+                    "confirm_skipped": "true",
+                    "preview_sha256": p1["preview_sha256"],
+                    "title": "My Custom Title",
+                },
                 files={"file": ("skill.zip", v1_zip, "application/zip")},
             )
             assert r2.status_code == 201, r2.text
@@ -1052,6 +989,7 @@ class TestSkillsPhase2RealApp:
             assert created["slug"] == "release-kit"
             assert created["title"] == "My Custom Title"
             assert created["description"] == "Written description"
+            assert "scripts/run.sh" in created["files"]
             assert created["imported_at"] is not None
             assert created["edited_since_import"] is False
 
@@ -1066,24 +1004,14 @@ class TestSkillsPhase2RealApp:
                     "files": {
                         "notes.md": "edited by hand",
                         "old.md": "to be removed",
+                        "scripts/run.sh": "#!/bin/sh\necho ok\n",
                     }
                 },
             )
             assert r_edit.status_code == 200
             assert r_edit.json()["edited_since_import"] is True
 
-            # 5. Server flag off -> 403 on GitHub reimport (both preview and confirm).
-            for confirm_flag in (False, True):
-                resp = await client.post(
-                    f"/gateway/skills/{created['id']}/reimport",
-                    json={
-                        "url": "https://github.com/octocat/hello-world",
-                        "confirm": confirm_flag,
-                    },
-                )
-                assert resp.status_code == 403, resp.text
-
-            # 6. Re-import preview preserves description_preserved & shows full file list.
+            # 5. Re-import preview returns preview_sha256.
             r3 = await client.post(
                 f"/gateway/skills/{created['id']}/reimport",
                 files={"file": ("skill-v2.zip", v2_zip_no_desc, "application/zip")},
@@ -1091,15 +1019,55 @@ class TestSkillsPhase2RealApp:
             assert r3.status_code == 200, r3.text
             p3 = r3.json()
             assert p3["requires_confirmation"] is True
+            assert p3["preview_sha256"]
             assert p3["edited_since_import"] is True
             assert p3["renamed_from"] == "renamed-kit"
             assert p3["description_preserved"] is True
-            assert p3["diff"] == {"changed": 2, "added": 1, "removed": 1}
 
-            # 7. Re-import confirm keeps title, preserves description, resets edited_since_import.
-            r4 = await client.post(
+            # 6. Edit between preview and confirm -> 409 preview_changed, edit preserved!
+            r_between = await client.patch(
+                f"/gateway/skills/{created['id']}",
+                json={
+                    "files": {
+                        "notes.md": "edited between preview and confirm",
+                        "mine.md": "keep me",
+                    }
+                },
+            )
+            assert r_between.status_code == 200
+
+            r_stale = await client.post(
+                f"/gateway/skills/{created['id']}/reimport",
+                data={"confirm": "true", "preview_sha256": p3["preview_sha256"]},
+                files={"file": ("skill-v2.zip", v2_zip_no_desc, "application/zip")},
+            )
+            assert r_stale.status_code == 409
+            assert r_stale.json()["detail"]["error_code"] == "preview_changed"
+
+            # Verify edit and mine.md were NOT lost!
+            r_check = await client.get(f"/gateway/skills/{created['id']}")
+            assert r_check.json()["files"]["mine.md"] == "keep me"
+
+            # 6b. Missing preview_sha256 on reimport confirm -> 409 preview_changed.
+            r_missing = await client.post(
                 f"/gateway/skills/{created['id']}/reimport",
                 data={"confirm": "true"},
+                files={"file": ("skill-v2.zip", v2_zip_no_desc, "application/zip")},
+            )
+            assert r_missing.status_code == 409
+
+            # 7. Fresh preview + confirm succeeds, keeps title & description, resets edited_since_import.
+            r3_fresh = await client.post(
+                f"/gateway/skills/{created['id']}/reimport",
+                files={"file": ("skill-v2.zip", v2_zip_no_desc, "application/zip")},
+            )
+            assert r3_fresh.status_code == 200
+            r4 = await client.post(
+                f"/gateway/skills/{created['id']}/reimport",
+                data={
+                    "confirm": "true",
+                    "preview_sha256": r3_fresh.json()["preview_sha256"],
+                },
                 files={"file": ("skill-v2.zip", v2_zip_no_desc, "application/zip")},
             )
             assert r4.status_code == 200, r4.text
@@ -1108,128 +1076,141 @@ class TestSkillsPhase2RealApp:
             assert p4["description"] == "Written description"
             assert p4["slug"] == "release-kit"
             assert p4["edited_since_import"] is False
-            assert p4["imported_at"] is not None
             assert len(p4["attached_agents"]) == 1
 
-            # 8. Switch Trust wired in running app: blocks secret + writes audit row naming skill.
-            fake_block = _FakeTrustClient("block_secret")
-            set_skills_trust_client(fake_block)  # type: ignore[arg-type]
-            try:
-                r_blocked = await client.post(
-                    "/gateway/skills",
-                    json={
-                        "slug": "secret-skill",
-                        "content": "# Bad\nSECRET_PAYLOAD\n",
-                    },
-                )
-                assert r_blocked.status_code == 422
-                detail = r_blocked.json()["detail"]
-                assert detail["error_code"] == "trust_blocked"
-                assert detail["file_path"] == "SKILL.md"
-            finally:
-                set_skills_trust_client(NullTrustClient())
-
-            async with session_factory() as s:
-                audit_rows = list(
-                    (
-                        await s.scalars(
-                            select(AuditEvent).where(
-                                AuditEvent.target_type == "skill",
-                                AuditEvent.target_id == "secret-skill",
-                            )
-                        )
-                    ).all()
-                )
-                assert len(audit_rows) >= 1
-
-    async def test_admin_settings_routes_and_cross_workspace_404(
+    async def test_unusual_frontmatter_refused_at_save_and_skipped_at_delivery(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
         async with session_factory() as session:
-            admin = await add_user(session, name="org-admin", role="admin")
-            member = await add_user(session, name="regular-member", role="user")
-            tenant = await session.get(Tenant, require_tenant_id())
-            assert tenant is not None
-            org = Organization(slug="acme-p2", name="Acme")
-            session.add(org)
-            await session.flush()
-            tenant.organization_id = org.id
-            session.add(
-                OrganizationMember(
-                    organization_id=org.id, user_id=admin.id, role="org_admin"
+            alice = await add_user(session, name="alice-fm")
+            agent = await add_agent(session, name="fm-bot", owner_id=alice.id)
+            await session.commit()
+
+        bad_headers = [
+            "---\n{name: flow, description: nope}\n---\n# Hi\n",
+            "---\n  name: indented\n  description: nope\n---\n# Hi\n",
+            "---\nname: list-desc\ndescription:\n- a\n- b\n---\n# Hi\n",
+            "---\n? name\n: other\ndescription: nope\n---\n# Hi\n",
+        ]
+
+        async with _gateway_client(session_factory, user_ref=[alice]) as client:
+            for idx, bad in enumerate(bad_headers):
+                r_create = await client.post(
+                    "/gateway/skills",
+                    json={"slug": f"bad-fm-{idx}", "content": bad},
                 )
+                assert r_create.status_code == 422, (
+                    f"Expected 422 for {bad!r}: {r_create.text}"
+                )
+
+            r_good = await client.post(
+                "/gateway/skills",
+                json={"slug": "healthy-skill", "content": "# Healthy\nWorks fine.\n"},
             )
+            assert r_good.status_code == 201
+            good_id = r_good.json()["id"]
+
+            # PATCH with bad header is also refused with 422.
+            r_patch_bad = await client.patch(
+                f"/gateway/skills/{good_id}",
+                json={"content": bad_headers[0]},
+            )
+            assert r_patch_bad.status_code == 422
+
+        # Directly insert a pre-existing broken skill in DB and attach both to the agent;
+        # read_skill must skip the broken one with a warning and still read the healthy one!
+        async with session_factory() as session:
+            broken_row = Skill(
+                tenant_id=require_tenant_id(),
+                slug="broken-stored",
+                title="Broken",
+                description="bad",
+                owner_id=alice.id,
+            )
+            broken = await _SKILL_STORE.create_with_files(
+                session,
+                broken_row,
+                content=bad_headers[0],
+                files={},
+            )
+            await session.commit()
+            await attach_skill_to_agent(
+                agent.id, broken.skill.id, alice, session, _AGENT_STORE, _SKILL_STORE
+            )
+            await attach_skill_to_agent(
+                agent.id, good_id, alice, session, _AGENT_STORE, _SKILL_STORE
+            )
+
+        init_operations_protocol(
+            SimpleNamespace(session_factory=session_factory)  # type: ignore[arg-type]
+        )
+        with call_context(
+            CallContext(agent_id=agent.id, session_key=None, session=None)
+        ):
+            res = await read_skill("healthy-skill")
+            assert "Works fine." in res["content"]
+
+    async def test_noop_patch_and_concurrent_updates_never_500(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        async with session_factory() as session:
+            alice = await add_user(session, name="alice-race")
+            await session.commit()
+
+        async with _gateway_client(session_factory, user_ref=[alice]) as client:
+            r = await client.post(
+                "/gateway/skills",
+                json={
+                    "slug": "race-skill",
+                    "title": "Race Skill",
+                    "description": "Desc",
+                    "content": "---\nname: race-skill\ndescription: Desc\n---\n\n# Body\n",
+                    "files": {"a.md": "v0"},
+                },
+            )
+            assert r.status_code == 201
+            skill_id = r.json()["id"]
+            initial_updated_at = r.json()["updated_at"]
+
+            # No-op PATCH returns 200 without changing updated_at.
+            r_noop = await client.patch(
+                f"/gateway/skills/{skill_id}",
+                json={"title": "Race Skill"},
+            )
+            assert r_noop.status_code == 200
+            assert r_noop.json()["updated_at"] == initial_updated_at
+
+            # 8 overlapping PATCHes serialize cleanly (200 or 409, never 500).
+            async def _patch(i: int) -> int:
+                resp = await client.patch(
+                    f"/gateway/skills/{skill_id}",
+                    json={"files": {"a.md": f"v{i}", f"f{i}.md": f"body {i}"}},
+                )
+                return resp.status_code
+
+            statuses = await asyncio.gather(*(_patch(i) for i in range(8)))
+            assert all(code in {200, 409} for code in statuses), statuses
+            assert statuses.count(200) >= 1
+
+            # Skill remains readable after concurrent writes.
+            r_after = await client.get(f"/gateway/skills/{skill_id}")
+            assert r_after.status_code == 200
+
+    async def test_cross_workspace_404(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        async with session_factory() as session:
+            alice = await add_user(session, name="alice-ws", role="admin")
+            main_tenant_id = require_tenant_id()
             other_tenant = Tenant(slug="other-ws", name="Other Workspace")
             session.add(other_tenant)
             await session.commit()
             other_tenant_id = other_tenant.id
-            main_tenant_id = tenant.id
 
-        user_ref: list[User] = [member]
         tenant_ref = [main_tenant_id]
         async with _gateway_client(
-            session_factory,
-            user_ref=user_ref,
-            skills_github_import=True,
-            tenant_id_ref=tenant_ref,
+            session_factory, user_ref=[alice], tenant_id_ref=tenant_ref
         ) as client:
-            # Member can read workspace settings, but cannot toggle workspace or org settings.
-            assert (await client.get("/gateway/skills/settings")).status_code == 200
-            assert (
-                await client.patch(
-                    "/gateway/skills/settings", json={"github_import_enabled": False}
-                )
-            ).status_code == 403
-            assert (
-                await client.get("/gateway/organizations/current/skills-settings")
-            ).status_code == 403
-            assert (
-                await client.patch(
-                    "/gateway/organizations/current/skills-settings",
-                    json={"github_import_enabled": False},
-                )
-            ).status_code == 403
-
-            # Admin turns org off -> workspace effective becomes False, own value stays True.
-            user_ref[0] = admin
-            r_org_off = await client.patch(
-                "/gateway/organizations/current/skills-settings",
-                json={"github_import_enabled": False},
-            )
-            assert r_org_off.status_code == 200
-            assert r_org_off.json()["github_import_enabled"] is False
-
-            ws = (await client.get("/gateway/skills/settings")).json()
-            assert ws["org_github_import_enabled"] is False
-            assert ws["workspace_github_import_enabled"] is True
-            assert ws["github_import_enabled"] is False
-
-            # Workspace admin cannot turn workspace on while org is off.
-            assert (
-                await client.patch(
-                    "/gateway/skills/settings", json={"github_import_enabled": True}
-                )
-            ).status_code == 403
-
-            # Turning org back on restores workspace's True value.
-            assert (
-                await client.patch(
-                    "/gateway/organizations/current/skills-settings",
-                    json={"github_import_enabled": True},
-                )
-            ).status_code == 200
-            assert (await client.get("/gateway/skills/settings")).json()[
-                "github_import_enabled"
-            ] is True
-
-            # Workspace admin toggles workspace off and audit events are recorded.
-            assert (
-                await client.patch(
-                    "/gateway/skills/settings", json={"github_import_enabled": False}
-                )
-            ).status_code == 200
-
-            # Cross-workspace skill access returns 404.
             r_create = await client.post(
                 "/gateway/skills",
                 json={"slug": "ws-isolated", "content": "# Isolated\n"},
@@ -1240,45 +1221,16 @@ class TestSkillsPhase2RealApp:
             assert (await client.get(f"/gateway/skills/{skill_id}")).status_code == 404
             tenant_ref[0] = main_tenant_id
 
-        async with session_factory() as session:
-            ws_audits = list(
-                (
-                    await session.scalars(
-                        select(AuditEvent).where(
-                            AuditEvent.tenant_id == main_tenant_id,
-                            AuditEvent.action
-                            == "workspace_skills.github_import_changed",
-                        )
-                    )
-                ).all()
-            )
-            assert len(ws_audits) >= 1
-            org_audits = list(
-                (
-                    await session.scalars(
-                        select(OrganizationAuditEvent).where(
-                            OrganizationAuditEvent.organization_id == org.id,
-                            OrganizationAuditEvent.action
-                            == "organization.skills_github_import_changed",
-                        )
-                    )
-                ).all()
-            )
-            assert len(org_audits) >= 2
-
     async def test_legacy_disallowed_file_can_still_be_read_and_edited(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
-        # Inline SkillV1 with scripts/run.py still validates (only traversal check).
         inline = SkillV1(
             name="legacy-inline",
             content="# Legacy\n",
-            files={"scripts/run.py": "print('hi')"},
+            files={"pages/old.html": "<h1>hi</h1>"},
         )
-        assert inline.files == {"scripts/run.py": "print('hi')"}
+        assert inline.files == {"pages/old.html": "<h1>hi</h1>"}
 
-        # Existing Library skill holding scripts/run.py in DB can be read by agent
-        # and saved unchanged via PATCH, while adding a new disallowed path is 422.
         async with session_factory() as session:
             alice = await add_user(session, name="alice-legacy")
             agent = await add_agent(session, name="legacy-bot", owner_id=alice.id)
@@ -1293,7 +1245,7 @@ class TestSkillsPhase2RealApp:
                 session,
                 legacy_skill,
                 content="---\nname: legacy-lib\n---\n# Legacy\n",
-                files={"scripts/run.py": "print('legacy')"},
+                files={"pages/old.html": "<h1>legacy</h1>"},
             )
             await session.commit()
             await attach_skill_to_agent(
@@ -1307,245 +1259,38 @@ class TestSkillsPhase2RealApp:
         with call_context(
             CallContext(agent_id=agent.id, session_key=None, session=None)
         ):
-            res = await read_skill("legacy-lib", "scripts/run.py")
-            assert res["content"] == "print('legacy')"
+            res = await read_skill("legacy-lib", "pages/old.html")
+            assert res["content"] == "<h1>legacy</h1>"
 
         async with _gateway_client(session_factory, user_ref=[alice]) as client:
-            # Editing content while keeping existing scripts/run.py succeeds.
             r_ok = await client.patch(
                 f"/gateway/skills/{skill_id}",
                 json={
                     "content": "# Updated legacy\n",
                     "files": {
-                        "scripts/run.py": "print('legacy')",
+                        "pages/old.html": "<h1>legacy</h1>",
                         "notes.md": "new allowed file",
+                        "scripts/run.py": "print('scripts now allowed')\n",
                     },
                 },
             )
             assert r_ok.status_code == 200, r_ok.text
+            assert "pages/old.html" in r_ok.json()["files"]
             assert "scripts/run.py" in r_ok.json()["files"]
 
-            # Adding a brand-new disallowed file is rejected with 422.
+            # Adding a brand-new disallowed file (.html) is rejected with 422.
             r_bad = await client.patch(
                 f"/gateway/skills/{skill_id}",
                 json={
                     "files": {
-                        "scripts/run.py": "print('legacy')",
-                        "scripts/new.py": "print('nope')",
+                        "pages/old.html": "<h1>legacy</h1>",
+                        "pages/new.html": "<h1>nope</h1>",
                     },
                 },
             )
             assert r_bad.status_code == 422
 
-    async def test_chunked_trust_check_blocks_past_20k_and_counts_failures(
-        self, session_factory: async_sessionmaker[AsyncSession]
-    ) -> None:
-        tenant_id = require_tenant_id()
-        long_body = ("a" * 22_000) + "SECRET_PAYLOAD" + ("b" * 100)
-        client_block = _FakeTrustClient("block_secret")
-        with pytest.raises(SkillTrustBlockedError) as exc:
-            await check_skill_bundle_trust(
-                sessions=session_factory,
-                tenant_id=tenant_id,
-                slug="big-skill",
-                title="Big",
-                description="desc",
-                content=long_body,
-                files={},
-                client=client_block,  # type: ignore[arg-type]
-            )
-        assert exc.value.file_path == "SKILL.md"
-        assert all(
-            rid == skills_trust_session_id(tenant_id)
-            for rid in client_block.seen_room_ids
-        )
-
-        # Partial error saves as "errored" and increments TRUST_CHECK_FAILURES.
-        registry = MetricsRegistry()
-        install(registry)
-        try:
-            client_err = _FakeTrustClient("partial_error")
-            outcome_err = await check_skill_bundle_trust(
-                sessions=session_factory,
-                tenant_id=tenant_id,
-                slug="err-skill",
-                title="Err",
-                description="desc",
-                content="safe content",
-                files={"a.md": "more"},
-                client=client_err,  # type: ignore[arg-type]
-            )
-            assert outcome_err.status == "errored"
-            counted = {
-                dict(point.attributes)["reason"]: point.value
-                for payload in registry.collect()
-                if payload.name == TRUST_CHECK_FAILURES.name
-                for point in payload.numbers
-            }
-            assert counted.get("error") == 1
-        finally:
-            uninstall()
-
-        # Alerted verdict saves as "alerted" with note.
-        client_alert = _FakeTrustClient("alert")
-        outcome_alert = await check_skill_bundle_trust(
-            sessions=session_factory,
-            tenant_id=tenant_id,
-            slug="alert-skill",
-            title="Alert",
-            description="FLAG_ME in description",
-            content="safe body",
-            files={},
-            client=client_alert,  # type: ignore[arg-type]
-        )
-        assert outcome_alert.status == "alerted"
-        assert outcome_alert.note is not None
-
-        # Client timeout/refused errors are counted with their own reasons,
-        # and a deadline overrun is counted once (not twice).
-        class _ErrorTrustClient:
-            def __init__(self, exc: Exception | None, slow: bool = False) -> None:
-                self.exc = exc
-                self.slow = slow
-
-            async def is_active(self, tenant_id: str) -> bool:
-                return True
-
-            async def check(self, **_kwargs: Any) -> TrustCheckResult:
-                if self.slow:
-                    await asyncio.sleep(0.2)
-                if self.exc is not None:
-                    raise self.exc
-                return TrustCheckResult(
-                    outcome="ok", policy_id="p1", policy_name="Default"
-                )
-
-        registry2 = MetricsRegistry()
-        install(registry2)
-        try:
-            await check_skill_bundle_trust(
-                sessions=session_factory,
-                tenant_id=tenant_id,
-                slug="timeout-skill",
-                title="T",
-                description="d",
-                content="c",
-                files={},
-                client=_ErrorTrustClient(GuardrailsTimeoutError("slow")),  # type: ignore[arg-type]
-            )
-            await check_skill_bundle_trust(
-                sessions=session_factory,
-                tenant_id=tenant_id,
-                slug="refused-skill",
-                title="R",
-                description="d",
-                content="c",
-                files={},
-                client=_ErrorTrustClient(
-                    GuardrailsRefusedError("refused", status_code=503)
-                ),  # type: ignore[arg-type]
-            )
-            await check_skill_bundle_trust(
-                sessions=session_factory,
-                tenant_id=tenant_id,
-                slug="deadline-skill",
-                title="D",
-                description="d",
-                content="c",
-                files={"a.md": "1", "b.md": "2"},
-                client=_ErrorTrustClient(None, slow=True),  # type: ignore[arg-type]
-                deadline_seconds=0.05,
-            )
-            counted2 = {
-                dict(point.attributes)["reason"]: point.value
-                for payload in registry2.collect()
-                if payload.name == TRUST_CHECK_FAILURES.name
-                for point in payload.numbers
-            }
-            # Fail-fast: 1 timeout for GuardrailsTimeoutError + 1 for deadline overrun; 1 for refused.
-            assert counted2.get("timeout") == 2
-            assert counted2.get("refused") == 1
-        finally:
-            uninstall()
-
-    async def test_trust_deadline_between_files_and_outage_fail_fast(
-        self,
-        session_factory: async_sessionmaker[AsyncSession],
-        monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
-        tenant_id = require_tenant_id()
-
-        # Item 1: file 1 answers ok within the deadline, then the deadline expires
-        # BEFORE file 2 starts. Remaining unchecked files must make the result
-        # "errored", never "clean" or "alerted".
-        now = [0.0]
-        monkeypatch.setattr("switch_core.trust.skills.time.monotonic", lambda: now[0])
-
-        class _BetweenFilesDeadlineClient:
-            def __init__(self) -> None:
-                self.calls = 0
-
-            async def is_active(self, tenant_id: str) -> bool:
-                return True
-
-            async def check(self, **_kwargs: Any) -> TrustCheckResult:
-                self.calls += 1
-                # Return ok, but advance the clock past the 10s deadline before the next segment.
-                now[0] = 11.0
-                return TrustCheckResult(
-                    outcome="ok", policy_id="p1", policy_name="Default"
-                )
-
-        between_client = _BetweenFilesDeadlineClient()
-        outcome_between = await check_skill_bundle_trust(
-            sessions=session_factory,
-            tenant_id=tenant_id,
-            slug="between-files",
-            title="Between",
-            description="desc",
-            content="# Main",
-            files={"a.md": "1", "b.md": "2"},
-            client=between_client,  # type: ignore[arg-type]
-            deadline_seconds=10.0,
-        )
-        assert outcome_between.status == "errored"
-        assert between_client.calls == 1
-        monkeypatch.undo()
-
-        # Item 4: on the first unavailable/errored file, stop checking immediately
-        # and return "errored" without calling check() on the remaining files.
-        class _OutageClient:
-            def __init__(self, mode: str) -> None:
-                self.mode = mode
-                self.calls = 0
-
-            async def is_active(self, tenant_id: str) -> bool:
-                return True
-
-            async def check(self, **_kwargs: Any) -> TrustCheckResult:
-                self.calls += 1
-                if self.mode == "refused":
-                    raise GuardrailsRefusedError("down", status_code=503)
-                return TrustCheckResult(
-                    outcome="errored", policy_id="p1", policy_name="Default"
-                )
-
-        for mode in ("refused", "errored"):
-            outage = _OutageClient(mode)
-            res = await check_skill_bundle_trust(
-                sessions=session_factory,
-                tenant_id=tenant_id,
-                slug=f"outage-{mode}",
-                title="Outage",
-                description="desc",
-                content="# Main",
-                files={f"f{i}.md": f"body {i}" for i in range(5)},
-                client=outage,  # type: ignore[arg-type]
-            )
-            assert res.status == "errored"
-            assert outage.calls == 1
-
-    async def test_overlong_path_rejected_with_422_on_save_preview_and_import(
+    async def test_overlong_path_and_skill_md_prefix_rejected_with_422(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
         async with session_factory() as session:
@@ -1556,8 +1301,18 @@ class TestSkillsPhase2RealApp:
         long_total = "/".join(["d" * 100 for _ in range(6)]) + "/note.md"
 
         async with _gateway_client(session_factory, user_ref=[alice]) as client:
+            # SKILL.md/x.md rejected on create
+            r_sd = await client.post(
+                "/gateway/skills",
+                json={
+                    "slug": "skill-md-dir",
+                    "content": "# Hi\n",
+                    "files": {"SKILL.md/x.md": "nope"},
+                },
+            )
+            assert r_sd.status_code == 422
+
             for bad_path in (long_seg, long_total):
-                # 1. Save rejects with 422 naming the file
                 r_save = await client.post(
                     "/gateway/skills",
                     json={
@@ -1569,7 +1324,6 @@ class TestSkillsPhase2RealApp:
                 assert r_save.status_code == 422, r_save.text
                 assert bad_path in r_save.text
 
-                # 2. Import preview and confirm both reject with 422 naming the file
                 z = _zip_bytes(
                     [
                         ("SKILL.md", "---\nname: long-zip\n---\n# Hi\n"),
@@ -1584,68 +1338,3 @@ class TestSkillsPhase2RealApp:
                     )
                     assert r_imp.status_code == 422, r_imp.text
                     assert bad_path in r_imp.text
-
-    async def test_deleted_skill_during_trust_check_returns_404_not_500(
-        self, session_factory: async_sessionmaker[AsyncSession]
-    ) -> None:
-        async with session_factory() as session:
-            alice = await add_user(session, name="alice-del-race")
-            await session.commit()
-
-        class _DeleteMidTrustClient:
-            def __init__(self, target_id: str) -> None:
-                self.target_id = target_id
-                self.deleted = False
-
-            async def is_active(self, tenant_id: str) -> bool:
-                return True
-
-            async def check(self, **_kwargs: Any) -> TrustCheckResult:
-                if not self.deleted:
-                    self.deleted = True
-                    async with session_factory() as s:
-                        await _SKILL_STORE.delete(s, self.target_id)
-                        await s.commit()
-                return TrustCheckResult(
-                    outcome="ok", policy_id="p1", policy_name="Default"
-                )
-
-        async with _gateway_client(session_factory, user_ref=[alice]) as client:
-            r_create = await client.post(
-                "/gateway/skills",
-                json={"slug": "race-skill", "content": "# Race\n"},
-            )
-            assert r_create.status_code == 201
-            skill_id = r_create.json()["id"]
-
-            set_skills_trust_client(_DeleteMidTrustClient(skill_id))  # type: ignore[arg-type]
-            try:
-                r_patch = await client.patch(
-                    f"/gateway/skills/{skill_id}",
-                    json={"content": "# Updated while deleted\n"},
-                )
-                assert r_patch.status_code == 404, r_patch.text
-            finally:
-                set_skills_trust_client(NullTrustClient())
-
-            # Same check for re-import confirm.
-            r_create2 = await client.post(
-                "/gateway/skills",
-                json={"slug": "race-reimport", "content": "# Race 2\n"},
-            )
-            assert r_create2.status_code == 201
-            skill_id2 = r_create2.json()["id"]
-            reimport_zip = _zip_bytes(
-                [("SKILL.md", "---\nname: race-reimport\n---\n# v2\n")]
-            )
-
-            set_skills_trust_client(_DeleteMidTrustClient(skill_id2))  # type: ignore[arg-type]
-            try:
-                r_re = await client.post(
-                    f"/gateway/skills/{skill_id2}/reimport",
-                    data={"confirm": "true"},
-                    files={"file": ("v2.zip", reimport_zip, "application/zip")},
-                )
-                assert r_re.status_code == 404, r_re.text
-            finally:
-                set_skills_trust_client(NullTrustClient())

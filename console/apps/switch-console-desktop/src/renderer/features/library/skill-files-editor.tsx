@@ -370,34 +370,23 @@ export function SkillFilesEditor({
             return (
               <div key={row.id} className="group flex flex-col">
                 <div className="flex items-center gap-2 px-3 py-2 text-xs">
-                  <button
-                    type="button"
-                    disabled={row.removed}
-                    aria-expanded={isOpen}
-                    aria-label={
-                      isOpen ? `Collapse ${row.path || 'file'}` : `Open ${row.path || 'file'}`
-                    }
-                    className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
-                    onClick={() => {
-                      if (!isRenaming && !row.removed) toggleOpen(row.id);
-                    }}
-                  >
-                    {isOpen ? (
-                      <ChevronDown className="size-3.5 shrink-0 text-foreground-muted" />
-                    ) : (
-                      <ChevronRight className="size-3.5 shrink-0 text-foreground-muted" />
-                    )}
-                    {isRenaming ? (
+                  {isRenaming ? (
+                    <div className="flex min-w-0 flex-1 items-center gap-1.5">
+                      {isOpen ? (
+                        <ChevronDown className="size-3.5 shrink-0 text-foreground-muted" />
+                      ) : (
+                        <ChevronRight className="size-3.5 shrink-0 text-foreground-muted" />
+                      )}
                       <input
                         type="text"
                         autoFocus
                         disabled={disabled}
                         value={renameDraft}
+                        aria-label="File path"
                         placeholder="references/notes.md"
                         className={`w-full max-w-xs rounded border bg-background px-2 py-0.5 font-mono text-xs text-foreground ${
                           pathErr ? 'border-destructive' : 'border-input'
                         }`}
-                        onClick={(e) => e.stopPropagation()}
                         onChange={(e) => {
                           setRenameDraft(e.target.value);
                         }}
@@ -413,7 +402,25 @@ export function SkillFilesEditor({
                         }}
                         onBlur={() => commitRename(row, renameDraft)}
                       />
-                    ) : (
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={row.removed}
+                      aria-expanded={isOpen}
+                      aria-label={
+                        isOpen ? `Collapse ${row.path || 'file'}` : `Open ${row.path || 'file'}`
+                      }
+                      className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
+                      onClick={() => {
+                        if (!row.removed) toggleOpen(row.id);
+                      }}
+                    >
+                      {isOpen ? (
+                        <ChevronDown className="size-3.5 shrink-0 text-foreground-muted" />
+                      ) : (
+                        <ChevronRight className="size-3.5 shrink-0 text-foreground-muted" />
+                      )}
                       <span
                         className={`truncate font-mono ${
                           row.removed ? 'text-muted-foreground line-through' : 'text-foreground'
@@ -421,8 +428,8 @@ export function SkillFilesEditor({
                       >
                         {row.path || '(unnamed file)'}
                       </span>
-                    )}
-                  </button>
+                    </button>
+                  )}
 
                   {row.removed ? (
                     <div className="flex items-center gap-2">
