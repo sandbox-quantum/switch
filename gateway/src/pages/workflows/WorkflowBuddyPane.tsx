@@ -91,6 +91,16 @@ function buildBuddyPrompt(workflow: WorkflowDetailView, userText: string): strin
   return lines.join("\n\n");
 }
 
+function buildGrillMePrompt(workflow: WorkflowDetailView): string {
+  return [
+    `Grill me on workflow "${workflow.title}" (workflow_id: ${workflow.id}) until our requirements, rules, triggers, and guardrails are completely sharp:`,
+    `1. First call workflow_get to inspect the current rooms, agents, triggers, connector access, and instructions. Skip anything that is already clearly decided.`,
+    `2. Interview me relentlessly—one focused topic at a time (at most 2–3 concise questions per turn)—walking down the real decision branches: trigger & noise control, agent roles & handoffs, connector Read/Write/Destructive limits, human approval gates, failure/escalation paths, and what agents must never do.`,
+    `3. For every question, give your concrete recommended default option so I can confirm quickly.`,
+    `4. As soon as I confirm decisions, apply them straight to the live board using workflow_update_spec, then continue to the next unresolved branch until the workflow is ready to rehearse in Sandbox.`,
+  ].join("\n");
+}
+
 function buildSelfCheckPrompt(workflow: WorkflowDetailView): string {
   const firstRoom = workflow.spec.rooms[0];
   const scenarios = workflow.spec.verification_scenarios ?? [];
@@ -131,7 +141,6 @@ export function WorkflowBuddyPane({
     () => workflow.spec.buddy_room_id ?? readStoredBuddyRoomId(workflow.id),
   );
   const [threadMenuOpen, setThreadMenuOpen] = useState(false);
-  const [actionsMenuOpen, setActionsMenuOpen] = useState(false);
   const [startingChat, setStartingChat] = useState(false);
   const [chatError, setChatError] = useState<string | null>(null);
   const [draftInput, setDraftInput] = useState("");
@@ -145,7 +154,6 @@ export function WorkflowBuddyPane({
 
   const autoStartedForRef = useRef<string | null>(null);
   const threadMenuRef = useRef<HTMLDivElement>(null);
-  const actionsMenuRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (!web) return;
@@ -268,16 +276,58 @@ export function WorkflowBuddyPane({
   const buddyThreads =
     web && buddyAgent ? web.chats.chatsOfAgent(buddyAgent.id).slice(0, 12) : [];
 
-  useEffect(() => {
-    if (!actionsMenuOpen) return;
-    const onDown = (e: MouseEvent) => {
-      if (actionsMenuRef.current && !actionsMenuRef.current.contains(e.target as Node)) {
-        setActionsMenuOpen(false);
-      }
-    };
-    document.addEventListener("mousedown", onDown);
-    return () => document.removeEventListener("mousedown", onDown);
-  }, [actionsMenuOpen]);
+  const sandboxReady = workflow.rooms.some((r) => r.is_sandbox && (r.agent_count ?? 0) > 0);
+
+  const quickActionsBar = (
+    <div
+      role="group"
+      aria-label="Workflow quick actions"
+      style={{
+        display: "flex",
+        flexWrap: "wrap",
+        alignItems: "center",
+        gap: 6,
+        padding: "6px 14px 2px",
+      }}
+    >
+      <button
+        type="button"
+        disabled={startingChat}
+        onClick={() => void sendToRealBuddy(buildGrillMePrompt(workflow))}
+        title="Interview me on edge cases, triggers, connector limits, and guardrails"
+        style={{
+          ...chipBtnStyle,
+          ...(!sandboxReady
+            ? {
+                borderColor: "var(--sw-foreground)",
+                background: "var(--sw-muted)",
+                fontWeight: 600,
+              }
+            : null),
+        }}
+      >
+        <Sparkles size={11} aria-hidden /> Grill me
+      </button>
+      <button
+        type="button"
+        disabled={startingChat}
+        onClick={() => void sendToRealBuddy(buildSelfCheckPrompt(workflow))}
+        title="Run a realistic Sandbox test and refine the board"
+        style={{
+          ...chipBtnStyle,
+          ...(sandboxReady
+            ? {
+                borderColor: "var(--sw-foreground)",
+                background: "var(--sw-muted)",
+                fontWeight: 600,
+              }
+            : null),
+        }}
+      >
+        <FlaskConical size={11} aria-hidden /> Test &amp; auto-refine
+      </button>
+    </div>
+  );
 
   const header = (
     <div
@@ -323,108 +373,6 @@ export function WorkflowBuddyPane({
         )}
       </div>
       <div style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
-        {liveMode && buddyRoomId && (
-          <div ref={actionsMenuRef} style={{ position: "relative" }}>
-            <button
-              type="button"
-              disabled={startingChat}
-              aria-label="Quick Switch Buddy actions"
-              aria-expanded={actionsMenuOpen}
-              onClick={() => setActionsMenuOpen((prev) => !prev)}
-              title="Run Self-Check or clarify requirements"
-              style={{
-                height: 25,
-                padding: "0 8px",
-                borderRadius: 999,
-                border: "1px solid var(--sw-border)",
-                background: actionsMenuOpen ? "var(--sw-muted)" : "var(--sw-card)",
-                color: "var(--sw-foreground)",
-                fontSize: 11,
-                fontWeight: 500,
-                display: "inline-flex",
-                alignItems: "center",
-                gap: 4,
-                cursor: "pointer",
-              }}
-            >
-              <Sparkles size={11} aria-hidden /> Actions
-            </button>
-            {actionsMenuOpen && (
-              <div
-                role="menu"
-                aria-label="Switch Buddy quick actions"
-                style={{
-                  position: "absolute",
-                  top: 30,
-                  right: 0,
-                  width: 245,
-                  padding: 5,
-                  borderRadius: 12,
-                  border: "1px solid var(--sw-border)",
-                  background: "var(--sw-popover, var(--sw-card))",
-                  boxShadow: "0 16px 36px rgba(27, 24, 23, 0.16)",
-                  zIndex: 70,
-                  display: "flex",
-                  flexDirection: "column",
-                  gap: 2,
-                }}
-              >
-                <button
-                  type="button"
-                  role="menuitem"
-                  disabled={startingChat}
-                  onClick={() => {
-                    setActionsMenuOpen(false);
-                    void sendToRealBuddy(buildSelfCheckPrompt(workflow));
-                  }}
-                  style={{
-                    border: "none",
-                    borderRadius: 8,
-                    padding: "7px 9px",
-                    background: "transparent",
-                    color: "var(--sw-foreground)",
-                    fontSize: 12,
-                    fontWeight: 500,
-                    cursor: "pointer",
-                    display: "flex",
-                    alignItems: "center",
-                    gap: 7,
-                    textAlign: "left",
-                  }}
-                >
-                  <FlaskConical size={12} aria-hidden /> Run Self-Check &amp; Auto-Refine
-                </button>
-                <button
-                  type="button"
-                  role="menuitem"
-                  disabled={startingChat}
-                  onClick={() => {
-                    setActionsMenuOpen(false);
-                    void sendToRealBuddy(
-                      "Inspect this workflow with workflow_get and grill me with concise questions until my rules, triggers, and guardrails are completely clear.",
-                    );
-                  }}
-                  style={{
-                    border: "none",
-                    borderRadius: 8,
-                    padding: "7px 9px",
-                    background: "transparent",
-                    color: "var(--sw-foreground)",
-                    fontSize: 12,
-                    fontWeight: 500,
-                    cursor: "pointer",
-                    display: "flex",
-                    alignItems: "center",
-                    gap: 7,
-                    textAlign: "left",
-                  }}
-                >
-                  <Sparkles size={12} aria-hidden /> Clarify requirements
-                </button>
-              </div>
-            )}
-          </div>
-        )}
         {liveMode && (
           <div ref={threadMenuRef} style={{ position: "relative" }}>
             <button
@@ -631,7 +579,12 @@ export function WorkflowBuddyPane({
 
         {buddyRoomId ? (
           <div className={`${SHARED_UI_CLASS} flex min-h-0 flex-1 flex-col overflow-hidden`}>
-            <ChatPanel key={buddyRoomId} serverId={WEB_SERVER_ID} roomId={buddyRoomId} />
+            <ChatPanel
+              key={buddyRoomId}
+              serverId={WEB_SERVER_ID}
+              roomId={buddyRoomId}
+              beforeComposer={quickActionsBar}
+            />
           </div>
         ) : (
           <div
@@ -664,22 +617,23 @@ export function WorkflowBuddyPane({
               <button
                 type="button"
                 disabled={startingChat}
-                onClick={() => void sendToRealBuddy(buildSelfCheckPrompt(workflow))}
-                style={chipBtnStyle}
+                onClick={() => void sendToRealBuddy(buildGrillMePrompt(workflow))}
+                style={{
+                  ...chipBtnStyle,
+                  borderColor: "var(--sw-foreground)",
+                  background: "var(--sw-muted)",
+                  fontWeight: 600,
+                }}
               >
-                <FlaskConical size={11} aria-hidden /> Self-Check &amp; Auto-Refine
+                <Sparkles size={11} aria-hidden /> Grill me
               </button>
               <button
                 type="button"
                 disabled={startingChat}
-                onClick={() =>
-                  void sendToRealBuddy(
-                    "Review this workflow and ask me concise clarifying questions until my rules, triggers, and connector scopes are sharp.",
-                  )
-                }
+                onClick={() => void sendToRealBuddy(buildSelfCheckPrompt(workflow))}
                 style={chipBtnStyle}
               >
-                <Sparkles size={11} aria-hidden /> Clarify requirements
+                <FlaskConical size={11} aria-hidden /> Test &amp; auto-refine
               </button>
               <button
                 type="button"

@@ -72,11 +72,14 @@ export const ChatPanel = observer(function ChatPanel({
   serverId,
   roomId,
   afterMessages,
+  beforeComposer,
 }: {
   serverId: string;
   roomId: string;
   /** Drawn under the conversation, as switch-buddy's setup cards. */
   afterMessages?: ReactNode;
+  /** Optional compact bar rendered directly above the composer (e.g. workflow quick actions). */
+  beforeComposer?: ReactNode;
 }) {
   const host = useChatHost();
   const chatsStore = host.chats;
@@ -312,6 +315,7 @@ export const ChatPanel = observer(function ChatPanel({
         <ReadWhileFollowing roomId={roomId} timeline={timeline} shown={shown} />
       </MessageScroller>
       <ActivityUnavailable serverId={serverId} activities={activities} />
+      {beforeComposer}
       <ChatComposer
         serverId={serverId}
         timeline={timeline}

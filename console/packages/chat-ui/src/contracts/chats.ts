@@ -178,7 +178,7 @@ export const chatMessageSchema = z.object({
   /** On the message a press became; null on everything else and from older servers. */
   uiPress: chatCardPressSchema.nullable().catch(null).default(null),
   /** Aggregated emoji reactions placed on this message (`m.reaction`); empty on older servers. */
-  reactions: z.array(chatReactionSchema).default([]),
+  reactions: z.array(chatReactionSchema).optional(),
 });
 export type ChatMessage = z.infer<typeof chatMessageSchema>;
 
