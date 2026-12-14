@@ -34,6 +34,30 @@ export interface ManagedSkill {
   files?: Record<string, string> | undefined;
 }
 
+/**
+ * The skills one session gets: the agent's own (its template's and the ones
+ * attached to it), then the skills of its service grants (GitHub's, say). A
+ * grant skill with the same name as one of the agent's is dropped, since
+ * attaching a skill is the owner's choice for this agent, and `onClash` is told
+ * the name (never the content).
+ */
+export function sessionSkills(
+  agentSkills: readonly ManagedSkill[],
+  serviceSkills: readonly ManagedSkill[],
+  onClash: (name: string) => void = (name) =>
+    console.warn(
+      `The agent has its own skill named ${JSON.stringify(name)}, so the skill of the service grant with that name is left out.`
+    )
+): ManagedSkill[] {
+  const names = new Set(agentSkills.map((skill) => skill.name));
+  const granted = serviceSkills.filter((skill) => {
+    if (!names.has(skill.name)) return true;
+    onClash(skill.name);
+    return false;
+  });
+  return [...agentSkills, ...granted];
+}
+
 /** Reject empty, absolute, backslash, parent-traversing, trailing-slash, colon, or `SKILL.md`-colliding paths. */
 export function isSafeSkillFilePath(relPath: string): boolean {
   if (

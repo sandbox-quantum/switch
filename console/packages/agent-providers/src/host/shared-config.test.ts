@@ -501,24 +501,42 @@ describe('the skills of the agent’s service grants', () => {
 
   afterEach(() => vi.unstubAllGlobals());
 
-  it('join the context, except for OpenCode, which loads them as files', async () => {
+  it('are written as skill files for Claude and Codex, not pasted into the context', async () => {
     const root = await mkdtemp(join(tmpdir(), 'shared-config-test-'));
+    const grants = { grants: [GITHUB_GRANT], unavailable: null };
     try {
       const claude = await prepareSharedConfig(
         root,
         await configFor(root, 'claude'),
         runtime,
-        { grants: [GITHUB_GRANT], unavailable: null },
+        grants,
         null,
         {},
         NO_REDACTIONS
       );
-      expect(claude.input.systemContext).toBe('Switch skill text\n\n# GitHub\n\nUse gh.');
+      expect(claude.input.systemContext).toBe('Switch skill text');
+      const [pluginDir] = claude.input.pluginDirs ?? [];
+      expect(await readFile(join(pluginDir!, 'skills', 'github', 'SKILL.md'), 'utf8')).toBe(
+        GITHUB_SKILL.content
+      );
+      const codex = await prepareSharedConfig(
+        root,
+        await codexHostConfig(root),
+        runtime,
+        grants,
+        null,
+        {},
+        NO_REDACTIONS
+      );
+      expect(codex.input.systemContext).toBe('Switch skill text');
+      expect(
+        await readFile(join(codex.input.env.CODEX_HOME!, 'skills', 'github', 'SKILL.md'), 'utf8')
+      ).toBe(GITHUB_SKILL.content);
       const opencode = await prepareSharedConfig(
         root,
         await configFor(root, 'opencode'),
         runtime,
-        { grants: [GITHUB_GRANT], unavailable: null },
+        grants,
         null,
         {},
         NO_REDACTIONS

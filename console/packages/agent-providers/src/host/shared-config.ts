@@ -14,6 +14,7 @@ import {
   managedSkillSchema,
   prepareClaudeSkillsPlugin,
   buildFallbackSkillsContext,
+  sessionSkills,
 } from './managed-skills';
 import { type HostedCredential, hostedCredentialSchema } from './provider-login';
 import { roomConnectionSchema } from './room-inbox';
@@ -206,6 +207,15 @@ export async function prepareSharedConfig(
   if (config.execution) {
     const execution = config.execution;
     const agentSkills = execution.skills ?? [];
+    const provider = config.start.provider;
+    // Claude and Codex load the skills of the agent's grants as files, beside
+    // its own (`sessionSkills`); OpenCode does the same through its adapter
+    // (`adapterFor`). Read from the grants rather than saved with the session,
+    // so a resume takes the grants as they are then.
+    const loadsSkillFiles = provider === 'claude' || provider === 'codex';
+    const skills = loadsSkillFiles
+      ? sessionSkills(agentSkills, grantedSkills(services.grants))
+      : agentSkills;
     if (execution.agentDefinition) {
       try {
         if (!(await stat(join(input.cwd, execution.agentDefinition.path))).isFile())
@@ -236,7 +246,7 @@ export async function prepareSharedConfig(
           ? managedCodexSandbox(input.runtimeMode)
           : null,
         sandboxNetwork: box !== undefined,
-        skills: agentSkills,
+        skills,
       });
       if (prepared.keyringLogin)
         codexKeyringLogin = {
@@ -248,23 +258,16 @@ export async function prepareSharedConfig(
     }
     let fallbackSkillsContext: string | null = null;
     if (config.start.provider === 'claude') {
-      const pluginDir = await prepareClaudeSkillsPlugin(
-        root,
-        config.session.sessionId,
-        agentSkills
-      );
+      const pluginDir = await prepareClaudeSkillsPlugin(root, config.session.sessionId, skills);
       if (pluginDir) pluginDirs = [pluginDir];
     } else if (config.start.provider !== 'codex' && config.start.provider !== 'opencode') {
       fallbackSkillsContext = buildFallbackSkillsContext(agentSkills);
     }
-    // The skills of the agent's grants join the context for every provider
-    // but OpenCode, which loads them as files (`adapterFor`), as it does the
-    // Switch skill. Added here rather than saved with the session, so a
-    // resume takes the grants as they are then.
+    // Providers that load no skill files take the grants' skills as context.
     input.systemContext = [
       execution.context,
       ...(fallbackSkillsContext ? [fallbackSkillsContext] : []),
-      ...(config.start.provider === 'opencode'
+      ...(loadsSkillFiles || provider === 'opencode'
         ? []
         : grantedSkills(services.grants).map(skillContext)),
       ...(services.unavailable ? [servicesUnavailableNotice(services.unavailable)] : []),

@@ -11,6 +11,7 @@ import {
   managedSkillSchema,
   parseSkillDescription,
   prepareClaudeSkillsPlugin,
+  sessionSkills,
   writeSkillBundle,
 } from './managed-skills';
 
@@ -232,6 +233,23 @@ describe('managed-skills', () => {
     expect(context).toContain('read_skill');
     expect(context).toContain('name: "switch-buddy-onboarding"');
     expect(buildFallbackSkillsContext([])).toBeNull();
+  });
+
+  it('adds grant skills after the agent’s own, leaving out a grant skill whose name the agent already has', () => {
+    const clashes: string[] = [];
+    const skills = sessionSkills(
+      [{ name: 'github', content: 'attached' }],
+      [
+        { name: 'github', content: 'granted' },
+        { name: 'linear', content: 'granted' },
+      ],
+      (name) => clashes.push(name)
+    );
+    expect(skills).toEqual([
+      { name: 'github', content: 'attached' },
+      { name: 'linear', content: 'granted' },
+    ]);
+    expect(clashes).toEqual(['github']);
   });
 
   it('accepts null, undefined, empty, or omitted files in managedSkillSchema', () => {
