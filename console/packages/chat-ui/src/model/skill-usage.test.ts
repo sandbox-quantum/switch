@@ -11,13 +11,16 @@ import {
 describe('skill-usage formatting', () => {
   const now = new Date(2026, 11, 14, 15, 30, 0); // 14 Dec 2026 15:30 local
 
-  it('compacts large counts', () => {
+  it('compacts large counts and avoids 1000k edge', () => {
     expect(formatCompactUsageCount(0)).toBe('0');
     expect(formatCompactUsageCount(14)).toBe('14');
     expect(formatCompactUsageCount(999)).toBe('999');
     expect(formatCompactUsageCount(1000)).toBe('1k');
     expect(formatCompactUsageCount(1240)).toBe('1.2k');
-    expect(formatCompactUsageCount(1_250_000)).toBe('1.3m');
+    expect(formatCompactUsageCount(999_949)).toBe('999.9k');
+    expect(formatCompactUsageCount(999_950)).toBe('1M');
+    expect(formatCompactUsageCount(999_999)).toBe('1M');
+    expect(formatCompactUsageCount(1_250_000)).toBe('1.3M');
   });
 
   it('formats relative dates for today, yesterday, and older dates', () => {
@@ -32,11 +35,12 @@ describe('skill-usage formatting', () => {
     expect(formatRelativeUsageTime(null, now)).toBeNull();
   });
 
-  it('formats card/detail usage summaries', () => {
+  it('formats card/detail usage summaries and hides missing fields', () => {
     const twoHoursAgo = new Date(now.getTime() - 2 * 60 * 60 * 1000).toISOString();
     const fiveDaysAgo = new Date(now.getTime() - 5 * 24 * 60 * 60 * 1000).toISOString();
     const todayMorning = new Date(2026, 11, 14, 11, 15, 0).toISOString();
 
+    expect(formatSkillUsageSummary({ count: null, createdAt: fiveDaysAgo, now })).toBeNull();
     expect(formatSkillUsageSummary({ count: 0, createdAt: twoHoursAgo, now })).toEqual({
       text: 'New',
       tone: 'muted',
@@ -49,17 +53,49 @@ describe('skill-usage formatting', () => {
       text: 'Used once in 30 days · last used today at 11:15',
       tone: 'default',
     });
-    expect(formatSkillUsageSummary({ count: 1200, lastUsedAt: todayMorning, now })).toEqual({
-      text: 'Used 1.2k times in 30 days · last used today at 11:15',
+    expect(
+      formatSkillUsageSummary({
+        count: 1200,
+        lastUsedAt: todayMorning,
+        now,
+        separator: 'comma',
+      })
+    ).toEqual({
+      text: 'Used 1.2k times in 30 days, last used today at 11:15',
       tone: 'default',
     });
   });
 
-  it('formats per-agent skill panel usage', () => {
+  it('formats per-agent skill panel usage, hides untracked/missing, and drops createdAt fallback', () => {
     const twoHoursAgo = new Date(now.getTime() - 2 * 60 * 60 * 1000).toISOString();
     const fiveDaysAgo = new Date(now.getTime() - 5 * 24 * 60 * 60 * 1000).toISOString();
     const yesterday = new Date(2026, 11, 13, 12, 0, 0).toISOString();
 
+    expect(
+      formatAgentSkillUsage({
+        count: 0,
+        agentName: 'codex-bot',
+        attachedAt: fiveDaysAgo,
+        usageTracked: false,
+        now,
+      })
+    ).toBeNull();
+    expect(
+      formatAgentSkillUsage({
+        count: null,
+        agentName: 'triage-bot',
+        attachedAt: fiveDaysAgo,
+        now,
+      })
+    ).toBeNull();
+    expect(
+      formatAgentSkillUsage({
+        count: 0,
+        agentName: 'triage-bot',
+        attachedAt: null,
+        now,
+      })
+    ).toBeNull();
     expect(
       formatAgentSkillUsage({
         count: 0,
@@ -111,18 +147,20 @@ describe('skill-usage formatting', () => {
     const fiveDaysAgo = new Date(now.getTime() - 5 * 24 * 60 * 60 * 1000).toISOString();
     const todayMorning = new Date(2026, 11, 14, 11, 15, 0).toISOString();
 
+    expect(formatSkillUsageTableCell({ count: null, createdAt: fiveDaysAgo, now })).toBeNull();
     expect(formatSkillUsageTableCell({ count: 14, lastUsedAt: todayMorning, now })).toEqual({
       text: '14 · last today',
       tone: 'default',
     });
     expect(formatSkillUsageTableCell({ count: 0, createdAt: fiveDaysAgo, now })).toEqual({
-      text: 'Never used',
+      text: 'Never used in 30 days',
       tone: 'amber',
     });
     expect(formatSkillUsageTableCell({ count: 0, createdAt: twoHoursAgo, now })).toEqual({
       text: 'New',
       tone: 'muted',
     });
+    expect(formatAttachedAgentUses(null)).toBeNull();
     expect(formatAttachedAgentUses(0)).toBe('0 uses');
     expect(formatAttachedAgentUses(1)).toBe('1 use');
     expect(formatAttachedAgentUses(14)).toBe('14 uses');

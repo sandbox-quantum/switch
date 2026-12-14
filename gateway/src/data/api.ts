@@ -3682,8 +3682,9 @@ export interface SkillAttachedAgent {
   name: string;
   display_name?: string | null;
   controller_supports_skills?: boolean | null;
-  usage_30d_count?: number;
+  agent_usage_30d_count?: number | null;
   last_used_at?: string | null;
+  usage_tracked?: boolean;
 }
 
 export interface SkillSummary {
@@ -3703,8 +3704,11 @@ export interface SkillSummary {
   saved_by_agent_id?: string | null;
   saved_by_agent_name?: string | null;
   template_id?: string | null;
-  usage_30d_count?: number;
+  usage_30d_count?: number | null;
   last_used_at?: string | null;
+  agent_usage_30d_count?: number | null;
+  agent_last_used_at?: string | null;
+  usage_tracked?: boolean | null;
   attached_at?: string | null;
   created_at: string;
   updated_at: string;

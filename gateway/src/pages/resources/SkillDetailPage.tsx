@@ -1,4 +1,4 @@
-import { ArrowLeft, RefreshCw, Trash2, TrendingUp } from "lucide-react";
+import { ArrowLeft, RefreshCw, Trash2 } from "lucide-react";
 import {
   Alert,
   Box,
@@ -283,30 +283,27 @@ export default function SkillDetailPage() {
               )}
             </>
           )}
+          {(() => {
+            const usage = formatSkillUsageSummary({
+              count: skill.usage_30d_count,
+              lastUsedAt: skill.last_used_at,
+              createdAt: skill.created_at,
+              separator: "comma",
+            });
+            if (!usage) return null;
+            return (
+              <>
+                {" · "}
+                <Box
+                  component="span"
+                  sx={{ color: usage.tone === "amber" ? "warning.main" : "inherit" }}
+                >
+                  {usage.text}
+                </Box>
+              </>
+            );
+          })()}
         </Typography>
-        {(() => {
-          const usage = formatSkillUsageSummary({
-            count: skill.usage_30d_count ?? 0,
-            lastUsedAt: skill.last_used_at,
-            createdAt: skill.created_at,
-          });
-          return (
-            <Stack
-              direction="row"
-              spacing={0.75}
-              sx={{
-                alignItems: "center",
-                mt: 0.5,
-                color: usage.tone === "amber" ? "warning.main" : "text.secondary",
-              }}
-            >
-              <TrendingUp size={14} />
-              <Typography variant="caption" sx={{ color: "inherit" }}>
-                {usage.text}
-              </Typography>
-            </Stack>
-          );
-        })()}
       </Box>
 
       {skill.trust_status === "alerted" && (
@@ -447,11 +444,17 @@ export default function SkillDetailPage() {
                 component={RouterLink}
                 to={agentPath(agent.id)}
                 clickable
-                label={
-                  agent.controller_supports_skills === false
-                    ? `${agent.display_name || agent.name} · ${formatAttachedAgentUses(agent.usage_30d_count ?? 0)} · not active yet`
-                    : `${agent.display_name || agent.name} · ${formatAttachedAgentUses(agent.usage_30d_count ?? 0)}`
-                }
+                label={(() => {
+                  const base = agent.display_name || agent.name;
+                  const uses =
+                    agent.usage_tracked !== false
+                      ? formatAttachedAgentUses(agent.agent_usage_30d_count)
+                      : null;
+                  const parts = [base];
+                  if (uses) parts.push(uses);
+                  if (agent.controller_supports_skills === false) parts.push("not active yet");
+                  return parts.join(" · ");
+                })()}
                 color={agent.controller_supports_skills === false ? "warning" : "default"}
                 variant="outlined"
               />

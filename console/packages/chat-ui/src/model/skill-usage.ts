@@ -6,6 +6,8 @@
  * web Skills table stay 100% consistent.
  */
 
+import { differenceInCalendarDays, format } from 'date-fns';
+
 export type SkillUsageTone = 'default' | 'amber' | 'muted';
 
 export type SkillUsageLabel = {
@@ -14,20 +16,6 @@ export type SkillUsageLabel = {
 };
 
 const MS_PER_DAY = 24 * 60 * 60 * 1000;
-const SHORT_MONTHS = [
-  'Jan',
-  'Feb',
-  'Mar',
-  'Apr',
-  'May',
-  'Jun',
-  'Jul',
-  'Aug',
-  'Sep',
-  'Oct',
-  'Nov',
-  'Dec',
-] as const;
 
 function parseDate(iso: string | null | undefined): Date | null {
   if (!iso) return null;
@@ -35,27 +23,16 @@ function parseDate(iso: string | null | undefined): Date | null {
   return Number.isNaN(parsed.getTime()) ? null : parsed;
 }
 
-function pad2(n: number): string {
-  return n < 10 ? `0${n}` : String(n);
-}
-
-function isSameLocalDay(a: Date, b: Date): boolean {
-  return (
-    a.getFullYear() === b.getFullYear() &&
-    a.getMonth() === b.getMonth() &&
-    a.getDate() === b.getDate()
-  );
-}
-
 export function formatCompactUsageCount(count: number): string {
   const safe = Math.max(0, Math.floor(count));
   if (safe < 1000) return String(safe);
-  if (safe < 1_000_000) {
+  // Avoid "1000k" for 999,950..999,999 by promoting to M at the rounding boundary.
+  if (safe < 999_950) {
     const k = (safe / 1000).toFixed(1).replace(/\.0$/, '');
     return `${k}k`;
   }
   const m = (safe / 1_000_000).toFixed(1).replace(/\.0$/, '');
-  return `${m}m`;
+  return `${m}M`;
 }
 
 export function isWithin24Hours(iso: string | null | undefined, now: Date = new Date()): boolean {
@@ -72,28 +49,31 @@ export function formatRelativeUsageTime(
 ): string | null {
   const dt = parseDate(iso);
   if (!dt) return null;
-  if (isSameLocalDay(dt, now)) {
+  const days = differenceInCalendarDays(now, dt);
+  if (days <= 0) {
     if (options?.includeTimeToday === false) return 'today';
-    return `today at ${pad2(dt.getHours())}:${pad2(dt.getMinutes())}`;
+    return `today at ${format(dt, 'HH:mm')}`;
   }
-  const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
-  if (isSameLocalDay(dt, yesterday)) {
+  if (days === 1) {
     return 'yesterday';
   }
-  return `${dt.getDate()} ${SHORT_MONTHS[dt.getMonth()]}`;
+  return format(dt, 'd MMM');
 }
 
-export function formatAttachedAgentUses(count: number): string {
+export function formatAttachedAgentUses(count: number | null | undefined): string | null {
+  if (count == null) return null;
   const safe = Math.max(0, Math.floor(count));
   return safe === 1 ? '1 use' : `${formatCompactUsageCount(safe)} uses`;
 }
 
 export function formatSkillUsageSummary(input: {
-  count: number;
+  count: number | null | undefined;
   lastUsedAt?: string | null;
   createdAt?: string | null;
   now?: Date;
-}): SkillUsageLabel {
+  separator?: 'dot' | 'comma';
+}): SkillUsageLabel | null {
+  if (input.count == null) return null;
   const now = input.now ?? new Date();
   const count = Math.max(0, Math.floor(input.count));
   if (count === 0) {
@@ -103,35 +83,37 @@ export function formatSkillUsageSummary(input: {
     return { text: 'Never used in 30 days', tone: 'amber' };
   }
   const rel = formatRelativeUsageTime(input.lastUsedAt, now);
+  const joiner = input.separator === 'comma' ? ', ' : ' · ';
   if (count === 1) {
     return {
-      text: rel ? `Used once in 30 days · last used ${rel}` : 'Used once in 30 days',
+      text: rel ? `Used once in 30 days${joiner}last used ${rel}` : 'Used once in 30 days',
       tone: 'default',
     };
   }
   const compact = formatCompactUsageCount(count);
   return {
     text: rel
-      ? `Used ${compact} times in 30 days · last used ${rel}`
+      ? `Used ${compact} times in 30 days${joiner}last used ${rel}`
       : `Used ${compact} times in 30 days`,
     tone: 'default',
   };
 }
 
 export function formatAgentSkillUsage(input: {
-  count: number;
+  count: number | null | undefined;
   agentName: string;
   lastUsedAt?: string | null;
   attachedAt?: string | null;
-  createdAt?: string | null;
+  usageTracked?: boolean | null;
   now?: Date;
-}): SkillUsageLabel {
+}): SkillUsageLabel | null {
+  if (input.usageTracked === false || input.count == null) return null;
   const now = input.now ?? new Date();
   const count = Math.max(0, Math.floor(input.count));
   if (count === 0) {
-    const ref = input.attachedAt ?? input.createdAt;
-    if (isWithin24Hours(ref, now)) {
-      const rel = formatRelativeUsageTime(ref, now);
+    if (!input.attachedAt) return null;
+    if (isWithin24Hours(input.attachedAt, now)) {
+      const rel = formatRelativeUsageTime(input.attachedAt, now);
       return {
         text: rel ? `New · attached ${rel}` : 'New',
         tone: 'muted',
@@ -161,18 +143,19 @@ export function formatAgentSkillUsage(input: {
 }
 
 export function formatSkillUsageTableCell(input: {
-  count: number;
+  count: number | null | undefined;
   lastUsedAt?: string | null;
   createdAt?: string | null;
   now?: Date;
-}): SkillUsageLabel {
+}): SkillUsageLabel | null {
+  if (input.count == null) return null;
   const now = input.now ?? new Date();
   const count = Math.max(0, Math.floor(input.count));
   if (count === 0) {
     if (isWithin24Hours(input.createdAt, now)) {
       return { text: 'New', tone: 'muted' };
     }
-    return { text: 'Never used', tone: 'amber' };
+    return { text: 'Never used in 30 days', tone: 'amber' };
   }
   const compact = formatCompactUsageCount(count);
   const rel = formatRelativeUsageTime(input.lastUsedAt, now, { includeTimeToday: false });

@@ -34,6 +34,7 @@ from switch_core.skills_service import (
     notify_agent_skills_changed,
     nudge_after_commit,
 )
+from switch_core.telemetry.attribution import current_attribution
 from switch_core.telemetry.skills import record_skill_load
 from switch_core.template_skills import is_unique_violation
 from switch_core.trust.skills import SkillTrustBlockedError, check_skill_bundle_trust
@@ -170,6 +171,9 @@ async def read_skill(name: str, path: str | None = None) -> dict[str, Any]:
             if def_row is not None and isinstance(def_row.definition, dict)
             else []
         )
+        base_names = {
+            str(s.get("name") or "") for s in base_skills if isinstance(s, dict)
+        }
         bundles = (await _SKILL_STORE.list_bundles_for_agents(session, [agent_id])).get(
             agent_id, []
         )
@@ -199,7 +203,10 @@ async def read_skill(name: str, path: str | None = None) -> dict[str, Any]:
                 else {}
             )
             if target_path == SKILL_MAIN_PATH:
-                matched_library_skill_id = library_by_slug.get(slug)
+                # Built-in/system skills win on name clash in merge_assignment_skills.
+                matched_library_skill_id = (
+                    None if slug in base_names else library_by_slug.get(slug)
+                )
                 response = {
                     "name": slug,
                     "path": SKILL_MAIN_PATH,
@@ -225,6 +232,7 @@ async def read_skill(name: str, path: str | None = None) -> dict[str, Any]:
         agent_id=agent_id,
         skill_origin="library" if matched_library_skill_id is not None else "system",
         delivery_route="mcp_read_skill",
+        source=current_attribution().source,
         skill_id=matched_library_skill_id,
     )
     return response

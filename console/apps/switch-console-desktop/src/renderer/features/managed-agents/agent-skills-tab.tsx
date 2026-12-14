@@ -213,12 +213,13 @@ export function AgentSkillsTab({
                   )}
                   {(() => {
                     const usage = formatAgentSkillUsage({
-                      count: skill.usage30dCount,
+                      count: skill.agentUsage30dCount,
                       agentName,
-                      lastUsedAt: skill.lastUsedAt,
+                      lastUsedAt: skill.agentLastUsedAt,
                       attachedAt: skill.attachedAt,
-                      createdAt: skill.createdAt,
+                      usageTracked: skill.usageTracked,
                     });
+                    if (!usage) return null;
                     return (
                       <p
                         className={

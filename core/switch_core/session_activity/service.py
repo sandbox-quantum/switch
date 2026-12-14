@@ -321,6 +321,7 @@ class AgentSessionActivityService:
                 kind == "tool-activity"
                 and status == "completed"
                 and title.startswith("Skill: ")
+                and not turn_id.startswith("imported:")
             )
             prior_status = (
                 await self._activity.status_for_update(
@@ -417,7 +418,7 @@ class AgentSessionActivityService:
                 tenant_id=tenant_id,
                 agent_id=agent_id,
                 title=title,
-                occurred_at=occurred_at,
+                source=current_attribution().source,
             )
         return moved
 

@@ -14,6 +14,7 @@ from switch_core.bridges.agent.operations.context import init_operations_protoco
 from switch_core.bridges.agent.operations.skills import read_skill
 from switch_core.db.models import (
     AgentDefinition,
+    AgentSessionActivityItem,
     Skill,
     SkillUsageDaily,
     Tenant,
@@ -30,6 +31,7 @@ from switch_core.gateway.skills import (
     list_skills,
 )
 from switch_core.session_activity.service import AgentSessionActivityService
+from switch_core.telemetry.attribution import Attribution
 from switch_core.telemetry.catalogue import TelemetryCatalogueError, validate
 from switch_core.tenant_context import tenant_scope
 from tests.switch_core.gateway.agent_route_harness import add_agent, add_user
@@ -46,20 +48,23 @@ class _RecordingTelemetry:
     enabled = True
 
     def __init__(self) -> None:
-        self.events: list[tuple[str, dict[str, object]]] = []
+        self.events: list[tuple[str, Attribution, dict[str, object]]] = []
 
-    def emit(self, event: str, **properties: object) -> None:
+    def emit_as(
+        self, event: str, attribution: Attribution, **properties: object
+    ) -> None:
         validate(event, properties)
-        self.events.append((event, dict(properties)))
+        self.events.append((event, attribution, dict(properties)))
 
 
 async def _seed_skill_and_agent(
     session_factory: async_sessionmaker[AsyncSession],
     *,
-    provider: str = "codex",
+    provider: str = "pi",
     slug: str = "release-checklist",
     with_companion: bool = True,
     with_system_skill: bool = False,
+    clash_system_skill: bool = False,
 ) -> tuple[str, str, str]:
     """Create a user, an agent with definition, and an attached Library skill.
 
@@ -78,13 +83,23 @@ async def _seed_skill_and_agent(
             "provider": provider,
             "instructions": "Be helpful.",
         }
+        system_skills: list[dict[str, str]] = []
         if with_system_skill:
-            definition["skills"] = [
+            system_skills.append(
                 {
                     "name": "builtin-guide",
                     "content": "---\nname: builtin-guide\ndescription: Built-in\n---\n# Guide\n",
                 }
-            ]
+            )
+        if clash_system_skill:
+            system_skills.append(
+                {
+                    "name": slug,
+                    "content": f"---\nname: {slug}\ndescription: Built-in wins\n---\n# Built-in\n",
+                }
+            )
+        if system_skills:
+            definition["skills"] = system_skills
         session.add(
             AgentDefinition(
                 tenant_id=tenant_id,
@@ -115,12 +130,12 @@ async def _seed_skill_and_agent(
         return user.id, agent.id, bundle.skill.id
 
 
-async def test_read_skill_counts_main_file_only_and_emits_closed_telemetry(
+async def test_read_skill_counts_main_file_only_and_emits_attributed_telemetry(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
-    _, agent_id, skill_id = await _seed_skill_and_agent(
+    user_id, agent_id, skill_id = await _seed_skill_and_agent(
         session_factory,
-        provider="codex",
+        provider="pi",
         slug="read-usage-skill",
         with_companion=True,
         with_system_skill=True,
@@ -132,15 +147,12 @@ async def test_read_skill_counts_main_file_only_and_emits_closed_telemetry(
     with call_context(
         CallContext(agent_id=agent_id, session_key="test-session", session=None)
     ):
-        # 1. Reading SKILL.md increments skill_usage_daily and emits skill_loaded.
         main = await read_skill("read-usage-skill")
         assert main["path"] == "SKILL.md"
 
-        # 2. Reading a companion file must NOT count as a load.
         comp = await read_skill("read-usage-skill", path="references/guide.md")
         assert comp["path"] == "references/guide.md"
 
-        # 3. Reading a built-in/system skill emits telemetry (origin=system) without DB row.
         sys_res = await read_skill("builtin-guide")
         assert sys_res["path"] == "SKILL.md"
 
@@ -163,24 +175,25 @@ async def test_read_skill_counts_main_file_only_and_emits_closed_telemetry(
         assert rows[0].delivery_route == "mcp_read_skill"
         assert rows[0].load_count == 1
 
-    assert telemetry.events == [
-        (
-            "skill_loaded",
-            {
-                "skill_origin": "library",
-                "provider": "codex",
-                "delivery_route": "mcp_read_skill",
-            },
-        ),
-        (
-            "skill_loaded",
-            {
-                "skill_origin": "system",
-                "provider": "codex",
-                "delivery_route": "mcp_read_skill",
-            },
-        ),
-    ]
+    assert len(telemetry.events) == 2
+    ev0, attr0, props0 = telemetry.events[0]
+    assert ev0 == "skill_loaded"
+    assert attr0.person == user_id
+    assert attr0.on_behalf is True
+    assert props0 == {
+        "skill_origin": "library",
+        "known_agent_type": "pi",
+        "delivery_route": "mcp_read_skill",
+    }
+    ev1, attr1, props1 = telemetry.events[1]
+    assert ev1 == "skill_loaded"
+    assert attr1.person == user_id
+    assert attr1.on_behalf is True
+    assert props1 == {
+        "skill_origin": "system",
+        "known_agent_type": "pi",
+        "delivery_route": "mcp_read_skill",
+    }
 
 
 @pytest.mark.parametrize(
@@ -196,7 +209,7 @@ async def test_session_activity_native_skill_load_transitions_only_once(
     expected_route: str,
     expected_runtime: str,
 ) -> None:
-    _, agent_id, skill_id = await _seed_skill_and_agent(
+    user_id, agent_id, skill_id = await _seed_skill_and_agent(
         session_factory,
         provider=provider,
         slug=f"native-{provider}-skill",
@@ -208,7 +221,6 @@ async def test_session_activity_native_skill_load_transitions_only_once(
         telemetry=telemetry,  # type: ignore[arg-type]
     )
     now = datetime.now(UTC)
-
     report_defaults: dict[str, object] = {
         "command_id": None,
         "room_id": None,
@@ -216,6 +228,7 @@ async def test_session_activity_native_skill_load_transitions_only_once(
         "message_id": None,
         "usage": (),
     }
+
     # in-progress -> ignored
     await service.report_item(
         agent_id=agent_id,
@@ -244,7 +257,22 @@ async def test_session_activity_native_skill_load_transitions_only_once(
         occurred_at=now,
         **report_defaults,  # type: ignore[arg-type]
     )
-    # transition in-progress -> completed -> counted ONCE
+    # imported history turn -> ignored
+    await service.report_item(
+        agent_id=agent_id,
+        session_id="sess-1",
+        turn_id="imported:cli-history-1",
+        item_id="item-imported",
+        kind="tool-activity",
+        revision=1,
+        status="completed",
+        title=f"Skill: native-{provider}-skill",
+        text="",
+        occurred_at=now,
+        **report_defaults,  # type: ignore[arg-type]
+    )
+    # transition in-progress -> completed (even with future host occurred_at!) -> counted ONCE with server time
+    future_host_ts = now + timedelta(days=10)
     await service.report_item(
         agent_id=agent_id,
         session_id="sess-1",
@@ -255,7 +283,7 @@ async def test_session_activity_native_skill_load_transitions_only_once(
         status="completed",
         title=f"Skill: native-{provider}-skill",
         text="loaded",
-        occurred_at=now + timedelta(seconds=1),
+        occurred_at=future_host_ts,
         **report_defaults,  # type: ignore[arg-type]
     )
     # duplicate completed revision -> NOT double-counted
@@ -272,7 +300,7 @@ async def test_session_activity_native_skill_load_transitions_only_once(
         occurred_at=now + timedelta(seconds=2),
         **report_defaults,  # type: ignore[arg-type]
     )
-    # local skill (not in Library or system skills) -> telemetry only, origin=local
+    # local skill -> telemetry only, origin=local
     await service.report_item(
         agent_id=agent_id,
         session_id="sess-1",
@@ -292,63 +320,129 @@ async def test_session_activity_native_skill_load_transitions_only_once(
         summary = await _USAGE_STORE.summarize_for_skills(session, [skill_id])
         assert summary[skill_id].usage_30d_count == 1
         assert summary[skill_id].last_used_at is not None
+        # Server time used, never the host's +10d future occurred_at.
+        assert summary[skill_id].last_used_at < now + timedelta(minutes=5)
 
-    assert telemetry.events == [
+    assert [
+        (ev, attr.person, attr.on_behalf, props) for ev, attr, props in telemetry.events
+    ] == [
         (
             "skill_loaded",
+            user_id,
+            True,
             {
                 "skill_origin": "library",
-                "provider": expected_runtime,
+                "known_agent_type": expected_runtime,
                 "delivery_route": expected_route,
             },
         ),
         (
             "skill_loaded",
+            user_id,
+            True,
             {
                 "skill_origin": "local",
-                "provider": expected_runtime,
+                "known_agent_type": expected_runtime,
                 "delivery_route": expected_route,
             },
         ),
     ]
 
 
-async def test_30_day_window_cutoff_and_gateway_api_fields(
+async def test_builtin_name_clash_does_not_credit_library_skill(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
-    user_id, agent_id, skill_id = await _seed_skill_and_agent(
+    _, agent_id, skill_id = await _seed_skill_and_agent(
         session_factory,
-        provider="codex",
+        provider="claude",
+        slug="clash-skill",
+        clash_system_skill=True,
+    )
+    telemetry = _RecordingTelemetry()
+    protocol = SimpleNamespace(session_factory=session_factory, telemetry=telemetry)
+    init_operations_protocol(protocol)  # type: ignore[arg-type]
+
+    with call_context(
+        CallContext(agent_id=agent_id, session_key="test-clash", session=None)
+    ):
+        res = await read_skill("clash-skill")
+        assert "# Built-in" in res["content"]
+
+    service = AgentSessionActivityService(
+        session_factory,
+        telemetry=telemetry,  # type: ignore[arg-type]
+    )
+    await service.report_item(
+        agent_id=agent_id,
+        session_id="sess-clash",
+        turn_id="turn-clash",
+        item_id="item-clash",
+        kind="tool-activity",
+        revision=1,
+        status="completed",
+        title="Skill: clash-skill",
+        text="",
+        occurred_at=datetime.now(UTC),
+        command_id=None,
+        room_id=None,
+        thread_id=None,
+        message_id=None,
+        usage=(),
+    )
+
+    tenant_id = require_tenant_id()
+    async with tenant_session(session_factory, tenant_id) as session:
+        summary = await _USAGE_STORE.summarize_for_skills(session, [skill_id])
+        assert summary == {}
+
+    assert [props["skill_origin"] for _, _, props in telemetry.events] == [
+        "system",
+        "system",
+    ]
+
+
+async def test_30_day_window_bounds_and_gateway_api_codex_untracked(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    user_id, claude_agent_id, skill_id = await _seed_skill_and_agent(
+        session_factory,
+        provider="claude",
         slug="window-test-skill",
     )
+    tenant_id = require_tenant_id()
+    async with tenant_session(session_factory, tenant_id) as session, session.begin():
+        codex_agent = await add_agent(
+            session, name="codex-untracked-bot", owner_id=user_id
+        )
+        session.add(
+            AgentDefinition(
+                tenant_id=tenant_id,
+                agent_id=codex_agent.id,
+                owner_id=user_id,
+                controller_id=None,
+                revision=1,
+                desired_state="running",
+                definition={"provider": "codex", "instructions": "Helpful."},
+            )
+        )
+        await _SKILL_STORE.attach_to_agent(session, codex_agent.id, skill_id)
+        codex_agent_id = codex_agent.id
+
     now = datetime.now(UTC)
     old_ts = now - timedelta(days=35)
+    future_ts = now + timedelta(days=5)
     recent_ts = now - timedelta(days=2)
     latest_ts = now - timedelta(hours=1)
 
-    tenant_id = require_tenant_id()
     async with tenant_session(session_factory, tenant_id) as session, session.begin():
-        await _USAGE_STORE.record_load(
-            session,
-            skill_id=skill_id,
-            agent_id=agent_id,
-            delivery_route="mcp_read_skill",
-            occurred_at=old_ts,
-        )
-        await _USAGE_STORE.record_load(
-            session,
-            skill_id=skill_id,
-            agent_id=agent_id,
-            delivery_route="mcp_read_skill",
-            occurred_at=recent_ts,
-        )
-        await _USAGE_STORE.record_load(
-            session,
-            skill_id=skill_id,
-            agent_id=agent_id,
-            delivery_route="mcp_read_skill",
-            occurred_at=latest_ts,
-        )
+        for ts in (old_ts, future_ts, recent_ts, latest_ts):
+            await _USAGE_STORE.record_load(
+                session,
+                skill_id=skill_id,
+                agent_id=claude_agent_id,
+                delivery_route="native_claude",
+                occurred_at=ts,
+            )
 
     async with tenant_session(session_factory, tenant_id) as session:
         user = await _USER_STORE.get(session, user_id)
@@ -356,6 +450,7 @@ async def test_30_day_window_cutoff_and_gateway_api_fields(
 
         listed = await list_skills(user=user, session=session, store=_SKILL_STORE)
         entry = next(s for s in listed if s.id == skill_id)
+        # Both old (>30d) and future (+5d) rows are excluded.
         assert entry.usage_30d_count == 2
         assert entry.last_used_at is not None
 
@@ -367,34 +462,47 @@ async def test_30_day_window_cutoff_and_gateway_api_fields(
             user_store=_USER_STORE,
         )
         assert detail.usage_30d_count == 2
-        assert detail.last_used_at is not None
-        assert len(detail.attached_agents) == 1
-        assert detail.attached_agents[0].usage_30d_count == 2
-        assert detail.attached_agents[0].last_used_at is not None
+        by_agent = {a.id: a for a in detail.attached_agents}
+        assert by_agent[claude_agent_id].agent_usage_30d_count == 2
+        assert by_agent[claude_agent_id].usage_tracked is True
+        assert by_agent[codex_agent_id].agent_usage_30d_count == 0
+        assert by_agent[codex_agent_id].usage_tracked is False
 
-        agent_skills = await list_agent_skills(
-            agent_id=agent_id,
+        claude_skills = await list_agent_skills(
+            agent_id=claude_agent_id,
             user=user,
             session=session,
             agent_store=_AGENT_STORE,
             store=_SKILL_STORE,
         )
-        assert len(agent_skills) == 1
-        assert agent_skills[0].usage_30d_count == 2
-        assert agent_skills[0].last_used_at is not None
-        assert agent_skills[0].attached_at is not None
+        assert claude_skills[0].usage_30d_count == 2
+        assert claude_skills[0].agent_usage_30d_count == 2
+        assert claude_skills[0].usage_tracked is True
+        assert claude_skills[0].attached_at is not None
+
+        codex_skills = await list_agent_skills(
+            agent_id=codex_agent_id,
+            user=user,
+            session=session,
+            agent_store=_AGENT_STORE,
+            store=_SKILL_STORE,
+        )
+        assert codex_skills[0].usage_30d_count == 2
+        assert codex_skills[0].agent_usage_30d_count == 0
+        assert codex_skills[0].usage_tracked is False
 
 
-async def test_usage_recording_failure_does_not_fail_read_skill(
+async def test_usage_recording_failure_does_not_fail_read_or_step_and_still_emits(
     session_factory: async_sessionmaker[AsyncSession],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _, agent_id, _ = await _seed_skill_and_agent(
         session_factory,
-        provider="codex",
+        provider="claude",
         slug="resilient-read-skill",
     )
-    protocol = SimpleNamespace(session_factory=session_factory, telemetry=None)
+    telemetry = _RecordingTelemetry()
+    protocol = SimpleNamespace(session_factory=session_factory, telemetry=telemetry)
     init_operations_protocol(protocol)  # type: ignore[arg-type]
 
     async def _boom(*args: object, **kwargs: object) -> None:
@@ -402,6 +510,7 @@ async def test_usage_recording_failure_does_not_fail_read_skill(
 
     monkeypatch.setattr(SkillUsageStore, "record_load", _boom)
 
+    # 1. read_skill still succeeds and emits telemetry.
     with call_context(
         CallContext(agent_id=agent_id, session_key="test-session", session=None)
     ):
@@ -409,13 +518,53 @@ async def test_usage_recording_failure_does_not_fail_read_skill(
         assert result["name"] == "resilient-read-skill"
         assert result["path"] == "SKILL.md"
 
+    # 2. session_activity.report_item still persists the step and emits telemetry.
+    service = AgentSessionActivityService(
+        session_factory,
+        telemetry=telemetry,  # type: ignore[arg-type]
+    )
+    moved = await service.report_item(
+        agent_id=agent_id,
+        session_id="sess-resilient",
+        turn_id="turn-resilient",
+        item_id="item-resilient",
+        kind="tool-activity",
+        revision=1,
+        status="completed",
+        title="Skill: resilient-read-skill",
+        text="ok",
+        occurred_at=datetime.now(UTC),
+        command_id=None,
+        room_id=None,
+        thread_id=None,
+        message_id=None,
+        usage=(),
+    )
+    assert moved is True
+
+    tenant_id = require_tenant_id()
+    async with tenant_session(session_factory, tenant_id) as session:
+        saved = (
+            await session.execute(
+                select(AgentSessionActivityItem).where(
+                    AgentSessionActivityItem.tenant_id == tenant_id,
+                    AgentSessionActivityItem.agent_id == agent_id,
+                    AgentSessionActivityItem.item_id == "item-resilient",
+                )
+            )
+        ).scalar_one_or_none()
+        assert saved is not None
+        assert saved.status == "completed"
+
+    assert len(telemetry.events) == 2
+
 
 async def test_skill_usage_tenant_isolation(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
     _, agent_id, skill_id = await _seed_skill_and_agent(
         session_factory,
-        provider="codex",
+        provider="pi",
         slug="tenant-a-skill",
     )
     tenant_a = require_tenant_id()
@@ -448,7 +597,7 @@ def test_skill_loaded_catalogue_rejects_free_text_and_identifiers() -> None:
         "skill_loaded",
         {
             "skill_origin": "library",
-            "provider": "claude-code",
+            "known_agent_type": "claude-code",
             "delivery_route": "native_claude",
         },
     )
@@ -457,7 +606,7 @@ def test_skill_loaded_catalogue_rejects_free_text_and_identifiers() -> None:
             "skill_loaded",
             {
                 "skill_origin": "library",
-                "provider": "claude-code",
+                "known_agent_type": "claude-code",
                 "delivery_route": "native_claude",
                 "slug": "secret-skill-name",
             },
@@ -467,7 +616,7 @@ def test_skill_loaded_catalogue_rejects_free_text_and_identifiers() -> None:
             "skill_loaded",
             {
                 "skill_origin": "custom-free-text",
-                "provider": "claude-code",
+                "known_agent_type": "claude-code",
                 "delivery_route": "native_claude",
             },
         )

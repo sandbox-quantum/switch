@@ -1293,7 +1293,7 @@ CATALOGUE: Mapping[str, Mapping[str, PropertyType]] = {
     # tool. Closed enums only — never skill names, slugs, content, or IDs.
     "skill_loaded": {
         "skill_origin": one_of("library", "system", "local"),
-        "provider": LOOKED_UP_AGENT_TYPE,
+        "known_agent_type": LOOKED_UP_AGENT_TYPE,
         "delivery_route": one_of("mcp_read_skill", "native_claude", "native_opencode"),
     },
 }

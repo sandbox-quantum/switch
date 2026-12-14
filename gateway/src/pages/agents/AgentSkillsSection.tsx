@@ -250,12 +250,13 @@ export default function AgentSkillsSection({ agentId, agentName, managedAgent }:
                     )}
                     {(() => {
                       const usage = formatAgentSkillUsage({
-                        count: skill.usage_30d_count ?? 0,
+                        count: skill.agent_usage_30d_count,
                         agentName: agentName || "this agent",
-                        lastUsedAt: skill.last_used_at,
+                        lastUsedAt: skill.agent_last_used_at,
                         attachedAt: skill.attached_at,
-                        createdAt: skill.created_at,
+                        usageTracked: skill.usage_tracked,
                       });
+                      if (!usage) return null;
                       return (
                         <Typography
                           variant="caption"

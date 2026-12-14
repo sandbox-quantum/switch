@@ -307,16 +307,17 @@ export function SkillsPanel({
                       lastUsedAt: skill.lastUsedAt,
                       createdAt: skill.createdAt,
                     });
+                    if (!usage) return null;
                     return (
                       <span
                         className={
                           usage.tone === 'amber'
-                            ? 'flex items-center gap-1 text-amber-700 dark:text-amber-300'
-                            : 'flex items-center gap-1'
+                            ? 'flex items-start gap-1 leading-snug text-amber-700 dark:text-amber-300'
+                            : 'flex items-start gap-1 leading-snug'
                         }
                       >
-                        <TrendingUp className="size-3.5 shrink-0" />
-                        <span className="truncate">{usage.text}</span>
+                        <TrendingUp className="mt-0.5 size-3.5 shrink-0" />
+                        <span>{usage.text}</span>
                       </span>
                     );
                   })()}
@@ -432,11 +433,13 @@ function SkillDetailView({
         sourceDate={skill.importedAt}
         savedByAgentName={skill.savedByAgentName}
         updatedAt={skill.updatedAt}
-        usageSummary={formatSkillUsageSummary({
-          count: skill.usage30dCount,
-          lastUsedAt: skill.lastUsedAt,
-          createdAt: skill.createdAt,
-        })}
+        usageSummary={
+          formatSkillUsageSummary({
+            count: skill.usage30dCount,
+            lastUsedAt: skill.lastUsedAt,
+            createdAt: skill.createdAt,
+          }) ?? undefined
+        }
         trustStatus={skill.trustStatus}
         trustNote={skill.trustNote}
         headerRight={
@@ -517,9 +520,11 @@ function SkillDetailView({
               >
                 <Bot className="text-muted-foreground size-3.5" />
                 {agent.displayName || agent.name}
-                <span className="text-muted-foreground">
-                  · {formatAttachedAgentUses(agent.usage30dCount ?? 0)}
-                </span>
+                {agent.usageTracked !== false && agent.agentUsage30dCount != null && (
+                  <span className="text-muted-foreground">
+                    · {formatAttachedAgentUses(agent.agentUsage30dCount)}
+                  </span>
+                )}
                 {agent.controllerSupportsSkills === false && (
                   <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-900 dark:text-amber-200">
                     not active yet

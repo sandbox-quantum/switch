@@ -873,6 +873,7 @@ const AgentPage = observer(function AgentPage({ agent }: { agent: AgentListEntry
               <AgentSkillsSection
                 key={agentId}
                 agentId={agentId}
+                agentName={agent?.display_name || agent?.name}
                 managedAgent={managedAgent.data}
               />
             ) : (

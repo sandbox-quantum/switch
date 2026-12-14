@@ -67,7 +67,7 @@ describe("Resources → Skills tab", () => {
     expect(screen.getByText("Verify, tag, and announce a release.")).toBeTruthy();
     expect(screen.getByText("Used, 30 days")).toBeTruthy();
     expect(screen.getByText(/14 · last/)).toBeTruthy();
-    expect(screen.getByText("Never used")).toBeTruthy();
+    expect(screen.getByText("Never used in 30 days")).toBeTruthy();
     expect(screen.getByRole("button", { name: /New skill/i })).toBeTruthy();
   });
 

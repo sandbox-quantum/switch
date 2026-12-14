@@ -4,8 +4,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
+from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import ColumnElement, func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -25,12 +26,13 @@ class SkillUsageSummary:
     last_used_at: datetime | None = None
 
 
-def _window_cutoff(
+def _window_bounds(
     days: int = DEFAULT_USAGE_WINDOW_DAYS, *, now: datetime | None = None
-) -> date:
-    """Inclusive UTC start date for a rolling ``days``-day window (today counts as day 1)."""
-    reference = (now or datetime.now(UTC)).astimezone(UTC).date()
-    return reference - timedelta(days=max(days - 1, 0))
+) -> tuple[date, date]:
+    """Inclusive UTC ``(start_date, end_date)`` for a rolling ``days``-day window."""
+    end_date = (now or datetime.now(UTC)).astimezone(UTC).date()
+    start_date = end_date - timedelta(days=max(days - 1, 0))
+    return start_date, end_date
 
 
 class SkillUsageStore:
@@ -78,6 +80,38 @@ class SkillUsageStore:
         await session.execute(stmt)
         await session.flush()
 
+    async def _summarize(
+        self,
+        session: AsyncSession,
+        group_col: Any,
+        *filters: ColumnElement[bool],
+        days: int = DEFAULT_USAGE_WINDOW_DAYS,
+        now: datetime | None = None,
+    ) -> dict[str, SkillUsageSummary]:
+        tenant_id = require_tenant_id()
+        start_date, end_date = _window_bounds(days, now=now)
+        result = await session.execute(
+            select(
+                group_col,
+                func.coalesce(func.sum(SkillUsageDaily.load_count), 0),
+                func.max(SkillUsageDaily.last_used_at),
+            )
+            .where(
+                SkillUsageDaily.tenant_id == tenant_id,
+                SkillUsageDaily.usage_date >= start_date,
+                SkillUsageDaily.usage_date <= end_date,
+                *filters,
+            )
+            .group_by(group_col)
+        )
+        return {
+            str(row[0]): SkillUsageSummary(
+                usage_30d_count=int(row[1]),
+                last_used_at=row[2],
+            )
+            for row in result.all()
+        }
+
     async def summarize_for_skills(
         self,
         session: AsyncSession,
@@ -89,28 +123,13 @@ class SkillUsageStore:
         """Batch 30-day load totals and latest load timestamp per skill."""
         if not skill_ids:
             return {}
-        tenant_id = require_tenant_id()
-        cutoff = _window_cutoff(days, now=now)
-        result = await session.execute(
-            select(
-                SkillUsageDaily.skill_id,
-                func.coalesce(func.sum(SkillUsageDaily.load_count), 0),
-                func.max(SkillUsageDaily.last_used_at),
-            )
-            .where(
-                SkillUsageDaily.tenant_id == tenant_id,
-                SkillUsageDaily.skill_id.in_(skill_ids),
-                SkillUsageDaily.usage_date >= cutoff,
-            )
-            .group_by(SkillUsageDaily.skill_id)
+        return await self._summarize(
+            session,
+            SkillUsageDaily.skill_id,
+            SkillUsageDaily.skill_id.in_(skill_ids),
+            days=days,
+            now=now,
         )
-        return {
-            row[0]: SkillUsageSummary(
-                usage_30d_count=int(row[1]),
-                last_used_at=row[2],
-            )
-            for row in result.all()
-        }
 
     async def summarize_for_skill_by_agent(
         self,
@@ -121,28 +140,13 @@ class SkillUsageStore:
         now: datetime | None = None,
     ) -> dict[str, SkillUsageSummary]:
         """Batch 30-day load totals and latest load timestamp per agent for one skill."""
-        tenant_id = require_tenant_id()
-        cutoff = _window_cutoff(days, now=now)
-        result = await session.execute(
-            select(
-                SkillUsageDaily.agent_id,
-                func.coalesce(func.sum(SkillUsageDaily.load_count), 0),
-                func.max(SkillUsageDaily.last_used_at),
-            )
-            .where(
-                SkillUsageDaily.tenant_id == tenant_id,
-                SkillUsageDaily.skill_id == skill_id,
-                SkillUsageDaily.usage_date >= cutoff,
-            )
-            .group_by(SkillUsageDaily.agent_id)
+        return await self._summarize(
+            session,
+            SkillUsageDaily.agent_id,
+            SkillUsageDaily.skill_id == skill_id,
+            days=days,
+            now=now,
         )
-        return {
-            row[0]: SkillUsageSummary(
-                usage_30d_count=int(row[1]),
-                last_used_at=row[2],
-            )
-            for row in result.all()
-        }
 
     async def summarize_for_agent_skills(
         self,
@@ -156,26 +160,11 @@ class SkillUsageStore:
         """Batch 30-day load totals and latest load timestamp per skill for one agent."""
         if not skill_ids:
             return {}
-        tenant_id = require_tenant_id()
-        cutoff = _window_cutoff(days, now=now)
-        result = await session.execute(
-            select(
-                SkillUsageDaily.skill_id,
-                func.coalesce(func.sum(SkillUsageDaily.load_count), 0),
-                func.max(SkillUsageDaily.last_used_at),
-            )
-            .where(
-                SkillUsageDaily.tenant_id == tenant_id,
-                SkillUsageDaily.agent_id == agent_id,
-                SkillUsageDaily.skill_id.in_(skill_ids),
-                SkillUsageDaily.usage_date >= cutoff,
-            )
-            .group_by(SkillUsageDaily.skill_id)
+        return await self._summarize(
+            session,
+            SkillUsageDaily.skill_id,
+            SkillUsageDaily.agent_id == agent_id,
+            SkillUsageDaily.skill_id.in_(skill_ids),
+            days=days,
+            now=now,
         )
-        return {
-            row[0]: SkillUsageSummary(
-                usage_30d_count=int(row[1]),
-                last_used_at=row[2],
-            )
-            for row in result.all()
-        }

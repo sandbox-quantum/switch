@@ -59,17 +59,18 @@ export default function SkillsTab({ refreshKey, onImport }: Props) {
       {
         field: "usage_30d_count",
         headerName: "Used, 30 days",
-        width: 170,
+        width: 195,
         type: "number",
         align: "left",
         headerAlign: "left",
-        valueGetter: (_value, row) => row.usage_30d_count ?? 0,
+        valueGetter: (_value, row) => row.usage_30d_count ?? -1,
         renderCell: ({ row }) => {
           const cell = formatSkillUsageTableCell({
-            count: row.usage_30d_count ?? 0,
+            count: row.usage_30d_count,
             lastUsedAt: row.last_used_at,
             createdAt: row.created_at,
           });
+          if (!cell) return null;
           return (
             <Box sx={{ display: "flex", alignItems: "center", height: "100%" }}>
               <Typography

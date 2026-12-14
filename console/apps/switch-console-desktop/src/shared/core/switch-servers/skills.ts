@@ -7,8 +7,9 @@ export type LibrarySkillAttachedAgent = {
   name: string;
   displayName: string | null;
   controllerSupportsSkills?: boolean | null;
-  usage30dCount?: number;
+  agentUsage30dCount?: number | null;
   lastUsedAt?: string | null;
+  usageTracked?: boolean;
 };
 
 export type LibrarySkillSummary = {
@@ -28,8 +29,11 @@ export type LibrarySkillSummary = {
   savedByAgentId: string | null;
   savedByAgentName: string | null;
   templateId: string | null;
-  usage30dCount: number;
+  usage30dCount: number | null;
   lastUsedAt: string | null;
+  agentUsage30dCount: number | null;
+  agentLastUsedAt: string | null;
+  usageTracked: boolean | null;
   attachedAt: string | null;
   createdAt: string;
   updatedAt: string;
