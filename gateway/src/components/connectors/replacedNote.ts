@@ -11,7 +11,7 @@ export function replacedNote(
     .map((slug) => services.find((entry) => entry.slug === slug)?.name)
     .filter((name): name is string => name !== undefined);
   if (replacements.length === 0) return null;
-  return `Turning this off affects only existing ${service.name} connections. Turn ${listed(replacements)} on or off separately.`;
+  return `Turning this off affects only people already connected to ${service.name}. Turn ${listed(replacements)} on or off separately.`;
 }
 
 /** "Google Drive, Docs and Sheets": the vendor named once where every name starts with it. */

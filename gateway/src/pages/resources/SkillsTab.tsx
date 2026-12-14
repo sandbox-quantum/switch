@@ -40,12 +40,12 @@ export default function SkillsTab({ refreshKey }: Props) {
               to={skillPath(row)}
               underline="hover"
               color="inherit"
-              fontWeight={500}
+              sx={{ fontWeight: 500 }}
               onClick={(e) => e.stopPropagation()}
             >
               {row.title}
             </MuiLink>
-            <Typography variant="caption" display="block" color="text.secondary" sx={MONO_SX}>
+            <Typography variant="caption" sx={{ ...MONO_SX, color: "text.secondary", display: "block" }}>
               {row.slug}
             </Typography>
           </Box>

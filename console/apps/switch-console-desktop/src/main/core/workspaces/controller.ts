@@ -98,6 +98,7 @@ import {
   updateAgentDisplayName,
   renameAgent,
   updateAgentIcon,
+  setRoomAgentSettings,
   syncRoomName,
   updateRoom,
   updateTemplate,
@@ -154,7 +155,10 @@ import {
   updateSkill,
 } from '@main/core/switch-servers/skills-client';
 import { saveTeamsPackage } from '@main/core/switch-servers/teams-package';
-import { updateBridgeOnServer } from '@main/core/switch-servers/update-bridge';
+import {
+  restartBridgeOnServer,
+  updateBridgeOnServer,
+} from '@main/core/switch-servers/update-bridge';
 import { agentTypeOf } from '@main/core/telemetry/agent-type';
 import { bridgePlatformOfType } from '@main/core/telemetry/bridge-platform';
 import type {
@@ -250,6 +254,7 @@ import type {
   TeamsTeamsResult,
   UpdateBridgeParams,
   UpdateBridgeResult,
+  SetRoomAgentSettingsParams,
   SyncRoomNameParams,
   UpdateRoomParams,
   LinkedRoom,
@@ -821,6 +826,16 @@ export const workspacesController = createRPCController({
     ),
 
   /**
+   * Restart a messaging app in every server process, so it learns its
+   * platform again: a Slack workspace that has since allowed user groups gets
+   * one per agent. Admin-only.
+   */
+  restartBridge: (params: { workspaceId: string; bridgeId: string }): Promise<UpdateBridgeResult> =>
+    withReachableWorkspaceSession(params.workspaceId, (server) =>
+      restartBridgeOnServer(server, params.bridgeId)
+    ),
+
+  /**
    * Put new tokens on a connection to the workspace's own bot, after the old
    * ones were rotated or leaked. The server keeps the rest of the connection's
    * settings and restarts it with them; its rooms are untouched. Admin-only.
@@ -1188,6 +1203,12 @@ export const workspacesController = createRPCController({
   syncRoomName: (params: SyncRoomNameParams): Promise<RemoteRoomDetail> =>
     withReachableWorkspaceSession(params.workspaceId, (server) =>
       syncRoomName(server, params.roomId)
+    ),
+
+  /** Set what an agent runs with in one room. Refusals propagate in the gateway's own words. */
+  setRoomAgentSettings: (params: SetRoomAgentSettingsParams): Promise<RemoteRoomDetail> =>
+    withReachableWorkspaceSession(params.workspaceId, (server) =>
+      setRoomAgentSettings(server, params.roomId, params.agentId, params.settings)
     ),
 
   updateRoom: (params: UpdateRoomParams): Promise<RemoteRoomDetail> =>

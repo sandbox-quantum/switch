@@ -205,7 +205,7 @@ describe("WorkspaceConnectorsPage", () => {
 
     expect(
       screen.getByText(
-        "Turning this off affects only existing Google Workspace connections. Turn Google Drive and Docs on or off separately.",
+        "Turning this off affects only people already connected to Google Workspace. Turn Google Drive and Docs on or off separately.",
       ),
     ).toBeTruthy();
     expect(screen.getAllByText(/^Turning this off/)).toHaveLength(1);

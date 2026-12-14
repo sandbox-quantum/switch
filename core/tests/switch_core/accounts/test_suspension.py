@@ -323,9 +323,9 @@ class TestSuspendingAnAgent:
                 reason="pause",
             )
             await session.commit()
-            assert assignment_entry(row, agent, workspace_archived=False)[
-                "desired_state"
-            ] == ("stopped")
+            assert assignment_entry(
+                row, agent, workspace_archived=False, room_settings={}
+            )["desired_state"] == ("stopped")
             assert row.desired_state == "running"
 
             await unsuspend_agent(
@@ -336,7 +336,9 @@ class TestSuspendingAnAgent:
             )
             await session.commit()
             assert (
-                assignment_entry(row, agent, workspace_archived=False)["desired_state"]
+                assignment_entry(
+                    row, agent, workspace_archived=False, room_settings={}
+                )["desired_state"]
                 == "running"
             )
 

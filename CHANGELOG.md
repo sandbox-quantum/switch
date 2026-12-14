@@ -186,6 +186,11 @@ version of their own to them without also giving them a release of their own.
   gateway requests at once, rather than `GATEWAY_REQUESTS_PER_CALLER` (4).
   A turn that comes free goes to the waiting caller with the fewest running,
   so someone who just arrived goes ahead of a caller already running many.
+- **The note before Google's unverified-app warning names the link to
+  choose, not where it sits.** Google's page now shows "Go to … (unsafe)"
+  straight away rather than under Advanced, so the connector card and page say
+  to choose the link that starts Go to and ends (unsafe), and to look under
+  Advanced only if it isn't there.
 - **The dashboard runs on current versions of its libraries**, the same as
   Switch Trust's: MUI 9 and Data Grid 9, TypeScript 6, React 19.3, React
   Router 8, Vite 8 and lucide icons 1.x. A few icons are drawn slightly
@@ -7133,6 +7138,9 @@ version of their own to them without also giving them a release of their own.
 ### [Unreleased]
 
 #### Changed
+- **The note before Google's unverified-app warning names the link to
+  choose, not where it sits**, matching Google's current page, where "Go to …
+  (unsafe)" is no longer under Advanced.
 - **A messaging app that needs a public address says so for every platform
   that receives webhooks**, not only Microsoft Teams, naming the platform and
   linking its setup guide. It goes by whether the server has a public address

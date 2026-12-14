@@ -58,6 +58,7 @@
     "remove_users_from_room",
     "request_agent_deletion",
     "request_agent_rule",
+    "request_room_settings",
     "run_template",
     "save_template",
     "send_targeted_message",
@@ -1489,6 +1490,11 @@
       "flags": []
     },
     {
+      "route": "POST /gateway/collaborations/{bridge_id}/restart",
+      "auth": "session",
+      "flags": []
+    },
+    {
       "route": "POST /gateway/collaborations/{bridge_id}/teams/{team_id}",
       "auth": "session",
       "flags": []
@@ -2196,6 +2202,11 @@
     },
     {
       "route": "PUT /gateway/rooms/{room_id}/admins/{target_user_id}",
+      "auth": "session",
+      "flags": []
+    },
+    {
+      "route": "PUT /gateway/rooms/{room_id}/agents/{agent_id}/settings",
       "auth": "session",
       "flags": []
     },

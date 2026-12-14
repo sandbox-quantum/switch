@@ -1087,6 +1087,26 @@ async def test_one_mark_is_shared_between_agents_and_not_added_twice() -> None:
     assert channel.reactions == [("👀", True), ("👀", False)]
 
 
+@pytest.mark.parametrize("on", [True, False])
+async def test_a_button_press_reference_is_not_marked_and_does_not_raise(
+    on: bool,
+) -> None:
+    """A press is relayed under its own reference, with no Discord message
+    behind it. Raising on it would have the publisher retry the mark forever."""
+    adapter, channel, _thread, _webhook = _guild_setup()
+
+    await adapter.mark_activity(
+        str(CHANNEL_ID),
+        f"sw_0e0d24da1e2b4ef6#press:warn:{ROOT_MESSAGE_ID}",
+        agent_name="my-agent",
+        mark="working",
+        on=on,
+        force=True,
+    )
+
+    assert channel.reactions == []
+
+
 async def test_force_marks_again_because_the_record_may_be_empty_and_wrong() -> None:
     adapter, channel, _thread, _webhook = _guild_setup()
 

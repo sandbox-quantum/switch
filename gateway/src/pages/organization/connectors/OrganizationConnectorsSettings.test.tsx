@@ -141,7 +141,7 @@ describe("Organization settings › Connectors", () => {
 
     expect(
       await screen.findByText(
-        "Turning this off affects only existing Google Workspace connections. Turn Google Sheets on or off separately.",
+        "Turning this off affects only people already connected to Google Workspace. Turn Google Sheets on or off separately.",
       ),
     ).toBeTruthy();
   });
