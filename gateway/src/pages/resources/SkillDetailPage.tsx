@@ -1,4 +1,4 @@
-import { ArrowLeft, RefreshCw, Trash2 } from "lucide-react";
+import { ArrowLeft, RefreshCw, Trash2, TrendingUp } from "lucide-react";
 import {
   Alert,
   Box,
@@ -27,6 +27,10 @@ import {
   validateSkillDescriptionInput,
   validateSkillNameInput,
 } from "@switch-console/chat-ui/model/skill-frontmatter";
+import {
+  formatAttachedAgentUses,
+  formatSkillUsageSummary,
+} from "@switch-console/chat-ui/model/skill-usage";
 import ImportSkillDialog from "./ImportSkillDialog";
 import SkillFilesEditor, {
   type EditableCompanionFile,
@@ -280,6 +284,29 @@ export default function SkillDetailPage() {
             </>
           )}
         </Typography>
+        {(() => {
+          const usage = formatSkillUsageSummary({
+            count: skill.usage_30d_count ?? 0,
+            lastUsedAt: skill.last_used_at,
+            createdAt: skill.created_at,
+          });
+          return (
+            <Stack
+              direction="row"
+              spacing={0.75}
+              sx={{
+                alignItems: "center",
+                mt: 0.5,
+                color: usage.tone === "amber" ? "warning.main" : "text.secondary",
+              }}
+            >
+              <TrendingUp size={14} />
+              <Typography variant="caption" sx={{ color: "inherit" }}>
+                {usage.text}
+              </Typography>
+            </Stack>
+          );
+        })()}
       </Box>
 
       {skill.trust_status === "alerted" && (
@@ -422,8 +449,8 @@ export default function SkillDetailPage() {
                 clickable
                 label={
                   agent.controller_supports_skills === false
-                    ? `${agent.display_name || agent.name} · not active yet`
-                    : agent.display_name || agent.name
+                    ? `${agent.display_name || agent.name} · ${formatAttachedAgentUses(agent.usage_30d_count ?? 0)} · not active yet`
+                    : `${agent.display_name || agent.name} · ${formatAttachedAgentUses(agent.usage_30d_count ?? 0)}`
                 }
                 color={agent.controller_supports_skills === false ? "warning" : "default"}
                 variant="outlined"

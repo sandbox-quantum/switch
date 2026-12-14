@@ -34,6 +34,7 @@ from switch_core.skills_service import (
     notify_agent_skills_changed,
     nudge_after_commit,
 )
+from switch_core.telemetry.skills import record_skill_load
 from switch_core.template_skills import is_unique_violation
 from switch_core.trust.skills import SkillTrustBlockedError, check_skill_bundle_trust
 
@@ -150,12 +151,16 @@ async def read_skill(name: str, path: str | None = None) -> dict[str, Any]:
     )
     agent_id = get_agent_id()
     protocol = get_protocol()
+    tenant_id = require_tenant_id()
 
-    async with tenant_session(protocol.session_factory, require_tenant_id()) as session:
+    response: dict[str, Any] | None = None
+    matched_library_skill_id: str | None = None
+
+    async with tenant_session(protocol.session_factory, tenant_id) as session:
         def_row = (
             await session.execute(
                 select(AgentDefinition).where(
-                    AgentDefinition.tenant_id == require_tenant_id(),
+                    AgentDefinition.tenant_id == tenant_id,
                     AgentDefinition.agent_id == agent_id,
                 )
             )
@@ -168,6 +173,7 @@ async def read_skill(name: str, path: str | None = None) -> dict[str, Any]:
         bundles = (await _SKILL_STORE.list_bundles_for_agents(session, [agent_id])).get(
             agent_id, []
         )
+        library_by_slug = {b.skill.slug: b.skill.id for b in bundles}
         wire_attached = [
             {
                 "name": b.skill.slug,
@@ -193,12 +199,14 @@ async def read_skill(name: str, path: str | None = None) -> dict[str, Any]:
                 else {}
             )
             if target_path == SKILL_MAIN_PATH:
-                return {
+                matched_library_skill_id = library_by_slug.get(slug)
+                response = {
                     "name": slug,
                     "path": SKILL_MAIN_PATH,
                     "content": str(entry.get("content") or ""),
                     "files": sorted(extra_files.keys()),
                 }
+                break
             if target_path not in extra_files:
                 raise ValueError(f"File {target_path!r} not found in skill {slug!r}")
             return {
@@ -207,7 +215,19 @@ async def read_skill(name: str, path: str | None = None) -> dict[str, Any]:
                 "content": extra_files[target_path],
             }
 
-    raise ValueError(f"Skill {slug!r} is not attached to this agent")
+    if response is None:
+        raise ValueError(f"Skill {slug!r} is not attached to this agent")
+
+    await record_skill_load(
+        getattr(protocol, "telemetry", None),
+        protocol.session_factory,
+        tenant_id=tenant_id,
+        agent_id=agent_id,
+        skill_origin="library" if matched_library_skill_id is not None else "system",
+        delivery_route="mcp_read_skill",
+        skill_id=matched_library_skill_id,
+    )
+    return response
 
 
 @operation

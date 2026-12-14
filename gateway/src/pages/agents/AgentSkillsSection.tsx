@@ -1,3 +1,4 @@
+import { formatAgentSkillUsage } from "@switch-console/chat-ui/model/skill-usage";
 import { Plus, X } from "lucide-react";
 import {
   Alert,
@@ -34,6 +35,7 @@ interface ManagedAgentSkillsInfo {
 
 interface Props {
   agentId: string;
+  agentName?: string;
   managedAgent?: ManagedAgentSkillsInfo | null;
 }
 
@@ -59,7 +61,7 @@ function outdatedControllerNotice(
  * attached to this agent and lets the owner attach or detach their own skills.
  * System skills are intentionally omitted.
  */
-export default function AgentSkillsSection({ agentId, managedAgent }: Props) {
+export default function AgentSkillsSection({ agentId, agentName, managedAgent }: Props) {
   const [attached, setAttached] = useState<SkillSummary[] | null>(null);
   const [library, setLibrary] = useState<SkillSummary[]>([]);
   const [selectedId, setSelectedId] = useState("");
@@ -246,6 +248,27 @@ export default function AgentSkillsSection({ agentId, managedAgent }: Props) {
                         {skill.description}
                       </Typography>
                     )}
+                    {(() => {
+                      const usage = formatAgentSkillUsage({
+                        count: skill.usage_30d_count ?? 0,
+                        agentName: agentName || "this agent",
+                        lastUsedAt: skill.last_used_at,
+                        attachedAt: skill.attached_at,
+                        createdAt: skill.created_at,
+                      });
+                      return (
+                        <Typography
+                          variant="caption"
+                          sx={{
+                            color: usage.tone === "amber" ? "warning.main" : "text.secondary",
+                            display: "block",
+                            mt: 0.25,
+                          }}
+                        >
+                          {usage.text}
+                        </Typography>
+                      );
+                    })()}
                   </MuiLink>
                   <IconButton
                     size="small"

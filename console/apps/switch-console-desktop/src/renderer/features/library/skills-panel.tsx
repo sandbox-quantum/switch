@@ -11,6 +11,11 @@ import {
   validateSkillDescriptionInput,
   validateSkillNameInput,
 } from '@switch-console/chat-ui/model/skill-frontmatter';
+import {
+  formatAttachedAgentUses,
+  formatSkillUsageSummary,
+  type SkillUsageLabel,
+} from '@switch-console/chat-ui/model/skill-usage';
 import { Badge } from '@switch-console/chat-ui/primitives/badge';
 import { Button } from '@switch-console/chat-ui/primitives/button';
 import {
@@ -30,6 +35,7 @@ import {
   RefreshCw,
   Sparkles,
   Trash2,
+  TrendingUp,
   Upload,
 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
@@ -288,13 +294,32 @@ export function SkillsPanel({
                       : 'Owned by you'}
                   </span>
                   <span className="flex items-center gap-1">
-                    <Bot className="size-3.5" />
+                    <Bot className="size-3.5 shrink-0" />
                     {skill.attachedAgentsCount === 0
                       ? 'In no agents'
                       : skill.attachedAgentsCount === 1
                         ? 'In 1 agent'
                         : `In ${skill.attachedAgentsCount} agents`}
                   </span>
+                  {(() => {
+                    const usage = formatSkillUsageSummary({
+                      count: skill.usage30dCount,
+                      lastUsedAt: skill.lastUsedAt,
+                      createdAt: skill.createdAt,
+                    });
+                    return (
+                      <span
+                        className={
+                          usage.tone === 'amber'
+                            ? 'flex items-center gap-1 text-amber-700 dark:text-amber-300'
+                            : 'flex items-center gap-1'
+                        }
+                      >
+                        <TrendingUp className="size-3.5 shrink-0" />
+                        <span className="truncate">{usage.text}</span>
+                      </span>
+                    );
+                  })()}
                 </div>
               </div>
               <div className="absolute top-2.5 right-2.5">
@@ -407,6 +432,11 @@ function SkillDetailView({
         sourceDate={skill.importedAt}
         savedByAgentName={skill.savedByAgentName}
         updatedAt={skill.updatedAt}
+        usageSummary={formatSkillUsageSummary({
+          count: skill.usage30dCount,
+          lastUsedAt: skill.lastUsedAt,
+          createdAt: skill.createdAt,
+        })}
         trustStatus={skill.trustStatus}
         trustNote={skill.trustNote}
         headerRight={
@@ -487,6 +517,9 @@ function SkillDetailView({
               >
                 <Bot className="text-muted-foreground size-3.5" />
                 {agent.displayName || agent.name}
+                <span className="text-muted-foreground">
+                  · {formatAttachedAgentUses(agent.usage30dCount ?? 0)}
+                </span>
                 {agent.controllerSupportsSkills === false && (
                   <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-900 dark:text-amber-200">
                     not active yet
@@ -526,6 +559,7 @@ function SkillEditor({
   sourceDate,
   savedByAgentName,
   updatedAt,
+  usageSummary,
   trustStatus,
   trustNote,
   headerRight,
@@ -541,6 +575,7 @@ function SkillEditor({
   sourceDate?: string | null;
   savedByAgentName?: string | null;
   updatedAt?: string | null;
+  usageSummary?: SkillUsageLabel;
   trustStatus?: 'clean' | 'alerted' | 'errored' | null;
   trustNote?: string | null;
   headerRight?: React.ReactNode;
@@ -745,6 +780,18 @@ function SkillEditor({
                 {sourceDate ? ` on ${new Date(sourceDate).toLocaleDateString()}` : ''}
               </p>
             ) : null}
+            {usageSummary && (
+              <p
+                className={
+                  usageSummary.tone === 'amber'
+                    ? 'mt-1 flex items-center gap-1 text-xs text-amber-700 dark:text-amber-300'
+                    : 'text-muted-foreground mt-1 flex items-center gap-1 text-xs'
+                }
+              >
+                <TrendingUp className="size-3.5 shrink-0" />
+                <span>{usageSummary.text}</span>
+              </p>
+            )}
           </div>
           {headerRight}
         </div>

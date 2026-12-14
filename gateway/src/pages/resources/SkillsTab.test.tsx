@@ -38,9 +38,24 @@ describe("Resources → Skills tab", () => {
     vi.unstubAllGlobals();
   });
 
-  it("renders the user's skills with short name, description, and agent count", async () => {
+  it("renders the user's skills with short name, description, usage, and agent count", async () => {
     answer({
-      "GET /skills": [200, [skill("release-checklist")]],
+      "GET /skills": [
+        200,
+        [
+          skill("release-checklist", {
+            usage_30d_count: 14,
+            last_used_at: "2026-12-09T11:00:00+00:00",
+          }),
+          skill("unused-skill", {
+            title: "Unused skill",
+            description: "Old unused checklist.",
+            usage_30d_count: 0,
+            last_used_at: null,
+            created_at: "2026-11-01T10:00:00+00:00",
+          }),
+        ],
+      ],
     });
     render(
       <MemoryRouter initialEntries={["/resources?tab=skills"]}>
@@ -50,6 +65,9 @@ describe("Resources → Skills tab", () => {
     await waitFor(() => expect(screen.getByText("Release checklist")).toBeTruthy());
     expect(screen.getByText("release-checklist")).toBeTruthy();
     expect(screen.getByText("Verify, tag, and announce a release.")).toBeTruthy();
+    expect(screen.getByText("Used, 30 days")).toBeTruthy();
+    expect(screen.getByText(/14 · last/)).toBeTruthy();
+    expect(screen.getByText("Never used")).toBeTruthy();
     expect(screen.getByRole("button", { name: /New skill/i })).toBeTruthy();
   });
 

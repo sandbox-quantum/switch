@@ -1666,6 +1666,13 @@ gateway routes under `/gateway`
   `paused` with `no_agents`.
 - `room_schedule_removed` — delete one, or pause it (`PUT …/paused` or the
   agent's `pause_room_schedule`). Resuming reports nothing.
+- `skill_loaded` — an agent loaded a skill, either through Switch's
+  `read_skill` MCP tool (`SKILL.md` reads only; companion file reads are not
+  counted) or natively through Claude Code or OpenCode's `Skill` tool reported
+  as a completed `tool-activity` item titled `Skill: <name>`. Carries only
+  closed enums: `skill_origin` (`library`, `system`, `local`), `provider`
+  (known runtime), and `delivery_route` (`mcp_read_skill`, `native_claude`,
+  `native_opencode`) — never skill names, slugs, content, emails, or IDs.
 
 **Creating is intent; attaching is use.** Both are reported, and the distance
 between them is the signal: a library of references nobody ever attached says

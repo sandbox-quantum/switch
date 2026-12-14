@@ -309,12 +309,16 @@ contracts:
     # template skill preview (`POST /gateway/templates/{template_id}/preview`),
     # and `skill_resolutions` on `TemplateDocumentRunBody`.
     #
+    # Revision 18 adds 30-day skill load usage rollups (`usage_30d_count`,
+    # `last_used_at`, and per-agent `attached_at`) on `SkillSummary`,
+    # `SkillDetail`, and `SkillAttachedAgent`.
+    #
     # A strict request body changing is the change most easily missed, so
     # core/tests/switch_core/gateway/test_gateway_api_revision.py fails until
     # it is recorded against a raised `speaks`.
     artifacts:
-      switch-core: { speaks: 17, accepts: 2 }
-      switch-console: { speaks: 17, accepts: 1 }
+      switch-core: { speaks: 18, accepts: 2 }
+      switch-console: { speaks: 18, accepts: 1 }
 
   stack-compose:
     description: >-

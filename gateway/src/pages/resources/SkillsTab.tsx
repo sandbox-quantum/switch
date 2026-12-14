@@ -1,3 +1,4 @@
+import { formatSkillUsageTableCell } from "@switch-console/chat-ui/model/skill-usage";
 import { Upload } from "lucide-react";
 import { Box, Button, Link as MuiLink, Typography } from "@mui/material";
 import { useMemo } from "react";
@@ -55,6 +56,39 @@ export default function SkillsTab({ refreshKey, onImport }: Props) {
       },
       descriptionColumn(),
       countColumn("attached_agents_count", "Agents", 90),
+      {
+        field: "usage_30d_count",
+        headerName: "Used, 30 days",
+        width: 170,
+        type: "number",
+        align: "left",
+        headerAlign: "left",
+        valueGetter: (_value, row) => row.usage_30d_count ?? 0,
+        renderCell: ({ row }) => {
+          const cell = formatSkillUsageTableCell({
+            count: row.usage_30d_count ?? 0,
+            lastUsedAt: row.last_used_at,
+            createdAt: row.created_at,
+          });
+          return (
+            <Box sx={{ display: "flex", alignItems: "center", height: "100%" }}>
+              <Typography
+                variant="body2"
+                sx={{
+                  color:
+                    cell.tone === "amber"
+                      ? "warning.main"
+                      : cell.tone === "muted"
+                        ? "text.secondary"
+                        : "text.primary",
+                }}
+              >
+                {cell.text}
+              </Typography>
+            </Box>
+          );
+        },
+      },
       {
         field: "updated_at",
         headerName: "Updated",

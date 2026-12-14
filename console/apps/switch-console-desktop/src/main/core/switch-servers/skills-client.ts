@@ -35,6 +35,9 @@ type SkillSummaryJson = {
   saved_by_agent_id?: string | null;
   saved_by_agent_name?: string | null;
   template_id?: string | null;
+  usage_30d_count?: number;
+  last_used_at?: string | null;
+  attached_at?: string | null;
   created_at: string;
   updated_at: string;
 };
@@ -48,6 +51,8 @@ type SkillDetailJson = SkillSummaryJson & {
     name: string;
     display_name?: string | null;
     controller_supports_skills?: boolean | null;
+    usage_30d_count?: number;
+    last_used_at?: string | null;
   }[];
 };
 
@@ -120,6 +125,9 @@ function mapSummary(r: SkillSummaryJson): LibrarySkillSummary {
     savedByAgentId: r.saved_by_agent_id ?? null,
     savedByAgentName: r.saved_by_agent_name ?? null,
     templateId: r.template_id ?? null,
+    usage30dCount: r.usage_30d_count ?? 0,
+    lastUsedAt: r.last_used_at ?? null,
+    attachedAt: r.attached_at ?? null,
     createdAt: r.created_at,
     updatedAt: r.updated_at,
   };
@@ -136,6 +144,8 @@ function mapDetail(r: SkillDetailJson): LibrarySkillDetail {
       name: a.name,
       displayName: a.display_name ?? null,
       controllerSupportsSkills: a.controller_supports_skills ?? null,
+      usage30dCount: a.usage_30d_count ?? 0,
+      lastUsedAt: a.last_used_at ?? null,
     })),
   };
 }

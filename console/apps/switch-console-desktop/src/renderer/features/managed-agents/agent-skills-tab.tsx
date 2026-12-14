@@ -1,5 +1,6 @@
 import { LIST_PAGE_WIDTH } from '@switch-console/chat-ui/components/list-toolbar';
 import { ServerPage, ServerTableEmpty } from '@switch-console/chat-ui/components/server-page';
+import { formatAgentSkillUsage } from '@switch-console/chat-ui/model/skill-usage';
 import { Button } from '@switch-console/chat-ui/primitives/button';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Plus, X } from 'lucide-react';
@@ -210,6 +211,26 @@ export function AgentSkillsTab({
                   {skill.description && (
                     <p className="text-muted-foreground mt-0.5 text-xs">{skill.description}</p>
                   )}
+                  {(() => {
+                    const usage = formatAgentSkillUsage({
+                      count: skill.usage30dCount,
+                      agentName,
+                      lastUsedAt: skill.lastUsedAt,
+                      attachedAt: skill.attachedAt,
+                      createdAt: skill.createdAt,
+                    });
+                    return (
+                      <p
+                        className={
+                          usage.tone === 'amber'
+                            ? 'mt-1 text-xs text-amber-700 dark:text-amber-300'
+                            : 'text-muted-foreground mt-1 text-xs'
+                        }
+                      >
+                        {usage.text}
+                      </p>
+                    );
+                  })()}
                 </div>
                 <Button
                   variant="ghost"

@@ -491,3 +491,16 @@ class SkillStore:
             .group_by(SkillFile.skill_id)
         )
         return {row[0]: int(row[1]) for row in result.all()}
+
+    async def attached_at_for_agent(
+        self, session: AsyncSession, agent_id: str
+    ) -> dict[str, datetime]:
+        """Return ``{skill_id: attached_at}`` for skills currently attached to ``agent_id``."""
+        tenant_id = require_tenant_id()
+        result = await session.execute(
+            select(agent_skills.c.skill_id, agent_skills.c.attached_at).where(
+                agent_skills.c.tenant_id == tenant_id,
+                agent_skills.c.agent_id == agent_id,
+            )
+        )
+        return {row[0]: row[1] for row in result.all() if row[1] is not None}

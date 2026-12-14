@@ -1288,6 +1288,14 @@ CATALOGUE: Mapping[str, Mapping[str, PropertyType]] = {
             *sorted(BRIDGE_FAILURE_REASON.values - {"none"}),
         ),
     },
+    # An agent loaded a skill, either via Switch's `read_skill` MCP tool
+    # (`SKILL.md` reads only) or natively via Claude Code / OpenCode's `Skill`
+    # tool. Closed enums only — never skill names, slugs, content, or IDs.
+    "skill_loaded": {
+        "skill_origin": one_of("library", "system", "local"),
+        "provider": LOOKED_UP_AGENT_TYPE,
+        "delivery_route": one_of("mcp_read_skill", "native_claude", "native_opencode"),
+    },
 }
 
 

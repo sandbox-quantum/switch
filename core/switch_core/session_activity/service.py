@@ -75,6 +75,7 @@ from switch_core.sessions.contract import (
 )
 from switch_core.sessions.errors import SessionError
 from switch_core.telemetry.attribution import current_attribution
+from switch_core.telemetry.skills import record_native_skill_activity
 
 logger = logging.getLogger(__name__)
 # The trigger then leaves the steps this transaction writes to the caller,
@@ -316,11 +317,16 @@ class AgentSessionActivityService:
                 await db.execute(_WRITER_ANNOUNCES)
             if room_id is not None:
                 await self._require_member(db, agent_id, room_id)
+            is_skill_activity_completion = (
+                kind == "tool-activity"
+                and status == "completed"
+                and title.startswith("Skill: ")
+            )
             prior_status = (
                 await self._activity.status_for_update(
                     db, agent_id, session_id, turn_id, item_id
                 )
-                if kind == "turn"
+                if kind == "turn" or is_skill_activity_completion
                 else None
             )
             if (
@@ -369,6 +375,9 @@ class AgentSessionActivityService:
                 and status in TURN_ENDED
                 and prior_status not in TURN_ENDED
             )
+            skill_completed = (
+                moved and is_skill_activity_completion and prior_status != "completed"
+            )
             if moved and kind == "turn":
                 if prior_status is None:
                     await self._meter_turn(db, tenant_id, agent_id)
@@ -400,6 +409,15 @@ class AgentSessionActivityService:
                 error_kind=error_kind,
                 ended_at=occurred_at,
                 source=current_attribution().source,
+            )
+        if skill_completed:
+            await record_native_skill_activity(
+                self._telemetry,
+                self._sessions,
+                tenant_id=tenant_id,
+                agent_id=agent_id,
+                title=title,
+                occurred_at=occurred_at,
             )
         return moved
 
