@@ -60,6 +60,7 @@ ISSUER = "https://auth.test"
 class _Installer:
     platform = "slack"
     installs_by_claim = False
+    installs_by_link = False
 
     def __init__(self) -> None:
         self.revoked: list[str] = []

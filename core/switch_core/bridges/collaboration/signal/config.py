@@ -62,6 +62,34 @@ LEGACY_KEYS = frozenset({"allowed_senders", "default_agent"})
 EventDelivery = Literal["own_connection", "shared"]
 
 
+def clean_daemon_url(value: str | None) -> str | None:
+    """A daemon address as entered, trimmed, or None for a blank one. Raises
+    `ValueError`, in words for whoever typed it, for anything but a bare
+    http(s) origin."""
+    if value is None:
+        return None
+    value = value.strip().rstrip("/")
+    if not value:
+        return None
+    parts = urlsplit(value)
+    if parts.scheme not in ("http", "https") or not parts.hostname:
+        raise ValueError(
+            "write the address as https://host:port, e.g. https://signal.example.com"
+        )
+    if parts.path or parts.query or parts.fragment:
+        raise ValueError("give only the daemon's address, without /api/v1/... after it")
+    if parts.username is not None or parts.password is not None:
+        raise ValueError(
+            "daemon_url must not carry a username or password; put the "
+            "secret in daemon_secret"
+        )
+    try:
+        parts.port
+    except ValueError as exc:
+        raise ValueError(f"daemon_url has an invalid port: {exc}") from exc
+    return value
+
+
 class SignalConnectionConfig(BridgeConnectionConfig):
     # The own-mode form requires both. The model allows them absent because
     # the install flow writes shared connections without them; the validator
@@ -127,30 +155,7 @@ class SignalConnectionConfig(BridgeConnectionConfig):
     @field_validator("daemon_url")
     @classmethod
     def _daemon_url(cls, value: str | None) -> str | None:
-        if value is None:
-            return None
-        value = value.strip().rstrip("/")
-        if not value:
-            return None
-        parts = urlsplit(value)
-        if parts.scheme not in ("http", "https") or not parts.hostname:
-            raise ValueError(
-                "write the address as https://host:port, e.g. https://signal.example.com"
-            )
-        if parts.path or parts.query or parts.fragment:
-            raise ValueError(
-                "give only the daemon's address, without /api/v1/... after it"
-            )
-        if parts.username is not None or parts.password is not None:
-            raise ValueError(
-                "daemon_url must not carry a username or password; put the "
-                "secret in daemon_secret"
-            )
-        try:
-            parts.port
-        except ValueError as exc:
-            raise ValueError(f"daemon_url has an invalid port: {exc}") from exc
-        return value
+        return clean_daemon_url(value)
 
     @field_validator("daemon_secret")
     @classmethod

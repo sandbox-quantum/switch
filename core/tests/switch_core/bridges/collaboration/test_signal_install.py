@@ -1,0 +1,327 @@
+"""The official Signal app's installer: releasing an account, the start
+guard's account, the shared daemon handed to each bridge, and disconnecting
+through the install service, and the own-daemon check the guided form asks.
+"""
+
+from __future__ import annotations
+
+import re
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+from fastapi import HTTPException
+
+from switch_core.bridges.collaboration.install import MessagingInstallError
+from switch_core.bridges.collaboration.install_service import (
+    MessagingInstallerRegistry,
+    MessagingInstallService,
+)
+from switch_core.bridges.collaboration.signal import daemon as daemon_module
+from switch_core.bridges.collaboration.signal.adapter import (
+    SignalAdapter,
+    SignalConnectionConfig,
+)
+from switch_core.bridges.collaboration.signal.install import SignalInstaller
+from switch_core.config import SwitchConfig
+from switch_core.db.stores.messaging_event_store import MessagingEventReceiptStore
+from switch_core.db.stores.messaging_install_store import MessagingInstallStore
+from switch_core.gateway.collaborations import check_signal_daemon
+from switch_core.gateway.schemas import SignalDaemonCheck
+from switch_core.outbound import OutboundPolicy
+from switch_core.purge_organization import messaging_installers
+from tests.conftest import RLSHarness
+
+from .signal_fakes import FakeSignalCli
+from .signal_world import ACI_A, ACI_B, KEYRING, NUMBER_A, PRIVATE, World, make_world
+
+
+@pytest.fixture
+def fake() -> FakeSignalCli:
+    return FakeSignalCli()
+
+
+def installer(fake: FakeSignalCli) -> SignalInstaller:
+    return SignalInstaller(
+        daemon=fake.daemon(),
+        session_factory=None,  # type: ignore[arg-type]
+        installs=MessagingInstallStore(),
+    )
+
+
+class TestRelease:
+    async def test_it_deletes_the_daemons_copy_even_while_registered(
+        self, fake: FakeSignalCli
+    ) -> None:
+        fake.add_account(ACI_A, NUMBER_A)
+        await installer(fake).release(external_workspace_id=ACI_A)
+        assert fake.sent("deleteLocalAccountData") == [
+            {"ignoreRegistered": True, "account": ACI_A}
+        ]
+        assert ACI_A not in fake.accounts
+
+    async def test_releasing_twice_is_done_once(self, fake: FakeSignalCli) -> None:
+        fake.add_account(ACI_A, NUMBER_A)
+        fake.add_account(ACI_B, None)
+        app = installer(fake)
+        await app.release(external_workspace_id=ACI_A)
+        await app.release(external_workspace_id=ACI_A)
+        assert ACI_A not in fake.accounts
+        assert ACI_B in fake.accounts, "never another account in its place"
+
+    async def test_a_refusal_keeps_the_disconnect_from_succeeding(
+        self, fake: FakeSignalCli
+    ) -> None:
+        fake.add_account(ACI_A, NUMBER_A)
+        fake.answer("deleteLocalAccountData", error=(-1, "Disk full", None))
+        with pytest.raises(MessagingInstallError, match="disconnect again"):
+            await installer(fake).release(external_workspace_id=ACI_A)
+        assert ACI_A in fake.accounts
+
+    async def test_an_unreachable_daemon_keeps_it_too(
+        self, fake: FakeSignalCli
+    ) -> None:
+        fake.unreachable = True
+        with pytest.raises(MessagingInstallError, match="could not be reached"):
+            await installer(fake).release(external_workspace_id=ACI_A)
+
+
+class TestTheBridgesAccount:
+    def test_a_shared_bridge_starts_only_for_its_accounts_install(
+        self, fake: FakeSignalCli
+    ) -> None:
+        app = installer(fake)
+        assert (
+            app.workspace_of_bridge(
+                {"event_delivery": "shared", "account": ACI_A.upper()}
+            )
+            == ACI_A
+        )
+        assert app.workspace_of_bridge({"event_delivery": "own_connection"}) is None
+        with pytest.raises(MessagingInstallError):
+            app.workspace_of_bridge({"event_delivery": "shared", "account": NUMBER_A})
+
+    def test_only_a_shared_bridge_is_handed_the_daemon(
+        self, fake: FakeSignalCli
+    ) -> None:
+        app = installer(fake)
+        shared = SignalAdapter(
+            config=SignalConnectionConfig.model_validate(
+                {"event_delivery": "shared", "account": ACI_A, "number": None}
+            )
+        )
+        own = SignalAdapter(
+            config=SignalConnectionConfig.model_validate(
+                {
+                    "event_delivery": "own_connection",
+                    "daemon_url": "http://127.0.0.1:8080",
+                    "daemon_secret": None,
+                    "account": NUMBER_A,
+                }
+            )
+        )
+        app.attach_if_shared(shared)
+        app.attach_if_shared(own)
+        assert shared._daemon is app.daemon
+        assert shared._relink_check is not None
+        assert own._daemon is None
+
+
+class TestDisconnecting:
+    async def test_disconnecting_deletes_the_account_with_its_bridge_running(
+        self, rls_harness: RLSHarness, fake: FakeSignalCli
+    ) -> None:
+        """A bridge letting go as it is removed is only logged when it
+        fails, so the installer deletes the account first and a failure
+        refuses the disconnect."""
+        world = await make_world(rls_harness, fake)
+        fake.next_link = (ACI_A, NUMBER_A)
+        await world.links.start(
+            tenant_id=world.tenant_a, user_id=world.admin_a, own_daemon=None
+        )
+        await world.settle()
+        (install,) = await world.active_installs(world.tenant_a)
+        service = _service(world)
+
+        fake.answer("deleteLocalAccountData", error=(-1, "Disk full", None))
+        with pytest.raises(MessagingInstallError):
+            await service.disconnect(tenant_id=world.tenant_a, install_id=install.id)
+        assert [i.id for i in await world.active_installs(world.tenant_a)] == [
+            install.id
+        ]
+
+        ended = await service.disconnect(
+            tenant_id=world.tenant_a, install_id=install.id
+        )
+
+        assert ended.status == "disconnected"
+        assert ACI_A not in fake.accounts
+        assert world.lifecycle.removed == [install.bridge_id]
+
+    async def test_a_link_platform_has_no_sign_in(
+        self, rls_harness: RLSHarness, fake: FakeSignalCli
+    ) -> None:
+        world = await make_world(rls_harness, fake)
+        with pytest.raises(MessagingInstallError, match="linking a phone"):
+            await _service(world).begin(
+                None,  # type: ignore[arg-type]
+                platform="signal",
+                user_id=world.admin_a,
+            )
+
+
+def _service(world: World) -> MessagingInstallService:
+    installers = MessagingInstallerRegistry()
+    installers.register(world.installer)
+    service = MessagingInstallService(
+        session_factory=world.factory,
+        store=MessagingInstallStore(),
+        receipts=MessagingEventReceiptStore(),
+        installers=installers,
+        lifecycle=world.lifecycle,  # type: ignore[arg-type]
+        public_origin=None,
+        keyring=KEYRING,
+    )
+    service.add_device_links("signal", world.links)
+    return service
+
+
+class TestOwnDaemonCheck:
+    """`POST /gateway/collaborations/setup/signal/check`: the version and
+    accounts, or what to fix, in words."""
+
+    @pytest.fixture
+    def own(self, monkeypatch: pytest.MonkeyPatch) -> FakeSignalCli:
+        own = FakeSignalCli()
+        own.add_account(ACI_A, NUMBER_A)
+        own.add_account(ACI_B, None)
+        monkeypatch.setattr(
+            daemon_module,
+            "guarded_async_client",
+            lambda policy, **kwargs: own.client(**kwargs),
+        )
+        return own
+
+    async def _check(
+        self,
+        url: str,
+        secret: str | None,
+        *,
+        policy: OutboundPolicy = PRIVATE,
+        offered: bool = True,
+    ) -> Any:
+        lifecycle = SimpleNamespace(
+            adapter_class=lambda platform: SignalAdapter if offered else None
+        )
+        return await check_signal_daemon(
+            SignalDaemonCheck(daemon_url=url, daemon_secret=secret),
+            None,  # type: ignore[arg-type]
+            SimpleNamespace(outbound_policy=policy),  # type: ignore[arg-type]
+            lifecycle,  # type: ignore[arg-type]
+        )
+
+    async def test_a_good_daemon_lists_its_accounts(self, own: FakeSignalCli) -> None:
+        checked = await self._check("http://127.0.0.1:8080/", own.secret)
+        assert checked.version == "0.14.11"
+        assert sorted((a.aci, a.number) for a in checked.accounts) == [
+            (ACI_A, NUMBER_A),
+            (ACI_B, None),
+        ]
+
+    @pytest.mark.parametrize(
+        ("change", "reason"),
+        [
+            ({"secret": "wrong"}, "refused the secret"),
+            ({"host_rule": True}, "Host rule"),
+            ({"version": "0.14.10"}, r"0\.14\.11 or later"),
+            ({"multi_account": False}, "started for one account"),
+            ({"unreachable": True}, "Could not reach"),
+        ],
+        ids=["secret", "host-rule", "too-old", "single-account", "unreachable"],
+    )
+    async def test_each_refusal_says_what_to_fix(
+        self, own: FakeSignalCli, change: dict[str, object], reason: str
+    ) -> None:
+        secret = str(change.pop("secret", own.secret))
+        for name, value in change.items():
+            setattr(own, name, value)
+        with pytest.raises(HTTPException) as refused:
+            await self._check("http://127.0.0.1:8080", secret)
+        assert refused.value.status_code == 422
+        assert re.search(reason, refused.value.detail)
+
+    async def test_an_address_the_server_will_not_reach(
+        self, own: FakeSignalCli
+    ) -> None:
+        with pytest.raises(HTTPException) as refused:
+            await self._check(
+                "http://127.0.0.1:8080", own.secret, policy=OutboundPolicy.parse("")
+            )
+        assert refused.value.status_code == 422
+        assert "won't connect" in refused.value.detail
+
+    @pytest.mark.parametrize(
+        "url", ["", "   ", "ftp://signal.example.test", "http://127.0.0.1:8080/api/v1"]
+    )
+    async def test_an_address_that_is_not_one(
+        self, own: FakeSignalCli, url: str
+    ) -> None:
+        with pytest.raises(HTTPException) as refused:
+            await self._check(url, own.secret)
+        assert refused.value.status_code == 422
+
+    async def test_not_offered_while_signal_is_off(self, own: FakeSignalCli) -> None:
+        with pytest.raises(HTTPException) as refused:
+            await self._check("http://127.0.0.1:8080", own.secret, offered=False)
+        assert refused.value.status_code == 404
+
+
+class TestTheServersApp:
+    """A server offers the official app, and its purge releases accounts,
+    exactly when it has a daemon; and a server whose only app is Signal
+    needs no public address, since nothing redirects to it."""
+
+    @staticmethod
+    def _config(**overrides: object) -> SwitchConfig:
+        return SwitchConfig(  # type: ignore[arg-type]
+            db_host="db",
+            db_port="5432",
+            db_user="postgres",
+            db_password="pw",
+            db_name="switch",
+            id_server_name="switch.local",
+            agent_registration_token="token",
+            secret_keys="test:" + "x" * 40,
+            gateway_admin_email="admin@example.com",
+            gateway_admin_password="pw",
+            **overrides,
+        )
+
+    async def test_the_purge_releases_signal_accounts_where_there_is_a_daemon(
+        self,
+    ) -> None:
+        config = self._config(
+            signal_daemon_url="http://signal-daemon.test:8080",
+            signal_daemon_secret="s" * 40,
+        )
+        assert config.messaging_public_url is None
+        try:
+            registry = await messaging_installers(config, None)  # type: ignore[arg-type]
+            installer = registry.get("signal")
+            assert isinstance(installer, SignalInstaller)
+            assert installer.installs_by_link
+            await installer.daemon.aclose()
+        finally:
+            daemon_module._server_daemons.clear()
+
+    async def test_no_daemon_no_signal(self) -> None:
+        registry = await messaging_installers(self._config(), None)  # type: ignore[arg-type]
+        assert "signal" not in registry.platforms()
+
+    async def test_a_sign_in_install_still_needs_the_public_address(
+        self, rls_harness: RLSHarness, fake: FakeSignalCli
+    ) -> None:
+        world = await make_world(rls_harness, fake)
+        service = _service(world)
+        with pytest.raises(MessagingInstallError):
+            service._redirect_uri("slack")

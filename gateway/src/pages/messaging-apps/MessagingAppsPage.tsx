@@ -350,10 +350,10 @@ function ConnectedApps({
     }
   };
 
-  // Approving again re-runs the distributed Teams app's install; linking
-  // again opens the phone link for a connection on the server's own app that
-  // is linked as a device, which an install marks. Neither fits an app the
-  // workspace registered itself.
+  // Approving again re-runs the distributed Teams app's install, which no app
+  // the workspace registered itself has. Linking again opens the phone link,
+  // exactly where the server says a new link resolves the attention: never
+  // for the phone's confirmation or a captcha.
   const attentionAction = (row: AppRow): AttentionAction | null => {
     if (!row.can_manage) return null;
     if (row.team_placement_supported && (installablePlatforms ?? []).includes(row.bridge_type)) {
@@ -363,10 +363,7 @@ function ConnectedApps({
         onClick: () => void approveAgain(row),
       };
     }
-    if (
-      (installablePlatforms?.linkable ?? []).includes(row.bridge_type) &&
-      installsBacking(row, installs).length > 0
-    ) {
+    if (row.attention_action === "link_again") {
       return { label: "Link again", busy: false, onClick: () => setLinkAgainTarget(row) };
     }
     return null;

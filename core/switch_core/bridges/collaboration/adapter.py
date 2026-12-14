@@ -561,6 +561,11 @@ ActivityMark = Literal["working", "queued", "done", "stopped"]
 #: an expired session, or anything the adapter cannot recognise.
 RefusalKind = Literal["permanent", "bounded", "transient"]
 
+#: What an admin can do about an attention note beyond reading it, when the
+#: fix is one Switch offers a button for. `link_again`: link the account
+#: again from the phone that holds it, with the platform's link flow.
+AttentionAction = Literal["link_again"]
+
 
 @runtime_checkable
 class SupportsSharedConnection(Protocol):
@@ -1577,6 +1582,14 @@ class PlatformAdapter(ABC):
     @abstractmethod
     async def stop(self) -> None: ...
 
+    async def forget_person(self, external_user_id: str) -> None:
+        """Forget what the platform side of this bridge keeps about a person
+        whose identity here was erased: a contact a linked device stored, say.
+        Only this bridge's own account. Default is a no-op, for a platform
+        that keeps nothing of the kind on Switch's side. Raise when it could
+        not be done, so the erasure reports it."""
+        return None
+
     async def withdraw(self) -> None:
         """Let go of what this bridge holds on the platform, because it is being
         removed for good.
@@ -2586,6 +2599,16 @@ class PlatformAdapter(ABC):
         app blocked by the organisation's admin — found while the bridge runs,
         in plain words fit to show on the connection. None while nothing is
         known to be wrong, which is the default.
+        """
+        return None
+
+    async def attention_action(self) -> AttentionAction | None:
+        """The action that resolves the current attention note, when Switch
+        offers one: `link_again` where linking the account again from its
+        phone fixes it. None for a note the admin resolves some other way,
+        and while there is no note, which is the default. Asked separately
+        from `attention` so a platform with several notes offers the action
+        only for the ones it fixes.
         """
         return None
 

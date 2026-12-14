@@ -504,16 +504,17 @@ describe("MessagingAppsPage", () => {
     open.mockRestore();
   });
 
-  it("offers Link again on the server's own Signal app, opening the connect dialog on Signal", async () => {
+  it("offers Link again where the server says a new link resolves it, opening the connect dialog on Signal", async () => {
     setup({
       bridges: [
-        bridgeDetail({ bridge_type: "signal", display_name: "+15550100", attention: "The phone no longer lists Switch." }),
+        bridgeDetail({
+          bridge_type: "signal",
+          display_name: "+15550100",
+          attention: "Link this Signal account again.",
+          attention_action: "link_again",
+        }),
       ],
-      installs: [install({ platform: "signal", bridge_id: "b1" })],
     });
-    vi.mocked(hooks.useInstallablePlatforms).mockReturnValue(
-      queryResult(Object.assign([] as string[], { claimable: [], linkable: ["signal"] })),
-    );
     render(<MessagingAppsPage />);
 
     expect(screen.queryByRole("button", { name: "Approve again" })).toBeNull();
@@ -522,16 +523,41 @@ describe("MessagingAppsPage", () => {
     expect(screen.getByText("Connect dialog on signal")).toBeTruthy();
   });
 
-  it("does not offer Link again on a Signal app on the workspace's own daemon", () => {
+  it("does not offer Link again for an attention a new link would not resolve", () => {
     setup({
-      bridges: [bridgeDetail({ bridge_type: "signal", display_name: "Own Signal", attention: "The account is missing." })],
+      bridges: [
+        bridgeDetail({
+          bridge_type: "signal",
+          display_name: "+15550100",
+          attention: "Send 123456 to Note to Self.",
+          attention_action: null,
+        }),
+      ],
+      installs: [install({ platform: "signal", bridge_id: "b1" })],
     });
     vi.mocked(hooks.useInstallablePlatforms).mockReturnValue(
       queryResult(Object.assign([] as string[], { claimable: [], linkable: ["signal"] })),
     );
     render(<MessagingAppsPage />);
 
-    expect(screen.getByText(/The account is missing\./)).toBeTruthy();
+    expect(screen.getByText(/Send 123456 to Note to Self\./)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Link again" })).toBeNull();
+  });
+
+  it("does not offer Link again to someone who may not manage the app", () => {
+    setup({
+      bridges: [
+        bridgeDetail({
+          bridge_type: "signal",
+          display_name: "+15550100",
+          attention: "Link this Signal account again.",
+          attention_action: "link_again",
+          can_manage: false,
+        }),
+      ],
+    });
+    render(<MessagingAppsPage />);
+
     expect(screen.queryByRole("button", { name: "Link again" })).toBeNull();
   });
 

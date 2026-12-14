@@ -1033,6 +1033,10 @@ class BridgeDetail(BaseModel):
     # plain words for a banner on the connection. None while nothing is known
     # to be wrong, or the bridge is not running.
     attention: str | None = None
+    # The button that resolves `attention`, when there is one Switch offers:
+    # `link_again`, a new link of the account from its phone. None for a note
+    # resolved some other way, and while there is none.
+    attention_action: Literal["link_again"] | None = None
     # Whether the workspace chooses, here, which of the platform's teams the
     # connection's app is in (the distributed Teams app); see
     # `/collaborations/{id}/teams`. False while the bridge is not running.
@@ -3150,6 +3154,22 @@ class SlackTokensChecked(BaseModel):
     workspace_id: str
     workspace_name: str
     bot_name: str
+
+
+class SignalDaemonCheck(BaseModel):
+    daemon_url: str
+    daemon_secret: str | None
+
+
+class SignalAccountSummary(BaseModel):
+    #: None for an account made without a phone number.
+    number: str | None
+    aci: str
+
+
+class SignalDaemonChecked(BaseModel):
+    version: str
+    accounts: list[SignalAccountSummary]
 
 
 # ── Data retention ──────────────────────────────────────────────────────────

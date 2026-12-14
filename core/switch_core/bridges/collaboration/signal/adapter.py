@@ -52,6 +52,7 @@ from switch_core.bridges.collaboration.adapter import (
     ActivityMark,
     ActivityMarkRefused,
     AgentIdentity,
+    AttentionAction,
     ChannelNotBindable,
     MessagePartlySent,
     PlatformAdapter,
@@ -166,8 +167,12 @@ _WORKING_REACTION = "\U0001f440"
 _STALE_AFTER = timedelta(days=7)
 
 #: How long a confirmation code waits for the phone before a shared
-#: connection says so.
-_CONFIRMATION_DEADLINE = timedelta(hours=24)
+#: connection says so; the official app's sweep deletes the account after it.
+CONFIRMATION_DEADLINE = timedelta(hours=24)
+
+#: How long an answer to whether the official app's health check wants the
+#: account linked again is trusted before asking again.
+RELINK_CHECK_SECONDS = 30.0
 
 _COMMAND = re.compile(r"^!([A-Za-z][\w-]*)(?:\s+(.*))?$", re.DOTALL)
 #: signal-cli's attachment ids: random letters and digits, and an extension.
@@ -269,6 +274,12 @@ class SignalAdapter(PlatformAdapter):
         self._tasks: set[asyncio.Task[None]] = set()
         # What a workspace admin has to do, by kind (`attention`).
         self._attentions: dict[str, str] = {}
+        self._tenant_id: str | None = None
+        # Whether the official app's health check wants this account linked
+        # again (`set_relink_check`), and when that was last asked.
+        self._relink_check: Callable[[str, str], Awaitable[bool]] | None = None
+        self._relink_needed = False
+        self._relink_asked_at: float | None = None
         # Each person's handle by ACI, and back, for mentions both ways.
         self._handles: OrderedDict[str, str] = OrderedDict()
         self._people: OrderedDict[str, str] = OrderedDict()
@@ -474,13 +485,76 @@ class SignalAdapter(PlatformAdapter):
     async def attention(self) -> str | None:
         found = [
             self._attentions[kind]
-            for kind in ("pre_v5", "link_again", "captcha", "confirm")
+            for kind in ("pre_v5", "no_daemon", "link_again", "captcha", "confirm")
             if kind in self._attentions
         ]
         overdue = self._confirmation_overdue()
+        if (
+            "link_again" not in self._attentions
+            and overdue is None
+            and await self._server_lost_account()
+        ):
+            found.insert(0, _LINK_AGAIN_OFFICIAL)
         if overdue is not None:
             found.append(overdue)
         return " ".join(found) if found else None
+
+    async def attention_action(self) -> AttentionAction | None:
+        """Link again, only while the account has to be linked again: an own
+        daemon that lost it, or the official app's health check finding it
+        gone from the server's daemon. Never for the phone's confirmation or
+        a captcha, which a new link would not resolve, nor once the
+        confirmation is overdue: that connection is started over, not linked
+        again."""
+        if "link_again" in self._attentions:
+            return "link_again"
+        if self._confirmation_overdue() is None and await self._server_lost_account():
+            return "link_again"
+        return None
+
+    def set_tenant_id(self, tenant_id: str) -> None:
+        self._tenant_id = tenant_id
+
+    def set_relink_check(self, check: Callable[[str, str], Awaitable[bool]]) -> None:
+        """How a connection on the official app asks whether the server's
+        health check found its account gone and wants it linked again:
+        `check(tenant_id, aci)`. From the installer's bridge-starting
+        listener, beside `attach_shared_connection`."""
+        self._relink_check = check
+
+    @property
+    def on_server_daemon(self) -> bool:
+        """Whether this connection runs on the official app's daemon."""
+        return self._config.shared
+
+    async def _server_lost_account(self) -> bool:
+        """Whether the official app's health check wants this account linked
+        again. Asked at most every `RELINK_CHECK_SECONDS`; a failure to ask
+        is logged and the last answer kept."""
+        if (
+            not self._config.shared
+            or self._relink_check is None
+            or self._tenant_id is None
+        ):
+            return False
+        now = time.monotonic()
+        if (
+            self._relink_asked_at is not None
+            and now - self._relink_asked_at < RELINK_CHECK_SECONDS
+        ):
+            return self._relink_needed
+        try:
+            self._relink_needed = await self._relink_check(
+                self._tenant_id, self._aci or self._config.account
+            )
+        except Exception:
+            logger.exception(
+                "Could not read whether Signal account %s has to be linked again",
+                self._aci or self._config.account,
+            )
+            return self._relink_needed
+        self._relink_asked_at = now
+        return self._relink_needed
 
     # ── Lifecycle ────────────────────────────────────────────────────────────
 
@@ -531,11 +605,19 @@ class SignalAdapter(PlatformAdapter):
             return
         if self._config.shared:
             if self._daemon is None:
-                raise BridgeOperationError(
-                    "This Signal connection runs on the server's Signal daemon, "
-                    "and none was handed to it. Check SIGNAL_DAEMON_URL and "
-                    "SIGNAL_DAEMON_SECRET."
+                self._attentions["no_daemon"] = (
+                    "This Signal connection uses this server's official Signal "
+                    "app, which is not turned on here, so it is paused. Ask the "
+                    "server's operator to set SIGNAL_DAEMON_URL and "
+                    "SIGNAL_DAEMON_SECRET, or disconnect it and connect your "
+                    "own signal-cli instead."
                 )
+                logger.error(
+                    "Signal connection on the official app is paused: this "
+                    "server has no Signal daemon (SIGNAL_DAEMON_URL and "
+                    "SIGNAL_DAEMON_SECRET are unset)"
+                )
+                return
         else:
             assert self._config.daemon_url is not None
             try:
@@ -573,10 +655,26 @@ class SignalAdapter(PlatformAdapter):
     async def withdraw(self) -> None:
         """A shared connection's account is deleted from the server's daemon:
         its keys, sessions and messages. An own connection's daemon is the
-        workspace's, and the account on it is left as it is."""
+        workspace's, and the account on it is left as it is. The installer
+        has usually deleted it already (`SignalInstaller.release`), and
+        deleting it again succeeds."""
         if not self._config.shared or self._daemon is None:
             return
         await self._daemon.delete_local_account_data(self._aci or self._config.account)
+
+    async def forget_person(self, external_user_id: str) -> None:
+        """Forget the person on this connection's account only
+        (`removeContact --forget`): their profile, keys and sessions as the
+        daemon keeps them. A connection that never reached its account has
+        nothing of them."""
+        if self._daemon is None or self._aci is None:
+            return
+        recipient = normalize_aci(external_user_id)
+        if recipient is None:
+            raise ValueError(
+                f"Signal people are known by their ACI, not {external_user_id!r}"
+            )
+        await self._daemon.forget_contact(self._aci, recipient)
 
     async def _resolve_account(self) -> bool:
         """Find the account on the daemon. False, with an attention, when an
@@ -685,7 +783,7 @@ class SignalAdapter(PlatformAdapter):
             issued_at = datetime.fromisoformat(str(issued))
         except ValueError:
             return None
-        if datetime.now(UTC) - issued_at < _CONFIRMATION_DEADLINE:
+        if datetime.now(UTC) - issued_at < CONFIRMATION_DEADLINE:
             return None
         return (
             "This Signal account wasn't confirmed from its phone within a day, "
@@ -2244,6 +2342,14 @@ def _number_named(connection_config: Mapping[str, object]) -> str:
     if isinstance(number, str) and E164.fullmatch(number):
         return f"this connection's Signal number, {number}"
     return "your team's Signal account for Switch"
+
+
+_LINK_AGAIN_OFFICIAL = (
+    "Signal no longer has this account linked to Switch: it was unlinked from "
+    "the phone (Signal → Settings → Linked devices), or the server lost its "
+    "copy. Link it again from its phone. Messages sent to it meanwhile don't "
+    "reach Switch."
+)
 
 
 def _attribute(sender_name: str, label: str, content: str) -> str:

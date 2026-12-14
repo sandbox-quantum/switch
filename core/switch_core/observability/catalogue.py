@@ -1045,6 +1045,40 @@ WORKOS_LINK_FAILED = _spec(
 )
 
 
+# ── The official Signal app's daemon ─────────────────────────────────────────
+# Reported only by the process running the daemon's upkeep
+# (`bridges/collaboration/signal/upkeep.py`), and only on a server with
+# SIGNAL_DAEMON_URL set: no reading means nobody runs it. One process runs it
+# at a time, so read with max, which also covers the moment it changes hands.
+SIGNAL_DAEMON_REACHABLE = _spec(
+    "switch.signal.daemon.reachable",
+    "gauge",
+    "1",
+    "1 when the server's Signal daemon answered the last health check, 0 when "
+    "it did not. While it is 0 no workspace on the official Signal app sends "
+    "or receives. Checked every few minutes.",
+)
+SIGNAL_ACCOUNTS_MISSING = _spec(
+    "switch.signal.accounts.missing",
+    "gauge",
+    "{account}",
+    "Installed Signal accounts the server's daemon did not list at the last "
+    "health check. One missing at one check may be an account that failed to "
+    "load as the daemon started; its workspace is told to link it again if it "
+    "is still missing at the next. Only reported while the daemon answers.",
+)
+# `reason` is `abandoned_link` (linked by a flow that ended with no install)
+# or `unconfirmed` (never confirmed from its phone in time).
+SIGNAL_ACCOUNTS_DELETED = _spec(
+    "switch.signal.accounts.deleted",
+    "sum",
+    "{account}",
+    "Signal accounts the daemon's upkeep deleted from the server's daemon, by "
+    "`reason`.",
+    "reason",
+)
+
+
 # ── Data retention and erasure ───────────────────────────────────────────────
 # Reported only by a process running the sweeps (`retention/service.py`,
 # `retention/erasure.py`), from when each loop starts. Every replica runs
@@ -1712,6 +1746,9 @@ CATALOGUE: dict[str, MetricSpec] = {
         WORKOS_ORGANIZATION_DELETED,
         WORKOS_WORKSPACE_SETUP_FAILED,
         WORKOS_LINK_FAILED,
+        SIGNAL_DAEMON_REACHABLE,
+        SIGNAL_ACCOUNTS_MISSING,
+        SIGNAL_ACCOUNTS_DELETED,
         RETENTION_LAST_SUCCESS_AGE,
         RETENTION_FAILURES,
         HEALTH_CHECK,

@@ -1045,8 +1045,8 @@ function ConnectChatPanel({
  * Connects the server's own app for a platform that is linked as a device of
  * the team's phone (Signal): its row starts a link, and the code, the wait for
  * the scan and the phone's confirmation then take the dialog over. The
- * connection exists from the scan, but it counts as installed only once the
- * phone has confirmed it, since until then it is paused and dropping messages.
+ * connection exists, and counts as installed, from the scan, as the server
+ * records it; it stays paused until the phone confirms it.
  */
 function LinkAppPanel({
   host,
@@ -1073,9 +1073,8 @@ function LinkAppPanel({
       platform={platform}
       ownDaemon={null}
       onShown={onShown}
-      onLinked={(link) => {
-        if (link.bridgeId !== null) host.appInstalled(link.bridgeId);
-      }}
+      onBridge={host.appInstalled}
+      onLinked={() => {}}
       onDone={done}
       onCancel={null}
       renderStart={({ begin, starting, problem }) => (

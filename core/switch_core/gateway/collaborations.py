@@ -16,6 +16,7 @@ from switch_core import messaging_platforms
 from switch_core.account_links import LINK_CODE_TTL
 from switch_core.authz import Principal
 from switch_core.bridges.collaboration.adapter import (
+    AttentionAction,
     ConfigEditRefused,
     DirectorySearchBusy,
     PlatformAdapter,
@@ -43,6 +44,10 @@ from switch_core.bridges.collaboration.own_app_setup import (
     check_slack,
     slack_create_url,
     slack_manifest,
+)
+from switch_core.bridges.collaboration.signal.config import (
+    check_own_daemon,
+    clean_daemon_url,
 )
 from switch_core.config import SwitchConfig
 from switch_core.db.audit import AuditAction, record_audit_event, seconds_since_last
@@ -94,6 +99,9 @@ from switch_core.gateway.schemas import (
     LinkRequestSummary,
     RequireConfirmationRequest,
     RequireConfirmationResult,
+    SignalAccountSummary,
+    SignalDaemonCheck,
+    SignalDaemonChecked,
     SlackOwnAppSetup,
     SlackTokensCheck,
     SlackTokensChecked,
@@ -183,6 +191,25 @@ async def _attention(
         return None
 
 
+async def _attention_action(
+    bridge_id: str, collab_lifecycle: CollaborationBridgeLifecycleService
+) -> AttentionAction | None:
+    """The button that resolves the bridge's attention note, from the live
+    adapter. None when the bridge is not running or offers none."""
+    adapter = collab_lifecycle.get_adapter(bridge_id)
+    if adapter is None:
+        return None
+    try:
+        return await adapter.attention_action()
+    except Exception:
+        logger.warning(
+            "Failed to read the attention action for bridge %s",
+            bridge_id,
+            exc_info=True,
+        )
+        return None
+
+
 def _places_app_in_teams(
     bridge_id: str, collab_lifecycle: CollaborationBridgeLifecycleService
 ) -> bool:
@@ -197,6 +224,7 @@ _INSTALL_PLACES: dict[str, tuple[str, str]] = {
     "discord": ("Discord", "server"),
     "teams": ("Microsoft Teams", "organisation"),
     "telegram": ("Telegram", "chat"),
+    "signal": ("Signal", "account"),
 }
 
 
@@ -230,6 +258,14 @@ def _installed_refusal(installs: list[MessagingInstall]) -> str:
             f"Disconnect {them} under Installed apps instead: that stops Switch "
             "using the Discord server and removes this messaging app. The bot stays in the "
             "server until you remove it in Discord."
+        )
+    if platform == "signal":
+        return (
+            f"This messaging app was created by linking {where} to the "
+            f"official Signal app. Disconnect {them} under Installed apps "
+            "instead: that deletes Switch's copy of the account and removes "
+            "this messaging app. Then remove Switch under Linked devices on "
+            "the phone."
         )
     if platform == "slack":
         effect = "revokes Switch's token at Slack and removes this messaging app"
@@ -303,6 +339,7 @@ async def _detail(
             bridge.id, bridge.type
         ),
         attention=await _attention(bridge.id, collab_lifecycle),
+        attention_action=await _attention_action(bridge.id, collab_lifecycle),
         team_placement_supported=_places_app_in_teams(bridge.id, collab_lifecycle),
         receives_webhooks=collab_lifecycle.receives_webhooks(bridge.type),
         webhook_url=collab_lifecycle.webhook_url(bridge.id, bridge.type),
@@ -377,6 +414,45 @@ async def check_slack_tokens(
         workspace_id=checked.workspace_id,
         workspace_name=checked.workspace_name,
         bot_name=checked.bot_name,
+    )
+
+
+@router.post("/setup/signal/check")
+async def check_signal_daemon(
+    req: SignalDaemonCheck,
+    _user: Annotated[User, Depends(require_tenant_admin)],
+    config: Annotated[SwitchConfig, Depends(get_config)],
+    collab_lifecycle: Annotated[
+        CollaborationBridgeLifecycleService, Depends(get_collab_lifecycle)
+    ],
+) -> SignalDaemonChecked:
+    """Whether a workspace's own signal-cli daemon can be used, and the
+    accounts it holds, so the admin picks one rather than typing it. Every
+    refusal says, in plain words, what to fix: the address, the secret,
+    signal-cli's Host rule, its version, or that it runs for one account."""
+    if collab_lifecycle.adapter_class("signal") is None:
+        raise HTTPException(
+            status_code=404, detail="This server does not offer Signal."
+        )
+    try:
+        daemon_url = clean_daemon_url(req.daemon_url)
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    if daemon_url is None:
+        raise HTTPException(
+            status_code=422, detail="Enter the address your signal-cli daemon is at."
+        )
+    secret = (req.daemon_secret or "").strip() or None
+    try:
+        checked = await check_own_daemon(daemon_url, secret, config.outbound_policy)
+    except BridgeCredentialError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    return SignalDaemonChecked(
+        version=checked.version,
+        accounts=[
+            SignalAccountSummary(number=account.number, aci=account.aci)
+            for account in checked.accounts
+        ],
     )
 
 

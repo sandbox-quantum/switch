@@ -218,6 +218,7 @@ export function SignalOwnAppGuide({
                   platform="signal"
                   ownDaemon={checked.daemon}
                   onShown={() => {}}
+                  onBridge={null}
                   onLinked={(link) => {
                     const added = link.account;
                     if (added === null) return;

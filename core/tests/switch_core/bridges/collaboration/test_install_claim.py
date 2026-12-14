@@ -97,6 +97,7 @@ class _ClaimInstaller(MessagingAppInstaller):
     webhook_endpoints: ClassVar[frozenset[WebhookEndpoint]] = frozenset({"events"})
     state_format = "compact"
     installs_by_claim = True
+    installs_by_link = False
     expects_unowned_events = True
 
     def __init__(self) -> None:

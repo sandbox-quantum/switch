@@ -200,16 +200,20 @@ class ErasureService:
 
         # Only this process's bridges are told; one in another process, or in
         # this one after a restart, loads its people from the database when it
-        # starts, and the identity is no longer there.
+        # starts, and the identity is no longer there. What the platform side
+        # keeps (a linked device's contact) is forgotten by the bridge here,
+        # and is left if that fails: said as an error, since no restart
+        # redoes it.
         try:
             await self._bridges.forget_human(
                 person.bridge_id, person.external_user_id, person.transport_user_id
             )
         except Exception:
-            logger.warning(
-                "Erasure %s: the bridge could not forget identity %s; it does "
-                "when it next restarts",
+            logger.error(
+                "Erasure %s: bridge %s could not forget identity %s on its "
+                "platform side; what it keeps there about them is left",
                 erasure_id,
+                person.bridge_id,
                 person.external_user_id,
                 exc_info=True,
             )

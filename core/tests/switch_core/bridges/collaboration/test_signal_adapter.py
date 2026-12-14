@@ -20,7 +20,6 @@ from switch_core.bridges.collaboration.adapter import (
     RequestCard,
 )
 from switch_core.bridges.collaboration.models import (
-    BridgeOperationError,
     DirectPrompt,
     InboundAppJoin,
     InboundChannelRemoved,
@@ -1249,6 +1248,17 @@ class TestPeopleAndChannels:
         b.fake.group(ACCOUNT, GROUP, members=[ALICE])
         await b.adapter.require_bindable_channel(GROUP_CHANNEL)
 
+    async def test_erasing_a_person_forgets_them_on_this_account_only(
+        self, running: Open, fake: FakeSignalCli
+    ) -> None:
+        b = await running()
+        await b.adapter.forget_person(ALICE.upper())
+        assert fake.sent("removeContact") == [
+            {"recipient": ALICE, "forget": True, "account": ACCOUNT}
+        ]
+        with pytest.raises(ValueError):
+            await b.adapter.forget_person(ALICE_NUMBER)
+
     async def test_the_lobby_hello_points_at_linking(self, running: Open) -> None:
         b = await running()
         assert "isn't linked to your Switch account" in b.adapter.lobby_notice("start")
@@ -1292,11 +1302,64 @@ class TestHealth:
             await b.adapter.send_message(ALICE, "helper", "hi")
         assert await b.adapter.attention() is None
 
-    async def test_a_shared_connection_needs_the_servers_daemon(
+    async def test_a_shared_connection_without_the_servers_daemon_is_paused(
         self, fake: FakeSignalCli
     ) -> None:
-        with pytest.raises(BridgeOperationError, match="server's Signal daemon"):
-            await connect(fake, config=shared_config(), attach=False)
+        b = await connect(fake, config=shared_config(), attach=False)
+        attention = await b.adapter.attention()
+        assert attention is not None
+        assert "SIGNAL_DAEMON_URL" in attention
+        # Linking again would not help: the server has no daemon to link to.
+        assert await b.adapter.attention_action() is None
+        assert b.adapter._session is None
+
+    async def test_a_lost_own_account_asks_to_link_again(
+        self, fake: FakeSignalCli
+    ) -> None:
+        del fake.accounts[ACCOUNT]
+        b = await connect(fake, listening=False)
+        assert await b.adapter.attention_action() == "link_again"
+
+    async def test_the_phones_confirmation_is_not_a_reason_to_link_again(
+        self, fake: FakeSignalCli
+    ) -> None:
+        b = await connect(fake, config=shared_config(), state={})
+        assert await b.adapter.attention() is not None
+        assert await b.adapter.attention_action() is None
+
+    async def test_the_health_checks_verdict_asks_to_link_again(
+        self, fake: FakeSignalCli
+    ) -> None:
+        asked: list[tuple[str, str]] = []
+        lost = False
+
+        async def relink_needed(tenant_id: str, aci: str) -> bool:
+            asked.append((tenant_id, aci))
+            return lost
+
+        b = await connect(fake, config=shared_config())
+        b.adapter.set_tenant_id("t-1")
+        b.adapter.set_relink_check(relink_needed)
+        assert await b.adapter.attention_action() is None
+        lost = True
+        # Asked at most every RELINK_CHECK_SECONDS, so the verdict waits.
+        assert await b.adapter.attention_action() is None
+        b.adapter._relink_asked_at = None
+        assert await b.adapter.attention_action() == "link_again"
+        attention = await b.adapter.attention()
+        assert attention is not None and "link" in attention.lower()
+        assert asked[0] == ("t-1", ACCOUNT)
+
+    async def test_an_own_connection_never_asks_the_health_check(
+        self, fake: FakeSignalCli
+    ) -> None:
+        async def relink_needed(tenant_id: str, aci: str) -> bool:
+            raise AssertionError("an own daemon is not the server's to check")
+
+        b = await connect(fake)
+        b.adapter.set_tenant_id("t-1")
+        b.adapter.set_relink_check(relink_needed)
+        assert await b.adapter.attention_action() is None
 
     async def test_only_a_shared_connection_takes_the_servers_daemon(
         self, fake: FakeSignalCli

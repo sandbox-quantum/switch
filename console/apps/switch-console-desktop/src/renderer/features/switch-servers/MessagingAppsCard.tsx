@@ -113,21 +113,18 @@ export const MessagingAppsCard = observer(function MessagingAppsCard({
 
   const bridges = useMemo(() => orderBridges(bridgesQuery.data ?? []), [bridgesQuery.data]);
 
-  // Which platforms the signed-in user may connect another chat on, and which
-  // the server links as a device of the team's phone. Asked only once there is
-  // a connection whose chats arrive that way, or one an admin may have to link
-  // again, which also keeps the question off servers that predate it.
+  // Which platforms the signed-in user may connect another chat on. Asked only
+  // once there is a connection whose chats arrive that way, which also keeps
+  // the question off servers that predate it.
   const hasClaimedChats = bridges.some((b) => b.channelIdsRefused !== null);
-  const hasAttention = isAdmin && bridges.some((b) => b.attention !== null);
   const messagingAppsQuery = useQuery({
     queryKey: ['messaging-apps', workspaceId],
     queryFn: () => rpc.workspaces.listMessagingApps(workspaceId as string),
-    enabled: workspaceId !== null && (hasClaimedChats || hasAttention),
+    enabled: workspaceId !== null && hasClaimedChats,
   });
   const chatPlatforms = new Set(
     (messagingAppsQuery.data?.claimable ?? []).filter((c) => c.canAddChat).map((c) => c.platform)
   );
-  const linkablePlatforms = new Set(messagingAppsQuery.data?.linkable ?? []);
 
   const {
     identities,
@@ -175,14 +172,11 @@ export const MessagingAppsCard = observer(function MessagingAppsCard({
   });
   const tokenFieldsOf = (bridge: RemoteBridge) =>
     tokenFields(typesQuery.data?.find((t) => t.key === bridge.type)?.fields ?? []);
-  // A connection that may need linking again is asked too: only one on the
-  // server's own app, which an install marks, is linked again from here.
-  const mayLinkAgain = (bridge: RemoteBridge) =>
-    bridge.attention !== null && linkablePlatforms.has(bridge.type);
+  // Linking again is offered exactly where the server says it resolves the
+  // attention: never for the phone's confirmation or a captcha.
+  const mayLinkAgain = (bridge: RemoteBridge) => bridge.attentionAction === 'link_again';
   const tokenCandidates = isAdmin
-    ? bridges.filter(
-        (bridge) => mayReplaceToken(bridge, tokenFieldsOf(bridge)) || mayLinkAgain(bridge)
-      )
+    ? bridges.filter((bridge) => mayReplaceToken(bridge, tokenFieldsOf(bridge)))
     : [];
   const installStates = useQueries({
     queries: tokenCandidates.map((bridge) => ({
@@ -392,9 +386,7 @@ export const MessagingAppsCard = observer(function MessagingAppsCard({
                     : null
                 }
                 onLinkAgain={
-                  workspaceId !== null &&
-                  mayLinkAgain(bridge) &&
-                  installStateOf(bridge) === 'installed'
+                  workspaceId !== null && isAdmin && mayLinkAgain(bridge)
                     ? () =>
                         showConnectMessagingApp({
                           serverId,
@@ -891,8 +883,8 @@ export function MessagingAppRow({
           can fix, worded by the server (approval withdrawn, the app blocked by
           the organisation's admin). "Approve again" is offered only for the
           distributed Teams app, whose attention notes are the ones a re-run of
-          the install flow can actually resolve, and "Link again" only for the
-          server's own app linked to a phone, which a new link resolves. */}
+          the install flow can actually resolve, and "Link again" only where
+          the server says linking the phone again resolves it. */}
       {bridge.attention !== null && (
         <Alert variant="warning" className="ml-8">
           <TriangleAlert className="size-4" />

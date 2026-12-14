@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any, Literal
 
-from sqlalchemy import Update, delete, func, select, text, update
+from sqlalchemy import Interval, Update, delete, func, select, text, type_coerce, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -295,6 +295,62 @@ class MessagingLinkFlowStore:
         )
         return bridged
 
+    async def fail_unbridged(
+        self, session: AsyncSession, flow_id: str, *, error: str
+    ) -> MessagingLinkFlow | None:
+        """End a linked flow that could not become a bridge as failed, saying
+        why; None unless the flow is linked and holds no bridge. The phone did
+        link, so the flow left waiting already; what failed was Switch's half."""
+        failed: MessagingLinkFlow | None = await session.scalar(
+            update(MessagingLinkFlow)
+            .where(
+                MessagingLinkFlow.id == flow_id,
+                MessagingLinkFlow.tenant_id == require_tenant_id(),
+                MessagingLinkFlow.status == LINK_LINKED,
+                MessagingLinkFlow.bridge_id.is_(None),
+            )
+            .values(status=LINK_FAILED, error=error, updated_at=func.now())
+            .returning(MessagingLinkFlow)
+            .execution_options(populate_existing=True)
+        )
+        return failed
+
+    async def waiting(
+        self, session: AsyncSession, *, platform: str
+    ) -> MessagingLinkFlow | None:
+        """The bound workspace's flow of `platform` waiting for a scan, past
+        its expiry or not."""
+        flow: MessagingLinkFlow | None = await session.scalar(
+            select(MessagingLinkFlow)
+            .where(
+                MessagingLinkFlow.tenant_id == require_tenant_id(),
+                MessagingLinkFlow.platform == platform,
+                MessagingLinkFlow.status == LINK_WAITING,
+            )
+            .execution_options(populate_existing=True)
+        )
+        return flow
+
+    async def until_one_frees(
+        self, session: AsyncSession, *, platform: str, since: timedelta
+    ) -> timedelta | None:
+        """How long until the oldest link of `platform` the bound workspace
+        started in the last `since` falls out of that window, by the
+        database's clock; None when it started none."""
+        remaining: timedelta | None = await session.scalar(
+            select(
+                type_coerce(
+                    func.min(MessagingLinkFlow.created_at) + since - func.now(),
+                    Interval,
+                )
+            ).where(
+                MessagingLinkFlow.tenant_id == require_tenant_id(),
+                MessagingLinkFlow.platform == platform,
+                MessagingLinkFlow.created_at > func.now() - since,
+            )
+        )
+        return remaining
+
     async def count_started_since(
         self, session: AsyncSession, *, platform: str, since: timedelta
     ) -> int:
@@ -347,6 +403,33 @@ class MessagingLinkFlowStore:
                             MessagingLinkFlow.platform == platform,
                             MessagingLinkFlow.expires_at <= func.now(),
                             MessagingLinkFlow.bridge_id.is_(None),
+                        )
+                        .order_by(MessagingLinkFlow.created_at)
+                    )
+                )
+        return found
+
+    async def with_accounts_across_workspaces(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        *,
+        platform: str,
+    ) -> list[MessagingLinkFlow]:
+        """Every flow of `platform`, in every workspace, that linked an
+        account: each account Switch made, and every flow touching it,
+        whatever its state, so a sweep can tell one still in use from one
+        long abandoned. Read as `expired_across_workspaces` is, each
+        workspace bound in turn; each row comes back detached."""
+        found: list[MessagingLinkFlow] = []
+        for tenant_id in sorted(await all_tenant_ids(session_factory)):
+            async with tenant_session(session_factory, tenant_id) as session:
+                found.extend(
+                    await session.scalars(
+                        select(MessagingLinkFlow)
+                        .where(
+                            MessagingLinkFlow.tenant_id == tenant_id,
+                            MessagingLinkFlow.platform == platform,
+                            MessagingLinkFlow.account_aci.is_not(None),
                         )
                         .order_by(MessagingLinkFlow.created_at)
                     )

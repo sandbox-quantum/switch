@@ -110,6 +110,10 @@ class FakeSignalCli:
         self.next_link: tuple[str, str | None] | None = None
         #: Set to refuse every connection, as a daemon that is down does.
         self.unreachable = False
+        #: When set, `finishLink` waits for it before answering, as the real
+        #: one waits on the phone. `finishing` is set once it is waiting.
+        self.link_gate: asyncio.Event | None = None
+        self.finishing = asyncio.Event()
         self._answers: dict[str, list[dict[str, Any]]] = {}
         self._run = uuid.uuid4().hex[:8]
         self._seq = itertools.count(1)
@@ -313,7 +317,12 @@ class FakeSignalCli:
         ):
             return httpx.Response(421)
         if request.url.path == "/api/v1/rpc" and request.method == "POST":
-            return self._rpc(json.loads(request.content))
+            body = json.loads(request.content)
+            if body.get("method") == "finishLink":
+                self.finishing.set()
+                if self.link_gate is not None:
+                    await self.link_gate.wait()
+            return self._rpc(body)
         if request.url.path == "/api/v1/events" and request.method == "GET":
             return self._events(request)
         if request.url.path == "/api/v1/check":
@@ -402,9 +411,10 @@ class FakeSignalCli:
                 raise _RpcError(-1, "User already exists")
             self.add_account(aci, number)
             return {"number": number, "aci": aci}
-        account = self._account(params.pop("account", None))
+        identifier = params.pop("account", None)
+        account = self._account(identifier)
         if account is None:
-            if "account" in params or len(self.accounts) != 1:
+            if identifier is not None or len(self.accounts) != 1:
                 raise _RpcError(-32602, "Specified account does not exist")
             account = next(iter(self.accounts.values()))
         return self._account_method(account, method, params)
