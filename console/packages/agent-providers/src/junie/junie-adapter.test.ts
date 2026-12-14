@@ -154,6 +154,21 @@ describe('sessions', () => {
     expect(server.received.some((m) => m.method === 'authenticate')).toBe(false);
   });
 
+  it('points junie at the session skills folder', async () => {
+    const launch = await junieAcp.launch({
+      binaryPath: 'junie',
+      cwd: '/work',
+      env: {},
+      skillsDir: '/session/skills',
+    });
+    expect(launch.args).toEqual([
+      '--acp=true',
+      '--skip-update-check',
+      '--skill-location',
+      '/session/skills',
+    ]);
+  });
+
   it('keeps a JUNIE_HOME the session was given', async () => {
     await setup({ env: { HOME: '/home/dev', JUNIE_HOME: '/srv/junie' } });
     expect(spawned.at(-1)?.env).toEqual({ HOME: '/home/dev', JUNIE_HOME: '/srv/junie' });

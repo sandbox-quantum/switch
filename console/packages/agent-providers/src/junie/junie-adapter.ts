@@ -437,11 +437,17 @@ export const junieAcp: AcpProviderHooks = {
   },
   // The managed launcher would otherwise check for and download an update on
   // every session start.
-  launch: ({ binaryPath, env }) => ({
+  launch: ({ binaryPath, env, skillsDir }) => ({
     command: binaryPath,
-    args: ['--acp=true', '--skip-update-check'],
+    // `--skill-location` adds a folder Junie finds skills in, beside its own.
+    args: [
+      '--acp=true',
+      '--skip-update-check',
+      ...(skillsDir ? ['--skill-location', skillsDir] : []),
+    ],
     env: withJunieHome(env, process.platform),
   }),
+  nativeSkillsDir: true,
   loginCommand: JUNIE_LOGIN,
   terminalLogin: true,
   // The same as `--skip-update-check`: Junie otherwise downloads a newer build

@@ -66,6 +66,14 @@ export function skillFolders(
           { dir: agents, hidden: false },
         ],
       };
+    case 'junie':
+      return {
+        repo: repo('.junie', '.agents'),
+        home: [
+          { dir: join(env.JUNIE_HOME || join(home, '.junie'), 'skills'), hidden: false },
+          { dir: agents, hidden: false },
+        ],
+      };
     case 'pi':
       return {
         repo: repo('.pi', '.agents'),
