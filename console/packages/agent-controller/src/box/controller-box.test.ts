@@ -192,6 +192,37 @@ function reportsFor(agentId: string): StatusReport['agents'] {
   );
 }
 
+/** An Anthropic key given to the box as its box model login, sealed to `keys`. */
+function sealedAnthropicLogin(keys: { publicKey: string }) {
+  return {
+    revision: 1,
+    sealed: sealProviderLogin({
+      publicKey: keys.publicKey,
+      controllerId: core.controllerId,
+      provider: 'model:anthropic',
+      login: {
+        kind: 'model-key',
+        credential: modelKeyLoginCredential({
+          provider: 'anthropic',
+          key: 'anthropic-key-placeholder',
+          model: 'claude-sonnet-5',
+        }),
+      },
+    }),
+  };
+}
+
+/** Claude Code as the last status report has it. */
+function claudeReported() {
+  return core.statusReports.at(-1)?.providers.find((each) => each.provider === 'claude');
+}
+
+/** An operation for the box, pending now. */
+function modelLoginOperation(id: string, kind: string, params: Record<string, unknown>) {
+  core.addOperation({ id, kind, agent_id: null, params, created_at: '2026-01-01T00:00:00Z' });
+  core.push('operation.pending', { operation_id: id, kind, agent_id: null });
+}
+
 beforeEach(async () => {
   dir = mkdtempSync(join(tmpdir(), 'controller-loop-'));
   core = new FakeCore();
@@ -534,6 +565,65 @@ describe('runController in box mode', () => {
     const verifies = runtime.loginProbeVerifies.slice(before);
     expect(verifies.length).toBeGreaterThan(0);
     expect(verifies.every(Boolean)).toBe(true);
+    stop.abort();
+    expect(await running).toBe('stopped');
+  });
+
+  it('signs its providers in with a box model login already there when it starts, unasked', async () => {
+    const keys = generateSealingKeyPair();
+    await secrets.set(SEALING_KEY, JSON.stringify(keys));
+    core.featureFlags = { additional_agent_providers: true };
+    core.sealedLogins.set('model:anthropic', sealedAnthropicLogin(keys));
+    runtime.readiness = { status: 'unauthenticated', message: 'Not signed in.', models: [] };
+    core.setAssignment({ revision: 1, agents: [] });
+    running = runController(boxDeps({ checkGivenLogin: async () => 'ok' as const }), stop.signal);
+    // No operation: the first status answer says box model logins are
+    // offered, and Claude Code is checked again with them.
+    await waitFor(
+      () => claudeReported()?.box_model_login === 'anthropic',
+      'Claude Code on the box model login',
+      5_000
+    );
+    expect(claudeReported()).toMatchObject({ auth: 'ok', box_model_login: 'anthropic' });
+    stop.abort();
+    expect(await running).toBe('stopped');
+  });
+
+  it('keeps its agent on the box model login across a restart: same gateway token, no withdrawal', async () => {
+    const keys = generateSealingKeyPair();
+    await secrets.set(SEALING_KEY, JSON.stringify(keys));
+    core.featureFlags = { additional_agent_providers: true };
+    core.sealedLogins.set('model:anthropic', sealedAnthropicLogin(keys));
+    runtime.readiness = { status: 'unauthenticated', message: 'Not signed in.', models: [] };
+    runtime.loginReadiness = { status: 'authenticated', message: 'Signed in.', models: [] };
+    core.setAssignment({ revision: 1, agents: [agent(1)] });
+    const box = () =>
+      boxDeps({ providerGateway: true, checkGivenLogin: async () => 'ok' as const });
+    running = runController(box(), stop.signal);
+    await waitFor(
+      () => runtime.credentials.get('agent-1')?.gateway?.token.startsWith('swpg_') === true,
+      'the agent on the gateway'
+    );
+    const token = runtime.credentials.get('agent-1')!.gateway!.token;
+    expect(runtime.credentials.get('agent-1')?.gateway?.revision).toBe('model:anthropic#1');
+
+    // The controller restarts (a self-update, a crash): its first reconcile
+    // runs before any status answer.
+    stop.abort();
+    expect(await running).toBe('stopped');
+    const calls = runtime.calls.length;
+    stop = new AbortController();
+    running = runController(box(), stop.signal);
+    await waitFor(() => core.statusReports.length > 0, 'the restarted controller reporting');
+    await waitFor(
+      () => claudeReported()?.box_model_login === 'anthropic',
+      'Claude Code on the box model login again'
+    );
+    await delay(500);
+    expect(runtime.credentials.get('agent-1')?.gateway?.token).toBe(token);
+    expect(runtime.calls.slice(calls).map((call) => call.kind)).not.toContain(
+      'forgetProviderLogin'
+    );
     stop.abort();
     expect(await running).toBe('stopped');
   });

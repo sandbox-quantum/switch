@@ -415,7 +415,7 @@ export async function runController(
         run: (task) => queue.run(task),
         failed: (what, error) => failed(what, error),
         stopping: () => stop.signal.aborted,
-        additionalProviders: () => additionalProvidersOffered(serverFlags, serverOffers),
+        additionalProviders: () => additionalProvidersNow(),
       })
     : null;
   const log = boxed?.log ?? deps.log;
@@ -641,6 +641,19 @@ export async function runController(
   let serverOffers: readonly string[] | null = null;
   /** The deployment's flags a controller acts on, as the server's last status answer gave them. */
   let serverFlags: unknown;
+  let answered = false;
+  /**
+   * Whether the server offers its additional providers, and box model logins
+   * with them (`additionalProvidersOffered`). Until its first status answer,
+   * what the one before said (kept in the store): a restarted box signs its
+   * providers in with a box model login from its first check, so its agents
+   * keep their gateway tokens rather than losing them until the server answers.
+   */
+  const heldAdditionalProviders = store.additionalProvidersOffered() ?? false;
+  const additionalProvidersNow = (): boolean =>
+    answered ? additionalProvidersOffered(serverFlags, serverOffers) : heldAdditionalProviders;
+  /** What the providers that can use a box model login were last checked under. */
+  let boxLoginsCheckedUnder = heldAdditionalProviders;
   const offered = (): readonly string[] =>
     deps.box ? offeredOnBox(registered, serverOffers) : registered;
   const providers = new ProviderStatuses({
@@ -1026,6 +1039,8 @@ export async function runController(
         void recheckProviders().catch((error: unknown) => failed('Rechecking providers', error));
       }
       if (deps.box && answer.offered_providers) takeServerOffers(answer.offered_providers);
+      answered = true;
+      if (deps.box) followBoxModelLogins();
     },
     seq: () => store.nextStatusSeq(deps.now()),
     minGapMs: timing.statusMinGapMs,
@@ -1047,6 +1062,35 @@ export async function runController(
     void providers.refreshStale().catch((error: unknown) => failed('Checking providers', error));
     reporter?.request();
     void reconcileLocally();
+  };
+
+  /**
+   * Box mode: box model logins became offered or stopped being (the server's
+   * `additional_agent_providers`, as its status answers say). The providers
+   * that can sign in with one were checked without them, or with them, so
+   * each is checked again, as `grok_build` has them all checked: one moves
+   * onto the box's login or off it now, not when its check goes stale.
+   */
+  const followBoxModelLogins = () => {
+    const now = additionalProvidersNow();
+    if (store.additionalProvidersOffered() !== now) store.saveAdditionalProvidersOffered(now);
+    if (now === boxLoginsCheckedUnder) return;
+    boxLoginsCheckedUnder = now;
+    if (!boxed?.boxModelLogins()) return;
+    const users = offered().filter((provider) => boxModelProvidersFor(provider).length > 0);
+    log.info(
+      now
+        ? 'The server offers box model logins now; checking the providers that can use one'
+        : 'The server no longer offers box model logins; checking the providers that used one',
+      { providers: users.join(', ') }
+    );
+    void Promise.all(users.map((provider) => providers.check(provider)))
+      .then(() => {
+        reporter?.request();
+        // Agents move onto the box's login, or off it.
+        void reconcileLocally();
+      })
+      .catch((error: unknown) => failed('Checking providers', error));
   };
 
   const recheckProviders = async () => {
