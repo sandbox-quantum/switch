@@ -70,6 +70,9 @@ def _ago(bridge: Any, seconds: float) -> None:
         sent[index] -= seconds
     if bridge._lobby_cap_said_at is not None:
         bridge._lobby_cap_said_at -= seconds
+    for answered in bridge._account_refusals.values():
+        for index in range(len(answered)):
+            answered[index] -= seconds
 
 
 async def test_a_sender_is_told_once_in_the_adapters_interval() -> None:
@@ -174,6 +177,32 @@ def _command(channel_type: str, sender_id: str) -> InboundCommand:
         args="",
         message_ref="C1:2",
     )
+
+
+async def test_one_sender_is_refused_a_few_times_a_day_and_each_counts() -> None:
+    bridge = _bridge(every_seconds=_DAY, per_day=20)
+
+    assert [await bridge._account_refusal_allowed("U1") for _ in range(5)] == [
+        True,
+        True,
+        True,
+        False,
+        False,
+    ]
+    assert len(bridge._lobby_notices_today_in_this_process) == 3
+    assert await bridge._account_refusal_allowed("U2") is True
+
+    _ago(bridge, _DAY)
+    assert await bridge._account_refusal_allowed("U1") is True
+
+
+async def test_refusals_keep_to_the_days_cap_and_whom_the_adapter_spares() -> None:
+    bridge = _bridge(every_seconds=_DAY, per_day=2, spared=frozenset({"friend"}))
+
+    assert await bridge._account_refusal_allowed("friend") is False
+    assert await bridge._account_refusal_allowed("U1") is True
+    assert await bridge._account_refusal_allowed("U2") is True
+    assert await bridge._account_refusal_allowed("U3") is False
 
 
 async def test_a_limit_is_told_to_each_sender_once_in_the_interval() -> None:

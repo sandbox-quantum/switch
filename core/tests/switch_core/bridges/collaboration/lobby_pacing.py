@@ -21,6 +21,7 @@ _PACING_METHODS = (
     "_told_recently",
     "_note_told",
     "_lobby_notice_allowed_today",
+    "_account_refusal_allowed",
 )
 
 
@@ -32,6 +33,7 @@ def with_lobby_pacing(bridge: Any) -> Any:
     bridge._lobby_notice_sent = {}
     bridge._lobby_notices_today_in_this_process = deque()
     bridge._lobby_cap_said_at = None
+    bridge._account_refusals = {}
     if not hasattr(bridge, "_bridge_id"):
         bridge._bridge_id = "bridge-1"
     adapter = bridge._adapter

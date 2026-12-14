@@ -509,6 +509,12 @@ _LOBBY_NOTICE_SENDERS_MAX = 4096
 # The window an adapter's `lobby_notices_per_day` counts over.
 _LOBBY_NOTICE_DAY_SECONDS = 86400.0
 
+# How many refused account commands (`!link-account` with a code that matches
+# nothing, `!unlink-account` from an account with no links) one sender is
+# answered in a day on an app with a daily cap. A wrong code is worth a second
+# and third try; a stream of them is not worth the app's standing.
+_ACCOUNT_REFUSALS_PER_SENDER_PER_DAY = 3
+
 
 # How long a channel the app was just added to waits before saying it has no
 # agents: long enough for an invite sent with the add to arrive.
@@ -861,6 +867,9 @@ class CollaborationCore:
         # (`_lobby_notice_allowed_today`).
         self._lobby_notices_today_in_this_process: deque[float] = deque()
         self._lobby_cap_said_at: float | None = None
+        # When each sender was last answered a refused account command in the
+        # app's direct chat (`_account_refusal_allowed`).
+        self._account_refusals: dict[str, deque[float]] = {}
         # Channels Switch is itself provisioning right now (outbound room
         # creation / bridge change). The bot auto-joins a channel the instant
         # it is created, which fires an inbound join before the room↔channel
@@ -2741,6 +2750,28 @@ class CollaborationCore:
             sent.append(now)
         return True
 
+    async def _account_refusal_allowed(self, sender_id: str) -> bool:
+        """Whether a refused account command from `sender_id` in the app's
+        direct chat is answered, on an app with a daily cap
+        (`lobby_notices_per_day`): at most
+        `_ACCOUNT_REFUSALS_PER_SENDER_PER_DAY` for one sender, each counted
+        against the cap. Anyone can type a command to such an app, and every
+        answer goes out from its one account."""
+        now = time.monotonic()
+        answered = self._account_refusals.get(sender_id)
+        if answered is None:
+            if len(self._account_refusals) >= _LOBBY_NOTICE_SENDERS_MAX:
+                self._account_refusals.pop(next(iter(self._account_refusals)))
+            answered = self._account_refusals[sender_id] = deque()
+        while answered and now - answered[0] >= _LOBBY_NOTICE_DAY_SECONDS:
+            answered.popleft()
+        if len(answered) >= _ACCOUNT_REFUSALS_PER_SENDER_PER_DAY:
+            return False
+        if not await self._lobby_notice_allowed_today(sender_id):
+            return False
+        answered.append(now)
+        return True
+
     async def _handle_post(self, msg: InboundMessage) -> str | None:
         """`_handle_inbound_message`, once for each post, however often it is
         handed on: read back after the bridge moved, or sent again by the
@@ -3659,6 +3690,20 @@ class CollaborationCore:
                 cmd.command,
                 cmd.sender_name,
                 cmd.channel_id,
+            )
+            return
+        if (
+            cmd.channel_type == "lobby"
+            and self._adapter.lobby_notices_per_day is not None
+            and reply in (CODE_REFUSED, NOT_LINKED, LINK_USAGE)
+            and not await self._account_refusal_allowed(cmd.sender_id)
+        ):
+            logger.info(
+                "[BRIDGE-IN] left %s unanswered: platform=%s sender=%s "
+                "reason=account_refusals_paced",
+                cmd.command,
+                _log_platform(self),
+                _log_id(cmd.sender_id),
             )
             return
         # After the session has closed: a rejected code may have locked the
