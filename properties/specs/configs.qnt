@@ -389,3 +389,148 @@ module mutant_deleted_box_never_named {
   ).* from "./hosted_bind"
 }
 
+// Mid-turn steering, turn lifecycle, orphaned-turn reaping, and approvals.
+module steering_steer {
+  import steering(
+    TURNS = Set(1, 2), MESSAGES = Set(1, 2, 3), ITEMS = Set(1),
+    APPROVALS = Set(1), ACTORS = Set(1, 2), ALLOWED = Set(1),
+    CAN_STEER = true, QUIET_BOUND = 2, APPROVAL_TTL = 2,
+    MAX_REV = 2, MAX_CLOCK = 2, BUGS = Set()
+  ).* from "./steering"
+}
+
+module steering_queue {
+  import steering(
+    TURNS = Set(1, 2), MESSAGES = Set(1, 2), ITEMS = Set(1),
+    APPROVALS = Set(1), ACTORS = Set(1, 2), ALLOWED = Set(1),
+    CAN_STEER = false, QUIET_BOUND = 2, APPROVAL_TTL = 2,
+    MAX_REV = 2, MAX_CLOCK = 2, BUGS = Set()
+  ).* from "./steering"
+}
+
+module mutant_steer_without_capability {
+  import steering(
+    TURNS = Set(1), MESSAGES = Set(1, 2), ITEMS = Set(1),
+    APPROVALS = Set(1), ACTORS = Set(1), ALLOWED = Set(1),
+    CAN_STEER = false, QUIET_BOUND = 2, APPROVAL_TTL = 2,
+    MAX_REV = 1, MAX_CLOCK = 2, BUGS = Set("steer-without-capability")
+  ).* from "./steering"
+}
+
+module mutant_duplicate_steer {
+  import steering(
+    TURNS = Set(1), MESSAGES = Set(1, 2), ITEMS = Set(1),
+    APPROVALS = Set(1), ACTORS = Set(1), ALLOWED = Set(1),
+    CAN_STEER = true, QUIET_BOUND = 2, APPROVAL_TTL = 2,
+    MAX_REV = 1, MAX_CLOCK = 2, BUGS = Set("duplicate-steer")
+  ).* from "./steering"
+}
+
+module mutant_reverse_steer_order {
+  import steering(
+    TURNS = Set(1), MESSAGES = Set(1, 2, 3), ITEMS = Set(1),
+    APPROVALS = Set(1), ACTORS = Set(1), ALLOWED = Set(1),
+    CAN_STEER = true, QUIET_BOUND = 2, APPROVAL_TTL = 2,
+    MAX_REV = 1, MAX_CLOCK = 2, BUGS = Set("reverse-steer-order")
+  ).* from "./steering"
+}
+
+module mutant_drop_on_turn_end_race {
+  import steering(
+    TURNS = Set(1), MESSAGES = Set(1, 2), ITEMS = Set(1),
+    APPROVALS = Set(1), ACTORS = Set(1), ALLOWED = Set(1),
+    CAN_STEER = true, QUIET_BOUND = 2, APPROVAL_TTL = 2,
+    MAX_REV = 1, MAX_CLOCK = 2, BUGS = Set("drop-on-turn-end-race")
+  ).* from "./steering"
+}
+
+module mutant_attach_to_ended_turn {
+  import steering(
+    TURNS = Set(1), MESSAGES = Set(1, 2), ITEMS = Set(1),
+    APPROVALS = Set(1), ACTORS = Set(1), ALLOWED = Set(1),
+    CAN_STEER = true, QUIET_BOUND = 2, APPROVAL_TTL = 2,
+    MAX_REV = 1, MAX_CLOCK = 2, BUGS = Set("attach-to-ended-turn")
+  ).* from "./steering"
+}
+
+module mutant_leak_work_markers {
+  import steering(
+    TURNS = Set(1), MESSAGES = Set(1, 2), ITEMS = Set(1),
+    APPROVALS = Set(1), ACTORS = Set(1), ALLOWED = Set(1),
+    CAN_STEER = true, QUIET_BOUND = 2, APPROVAL_TTL = 2,
+    MAX_REV = 1, MAX_CLOCK = 2, BUGS = Set("leak-work-markers")
+  ).* from "./steering"
+}
+
+module mutant_allow_stale_revision {
+  import steering(
+    TURNS = Set(1), MESSAGES = Set(1), ITEMS = Set(1),
+    APPROVALS = Set(1), ACTORS = Set(1), ALLOWED = Set(1),
+    CAN_STEER = true, QUIET_BOUND = 2, APPROVAL_TTL = 2,
+    MAX_REV = 2, MAX_CLOCK = 1, BUGS = Set("allow-stale-revision")
+  ).* from "./steering"
+}
+
+module mutant_reopen_ended_turn {
+  import steering(
+    TURNS = Set(1), MESSAGES = Set(1), ITEMS = Set(1),
+    APPROVALS = Set(1), ACTORS = Set(1), ALLOWED = Set(1),
+    CAN_STEER = true, QUIET_BOUND = 2, APPROVAL_TTL = 2,
+    MAX_REV = 1, MAX_CLOCK = 1, BUGS = Set("reopen-ended-turn")
+  ).* from "./steering"
+}
+
+module mutant_reap_live_session {
+  import steering(
+    TURNS = Set(1), MESSAGES = Set(1), ITEMS = Set(1),
+    APPROVALS = Set(1), ACTORS = Set(1), ALLOWED = Set(1),
+    CAN_STEER = true, QUIET_BOUND = 2, APPROVAL_TTL = 2,
+    MAX_REV = 1, MAX_CLOCK = 2, BUGS = Set("reap-live-session")
+  ).* from "./steering"
+}
+
+module mutant_reap_before_quiet {
+  import steering(
+    TURNS = Set(1), MESSAGES = Set(1), ITEMS = Set(1),
+    APPROVALS = Set(1), ACTORS = Set(1), ALLOWED = Set(1),
+    CAN_STEER = true, QUIET_BOUND = 2, APPROVAL_TTL = 2,
+    MAX_REV = 1, MAX_CLOCK = 1, BUGS = Set("reap-before-quiet")
+  ).* from "./steering"
+}
+
+module mutant_reap_with_open_approval {
+  import steering(
+    TURNS = Set(1), MESSAGES = Set(1), ITEMS = Set(1),
+    APPROVALS = Set(1), ACTORS = Set(1), ALLOWED = Set(1),
+    CAN_STEER = true, QUIET_BOUND = 1, APPROVAL_TTL = 2,
+    MAX_REV = 1, MAX_CLOCK = 2, BUGS = Set("reap-with-open-approval")
+  ).* from "./steering"
+}
+
+module mutant_skip_approval_authz {
+  import steering(
+    TURNS = Set(1), MESSAGES = Set(1), ITEMS = Set(1),
+    APPROVALS = Set(1), ACTORS = Set(1, 2), ALLOWED = Set(1),
+    CAN_STEER = true, QUIET_BOUND = 2, APPROVAL_TTL = 2,
+    MAX_REV = 1, MAX_CLOCK = 2, BUGS = Set("skip-approval-authz")
+  ).* from "./steering"
+}
+
+module mutant_double_settle_approval {
+  import steering(
+    TURNS = Set(1), MESSAGES = Set(1), ITEMS = Set(1),
+    APPROVALS = Set(1), ACTORS = Set(1), ALLOWED = Set(1),
+    CAN_STEER = true, QUIET_BOUND = 2, APPROVAL_TTL = 2,
+    MAX_REV = 1, MAX_CLOCK = 2, BUGS = Set("double-settle-approval")
+  ).* from "./steering"
+}
+
+module mutant_settle_expired_approval {
+  import steering(
+    TURNS = Set(1), MESSAGES = Set(1), ITEMS = Set(1),
+    APPROVALS = Set(1), ACTORS = Set(1), ALLOWED = Set(1),
+    CAN_STEER = true, QUIET_BOUND = 2, APPROVAL_TTL = 1,
+    MAX_REV = 1, MAX_CLOCK = 2, BUGS = Set("settle-expired-approval")
+  ).* from "./steering"
+}
+
