@@ -170,8 +170,9 @@ cp "$REPO/.env.example" "$ENV_FILE"
 if [ "$LANE" = browser ]; then
   # Every flag a page of the role matrix (gateway/src/routes/roleMatrix.ts)
   # needs, so every page is there to open: cloud machines, which getting
-  # started on the web follows (agent management is always on).
-  sed -i.bak -e "s|^FEATURE_FLAGS_ENABLED=.*|FEATURE_FLAGS_ENABLED=hosted_agents|" "$ENV_FILE"
+  # started on the web follows (agent management is always on), and skills
+  # for a skill's page.
+  sed -i.bak -e "s|^FEATURE_FLAGS_ENABLED=.*|FEATURE_FLAGS_ENABLED=hosted_agents,skills|" "$ENV_FILE"
   rm -f "$ENV_FILE.bak"
 elif [ "$NEEDS_CONTROLLER" = 0 ]; then
   # A follow-up window short enough for a scenario to wait out.

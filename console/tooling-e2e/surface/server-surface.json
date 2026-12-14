@@ -91,7 +91,9 @@
     {
       "route": "DELETE /gateway/agents/{agent_id}/skills/{skill_id}",
       "auth": "session",
-      "flags": []
+      "flags": [
+        "skills"
+      ]
     },
     {
       "route": "DELETE /gateway/api-keys/{key_id}",
@@ -321,7 +323,9 @@
     {
       "route": "DELETE /gateway/skills/{skill_id}",
       "auth": "session",
-      "flags": []
+      "flags": [
+        "skills"
+      ]
     },
     {
       "route": "DELETE /gateway/templates/{template_id}",
@@ -411,7 +415,9 @@
     {
       "route": "GET /gateway/agents/{agent_id}/skills",
       "auth": "session",
-      "flags": []
+      "flags": [
+        "skills"
+      ]
     },
     {
       "route": "GET /gateway/api-keys",
@@ -1052,12 +1058,16 @@
     {
       "route": "GET /gateway/skills",
       "auth": "session",
-      "flags": []
+      "flags": [
+        "skills"
+      ]
     },
     {
       "route": "GET /gateway/skills/{skill_id}",
       "auth": "session",
-      "flags": []
+      "flags": [
+        "skills"
+      ]
     },
     {
       "route": "GET /gateway/template-runs",
@@ -1267,7 +1277,9 @@
     {
       "route": "PATCH /gateway/skills/{skill_id}",
       "auth": "session",
-      "flags": []
+      "flags": [
+        "skills"
+      ]
     },
     {
       "route": "PATCH /gateway/templates/{template_id}",
@@ -1322,7 +1334,9 @@
     {
       "route": "POST /gateway/agents/{agent_id}/skills/{skill_id}",
       "auth": "session",
-      "flags": []
+      "flags": [
+        "skills"
+      ]
     },
     {
       "route": "POST /gateway/agents/{agent_id}/suspend",
@@ -1991,7 +2005,9 @@
     {
       "route": "POST /gateway/skills",
       "auth": "session",
-      "flags": []
+      "flags": [
+        "skills"
+      ]
     },
     {
       "route": "POST /gateway/support/requests",

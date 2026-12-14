@@ -99,3 +99,13 @@ def test_connections_and_auto_route_are_mounted_with_no_flags() -> None:
     paths = {route.path for route in _app().routes}  # type: ignore[attr-defined]
 
     assert ALWAYS_MOUNTED <= paths
+
+
+def test_the_skills_routes_are_mounted_only_with_the_skills_flag() -> None:
+    def paths(app: object) -> set[str]:
+        return {route.path for route in app.routes}  # type: ignore[attr-defined]
+
+    assert "/skills" not in paths(_app())
+    assert "/agents/{agent_id}/skills" not in paths(_app())
+    on = paths(_app(feature_flags_enabled="skills"))
+    assert {"/skills", "/agents/{agent_id}/skills"} <= on
