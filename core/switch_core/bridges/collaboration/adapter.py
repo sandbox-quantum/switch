@@ -563,8 +563,10 @@ RefusalKind = Literal["permanent", "bounded", "transient"]
 
 #: What an admin can do about an attention note beyond reading it, when the
 #: fix is one Switch offers a button for. `link_again`: link the account
-#: again from the phone that holds it, with the platform's link flow.
-AttentionAction = Literal["link_again"]
+#: again from the phone that holds it, with the platform's link flow, to the
+#: server's own app. `link_again_own_daemon`: the same, to the daemon of the
+#: workspace's own the connection already uses, named by the connection.
+AttentionAction = Literal["link_again", "link_again_own_daemon"]
 
 
 @runtime_checkable
@@ -2604,8 +2606,8 @@ class PlatformAdapter(ABC):
 
     async def attention_action(self) -> AttentionAction | None:
         """The action that resolves the current attention note, when Switch
-        offers one: `link_again` where linking the account again from its
-        phone fixes it. None for a note the admin resolves some other way,
+        offers one: `link_again` or `link_again_own_daemon` where linking the
+        account again from its phone fixes it. None for a note the admin resolves some other way,
         and while there is no note, which is the default. Asked separately
         from `attention` so a platform with several notes offers the action
         only for the ones it fixes.

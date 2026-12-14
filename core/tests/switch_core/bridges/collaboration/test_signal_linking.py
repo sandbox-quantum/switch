@@ -13,10 +13,12 @@ from __future__ import annotations
 
 import asyncio
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from sqlalchemy import select
+from fastapi import HTTPException, Response
+from sqlalchemy import func, select, update
 
 from switch_core.bridges.collaboration.device_links import (
     LinkBusy,
@@ -24,18 +26,30 @@ from switch_core.bridges.collaboration.device_links import (
     LinkRateLimited,
     LinkRefused,
     LinkUnreachable,
+    OwnConnection,
 )
 from switch_core.bridges.collaboration.signal import daemon as daemon_module
 from switch_core.bridges.collaboration.signal import linking as linking_module
+from switch_core.bridges.collaboration.signal.adapter import SignalAdapter
 from switch_core.bridges.collaboration.signal.install import (
     ACCOUNT_MISSING_SINCE,
     RELINK_NEEDED_SINCE,
 )
-from switch_core.bridges.collaboration.signal.linking import LINKS_PER_HOUR
-from switch_core.db.models import AuditEvent, CollaborationBridge
+from switch_core.bridges.collaboration.signal.linking import LINKS_PER_HOUR, SignalLinks
+from switch_core.db.models import AuditEvent, CollaborationBridge, MessagingLinkLease
 from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.messaging_link_flow_store import OwnDaemon
+from switch_core.gateway.collaborations import check_signal_daemon
+from switch_core.gateway.messaging_installs import (
+    LinkStart,
+    OwnDaemonBody,
+    begin_link,
+    installable_platforms,
+    read_link,
+)
+from switch_core.gateway.schemas import SignalDaemonCheck
 from switch_core.outbound import OutboundPolicy
+from switch_core.tenant_context import tenant_scope
 from tests.conftest import RLSHarness
 
 from .signal_fakes import FakeSignalCli
@@ -43,6 +57,8 @@ from .signal_world import (
     ACI_A,
     ACI_B,
     NUMBER_A,
+    NUMBER_B,
+    PRIVATE,
     World,
     make_world,
 )
@@ -67,7 +83,7 @@ async def world(rls_harness: RLSHarness, fake: FakeSignalCli) -> World:
 
 async def link(world: World, tenant_id: str, user_id: str, **kwargs: Any) -> str:
     started = await world.links.start(
-        tenant_id=tenant_id, user_id=user_id, own_daemon=kwargs.get("own_daemon")
+        tenant_id=tenant_id, user_id=user_id, target=kwargs.get("target")
     )
     return started.id
 
@@ -86,7 +102,7 @@ class TestOfficialLink:
     ) -> None:
         world.fake.next_link = (ACI_A, NUMBER_A)
         started = await world.links.start(
-            tenant_id=world.tenant_a, user_id=world.admin_a, own_daemon=None
+            tenant_id=world.tenant_a, user_id=world.admin_a, target=None
         )
         assert started.status == "waiting_for_scan"
         assert started.qr_svg.startswith("<svg")
@@ -263,12 +279,12 @@ class TestOneAtATime:
         second = world.tenant_a if same_workspace else world.tenant_b
         results = await asyncio.gather(
             world.links.start(
-                tenant_id=world.tenant_a, user_id=world.admin_a, own_daemon=None
+                tenant_id=world.tenant_a, user_id=world.admin_a, target=None
             ),
             other.start(
                 tenant_id=second,
                 user_id=world.admin_a if same_workspace else world.admin_b,
-                own_daemon=None,
+                target=None,
             ),
             return_exceptions=True,
         )
@@ -512,7 +528,7 @@ class TestOwnDaemon:
             world,
             world.tenant_a,
             world.admin_a,
-            own_daemon=OwnDaemon(daemon_url=f" {OWN_URL}/ ", daemon_secret=own.secret),
+            target=OwnDaemon(daemon_url=f" {OWN_URL}/ ", daemon_secret=own.secret),
         )
         await world.settle()
 
@@ -540,7 +556,7 @@ class TestOwnDaemon:
             world,
             world.tenant_a,
             world.admin_a,
-            own_daemon=OwnDaemon(daemon_url=OWN_URL, daemon_secret=own.secret),
+            target=OwnDaemon(daemon_url=OWN_URL, daemon_secret=own.secret),
         )
         world.fake.link_gate.set()
         await world.settle()
@@ -554,7 +570,7 @@ class TestOwnDaemon:
                 world,
                 world.tenant_a,
                 world.admin_a,
-                own_daemon=OwnDaemon(daemon_url=OWN_URL, daemon_secret=own.secret),
+                target=OwnDaemon(daemon_url=OWN_URL, daemon_secret=own.secret),
             )
         assert await world.flows_of(world.tenant_a) == []
 
@@ -567,7 +583,7 @@ class TestOwnDaemon:
                 world,
                 world.tenant_a,
                 world.admin_a,
-                own_daemon=OwnDaemon(daemon_url=OWN_URL, daemon_secret=own.secret),
+                target=OwnDaemon(daemon_url=OWN_URL, daemon_secret=own.secret),
             )
 
     async def test_a_malformed_address_is_refused(
@@ -578,7 +594,303 @@ class TestOwnDaemon:
                 world,
                 world.tenant_a,
                 world.admin_a,
-                own_daemon=OwnDaemon(
+                target=OwnDaemon(
                     daemon_url=f"{OWN_URL}/api/v1/rpc", daemon_secret=own.secret
                 ),
             )
+
+    async def test_a_cancelled_own_link_leaves_what_the_phone_made_on_the_daemon(
+        self, world: World, own: FakeSignalCli
+    ) -> None:
+        own.link_gate = asyncio.Event()
+        own.next_link = (ACI_B, None)
+        flow_id = await link(
+            world,
+            world.tenant_a,
+            world.admin_a,
+            target=OwnDaemon(daemon_url=OWN_URL, daemon_secret=own.secret),
+        )
+        await own.finishing.wait()
+        await world.links.cancel(tenant_id=world.tenant_a, flow_id=flow_id)
+        own.link_gate.set()
+        await world.settle()
+
+        assert (await world.flow(world.tenant_a, flow_id)).status == "cancelled"
+        assert ACI_B in own.accounts
+        assert own.sent("deleteLocalAccountData") == []
+
+
+def _own_fake(monkeypatch: pytest.MonkeyPatch) -> FakeSignalCli:
+    own = FakeSignalCli()
+    monkeypatch.setattr(
+        daemon_module,
+        "guarded_async_client",
+        lambda policy, **kwargs: own.client(**kwargs),
+    )
+    return own
+
+
+class TestLinkingAnOwnConnectionAgain:
+    """Link again on a connection to the workspace's own daemon: the daemon
+    is read from the connection, and only the account it uses may come back."""
+
+    @pytest.fixture
+    def own(self, monkeypatch: pytest.MonkeyPatch) -> FakeSignalCli:
+        return _own_fake(monkeypatch)
+
+    async def _bridge(self, world: World, own: FakeSignalCli, tenant_id: str) -> str:
+        return await world.own_bridge(
+            tenant_id, account=NUMBER_A, daemon_url=OWN_URL, secret=own.secret
+        )
+
+    async def test_the_account_comes_back_and_its_connection_restarts(
+        self, world: World, own: FakeSignalCli
+    ) -> None:
+        bridge_id = await self._bridge(world, own, world.tenant_a)
+        own.next_link = (ACI_A, NUMBER_A)
+
+        started = await world.links.start(
+            tenant_id=world.tenant_a,
+            user_id=world.admin_a,
+            target=OwnConnection(bridge_id=bridge_id),
+        )
+        await world.settle()
+
+        view = await world.links.read(tenant_id=world.tenant_a, flow_id=started.id)
+        assert view.status == "linked"
+        assert view.account is not None and view.account.aci == ACI_A
+        assert view.bridge_id == bridge_id
+        assert world.lifecycle.restarted == [bridge_id]
+        assert world.lifecycle.registered == []
+        assert await world.active_installs(world.tenant_a) == []
+        assert ACI_A in own.accounts
+        assert world.fake.calls == [], "the server's daemon is not touched"
+        flow = await world.flow(world.tenant_a, started.id)
+        assert world.flows.own_daemon(flow) == OwnDaemon(
+            daemon_url=OWN_URL, daemon_secret=own.secret
+        )
+
+    async def test_another_account_is_refused_and_left_on_the_daemon(
+        self, world: World, own: FakeSignalCli
+    ) -> None:
+        bridge_id = await self._bridge(world, own, world.tenant_a)
+        own.next_link = (ACI_B, NUMBER_B)
+
+        started = await world.links.start(
+            tenant_id=world.tenant_a,
+            user_id=world.admin_a,
+            target=OwnConnection(bridge_id=bridge_id),
+        )
+        await world.settle()
+
+        view = await world.links.read(tenant_id=world.tenant_a, flow_id=started.id)
+        assert view.status == "failed"
+        assert view.error == (
+            f"That phone linked Signal account {NUMBER_B}, but this connection "
+            f"uses {NUMBER_A}. Switch left {NUMBER_B} on your daemon; remove it "
+            f"there if you don't need it, and link again from the phone that "
+            f"holds {NUMBER_A}."
+        )
+        assert view.bridge_id is None
+        assert world.lifecycle.restarted == []
+        assert ACI_B in own.accounts
+        assert own.sent("deleteLocalAccountData") == []
+
+    async def test_another_workspaces_connection_is_not_found(
+        self, world: World, own: FakeSignalCli
+    ) -> None:
+        theirs = await self._bridge(world, own, world.tenant_b)
+        with pytest.raises(LinkNotFound):
+            await world.links.start(
+                tenant_id=world.tenant_a,
+                user_id=world.admin_a,
+                target=OwnConnection(bridge_id=theirs),
+            )
+        assert own.calls == [], "their daemon is never asked"
+        assert await world.flows_of(world.tenant_a) == []
+
+    async def test_a_connection_on_the_servers_app_is_refused(
+        self, world: World, own: FakeSignalCli
+    ) -> None:
+        official = await world.shared_bridge(
+            world.tenant_a, ACI_A, issued_at=datetime.now(UTC), confirmed=True
+        )
+        with pytest.raises(LinkRefused, match="uses this server's Signal app"):
+            await world.links.start(
+                tenant_id=world.tenant_a,
+                user_id=world.admin_a,
+                target=OwnConnection(bridge_id=official),
+            )
+        assert own.calls == []
+        assert world.fake.calls == []
+        assert await world.flows_of(world.tenant_a) == []
+
+
+class TestAServerWithoutADaemon:
+    """Signal offered and no SIGNAL_DAEMON_URL: the server has no app of its
+    own and no install service, and a workspace still checks a daemon of its
+    own, links a phone to it and gets the account back, through the gateway's
+    routes. Nothing sweeps links there, and nothing has to."""
+
+    @pytest.fixture
+    def own(self, monkeypatch: pytest.MonkeyPatch) -> FakeSignalCli:
+        return _own_fake(monkeypatch)
+
+    @pytest.fixture
+    def links(self, world: World) -> SignalLinks:
+        return world.links_for("process-1", server_daemon=False)
+
+    def _gateway(
+        self, links: SignalLinks
+    ) -> tuple[dict[str, SignalLinks], SimpleNamespace]:
+        lifecycle = SimpleNamespace(
+            adapter_class=lambda platform: (
+                SignalAdapter if platform == "signal" else None
+            )
+        )
+        return {"signal": links}, lifecycle
+
+    async def test_an_own_daemon_is_checked_linked_and_its_account_handed_back(
+        self, world: World, own: FakeSignalCli, links: SignalLinks
+    ) -> None:
+        device_links, lifecycle = self._gateway(links)
+        checked = await check_signal_daemon(
+            SignalDaemonCheck(daemon_url=OWN_URL, daemon_secret=own.secret),
+            None,  # type: ignore[arg-type]
+            SimpleNamespace(outbound_policy=PRIVATE),  # type: ignore[arg-type]
+            lifecycle,  # type: ignore[arg-type]
+        )
+        assert checked.accounts == []
+        offered = await installable_platforms(
+            None,  # type: ignore[arg-type]
+            None,
+            lifecycle,  # type: ignore[arg-type]
+            True,
+        )
+        assert offered.linkable == [], "the server's own app is not offered"
+
+        own.next_link = (ACI_B, None)
+        with tenant_scope(world.tenant_a):
+            started = await begin_link(
+                "signal",
+                LinkStart(
+                    own_daemon=OwnDaemonBody(
+                        daemon_url=OWN_URL, daemon_secret=own.secret
+                    )
+                ),
+                device_links,
+                lifecycle,  # type: ignore[arg-type]
+                SimpleNamespace(id=world.admin_a),  # type: ignore[arg-type]
+                True,
+            )
+        await world.settle(links)
+        with tenant_scope(world.tenant_a):
+            status = await read_link(
+                "signal",
+                started.id,
+                Response(),
+                device_links,
+                lifecycle,  # type: ignore[arg-type]
+                True,
+            )
+
+        assert status.status == "linked"
+        assert status.account is not None and status.account.aci == ACI_B
+        assert status.bridge_id is None
+        assert world.fake.calls == []
+
+    async def test_the_servers_own_app_is_refused_in_plain_words(
+        self, world: World, links: SignalLinks
+    ) -> None:
+        device_links, lifecycle = self._gateway(links)
+        with tenant_scope(world.tenant_a), pytest.raises(HTTPException) as refused:
+            await begin_link(
+                "signal",
+                LinkStart(),
+                device_links,
+                lifecycle,  # type: ignore[arg-type]
+                SimpleNamespace(id=world.admin_a),  # type: ignore[arg-type]
+                True,
+            )
+        assert refused.value.status_code == 422
+        assert refused.value.detail == (
+            "This server doesn't run a Signal daemon of its own, so it can't link "
+            "a phone to Switch's Signal app. Link the phone to your team's own "
+            "signal-cli daemon instead."
+        )
+        assert await world.flows_of(world.tenant_a) == []
+        assert world.fake.calls == []
+
+    async def test_a_link_whose_process_died_does_not_hold_the_workspace(
+        self, world: World, own: FakeSignalCli, links: SignalLinks
+    ) -> None:
+        daemon = OwnDaemon(daemon_url=OWN_URL, daemon_secret=own.secret)
+        own.link_gate = asyncio.Event()
+        stale = (
+            await links.start(
+                tenant_id=world.tenant_a, user_id=world.admin_a, target=daemon
+            )
+        ).id
+        await own.finishing.wait()
+        # The process dies holding both: its tasks stop without letting go.
+        for task in list(links._tasks):
+            task.cancel()
+        async with world.harness.owner() as session:
+            await session.execute(
+                update(MessagingLinkLease).values(
+                    holder="gone", expires_at=func.now() - timedelta(seconds=1)
+                )
+            )
+            await session.commit()
+        await world.date_flow(stale, timedelta(minutes=5))
+
+        own.link_gate = None
+        own.next_link = (ACI_B, None)
+        fresh = await world.links_for("process-2", server_daemon=False).start(
+            tenant_id=world.tenant_a, user_id=world.admin_a, target=daemon
+        )
+
+        assert (await world.flow(world.tenant_a, stale)).status == "expired"
+        assert (await world.flow(world.tenant_a, fresh.id)).status in (
+            "waiting_for_scan",
+            "linked",
+        )
+
+
+class TestNewCodeAfterCancelling:
+    async def test_it_says_signal_still_holds_the_cancelled_code_and_how_long(
+        self, world: World
+    ) -> None:
+        world.fake.link_gate = asyncio.Event()
+        flow_id = await link(world, world.tenant_a, world.admin_a)
+        await world.fake.finishing.wait()
+        await world.links.cancel(tenant_id=world.tenant_a, flow_id=flow_id)
+
+        with pytest.raises(LinkBusy) as busy:
+            await link(world, world.tenant_a, world.admin_a)
+
+        assert str(busy.value) == (
+            "Signal is still waiting for a phone to scan the code you cancelled, "
+            "and keeps waiting for up to two minutes after a code is made. A new "
+            "code can be made as soon as it stops."
+        )
+        assert busy.value.reason == "daemon"
+        # Until signal-cli gives up on that code, not the lease's next renewal.
+        assert 110 <= busy.value.retry_after_seconds <= 126
+        world.fake.link_gate.set()
+        await world.settle()
+
+    async def test_another_workspaces_link_is_not_called_theirs(
+        self, world: World
+    ) -> None:
+        world.fake.link_gate = asyncio.Event()
+        await link(world, world.tenant_b, world.admin_b)
+        with pytest.raises(LinkBusy) as busy:
+            await link(world, world.tenant_a, world.admin_a)
+        assert str(busy.value) == (
+            "The Signal daemon is linking another phone right now. Try again in "
+            "a moment."
+        )
+        assert busy.value.retry_after_seconds <= 60
+        world.fake.link_gate.set()
+        await world.settle()

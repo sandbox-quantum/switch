@@ -7,10 +7,12 @@ QR code, so Switch becomes one of them: the admin asks for a code, scans it
 with the phone, and the daemon that holds the account finishes the link.
 
 An installer that works this way says so (`MessagingAppInstaller.
-installs_by_link`) and its platform registers a `DeviceLinks` with the
-install service. The gateway's link routes are generic over the platform and
-talk only to this protocol, so another linkable platform implements it and
-needs no routes of its own.
+installs_by_link`). A platform that links devices hands the gateway a
+`DeviceLinks` whenever it is offered, with or without the server's own app:
+a workspace may link a phone to a daemon of its own on a server that runs
+none. The gateway's link routes are generic over the platform and talk only
+to this protocol, so another linkable platform implements it and needs no
+routes of its own.
 
 Every refusal is an exception carrying what the admin is told, and, where
 waiting helps, how long to wait.
@@ -29,6 +31,20 @@ LinkStatus = Literal["waiting_for_scan", "linked", "failed", "expired", "cancell
 #: What another link holds: this workspace's pending link, or the daemon's
 #: one link at a time.
 LinkBusyReason = Literal["workspace", "daemon"]
+
+
+@dataclass(frozen=True)
+class OwnConnection:
+    """A workspace's own connection, linked again on the daemon it already
+    uses: the daemon's address and secret are read from the connection, so
+    whoever asks never needs the secret."""
+
+    bridge_id: str
+
+
+#: Where a link runs: None for the server's own app, a workspace's own daemon
+#: as entered, or the daemon an own connection already uses.
+LinkTarget = OwnDaemon | OwnConnection | None
 
 
 @dataclass(frozen=True)
@@ -104,7 +120,8 @@ class LinkUnreachable(LinkRefusal):
 
 
 class LinkNotFound(LinkRefusal):
-    """No link of that id in this workspace, on this platform."""
+    """No link of that id in this workspace, on this platform; or, starting
+    one, no connection of the id given."""
 
 
 class DeviceLinks(Protocol):
@@ -116,12 +133,10 @@ class DeviceLinks(Protocol):
     """
 
     async def start(
-        self, *, tenant_id: str, user_id: str, own_daemon: OwnDaemon | None
+        self, *, tenant_id: str, user_id: str, target: LinkTarget
     ) -> LinkStarted:
-        """Ask the daemon for a code and wait for the phone in the background.
-
-        `own_daemon` is None for the server's own app, or the workspace's own
-        daemon to link against instead. Raises a `LinkRefusal`.
+        """Ask the daemon `target` names for a code and wait for the phone in
+        the background. Raises a `LinkRefusal`.
         """
         ...
 

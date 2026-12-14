@@ -10,7 +10,6 @@ import {
   type NewMessagingApp,
   WebhookAddressStep,
 } from "@switch-console/chat-ui/components/connect-messaging-app";
-import type { DeviceLinkHost } from "@switch-console/chat-ui/components/link-device-panel";
 import { SignalOwnAppGuide } from "@switch-console/chat-ui/components/signal-own-app-guide";
 import { SlackOwnAppGuide, type SlackSetupShot } from "@switch-console/chat-ui/components/slack-own-app-guide";
 import { bridgeConfigFields, privateAddress } from "@switch-console/chat-ui/model/connect-messaging-app";
@@ -24,19 +23,17 @@ import {
   ApiError,
   beginAppInstall,
   beginChatClaim,
-  beginMessagingAppLink,
-  cancelMessagingAppLink,
   checkSignalDaemon,
   checkSlackTokens,
   createBridge,
   fetchBridges,
   fetchBridgeTypes,
   fetchInstallablePlatforms,
-  fetchMessagingAppLink,
   fetchSlackOwnAppSetup,
 } from "../../data/api";
 import { platformLabel } from "../../theme/format";
 import { useWebBridgeIcons } from "../chats/WebChatHost";
+import { LINK_CALLS, describeError } from "./deviceLinkCalls";
 
 const DOCS_URL = "https://docs.switchagents.ai/switch-rooms/deploy/messaging-apps";
 
@@ -62,13 +59,6 @@ interface Props {
   initialType: string;
   onClose: () => void;
   onSuccess: (app: ConnectedMessagingApp) => void;
-}
-
-/** The server's sentence where it wrote one for a person, else the fallback with what went wrong. */
-function describeError(error: unknown, fallback: string): string {
-  const raw = (error instanceof Error ? error.message : String(error)).trim();
-  if (error instanceof ApiError && /^[A-Z].{10,}[.!?]$/.test(raw)) return raw;
-  return raw ? `${fallback} (${raw})` : fallback;
 }
 
 function openExternal(url: string): Promise<boolean> {
@@ -130,12 +120,6 @@ async function messagingAppTypes() {
     docsSlug: type.docs_slug ?? null,
   }));
 }
-
-const LINK_CALLS: Pick<DeviceLinkHost, "beginLink" | "readLink" | "cancelLink"> = {
-  beginLink: (platform, ownDaemon) => beginMessagingAppLink(platform, ownDaemon),
-  readLink: (platform, linkId) => fetchMessagingAppLink(platform, linkId),
-  cancelLink: (platform, linkId) => cancelMessagingAppLink(platform, linkId),
-};
 
 function WebConfirmButton(props: { onClick: () => void; disabled: boolean; children: ReactNode }) {
   return <Button {...props} />;

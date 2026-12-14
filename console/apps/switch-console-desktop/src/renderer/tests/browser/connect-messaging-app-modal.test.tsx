@@ -445,7 +445,7 @@ describe('linking Signal from the dialog', () => {
     expect(beginMessagingAppLink).toHaveBeenCalledWith({
       workspaceId: 'ws-1',
       platform: 'signal',
-      ownDaemon: null,
+      target: { kind: 'official' },
     });
     expect(readMessagingAppLink).toHaveBeenCalledWith({
       workspaceId: 'ws-1',
@@ -529,7 +529,7 @@ describe('linking Signal from the dialog', () => {
     await settle();
 
     expect(el.textContent).toContain('Another link is under way.');
-    expect(el.textContent).toMatch(/try again in 0:[23]\d/);
+    expect(el.textContent).toMatch(/You can get a new code in 0:[23]\d\./);
     expect(button(el, 'Connect Signal').disabled).toBe(true);
   });
 });

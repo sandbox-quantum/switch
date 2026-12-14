@@ -28,7 +28,7 @@ platform this server does not install that way or does not offer.
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from datetime import datetime
 from typing import Annotated, Literal
 
@@ -45,8 +45,10 @@ from switch_core.bridges.collaboration.device_links import (
     LinkRateLimited,
     LinkRefused,
     LinkStatus,
+    LinkTarget,
     LinkUnreachable,
     LinkView,
+    OwnConnection,
 )
 from switch_core.bridges.collaboration.install import MessagingInstallError
 from switch_core.bridges.collaboration.install_service import MessagingInstallService
@@ -67,6 +69,7 @@ from switch_core.gateway.auth import (
 )
 from switch_core.gateway.dependencies import (
     get_collab_lifecycle,
+    get_device_links,
     get_install_service,
     get_room_store,
     get_session,
@@ -108,9 +111,11 @@ class OwnDaemonBody(BaseModel):
 
 
 class LinkStart(BaseModel):
-    # None links against the server's own app; a daemon links the workspace's
-    # own instead.
+    # Neither links against the server's own app. A daemon links the
+    # workspace's own instead; an own connection's id links its account
+    # again on the daemon stored on it.
     own_daemon: OwnDaemonBody | None = None
+    own_bridge_id: str | None = None
 
 
 class LinkStartedBody(BaseModel):
@@ -266,28 +271,45 @@ async def installable_platforms(
 
 
 def _device_links(
-    service: MessagingInstallService | None,
+    device_links: Mapping[str, DeviceLinks],
     collab_lifecycle: CollaborationBridgeLifecycleService,
     platform: str,
 ) -> DeviceLinks:
     """The link flow of a platform installed by linking a phone, or 404 for
-    one this server does not install that way or does not offer."""
-    installs = _require_installs(service)
-    if collab_lifecycle.adapter_class(platform) is None:
+    one this server does not link that way or does not offer."""
+    links = device_links.get(platform)
+    if collab_lifecycle.adapter_class(platform) is None or links is None:
         raise HTTPException(
-            status_code=404, detail=f"This server does not offer {platform}."
+            status_code=404,
+            detail=f"This server does not link a phone for {platform}.",
         )
-    try:
-        return installs.device_links(platform)
-    except MessagingInstallError as failure:
-        raise HTTPException(status_code=404, detail=str(failure)) from failure
+    return links
+
+
+def _link_target(req: LinkStart) -> LinkTarget:
+    if req.own_daemon is not None and req.own_bridge_id is not None:
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                "Name a daemon or a connection to link again, not both: a "
+                "connection is linked again on the daemon it already uses."
+            ),
+        )
+    if req.own_bridge_id is not None:
+        return OwnConnection(bridge_id=req.own_bridge_id)
+    if req.own_daemon is not None:
+        return OwnDaemon(
+            daemon_url=req.own_daemon.daemon_url,
+            daemon_secret=(req.own_daemon.daemon_secret or "").strip() or None,
+        )
+    return None
 
 
 @router.post("/{platform}/links", status_code=201)
 async def begin_link(
     platform: str,
     req: LinkStart,
-    service: Annotated[MessagingInstallService | None, Depends(get_install_service)],
+    device_links: Annotated[Mapping[str, DeviceLinks], Depends(get_device_links)],
     collab_lifecycle: Annotated[
         CollaborationBridgeLifecycleService, Depends(get_collab_lifecycle)
     ],
@@ -301,18 +323,11 @@ async def begin_link(
     a minute, and the flow commits on both sides of it (the daemon's lease,
     then the flow), so the service opens what it needs."""
     _require_tenant_admin(is_admin)
-    links = _device_links(service, collab_lifecycle, platform)
-    own = (
-        None
-        if req.own_daemon is None
-        else OwnDaemon(
-            daemon_url=req.own_daemon.daemon_url,
-            daemon_secret=(req.own_daemon.daemon_secret or "").strip() or None,
-        )
-    )
+    links = _device_links(device_links, collab_lifecycle, platform)
+    target = _link_target(req)
     try:
         started = await links.start(
-            tenant_id=require_tenant_id(), user_id=user.id, own_daemon=own
+            tenant_id=require_tenant_id(), user_id=user.id, target=target
         )
     except LinkBusy as busy:
         raise HTTPException(
@@ -333,6 +348,8 @@ async def begin_link(
             },
             headers={"Retry-After": str(limited.retry_after_seconds)},
         ) from limited
+    except LinkNotFound as missing:
+        raise HTTPException(status_code=404, detail=str(missing)) from missing
     except LinkRefused as refused:
         raise HTTPException(status_code=422, detail=str(refused)) from refused
     except LinkUnreachable as unreachable:
@@ -351,7 +368,7 @@ async def read_link(
     platform: str,
     link_id: str,
     response: Response,
-    service: Annotated[MessagingInstallService | None, Depends(get_install_service)],
+    device_links: Annotated[Mapping[str, DeviceLinks], Depends(get_device_links)],
     collab_lifecycle: Annotated[
         CollaborationBridgeLifecycleService, Depends(get_collab_lifecycle)
     ],
@@ -360,7 +377,7 @@ async def read_link(
     """Where a link has got to. Read from the database, so any process
     answers, and never cached: it is polled every few seconds."""
     _require_tenant_admin(is_admin)
-    links = _device_links(service, collab_lifecycle, platform)
+    links = _device_links(device_links, collab_lifecycle, platform)
     try:
         view = await links.read(tenant_id=require_tenant_id(), flow_id=link_id)
     except LinkNotFound as missing:
@@ -373,7 +390,7 @@ async def read_link(
 async def cancel_link(
     platform: str,
     link_id: str,
-    service: Annotated[MessagingInstallService | None, Depends(get_install_service)],
+    device_links: Annotated[Mapping[str, DeviceLinks], Depends(get_device_links)],
     collab_lifecycle: Annotated[
         CollaborationBridgeLifecycleService, Depends(get_collab_lifecycle)
     ],
@@ -381,7 +398,7 @@ async def cancel_link(
 ) -> Response:
     """Stop waiting on a link. One that already ended stays as it ended."""
     _require_tenant_admin(is_admin)
-    links = _device_links(service, collab_lifecycle, platform)
+    links = _device_links(device_links, collab_lifecycle, platform)
     try:
         await links.cancel(tenant_id=require_tenant_id(), flow_id=link_id)
     except LinkNotFound as missing:

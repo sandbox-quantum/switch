@@ -523,6 +523,26 @@ describe("MessagingAppsPage", () => {
     expect(screen.getByText("Connect dialog on signal")).toBeTruthy();
   });
 
+  it("links an own-daemon connection again in place rather than opening the connect dialog", async () => {
+    setup({
+      bridges: [
+        bridgeDetail({
+          bridge_type: "signal",
+          display_name: "+15550100",
+          attention: "Your daemon no longer has this account. Link it again.",
+          attention_action: "link_again_own_daemon",
+        }),
+      ],
+    });
+    render(<MessagingAppsPage />);
+
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Link again" })));
+
+    expect(await screen.findByRole("heading", { name: "Link +15550100 again" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Show a code" })).toBeTruthy();
+    expect(screen.queryByText(/Connect dialog on/)).toBeNull();
+  });
+
   it("does not offer Link again for an attention a new link would not resolve", () => {
     setup({
       bridges: [

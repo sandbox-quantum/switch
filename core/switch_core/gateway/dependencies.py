@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Mapping
 from typing import Annotated, Any
 
 from fastapi import Depends, Request
@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from switch_core.bridges.agent.protocol.agent_core import AgentCore
 from switch_core.bridges.agent.protocol.event_buffer import EventBuffer
+from switch_core.bridges.collaboration.device_links import DeviceLinks
 from switch_core.bridges.collaboration.install_service import (
     MessagingInstallService,
 )
@@ -82,6 +83,7 @@ def init_dependencies(
     resource_service: ResourceService,
     protocol: AgentCore,
     install_service: MessagingInstallService | None,
+    device_links: Mapping[str, DeviceLinks],
     invite_mailer: InviteMailer | None,
     user_changes: LocalUserChanges,
     config: SwitchConfig,
@@ -110,6 +112,7 @@ def init_dependencies(
     _state["resource_service"] = resource_service
     _state["protocol"] = protocol
     _state["install_service"] = install_service
+    _state["device_links"] = device_links
     _state["invite_mailer"] = invite_mailer
     _state["user_changes"] = user_changes
     _state["config"] = config
@@ -403,6 +406,14 @@ def get_install_service() -> MessagingInstallService | None:
     KeyError.
     """
     return _state["install_service"]  # type: ignore[no-any-return]
+
+
+def get_device_links() -> Mapping[str, DeviceLinks]:
+    """Each platform installed by linking a phone that this server offers,
+    by platform; empty where it offers none. Apart from `get_install_service`
+    because a workspace may link a phone to a daemon of its own on a server
+    with no app of its own."""
+    return _state["device_links"]  # type: ignore[no-any-return]
 
 
 def get_resource_service() -> ResourceService:

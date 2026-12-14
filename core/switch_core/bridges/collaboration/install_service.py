@@ -68,7 +68,6 @@ from switch_core.bridges.collaboration.adapter import (
     PlatformAdapter,
     SupportsSharedConnection,
 )
-from switch_core.bridges.collaboration.device_links import DeviceLinks
 from switch_core.bridges.collaboration.install import (
     ClaimAnswer,
     ClaimProposal,
@@ -320,7 +319,6 @@ class MessagingInstallService:
         self._lifecycle = lifecycle
         self._public_origin = public_origin
         self._keyring = keyring
-        self._device_links: dict[str, DeviceLinks] = {}
 
     def _redirect_uri(self, platform: str) -> str:
         """Where the platform sends the browser back to.
@@ -344,25 +342,6 @@ class MessagingInstallService:
 
     def platforms(self) -> list[str]:
         return self._installers.platforms()
-
-    def add_device_links(self, platform: str, links: DeviceLinks) -> None:
-        """Serve the link flow of a platform whose installer `installs_by_link`."""
-        if not self._installers.get(platform).installs_by_link:
-            raise MessagingInstallError(
-                f"{platform} is not installed by linking a device"
-            )
-        self._device_links[platform] = links
-
-    def device_links(self, platform: str) -> DeviceLinks:
-        """The link flow of a platform installed by linking a device, or raise
-        `MessagingInstallError` as for a platform with no app."""
-        installer = self._installers.get(platform)
-        links = self._device_links.get(platform)
-        if not installer.installs_by_link or links is None:
-            raise MessagingInstallError(
-                f"{platform} is not installed by linking a device on this server"
-            )
-        return links
 
     async def begin(self, session: AsyncSession, *, platform: str, user_id: str) -> str:
         """Start an install and return where to send the browser.

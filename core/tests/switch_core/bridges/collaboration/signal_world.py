@@ -125,10 +125,11 @@ class World:
     def factory(self) -> async_sessionmaker[AsyncSession]:
         return self.harness.restricted
 
-    def links_for(self, holder: str) -> SignalLinks:
-        """Another process's link flow, on the same database and daemon."""
+    def links_for(self, holder: str, *, server_daemon: bool = True) -> SignalLinks:
+        """Another process's link flow, on the same database and daemon; or,
+        without `server_daemon`, a server's that runs no daemon of its own."""
         return SignalLinks(
-            installer=self.installer,
+            installer=self.installer if server_daemon else None,
             session_factory=self.factory,
             flows=self.flows,
             leases=self.leases,
@@ -298,6 +299,37 @@ class World:
                         "confirmed_at": issued_at.isoformat() if confirmed else None,
                     }
                 },
+            )
+            session.add(bridge)
+            await session.commit()
+            return bridge.id
+
+    async def own_bridge(
+        self, tenant_id: str, *, account: str, daemon_url: str, secret: str | None
+    ) -> str:
+        """A connection to a daemon the workspace runs, as the form makes one,
+        confirmed from its phone."""
+        async with self.harness.owner() as session:
+            client = Client(
+                transport_user_id=f"@bridge-{uuid.uuid4().hex[:8]}:test",
+                display_name="Signal",
+                type="collaboration_bridge",
+                tenant_id=tenant_id,
+            )
+            session.add(client)
+            await session.flush()
+            bridge = CollaborationBridge(
+                tenant_id=tenant_id,
+                type="signal",
+                display_name="Team Signal",
+                connection_config={
+                    "event_delivery": "own_connection",
+                    "daemon_url": daemon_url,
+                    "daemon_secret": secret,
+                    "account": account,
+                },
+                client_id=client.id,
+                status="active",
             )
             session.add(bridge)
             await session.commit()

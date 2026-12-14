@@ -136,7 +136,7 @@ class TestHealth:
 class TestAbandonedLinks:
     async def test_a_link_whose_process_stopped_is_ended(self, world: World) -> None:
         flow_id = await world.links.start(
-            tenant_id=world.tenant_a, user_id=world.admin_a, own_daemon=None
+            tenant_id=world.tenant_a, user_id=world.admin_a, target=None
         )
         # The process waiting on it died: its task is gone and nothing beats.
         for task in list(world.links._tasks):
@@ -152,7 +152,7 @@ class TestAbandonedLinks:
     async def test_a_link_still_beating_is_left_waiting(self, world: World) -> None:
         world.fake.link_gate = asyncio.Event()
         started = await world.links.start(
-            tenant_id=world.tenant_a, user_id=world.admin_a, own_daemon=None
+            tenant_id=world.tenant_a, user_id=world.admin_a, target=None
         )
         done = await world.upkeep.run_once()
         assert done.expired_links == []

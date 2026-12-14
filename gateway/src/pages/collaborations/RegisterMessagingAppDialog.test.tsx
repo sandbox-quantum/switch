@@ -349,7 +349,7 @@ describe("linking Signal from the phone", () => {
 
     fireEvent.click(await screen.findByRole("button", { name: "Connect Signal" }));
     const qr = await screen.findByRole("img", { name: "QR code that links Signal" });
-    expect(api.beginMessagingAppLink).toHaveBeenCalledWith("signal", null);
+    expect(api.beginMessagingAppLink).toHaveBeenCalledWith("signal", { kind: "official" });
     expect(qr.getAttribute("src")).toBe(`data:image/svg+xml;base64,${btoa(QR)}`);
     expect(
       screen.getByText("On the phone with your team’s Switch account: Settings → Linked devices → Link new device."),
@@ -408,7 +408,7 @@ describe("linking Signal from the phone", () => {
 
     fireEvent.click(await screen.findByRole("button", { name: "Connect Signal" }));
     expect(await screen.findByText("Another Signal link is waiting for its scan in this workspace.")).toBeTruthy();
-    expect(screen.getByText(/try again in 0:4\d/)).toBeTruthy();
+    expect(screen.getByText(/You can get a new code in 0:4\d\./)).toBeTruthy();
     expect(screen.getByRole("button", { name: "Connect Signal" })).toHaveProperty("disabled", true);
   });
 
@@ -494,8 +494,8 @@ describe("linking Signal from the phone", () => {
 
     expect(await screen.findByRole("radio", { name: "+15550199" })).toBeTruthy();
     expect(api.beginMessagingAppLink).toHaveBeenCalledWith("signal", {
-      daemonUrl: "https://signal.example.com",
-      daemonSecret: null,
+      kind: "own-daemon",
+      daemon: { daemonUrl: "https://signal.example.com", daemonSecret: null },
     });
     const connect = screen.getByRole("button", { name: "Connect" });
     await waitFor(() => expect(connect).toHaveProperty("disabled", false));

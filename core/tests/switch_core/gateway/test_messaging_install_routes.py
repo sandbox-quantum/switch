@@ -32,8 +32,10 @@ from switch_core.bridges.collaboration.device_links import (
     LinkRateLimited,
     LinkRefused,
     LinkStarted,
+    LinkTarget,
     LinkUnreachable,
     LinkView,
+    OwnConnection,
 )
 from switch_core.bridges.collaboration.install import MessagingInstallError
 from switch_core.bridges.collaboration.install_service import ClaimLink
@@ -96,8 +98,6 @@ class _Service:
         default_factory=lambda: {"t1": _room(owner_id="u-user")}
     )
 
-    links: _Links | None = None
-
     def platforms(self) -> list[str]:
         return ["signal", "slack", "telegram"]
 
@@ -108,11 +108,6 @@ class _Service:
             installs_by_claim=platform == "telegram",
             installs_by_link=platform == "signal",
         )
-
-    def device_links(self, platform: str) -> _Links:
-        if platform != "signal" or self.links is None:
-            raise MessagingInstallError(f"{platform} is not installed by linking")
-        return self.links
 
     async def platform_connected(self, session: Any, *, platform: str) -> bool:
         return self.connected
@@ -168,15 +163,15 @@ class _Links:
     """A link flow that answers with whatever it was told to."""
 
     refusal: Exception | None = None
-    started: list[tuple[str, str, OwnDaemon | None]] = field(default_factory=list)
+    started: list[tuple[str, str, LinkTarget]] = field(default_factory=list)
     cancelled: list[str] = field(default_factory=list)
 
     async def start(
-        self, *, tenant_id: str, user_id: str, own_daemon: OwnDaemon | None
+        self, *, tenant_id: str, user_id: str, target: LinkTarget
     ) -> LinkStarted:
         if self.refusal is not None:
             raise self.refusal
-        self.started.append((tenant_id, user_id, own_daemon))
+        self.started.append((tenant_id, user_id, target))
         return LinkStarted(
             id="f1", status="waiting_for_scan", qr_svg="<svg/>", expires_at=_EXPIRES
         )
@@ -577,7 +572,7 @@ class TestDeviceLinks:
             return await begin_link(
                 platform,
                 body if body is not None else LinkStart(),
-                _Service(links=links),  # type: ignore[arg-type]
+                {"signal": links},
                 lifecycle or _Lifecycle(),  # type: ignore[arg-type]
                 _user("admin"),
                 is_admin,
@@ -613,6 +608,35 @@ class TestDeviceLinks:
         assert links.started[0][2] == OwnDaemon(
             daemon_url="https://signal.example.test", daemon_secret=None
         )
+
+    async def test_an_own_connection_is_named_by_its_id_alone(self) -> None:
+        links = _Links()
+        await self._start(links, body=LinkStart(own_bridge_id="b-own"))
+        assert links.started[0][2] == OwnConnection(bridge_id="b-own")
+
+    async def test_a_daemon_and_a_connection_together_are_refused(self) -> None:
+        links = _Links()
+        with pytest.raises(HTTPException) as refused:
+            await self._start(
+                links,
+                body=LinkStart(
+                    own_daemon=OwnDaemonBody(
+                        daemon_url="https://signal.example.test", daemon_secret=None
+                    ),
+                    own_bridge_id="b-own",
+                ),
+            )
+        assert refused.value.status_code == 422
+        assert links.started == []
+
+    async def test_a_connection_not_in_the_workspace_is_not_found(self) -> None:
+        with pytest.raises(HTTPException) as refused:
+            await self._start(
+                _Links(refusal=LinkNotFound("No messaging app b-x in this workspace.")),
+                body=LinkStart(own_bridge_id="b-x"),
+            )
+        assert refused.value.status_code == 404
+        assert refused.value.detail == "No messaging app b-x in this workspace."
 
     async def test_a_platform_not_installed_by_linking_is_not_found(self) -> None:
         with pytest.raises(HTTPException) as refused:
@@ -673,7 +697,7 @@ class TestDeviceLinks:
                 "signal",
                 "f1",
                 response,
-                _Service(links=_Links()),  # type: ignore[arg-type]
+                {"signal": _Links()},
                 _Lifecycle(),  # type: ignore[arg-type]
                 True,
             )
@@ -688,7 +712,7 @@ class TestDeviceLinks:
                 "signal",
                 "nope",
                 Response(),
-                _Service(links=_Links()),  # type: ignore[arg-type]
+                {"signal": _Links()},
                 _Lifecycle(),  # type: ignore[arg-type]
                 True,
             )
@@ -700,7 +724,7 @@ class TestDeviceLinks:
             answered = await cancel_link(
                 "signal",
                 "f1",
-                _Service(links=links),  # type: ignore[arg-type]
+                {"signal": links},
                 _Lifecycle(),  # type: ignore[arg-type]
                 True,
             )
@@ -713,7 +737,7 @@ class TestDeviceLinks:
                 "signal",
                 "f1",
                 Response(),
-                _Service(links=_Links()),  # type: ignore[arg-type]
+                {"signal": _Links()},
                 _Lifecycle(),  # type: ignore[arg-type]
                 False,
             )
@@ -721,7 +745,7 @@ class TestDeviceLinks:
             await cancel_link(
                 "signal",
                 "f1",
-                _Service(links=_Links()),  # type: ignore[arg-type]
+                {"signal": _Links()},
                 _Lifecycle(),  # type: ignore[arg-type]
                 False,
             )

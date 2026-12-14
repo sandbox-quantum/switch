@@ -1,7 +1,7 @@
 import type {
   DeviceLink,
   DeviceLinkStart,
-  OwnDaemon,
+  DeviceLinkTarget,
   SignalDaemonChecked,
 } from '@switch-console/chat-ui/contracts/switch-servers';
 import type {
@@ -766,17 +766,17 @@ export const workspacesController = createRPCController({
     ),
 
   /**
-   * Start linking a phone as a device (Signal): against the server's own app
-   * with no `ownDaemon`, or against the workspace's own daemon. `ownDaemon`
-   * carries the daemon's secret: do not log `params`.
+   * Start linking a phone as a device (Signal) on the daemon `target` names:
+   * the server's own app, the workspace's own daemon, or the one an own
+   * connection uses. An own daemon carries its secret: do not log `params`.
    */
   beginMessagingAppLink: (params: {
     workspaceId: string;
     platform: string;
-    ownDaemon: OwnDaemon | null;
+    target: DeviceLinkTarget;
   }): Promise<DeviceLinkStart> =>
     withReachableWorkspaceSession(params.workspaceId, (server) =>
-      beginMessagingAppLink(server, params.platform, params.ownDaemon)
+      beginMessagingAppLink(server, params.platform, params.target)
     ),
 
   readMessagingAppLink: (params: {

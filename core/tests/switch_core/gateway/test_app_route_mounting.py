@@ -47,6 +47,7 @@ def _app(**overrides: object) -> object:
         resource_service=MagicMock(),
         protocol=MagicMock(),
         install_service=None,
+        device_links={},
         invite_mailer=None,
         connector_apps=MagicMock(**{"github_app.return_value": None}),
         config=config,

@@ -1,7 +1,8 @@
 /**
  * Link again on the messaging apps card: offered exactly where the server
  * says linking the phone again resolves the connection's attention, and to an
- * admin only. Never for the phone's confirmation or a captcha, whose
+ * admin only. On the server's own app it opens the connect dialog; on the
+ * workspace's own daemon, a link into the connection itself. Never for the phone's confirmation or a captcha, whose
  * attention a new link would not resolve.
  */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -145,6 +146,28 @@ describe('Link again on the messaging apps card', () => {
       'connectMessagingAppModal',
       expect.objectContaining({ serverId: 'srv-1', platform: 'signal' })
     );
+  });
+
+  it('links a connection on the workspace’s own daemon again into that connection', async () => {
+    listBridges.mockResolvedValue([
+      signal('b-own', 'Own phone', 'Link the phone to the daemon again.', 'link_again_own_daemon'),
+    ]);
+    const el = await render();
+    await vi.waitFor(() => expect(el.textContent).toContain('Own phone'));
+
+    const buttons = linkAgainButtons(el);
+    expect(buttons).toHaveLength(1);
+    await act(async () => buttons[0]!.click());
+    expect(showModal).toHaveBeenCalledWith(
+      'linkAgainModal',
+      expect.objectContaining({
+        workspaceId: 'ws-1',
+        bridgeId: 'b-own',
+        bridgeDisplayName: 'Own phone',
+        bridgeType: 'signal',
+      })
+    );
+    expect(showModal).not.toHaveBeenCalledWith('connectMessagingAppModal', expect.anything());
   });
 
   it('is not offered to someone who is not an admin', async () => {

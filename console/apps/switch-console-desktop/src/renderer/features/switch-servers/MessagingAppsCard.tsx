@@ -95,6 +95,7 @@ export const MessagingAppsCard = observer(function MessagingAppsCard({
   const showConnectMessagingApp = useShowModal('connectMessagingAppModal');
   const showDisconnectMessagingApp = useShowModal('disconnectMessagingAppModal');
   const showReplaceToken = useShowModal('replaceTokenModal');
+  const showLinkAgain = useShowModal('linkAgainModal');
   const showConnectChat = useShowModal('connectChatModal');
   const showRequireLinkConfirmation = useShowModal('requireLinkConfirmationModal');
   const workspaceId = workspacesStore.idOnServerInScope(serverId);
@@ -173,8 +174,11 @@ export const MessagingAppsCard = observer(function MessagingAppsCard({
   const tokenFieldsOf = (bridge: RemoteBridge) =>
     tokenFields(typesQuery.data?.find((t) => t.key === bridge.type)?.fields ?? []);
   // Linking again is offered exactly where the server says it resolves the
-  // attention: never for the phone's confirmation or a captcha.
-  const mayLinkAgain = (bridge: RemoteBridge) => bridge.attentionAction === 'link_again';
+  // attention: never for the phone's confirmation or a captcha. On the
+  // server's own app that is its connect dialog, which links into the install
+  // the workspace has; on the workspace's own daemon, a link into this
+  // connection, since connecting afresh would make a second one.
+  const mayLinkAgain = (bridge: RemoteBridge) => bridge.attentionAction !== null;
   const tokenCandidates = isAdmin
     ? bridges.filter((bridge) => mayReplaceToken(bridge, tokenFieldsOf(bridge)))
     : [];
@@ -248,6 +252,21 @@ export const MessagingAppsCard = observer(function MessagingAppsCard({
   const refreshChats = () => {
     void switchRoomsStore.refreshRoomState();
     void queryClient.invalidateQueries({ queryKey: ['connected-chats', workspaceId] });
+  };
+
+  const linkAgain = (workspace: string, bridge: RemoteBridge) => {
+    if (bridge.attentionAction === 'link_again_own_daemon') {
+      showLinkAgain({
+        workspaceId: workspace,
+        bridgeId: bridge.id,
+        bridgeDisplayName: bridge.displayName,
+        bridgeType: bridge.type,
+        onSuccess: () =>
+          void queryClient.invalidateQueries({ queryKey: ['remote-bridges', workspace] }),
+      });
+      return;
+    }
+    showConnectMessagingApp({ serverId, platform: bridge.type, onClosed: refreshChats });
   };
 
   const handleToggleChannelCreation = async (bridge: RemoteBridge, enabled: boolean) => {
@@ -387,12 +406,7 @@ export const MessagingAppsCard = observer(function MessagingAppsCard({
                 }
                 onLinkAgain={
                   workspaceId !== null && isAdmin && mayLinkAgain(bridge)
-                    ? () =>
-                        showConnectMessagingApp({
-                          serverId,
-                          platform: bridge.type,
-                          onClosed: refreshChats,
-                        })
+                    ? () => linkAgain(workspaceId, bridge)
                     : null
                 }
                 onReplaceToken={

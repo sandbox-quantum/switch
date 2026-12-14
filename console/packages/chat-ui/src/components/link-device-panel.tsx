@@ -5,7 +5,7 @@ import type {
   DeviceLink,
   DeviceLinkStart,
   DeviceLinkStarted,
-  OwnDaemon,
+  DeviceLinkTarget,
 } from '../contracts/switch-servers';
 import {
   countdown,
@@ -25,8 +25,8 @@ export type DeviceLinkHost = {
   scope: string;
   platformLabel: (platform: string) => string;
   describeError: (error: unknown, fallback: string) => string;
-  /** `POST …/{platform}/links`: the server's own app with null, or the workspace's own daemon. */
-  beginLink: (platform: string, ownDaemon: OwnDaemon | null) => Promise<DeviceLinkStart>;
+  /** `POST …/{platform}/links`, on the daemon `target` names. */
+  beginLink: (platform: string, target: DeviceLinkTarget) => Promise<DeviceLinkStart>;
   /** `GET …/{platform}/links/{id}`. */
   readLink: (platform: string, id: string) => Promise<DeviceLink>;
   /** `DELETE …/{platform}/links/{id}`. */
@@ -52,20 +52,27 @@ export type LinkStartProps = {
 
 /**
  * Whether there is nothing more to wait for: the link ended, or it reached
- * what the caller needs (the account for a workspace's own daemon; the phone's
- * confirmation for the server's own app).
+ * what the caller needs (the account for a workspace's own daemon; the
+ * connection restarted on it, for one linked again; the phone's confirmation
+ * for the server's own app).
  */
-function settled(link: DeviceLink | undefined, official: boolean): boolean {
+function settled(link: DeviceLink | undefined, target: DeviceLinkTarget): boolean {
   if (link === undefined) return false;
   if (link.status === 'waiting_for_scan') return false;
   if (link.status !== 'linked') return true;
-  if (!official) return link.account !== null;
-  return link.bridgeId !== null && link.confirmation?.confirmed === true;
+  switch (target.kind) {
+    case 'own-daemon':
+      return link.account !== null;
+    case 'own-connection':
+      return link.bridgeId !== null;
+    case 'official':
+      return link.bridgeId !== null && link.confirmation?.confirmed === true;
+  }
 }
 
 /** Whether `link` is what `onLinked` is called for. */
-function finished(link: DeviceLink | undefined, official: boolean): link is DeviceLink {
-  return link?.status === 'linked' && settled(link, official);
+function finished(link: DeviceLink | undefined, target: DeviceLinkTarget): link is DeviceLink {
+  return link?.status === 'linked' && settled(link, target);
 }
 
 /** Re-renders every second while `active`, for a countdown. */
@@ -86,7 +93,8 @@ function useNow(active: boolean): number {
  * expiry, and a watch for the scan. Against the server's own app the phone
  * then confirms the account is the team's by sending a code to itself, and
  * the connection stays paused until it does. Against a workspace's own daemon
- * the account is handed back for the connect form.
+ * the account is handed back for the connect form; linking an own connection
+ * again ends once the connection is back on its account.
  *
  * A code still waiting for its scan is cancelled when the panel goes away, so
  * closing the dialog never leaves one usable.
@@ -94,7 +102,7 @@ function useNow(active: boolean): number {
 export function LinkDevicePanel({
   host,
   platform,
-  ownDaemon,
+  target,
   renderStart,
   onShown,
   onBridge,
@@ -104,8 +112,7 @@ export function LinkDevicePanel({
 }: {
   host: DeviceLinkHost;
   platform: string;
-  /** Null for the server's own app. */
-  ownDaemon: OwnDaemon | null;
+  target: DeviceLinkTarget;
   renderStart: (props: LinkStartProps) => ReactNode;
   /** Called once a code is on screen. */
   onShown: () => void;
@@ -115,7 +122,10 @@ export function LinkDevicePanel({
    * stays paused until the phone confirms it. Null where nothing listens.
    */
   onBridge: ((bridgeId: string) => void) | null;
-  /** Called once: with the account for an own daemon, or once the phone has confirmed. */
+  /**
+   * Called once: with the account for an own daemon, once an own connection
+   * linked again has restarted, or once the phone has confirmed.
+   */
   onLinked: (link: DeviceLink) => void;
   /** Ends the flow once it is done, from a Done button; null to draw none. */
   onDone: ((link: DeviceLink) => void) | null;
@@ -124,7 +134,6 @@ export function LinkDevicePanel({
 }) {
   const label = host.platformLabel(platform);
   const copy = deviceLinkCopy(platform, label);
-  const official = ownDaemon === null;
   const [phase, setPhase] = useState<LinkPhase>({ kind: 'idle', error: null });
   const started = phase.kind === 'showing' ? phase.started : null;
   const linkId = started?.id ?? null;
@@ -137,7 +146,7 @@ export function LinkDevicePanel({
         : host.readLink(platform, linkId),
     enabled: linkId !== null,
     refetchInterval: (q) =>
-      linkId !== null && !settled(q.state.data, official) ? LINK_POLL_INTERVAL_MS : false,
+      linkId !== null && !settled(q.state.data, target) ? LINK_POLL_INTERVAL_MS : false,
     retry: false,
     gcTime: 0,
   });
@@ -173,20 +182,23 @@ export function LinkDevicePanel({
     []
   );
 
+  // Only the server's own app makes a connection; one linked again already was one.
   const bridged = useRef<string | null>(null);
+  const reportsBridge = target.kind === 'official';
   useEffect(() => {
     const bridgeId = link?.bridgeId ?? null;
-    if (onBridge === null || bridgeId === null || bridged.current === bridgeId) return;
+    if (onBridge === null || !reportsBridge) return;
+    if (bridgeId === null || bridged.current === bridgeId) return;
     bridged.current = bridgeId;
     onBridge(bridgeId);
-  }, [link, onBridge]);
+  }, [link, onBridge, reportsBridge]);
 
   const reported = useRef<string | null>(null);
   useEffect(() => {
-    if (!finished(link, official) || reported.current === link.id) return;
+    if (!finished(link, target) || reported.current === link.id) return;
     reported.current = link.id;
     onLinked(link);
-  }, [link, official, onLinked]);
+  }, [link, target, onLinked]);
 
   const begin = async () => {
     const previous = pending.current;
@@ -207,7 +219,7 @@ export function LinkDevicePanel({
       }
     }
     try {
-      const result = await host.beginLink(platform, ownDaemon);
+      const result = await host.beginLink(platform, target);
       if (result.kind === 'started') {
         pending.current = result.link.id;
         setPhase({ kind: 'showing', started: result.link });
@@ -344,7 +356,40 @@ export function LinkDevicePanel({
     );
   }
 
-  if (!official) {
+  if (target.kind === 'own-connection') {
+    if (link.bridgeId === null) {
+      return (
+        <div className="flex flex-col gap-2">
+          <p className="flex items-center gap-2 text-sm">
+            <Loader2 className="size-4 animate-spin" />
+            Linked. Restarting the connection…
+          </p>
+          {readFailed}
+        </div>
+      );
+    }
+    return (
+      <div className="flex flex-col gap-3">
+        <p className="flex items-center gap-1.5 text-sm font-medium">
+          <CircleCheck className="size-4 shrink-0 text-foreground-success" />
+          {link.account === null
+            ? 'Linked again.'
+            : `Linked ${linkedAccountName(link.account, label)} again.`}
+        </p>
+        <p className="text-sm">
+          The connection has restarted on it. Messages sent to the account while it was unlinked
+          don’t reach Switch.
+        </p>
+        {onDone !== null && (
+          <Button className="w-fit" size="sm" onClick={() => onDone(link)}>
+            Done
+          </Button>
+        )}
+      </div>
+    );
+  }
+
+  if (target.kind === 'own-daemon') {
     const account = link.account;
     return (
       <p className="flex items-center gap-1.5 text-sm">
@@ -424,7 +469,11 @@ function RefusalNote({
     <div className="flex flex-col gap-1 text-xs text-destructive" role="alert">
       <p>{refusal.message}</p>
       {secondsToWait > 0 && (
-        <p className="text-foreground-muted">You can try again in {countdown(secondsToWait)}.</p>
+        <p className="text-foreground-muted">
+          {refusal.kind === 'busy'
+            ? `You can get a new code in ${countdown(secondsToWait)}.`
+            : `You can try again in ${countdown(secondsToWait)}.`}
+        </p>
       )}
     </div>
   );

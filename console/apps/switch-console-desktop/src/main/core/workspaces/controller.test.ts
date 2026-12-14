@@ -403,6 +403,7 @@ describe('linking a phone as a messaging app', () => {
   });
 
   const OWN = { daemonUrl: 'https://signal.example.com', daemonSecret: 'not-a-real-secret' };
+  const OWN_TARGET = { kind: 'own-daemon', daemon: OWN } as const;
 
   it('starts a link on the workspace’s server, against its own daemon or the server’s', async () => {
     const started = { kind: 'started', link: { id: 'l-1', qrSvg: '<svg/>', expiresAt: 'later' } };
@@ -412,26 +413,26 @@ describe('linking a phone as a messaging app', () => {
       workspacesController.beginMessagingAppLink({
         workspaceId: 'ws',
         platform: 'signal',
-        ownDaemon: null,
+        target: { kind: 'official' },
       })
     ).resolves.toEqual(started);
     await workspacesController.beginMessagingAppLink({
       workspaceId: 'ws',
       platform: 'signal',
-      ownDaemon: OWN,
+      target: OWN_TARGET,
     });
 
     expect(beginMessagingAppLink).toHaveBeenNthCalledWith(
       1,
       expect.objectContaining({ id: 'srv' }),
       'signal',
-      null
+      { kind: 'official' }
     );
     expect(beginMessagingAppLink).toHaveBeenNthCalledWith(
       2,
       expect.objectContaining({ id: 'srv' }),
       'signal',
-      OWN
+      OWN_TARGET
     );
     // Starting a link is not a connection yet: the phone has neither scanned nor confirmed.
     expect(trackEvent).not.toHaveBeenCalled();

@@ -67,6 +67,7 @@ from switch_core.bridges.agent.registration_bootstrap import (
 from switch_core.bridges.agent.room_access_cache import RoomAccessCache
 from switch_core.bridges.collaboration.adapter import PlatformAdapter
 from switch_core.bridges.collaboration.bridge_signals import BridgeSignals
+from switch_core.bridges.collaboration.device_links import DeviceLinks
 from switch_core.bridges.collaboration.discord.adapter import (
     DiscordAdapter,
 )
@@ -87,6 +88,7 @@ from switch_core.bridges.collaboration.lifecycle_service import (
 )
 from switch_core.bridges.collaboration.platforms import register_platforms
 from switch_core.bridges.collaboration.signal.daemon import SignalDaemon
+from switch_core.bridges.collaboration.signal.install import PLATFORM as SIGNAL_PLATFORM
 from switch_core.bridges.collaboration.signal.install import SignalInstaller
 from switch_core.bridges.collaboration.signal.linking import SignalLinks
 from switch_core.bridges.collaboration.signal.upkeep import (
@@ -1506,7 +1508,6 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
         installers.register(signal_installer)
 
     install_service: MessagingInstallService | None = None
-    signal_links: SignalLinks | None = None
     if installers.platforms():
         install_service = MessagingInstallService(
             session_factory=session_factory,
@@ -1521,29 +1522,37 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
             public_origin=config.messaging_public_url,
             keyring=config.keyring,
         )
-        if signal_installer is not None:
-            signal_links = SignalLinks(
-                installer=signal_installer,
-                session_factory=session_factory,
-                flows=MessagingLinkFlowStore(config.keyring),
-                leases=MessagingLinkLeaseStore(),
-                installs=MessagingInstallStore(),
-                bridges=bridge_store,
-                lifecycle=collab_lifecycle,
-                outbound_policy=config.outbound_policy,
-                holder=process_id,
-            )
-            install_service.add_device_links(signal_installer.platform, signal_links)
-            # One process polls the daemon and sweeps what links left behind.
-            signal_upkeep = SignalUpkeep(
-                daemon=signal_installer.daemon,
-                session_factory=session_factory,
-                installs=MessagingInstallStore(),
-                flows=MessagingLinkFlowStore(config.keyring),
-                leases=MessagingLinkLeaseStore(),
-            )
-            own_signal_upkeep(ownership, signal_upkeep)
-            metrics().register_observer(signal_upkeep.readings)
+
+    # Linking a phone runs wherever Signal is offered: to a workspace's own
+    # daemon on any such server, and to the official app only where this
+    # server runs a daemon of its own.
+    register_platforms(collab_lifecycle, config.feature_flags)
+    device_links: dict[str, DeviceLinks] = {}
+    signal_links: SignalLinks | None = None
+    if collab_lifecycle.adapter_class(SIGNAL_PLATFORM) is not None:
+        signal_links = SignalLinks(
+            installer=signal_installer,
+            session_factory=session_factory,
+            flows=MessagingLinkFlowStore(config.keyring),
+            leases=MessagingLinkLeaseStore(),
+            installs=MessagingInstallStore(),
+            bridges=bridge_store,
+            lifecycle=collab_lifecycle,
+            outbound_policy=config.outbound_policy,
+            holder=process_id,
+        )
+        device_links[SIGNAL_PLATFORM] = signal_links
+    if signal_installer is not None:
+        # One process polls the daemon and sweeps what links left behind.
+        signal_upkeep = SignalUpkeep(
+            daemon=signal_installer.daemon,
+            session_factory=session_factory,
+            installs=MessagingInstallStore(),
+            flows=MessagingLinkFlowStore(config.keyring),
+            leases=MessagingLinkLeaseStore(),
+        )
+        own_signal_upkeep(ownership, signal_upkeep)
+        metrics().register_observer(signal_upkeep.readings)
 
     chat_service = ChatService(
         session_factory=session_factory,
@@ -1634,6 +1643,7 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
         resource_service=resource_service,
         protocol=protocol,
         install_service=install_service,
+        device_links=device_links,
         invite_mailer=invite_mailer,
         user_changes=user_changes,
         chat_service=chat_service,
@@ -1644,8 +1654,6 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
             client=trust_http, timeout_seconds=config.switch_trust_timeout_seconds
         ),
     )
-
-    register_platforms(collab_lifecycle, config.feature_flags)
 
     # Liveness, and cheap on purpose: the gateway Deployment and the setup Job
     # wait on it at boot, so anything it checked would become a boot-ordering

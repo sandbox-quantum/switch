@@ -47,6 +47,7 @@ import { DeleteAccountModal } from '@renderer/features/switch-servers/delete-acc
 import { DeleteServerModal } from '@renderer/features/switch-servers/DeleteServerModal';
 import { DisconnectMessagingAppModal } from '@renderer/features/switch-servers/DisconnectMessagingAppModal';
 import { LeaveOrganizationModal } from '@renderer/features/switch-servers/leave-organization-modal';
+import { LinkAgainModal } from '@renderer/features/switch-servers/LinkAgainModal';
 import { RenameServerModal } from '@renderer/features/switch-servers/RenameServerModal';
 import { ReplaceTokenModal } from '@renderer/features/switch-servers/ReplaceTokenModal';
 import { RequireLinkConfirmationModal } from '@renderer/features/switch-servers/RequireLinkConfirmationModal';
@@ -178,6 +179,10 @@ export const modalRegistry = {
   }),
   disconnectMessagingAppModal: createModal(DisconnectMessagingAppModal, {
     size: 'sm',
+    dismissOnOutsideClick: false,
+  }),
+  linkAgainModal: createModal(LinkAgainModal, {
+    size: 'md',
     dismissOnOutsideClick: false,
   }),
   replaceTokenModal: createModal(ReplaceTokenModal, {

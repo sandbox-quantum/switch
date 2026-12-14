@@ -1034,9 +1034,11 @@ class BridgeDetail(BaseModel):
     # to be wrong, or the bridge is not running.
     attention: str | None = None
     # The button that resolves `attention`, when there is one Switch offers:
-    # `link_again`, a new link of the account from its phone. None for a note
-    # resolved some other way, and while there is none.
-    attention_action: Literal["link_again"] | None = None
+    # a new link of the account from its phone, `link_again` to the server's
+    # own app, `link_again_own_daemon` to the workspace's own daemon the
+    # connection uses (`own_bridge_id` on the link). None for a note resolved
+    # some other way, and while there is none.
+    attention_action: Literal["link_again", "link_again_own_daemon"] | None = None
     # Whether the workspace chooses, here, which of the platform's teams the
     # connection's app is in (the distributed Teams app); see
     # `/collaborations/{id}/teams`. False while the bridge is not running.

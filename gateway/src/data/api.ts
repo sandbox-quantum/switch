@@ -19,6 +19,7 @@ import type { RoomAutoRouteJson, RoomRoutingJson } from "@switch-console/chat-ui
 import type {
   DeviceLink,
   DeviceLinkStart,
+  DeviceLinkTarget,
   OwnDaemon,
   SignalDaemonChecked,
 } from "@switch-console/chat-ui/contracts/switch-servers";
@@ -342,10 +343,11 @@ export interface BridgeDetail {
   // plain words for a banner on the connection. Null while nothing is known
   // to be wrong, or the bridge is not running.
   attention: string | null;
-  // What resolves `attention` from here: "link_again" for a connection linked
-  // as a device of a phone that has to be linked again. Absent on a server
-  // predating it.
-  attention_action?: "link_again" | null;
+  // What resolves `attention` from here, for a connection linked as a device
+  // of a phone that has to be linked again: "link_again" on Switch's own app,
+  // "link_again_own_daemon" on the workspace's own daemon, linked again into
+  // this connection. Absent on a server predating it.
+  attention_action?: "link_again" | "link_again_own_daemon" | null;
   // Whether the workspace chooses, here, which of the platform's teams the
   // connection's app is in (the distributed Teams app). False while the
   // bridge is not running.
@@ -1673,22 +1675,23 @@ function linksPath(platform: string): string {
   return `${BASE}/messaging-apps/${encodeURIComponent(platform)}/links`;
 }
 
-// Starts linking a phone to `platform`: against Switch's own daemon with no
-// `ownDaemon`, or the workspace's own. The server waits for the daemon to make
+// Starts linking a phone to `platform` on the daemon `target` names: Switch's
+// own, the workspace's own, or the one an own connection already uses. The
+// server waits for the daemon to make
 // a code, so this waits as long as any slow call. A refusal the person can act
 // on (another link under way, too many this hour, the daemon refusing) comes
 // back as such, with when to try again where the server says; anything else
 // throws.
 export async function beginMessagingAppLink(
   platform: string,
-  ownDaemon: OwnDaemon | null,
+  target: DeviceLinkTarget,
 ): Promise<DeviceLinkStart> {
   const res = await gatewayFetch(
     linksPath(platform),
     {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(deviceLinkBody(ownDaemon)),
+      body: JSON.stringify(deviceLinkBody(target)),
     },
     LONG_REQUEST_TIMEOUT_MS,
   );
