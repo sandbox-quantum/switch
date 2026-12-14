@@ -305,7 +305,7 @@ export function buildFallbackSkillsContext(
   return [
     '## Available Switch skills (read on demand)',
     '',
-    'These skills are delivered by Switch for this session. When a task calls for one, read its SKILL.md with your file tools; paths in it are relative to its folder, and the scripts beside it are runnable. The `read_skill` tool on the `switch` MCP server also reads the skills attached to this agent.',
+    'These skills are delivered by Switch for this session. When a task calls for one, open its SKILL.md with your file-read tool, not a shell command; paths in it are relative to its folder, and the scripts beside it are runnable. The `read_skill` tool on the `switch` MCP server also reads the skills attached to this agent.',
     ...bullets,
   ].join('\n');
 }

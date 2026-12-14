@@ -127,6 +127,13 @@ export interface ProviderRuntime extends ProviderSupport {
   /** The platforms the CLI cannot run on, each with the reason a person is told. */
   unsupportedPlatforms: Partial<Record<NodeJS.Platform, string>>;
   /**
+   * Whether the CLI loads the session's Switch skills folder as skills of its
+   * own (`ProviderSessionStartInput.skillsDir`), so the context needs no index
+   * of them. Absent for one that gets the index (`buildFallbackSkillsContext`).
+   * Claude, Codex and OpenCode have skills folders of their own instead.
+   */
+  nativeSkillsDir?: boolean;
+  /**
    * Whether a new agent on this provider starts in auto mode. False where
    * nothing reviews an action before it runs in auto mode: room text reaches
    * an agent as a prompt, so anyone who can post in its rooms could have
@@ -235,6 +242,7 @@ export function acpProviderRuntime(
     selfUpdateOffEnv: hooks.selfUpdateOffEnv ?? {},
     ...(hooks.agentEnvironment ? { agentEnvironment: hooks.agentEnvironment } : {}),
     unsupportedPlatforms: hooks.unsupportedPlatforms ?? {},
+    ...(hooks.nativeSkillsDir ? { nativeSkillsDir: true } : {}),
     createAdapter: ({ binaryPath, logger }: ProviderRuntimeOptions) =>
       createAcpAdapter(hooks, { binaryPath, logger }),
     checkSignIn: (input: SignInCheckInput) => checkAcpSignIn(hooks, input),

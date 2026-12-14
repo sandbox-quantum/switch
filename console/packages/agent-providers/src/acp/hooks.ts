@@ -51,6 +51,12 @@ export interface AcpLaunchInput {
    * `session/new`.
    */
   mcpServers?: Record<string, McpServerSpec>;
+  /**
+   * The session's Switch skills folder (`ProviderSessionStartInput.skillsDir`,
+   * still a real path), for an agent with `nativeSkillsDir` to load. None for
+   * a sign-in check.
+   */
+  skillsDir?: string;
 }
 
 /**
@@ -135,6 +141,12 @@ export interface AcpProviderHooks {
   steersRunningTurn?(binaryPath: string): boolean;
   /** The command, arguments and environment to run the agent with. May prepare the host first. */
   launch(input: AcpLaunchInput): Promise<AcpLaunch> | AcpLaunch;
+  /**
+   * `launch` points the agent at the session's skills folder
+   * (`AcpLaunchInput.skillsDir`), which it loads as skills of its own: the
+   * context then lists none (`ProviderRuntime.nativeSkillsDir`).
+   */
+  nativeSkillsDir?: boolean;
   /**
    * The agent ignores the MCP servers a client sends in `session/new` and
    * reads its own configuration instead, so `launch` writes the session's

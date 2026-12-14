@@ -7,7 +7,7 @@ import { sessionSchema } from '@switch-console/shared/session-v1';
 import { z } from 'zod';
 import type { CodexKeyringLogin, HttpMcpServerSpec, ProviderSessionStartInput } from '../adapter';
 import { codexSourceHome, managedCodexSandbox, prepareCodexSessionHome } from '../codex/home';
-import { withSelfUpdateOff } from '../providers/registry';
+import { providerRuntime, withSelfUpdateOff } from '../providers/registry';
 import { codexKeyringReaderEnvironment } from './agent-env';
 import { agentHasOwnUser } from './host-permissions';
 import {
@@ -268,12 +268,13 @@ export async function prepareSharedConfig(
       const pluginDir = await prepareClaudeSkillsPlugin(root, config.session.sessionId, skills);
       if (pluginDir) pluginDirs = [pluginDir];
     } else if (provider !== 'codex' && provider !== 'opencode') {
-      // No skills folder of their own: the files go in one of the session's,
-      // and the context lists where each skill is.
+      // No skills folder of their own: the files go in one of the session's.
       const prepared = await prepareSessionSkillsDir(root, skills);
       if (prepared) {
         skillsDir = prepared.dir;
-        fallbackSkillsContext = buildFallbackSkillsContext(prepared.written);
+        // One that loads the folder as its own skills needs no index of them.
+        if (!providerRuntime(provider).nativeSkillsDir)
+          fallbackSkillsContext = buildFallbackSkillsContext(prepared.written);
       }
     }
     const clashes = skillPrecedenceContext(
