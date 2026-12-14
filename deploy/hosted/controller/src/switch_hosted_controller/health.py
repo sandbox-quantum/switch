@@ -15,11 +15,12 @@ def is_secure_dir(path: Path) -> bool:
         st = os.lstat(path)
     except OSError:
         return False
-    return (
-        stat.S_ISDIR(st.st_mode)
-        and st.st_uid == os.geteuid()
-        and not (st.st_mode & (stat.S_IWOTH | stat.S_ISVTX))
-    )
+    if not stat.S_ISDIR(st.st_mode) or (st.st_mode & (stat.S_IWOTH | stat.S_ISVTX)):
+        return False
+    # Accept either a directory owned by the controller user or a root-owned
+    # volume mount whose group matches our effective GID (e.g. Kubernetes PVCs
+    # mounted with `fsGroup`).
+    return st.st_uid == os.geteuid() or (st.st_uid == 0 and st.st_gid == os.getegid())
 
 
 def ensure_secure_dir(directory: Path) -> None:

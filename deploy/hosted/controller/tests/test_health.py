@@ -9,7 +9,11 @@ from unittest.mock import patch
 import pytest
 
 from switch_hosted_controller import cli
-from switch_hosted_controller.health import check_health, default_health_path
+from switch_hosted_controller.health import (
+    check_health,
+    default_health_path,
+    is_secure_dir,
+)
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
@@ -72,6 +76,40 @@ def test_touch_and_check_health_reject_shared_or_world_writable_directory(
         assert cli._health(900) == 1
     finally:
         shared_dir.chmod(0o700)
+
+
+def test_is_secure_dir_accepts_root_owned_fsgroup_pvc_mount(tmp_path: Path, monkeypatch):
+    import stat as stat_mod
+    from types import SimpleNamespace
+
+    pvc_mount = tmp_path / "pvc"
+    pvc_mount.mkdir()
+    monkeypatch.setattr(os, "geteuid", lambda: 10001)
+    monkeypatch.setattr(os, "getegid", lambda: 10001)
+
+    # Kubernetes PVC mounted with fsGroup: 10001 -> root-owned, group 10001, mode 02775
+    monkeypatch.setattr(
+        os,
+        "lstat",
+        lambda _p: SimpleNamespace(st_mode=stat_mod.S_IFDIR | 0o2775, st_uid=0, st_gid=10001),
+    )
+    assert is_secure_dir(pvc_mount) is True
+
+    # Root-owned directory with a different group (e.g. /var/lib) is rejected
+    monkeypatch.setattr(
+        os,
+        "lstat",
+        lambda _p: SimpleNamespace(st_mode=stat_mod.S_IFDIR | 0o755, st_uid=0, st_gid=0),
+    )
+    assert is_secure_dir(pvc_mount) is False
+
+    # Root-owned world-writable / sticky directory (e.g. /tmp) is rejected
+    monkeypatch.setattr(
+        os,
+        "lstat",
+        lambda _p: SimpleNamespace(st_mode=stat_mod.S_IFDIR | 0o1777, st_uid=0, st_gid=10001),
+    )
+    assert is_secure_dir(pvc_mount) is False
 
 
 def test_touch_health_survives_directory_collision_and_cleans_temp_file(

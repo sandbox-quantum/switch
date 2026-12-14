@@ -503,7 +503,12 @@ def test_proxy_check_script_routes_both_http_and_https_via_proxy_when_configured
     expected_proxy = login if with_login else "http://squid.egress-proxy.svc:3128"
     plan = [
         ["DENY", "direct the responder", "http://gate-responder.switch-node-gate.svc:8080/", False],
-        ["DENY", "via proxy the responder", "http://gate-responder.switch-node-gate.svc:8080/", True],
+        [
+            "DENY",
+            "via proxy the responder",
+            "http://gate-responder.switch-node-gate.svc:8080/",
+            True,
+        ],
         ["ALLOW", "pypi", "https://pypi.org/simple/", True],
     ]
     monkeypatch.setenv("NODE_IP", "10.0.0.17")
@@ -558,4 +563,3 @@ def test_proxy_check_script_routes_both_http_and_https_via_proxy_when_configured
     ]
     out = capsys.readouterr().out
     assert "DENY   via proxy the responder" in out
-

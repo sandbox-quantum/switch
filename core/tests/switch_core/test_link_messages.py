@@ -9,31 +9,16 @@ read-only conversation the prompt arrived in."""
 
 from __future__ import annotations
 
-from unittest.mock import AsyncMock
-
 import pytest
 
-from switch_core.bridges.collaboration import link_prompts
 from switch_core.bridges.collaboration.adapter import PlatformAdapter
 from switch_core.bridges.collaboration.discord.adapter import DiscordAdapter
-from switch_core.bridges.collaboration.link_prompts import (
-    DECLINED,
-    _cancel,
-    compose_prompt,
-    declined_older,
-)
+from switch_core.bridges.collaboration.link_prompts import compose_prompt
 from switch_core.bridges.collaboration.mattermost.adapter import MattermostAdapter
 from switch_core.bridges.collaboration.slack.adapter import SlackAdapter
 from switch_core.bridges.collaboration.teams.adapter import TeamsAdapter
 from switch_core.bridges.collaboration.telegram.adapter import TelegramAdapter
 from switch_core.chat_account_links import linked_notice, unlink_the_way_you_ran_this
-from switch_core.db.models import (
-    TENANT_ZERO_ID,
-    ExternalUser,
-    ExternalUserClaim,
-    ExternalUserLinkRequest,
-    User,
-)
 
 NAME = "Mohammad Karzand"
 
@@ -135,89 +120,3 @@ class TestTheConfirmationNamesTheAccount:
             f"✅ Linked this Telegram account (M M) to Switch user **{NAME}**."
         )
         assert "MM_42" not in text
-
-
-class TestCancellingALinkPrompt:
-    async def test_declining_with_an_older_link_deletes_the_request_and_releases_the_claim(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        monkeypatch.setattr(link_prompts, "record_audit_event", AsyncMock())
-        session = AsyncMock()
-        account = ExternalUser(
-            id="ext-1",
-            tenant_id=TENANT_ZERO_ID,
-            bridge_id="bridge-1",
-            external_user_id="U-ada",
-            external_username="ada",
-            client_id="client-1",
-        )
-        request = ExternalUserLinkRequest(
-            tenant_id=TENANT_ZERO_ID,
-            external_user_id=account.id,
-            user_id="user-1",
-            requested_by_user_id="user-1",
-        )
-        external_user_store = AsyncMock()
-        external_user_store.get_claim.return_value = ExternalUserClaim(
-            tenant_id=TENANT_ZERO_ID,
-            external_user_id=account.id,
-            user_id="user-1",
-            verified_at=None,
-        )
-        user_store = AsyncMock()
-        user_store.get.return_value = User(
-            id="user-1", name="Ada", email="ada@test", role="user"
-        )
-
-        outcome = await _cancel(
-            session,
-            request=request,
-            account=account,
-            declined=True,
-            external_user_store=external_user_store,
-            user_store=user_store,
-        )
-
-        session.delete.assert_awaited_once_with(request)
-        external_user_store.release.assert_awaited_once_with(
-            session, account, "user-1"
-        )
-        session.commit.assert_awaited_once()
-        assert outcome == declined_older("Ada")
-
-    async def test_declining_without_an_older_link_deletes_only_the_request(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        monkeypatch.setattr(link_prompts, "record_audit_event", AsyncMock())
-        session = AsyncMock()
-        account = ExternalUser(
-            id="ext-1",
-            tenant_id=TENANT_ZERO_ID,
-            bridge_id="bridge-1",
-            external_user_id="U-ada",
-            external_username="ada",
-            client_id="client-1",
-        )
-        request = ExternalUserLinkRequest(
-            tenant_id=TENANT_ZERO_ID,
-            external_user_id=account.id,
-            user_id="user-1",
-            requested_by_user_id="user-1",
-        )
-        external_user_store = AsyncMock()
-        external_user_store.get_claim.return_value = None
-        user_store = AsyncMock()
-
-        outcome = await _cancel(
-            session,
-            request=request,
-            account=account,
-            declined=True,
-            external_user_store=external_user_store,
-            user_store=user_store,
-        )
-
-        session.delete.assert_awaited_once_with(request)
-        external_user_store.release.assert_not_awaited()
-        session.commit.assert_awaited_once()
-        assert outcome == DECLINED

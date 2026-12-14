@@ -472,6 +472,7 @@ def _is_slack_file_url(url: str) -> bool:
         for domain in _SLACK_FILE_DOMAINS
     )
 
+
 # A turn whose end never arrives — the agent died, the session was dropped —
 # leaves its stream open with nothing to close it. Far more than this many at
 # once is a bridge holding turns nobody is waiting on, so the oldest goes.

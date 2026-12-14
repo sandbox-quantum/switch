@@ -647,24 +647,14 @@ async def test_suggest_agent_rule_enforces_owner_and_management_authorization(
         with call_context(
             CallContext(agent_id="agent-solo", session_key="conn-1", session=None)
         ):
-            own = await suggest_agent_rule(
-                agent_name="solo_agent", user_names=["sam"]
-            )
+            own = await suggest_agent_rule(agent_name="solo_agent", user_names=["sam"])
             assert own["agent_id"] == "agent-solo"
 
-            with pytest.raises(
-                PermissionError, match="not allowed to manage agents"
-            ):
-                await suggest_agent_rule(
-                    agent_name="sibling_agent", user_names=["sam"]
-                )
+            with pytest.raises(PermissionError, match="not allowed to manage agents"):
+                await suggest_agent_rule(agent_name="sibling_agent", user_names=["sam"])
 
-            with pytest.raises(
-                PermissionError, match="not allowed to manage agents"
-            ):
-                await suggest_agent_rule(
-                    agent_name="victim_agent", user_names=["sam"]
-                )
+            with pytest.raises(PermissionError, match="not allowed to manage agents"):
+                await suggest_agent_rule(agent_name="victim_agent", user_names=["sam"])
 
         with call_context(
             CallContext(agent_id="agent-manager", session_key="conn-2", session=None)
@@ -678,7 +668,5 @@ async def test_suggest_agent_rule_enforces_owner_and_management_authorization(
             with pytest.raises(
                 ValueError, match="Your owner has no agent named 'victim_agent'"
             ) as exc_info:
-                await suggest_agent_rule(
-                    agent_name="victim_agent", user_names=["sam"]
-                )
+                await suggest_agent_rule(agent_name="victim_agent", user_names=["sam"])
             assert "agent-victim" not in str(exc_info.value)
