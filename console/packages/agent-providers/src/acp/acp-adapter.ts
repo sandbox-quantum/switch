@@ -341,7 +341,7 @@ export class AcpAdapter implements ProviderAdapter {
       env: input.env,
       runtimeMode: input.runtimeMode,
       mcpServers: input.mcpServers,
-      ...(skillsDir ? { skillsDir } : {}),
+      ...(skillsDir && input.nativeSkillsDir ? { skillsDir } : {}),
     });
     const client = new StdioJsonRpcClient({
       ...launch,

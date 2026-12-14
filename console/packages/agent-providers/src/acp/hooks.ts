@@ -149,10 +149,16 @@ export interface AcpProviderHooks {
   nativeSkillsDir?: boolean;
   /**
    * Whether this session can have `nativeSkillsDir` after all, for a provider
-   * whose way in can be unusable on a machine (Qwen Code's system defaults).
-   * When it says no, the context lists the skills instead.
+   * whose way in can be unusable on a machine: an older CLI without the
+   * option (`cliHasFlag`), Qwen Code's system defaults unreadable, a folder
+   * path the CLI would misread. When it says no, the context lists the
+   * skills instead, and `launch` is not given `skillsDir`.
    */
-  nativeSkillsDirUsable?(env: Record<string, string>, binaryPath: string): Promise<boolean>;
+  nativeSkillsDirUsable?(
+    env: Record<string, string>,
+    binaryPath: string,
+    skillsDir: string
+  ): Promise<boolean>;
   /**
    * Folders under the session skills folder that the skills go in, for an
    * agent that finds them only at a fixed place inside a folder it is given

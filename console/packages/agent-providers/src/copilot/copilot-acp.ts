@@ -64,6 +64,10 @@ export const copilotAcp: AcpProviderHooks = {
       : env,
   }),
   nativeSkillsDir: true,
+  // COPILOT_SKILLS_DIRS is split at commas, so a folder with one in its path
+  // would be misread: the context lists the skills instead.
+  nativeSkillsDirUsable: (_env, _binaryPath, skillsDir) =>
+    Promise.resolve(!skillsDir.includes(',')),
   loginCommand: COPILOT_LOGIN,
   deviceLoginCommand: `${COPILOT_LOGIN} --device-code`,
   // The variables `copilot help environment` lists for signing in and for a

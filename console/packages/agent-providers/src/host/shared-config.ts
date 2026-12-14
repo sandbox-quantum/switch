@@ -203,6 +203,7 @@ export async function prepareSharedConfig(
   let codexKeyringLogin: CodexKeyringLogin | undefined;
   let pluginDirs: string[] | undefined;
   let skillsDir: string | undefined;
+  let nativeSkillsDir = false;
   if (config.execution) {
     const execution = config.execution;
     const agentSkills = execution.skills ?? [];
@@ -276,9 +277,14 @@ export async function prepareSharedConfig(
         // One that loads the folder as its own skills needs no index of them.
         const native =
           runtime.nativeSkillsDir === true &&
-          ((await runtime.nativeSkillsDirUsable?.(input.env, execution.binaryPath ?? provider)) ??
+          ((await runtime.nativeSkillsDirUsable?.(
+            input.env,
+            execution.binaryPath ?? provider,
+            prepared.dir
+          )) ??
             true);
-        if (!native) fallbackSkillsContext = buildFallbackSkillsContext(prepared.written);
+        if (native) nativeSkillsDir = true;
+        else fallbackSkillsContext = buildFallbackSkillsContext(prepared.written);
       }
     }
     const clashes = skillPrecedenceContext(
@@ -344,6 +350,7 @@ export async function prepareSharedConfig(
     connectorMcpServers: Object.keys(vendors),
     ...(pluginDirs ? { pluginDirs } : {}),
     ...(skillsDir ? { skillsDir } : {}),
+    ...(nativeSkillsDir ? { nativeSkillsDir } : {}),
     ...(codexKeyringLogin ? { codexKeyringLogin } : {}),
   };
   return { agentApiUrl, token, input: started, notices };

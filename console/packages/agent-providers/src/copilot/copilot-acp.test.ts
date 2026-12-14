@@ -468,3 +468,8 @@ it('points Copilot at the session skills folder beside any the machine names', a
     '/team/skills,/session/skills'
   );
 });
+
+it('lists the skills instead where a comma in the folder would split COPILOT_SKILLS_DIRS', async () => {
+  expect(await copilotAcp.nativeSkillsDirUsable!({}, 'copilot', '/session/skills')).toBe(true);
+  expect(await copilotAcp.nativeSkillsDirUsable!({}, 'copilot', '/home/a,b/skills')).toBe(false);
+});

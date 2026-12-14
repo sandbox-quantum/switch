@@ -160,6 +160,7 @@ describe('starting a session', () => {
     const { pi, session, events } = await start({
       systemContext: 'Use the Switch tools.',
       skillsDir: work,
+      nativeSkillsDir: true,
       model: { id: `${MODEL.provider}/${MODEL.model}` },
       mcpServers: {
         switch: {

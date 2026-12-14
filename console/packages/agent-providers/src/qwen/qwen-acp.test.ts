@@ -474,7 +474,7 @@ it('adds the session skills folder to a copy of the machine’s system defaults,
     // None on the machine: a copy with only the skills folder.
     const missing = await launch(env);
     // Outside the skills folder the agent may read without asking.
-    const copy = join(root, 'provider-home', 'qwen', 'system-defaults.json');
+    const copy = join(root, 'provider-home', 'switch-files', 'qwen-system-defaults.json');
     expect(missing.env.QWEN_CODE_SYSTEM_DEFAULTS_PATH).toBe(copy);
     expect(await qwenSkillsUsable(env)).toBe(true);
 

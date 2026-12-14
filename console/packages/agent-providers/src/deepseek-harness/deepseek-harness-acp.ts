@@ -8,6 +8,7 @@ import { createAcpAdapter, type AcpAdapter } from '../acp/acp-adapter';
 import type { AcpAdapterOptions, AcpLaunch, AcpLaunchInput, AcpProviderHooks } from '../acp/hooks';
 import type { AcpToolCall } from '../acp/protocol';
 import type { ItemType } from '../events';
+import { sessionFilesDir } from '../host/managed-skills';
 import { writeFileReplacing } from '../host/replace-file';
 import { execProvider } from '../provider-process';
 import {
@@ -574,12 +575,12 @@ export async function dshPatches(env: Record<string, string>, gated: boolean): P
  * A `--patch` overlay adding the session's Switch skills folder to the roots
  * dsh's filesystem skills provider scans (`customSkillDirs` on its
  * `skill-filesystem` row: after the project's, before the person's own).
- * Written inside the folder (dsh looks there only for folders holding a
- * SKILL.md), so session cleanup removes it with the skills and nothing is
- * kept per session in dsh's or the person's folders. Returns its path.
+ * Written in the session's own files (`sessionFilesDir`), which session
+ * cleanup removes, so nothing is kept per session in dsh's or the person's
+ * folders. Returns its path.
  */
 export async function dshSkillsPatch(skillsDir: string): Promise<string> {
-  const path = join(skillsDir, '.dsh-skills.patch.yml');
+  const path = join(await sessionFilesDir(skillsDir), 'dsh-skills.patch.yml');
   await writeFileReplacing(
     path,
     stringify([{ id: 'skill-filesystem', config: { customSkillDirs: [skillsDir] } }])

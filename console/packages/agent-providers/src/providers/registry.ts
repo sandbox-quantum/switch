@@ -4,6 +4,7 @@ import type { ProviderAdapter } from '../adapter';
 import { antigravityAcp } from '../antigravity/antigravity-adapter';
 import { createClaudeAdapter } from '../claude/claude-adapter';
 import { checkClaudeSignIn, CLAUDE_LOGIN, verifyClaudeSignIn } from '../claude/sign-in';
+import { cliHasFlag } from '../cli-flag';
 import { clineAcp } from '../cline/cline-adapter';
 import { createCodexAdapter } from '../codex/codex-adapter';
 import { checkCodexSignIn, CODEX_LOGIN } from '../codex/sign-in';
@@ -134,7 +135,11 @@ export interface ProviderRuntime extends ProviderSupport {
    */
   nativeSkillsDir?: boolean;
   /** See `AcpProviderHooks.nativeSkillsDirUsable`. */
-  nativeSkillsDirUsable?(env: Record<string, string>, binaryPath: string): Promise<boolean>;
+  nativeSkillsDirUsable?(
+    env: Record<string, string>,
+    binaryPath: string,
+    skillsDir: string
+  ): Promise<boolean>;
   /** See `AcpProviderHooks.skillsDirLayout`. */
   skillsDirLayout?: readonly string[];
   /**
@@ -343,8 +348,10 @@ export const PROVIDER_RUNTIMES: readonly ProviderRuntime[] = [
   {
     ...PI_SUPPORT,
     id: 'pi',
-    // `--skill <folder>` (pi/pi-adapter.ts).
+    // `--skill <folder>` (pi/pi-adapter.ts), only for a Pi whose help names
+    // it (Pi has had it since 0.50): an older one would not start.
     nativeSkillsDir: true,
+    nativeSkillsDirUsable: (env, binaryPath) => cliHasFlag(binaryPath, ['--help'], '--skill', env),
     // No sign-in command is offered: Pi's `/login` offers a Claude Pro or Max
     // subscription. Pi signs in with a model provider's key or AWS credentials.
     loginCommand: null,

@@ -344,7 +344,7 @@ export class PiAdapter implements ProviderAdapter {
           ...(input.systemContext ? ['--append-system-prompt', context] : []),
           // Pi loads the session's Switch skills as its own, ahead of any
           // other skill with the same name (`nativeSkillsDir`).
-          ...(skillsDir ? ['--skill', skillsDir] : []),
+          ...(skillsDir && input.nativeSkillsDir ? ['--skill', skillsDir] : []),
         ],
         cwd,
         env: { ...input.env, [PI_SESSION_ENV]: session },

@@ -22,6 +22,10 @@ import {
   sharedConfigSchema,
 } from './shared-config';
 
+// Whether each CLI's help names the option it would be given (`cliHasFlag`).
+let cliHasTheFlag = true;
+vi.mock('../cli-flag', () => ({ cliHasFlag: async () => cliHasTheFlag }));
+
 const NO_SERVICES = { grants: [], unavailable: null };
 const NO_REDACTIONS = () => {};
 
@@ -614,7 +618,22 @@ describe('the skills of the agent’s service grants', () => {
           provider
         ).toBe(GITHUB_SKILL.content);
         expect(native.input.systemContext, provider).toBe('Switch skill text');
+        expect(native.input.nativeSkillsDir, provider).toBe(true);
       }
+      // An older Pi, without `--skill`, is given the list and no flag.
+      cliHasTheFlag = false;
+      const olderPi = await prepareSharedConfig(
+        root,
+        await configFor(root, 'pi'),
+        runtime,
+        grants,
+        null,
+        {},
+        NO_REDACTIONS
+      );
+      cliHasTheFlag = true;
+      expect(olderPi.input.nativeSkillsDir).toBeUndefined();
+      expect(olderPi.input.systemContext).toContain('Available Switch skills');
       // Without a service endpoint nothing is set up for GitHub.
       expect(claude.input.env.SWITCH_SERVICE_ENDPOINT).toBeUndefined();
       expect(claude.input.env.GIT_CONFIG_PARAMETERS).toBeUndefined();

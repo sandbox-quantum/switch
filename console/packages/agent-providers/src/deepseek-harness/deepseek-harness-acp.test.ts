@@ -155,9 +155,11 @@ const launch = (home: string, runtimeMode?: Mode, cwd = '/work') =>
 const gatePlugin = async (patch: string) =>
   fileURLToPath(JSON.parse(/name: (".+")/.exec(await readFile(patch, 'utf8'))![1]!) as string);
 
-it('adds the session skills folder to the skill roots dsh scans, in an overlay beside it', async () => {
+it('adds the session skills folder to the skill roots dsh scans, in an overlay in the session’s files', async () => {
   const home = await dir();
-  const skills = await dir();
+  const root = await dir();
+  const skills = join(root, 'provider-home', 'switch-skills');
+  await mkdir(skills, { recursive: true });
   const launched = await deepseekHarnessAcp.launch({
     binaryPath: '/bin/dsh',
     cwd: '/work',
@@ -166,7 +168,7 @@ it('adds the session skills folder to the skill roots dsh scans, in an overlay b
     skillsDir: skills,
   });
   const overlay = launched.args[launched.args.indexOf('--patch') + 1]!;
-  expect(overlay).toBe(join(skills, '.dsh-skills.patch.yml'));
+  expect(overlay).toBe(join(root, 'provider-home', 'switch-files', 'dsh-skills.patch.yml'));
   expect(parse(await readFile(overlay, 'utf8'))).toEqual([
     { id: 'skill-filesystem', config: { customSkillDirs: [skills] } },
   ]);

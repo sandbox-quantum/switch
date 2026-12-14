@@ -98,6 +98,12 @@ export interface ProviderSessionStartInput {
    * The agent may read files in it without asking.
    */
   skillsDir?: string;
+  /**
+   * The provider loads {@link skillsDir} as skills of its own this session
+   * (`ProviderRuntime.nativeSkillsDir`, and `nativeSkillsDirUsable` agreed):
+   * only then does the adapter point the CLI at it.
+   */
+  nativeSkillsDir?: boolean;
   /** Extra system-level context appended to whatever the vendor loads itself. */
   systemContext?: string;
   /**
