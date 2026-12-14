@@ -472,6 +472,7 @@ export function MachineProviderPicker<P extends string>({
   loginOffered,
   loginInCard,
   giveLogin,
+  offCloud,
 }: {
   machineName: string;
   /** The person's Switch Cloud machine: a provider missing there is one still to come. */
@@ -498,6 +499,12 @@ export function MachineProviderPicker<P extends string>({
   loginInCard: boolean;
   /** The form giving the machine a login for the provider. */
   giveLogin: (providerId: P, onClose: () => void) => ReactNode;
+  /**
+   * What a Switch Cloud card says of a provider kept off Switch Cloud
+   * (`offCloudTag`: "Runs on your own computer"), or null for one that is
+   * still to come there.
+   */
+  offCloud?: (providerId: P) => string | null;
 }) {
   const ready = useMemo(
     () => options.filter((option) => option.ready).map((option) => option.id),
@@ -505,21 +512,40 @@ export function MachineProviderPicker<P extends string>({
   );
   const missing = (option: MachineProviderOption<P>) =>
     option.problem === 'not installed' || option.problem === 'not available';
+  // A provider no Switch Cloud device runs, whatever the device has reported so far.
+  const keptOff = (option: MachineProviderOption<P>) =>
+    cloud && !option.ready ? (offCloud?.(option.id) ?? null) : null;
+  // Switch Cloud's check of it hasn't run yet: its CLIs come with the box, so
+  // the check is soon, and may well find it signed in. A person's own machine
+  // can take longer to report, and a login is how a headless one gets one.
+  const checking = (option: MachineProviderOption<P>) =>
+    cloud && !option.ready && (option.problem?.endsWith('not checked yet') ?? false);
   // Installed there but not signed in, with a login the machine can be given.
   const givable = acceptsLogins
-    ? options.filter((option) => !option.ready && !missing(option) && loginOffered(option.id))
+    ? options.filter(
+        (option) =>
+          !option.ready &&
+          !missing(option) &&
+          !keptOff(option) &&
+          !checking(option) &&
+          loginOffered(option.id)
+      )
     : [];
   const [giving, setGiving] = useState<P | null>(null);
   const status = (option: MachineProviderOption<P>) =>
     !option.problem
       ? 'Ready'
-      : cloud && missing(option)
-        ? 'Coming soon'
-        : loginInCard && option.problem === 'not installed'
-          ? `Not installed on ${machineName}`
-          : loginInCard && option.problem === 'not available'
-            ? `Not available on ${machineName}`
-            : capitalize(option.problem);
+      : keptOff(option)
+        ? keptOff(option)
+        : checking(option)
+          ? 'Checking…'
+          : cloud && missing(option)
+            ? 'Coming soon'
+            : loginInCard && option.problem === 'not installed'
+              ? `Not installed on ${machineName}`
+              : loginInCard && option.problem === 'not available'
+                ? `Not available on ${machineName}`
+                : capitalize(option.problem);
 
   useEffect(() => {
     if (value) return;

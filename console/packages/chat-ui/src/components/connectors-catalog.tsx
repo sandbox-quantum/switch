@@ -1,4 +1,4 @@
-import { Check, ChevronDown, Compass, MessageSquarePlus, Plus, Users, X } from 'lucide-react';
+import { Check, ChevronDown, ChevronRight, Compass, MessageSquarePlus, Users, X } from 'lucide-react';
 import { type ReactNode, useEffect, useState } from 'react';
 import {
   type ConnectorCardView,
@@ -98,6 +98,7 @@ export function toDiscoverText(query: string): string {
  */
 export function ConnectorsCatalog({
   cards,
+  hasBetaInTab,
   notices,
   failure,
   more,
@@ -109,6 +110,8 @@ export function ConnectorsCatalog({
   host,
 }: {
   cards: ConnectorCardView[] | undefined;
+  /** Whether the unsearched tab contains any Beta connectors (keeps the stability filter visible while searching). */
+  hasBetaInTab?: boolean;
   notices: ReactNode;
   failure: ReactNode;
   /** On Yours, whether Discover lists anything for the search that Yours does not. */
@@ -130,6 +133,7 @@ export function ConnectorsCatalog({
 
   const builtPool = (cards ?? []).filter((view) => !view.comingSoon);
   const hasBeta = builtPool.some((view) => view.beta);
+  const showStabilityFilter = hasBetaInTab ?? hasBeta;
 
   useEffect(() => {
     setSelectedGroups(new Set());
@@ -137,8 +141,8 @@ export function ConnectorsCatalog({
   }, [tab]);
 
   useEffect(() => {
-    if (!hasBeta && release !== 'all') setRelease('all');
-  }, [hasBeta, release]);
+    if (!showStabilityFilter && query.trim() === '' && release !== 'all') setRelease('all');
+  }, [showStabilityFilter, query, release]);
 
   const toggleGroup = (id: CatalogGroupId) => {
     setSelectedGroups((current) => {
@@ -193,7 +197,7 @@ export function ConnectorsCatalog({
         <ListToolbar
           scope={
             <SegmentedControl
-              ariaLabel="Connectors"
+              ariaLabel="Connector view"
               value={tab}
               onChange={onTabChange}
               options={TABS}
@@ -209,7 +213,7 @@ export function ConnectorsCatalog({
             />
           }
           filters={
-            hasBeta ? (
+            showStabilityFilter ? (
               <DropdownMenu>
                 <DropdownMenuTrigger
                   render={
@@ -288,7 +292,7 @@ export function ConnectorsCatalog({
         <div
           role="group"
           aria-label="Connector categories"
-          className="flex flex-wrap items-center gap-1.5"
+          className="flex flex-nowrap items-center gap-1.5 overflow-x-auto pb-1 sm:flex-wrap sm:overflow-visible sm:pb-0"
         >
           <FilterTogglePill
             label="All"
@@ -373,7 +377,7 @@ function FilterTogglePill({
       aria-pressed={active}
       onClick={onClick}
       className={cn(
-        'focus-visible:ring-ring inline-flex cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium transition-colors focus-visible:ring-2 focus-visible:outline-none',
+        'focus-visible:ring-ring inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium transition-colors focus-visible:ring-2 focus-visible:outline-none',
         active
           ? 'border-primary-button-border bg-primary-button-background text-primary-button-foreground'
           : 'border-border bg-background text-foreground-muted hover:border-border-1 hover:text-foreground'
@@ -501,8 +505,16 @@ function ConnectorGrid({
       </p>
     );
 
-  // Usable connectors lead, with blocked / needs-setup entries below.
-  const orderedBuilt = [...built].sort((a, b) => Number(a.blocked) - Number(b.blocked));
+  const [setupCollapsed, setSetupCollapsed] = useState(false);
+
+  const readyBuilt = built.filter((view) => !view.blocked);
+  const blockedBuilt = built.filter((view) => view.blocked);
+  const allNeedsSetup =
+    blockedBuilt.length > 0 &&
+    blockedBuilt.every((view) => view.quick === 'set_up' || view.badge?.label === 'Needs setup');
+  const googleSetup = blockedBuilt.filter(
+    (view) => view.quick === 'set_up' && view.slug.startsWith('google-')
+  );
   const renderCard = (view: ConnectorCardView) => (
     <ConnectorCard
       key={view.slug}
@@ -512,26 +524,75 @@ function ConnectorGrid({
     />
   );
 
+  const browseDiscoverTile = comingSoon.length === 0 && more && (
+    // Inside the grid, where the eye already is: the tabs alone did not
+    // tell people that Yours is not the whole catalog.
+    <button
+      type="button"
+      onClick={onBrowse}
+      className="focus-visible:ring-ring flex cursor-pointer items-center gap-3 rounded-xl border border-dashed border-border p-4 text-left text-sm font-medium text-foreground transition-colors hover:bg-background-tertiary-2 focus-visible:ring-2 focus-visible:outline-none"
+    >
+      <Compass className="size-5 shrink-0 text-foreground-muted" />
+      {toDiscoverText(query)}
+    </button>
+  );
+
   return (
     <div className="flex flex-col gap-6">
-      {orderedBuilt.length > 0 && (
+      {readyBuilt.length > 0 && (
         <div role="group" aria-label="Connectors" className={GRID}>
-          {orderedBuilt.map(renderCard)}
-          {comingSoon.length === 0 &&
-            more && (
-              // Inside the grid, where the eye already is: the tabs alone did not
-              // tell people that Yours is not the whole catalog.
-              <button
-                type="button"
-                onClick={onBrowse}
-                className="focus-visible:ring-ring flex cursor-pointer items-center gap-3 rounded-xl border border-dashed border-border p-4 text-left text-sm font-medium text-foreground transition-colors hover:bg-background-tertiary-2 focus-visible:ring-2 focus-visible:outline-none"
-              >
-                <Compass className="size-5 shrink-0 text-foreground-muted" />
-                {toDiscoverText(query)}
-              </button>
-            )}
+          {readyBuilt.map(renderCard)}
+          {blockedBuilt.length === 0 && browseDiscoverTile}
         </div>
       )}
+      {blockedBuilt.length > 0 &&
+        (readyBuilt.length > 0 ? (
+          <section
+            aria-labelledby="connectors-needs-setup"
+            className="flex flex-col gap-3 border-t border-border pt-5"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <button
+                type="button"
+                aria-expanded={!setupCollapsed}
+                onClick={() => setSetupCollapsed((was) => !was)}
+                className="focus-visible:ring-ring inline-flex cursor-pointer items-center gap-1.5 rounded-md text-left focus-visible:ring-2 focus-visible:outline-none"
+              >
+                {setupCollapsed ? (
+                  <ChevronRight className="size-4 text-foreground-muted" aria-hidden />
+                ) : (
+                  <ChevronDown className="size-4 text-foreground-muted" aria-hidden />
+                )}
+                <SectionTitle
+                  id="connectors-needs-setup"
+                  title={allNeedsSetup ? 'Needs one-time app setup' : 'Needs setup or unavailable'}
+                  count={blockedBuilt.length}
+                />
+              </button>
+              {googleSetup.length >= 2 && (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => host.setUp(googleSetup[0]!.slug)}
+                >
+                  Set up Google app once (unlocks {googleSetup.length})
+                  <ChevronRight className="size-3.5 opacity-60" aria-hidden />
+                </Button>
+              )}
+            </div>
+            {!setupCollapsed && (
+              <div role="group" aria-label="Connectors needing setup" className={GRID}>
+                {blockedBuilt.map(renderCard)}
+                {browseDiscoverTile}
+              </div>
+            )}
+          </section>
+        ) : (
+          <div role="group" aria-label="Connectors" className={GRID}>
+            {blockedBuilt.map(renderCard)}
+            {browseDiscoverTile}
+          </div>
+        ))}
       {comingSoon.length > 0 ? (
         <section
           aria-labelledby="connectors-coming-soon"
@@ -628,16 +689,18 @@ function ConnectorCard({
       Icon={host.Icon}
       slug={card.slug}
       name={card.name}
+      ariaLabel={card.name}
       badge={
         card.beta && !card.comingSoon ? (
           <Badge
             variant="outline"
-            className="shrink-0 border-border-warning text-foreground-warning"
+            className="shrink-0 border-border-warning bg-background-warning/60 px-1.5 py-0 text-[11px] text-foreground-warning"
           >
             Beta
           </Badge>
         ) : undefined
       }
+      iconUrl={card.iconUrl}
       inert={card.comingSoon}
       muted={card.blocked}
       onOpen={() => host.open(card.slug)}
@@ -645,23 +708,26 @@ function ConnectorCard({
         quick === 'set_up' || quick === 'turn_on' ? (
           <Button
             size="sm"
+            variant="outline"
             aria-label={`${FIX_LABEL[quick]} ${card.name}`}
             disabled={card.busy}
             onClick={() => (quick === 'set_up' ? host.setUp(card.slug) : host.turnOn(card.slug))}
           >
             {card.busy && <Spinner />}
             {FIX_LABEL[quick]}
+            <ChevronRight className="size-3.5 opacity-60" aria-hidden />
           </Button>
         ) : quick === 'connect' ? (
           <Button
             variant="outline"
-            size="icon"
+            size="sm"
             aria-label={`Connect ${card.name}`}
             title={`Connect ${card.name}`}
             disabled={card.busy}
             onClick={() => host.connect(card.slug)}
           >
-            {card.busy ? <Spinner /> : <Plus className="size-4" />}
+            {card.busy && <Spinner />}
+            Connect
           </Button>
         ) : quick === 'connected' ? (
           <span
@@ -675,29 +741,25 @@ function ConnectorCard({
         ) : null
       }
     >
-      <span className="mt-1 block truncate text-sm text-foreground-muted" title={card.description}>
+      <span className="mt-1 line-clamp-2 text-sm text-foreground-muted" title={card.description}>
         {card.description}
       </span>
-      <span className="mt-2.5 flex flex-wrap items-center gap-1.5">
-        <span
-          className={cn(
-            'inline-flex items-center rounded-md border px-2 py-0.5 text-xs',
-            highlightGroup
-              ? 'border-border-info bg-background-info text-foreground-info'
-              : 'border-border bg-background-1 text-foreground-muted'
-          )}
-        >
+      <span className="mt-2.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-foreground-muted">
+        <span className={cn(highlightGroup && 'font-medium text-foreground-info')}>
           {groupLabel}
         </span>
         {peopleCount !== null && peopleLabel && (
-          <span
-            aria-label={peopleLabel}
-            title={peopleLabel}
-            className="inline-flex items-center gap-1 rounded-md border border-border bg-background-1 px-2 py-0.5 text-xs text-foreground-muted"
-          >
-            <Users className="size-3 shrink-0" aria-hidden />
-            {peopleCount}
-          </span>
+          <>
+            <span aria-hidden>·</span>
+            <span
+              aria-label={peopleLabel}
+              title={peopleLabel}
+              className="inline-flex items-center gap-1"
+            >
+              <Users className="size-3 shrink-0" aria-hidden />
+              {peopleCount}
+            </span>
+          </>
         )}
         {card.badge && (
           <Badge variant={TONE_BADGE[card.badge.tone]} title={card.detail ?? undefined}>

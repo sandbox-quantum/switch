@@ -168,6 +168,7 @@ export async function assertPublicVendorHost(
 }
 
 const NO_BODY_STATUSES = new Set([204, 205, 304]);
+const MAX_TOOL_PAGES = 20;
 
 /**
  * HTTPS `fetch` implementation that resolves DNS once inside socket creation,
@@ -177,7 +178,7 @@ const NO_BODY_STATUSES = new Set([204, 205, 304]);
  */
 export function createPinnedHttpsFetch(lookup?: HostLookup): typeof fetch {
   return async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
-    const req = input instanceof Request ? input : new Request(input, init);
+    const req = new Request(input, init);
     const url = new URL(req.url);
     const problem = vendorAddressProblem(url);
     if (problem !== null) {
@@ -333,6 +334,13 @@ export async function startVendorServers(input: {
           : vendorAddressProblem(address);
         if (problem !== null)
           throw new Error(`${grant.service}'s MCP server ${server.name} ${problem}.`);
+        const enforcesTiers =
+          grant.enforces_tiers ??
+          (grant.vendor_read_only ||
+            grant.destructive_mode !== undefined ||
+            (grant.destructive_tools?.length ?? 0) > 0 ||
+            (grant.classified_read_tools?.length ?? 0) > 0 ||
+            (grant.classified_write_tools?.length ?? 0) > 0);
         const sandboxDryRun = grant.sandbox_dry_run ?? false;
         const sandboxDryRunMode: SandboxDryRunMode =
           grant.sandbox_dry_run_mode ?? (sandboxDryRun ? 'writes_only' : 'off');
@@ -341,6 +349,7 @@ export async function startVendorServers(input: {
           server,
           grant.listed_tools,
           grant.vendor_read_only,
+          enforcesTiers,
           grant.withheld_tools,
           grant.destructive_mode ?? 'off',
           grant.allowed_destructive_tools ?? [],
@@ -383,6 +392,8 @@ class VendorServer {
     private readonly listed: readonly string[] | null,
     /** Offer only the tools classified as `read`. */
     private readonly vendorReadOnly: boolean,
+    /** Enforce Read / Write / Destructive tier filtering (`vendor_labels` / `classified`). */
+    private readonly enforcesTiers: boolean,
     /** Never offered, whatever the vendor's label says. */
     private readonly withheld: readonly string[],
     /** Policy for destructive tools on write grants (`off` | `allow`). */
@@ -450,7 +461,8 @@ class VendorServer {
       let cursor: string | undefined;
       const tiers = new Map<string, ToolTier>();
       const listed = new Set<string>();
-      do {
+      const seenCursors = new Set<string>();
+      for (let pageIndex = 0; pageIndex < MAX_TOOL_PAGES; pageIndex += 1) {
         const page = await client.listTools(cursor === undefined ? {} : { cursor });
         for (const tool of page.tools) {
           listed.add(tool.name);
@@ -464,10 +476,21 @@ class VendorServer {
           });
         }
         cursor = page.nextCursor;
-      } while (cursor !== undefined);
-      this.toolTiers = tiers;
-      this.sayMissingWithheld(listed);
-      return tools;
+        if (cursor === undefined || cursor === '') {
+          this.toolTiers = tiers;
+          this.sayMissingWithheld(listed);
+          return tools;
+        }
+        if (seenCursors.has(cursor)) {
+          throw new Error(
+            `${this.service}'s MCP server repeated a pagination cursor while listing tools.`
+          );
+        }
+        seenCursors.add(cursor);
+      }
+      throw new Error(
+        `${this.service}'s MCP server exceeded the ${MAX_TOOL_PAGES}-page tool listing limit.`
+      );
     });
   }
 
@@ -506,7 +529,11 @@ class VendorServer {
   }
 
   async callTool(name: string, args: Record<string, unknown>): Promise<ToolResult> {
-    if (this.listed === null && this.toolTiers === null) {
+    if (
+      this.listed === null &&
+      (this.vendorReadOnly || this.enforcesTiers) &&
+      this.toolTiers === null
+    ) {
       await this.listTools();
     }
     if (!this.offers(name, this.toolTiers)) {
@@ -556,6 +583,7 @@ class VendorServer {
   private offers(name: string, tiers: ReadonlyMap<string, ToolTier> | null): boolean {
     if (this.withheld.includes(name)) return false;
     if (this.listed !== null) return this.listed.includes(name);
+    if (!this.vendorReadOnly && !this.enforcesTiers) return true;
     if (this.destructiveOverrides.includes(name)) {
       if (this.vendorReadOnly) return false;
       return this.destructiveMode === 'allow' && this.allowedDestructive.includes(name);

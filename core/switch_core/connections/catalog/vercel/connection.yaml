@@ -61,7 +61,9 @@ tools:
     - replace_domain_dns_records
   never:
     # Irreversible billing, domain purchase/transfer/removal, KMS signing key
-    # revocation, and project destruction are withheld from every grant.
+    # revocation, secret env var reads, and project destruction are withheld
+    # from every grant.
+    - get_project_env
     - buy_domain
     - buy_single_domain
     - create_or_transfer_domain

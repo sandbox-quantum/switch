@@ -18,6 +18,12 @@ export const COPILOT_LOGIN = 'copilot login';
 
 const SIGN_IN_ELSEWHERE = `${signInWith(COPILOT_LOGIN)} Or give it a token in COPILOT_GITHUB_TOKEN, or a model provider of your own in COPILOT_PROVIDER_BASE_URL and COPILOT_MODEL.`;
 
+/** The token Switch's key form asks for, said to whoever gave one Copilot refused. */
+const VALID_TOKEN =
+  'Give it a fine-grained GitHub personal access token with the Copilot Requests permission.';
+const TOKEN_REFUSED = `GitHub Copilot didn't accept the token it was given. ${VALID_TOKEN}`;
+const CLASSIC_TOKEN = `GitHub Copilot doesn't take a classic personal access token (ghp_…). ${VALID_TOKEN}`;
+
 interface CopilotAccount {
   host?: unknown;
   login?: unknown;
@@ -139,8 +145,19 @@ function resultLine(stdout: string): { sessionId?: unknown; exitCode?: unknown }
  * `authentication`; GitHub's comes on stderr ("No authentication
  * information found", or a 401 "Bad credentials" for a token it rejects).
  * Anything else is not taken for a sign-out: the login may well work.
+ *
+ * Copilot uses a COPILOT_GITHUB_TOKEN only when it is shaped like a token it
+ * takes (`github_pat_`, `gho_`, `ghu_`, `ghs_`): it refuses a classic one
+ * (`ghp_`), and ignores anything else, so a made-up token reads as no sign-in
+ * at all rather than a 401. A token given through Switch (`givenToken`) is
+ * told as not accepted, with what a valid one is; the advice for a person's
+ * own terminal is for a login of the machine's own.
  */
-export function parseCopilotTestReply(stdout: string, stderr: string): ProviderReadiness {
+export function parseCopilotTestReply(
+  stdout: string,
+  stderr: string,
+  givenToken: boolean
+): ProviderReadiness {
   const result = resultLine(stdout);
   if (result?.exitCode === 0)
     return readiness('authenticated', 'Signed in, and answered a test prompt.');
@@ -163,12 +180,16 @@ export function parseCopilotTestReply(stdout: string, stderr: string): ProviderR
     .filter(Boolean);
   const reason = said.find((line) => /^Error:/.test(line))?.replace(/^Error:\s*/, '') ?? '';
   const detail = said.find((line) => /\b401\b|Bad credentials/i.test(line)) ?? '';
+  if (givenToken && /Classic Personal Access Token/i.test(reason))
+    return readiness('unauthenticated', CLASSIC_TOKEN);
   if (/No authentication information found/i.test(reason))
-    return readiness('unauthenticated', SIGN_IN_ELSEWHERE);
+    return readiness('unauthenticated', givenToken ? TOKEN_REFUSED : SIGN_IN_ELSEWHERE);
   if (detail)
     return readiness(
       'unauthenticated',
-      `GitHub rejected Copilot CLI's token (${detail.slice(0, 200)}). ${SIGN_IN_ELSEWHERE}`
+      givenToken
+        ? TOKEN_REFUSED
+        : `GitHub rejected Copilot CLI's token (${detail.slice(0, 200)}). ${SIGN_IN_ELSEWHERE}`
     );
   if (result === undefined && !reason)
     return readiness(
@@ -225,5 +246,9 @@ export async function verifyCopilotSignIn(input: SignInCheckInput): Promise<Prov
     }).catch(() => {
       // Only tidying: the prompt's answer stands, and a leftover session is harmless.
     });
-  return parseCopilotTestReply(stdout, stderr);
+  return parseCopilotTestReply(
+    stdout,
+    stderr,
+    !input.env.COPILOT_PROVIDER_BASE_URL?.trim() && Boolean(input.env.COPILOT_GITHUB_TOKEN?.trim())
+  );
 }

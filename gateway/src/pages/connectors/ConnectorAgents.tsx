@@ -421,7 +421,7 @@ export default function ConnectorAgents({
   return (
     <Stack spacing={1.5} component="section" aria-label="Agents">
       <Stack direction="row" spacing={1} sx={{ alignItems: "baseline" }}>
-        <Typography variant="h6">Agents</Typography>
+        <Typography variant="h6" component="h2">Agents</Typography>
         <Typography variant="body2" sx={{ color: "text.secondary", flex: 1 }}>
           {entries.length === 1 ? "1 agent" : `${entries.length} agents`}
         </Typography>

@@ -22,8 +22,23 @@ import httpx
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "core"))
 
-from switch_core.connections.loader import CATALOG_ROOT, load_catalog  # noqa: E402
+from switch_core.connections.loader import (  # noqa: E402
+    CATALOG_ROOT,
+    ConnectionDefinition,
+    load_catalog,
+)
 from switch_core.outbound import OutboundPolicy, guarded_async_client  # noqa: E402
+
+MAX_METADATA_BYTES = 64 * 1024
+
+
+def _bounded_json(resp: httpx.Response, what: str) -> dict[str, Any]:
+    if len(resp.content) > MAX_METADATA_BYTES:
+        raise ValueError(f"{what} exceeded {MAX_METADATA_BYTES} bytes")
+    data = resp.json()
+    if not isinstance(data, dict):
+        raise ValueError(f"{what} is not a JSON object")
+    return data
 
 
 def _prm_candidates(mcp_url: str) -> list[str]:
@@ -74,9 +89,10 @@ async def _fetch_first_metadata(
 async def probe_oauth_discovery(
     client: httpx.AsyncClient,
     policy: OutboundPolicy,
-    slug: str,
+    defn: ConnectionDefinition,
     mcp_url: str,
 ) -> dict[str, Any]:
+    slug = defn.slug
     parsed = urlparse(mcp_url)
     origin = f"{parsed.scheme}://{parsed.netloc}"
     result: dict[str, Any] = {
@@ -94,7 +110,7 @@ async def probe_oauth_discovery(
         result["prm_status"] = prm.status_code
         as_issuer = origin
         if prm.status_code == 200:
-            data = prm.json()
+            data = _bounded_json(prm, "protected resource metadata")
             servers = data.get("authorization_servers") or []
             if servers and isinstance(servers[0], str):
                 candidate = servers[0].rstrip("/")
@@ -119,20 +135,37 @@ async def probe_oauth_discovery(
         result["asm_url"] = asm_url
         result["asm_status"] = asm.status_code
         if asm.status_code == 200:
-            meta = asm.json()
+            meta = _bounded_json(asm, "authorization server metadata")
             methods = meta.get("code_challenge_methods_supported") or []
             if "S256" not in methods:
                 result["errors"].append(f"PKCE S256 missing from {methods!r}")
                 result["status"] = "drift"
-            result["has_registration_endpoint"] = bool(
-                meta.get("registration_endpoint")
-            )
-            result["has_revocation_endpoint"] = bool(meta.get("revocation_endpoint"))
-            result["cimd_supported"] = bool(
-                meta.get("client_id_metadata_document_supported")
-            )
+            has_reg = bool(meta.get("registration_endpoint"))
+            has_rev = bool(meta.get("revocation_endpoint"))
+            cimd = bool(meta.get("client_id_metadata_document_supported"))
+            result["has_registration_endpoint"] = has_reg
+            result["has_revocation_endpoint"] = has_rev
+            result["cimd_supported"] = cimd
+            oauth = defn.auth.oauth
+            if oauth is not None:
+                if oauth.registration == "dynamic" and not has_reg:
+                    result["errors"].append(
+                        "Declared registration=dynamic but registration_endpoint missing"
+                    )
+                    result["status"] = "drift"
+                if oauth.registration == "cimd" and not cimd:
+                    result["errors"].append(
+                        "Declared registration=cimd but client_id_metadata_document_supported is false"
+                    )
+                    result["status"] = "drift"
+                if oauth.revocation_discovered and not has_rev:
+                    result["errors"].append(
+                        "Declared revocation_discovered=true but revocation_endpoint missing"
+                    )
+                    result["status"] = "drift"
         else:
-            result["warnings"].append(f"AS metadata returned HTTP {asm.status_code}")
+            result["errors"].append(f"AS metadata returned HTTP {asm.status_code}")
+            result["status"] = "drift"
     except Exception as exc:
         result["status"] = "error"
         result["errors"].append(f"{type(exc).__name__}: {exc}")
@@ -141,7 +174,7 @@ async def probe_oauth_discovery(
 
 async def run_probe(slugs: list[str] | None, dry_run: bool) -> int:
     catalog = load_catalog(CATALOG_ROOT)
-    targets = []
+    targets: list[tuple[ConnectionDefinition, str]] = []
     for slug, entry in sorted(catalog.items()):
         if slugs and slug not in slugs:
             continue
@@ -153,14 +186,16 @@ async def run_probe(slugs: list[str] | None, dry_run: bool) -> int:
         url = defn.mcp.servers[0].url
         if "{" in url:
             continue
-        targets.append((slug, url))
+        targets.append((defn, url))
 
     if dry_run:
         print(
             json.dumps(
                 {
                     "dry_run": True,
-                    "targets": [{"service": s, "mcp_url": u} for s, u in targets],
+                    "targets": [
+                        {"service": d.slug, "mcp_url": u} for d, u in targets
+                    ],
                 },
                 indent=2,
             )
@@ -170,8 +205,8 @@ async def run_probe(slugs: list[str] | None, dry_run: bool) -> int:
     policy = OutboundPolicy.parse("")
     results = []
     async with guarded_async_client(policy, timeout=15.0) as client:
-        for slug, url in targets:
-            results.append(await probe_oauth_discovery(client, policy, slug, url))
+        for defn, url in targets:
+            results.append(await probe_oauth_discovery(client, policy, defn, url))
 
     print(json.dumps({"results": results}, indent=2))
     failed = [r for r in results if r["status"] != "ok"]

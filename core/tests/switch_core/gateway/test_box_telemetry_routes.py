@@ -343,6 +343,58 @@ async def test_a_reply_to_a_message_is_timed_from_the_message_once(
     assert stages["reply_after_ready"][0] >= 600
 
 
+async def test_the_same_agents_next_start_keeps_and_times_its_first_message_too(
+    harness: Harness,
+    hosted_metrics: MetricsRegistry,  # noqa: F811
+) -> None:
+    owner = await add_member(harness.session_factory, "ada")
+    async with (
+        _hosted_app(harness.session_factory, owner) as hosted,
+        harness.client() as client,
+    ):
+        box = await _box(harness, owner, hosted, client)
+        await _click(harness, box.machine_id, datetime.now(UTC) - timedelta(seconds=20))
+        await _report(box, 1)
+        await _observe(box, (await _state(harness, box)).revision)
+        async with harness.session_factory() as session:
+            agent = await place_managed_agent(
+                session,
+                owner_id=owner.id,
+                controller_id=box.controller.controller_id,
+                name="buddy",
+            )
+            await session.commit()
+        pending = PendingFirstReplies(harness.session_factory)
+        pending._clock = lambda: 1000.0  # type: ignore[method-assign]
+        asked = datetime.now(UTC) + timedelta(minutes=1)
+        await pending.addressed(TENANT_ZERO_ID, agent.agent_id, asked)
+        await pending.observe(agent.agent_id, asked + timedelta(seconds=8))
+        assert (await _reply_stages(hosted_metrics))["reply_after_message"] == (8.0, 1)
+
+        # Stopped and started again, with no refresh seeing it in between.
+        async with harness.session_factory() as session:
+            machine = await CloudMachineStore().locked(session, box.machine_id)
+            assert machine is not None
+            CloudMachineStore().stop(machine, "idle", datetime.now(UTC))
+            await session.commit()
+        woken = await hosted.post(
+            f"/hosted-machines/{box.machine_id}/lifecycle",
+            json={"action": "start", "revision": (await _state(harness, box)).revision},
+        )
+        assert woken.status_code == 200, woken.text
+        await _report(box, 2)
+        await _observe(box, (await _state(harness, box)).revision)
+        assert (await _state(harness, box)).state == "ready"
+        pending.starts_ready()
+
+    again = datetime.now(UTC) + timedelta(minutes=2)
+    await pending.addressed(TENANT_ZERO_ID, agent.agent_id, again)
+    started = (await _state(harness, box)).heartbeat[START_KEY]
+    assert started["messaged"] == {agent.agent_id: again.isoformat()}
+    await pending.observe(agent.agent_id, again + timedelta(seconds=3))
+    assert (await _reply_stages(hosted_metrics))["reply_after_message"] == (3.0, 1)
+
+
 async def test_a_reply_to_a_message_sent_before_ready_is_timed_from_ready(
     harness: Harness,
     hosted_metrics: MetricsRegistry,  # noqa: F811

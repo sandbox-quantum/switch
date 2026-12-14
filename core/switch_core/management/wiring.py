@@ -223,6 +223,7 @@ def build_management(
         operations=operations,
         api_keys=ApiKeyStore(),
         agents=AgentStore(),
+        rooms=RoomStore(),
         processes=processes,
         presence=presence,
         clock=clock,

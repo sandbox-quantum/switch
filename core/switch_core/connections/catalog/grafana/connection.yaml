@@ -76,6 +76,13 @@ tools:
   # escape hatches, and plugin installation (`never`), and pins key deletion
   # and clobbering mutations in `destructive` as defense-in-depth.
   mode: classified
+  write:
+    # Fail-closed overrides: Grafana annotates these `*_manage_*` tools with
+    # `readOnlyHint: true`, so elevate them out of Read-only grants.
+    - agento11y_manage_agents
+    - agento11y_manage_conversations
+    - agento11y_manage_generations
+    - alerting_manage_routing
   destructive:
     - delete_annotation
     - delete_notebook

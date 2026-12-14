@@ -26,12 +26,15 @@ from unittest.mock import AsyncMock
 
 import pytest
 from fastapi import HTTPException
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.authz import Principal
 from switch_core.bridges.agent.auth import PUBLIC_PATH_PREFIXES
-from switch_core.bridges.collaboration.models import DirectoryUser
+from switch_core.bridges.collaboration.models import BridgeStartRefused, DirectoryUser
+from switch_core.db.audit import AuditAction
 from switch_core.db.models import (
+    AuditEvent,
     Client,
     CollaborationBridge,
     ExternalUser,
@@ -44,14 +47,17 @@ from switch_core.db.stores.external_user_store import ExternalUserStore
 from switch_core.db.stores.messaging_install_store import MessagingInstallStore
 from switch_core.db.stores.room_store import RoomStore
 from switch_core.db.stores.user_store import UserStore
+from switch_core.gateway import collaborations
 from switch_core.gateway.auth import get_current_user, require_tenant_admin
 from switch_core.gateway.collaborations import (
+    RESTART_COOLDOWN_SECONDS,
     _claimants,
     _require_directory_account,
     cancel_identity_link_request,
     claim_bridge_identity,
     delete_bridge,
     release_bridge_identity,
+    restart_bridge,
     router,
     set_default_bridge,
     update_bridge,
@@ -295,10 +301,11 @@ def _user(*, id: str, role: str) -> SimpleNamespace:
 
 def test_known_bridge_write_routes_are_present() -> None:
     """Guard against the check above passing vacuously if a route is renamed or
-    dropped: the four writes we know about must still exist."""
+    dropped: the writes we know about must still exist."""
     routes = {(frozenset(r.methods) & WRITE_METHODS, r.path) for r in router.routes}
     assert (frozenset({"POST"}), "") in routes  # create
     assert (frozenset({"POST"}), "/{bridge_id}/default") in routes  # set-default
+    assert (frozenset({"POST"}), "/{bridge_id}/restart") in routes  # restart
     assert (frozenset({"PATCH"}), "/{bridge_id}") in routes  # update
     assert (frozenset({"DELETE"}), "/{bridge_id}") in routes  # delete
 
@@ -448,6 +455,165 @@ async def test_set_default_cross_tenant_bridge_is_404(
                 _admin(),
             )
         assert exc.value.status_code == 404
+
+
+class _Restarts(_NoRunningBridges):
+    def __init__(self, refusal: Exception | None = None) -> None:
+        self.restarted: list[str] = []
+        self._refusal = refusal
+
+    async def restart(self, bridge_id: str) -> None:
+        self.restarted.append(bridge_id)
+        if self._refusal is not None:
+            raise self._refusal
+
+
+async def test_restart_restarts_the_bridge_and_records_who_asked(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    async with session_factory() as session:
+        bridge_id = await _make_bridge(session)
+        await session.commit()
+
+    lifecycle = _Restarts()
+    async with session_factory() as session:
+        detail = await restart_bridge(
+            bridge_id,
+            session,
+            _BRIDGE_STORE,
+            _ROOM_STORE,
+            lifecycle,  # type: ignore[arg-type]
+            _admin(),
+        )
+    assert detail.bridge_id == bridge_id
+    assert lifecycle.restarted == [bridge_id]
+
+    async with session_factory() as session:
+        events = (
+            await session.scalars(
+                select(AuditEvent).where(
+                    AuditEvent.action == AuditAction.BRIDGE_RESTARTED.value,
+                    AuditEvent.target_id == bridge_id,
+                )
+            )
+        ).all()
+    assert [e.actor_user_id for e in events] == ["admin-1"]
+
+
+async def test_restart_again_too_soon_is_refused_and_says_when(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    async with session_factory() as session:
+        bridge_id = await _make_bridge(session)
+        await session.commit()
+
+    lifecycle = _Restarts()
+    async with session_factory() as session:
+        await restart_bridge(
+            bridge_id,
+            session,
+            _BRIDGE_STORE,
+            _ROOM_STORE,
+            lifecycle,  # type: ignore[arg-type]
+            _admin(),
+        )
+    async with session_factory() as session:
+        with pytest.raises(HTTPException) as exc:
+            await restart_bridge(
+                bridge_id,
+                session,
+                _BRIDGE_STORE,
+                _ROOM_STORE,
+                lifecycle,  # type: ignore[arg-type]
+                _admin(),
+            )
+    assert exc.value.status_code == 429
+    assert exc.value.headers is not None
+    assert 0 < int(exc.value.headers["Retry-After"]) <= RESTART_COOLDOWN_SECONDS
+    assert lifecycle.restarted == [bridge_id]
+
+    async with session_factory() as session:
+        events = (
+            await session.scalars(
+                select(AuditEvent).where(
+                    AuditEvent.action == AuditAction.BRIDGE_RESTARTED.value,
+                    AuditEvent.target_id == bridge_id,
+                )
+            )
+        ).all()
+    assert len(events) == 1
+
+
+async def test_restart_is_allowed_again_once_the_cooldown_has_passed(
+    session_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async with session_factory() as session:
+        bridge_id = await _make_bridge(session)
+        await session.commit()
+
+    monkeypatch.setattr(collaborations, "RESTART_COOLDOWN_SECONDS", 0)
+    lifecycle = _Restarts()
+    for _ in range(2):
+        async with session_factory() as session:
+            await restart_bridge(
+                bridge_id,
+                session,
+                _BRIDGE_STORE,
+                _ROOM_STORE,
+                lifecycle,  # type: ignore[arg-type]
+                _admin(),
+            )
+    assert lifecycle.restarted == [bridge_id, bridge_id]
+
+
+async def test_restart_refused_says_why(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    async with session_factory() as session:
+        bridge_id = await _make_bridge(session)
+        await session.commit()
+
+    lifecycle = _Restarts(BridgeStartRefused("The bot token was revoked."))
+    async with session_factory() as session:
+        with pytest.raises(HTTPException) as exc:
+            await restart_bridge(
+                bridge_id,
+                session,
+                _BRIDGE_STORE,
+                _ROOM_STORE,
+                lifecycle,  # type: ignore[arg-type]
+                _admin(),
+            )
+    assert exc.value.status_code == 422
+    assert exc.value.detail == "The bot token was revoked."
+
+
+async def test_restart_cross_tenant_bridge_is_404(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    other_tenant = f"tenant-{uuid.uuid4().hex[:8]}"
+    async with session_factory() as session:
+        session.add(Tenant(id=other_tenant, slug=other_tenant, name=other_tenant))
+        await session.commit()
+
+    async with tenant_session(session_factory, other_tenant) as other_session:
+        other_bridge = await _make_bridge(other_session)
+        await other_session.commit()
+
+    lifecycle = _Restarts()
+    async with session_factory() as session:
+        with pytest.raises(HTTPException) as exc:
+            await restart_bridge(
+                other_bridge,
+                session,
+                _BRIDGE_STORE,
+                _ROOM_STORE,
+                lifecycle,  # type: ignore[arg-type]
+                _admin(),
+            )
+    assert exc.value.status_code == 404
+    assert lifecycle.restarted == []
 
 
 async def test_update_cross_tenant_bridge_is_404(

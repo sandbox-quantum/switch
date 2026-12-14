@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { reportedHeadline } from '@renderer/lib/components/reported-provider';
+import { machineHeadline, reportedHeadline } from '@renderer/lib/components/reported-provider';
 import type { MachineProvider } from '@shared/core/managed-agents/managed-agents';
 import { installedHere, installSourcesDiffer, reportedProvider } from './this-computer-status';
 
@@ -54,6 +54,18 @@ describe('Settings → Agent providers on this computer', () => {
     expect(reportedHeadline(reported({ problem: 'login could not be checked' }))).toBe(
       'Sign-in could not be checked'
     );
+  });
+
+  it('says on a machine’s row that a login Switch gave it was not accepted, and expired only when it says so', () => {
+    const row = (patch: Partial<MachineProvider>, authSource: 'local' | 'sealed' | null) => ({
+      ...reported(patch),
+      version: '1.0.0',
+      authSource,
+      checkedAt: null,
+    });
+    expect(machineHeadline(row({ problem: 'not logged in' }, 'sealed'))).toBe('Login not accepted');
+    expect(machineHeadline(row({ problem: 'not logged in' }, null))).toBe('Not signed in');
+    expect(machineHeadline(row({ problem: 'login expired' }, 'sealed'))).toBe('Sign-in expired');
   });
 
   it('says when the controller and Console disagree on whether it is installed', () => {

@@ -245,7 +245,7 @@ export function OnOffGrant({
   const isTieredLadder = service.grant_levels && service.levels_from_vendor;
 
   const toolsQuery = useQuery({
-    queryKey: ['tool-levels', service.slug],
+    queryKey: ['tool-levels', service.slug, service.consent ?? 'none', service.status],
     queryFn: readToolLevels ?? (async () => ({ read: [], write: [], destructive: [], never: [] })),
     enabled:
       stands &&
@@ -276,6 +276,8 @@ export function OnOffGrant({
   const destructiveTools = toolsQuery.data?.destructive ?? [];
   const neverTools = toolsQuery.data?.never ?? [];
   const toolsLoaded = toolsQuery.data !== undefined;
+  const noDestructiveTools =
+    toolsLoaded && destructiveTools.length === 0 && destructiveMode === 'off';
 
   const summary = accessSummary({
     stands,
@@ -582,9 +584,9 @@ export function OnOffGrant({
                   <Switch
                     aria-label={`Destructive access for ${service.name}`}
                     checked={writeActive && (destructiveMode === 'allow' || confirmingAllow)}
-                    disabled={!writeActive || busy}
+                    disabled={!writeActive || busy || noDestructiveTools}
                     onCheckedChange={(enabled) => {
-                      if (!writeActive || busy) return;
+                      if (!writeActive || busy || noDestructiveTools) return;
                       if (enabled) {
                         setConfirmingAllow(true);
                         return;
@@ -658,9 +660,11 @@ export function OnOffGrant({
                 <p className="mt-1.5 text-xs text-foreground-muted">
                   {!writeActive
                     ? 'Requires Write above.'
-                    : destructiveMode === 'off'
-                      ? 'Off — turn on to allow deletes and irreversible changes.'
-                      : `Allowed for ${(grant?.allowed_destructive_tools ?? []).length} confirmed ${(grant?.allowed_destructive_tools ?? []).length === 1 ? 'tool' : 'tools'}. New ones stay blocked.`}
+                    : noDestructiveTools
+                      ? 'No destructive tools reported.'
+                      : destructiveMode === 'off'
+                        ? 'Off — turn on to allow deletes and irreversible changes.'
+                        : `Allowed for ${(grant?.allowed_destructive_tools ?? []).length} confirmed ${(grant?.allowed_destructive_tools ?? []).length === 1 ? 'tool' : 'tools'}. New ones stay blocked.`}
                 </p>
               )}
               <TierToolDropdown

@@ -258,6 +258,50 @@ async def test_a_restart_elsewhere_tries_a_bridge_refused_here_again(
     await here.stop(bridge_id)
 
 
+async def test_a_restart_elsewhere_rebuilds_the_copy_running_here(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """The request may reach a quiet copy, and what an adapter settles as it
+    starts is settled in the process holding the bridge: that copy is rebuilt
+    too, or the restart changes nothing a person can see."""
+    tenant, bridge_id = await _bridge(session_factory)
+    quiet = _service(session_factory)
+    holder = _service(session_factory)
+
+    async def _run(*_: object) -> None:
+        await asyncio.Event().wait()
+
+    for service in (quiet, holder):
+        service.register_adapter("mattermost", _StubAdapter, _StubConfig)
+        service._run_bridge = _run  # type: ignore[method-assign]
+    await holder._take_over(bridge_id, _fence(bridge_id))
+    await quiet.start(bridge_id)
+    with tenant_scope(tenant):
+        before = holder.get_adapter(bridge_id)
+    assert before is not None
+
+    announced: list[str] = []
+
+    class _Signals:
+        def restarted(self, bridge_id: str) -> None:
+            announced.append(bridge_id)
+
+    quiet.use_signals(_Signals())  # type: ignore[arg-type]
+    await quiet.restart(bridge_id)
+    assert announced == [bridge_id]
+
+    await holder.restarted_elsewhere(bridge_id)
+
+    with tenant_scope(tenant):
+        after = holder.get_adapter(bridge_id)
+        rebuilt = holder.get(bridge_id)
+    assert after is not None
+    assert after is not before
+    assert rebuilt is not None and rebuilt.active
+    await quiet.stop(bridge_id)
+    await holder.stop(bridge_id)
+
+
 class _SharedWorkspaceAdapter(_StubAdapter):
     @classmethod
     def claimed_workspace(cls, connection_config: dict[str, object]) -> str | None:

@@ -16,7 +16,9 @@ export function ConnectorTile({
   Icon,
   slug,
   name,
+  ariaLabel,
   badge,
+  iconUrl,
   inert,
   muted,
   onOpen,
@@ -26,8 +28,12 @@ export function ConnectorTile({
   Icon: ConnectorIcon;
   slug: string;
   name: string;
+  /** Accessible name for the stretched card button when `onOpen` is set. */
+  ariaLabel?: string;
   /** Optional inline badge beside the title (e.g. Beta). */
   badge?: ReactNode;
+  /** Its own logo (a custom connector's); null to draw the app's mark. */
+  iconUrl?: string | null;
   /** Opening nothing: a service not built yet. Its section and badge say so. */
   inert: boolean;
   /** Subtle muted surface for connectors that are blocked or waiting on setup. */
@@ -49,18 +55,19 @@ export function ConnectorTile({
   return (
     <div
       className={cn(
-        'relative isolate flex items-start gap-3.5 rounded-xl border border-border p-4 transition-colors',
+        'relative isolate flex h-full flex-wrap items-start gap-3 rounded-xl border border-border p-4 transition-colors sm:flex-nowrap sm:gap-3.5',
         muted ? 'bg-background-1' : 'bg-background',
         !inert && onOpen && 'hover:border-border-1 hover:bg-background-tertiary-2'
       )}
     >
-      <Icon slug={slug} name={name} size="lg" />
+      <Icon slug={slug} name={name} size="lg" iconUrl={iconUrl} />
       {onOpen ? (
         <button
           type="button"
+          aria-label={ariaLabel}
           disabled={inert}
           onClick={onOpen}
-          className="focus-visible:ring-ring min-w-0 flex-1 rounded-sm text-left focus-visible:ring-2 focus-visible:outline-none enabled:cursor-pointer disabled:cursor-not-allowed"
+          className="focus-visible:ring-ring min-w-[140px] flex-1 rounded-sm text-left focus-visible:ring-2 focus-visible:outline-none enabled:cursor-pointer disabled:cursor-not-allowed sm:min-w-0"
         >
           {/* Stretched over the tile, so the whole tile opens it while the
               control beside it keeps its own target. */}

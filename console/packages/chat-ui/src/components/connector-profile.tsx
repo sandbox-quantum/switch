@@ -14,6 +14,8 @@ export function ConnectorProfileHeader({
   Icon,
   slug,
   name,
+  iconUrl,
+  beta = false,
   badge,
   description,
   back,
@@ -23,6 +25,10 @@ export function ConnectorProfileHeader({
   Icon: ConnectorIcon;
   slug: string;
   name: string;
+  /** Its own logo (a custom connector's); null to draw the app's mark. */
+  iconUrl: string | null;
+  /** Whether the connector is currently in Beta. */
+  beta?: boolean;
   badge: { label: string; tone: ConnectorTone } | null;
   description: string;
   back: { label: string; onBack: () => void };
@@ -36,19 +42,29 @@ export function ConnectorProfileHeader({
         <ArrowLeft className="size-4" />
         {back.label}
       </Button>
-      <header className="flex items-start gap-4">
-        <Icon slug={slug} name={name} size="xl" />
-        <div className="min-w-0 flex-1 space-y-1">
-          <div className="flex items-center gap-2">
-            <h1 className="truncate text-3xl font-semibold tracking-tight text-foreground">
-              {name}
-            </h1>
-            {badge && <Badge variant={TONE_BADGE[badge.tone]}>{badge.label}</Badge>}
+      <header className="flex flex-col gap-4 sm:flex-row sm:items-start">
+        <div className="flex min-w-0 flex-1 items-start gap-4">
+          <Icon slug={slug} name={name} size="xl" iconUrl={iconUrl} />
+          <div className="min-w-0 flex-1 space-y-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <h1 className="truncate text-3xl font-semibold tracking-tight text-foreground">
+                {name}
+              </h1>
+              {beta && (
+                <Badge
+                  variant="outline"
+                  className="shrink-0 border-border-warning bg-background-warning/60 text-foreground-warning"
+                >
+                  Beta
+                </Badge>
+              )}
+              {badge && <Badge variant={TONE_BADGE[badge.tone]}>{badge.label}</Badge>}
+            </div>
+            <p className="text-sm text-foreground-muted">{description}</p>
+            {children}
           </div>
-          <p className="text-sm text-foreground-muted">{description}</p>
-          {children}
         </div>
-        <div className="flex shrink-0 gap-2">{actions}</div>
+        <div className="flex flex-wrap shrink-0 gap-2">{actions}</div>
       </header>
     </div>
   );
@@ -65,8 +81,8 @@ export function ConnectorNotice({ children, action }: { children: ReactNode; act
 }
 
 /**
- * The connector's General section: its category and the facts the app
- * lists after it, three to a row, and a note under them.
+ * The connector's General section: its category, where it has one, and the
+ * facts the app lists after it, three to a row, and a note under them.
  */
 export function ConnectorGeneral({
   category,
@@ -74,7 +90,7 @@ export function ConnectorGeneral({
   note,
   more,
 }: {
-  category: string;
+  category: string | null;
   facts: { label: string; value: ReactNode }[];
   note: string | null;
   /** More about it, under the facts; null for nothing more. */
@@ -83,12 +99,14 @@ export function ConnectorGeneral({
   return (
     <section className="flex flex-col gap-4">
       <h2 className="text-sm font-semibold text-foreground">General</h2>
-      <div className="grid grid-cols-3 gap-6">
-        <Fact label="Category">
-          <span className="inline-flex items-center rounded-md border border-border px-2 py-0.5 text-sm">
-            {category}
-          </span>
-        </Fact>
+      <div className="grid grid-cols-1 gap-6 sm:grid-cols-3">
+        {category && (
+          <Fact label="Category">
+            <span className="inline-flex items-center rounded-md border border-border px-2 py-0.5 text-sm">
+              {category}
+            </span>
+          </Fact>
+        )}
         {facts.map((fact) => (
           <Fact key={fact.label} label={fact.label}>
             {fact.value}

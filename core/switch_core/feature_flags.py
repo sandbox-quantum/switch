@@ -15,6 +15,8 @@ not send, as off.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+
 # Gate the ecosystem graph's "Show owners" overlay. When OFF the graph never
 # exposes owner data, so the frontend toggle has nothing to reveal.
 ECOSYSTEM_SHOW_OWNERS = "ecosystem.show_owners"
@@ -133,6 +135,30 @@ WORKFLOWS = "workflows"
 # status answer carries it (CONTROLLER_FEATURE_FLAGS).
 GROK_BUILD = "grok_build"
 
+# Custom connectors: people add their own remote MCP servers beside the
+# catalog's (`connections/custom.py`). With it off the `/custom-connectors`
+# routes are not mounted and the broker resolves no custom slug, so none is
+# listed, granted, issued or shown to an agent; the table is kept.
+CUSTOM_CONNECTORS = "custom_connectors"
+
+# Skills: the skills Library (people write skills and attach them to their
+# agents) and delivering attached skills to those agents. Off, the Library's
+# routes are not mounted (`gateway/app.py`), an assignment built while it is
+# off leaves attached skills out (`management/service.py`), and `read_skill`
+# serves only the skills an agent's template gave it. A controller re-reads
+# its assignment only when the revision moves, so flipping the flag reaches an
+# agent at its next change: one that synced with skills attached keeps them
+# until then, and one that synced while it was off gets them back only then.
+# A template's own skills (switch-buddy's) are not behind it, and nothing
+# saved is deleted.
+SKILLS = "skills"
+
+
+def skills_enabled(flags: Mapping[str, bool]) -> bool:
+    """Whether this deployment turned skills on: every skills gate asks this."""
+    return flags.get(SKILLS, False)
+
+
 # Flags a machine's agent controller acts on itself, what it looks for and
 # runs on the machine: every status answer carries each one's value
 # (`management/service.py`). A controller treats one it is not sent as off.
@@ -141,7 +167,9 @@ CONTROLLER_FEATURE_FLAGS: frozenset[str] = frozenset({GROK_BUILD})
 # Flags that need another flag on: the server refuses a configuration with
 # the key on and any of its values off, and tools that turn flags off one at a
 # time (scripts/e2e_surface.py) turn the dependants off with it.
-FLAG_REQUIRES: dict[str, frozenset[str]] = {}
+FLAG_REQUIRES: dict[str, frozenset[str]] = {
+    CUSTOM_CONNECTORS: frozenset({SERVICE_CONNECTIONS})
+}
 
 
 def without_flag(flags: frozenset[str], flag: str) -> frozenset[str]:
@@ -209,5 +237,7 @@ KNOWN_FEATURE_FLAGS: frozenset[str] = frozenset(
         BETA_CONNECTORS,
         WORKFLOWS,
         GROK_BUILD,
+        CUSTOM_CONNECTORS,
+        SKILLS,
     }
 )

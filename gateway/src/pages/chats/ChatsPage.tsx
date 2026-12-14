@@ -656,6 +656,7 @@ const AgentPage = observer(function AgentPage({ agent }: { agent: AgentListEntry
   const agentRooms = useAgentRooms(agentId);
   const yourRoomIds = useYourRoomIds();
   const own = agent.owner_id === userId;
+  const skillsOn = capabilities.features.skills;
   const managedAgent = useManagedAgent(own ? agentId : null);
   // Someone else's agent Switch runs, for whoever may manage it (the platform
   // operator) or delete it (a workspace admin too): both see the workspace's
@@ -789,7 +790,7 @@ const AgentPage = observer(function AgentPage({ agent }: { agent: AgentListEntry
                   : setParams({ section: "connectors" })
               }
             />
-            {own && managedAgent.data && (
+            {skillsOn && own && managedAgent.data && (
               <ProfileButton
                 label="Skills"
                 icon={Sparkles}
@@ -892,7 +893,10 @@ const AgentPage = observer(function AgentPage({ agent }: { agent: AgentListEntry
           />
         ) : section === "connectors" ? (
           <AgentConnectorsView agentId={agentId} />
-        ) : section === "skills" && own && (managedAgent.isLoading || managedAgent.data) ? (
+        ) : section === "skills" &&
+          skillsOn &&
+          own &&
+          (managedAgent.isLoading || managedAgent.data) ? (
           <Box sx={{ p: 3, maxWidth: 840, width: "100%", mx: "auto", overflow: "auto" }}>
             <Typography variant="h6" sx={{ mb: 2 }}>
               Skills

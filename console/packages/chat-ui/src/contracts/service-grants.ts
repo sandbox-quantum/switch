@@ -1,3 +1,5 @@
+import type { CustomConnectorFacts } from './connectors';
+
 /**
  * What an agent's Connectors page reads of its owner's services and of the
  * agent's grants on them. Each app parses its own wire shape and hands these
@@ -74,6 +76,8 @@ export type GrantableService = {
   workspace_enabled: boolean | null;
   /** Whether the connector is currently active behind `beta_connectors`. */
   beta?: boolean;
+  /** A remote MCP server added in the workspace; null for a catalogue connector. */
+  custom: CustomConnectorFacts | null;
   /** The services that replace it; a replaced one is no longer offered to connect. */
   replaced_by: string[];
   /** The level the owner's connection was made at; null where it names none. */

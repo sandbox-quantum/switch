@@ -1,7 +1,7 @@
 """Add destructive_mode and allowed_destructive_tools to service_grants.
 
 Revision ID: d9e4f1a2b3c4
-Revises: bd4f29bd588b
+Revises: 82b2eb7cd84f
 Create Date: 2026-12-10 21:45:00.000000
 """
 
@@ -14,9 +14,10 @@ from alembic import op
 from sqlalchemy.dialects import postgresql
 
 revision: str = "d9e4f1a2b3c4"
-down_revision: str | Sequence[str] | None = "bd4f29bd588b"
+down_revision: str | Sequence[str] | None = "82b2eb7cd84f"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
+expand_only: bool = True
 
 
 def upgrade() -> None:

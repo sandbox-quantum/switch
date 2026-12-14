@@ -114,6 +114,21 @@ def test_github_gets_its_adapter_where_the_app_is_set_up(tmp_path: Path) -> None
         "vercel",
     } <= set(beta_adapters)
 
+    # Without GATEWAY_PUBLIC_URL, core-only dynamic connectors (calendly) and
+    # CIMD connectors gracefully degrade to None (unavailable: needs_public_url)
+    # instead of crashing server startup.
+    beta_without_public_url = build_adapters(
+        CATALOG,
+        github_app=app,
+        oauth_clients={},
+        http=HTTP,
+        registration=replace(REG, public_url=None),
+        feature_flags={"beta_connectors": True},
+    )
+    assert "calendly" not in beta_without_public_url
+    assert "vercel" not in beta_without_public_url
+    assert {"grafana", "launchdarkly", "stripe"} <= set(beta_without_public_url)
+
 
 def test_github_without_the_app_takes_only_a_pasted_token() -> None:
     adapters = build_adapters(
@@ -447,18 +462,18 @@ def test_a_dynamic_client_is_registered_by_core(tmp_path: Path) -> None:
     assert isinstance(adapter._client, RegisteredClient)
 
 
-def test_a_core_callback_without_a_public_address_stops_the_server(
+def test_a_core_callback_without_a_public_address_omits_its_adapter(
     tmp_path: Path,
 ) -> None:
     core_only = OAUTH_ENTRY.replace("redirect: [loopback, core]", "redirect: [core]")
-    with pytest.raises(ServiceSetupError, match="needs GATEWAY_PUBLIC_URL"):
-        build_adapters(
-            _catalog(tmp_path, core_only),
-            github_app=None,
-            oauth_clients={},
-            http=HTTP,
-            registration=REG,
-        )
+    adapters = build_adapters(
+        _catalog(tmp_path, core_only),
+        github_app=None,
+        oauth_clients={},
+        http=HTTP,
+        registration=REG,
+    )
+    assert "example" not in adapters
 
 
 def _broker(

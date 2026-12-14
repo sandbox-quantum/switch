@@ -124,6 +124,7 @@ function row(
     olderLinks?: { count: number; onRequireConfirmation: () => void } | null;
     isAdmin?: boolean;
     onConnectChat?: (() => void) | null;
+    onRestart?: () => void;
     onDisconnect?: () => void;
   } = {}
 ) {
@@ -141,6 +142,7 @@ function row(
       onToggleChannelCreation={() => {}}
       onConnectChat={overrides.onConnectChat ?? null}
       onReplaceToken={() => {}}
+      onRestart={overrides.onRestart ?? (() => {})}
       onDisconnect={overrides.onDisconnect ?? (() => {})}
     />
   );
@@ -461,6 +463,24 @@ describe('the row menu', () => {
     await act(async () => item!.click());
 
     expect(onDisconnect).toHaveBeenCalledTimes(1);
+  });
+
+  it('lets an admin restart the app', async () => {
+    const onRestart = vi.fn();
+    const el = await render(row({ isAdmin: true, onRestart }));
+    await openMenu(el);
+
+    const item = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(
+      (i) => i.textContent?.trim() === 'Restart'
+    );
+    await act(async () => item!.click());
+
+    expect(onRestart).toHaveBeenCalledTimes(1);
+  });
+
+  it('offers a member no restart', async () => {
+    const el = await render(row({ isAdmin: false }));
+    expect(await openMenu(el)).not.toContain('Restart');
   });
 
   it('offers connecting a chat, to a member too, where the card allows it', async () => {

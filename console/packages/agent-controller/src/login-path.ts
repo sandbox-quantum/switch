@@ -93,11 +93,47 @@ function merged(shellPath: string, current: string): string | null {
  */
 export function withUserBinDirs(path: string, home: string): string {
   const entries = path.split(delimiter).filter(Boolean);
-  const additions = [
+  const additions = userBinDirs(home).filter((dir) => !entries.includes(dir) && isDirectory(dir));
+  return [...entries, ...additions].join(delimiter);
+}
+
+function userBinDirs(home: string): string[] {
+  return [
     join(home, '.local', 'bin'),
     join(home, '.opencode', 'bin'),
     ...(grokBuildEnabled() ? [join(home, '.grok', 'bin')] : []),
-  ].filter((dir) => !entries.includes(dir) && isDirectory(dir));
+  ];
+}
+
+/**
+ * Where Homebrew links what it installs, for the CLIs Switch offers to install
+ * with `brew` (Codex, Copilot, Qwen Code and others), and where npm's global
+ * installs land with a Homebrew or official Node on macOS.
+ */
+function homebrewBinDirs(os: NodeJS.Platform): string[] {
+  if (os === 'darwin') return ['/opt/homebrew/bin', '/usr/local/bin'];
+  if (os === 'linux') return ['/home/linuxbrew/.linuxbrew/bin'];
+  return [];
+}
+
+/**
+ * `path` with every folder Switch's install commands put a CLI in added after
+ * it, whether or not the folder exists yet: the user bin folders
+ * {@link withUserBinDirs} adds (the vendors' own scripts, npm's user prefix on
+ * Linux and uv's tools all use `~/.local/bin`) and Homebrew's. For looking a
+ * provider's CLI up, which tries each folder afresh every time, so a CLI
+ * installed into a folder created after this process started is found
+ * without re-reading the login shell's PATH.
+ */
+export function withInstallBinDirs(
+  path: string,
+  home: string,
+  os: NodeJS.Platform = process.platform
+): string {
+  const entries = path.split(delimiter).filter(Boolean);
+  const additions = [...userBinDirs(home), ...homebrewBinDirs(os)].filter(
+    (dir) => !entries.includes(dir)
+  );
   return [...entries, ...additions].join(delimiter);
 }
 

@@ -12,6 +12,7 @@ from sqlalchemy import (
     delete,
     exists,
     literal,
+    null,
     or_,
     select,
     true,
@@ -69,6 +70,15 @@ AUTO_ROUTE_FALLBACK_KEY = "auto_route_fallback_agent"
 # When Switch last told the room auto-route is unavailable, so it says so at
 # most once an hour however many processes and restarts there are.
 DECISION_NOTICE_AT_KEY = "decision_notice_at"
+
+#: The key in a detached room's metadata saying which bridge it was on and what
+#: kind of channel it was there (`RoomStore.clear_bridge`).
+DETACHED_FROM = "detached_from"
+
+#: What the bridge puts between its name and the people in the description of a
+#: direct room it adopts. Erasure reads it as the evidence that a room detached
+#: before `DETACHED_FROM` was recorded was a direct chat.
+DIRECT_ROOM_DESCRIPTION = " DM — "
 
 
 def auto_route_fallback_in(metadata: dict | None) -> str | None:
@@ -742,9 +752,21 @@ class RoomStore:
         return list(result.scalars())
 
     async def clear_bridge(self, session: AsyncSession, room_id: str) -> None:
+        """Detach the room from its bridge. Which bridge, and what kind of
+        channel it was there, stay in the room's metadata (`DETACHED_FROM`):
+        nothing else would say afterwards that the room was a direct chat
+        named after a person on that bridge, which erasing them needs."""
         room = await session.get(Room, room_id)
         if room is None:
             return
+        if room.bridge_id is not None:
+            room.metadata_ = {
+                **(room.metadata_ or {}),
+                DETACHED_FROM: {
+                    "bridge_id": room.bridge_id,
+                    "channel_type": room.channel_type,
+                },
+            }
         room.bridge_id = None
         room.channel_type = None
         room.external_channel_id = None
@@ -1034,6 +1056,75 @@ class RoomStore:
                 room_agents.c.agent_id == agent_id,
             )
             .values(alias=alias)
+        )
+        if not result.rowcount:  # type: ignore[attr-defined]
+            raise ValueError(f"Agent {agent_id} is not a member of room {room_id}")
+        await session.flush()
+
+    async def get_agent_settings(
+        self, session: AsyncSession, room_id: str, agent_id: str
+    ) -> dict | None:
+        """The agent's own settings in this room, or None when it has none."""
+        result = await session.execute(
+            select(room_agents.c.settings).where(
+                room_agents.c.room_id == room_id,
+                room_agents.c.agent_id == agent_id,
+            )
+        )
+        return result.scalar_one_or_none()
+
+    async def agent_settings_in_room(
+        self, session: AsyncSession, room_id: str
+    ) -> dict[str, dict]:
+        """The own settings of each agent in the room that has any, by agent id."""
+        result = await session.execute(
+            select(room_agents.c.agent_id, room_agents.c.settings).where(
+                room_agents.c.room_id == room_id,
+                room_agents.c.settings.is_not(None),
+            )
+        )
+        return {agent_id: settings for agent_id, settings in result.all()}
+
+    async def agent_settings_by_room(
+        self, session: AsyncSession, agent_ids: Collection[str]
+    ) -> dict[str, dict[str, dict]]:
+        """Each agent's own settings by room, for the agents among `agent_ids`
+        that have any: agent id -> room id -> settings, in one query."""
+        if not agent_ids:
+            return {}
+        result = await session.execute(
+            select(
+                room_agents.c.agent_id, room_agents.c.room_id, room_agents.c.settings
+            ).where(
+                room_agents.c.agent_id.in_(agent_ids),
+                room_agents.c.settings.is_not(None),
+            )
+        )
+        by_agent: dict[str, dict[str, dict]] = {}
+        for agent_id, room_id, settings in result.all():
+            by_agent.setdefault(agent_id, {})[room_id] = settings
+        return by_agent
+
+    async def set_agent_settings(
+        self,
+        session: AsyncSession,
+        room_id: str,
+        agent_id: str,
+        settings: dict | None,
+    ) -> None:
+        """Set (or clear, with None) the agent's own settings in this room.
+
+        Raises ValueError if the agent is not a member of the room. Checking
+        the settings is the caller's.
+        """
+        result = await session.execute(
+            update(room_agents)
+            .where(
+                room_agents.c.room_id == room_id,
+                room_agents.c.agent_id == agent_id,
+            )
+            # `null()`: a None for a JSONB column is written as JSON null.
+            .values(settings=null() if settings is None else settings)
         )
         if not result.rowcount:  # type: ignore[attr-defined]
             raise ValueError(f"Agent {agent_id} is not a member of room {room_id}")

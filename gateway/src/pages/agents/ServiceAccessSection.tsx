@@ -18,15 +18,19 @@ import {
   Typography,
 } from "@mui/material";
 import { RepositoryChecklist } from "@switch-console/chat-ui/components/github-repositories";
+import { OnOffGrant as TieredOnOffGrant } from "@switch-console/chat-ui/components/service-grants";
+import type { GrantableService } from "@switch-console/chat-ui/contracts/service-grants";
 import { SHARED_UI_CLASS } from "@switch-console/chat-ui/model/scope";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useCallback, useEffect, useState } from "react";
-import { Link as RouterLink, useLocation } from "react-router";
+import { Link as RouterLink, useLocation, useNavigate } from "react-router";
 import {
   type AgentDetail,
   ApiError,
   fetchGitHubConnection,
   fetchServiceConnections,
   fetchServiceGrants,
+  fetchToolLevels,
   type GitHubConnection,
   type GitHubInstallation,
   OWNER_ONLY_POLICY,
@@ -99,6 +103,9 @@ export default function ServiceAccessSection({
   canGrant: boolean;
   onAgentUpdated: () => void;
 }) {
+  const [queryClient] = useState(
+    () => new QueryClient({ defaultOptions: { queries: { retry: false } } }),
+  );
   const [grants, setGrants] = useState<ServiceGrants | null>(null);
   const [hidden, setHidden] = useState(false);
   const [github, setGitHub] = useState<GitHubConnection | null>(null);
@@ -302,20 +309,37 @@ export default function ServiceAccessSection({
 
         {servicesError && <Alert severity="error">{servicesError}</Alert>}
         {grants &&
-          onOff.map((service) => (
-            <OnOffGrant
-              key={service.slug}
-              service={service}
-              grant={grants.grants.find((grant) => grant.service === service.slug) ?? null}
-              agentName={agent.name}
-              busy={busy}
-              canTurnOn={canGrant}
-              onTurnOn={() =>
-                void act(() => setServiceGrant(agent.id, service.slug, { access: null, resources: {} }))
-              }
-              onTurnOff={() => void act(() => removeServiceGrant(agent.id, service.slug))}
-            />
-          ))}
+          onOff.map((service) => {
+            const existing = grants.grants.find((grant) => grant.service === service.slug) ?? null;
+            if (service.grant_levels && service.levels_from_vendor) {
+              return (
+                <TieredGrantRow
+                  key={service.slug}
+                  queryClient={queryClient}
+                  agentId={agent.id}
+                  agentName={agent.name}
+                  service={service}
+                  existing={existing}
+                  busy={busy || (!canGrant && existing === null)}
+                  act={act}
+                />
+              );
+            }
+            return (
+              <OnOffGrant
+                key={service.slug}
+                service={service}
+                grant={existing}
+                agentName={agent.name}
+                busy={busy}
+                canTurnOn={canGrant}
+                onTurnOn={() =>
+                  void act(() => setServiceGrant(agent.id, service.slug, { access: null, resources: {} }))
+                }
+                onTurnOff={() => void act(() => removeServiceGrant(agent.id, service.slug))}
+              />
+            );
+          })}
 
         {grants && canGrant && githubApp && githubBlocked !== null && (
           <Typography variant="body2" sx={{ color: "text.secondary" }}>
@@ -497,6 +521,60 @@ function ConnectFirst({ slug, what, backLabel }: { slug: string; what: string; b
         Connect
       </Button>
     </Typography>
+  );
+}
+
+function TieredGrantRow({
+  queryClient,
+  agentId,
+  agentName,
+  service,
+  existing,
+  busy,
+  act,
+}: {
+  queryClient: QueryClient;
+  agentId: string;
+  agentName: string;
+  service: ServiceConnection;
+  existing: ServiceGrant | null;
+  busy: boolean;
+  act: (run: () => Promise<{ warning?: string | null } | void>) => Promise<void>;
+}) {
+  const navigate = useNavigate();
+  const grantable: GrantableService = {
+    ...service,
+    status: service.status === "active" ? "connected" : service.status,
+    replaced_by: service.replaced_by ?? [],
+    connect_levels: service.connect_levels ?? [],
+  };
+  return (
+    <QueryClientProvider client={queryClient}>
+      <div className={SHARED_UI_CLASS}>
+        <TieredOnOffGrant
+          service={grantable}
+          grant={existing}
+          agentName={agentName}
+          busy={busy}
+          onTurnOn={(access) =>
+            void act(() => setServiceGrant(agentId, service.slug, { access, resources: {} }))
+          }
+          onTurnOff={() => void act(() => removeServiceGrant(agentId, service.slug))}
+          onSetDestructive={(mode, allowedTools) =>
+            void act(() =>
+              setServiceGrant(agentId, service.slug, {
+                access: "write",
+                resources: {},
+                destructive_mode: mode,
+                allowed_destructive_tools: allowedTools,
+              }),
+            )
+          }
+          onReconnect={() => navigate(`/connectors/${encodeURIComponent(service.slug)}`)}
+          readToolLevels={() => fetchToolLevels(service.slug)}
+        />
+      </div>
+    </QueryClientProvider>
   );
 }
 

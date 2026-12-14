@@ -6,25 +6,25 @@
       "name": "agento11y_manage_agents",
       "readOnlyHint": true,
       "destructiveHint": false,
-      "expected_tier": "read"
+      "expected_tier": "write"
     },
     {
       "name": "agento11y_manage_conversations",
       "readOnlyHint": true,
       "destructiveHint": false,
-      "expected_tier": "read"
+      "expected_tier": "write"
     },
     {
       "name": "agento11y_manage_generations",
       "readOnlyHint": true,
       "destructiveHint": false,
-      "expected_tier": "read"
+      "expected_tier": "write"
     },
     {
       "name": "alerting_manage_routing",
       "readOnlyHint": true,
       "destructiveHint": false,
-      "expected_tier": "read"
+      "expected_tier": "write"
     },
     {
       "name": "alerting_rules_read",

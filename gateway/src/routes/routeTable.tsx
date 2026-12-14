@@ -13,6 +13,7 @@ import {
   everyone,
   organizationAdmins,
   organizationAdminsOnly,
+  skills,
   workflowsFeature,
   workspaceAdmins,
 } from "../data/capabilities";
@@ -202,7 +203,7 @@ export const ROUTES: readonly AppRoute[] = [
   page("/resources", everyone, <ResourcesPage />),
   page("/resources/references/:id", everyone, <ReferenceDetailPage />),
   page("/resources/documents/:id", everyone, <DocumentDetailPage />),
-  page("/resources/skills/:id", everyone, <SkillDetailPage />),
+  page("/resources/skills/:id", skills, <SkillDetailPage />),
   page("/resources/packages/:id", everyone, <PackageDetailPage />),
   redirect("/resources/templates/:id", "/templates/:id"),
   page("/workflows", workflowsFeature, <WorkflowsPage />),

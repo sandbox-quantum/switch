@@ -340,20 +340,13 @@ class TestHostCapabilityEnforcement:
             )
         assert exc.value.status_code == 403
 
-        needs_destructive = definition.tools is not None and (
-            definition.tools.mode == "classified" or bool(definition.tools.destructive)
-        )
-        if needs_destructive:
-            with pytest.raises(ServiceError) as exc2:
-                broker.require_level_enforcement(
-                    slug, enforces=True, enforces_destructive=False
-                )
-            assert exc2.value.status_code == 403
-        else:
-            # Non-destructive vendor_labels connector remains compatible with older hosts
+        # Host without destructive_tiers=True is ALWAYS refused (403) for every
+        # vendor_labels and classified connector (including Stripe & custom OAuth).
+        with pytest.raises(ServiceError) as exc2:
             broker.require_level_enforcement(
                 slug, enforces=True, enforces_destructive=False
             )
+        assert exc2.value.status_code == 403
 
         # Host with both capabilities succeeds
         broker.require_level_enforcement(slug, enforces=True, enforces_destructive=True)

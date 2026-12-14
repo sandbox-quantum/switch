@@ -34,7 +34,7 @@ export function ServerPage({
     <div className="relative z-10 flex min-h-0 flex-1 flex-col bg-background">
       <div className="flex min-h-0 flex-1 flex-col overflow-auto">
         <div className="mx-auto w-full space-y-6 p-6" style={{ maxWidth: width }}>
-          <header className="flex items-start justify-between gap-3">
+          <header className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
             <div className="min-w-0">
               <h2 className="flex items-center gap-2 text-2xl font-semibold text-foreground">
                 <span className="truncate">{title}</span>
@@ -42,7 +42,7 @@ export function ServerPage({
               </h2>
               <p className="mt-1 text-sm text-foreground-muted">{description}</p>
             </div>
-            {action && <div className="flex shrink-0 items-center gap-2">{action}</div>}
+            {action && <div className="flex flex-wrap items-center gap-2 sm:shrink-0">{action}</div>}
           </header>
           {children}
         </div>
