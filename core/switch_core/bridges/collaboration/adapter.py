@@ -622,6 +622,13 @@ def refused_as_gone(adapter: object, exc: BaseException) -> bool:
     return refused is not None and bool(refused(exc))
 
 
+def gone_for_certain(adapter: object, exc: BaseException) -> bool:
+    """`PlatformAdapter.gone_for_certain`, read with getattr: an adapter
+    without the hook never says so."""
+    certain = getattr(type(adapter), "gone_for_certain", None)
+    return certain is not None and bool(certain(exc))
+
+
 class PlatformAdapter(ABC):
     #: The platform as a person names it — "Microsoft Teams", not "teams".
     #:
@@ -1241,6 +1248,17 @@ class PlatformAdapter(ABC):
         bridge then unlinks the room (once `confirm_gone` agrees), as when the
         platform reports the channel removed itself, instead of failing every
         message after. False unless the adapter can tell."""
+        return False
+
+    @classmethod
+    def gone_for_certain(cls, exc: BaseException) -> bool:
+        """Whether a refusal read as gone (`refused_as_gone`) can only mean
+        that, such as Slack's `is_archived`. Most are also what the platform
+        answers for a channel the app never got into, and the bridge then
+        unlinks only a channel it was told it had connected. One that is
+        certain unlinks any linked channel, including a direct room or a chat
+        opened from Switch, which are never told. False unless the adapter
+        can tell."""
         return False
 
     async def confirm_gone(self, channel_id: str, exc: BaseException) -> bool:

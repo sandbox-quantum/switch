@@ -876,6 +876,17 @@ def test_only_a_channel_archived_or_not_found_counts_as_gone(error: str) -> None
     assert SlackAdapter.refused_as_gone(wrapped)
 
 
+def test_only_an_archived_channel_is_gone_for_certain() -> None:
+    """`channel_not_found` is also a private channel the app was never added
+    to, so the bridge unlinks on it only where it had connected."""
+    archived = RuntimeError("relay failed")
+    archived.__cause__ = SlackApiError("is_archived", {"error": "is_archived"})
+    not_found = SlackApiError("channel_not_found", {"error": "channel_not_found"})
+
+    assert SlackAdapter.gone_for_certain(archived)
+    assert not SlackAdapter.gone_for_certain(not_found)
+
+
 class _DescribingWebClient(_FakeWebClient):
     """Answers `conversations.info` with `info`, or refuses it with `refusal`."""
 

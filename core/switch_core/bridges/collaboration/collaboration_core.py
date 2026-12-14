@@ -54,6 +54,7 @@ from switch_core.bridges.collaboration.adapter import (
     SupportsReadBack,
     SupportsSharedConnection,
     agent_identity,
+    gone_for_certain,
     refused_as_gone,
 )
 from switch_core.bridges.collaboration.error_kind import classify_bridge_error
@@ -4443,23 +4444,26 @@ class CollaborationCore:
         (`PlatformAdapter.refused_as_gone`); whether the room is now unlinked
         from it.
 
-        Only a channel told it was connected to Switch, which the app has
-        posted in: one it never got into, such as a private channel nobody
-        has added the app to yet, is answered the same, and is not gone. The
-        adapter is then asked again (`confirm_gone`), for a platform whose
-        refusal can also mean something passing."""
+        Unless the refusal can only mean gone (`gone_for_certain`), only a
+        channel told it was connected to Switch, which the app has posted in:
+        one it never got into, such as a private channel nobody has added the
+        app to yet, is answered the same, and is not gone. A direct room or a
+        chat opened from Switch is never told, so it is unlinked on a certain
+        refusal alone. The adapter is then asked again (`confirm_gone`), for
+        a platform whose refusal can also mean something passing."""
         if not refused_as_gone(self._adapter, exc) or (
             channel_id not in self._channel_to_room
         ):
             return False
-        async with tenant_session(
-            self._session_factory, self._bridge_tenant_id
-        ) as session:
-            reached = await self._channel_connection_notice_store.get(
-                session, self._bridge_id, channel_id
-            )
-        if reached is None:
-            return False
+        if not gone_for_certain(self._adapter, exc):
+            async with tenant_session(
+                self._session_factory, self._bridge_tenant_id
+            ) as session:
+                reached = await self._channel_connection_notice_store.get(
+                    session, self._bridge_id, channel_id
+                )
+            if reached is None:
+                return False
         if not await self._adapter.confirm_gone(channel_id, exc):
             logger.warning(
                 "[BRIDGE-OUT] %s refused a post to channel %s as gone, but does "

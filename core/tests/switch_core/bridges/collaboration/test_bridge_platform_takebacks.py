@@ -93,6 +93,14 @@ class _GoneAdapter(_Adapter):
         return self.still_gone
 
 
+class _CertainAdapter(_GoneAdapter):
+    """Its refusal can only mean gone, as Slack's `is_archived`."""
+
+    @classmethod
+    def gone_for_certain(cls, exc: BaseException) -> bool:
+        return isinstance(exc, _GoneRefusal)
+
+
 class _TeamsLikeAdapter(_GoneAdapter):
     platform_name = "Microsoft Teams"
 
@@ -621,6 +629,26 @@ class TestChannelRemoved:
         adapter: Any = core._adapter
         assert service.unlinked == []
         assert adapter.asked == []
+
+    async def test_a_channel_gone_for_certain_is_unlinked_without_being_told(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        """A direct room or a chat opened from Switch is never told it was
+        connected. Archived in the platform, it is still unlinked, instead of
+        failing every message after."""
+        core, room, _ = await _setup(session_factory)
+        core._adapter = _CertainAdapter()  # type: ignore[assignment]
+        relay = _refusing_relay(core, _GoneRefusal())
+
+        await core.handle_outbound_message(
+            RoomRef(room_id=room.transport_room_id), _agent_message(room)
+        )
+
+        service: Any = core._room_service
+        assert relay.calls == 1
+        assert service.unlinked == [room.id]
+        [(_, body, _)] = _notices(core)
+        assert "no longer linked to its Slack channel" in body
 
     async def test_a_teams_post_refused_as_not_in_the_roster_unlinks_the_room(
         self, session_factory: async_sessionmaker[AsyncSession]

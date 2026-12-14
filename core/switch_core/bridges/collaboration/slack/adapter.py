@@ -852,6 +852,12 @@ class SlackAdapter(PlatformAdapter):
         `confirm_gone` asks again before the room is unlinked."""
         return _slack_refusal_code(exc) in _SLACK_GONE_CODES
 
+    @classmethod
+    def gone_for_certain(cls, exc: BaseException) -> bool:
+        """`is_archived` is only ever an archived channel; `channel_not_found`
+        is also a private channel nobody has added the app to yet."""
+        return _slack_refusal_code(exc) == "is_archived"
+
     async def confirm_gone(self, channel_id: str, exc: BaseException) -> bool:
         if _slack_refusal_code(exc) == "is_archived":
             return True
