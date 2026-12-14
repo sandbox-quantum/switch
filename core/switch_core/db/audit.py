@@ -465,13 +465,14 @@ async def seconds_since_last(
             )
         )
     )
-    return await session.scalar(
+    seconds = await session.scalar(
         select(
             func.extract(
                 "epoch", func.clock_timestamp() - func.max(AuditEvent.occurred_at)
             )
         ).where(AuditEvent.action == action.value, AuditEvent.target_id == target_id)
     )
+    return None if seconds is None else float(seconds)
 
 
 async def record_organization_audit_event(
