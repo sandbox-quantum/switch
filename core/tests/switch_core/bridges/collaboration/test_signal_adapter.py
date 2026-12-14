@@ -795,7 +795,7 @@ class TestSending:
 
     @pytest.mark.parametrize(
         ("mode", "who"),
-        [("own", "on your signal-cli daemon"), ("shared", "server's operator")],
+        [("own", "your signal-cli daemon"), ("shared", "server's operator")],
     )
     async def test_a_captcha_is_an_attention_naming_the_command(
         self, running: Open, fake: FakeSignalCli, mode: str, who: str
@@ -825,8 +825,12 @@ class TestSending:
             await b.adapter.send_message(ALICE, "helper", "hi")
         assert throttled.value.retry_after == 90
         attention = await b.adapter.attention() or ""
-        assert "submitRateLimitChallenge --challenge challenge-1" in attention
         assert who in attention
+        if mode == "own":
+            assert "submitRateLimitChallenge" in attention
+            assert '"challenge-1"' in attention
+        else:
+            assert "challenge-1" not in attention
         await b.adapter.send_message(ALICE, "helper", "solved")
         assert await b.adapter.attention() is None
 
@@ -1357,6 +1361,4 @@ class TestNumberless:
         )
         with pytest.raises(SignalThrottled):
             await b.adapter.send_message(ALICE, "helper", "hi")
-        assert f"signal-cli -a {ACCOUNT} submitRateLimitChallenge" in (
-            await b.adapter.attention() or ""
-        )
+        assert f'params account "{ACCOUNT}"' in (await b.adapter.attention() or "")

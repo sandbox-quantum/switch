@@ -1441,20 +1441,28 @@ class SignalAdapter(PlatformAdapter):
         if self._config.shared:
             self._attentions["captcha"] = (
                 "Signal wants a captcha solved before this account sends more "
-                "messages. Ask this server's operator to solve it: they open "
-                "https://signalcaptchas.org/challenge/generate.html, then run "
-                f"`signal-cli -a {self._aci} submitRateLimitChallenge --challenge "
-                f"{token} --captcha <the signalcaptcha:// link>` on the server's "
-                "Signal daemon."
+                "messages, and only this server's operator can solve it. Ask "
+                "them to: the server's log names the account and the challenge."
             )
-        else:
-            self._attentions["captcha"] = (
-                "Signal wants a captcha solved before this account sends more "
-                "messages. Open https://signalcaptchas.org/challenge/generate.html, "
-                "solve it, copy the signalcaptcha:// link, then on your signal-cli "
-                f"daemon run `signal-cli -a {self._number or self._aci} "
-                f"submitRateLimitChallenge --challenge {token} --captcha <the link>`."
+            logger.error(
+                "Signal wants a captcha for account %s. Solve one at "
+                "https://signalcaptchas.org/challenge/generate.html, then call "
+                "submitRateLimitChallenge on the Signal daemon's /api/v1/rpc with "
+                'params {"account": "%s", "challenge": "%s", "captcha": "<the '
+                'signalcaptcha:// link>"}',
+                self._aci,
+                self._aci,
+                token,
             )
+            return
+        self._attentions["captcha"] = (
+            "Signal wants a captcha solved before this account sends more "
+            "messages. Open https://signalcaptchas.org/challenge/generate.html, "
+            "solve it and copy the signalcaptcha:// link. Then send it to your "
+            "signal-cli daemon: a JSON-RPC call to its /api/v1/rpc with method "
+            f'submitRateLimitChallenge and params account "{self._number or self._aci}", '
+            f'challenge "{token}" and captcha set to the link.'
+        )
         logger.error("Signal wants a captcha for account %s", self._aci)
 
     async def _note_partial(

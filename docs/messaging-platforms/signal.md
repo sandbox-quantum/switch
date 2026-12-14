@@ -422,16 +422,18 @@ which are deleted an hour after download.
 ### Captchas and rate limits
 
 Signal rate-limits accounts that send a lot, and sometimes wants a captcha
-solved before an account sends more. The connection then raises an attention
-naming the account and the challenge token. For the official app it asks the
-operator to solve it:
+solved before an account sends more. Messages wait, and the connection raises
+an attention.
+
+For the official app, only the operator can solve it, so the attention asks
+the workspace admin to tell them. switch-core logs an error naming the
+account and the challenge token. To solve it:
 
 1. Open <https://signalcaptchas.org/challenge/generate.html>, solve the
    captcha, and copy the `signalcaptcha://…` link it ends on.
-2. Submit it for that account. The attention names the command,
-   `signal-cli -a <account> submitRateLimitChallenge --challenge <token>
-   --captcha <link>`. With the daemon running, send the same request through
-   the token proxy rather than starting a second signal-cli on its data:
+2. Send it to the running daemon through its token proxy. Don't start a
+   second signal-cli on the daemon's data: it waits on the running daemon's
+   lock.
 
    ```bash
    kubectl port-forward svc/<release>-signal 8080:8080
@@ -442,8 +444,8 @@ operator to solve it:
           "params":{"account":"<account>","challenge":"<token>","captcha":"<link>"}}'
    ```
 
-On a workspace's own daemon, the attention gives the workspace the same steps
-for its daemon.
+On a workspace's own daemon, the attention shows the account and token itself
+and gives the same steps, to send to the workspace's daemon.
 
 ### A corrupt account stops the daemon
 
