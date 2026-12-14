@@ -45,7 +45,8 @@ work on. On Telegram no channel is made: the card has them
 bring you into a chat with `/invite_agent`. Joining does not wake you. They reply to the
 Switch bot's message, mentioning your name and what they work on. On WhatsApp nothing is
 made either: once their WhatsApp account is linked, a message to the business number
-reaches you in their own chat with you, no mention needed. Answer as above.
+reaches you in their own chat with you, no mention needed. On Signal the same holds for
+their direct chat with the team's Signal account. Answer as above.
 
 ## Onboarding steps
 
@@ -104,12 +105,18 @@ after they last wrote to the number, say it won't reach them on WhatsApp until t
 again. Read `switch-buddy-channels` § "WhatsApp" for setup and
 linking.
 
+**Every Signal walkthrough:** it needs a Signal account kept for Switch, never anyone's
+personal Signal, and their direct chat with it reaches only you, once their Signal account
+is linked. Linking comes first for groups too: Switch leaves a Signal group that someone who
+isn't linked added it to. Read `switch-buddy-channels` § "Signal" for setup, linking and
+groups.
+
 ## Offering choices
 
 For fixed choices (which agent, where it runs, its folder, asking before acting, the
 private channel, which messaging app), use your host's question form if it has one (Claude
 Code: `AskUserQuestion`): buttons on Slack and Discord, tap buttons on WhatsApp (a pick
-list past three options), and the answer returns to the tool. The options are where the
+list past three options), a poll on Signal, and the answer returns to the tool. The options are where the
 choices go, each with its short description: write them once, in the form, not as a list
 in a message and again as buttons. A form takes at most four options per question (Claude Code refuses more), and buttons need one single-choice
 question per form, so ask one choice per form with four options at most. Where several
