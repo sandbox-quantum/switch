@@ -3,7 +3,9 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import os
 import signal
+import stat
 import sys
 import tempfile
 import threading
@@ -19,7 +21,7 @@ from .cloud import Ec2Cloud
 from .config import ConfigError, ControllerConfig
 from .error_report import ErrorReport
 from .gateway import Gateway, GatewayConfig
-from .health import check_health
+from .health import check_health, default_health_path
 from .lock import ControllerAlreadyRunning, ControllerLock
 from .model import DesiredState, Machine
 from .reconciler import Reconciler
@@ -70,7 +72,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.command in {"serve", "reconcile-once"}:
             return _reconcile_command(config, args.command, args.gateway_config)
         if args.command == "health":
-            return _health(args.max_age)
+            return _health(args.max_age, config)
         return _state_command(config, args)
     except (ConfigError, StoreError, ControllerAlreadyRunning) as exc:
         print(json.dumps({"error": str(exc)}), file=sys.stderr)
@@ -182,12 +184,13 @@ def _reconcile_command(config: ControllerConfig, command: str, gateway_path: Pat
                 errors=errors,
             )
             gateway = Gateway(settings, config, store, errors) if settings else None
-            _touch_health()
+            health_path = _health_path(config)
+            _touch_health(health_path)
             if command == "reconcile-once":
                 try:
                     reconciler.reconcile_all()
                 finally:
-                    _touch_health()
+                    _touch_health(health_path)
                 return 0
             stop = threading.Event()
 
@@ -218,39 +221,65 @@ def _reconcile_command(config: ControllerConfig, command: str, gateway_path: Pat
                         logging.error(
                             "Cloud observation reporting failed: %s", type(error).__name__
                         )
-                _touch_health()
+                _touch_health(health_path)
                 stop.wait(config.poll_interval_seconds)
             return 0
         finally:
             store.close()
 
 
-_HEALTH_PATH = Path("/tmp/switch-hosted-controller-health")
+_DEFAULT_HEALTH_PATH = default_health_path()
+_HEALTH_PATH = _DEFAULT_HEALTH_PATH
 
 
-def _touch_health() -> None:
-    temp_file = tempfile.NamedTemporaryFile(
-        mode="w",
-        encoding="utf-8",
-        dir=_HEALTH_PATH.parent,
-        prefix=f"{_HEALTH_PATH.name}.",
-        delete=False,
-    )
+def _health_path(config: ControllerConfig | None = None) -> Path:
+    if _HEALTH_PATH != _DEFAULT_HEALTH_PATH or config is None:
+        return _HEALTH_PATH
+    return config.lock_path.parent / "health"
+
+
+def _touch_health(path: Path | None = None) -> None:
+    target = path if path is not None else _HEALTH_PATH
     try:
-        with temp_file as f:
-            f.write(f"{time()}\n")
-        Path(temp_file.name).replace(_HEALTH_PATH)
-    except BaseException:
+        parent = target.parent
+        parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        parent_info = parent.lstat()
+        if not stat.S_ISDIR(parent_info.st_mode) or parent_info.st_uid not in (os.geteuid(), 0):
+            logging.warning("Health directory %s is not a valid user-owned directory", parent)
+            return
         try:
-            Path(temp_file.name).unlink(missing_ok=True)
-        except OSError:
-            pass
-        raise
+            existing = target.lstat()
+        except FileNotFoundError:
+            existing = None
+        if existing is not None and (
+            existing.st_uid != os.geteuid() or stat.S_ISDIR(existing.st_mode)
+        ):
+            logging.warning("Health file %s is not a replaceable user-owned file", target)
+            return
+        temp_file = tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=parent,
+            prefix=f"{target.name}.",
+            delete=False,
+        )
+        try:
+            with temp_file as f:
+                f.write(f"{time()}\n")
+            Path(temp_file.name).replace(target)
+        except BaseException:
+            try:
+                Path(temp_file.name).unlink(missing_ok=True)
+            except OSError:
+                pass
+            raise
+    except OSError as error:
+        logging.warning("Health heartbeat update failed: %s", type(error).__name__)
 
 
-def _health(max_age: float) -> int:
+def _health(max_age: float, config: ControllerConfig | None = None) -> int:
     try:
-        return check_health(_HEALTH_PATH, max_age)
+        return check_health(_health_path(config), max_age)
     except ValueError as error:
         raise ConfigError(str(error)) from error
 
