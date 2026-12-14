@@ -207,7 +207,12 @@ ROUTES: dict[str, Case] = {
     "GET /gateway/skills/{skill_id}": get(
         f"{G}/skills/{{skill}}",
         owner(),
-        "Skills are private to their owner; others are told 404.",
+        "A skill is private to its owner until they share it; others are told 404.",
+    ),
+    "POST /gateway/skills/{skill_id}/share": post(
+        f"{G}/skills/{{skill}}/share",
+        owner(),
+        why="Only its owner shares a skill with the workspace; others are told 404.",
     ),
     "PATCH /gateway/skills/{skill_id}": patch(
         f"{G}/skills/{{skill}}",

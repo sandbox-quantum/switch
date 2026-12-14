@@ -144,6 +144,7 @@ NOT_BOX_ROUTES = {
     ("gateway", "PATCH", "/skills/{skill_id}"),
     ("gateway", "DELETE", "/skills/{skill_id}"),
     ("gateway", "POST", "/skills/{skill_id}/reimport"),
+    ("gateway", "POST", "/skills/{skill_id}/share"),
     ("gateway", "GET", "/agents/{agent_id}/skills"),
     ("gateway", "POST", "/agents/{agent_id}/skills/{skill_id}"),
     ("gateway", "DELETE", "/agents/{agent_id}/skills/{skill_id}"),

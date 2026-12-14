@@ -2095,6 +2095,13 @@
       ]
     },
     {
+      "route": "POST /gateway/skills/{skill_id}/share",
+      "auth": "session",
+      "flags": [
+        "skills"
+      ]
+    },
+    {
       "route": "POST /gateway/support/requests",
       "auth": "session",
       "flags": [

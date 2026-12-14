@@ -7,16 +7,25 @@ stored content, so their agent goes on running exactly what it ran before.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 
+import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.db.models import Agent, Skill, SkillBlob, User
-from switch_core.db.stores.skill_store import SkillBundle, SkillStore
+from switch_core.db.stores.skill_store import (
+    KeptCopyNotAttachable,
+    SkillBundle,
+    SkillStore,
+)
 from tests.switch_core.gateway.agent_route_harness import add_agent, add_user
 
 _STORE = SkillStore()
+
+# Long enough for a statement that is not waiting on a lock to have finished.
+_BLOCKED_SECONDS = 0.5
 
 _TEXT_V1 = "# Postmortem\n\nWrite down what happened.\n"
 _SCRIPT_V1 = "#!/bin/sh\necho v1\n"
@@ -188,6 +197,13 @@ async def test_deleting_a_shared_skill_leaves_other_people_a_copy_until_they_det
             {"scripts/collect.sh": _SCRIPT_V1},
         )
 
+        # The copy is for the agent it was left on, and no other.
+        other_bot = await add_agent(session, name="grace-other", owner_id=grace.id)
+        with pytest.raises(KeptCopyNotAttachable):
+            await _STORE.attach_to_agent(session, other_bot.id, kept.skill.id)
+        assert not await _STORE.attach_to_agent(session, grace_bot.id, kept.skill.id)
+        assert await _delivered(session, other_bot) == []
+
         # A copy in use is not cleaned up.
         assert await _STORE.delete_unused_kept_copies(session) == []
 
@@ -264,3 +280,83 @@ async def test_unsharing_again_reuses_an_identical_kept_copy(
         [third] = await _delivered(session, third_bot)
         assert (third.skill.slug, third.content) == ("postmortem-2", _TEXT_V2)
         assert [b.content for b in await _delivered(session, grace_bot)] == [_TEXT_V1]
+
+
+async def test_a_copy_kept_for_another_reason_is_not_reused(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    async with session_factory() as session:
+        ada, grace, _ada_bot, grace_bot = await _people(session)
+        second_bot = await add_agent(session, name="grace-second", owner_id=grace.id)
+        skill = await _shared_skill(session, ada, grace_bot)
+        await session.commit()
+        assert await _unshare(session, skill.id) == []
+        await session.commit()
+        [unshared] = await _delivered(session, grace_bot)
+        kept_at = unshared.skill.kept_at
+
+        await _STORE.set_read_visibility(session, skill, "public")
+        await _STORE.attach_to_agent(session, second_bot.id, skill.id)
+        await session.commit()
+
+        # Same files, but this agent lost the skill to a delete: its copy says
+        # so, and the first copy goes on saying when sharing stopped.
+        assert await _STORE.delete(session, skill.id) == [second_bot.id]
+        await session.commit()
+        [deleted] = await _delivered(session, second_bot)
+        assert deleted.skill.id != unshared.skill.id
+        assert (deleted.skill.slug, deleted.skill.kept_reason) == (
+            "postmortem-2",
+            "deleted",
+        )
+        [first] = await _delivered(session, grace_bot)
+        assert (first.skill.id, first.skill.kept_reason, first.skill.kept_at) == (
+            unshared.skill.id,
+            "unshared",
+            kept_at,
+        )
+
+
+async def test_two_copies_kept_at_once_for_one_person_take_different_short_names(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """Ada and Bob each stop sharing a skill called `postmortem` at the same
+    moment, and Grace uses both. Neither sees the other's copy when it picks
+    a name, so both pick `postmortem`; the second one in takes the next name
+    rather than failing Bob's request."""
+    async with session_factory() as setup:
+        ada, grace, _ada_bot, grace_bot = await _people(setup)
+        bob = await add_user(setup, name="bob")
+        other_bot = await add_agent(setup, name="grace-other", owner_id=grace.id)
+        from_ada = await _shared_skill(setup, ada, grace_bot)
+        from_bob = await _shared_skill(setup, bob, other_bot)
+        await setup.commit()
+
+    async def _bob_unshares() -> list[str]:
+        async with session_factory() as two:
+            restarted = await _unshare(two, from_bob.id)
+            await two.commit()
+            return restarted
+
+    async with session_factory() as one:
+        assert await _unshare(one, from_ada.id) == []
+        racing = asyncio.create_task(_bob_unshares())
+        await asyncio.sleep(_BLOCKED_SECONDS)
+        assert not racing.done()
+        await one.commit()
+        # The name it is delivered under changed, so that agent restarts.
+        assert await racing == [other_bot.id]
+
+    async with session_factory() as session:
+        [first] = await _delivered(session, grace_bot)
+        [second] = await _delivered(session, other_bot)
+        assert (first.skill.slug, first.skill.kept_from_skill_id) == (
+            "postmortem",
+            from_ada.id,
+        )
+        assert (second.skill.slug, second.skill.kept_from_skill_id) == (
+            "postmortem-2",
+            from_bob.id,
+        )
+        assert second.content == _TEXT_V1
+        assert second.files == {"scripts/collect.sh": _SCRIPT_V1}

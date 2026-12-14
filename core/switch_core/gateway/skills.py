@@ -7,10 +7,12 @@ import hashlib
 import json
 import sys
 import tempfile
+from collections.abc import Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Annotated, Any, Protocol
+from typing import Annotated, Any, Literal, Protocol
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from sqlalchemy import select
@@ -28,14 +30,17 @@ from switch_core.db.models import (
 )
 from switch_core.db.stores.agent_definition_store import AgentDefinitionStore
 from switch_core.db.stores.agent_store import AgentStore
-from switch_core.db.stores.skill_store import SkillBundle, SkillStore
+from switch_core.db.stores.skill_store import (
+    KeptCopyNotAttachable,
+    SkillBundle,
+    SkillStore,
+    SkillUsage,
+    is_duplicate_slug_error,
+)
 from switch_core.db.stores.user_store import UserStore
 from switch_core.gateway.auth import get_current_user
-from switch_core.gateway.dependencies import (
-    get_agent_store,
-    get_session,
-    get_user_store,
-)
+from switch_core.gateway.dependencies import get_agent_store, get_session
+from switch_core.skill_access import can_edit_skill, can_read_skill
 from switch_core.skill_import import (
     ImportedSkillBundle,
     SkillImportError,
@@ -63,6 +68,7 @@ from switch_core.skill_validation import (
 router = APIRouter()
 _skill_store = SkillStore()
 _definition_store = AgentDefinitionStore()
+_user_store = UserStore()
 
 
 def get_skill_store() -> SkillStore:
@@ -121,6 +127,20 @@ class SkillAttachedAgent(BaseModel):
     controller_supports_skills: bool | None = None
 
 
+class SkillKept(BaseModel):
+    """Why the caller holds this copy, and whose skill it was.
+
+    ``owner_name`` is the original owner, looked up live: it is null, and
+    ``owner_in_workspace`` false, once that account is gone. The version the
+    copy pins is the skill's own ``updated_at``.
+    """
+
+    owner_name: str | None = None
+    owner_in_workspace: bool = False
+    kept_at: str | None = None
+    reason: str | None = None
+
+
 class SkillSummary(BaseModel):
     id: str
     slug: str
@@ -128,7 +148,17 @@ class SkillSummary(BaseModel):
     description: str
     owner_id: str
     owner_name: str | None = None
+    owner_in_workspace: bool = True
+    # "private", or "public" once the owner shared it with the workspace.
+    read_visibility: str = "private"
+    can_edit: bool = True
+    has_scripts: bool = False
+    # The caller's own agents that have it. Other people's are only counted,
+    # and only for the owner: everyone else gets null for both.
     attached_agents_count: int = 0
+    others_agents_count: int | None = None
+    others_people_count: int | None = None
+    kept: SkillKept | None = None
     file_count: int = 1
     source_kind: str | None = None
     imported_at: str | None = None
@@ -301,29 +331,116 @@ async def _delivery_warning_for(skill: Skill, content: str | None) -> str | None
     )
 
 
-def _to_summary(
+@dataclass(frozen=True, slots=True)
+class _Shown:
+    """What a response says about a skill beyond its own row, for one viewer."""
+
+    owner_name: str | None
+    owner_in_workspace: bool
+    usage: SkillUsage
+    kept: SkillKept | None
+
+
+async def _describe_skills(
+    session: AsyncSession, store: SkillStore, skills: Sequence[Skill], viewer: User
+) -> dict[str, _Shown]:
+    """Owner, reach and kept-copy details for ``skills`` as ``viewer`` sees them."""
+    if not skills:
+        return {}
+    usage = await store.usage_counts(session, [s.id for s in skills], viewer.id)
+    people = {s.owner_id for s in skills} | {
+        s.kept_from_owner_id for s in skills if s.kept_from_owner_id is not None
+    }
+    names = await _user_store.names_by_id(session, people)
+    staying = await _user_store.on_roster(session, require_tenant_id(), people)
+    return {
+        s.id: _Shown(
+            owner_name=names.get(s.owner_id),
+            owner_in_workspace=s.owner_id in staying,
+            usage=usage.get(s.id) or SkillUsage(),
+            kept=(
+                SkillKept(
+                    owner_name=(
+                        names.get(s.kept_from_owner_id)
+                        if s.kept_from_owner_id is not None
+                        else None
+                    ),
+                    owner_in_workspace=s.kept_from_owner_id in staying,
+                    kept_at=str(s.kept_at) if s.kept_at is not None else None,
+                    reason=s.kept_reason,
+                )
+                if s.is_kept_copy
+                else None
+            ),
+        )
+        for s in skills
+    }
+
+
+def _summary_fields(
     skill: Skill,
+    shown: _Shown,
+    viewer: User,
     *,
-    owner_name: str | None,
-    attached_agents_count: int,
     file_count: int,
-    delivery_warning: str | None = None,
-) -> SkillSummary:
-    return SkillSummary(
-        id=skill.id,
-        slug=skill.slug,
-        title=skill.title,
-        description=skill.description,
-        owner_id=skill.owner_id,
-        owner_name=owner_name,
-        attached_agents_count=attached_agents_count,
-        file_count=file_count,
-        source_kind=skill.source_kind,
-        imported_at=str(skill.imported_at) if skill.imported_at is not None else None,
-        delivery_warning=delivery_warning,
-        created_at=str(skill.created_at),
-        updated_at=str(skill.updated_at),
+    has_scripts: bool,
+    delivery_warning: str | None,
+) -> dict[str, Any]:
+    # How widely a skill is used is the owner's to know, and only as numbers.
+    is_owner = skill.owner_id == viewer.id
+    return {
+        "id": skill.id,
+        "slug": skill.slug,
+        "title": skill.title,
+        "description": skill.description,
+        "owner_id": skill.owner_id,
+        "owner_name": shown.owner_name,
+        "owner_in_workspace": shown.owner_in_workspace,
+        "read_visibility": skill.read_visibility,
+        "can_edit": can_edit_skill(skill, viewer.id),
+        "has_scripts": has_scripts,
+        "attached_agents_count": shown.usage.own_agents,
+        "others_agents_count": shown.usage.others_agents if is_owner else None,
+        "others_people_count": shown.usage.others_people if is_owner else None,
+        "kept": shown.kept,
+        "file_count": file_count,
+        "source_kind": skill.source_kind,
+        "imported_at": (
+            str(skill.imported_at) if skill.imported_at is not None else None
+        ),
+        "delivery_warning": delivery_warning,
+        "created_at": str(skill.created_at),
+        "updated_at": str(skill.updated_at),
+    }
+
+
+async def _summaries_for(
+    session: AsyncSession, store: SkillStore, skills: Sequence[Skill], viewer: User
+) -> list[SkillSummary]:
+    """``skills`` as ``viewer`` is shown them in a list."""
+    if not skills:
+        return []
+    ids = [s.id for s in skills]
+    shown = await _describe_skills(session, store, skills, viewer)
+    file_counts = await store.file_counts(session, ids)
+    with_scripts = await store.skills_with_scripts(session, ids)
+    contents = await store.main_contents(session, ids)
+    warnings = await asyncio.gather(
+        *(_delivery_warning_for(s, contents.get(s.id)) for s in skills)
     )
+    return [
+        SkillSummary(
+            **_summary_fields(
+                s,
+                shown[s.id],
+                viewer,
+                file_count=file_counts.get(s.id, 1),
+                has_scripts=s.id in with_scripts,
+                delivery_warning=w,
+            )
+        )
+        for s, w in zip(skills, warnings, strict=True)
+    ]
 
 
 async def _controller_skill_support(
@@ -385,42 +502,65 @@ def _reimport_preview_sha256(
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
-async def _to_detail(
-    bundle: SkillBundle,
-    *,
-    owner_name: str | None,
-    attached_agents: list[Agent],
-    skill_support: dict[str, bool] | None = None,
+def _attached_agents(
+    agents: Sequence[Agent], support: dict[str, bool]
+) -> list[SkillAttachedAgent]:
+    return [
+        SkillAttachedAgent(
+            id=a.id,
+            name=a.name,
+            display_name=a.display_name,
+            controller_supports_skills=support.get(a.id),
+        )
+        for a in agents
+    ]
+
+
+async def _own_attached_agents(
+    session: AsyncSession, store: SkillStore, skill_id: str, viewer: User
+) -> list[SkillAttachedAgent]:
+    """``viewer``'s own agents that have the skill. A response names no others:
+    once a skill is shared, the rest belong to other people."""
+    agents = await store.list_skill_agents_of_owner(session, skill_id, viewer.id)
+    support = await _controller_skill_support(session, [a.id for a in agents])
+    return _attached_agents(agents, support)
+
+
+async def _detail_for(
+    session: AsyncSession, store: SkillStore, bundle: SkillBundle, viewer: User
 ) -> SkillDetail:
+    """``bundle`` as ``viewer`` is shown it on the skill's page."""
     skill = bundle.skill
-    support = skill_support or {}
+    shown = (await _describe_skills(session, store, [skill], viewer))[skill.id]
     return SkillDetail(
-        id=skill.id,
-        slug=skill.slug,
-        title=skill.title,
-        description=skill.description,
-        owner_id=skill.owner_id,
-        owner_name=owner_name,
-        attached_agents_count=len(attached_agents),
-        file_count=bundle.file_count,
-        source_kind=skill.source_kind,
-        imported_at=str(skill.imported_at) if skill.imported_at is not None else None,
-        delivery_warning=await _delivery_warning_for(skill, bundle.content),
-        created_at=str(skill.created_at),
-        updated_at=str(skill.updated_at),
+        **_summary_fields(
+            skill,
+            shown,
+            viewer,
+            file_count=bundle.file_count,
+            has_scripts=any(is_executable_skill_file(path) for path in bundle.files),
+            delivery_warning=await _delivery_warning_for(skill, bundle.content),
+        ),
         content=bundle.content,
         files=dict(bundle.files),
         edited_since_import=_is_edited_since_import(bundle),
-        attached_agents=[
-            SkillAttachedAgent(
-                id=a.id,
-                name=a.name,
-                display_name=a.display_name,
-                controller_supports_skills=support.get(a.id),
-            )
-            for a in attached_agents
-        ],
+        attached_agents=await _own_attached_agents(session, store, skill.id, viewer),
     )
+
+
+def _skill_not_found() -> HTTPException:
+    """One answer for a skill that does not exist and for one the caller may
+    not read, so nobody can tell which ids are other people's private skills."""
+    return HTTPException(status_code=404, detail="Skill not found")
+
+
+async def _require_readable_bundle(
+    session: AsyncSession, store: SkillStore, skill_id: str, user: User
+) -> SkillBundle:
+    bundle = await store.get_bundle(session, skill_id)
+    if bundle is None or not can_read_skill(bundle.skill, user.id):
+        raise _skill_not_found()
+    return bundle
 
 
 async def _require_owned_skill(
@@ -433,7 +573,7 @@ async def _require_owned_skill(
 ) -> Skill:
     skill = await store.get(session, skill_id, for_update=for_update)
     if skill is None or skill.owner_id != user.id:
-        raise HTTPException(status_code=404, detail="Skill not found")
+        raise _skill_not_found()
     return skill
 
 
@@ -447,7 +587,7 @@ async def _require_owned_bundle(
 ) -> SkillBundle:
     bundle = await store.get_bundle(session, skill_id, for_update=for_update)
     if bundle is None or bundle.skill.owner_id != user.id:
-        raise HTTPException(status_code=404, detail="Skill not found")
+        raise _skill_not_found()
     return bundle
 
 
@@ -725,17 +865,6 @@ async def _find_available_slug(
     return f"{base_slug[:54]}-copy", existing.id
 
 
-def _is_duplicate_slug_error(exc: IntegrityError) -> bool:
-    orig = exc.orig
-    constraint = getattr(orig, "constraint_name", None)
-    if constraint is None:
-        diag = getattr(orig, "diag", None)
-        constraint = getattr(diag, "constraint_name", None)
-    if constraint == "uq_user_skills_tenant_owner_slug":
-        return True
-    return "uq_user_skills_tenant_owner_slug" in str(orig or exc)
-
-
 def _is_concurrent_write_error(exc: DBAPIError) -> bool:
     orig = getattr(exc, "orig", None)
     code = getattr(orig, "sqlstate", None) or getattr(orig, "pgcode", None)
@@ -847,7 +976,6 @@ async def import_skill(
 
     tenant_id = require_tenant_id()
     owner_id = user.id
-    owner_name = user.name
     imported_sha = compute_skill_bundle_sha256(canonical_content, bundle.files)
     skill = Skill(
         tenant_id=tenant_id,
@@ -867,7 +995,7 @@ async def import_skill(
         await session.refresh(created.skill)
     except IntegrityError as exc:
         await session.rollback()
-        if _is_duplicate_slug_error(exc):
+        if is_duplicate_slug_error(exc):
             raise HTTPException(
                 status_code=409,
                 detail=f"You already have a skill named '{final_slug}'",
@@ -884,7 +1012,7 @@ async def import_skill(
                 detail="This skill is being updated by another request. Try again.",
             ) from exc
         raise
-    detail = await _to_detail(created, owner_name=owner_name, attached_agents=[])
+    detail = await _detail_for(session, store, created, user)
     return JSONResponse(status_code=201, content=detail.model_dump())
 
 
@@ -938,8 +1066,6 @@ async def reimport_skill(
             imported.files,
         )
         edited = _is_edited_since_import(existing_bundle)
-        agents = await store.list_skill_agents(session, existing_skill.id)
-        support = await _controller_skill_support(session, [a.id for a in agents])
         skipped_payload = [
             SkillImportSkippedFile(path=s.path, reason=s.reason)
             for s in imported.skipped_files
@@ -966,15 +1092,9 @@ async def reimport_skill(
             renamed_from=renamed_from,
             edited_since_import=edited,
             description_preserved=description_preserved,
-            attached_agents=[
-                SkillAttachedAgent(
-                    id=a.id,
-                    name=a.name,
-                    display_name=a.display_name,
-                    controller_supports_skills=support.get(a.id),
-                )
-                for a in agents
-            ],
+            attached_agents=await _own_attached_agents(
+                session, store, existing_skill.id, user
+            ),
         )
         return JSONResponse(status_code=200, content=resp.model_dump())
 
@@ -1064,8 +1184,8 @@ async def reimport_skill(
             imported_at=datetime.now(UTC),
             update_source=True,
         )
+        # Everyone's agents that have it restart, whoever owns them.
         agents = await store.list_skill_agents(session, updated.skill.id)
-        support = await _controller_skill_support(session, [a.id for a in agents])
         revisions = await _notify_agent_skills_changed(session, [a.id for a in agents])
         await session.commit()
     except HTTPException:
@@ -1073,7 +1193,7 @@ async def reimport_skill(
     except ValueError as exc:
         await session.rollback()
         if "Skill not found" in str(exc):
-            raise HTTPException(status_code=404, detail="Skill not found") from exc
+            raise _skill_not_found() from exc
         raise
     except IntegrityError as exc:
         await session.rollback()
@@ -1091,9 +1211,7 @@ async def reimport_skill(
         raise
     _nudge_after_commit(revisions)
 
-    detail = await _to_detail(
-        updated, owner_name=user.name, attached_agents=agents, skill_support=support
-    )
+    detail = await _detail_for(session, store, updated, user)
     result = SkillReimportResultResponse(
         **detail.model_dump(),
         diff=diff,
@@ -1108,25 +1226,12 @@ async def list_skills(
     user: Annotated[User, Depends(get_current_user)],
     session: Annotated[AsyncSession, Depends(get_session)],
     store: Annotated[SkillStore, Depends(get_skill_store)],
+    scope: Annotated[Literal["mine", "all"], Query()] = "mine",
 ) -> list[SkillSummary]:
-    skills = await store.list_for_user(session, user.id)
-    ids = [s.id for s in skills]
-    counts = await store.attached_agent_counts(session, ids)
-    file_counts = await store.file_counts(session, ids)
-    contents = await store.main_contents(session, ids)
-    warnings = await asyncio.gather(
-        *(_delivery_warning_for(s, contents.get(s.id)) for s in skills)
-    )
-    return [
-        _to_summary(
-            s,
-            owner_name=user.name,
-            attached_agents_count=counts.get(s.id, 0),
-            file_count=file_counts.get(s.id, 1),
-            delivery_warning=w,
-        )
-        for s, w in zip(skills, warnings, strict=True)
-    ]
+    """The caller's skills, and with ``scope=all`` the ones other people in the
+    workspace share. Kept copies are not listed: they show on the agent."""
+    skills = await store.list_readable(session, user.id, include_shared=scope == "all")
+    return await _summaries_for(session, store, skills, user)
 
 
 @router.post("/skills", response_model=SkillDetail, status_code=201)
@@ -1174,7 +1279,7 @@ async def create_skill(
         await session.refresh(created.skill)
     except IntegrityError as exc:
         await session.rollback()
-        if _is_duplicate_slug_error(exc):
+        if is_duplicate_slug_error(exc):
             raise HTTPException(
                 status_code=409,
                 detail=f"You already have a skill named '{body.slug}'",
@@ -1191,7 +1296,7 @@ async def create_skill(
                 detail="This skill is being updated by another request. Try again.",
             ) from exc
         raise
-    return await _to_detail(created, owner_name=user.name, attached_agents=[])
+    return await _detail_for(session, store, created, user)
 
 
 @router.get("/skills/{skill_id}", response_model=SkillDetail)
@@ -1200,18 +1305,47 @@ async def get_skill(
     user: Annotated[User, Depends(get_current_user)],
     session: Annotated[AsyncSession, Depends(get_session)],
     store: Annotated[SkillStore, Depends(get_skill_store)],
-    user_store: Annotated[UserStore, Depends(get_user_store)],
 ) -> SkillDetail:
-    bundle = await _require_owned_bundle(session, store, skill_id, user)
-    owner = await user_store.get(session, bundle.skill.owner_id)
-    agents = await store.list_skill_agents(session, bundle.skill.id)
-    support = await _controller_skill_support(session, [a.id for a in agents])
-    return await _to_detail(
-        bundle,
-        owner_name=owner.name if owner else None,
-        attached_agents=agents,
-        skill_support=support,
-    )
+    bundle = await _require_readable_bundle(session, store, skill_id, user)
+    return await _detail_for(session, store, bundle, user)
+
+
+@router.post("/skills/{skill_id}/share", response_model=SkillDetail)
+async def share_skill(
+    skill_id: str,
+    user: Annotated[User, Depends(get_current_user)],
+    session: Annotated[AsyncSession, Depends(get_session)],
+    store: Annotated[SkillStore, Depends(get_skill_store)],
+) -> SkillDetail:
+    """Let everyone in the workspace see the skill and attach it to their
+    agents. Only its owner can, and only its owner goes on changing it."""
+    try:
+        bundle = await _require_owned_bundle(
+            session, store, skill_id, user, for_update=True
+        )
+        if bundle.skill.is_kept_copy:
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    "A kept copy can't be shared. Duplicate it to your Library "
+                    "and share the duplicate."
+                ),
+            )
+        if bundle.skill.read_visibility != "public":
+            # No agent's content changes, so nothing restarts.
+            await store.set_read_visibility(session, bundle.skill, "public")
+        await session.commit()
+    except HTTPException:
+        raise
+    except DBAPIError as exc:
+        await session.rollback()
+        if _is_concurrent_write_error(exc):
+            raise HTTPException(
+                status_code=409,
+                detail="This skill is being updated by another request. Try again.",
+            ) from exc
+        raise
+    return await _detail_for(session, store, bundle, user)
 
 
 @router.patch("/skills/{skill_id}", response_model=SkillDetail)
@@ -1300,15 +1434,9 @@ async def update_skill(
             or next_files != bundle.files
         )
         if not anything_changed:
-            agents = await store.list_skill_agents(session, skill.id)
-            support = await _controller_skill_support(session, [a.id for a in agents])
+            detail = await _detail_for(session, store, bundle, user)
             await session.commit()
-            return await _to_detail(
-                bundle,
-                owner_name=user.name,
-                attached_agents=agents,
-                skill_support=support,
-            )
+            return detail
 
         if next_slug != skill.slug:
             clash = await store.get_by_owner_slug(session, user.id, next_slug)
@@ -1326,11 +1454,16 @@ async def update_skill(
                     isinstance(s, dict) and s.get("name") == next_slug
                     for s in (def_row.definition.get("skills") or [])
                 ):
+                    # Only the caller's own agents are ever named.
+                    whose = (
+                        f"Agent '{attached_agent.name}'"
+                        if attached_agent.owner_id == user.id
+                        else "An agent that uses this skill"
+                    )
                     raise HTTPException(
                         status_code=409,
                         detail=(
-                            f"Agent '{attached_agent.name}' already has a built-in "
-                            f"skill named '{next_slug}'"
+                            f"{whose} already has a built-in skill named '{next_slug}'"
                         ),
                     )
 
@@ -1343,6 +1476,7 @@ async def update_skill(
             content=next_content if next_content != bundle.content else None,
             files=next_files if next_files != bundle.files else None,
         )
+        # Everyone's agents that have it restart, whoever owns them.
         agents = await store.list_skill_agents(session, updated.skill.id)
         revisions = await _notify_agent_skills_changed(session, [a.id for a in agents])
         await session.commit()
@@ -1351,11 +1485,11 @@ async def update_skill(
     except ValueError as exc:
         await session.rollback()
         if "Skill not found" in str(exc):
-            raise HTTPException(status_code=404, detail="Skill not found") from exc
+            raise _skill_not_found() from exc
         raise
     except IntegrityError as exc:
         await session.rollback()
-        if _is_duplicate_slug_error(exc):
+        if is_duplicate_slug_error(exc):
             raise HTTPException(
                 status_code=409,
                 detail=f"You already have a skill named '{body.slug or ''}'",
@@ -1373,10 +1507,7 @@ async def update_skill(
             ) from exc
         raise
     _nudge_after_commit(revisions)
-    support = await _controller_skill_support(session, [a.id for a in agents])
-    return await _to_detail(
-        updated, owner_name=user.name, attached_agents=agents, skill_support=support
-    )
+    return await _detail_for(session, store, updated, user)
 
 
 @router.delete("/skills/{skill_id}", status_code=204)
@@ -1423,23 +1554,7 @@ async def list_agent_skills(
 ) -> list[SkillSummary]:
     await _require_owned_agent(session, agent_store, agent_id, user)
     skills = await store.list_agent_skills(session, agent_id)
-    ids = [s.id for s in skills]
-    counts = await store.attached_agent_counts(session, ids)
-    file_counts = await store.file_counts(session, ids)
-    contents = await store.main_contents(session, ids)
-    warnings = await asyncio.gather(
-        *(_delivery_warning_for(s, contents.get(s.id)) for s in skills)
-    )
-    return [
-        _to_summary(
-            s,
-            owner_name=user.name if s.owner_id == user.id else None,
-            attached_agents_count=counts.get(s.id, 0),
-            file_count=file_counts.get(s.id, 1),
-            delivery_warning=w,
-        )
-        for s, w in zip(skills, warnings, strict=True)
-    ]
+    return await _summaries_for(session, store, skills, user)
 
 
 @router.post(
@@ -1472,12 +1587,25 @@ async def attach_skill_to_agent(
             raise HTTPException(
                 status_code=403, detail="Only the agent's owner can manage its skills"
             )
-        skill = await _require_owned_skill(
-            session, store, skill_id, user, for_update=True
-        )
+        # Whether the caller may use the skill is read once its row is locked:
+        # an owner who stops sharing it takes the same lock, so this attach
+        # either lands first and is given a kept copy, or finds it private.
+        locked_skill = await store.get(session, skill_id, for_update=True)
+        if locked_skill is None or not can_read_skill(locked_skill, user.id):
+            raise _skill_not_found()
+        skill = locked_skill
         existing = await store.list_agent_skills(session, agent_id)
         already = any(s.id == skill.id for s in existing)
         if not already:
+            if skill.is_kept_copy:
+                raise KeptCopyNotAttachable
+            # Two people's skills can share a short name; one agent can't
+            # have both, and neither may silently replace the other.
+            if any(s.slug == skill.slug for s in existing):
+                raise HTTPException(
+                    status_code=409,
+                    detail=f"This agent already has a skill called '{skill.slug}'.",
+                )
             def_row = await _definition_store.get_for_agent(
                 session, tenant_id, agent_id
             )
@@ -1512,6 +1640,9 @@ async def attach_skill_to_agent(
         await session.commit()
     except HTTPException:
         raise
+    except KeptCopyNotAttachable as exc:
+        await session.rollback()
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except IntegrityError as exc:
         await session.rollback()
         raise HTTPException(
@@ -1527,14 +1658,8 @@ async def attach_skill_to_agent(
             ) from exc
         raise
     _nudge_after_commit(revisions)
-    counts = await store.attached_agent_counts(session, [skill.id])
-    file_counts = await store.file_counts(session, [skill.id])
-    return _to_summary(
-        skill,
-        owner_name=user.name,
-        attached_agents_count=counts.get(skill.id, 0),
-        file_count=file_counts.get(skill.id, 1),
-    )
+    [summary] = await _summaries_for(session, store, [skill], user)
+    return summary
 
 
 @router.delete("/agents/{agent_id}/skills/{skill_id}", status_code=204)

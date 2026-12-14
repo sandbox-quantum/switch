@@ -11,6 +11,7 @@ from typing import Literal
 
 from sqlalchemy import CursorResult, delete, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from switch_core.db.models import (
@@ -26,15 +27,43 @@ from switch_core.db.stores.skill_blob_store import (
     PostgresSkillBlobStore,
     SkillBlobStore,
 )
+from switch_core.skill_access import can_read_skill
+from switch_core.skill_validation import is_executable_skill_file
 
 logger = logging.getLogger(__name__)
 SKILL_MAIN_PATH = "SKILL.md"
 _MAX_SLUG_CHARS = 64
+_SLUG_CONSTRAINT = "uq_user_skills_tenant_owner_slug"
+# How often a kept copy looks for another short name after losing one to a
+# copy made for the same person at the same moment.
+_KEPT_COPY_NAME_ATTEMPTS = 5
 
 SkillVisibility = Literal["private", "public"]
 # Why a person holds a kept copy: the owner stopped sharing the skill, deleted
 # it (or their account), or was removed from the workspace.
 KeptReason = Literal["unshared", "deleted", "owner_left"]
+
+
+def is_duplicate_slug_error(exc: IntegrityError) -> bool:
+    """Whether ``exc`` is one person's two skills taking the same short name."""
+    orig = exc.orig
+    constraint = getattr(orig, "constraint_name", None)
+    if constraint is None:
+        diag = getattr(orig, "diag", None)
+        constraint = getattr(diag, "constraint_name", None)
+    if constraint == _SLUG_CONSTRAINT:
+        return True
+    return _SLUG_CONSTRAINT in str(orig or exc)
+
+
+class KeptCopyNotAttachable(Exception):
+    """A kept copy stays on the agents that already had it."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "This is a copy kept for the agents that already had the skill. "
+            "Duplicate it to your Library to use it on another agent."
+        )
 
 
 @dataclass(slots=True)
@@ -375,15 +404,72 @@ class SkillStore:
                 return candidate
             n += 1
 
+    async def _insert_kept_copy(
+        self,
+        session: AsyncSession,
+        source: Skill,
+        holder_id: str,
+        agent_ids: list[str],
+        reason: KeptReason,
+        kept_at: datetime,
+    ) -> Skill:
+        """Insert ``holder_id``'s kept copy of ``source`` under a free short name.
+
+        Two owners can stop sharing skills with the same short name at the same
+        moment, and each would pick that name for a person who uses both. The
+        row goes in under a savepoint, so the one that loses looks again, now
+        seeing the other's copy, and takes the next name instead of failing
+        its owner's whole request.
+        """
+        # Read before any savepoint can roll back and expire the row.
+        source_id, owner_id, base_slug = source.id, source.owner_id, source.slug
+        title, description, version = (
+            source.title,
+            source.description,
+            source.updated_at,
+        )
+        for attempt in range(1, _KEPT_COPY_NAME_ATTEMPTS + 1):
+            kept = Skill(
+                owner_id=holder_id,
+                slug=await self._kept_copy_slug(
+                    session, holder_id, base_slug, agent_ids, source_id
+                ),
+                title=title,
+                description=description,
+                read_visibility="private",
+                kept_from_skill_id=source_id,
+                kept_from_owner_id=owner_id,
+                kept_at=kept_at,
+                kept_reason=reason,
+                # The copy is the version its source had: later edits by the
+                # owner never reach it, and nothing else writes it.
+                updated_at=version,
+            )
+            try:
+                async with session.begin_nested():
+                    session.add(kept)
+                    await session.flush()
+            except IntegrityError as exc:
+                if attempt == _KEPT_COPY_NAME_ATTEMPTS or not is_duplicate_slug_error(
+                    exc
+                ):
+                    raise
+                continue
+            return kept
+        raise AssertionError("unreachable")  # pragma: no cover
+
     async def _reusable_kept_copy(
         self,
         session: AsyncSession,
         holder_id: str,
         source: Skill,
         manifest: list[SkillFile],
+        reason: KeptReason,
     ) -> Skill | None:
-        """A copy ``holder_id`` already kept of ``source`` with the very same
-        files, locked so it cannot be cleaned up while agents move onto it."""
+        """A copy ``holder_id`` already kept of ``source`` for the same reason
+        and with the very same files, locked so it cannot be cleaned up while
+        agents move onto it. A copy kept for another reason is left alone: it
+        says why and when its own agents were left with it."""
         tenant_id = require_tenant_id()
         rows = await session.execute(
             select(Skill)
@@ -391,6 +477,7 @@ class SkillStore:
                 Skill.tenant_id == tenant_id,
                 Skill.owner_id == holder_id,
                 Skill.kept_from_skill_id == source.id,
+                Skill.kept_reason == reason,
             )
             .order_by(Skill.id.asc())
             .with_for_update()
@@ -457,26 +544,13 @@ class SkillStore:
         now = datetime.now(UTC)
         for holder_id in sorted(agents_by_holder):
             agent_ids = agents_by_holder[holder_id]
-            kept = await self._reusable_kept_copy(session, holder_id, skill, manifest)
+            kept = await self._reusable_kept_copy(
+                session, holder_id, skill, manifest, reason
+            )
             if kept is None:
-                kept = Skill(
-                    owner_id=holder_id,
-                    slug=await self._kept_copy_slug(
-                        session, holder_id, skill.slug, agent_ids, skill.id
-                    ),
-                    title=skill.title,
-                    description=skill.description,
-                    read_visibility="private",
-                    kept_from_skill_id=skill.id,
-                    kept_from_owner_id=skill.owner_id,
-                    kept_at=now,
-                    kept_reason=reason,
-                    # The copy is the version its source had: later edits by
-                    # the owner never reach it, and nothing else writes it.
-                    updated_at=skill.updated_at,
+                kept = await self._insert_kept_copy(
+                    session, skill, holder_id, agent_ids, reason, now
                 )
-                session.add(kept)
-                await session.flush()
                 await self._copy_manifest(session, manifest, kept.id, keep_times=True)
             else:
                 # An agent that already uses the copy just drops the live one.
@@ -707,11 +781,19 @@ class SkillStore:
     async def attach_to_agent(
         self, session: AsyncSession, agent_id: str, skill_id: str
     ) -> bool:
-        """Attach a skill to an agent. Returns True if newly attached."""
+        """Attach a skill to an agent. Returns True if newly attached.
+
+        Raises ``KeptCopyNotAttachable`` for a kept copy the agent does not
+        already have: a kept copy exists only for the agents it was left on.
+        Every way of attaching goes through here, so none can get round it.
+        """
+        tenant_id = require_tenant_id()
+        if await self._is_unattached_kept_copy(session, agent_id, skill_id):
+            raise KeptCopyNotAttachable
         stmt = (
             pg_insert(agent_skills)
             .values(
-                tenant_id=require_tenant_id(),
+                tenant_id=tenant_id,
                 agent_id=agent_id,
                 skill_id=skill_id,
             )
@@ -720,6 +802,29 @@ class SkillStore:
         result: CursorResult[object] = await session.execute(stmt)  # type: ignore[assignment]
         await session.flush()
         return (result.rowcount or 0) > 0
+
+    async def _is_unattached_kept_copy(
+        self, session: AsyncSession, agent_id: str, skill_id: str
+    ) -> bool:
+        tenant_id = require_tenant_id()
+        attached = (
+            select(agent_skills.c.skill_id)
+            .where(
+                agent_skills.c.tenant_id == tenant_id,
+                agent_skills.c.agent_id == agent_id,
+                agent_skills.c.skill_id == Skill.id,
+            )
+            .exists()
+        )
+        found = await session.execute(
+            select(Skill.id).where(
+                Skill.tenant_id == tenant_id,
+                Skill.id == skill_id,
+                Skill.kept_from_skill_id.is_not(None),
+                ~attached,
+            )
+        )
+        return found.first() is not None
 
     async def detach_from_agent(
         self, session: AsyncSession, agent_id: str, skill_id: str
@@ -735,6 +840,50 @@ class SkillStore:
         )
         await session.flush()
         return (result.rowcount or 0) > 0
+
+    async def detach_unreadable_from_agent(
+        self, session: AsyncSession, agent_id: str, owner_id: str
+    ) -> list[str]:
+        """Detach from an agent the skills ``owner_id`` may not use.
+
+        For an agent that changed hands, with its row locked: skills shared
+        with the workspace stay on it, while the previous owner's private
+        skills and kept copies do not go with it. Each attached skill is
+        locked, in id order, before its visibility is read, so an owner who
+        stops sharing one at the same moment either sees the agent's new owner
+        and leaves them a kept copy, or finishes first and the skill is
+        detached here. Returns the ids detached.
+        """
+        tenant_id = require_tenant_id()
+        attached = await session.execute(
+            select(Skill)
+            .join(agent_skills, agent_skills.c.skill_id == Skill.id)
+            .where(
+                agent_skills.c.tenant_id == tenant_id,
+                agent_skills.c.agent_id == agent_id,
+                Skill.tenant_id == tenant_id,
+            )
+            .order_by(Skill.id.asc())
+            .with_for_update(of=Skill)
+            .execution_options(populate_existing=True)
+        )
+        dropped = [
+            skill for skill in attached.scalars() if not can_read_skill(skill, owner_id)
+        ]
+        if not dropped:
+            return []
+        await session.execute(
+            delete(agent_skills).where(
+                agent_skills.c.tenant_id == tenant_id,
+                agent_skills.c.agent_id == agent_id,
+                agent_skills.c.skill_id.in_([skill.id for skill in dropped]),
+            )
+        )
+        await session.flush()
+        await self.delete_unused_kept_copies(
+            session, [skill.id for skill in dropped if skill.is_kept_copy]
+        )
+        return [skill.id for skill in dropped]
 
     async def list_agent_skills(
         self, session: AsyncSession, agent_id: str
@@ -895,21 +1044,23 @@ class SkillStore:
             for row in result.all()
         }
 
-    async def attached_agent_counts(
+    async def skills_with_scripts(
         self, session: AsyncSession, skill_ids: list[str]
-    ) -> dict[str, int]:
+    ) -> set[str]:
+        """Of ``skill_ids``, the skills that carry a file an agent can run."""
         if not skill_ids:
-            return {}
-        tenant_id = require_tenant_id()
+            return set()
         result = await session.execute(
-            select(agent_skills.c.skill_id, func.count())
-            .where(
-                agent_skills.c.tenant_id == tenant_id,
-                agent_skills.c.skill_id.in_(skill_ids),
+            select(SkillFile.skill_id, SkillFile.path).where(
+                SkillFile.tenant_id == require_tenant_id(),
+                SkillFile.skill_id.in_(skill_ids),
             )
-            .group_by(agent_skills.c.skill_id)
         )
-        return {row[0]: int(row[1]) for row in result.all()}
+        return {
+            skill_id
+            for skill_id, path in result.all()
+            if is_executable_skill_file(path)
+        }
 
     async def file_counts(
         self, session: AsyncSession, skill_ids: list[str]

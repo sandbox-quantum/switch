@@ -175,7 +175,7 @@ class TestSkillsCRUDAndAttachments:
             assert alice_list[0].file_count == 2
 
             with pytest.raises(HTTPException) as exc:
-                await get_skill(created.id, bob, session, _SKILL_STORE, _USER_STORE)
+                await get_skill(created.id, bob, session, _SKILL_STORE)
             assert exc.value.status_code == 404
 
             with pytest.raises(HTTPException) as exc:
@@ -244,9 +244,7 @@ class TestSkillsCRUDAndAttachments:
             )
             assert [s.id for s in agent_skills] == [skill.id]
 
-            detail = await get_skill(
-                skill.id, alice, session, _SKILL_STORE, _USER_STORE
-            )
+            detail = await get_skill(skill.id, alice, session, _SKILL_STORE)
             assert [a.id for a in detail.attached_agents] == [agent.id]
 
             # Detach removes it from the agent but keeps the skill in Library.
@@ -268,9 +266,7 @@ class TestSkillsCRUDAndAttachments:
             )
             await _AGENT_STORE.delete(session, agent.id)
             await session.commit()
-            surviving = await get_skill(
-                skill.id, alice, session, _SKILL_STORE, _USER_STORE
-            )
+            surviving = await get_skill(skill.id, alice, session, _SKILL_STORE)
             assert surviving.attached_agents == []
 
     async def test_attached_skills_merge_into_assignment_and_respect_combined_cap(
