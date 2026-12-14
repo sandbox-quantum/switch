@@ -125,10 +125,14 @@ GROK_BUILD = "grok_build"
 
 # Skills: the skills Library (people write skills and attach them to their
 # agents) and delivering attached skills to those agents. Off, the Library's
-# routes refuse (`gateway/skills.py`), no attached skill reaches an agent
-# (`management/service.py`), and `read_skill` serves only the skills an
-# agent's template gave it. A template's own skills (switch-buddy's) are not
-# behind it, and nothing saved is lost.
+# routes are not mounted (`gateway/app.py`), an assignment built while it is
+# off leaves attached skills out (`management/service.py`), and `read_skill`
+# serves only the skills an agent's template gave it. A controller re-reads
+# its assignment only when the revision moves, so flipping the flag reaches an
+# agent at its next change: one that synced with skills attached keeps them
+# until then, and one that synced while it was off gets them back only then.
+# A template's own skills (switch-buddy's) are not behind it, and nothing
+# saved is deleted.
 SKILLS = "skills"
 
 
