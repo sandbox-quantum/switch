@@ -74,6 +74,16 @@ const FIELD_LABELS: Record<string, Readonly<Record<string, string>>> = {
     team_id: 'Team ID',
     public_base_url: 'Public HTTPS address',
   },
+  google_chat: {
+    service_account_json: 'Service account key (JSON)',
+    project_id: 'Google Cloud project ID',
+    subscription_id: 'Pub/Sub subscription',
+    topic_id: 'Pub/Sub topic',
+    user_client_id: 'OAuth client ID',
+    user_client_secret: 'OAuth client secret',
+    user_refresh_token: 'OAuth refresh token',
+    slash_command_map: 'Slash command map',
+  },
 };
 
 /** The platform's fields, labelled in plain words, with the ones the form

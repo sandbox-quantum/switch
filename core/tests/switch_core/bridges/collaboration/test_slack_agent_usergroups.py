@@ -963,6 +963,18 @@ def test_a_failed_disable_raises_so_the_delete_can_say_so() -> None:
         _run(adapter.remove_agent_identity(_identity("flint-tracker")))
 
 
+def test_a_group_already_disabled_elsewhere_counts_as_retired() -> None:
+    adapter, client = _adapter(groups=[_tagged_group("S001", "flint-tracker")])
+    _run(adapter.create_agent_identity(_identity("flint-tracker")))
+    client.disable_error = "already_disabled"
+
+    _run(adapter.remove_agent_identity(_identity("flint-tracker")))
+
+    assert "flint-tracker" not in adapter._agent_group_ids
+    assert adapter._groups["S001"].disabled
+    assert adapter.translate_inbound("<!subteam^S001> hi") != "@flint-tracker hi"
+
+
 def test_a_new_agent_with_a_deleted_agents_name_gets_a_fresh_group() -> None:
     adapter, client = _adapter(groups=[_tagged_group("S001", "flint-tracker")])
     _run(adapter.create_agent_identity(_identity("flint-tracker")))

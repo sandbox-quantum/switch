@@ -66,6 +66,11 @@ class StatusPlatform(RecordingPlatform):
         return [drawn.content for drawn in self.of("send_message")]
 
 
+async def _never_gone(channel_id: str, error: BaseException) -> bool:
+    """No channel is gone in these tests."""
+    return False
+
+
 @pytest.fixture
 def platform() -> StatusPlatform:
     return StatusPlatform()
@@ -87,10 +92,12 @@ async def publisher(
         adapter=platform,  # type: ignore[arg-type]
         bridge_id=bridged.bridge_id,
         bridge_type="slack",
+        bridge_name="Test workspace",
         tenant_id=tenant,
         listener=listener,
         session_factory=session_factory,
         agent_online=online,
+        channel_gone=_never_gone,
     )
     publisher.start()
     try:
