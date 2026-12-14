@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import UTC, datetime, timedelta
+from typing import Literal
 
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -148,16 +149,24 @@ async def _worked(
 
 
 async def _managed(
-    session_factory: SessionFactory, agent: Agent, *, state: str, placed: bool
+    session_factory: SessionFactory,
+    agent: Agent,
+    *,
+    state: str,
+    machine: Literal["live", "revoked", "removed"],
 ) -> None:
-    """Make `agent` a managed agent its owner wants `state`, on a machine of
-    theirs when `placed`, on none otherwise (its machine was removed)."""
+    """Make `agent` a managed agent its owner wants `state`, placed on a
+    machine of theirs whose controller is `live` or `revoked`, or on none
+    (`removed`)."""
     assert agent.owner_id is not None
     async with tenant_session(session_factory, TENANT_ZERO_ID) as session:
         controller_id = None
-        if placed:
+        if machine != "removed":
             controller = AgentController(
-                owner_id=agent.owner_id, name=f"m-{agent.name}", kind="console"
+                owner_id=agent.owner_id,
+                name=f"m-{agent.name}",
+                kind="console",
+                revoked_at=_ago(hours=1) if machine == "revoked" else None,
             )
             session.add(controller)
             await session.flush()
@@ -352,14 +361,15 @@ async def test_a_managed_agent_that_cannot_answer_is_not_suggested(
     session_factory: SessionFactory,
 ) -> None:
     room = await make_room(session_factory)
-    names = ("running", "stopped", "unplaced")
+    names = ("running", "stopped", "unplaced", "revoked")
     agents = [await _agent(session_factory, name) for name in names]
     for _, client in agents:
         await _posted(session_factory, room, client, _ago(hours=1))
-    running, stopped, unplaced = (agent for agent, _ in agents)
-    await _managed(session_factory, running, state="running", placed=True)
-    await _managed(session_factory, stopped, state="stopped", placed=True)
-    await _managed(session_factory, unplaced, state="running", placed=False)
+    running, stopped, unplaced, revoked = (agent for agent, _ in agents)
+    await _managed(session_factory, running, state="running", machine="live")
+    await _managed(session_factory, stopped, state="stopped", machine="live")
+    await _managed(session_factory, unplaced, state="running", machine="removed")
+    await _managed(session_factory, revoked, state="running", machine="revoked")
 
     assert await _suggested(session_factory, sender_id=None, claimant_ids=[]) == [
         "running"

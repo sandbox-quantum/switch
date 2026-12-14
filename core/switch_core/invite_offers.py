@@ -39,6 +39,7 @@ from switch_core.agent_display_name import defuse_label_markup
 from switch_core.clients.admin_messages import AUTO_REPLY_FLAG, SAID_FOR_AGENT_FLAG
 from switch_core.db.models import (
     Agent,
+    AgentController,
     AgentDefinition,
     AgentSessionActivityItem,
     Client,
@@ -243,8 +244,11 @@ async def suggested_invites(
     to anyone.
 
     Never suggested: subagents, suspended agents, and a managed agent that
-    cannot answer, stopped by its owner or placed on no machine (its machine
-    was removed).
+    cannot answer: stopped by its owner, placed on no machine (its machine was
+    removed), or placed on one whose controller is revoked. A revoked
+    controller runs nothing until its owner enrols the machine again or, for
+    an operator's pause or an admin's turn-off, that block is lifted; a cloud
+    machine that is only asleep is not revoked, and a message wakes it.
 
     `tenant_id` is the room's workspace. `session` is bound to it too, but
     every query names it as well rather than leaning on row-level security,
@@ -253,12 +257,18 @@ async def suggested_invites(
     since = datetime.now(UTC) - RECENTLY_USED
     cannot_answer = (
         select(AgentDefinition.id)
+        .outerjoin(
+            AgentController,
+            (AgentController.tenant_id == AgentDefinition.tenant_id)
+            & (AgentController.id == AgentDefinition.controller_id),
+        )
         .where(
             AgentDefinition.tenant_id == Agent.tenant_id,
             AgentDefinition.agent_id == Agent.id,
             or_(
                 AgentDefinition.desired_state == "stopped",
                 AgentDefinition.controller_id.is_(None),
+                AgentController.revoked_at.is_not(None),
             ),
         )
         .exists()

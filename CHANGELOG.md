@@ -166,7 +166,8 @@ version of their own to them without also giving them a release of their own.
   invite themselves: their own first, then agents open to anyone, most
   recently used first, by the agent's last message or session turn. An agent
   nobody has used or made in the last 30 days isn't suggested, nor is a
-  managed agent that can't answer (stopped, or on a machine that was removed).
+  managed agent that can't answer (stopped, or on a machine that was removed
+  or cut off).
   The notice that a tagged agent isn't in the room has
   an Invite button for that agent. Pressing one works like typing
   `!invite-agent`: the same check on who may invite, refused in a frozen or
