@@ -376,7 +376,15 @@ it('allows a read of nothing but files in the session’s skills folder, and ask
   await mkdir(join(skills, 'zebra-facts'), { recursive: true });
   await writeFile(join(skills, 'zebra-facts', 'SKILL.md'), '# Zebras');
   await writeFile(join(root, 'secret.txt'), 'x');
-  const { adapter, events, server } = await start(dummy, { skillsDir: skills });
+  // A connector, whose tools always ask (`echo`).
+  const { adapter, events, server } = await start(
+    { ...dummy, mcpServerOf: (toolCall) => toolCall._meta?.server as string | undefined },
+    {
+      skillsDir: skills,
+      mcpServers: { echo: { transport: 'stdio', command: 'node', args: ['echo.js'] } },
+      connectorMcpServers: ['echo'],
+    }
+  );
   await adapter.sendTurn({ sessionId: 's', turnId: 't', text: 'go' });
   const asks: Array<[number, string, string[]]> = [
     [80, 'read', [join(skills, 'zebra-facts', 'SKILL.md')]],
@@ -401,6 +409,9 @@ it('allows a read of nothing but files in the session’s skills folder, and ask
   });
   asks.push([85, 'read', [join(skills, 'zebra-facts', 'SKILL.md')]]);
   asks.push([86, 'read', [join(skills, 'zebra-facts', 'SKILL.md')]]);
+  asks.push([87, 'read', [join(skills, 'zebra-facts', 'SKILL.md')]]);
+  asks.push([88, 'read', [join(skills, 'zebra-facts', 'SKILL.md')]]);
+  asks.push([89, 'read', [join(skills, 'zebra-facts', 'SKILL.md')]]);
   for (const [id, kind, paths] of asks)
     server.send({
       id,
@@ -413,15 +424,24 @@ it('allows a read of nothing but files in the session’s skills folder, and ask
           locations: paths.map((path) => ({ path })),
           // A path in the input the locations leave out.
           ...(id === 86 && { rawInput: { path: join(root, 'secret.txt') } }),
+          // A bare file name, which the agent reads from its working directory.
+          ...(id === 87 && { rawInput: { path: 'secret.txt' } }),
+          // A read on a connector's MCP server.
+          ...(id === 89 && { _meta: { server: 'echo' } }),
+          // Every input string inside the folder, and a number.
+          ...(id === 88 && {
+            rawInput: { path: join(skills, 'zebra-facts', 'SKILL.md'), limit: 20 },
+          }),
         },
         options: [{ optionId: 'once', name: 'Allow once', kind: 'allow_once' }],
       },
     });
   await flush();
-  expect(server.received.find((m) => m.id === 80)?.result).toEqual({
-    outcome: { outcome: 'selected', optionId: 'once' },
-  });
-  expect(events.filter((e) => e.type === 'request.opened')).toHaveLength(6);
+  for (const id of [80, 88])
+    expect(server.received.find((m) => m.id === id)?.result).toEqual({
+      outcome: { outcome: 'selected', optionId: 'once' },
+    });
+  expect(events.filter((e) => e.type === 'request.opened')).toHaveLength(8);
   await rm(root, { recursive: true, force: true });
 });
 

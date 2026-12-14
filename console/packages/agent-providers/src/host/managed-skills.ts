@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { chmod, mkdir, readdir, rm, writeFile } from 'node:fs/promises';
+import { chmod, lstat, mkdir, readdir, rm, writeFile } from 'node:fs/promises';
 import { dirname, isAbsolute, join, posix } from 'node:path';
 import { z } from 'zod';
 import { dirMode, fileMode } from './host-permissions';
@@ -104,6 +104,17 @@ export async function writeSkillBundle(dir: string, skill: ManagedSkill): Promis
 }
 
 /**
+ * Removes whatever is at `path` unless it is a real directory: a symbolic
+ * link (which is removed, never followed), a file or anything else. So a link
+ * planted where Switch keeps a session's skills cannot have Switch prune,
+ * write or let the agent read somewhere else.
+ */
+async function removeUnlessDirectory(path: string): Promise<void> {
+  const found = await lstat(path).catch(() => null);
+  if (found && !found.isDirectory()) await rm(path, { force: true });
+}
+
+/**
  * Sync a set of skills into `skillsRoot/<name>/...`, pruning any stale entries
  * from previous runs. Returns the list of materialized skill directories.
  */
@@ -111,6 +122,7 @@ async function syncSkillsDir(
   skillsRoot: string,
   skills: readonly ManagedSkill[]
 ): Promise<Array<{ skill: ManagedSkill; dir: string }>> {
+  await removeUnlessDirectory(skillsRoot);
   const existing = await readdir(skillsRoot, { withFileTypes: true }).catch(() => null);
   const wanted = new Set<string>();
   const written: Array<{ skill: ManagedSkill; dir: string }> = [];
@@ -164,8 +176,10 @@ export async function prepareClaudeSkillsPlugin(
     return null;
   }
   const manifestDir = join(pluginDir, '.claude-plugin');
+  await removeUnlessDirectory(pluginDir);
   await mkdir(pluginDir, { recursive: true, mode: dirMode(0o700) });
   await chmod(pluginDir, dirMode(0o700));
+  await removeUnlessDirectory(manifestDir);
   await mkdir(manifestDir, { recursive: true, mode: dirMode(0o700) });
   await writeFile(
     join(manifestDir, 'plugin.json'),

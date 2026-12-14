@@ -1,4 +1,4 @@
-import { lstat, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -248,6 +248,18 @@ describe('managed-skills', () => {
     await expect(lstat(dir)).rejects.toThrow();
     expect(await prepareSessionSkillsDir(root, [])).toBeNull();
     expect(buildFallbackSkillsContext([])).toBeNull();
+  });
+
+  it('replaces a link planted at the session skills folder rather than writing through it', async () => {
+    const root = await makeTemp('session-skills-link-');
+    const elsewhere = await makeTemp('elsewhere-');
+    await writeFile(join(elsewhere, 'keep.txt'), 'mine');
+    await mkdir(join(root, 'provider-home'), { recursive: true });
+    await symlink(elsewhere, join(root, 'provider-home', 'switch-skills'));
+    const prepared = await prepareSessionSkillsDir(root, [{ name: 'zebra-facts', content: '# Z' }]);
+    expect((await lstat(prepared!.dir)).isDirectory()).toBe(true);
+    expect(await readFile(join(prepared!.dir, 'zebra-facts', 'SKILL.md'), 'utf8')).toBe('# Z');
+    expect(await readdir(elsewhere)).toEqual(['keep.txt']);
   });
 
   it('adds grant skills after the agent’s own, leaving out a grant skill whose name the agent already has', () => {
