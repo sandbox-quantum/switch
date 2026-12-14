@@ -872,7 +872,7 @@ async def deletion_services(
             machines=OrganizationPurge(
                 session_factory=session_factory,
                 broker=broker,
-                installers=await messaging_installers(config),
+                installers=await messaging_installers(config, session_factory),
                 keyring=config.keyring,
                 signals=bus,
                 controller_removed=controller_removal_publisher(bus),
