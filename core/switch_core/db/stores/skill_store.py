@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import logging
 import mimetypes
-from dataclasses import dataclass
+from collections.abc import Collection
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from typing import Literal
 
-from sqlalchemy import CursorResult, delete, func, select
+from sqlalchemy import CursorResult, delete, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -27,6 +29,12 @@ from switch_core.db.stores.skill_blob_store import (
 
 logger = logging.getLogger(__name__)
 SKILL_MAIN_PATH = "SKILL.md"
+_MAX_SLUG_CHARS = 64
+
+SkillVisibility = Literal["private", "public"]
+# Why a person holds a kept copy: the owner stopped sharing the skill, deleted
+# it (or their account), or was removed from the workspace.
+KeptReason = Literal["unshared", "deleted", "owner_left"]
 
 
 @dataclass(slots=True)
@@ -37,6 +45,31 @@ class SkillBundle:
     content: str
     files: dict[str, str]
     file_count: int
+
+
+@dataclass(slots=True)
+class SkillUsage:
+    """How many agents use a skill, split by whether the viewer owns them.
+
+    Other people's agents are only ever counted, never named.
+    """
+
+    own_agents: int = 0
+    others_agents: int = 0
+    others_people: int = 0
+
+
+@dataclass(slots=True)
+class KeptCopies:
+    """What ``keep_copies_for_others`` did.
+
+    ``copies`` holds the kept copy each other person's agents now use.
+    ``restart_agent_ids`` are the agents whose delivered skills changed, which
+    is none of them unless a short name had to change or an agent had no owner.
+    """
+
+    copies: list[Skill] = field(default_factory=list)
+    restart_agent_ids: list[str] = field(default_factory=list)
 
 
 def _guess_content_type(path: str) -> str:
@@ -192,6 +225,372 @@ class SkillStore:
         )
         return list(result.scalars().all())
 
+    async def list_readable(
+        self, session: AsyncSession, user_id: str, *, include_shared: bool = True
+    ) -> list[Skill]:
+        """The Library as ``user_id`` sees it, ordered by short name.
+
+        Their own skills, plus (with ``include_shared``) the skills other
+        people in the workspace have shared. Kept copies are never listed: they
+        are reached from the agent that uses them.
+        """
+        tenant_id = require_tenant_id()
+        mine = Skill.owner_id == user_id
+        result = await session.execute(
+            select(Skill)
+            .where(
+                Skill.tenant_id == tenant_id,
+                Skill.kept_from_skill_id.is_(None),
+                or_(mine, Skill.read_visibility == "public")
+                if include_shared
+                else mine,
+            )
+            .order_by(Skill.slug.asc(), Skill.id.asc())
+        )
+        return list(result.scalars().all())
+
+    async def set_read_visibility(
+        self, session: AsyncSession, skill: Skill, visibility: SkillVisibility
+    ) -> None:
+        """Share a skill or make it private again. The caller holds its row lock.
+
+        ``updated_at`` means "content last changed", so it is written back
+        unchanged: the column's ``onupdate`` would otherwise move it.
+        """
+        await session.execute(
+            update(Skill)
+            .where(Skill.id == skill.id, Skill.tenant_id == require_tenant_id())
+            .values(read_visibility=visibility, updated_at=Skill.updated_at)
+        )
+        await session.refresh(skill)
+
+    async def _copy_manifest(
+        self,
+        session: AsyncSession,
+        manifest: list[SkillFile],
+        target_skill_id: str,
+        *,
+        keep_times: bool,
+    ) -> None:
+        """Give ``target_skill_id`` the same files. No bytes are copied: the
+        new rows name the same content-addressed blobs."""
+        now = datetime.now(UTC)
+        for entry in manifest:
+            session.add(
+                SkillFile(
+                    skill_id=target_skill_id,
+                    path=entry.path,
+                    size_bytes=entry.size_bytes,
+                    content_type=entry.content_type,
+                    content_sha256=entry.content_sha256,
+                    created_at=entry.created_at if keep_times else now,
+                    updated_at=entry.updated_at if keep_times else now,
+                )
+            )
+        await session.flush()
+
+    async def _manifest(self, session: AsyncSession, skill_id: str) -> list[SkillFile]:
+        rows = await session.execute(
+            select(SkillFile)
+            .where(
+                SkillFile.skill_id == skill_id,
+                SkillFile.tenant_id == require_tenant_id(),
+            )
+            .order_by(SkillFile.path.asc())
+        )
+        return list(rows.scalars().all())
+
+    async def duplicate(
+        self,
+        session: AsyncSession,
+        source: Skill,
+        *,
+        owner_id: str,
+        slug: str,
+        content: str | None = None,
+    ) -> SkillBundle:
+        """Create a private, editable skill of ``owner_id`` with ``source``'s
+        files. The caller holds ``source``'s row lock and picked a free ``slug``.
+
+        ``content`` replaces ``SKILL.md`` when the short name differs from the
+        source's, since its ``name:`` line has to say the new one. Every other
+        file names the same stored content.
+
+        Nothing ties the new skill to its source: it gets no updates and no
+        agent is moved onto it.
+        """
+        copy = Skill(
+            owner_id=owner_id,
+            slug=slug,
+            title=source.title,
+            description=source.description,
+        )
+        session.add(copy)
+        await session.flush()
+        manifest = await self._manifest(session, source.id)
+        if content is not None:
+            manifest = [f for f in manifest if f.path != SKILL_MAIN_PATH]
+            await self._write_files(session, copy.id, content, {})
+        await self._copy_manifest(session, manifest, copy.id, keep_times=False)
+        bundle = await self.get_bundle(session, copy.id)
+        if bundle is None:  # pragma: no cover - the row was inserted above
+            raise ValueError(f"Skill not found: {copy.id}")
+        return bundle
+
+    async def _kept_copy_slug(
+        self,
+        session: AsyncSession,
+        holder_id: str,
+        base_slug: str,
+        agent_ids: list[str],
+        source_skill_id: str,
+    ) -> str:
+        """The short name a kept copy takes: ``base_slug`` unless its holder
+        already has a skill called that, else the next name that is free both
+        for the holder and on the agents the copy goes to."""
+        tenant_id = require_tenant_id()
+        owned = await session.execute(
+            select(Skill.slug).where(
+                Skill.tenant_id == tenant_id, Skill.owner_id == holder_id
+            )
+        )
+        on_agents = await session.execute(
+            select(Skill.slug)
+            .join(agent_skills, agent_skills.c.skill_id == Skill.id)
+            .where(
+                Skill.tenant_id == tenant_id,
+                agent_skills.c.tenant_id == tenant_id,
+                agent_skills.c.agent_id.in_(agent_ids),
+                Skill.id != source_skill_id,
+            )
+        )
+        taken = {row[0] for row in owned.all()} | {row[0] for row in on_agents.all()}
+        if base_slug not in taken:
+            return base_slug
+        n = 2
+        while True:
+            suffix = f"-{n}"
+            candidate = f"{base_slug[: _MAX_SLUG_CHARS - len(suffix)]}{suffix}"
+            if candidate not in taken:
+                return candidate
+            n += 1
+
+    async def _reusable_kept_copy(
+        self,
+        session: AsyncSession,
+        holder_id: str,
+        source: Skill,
+        manifest: list[SkillFile],
+    ) -> Skill | None:
+        """A copy ``holder_id`` already kept of ``source`` with the very same
+        files, locked so it cannot be cleaned up while agents move onto it."""
+        tenant_id = require_tenant_id()
+        rows = await session.execute(
+            select(Skill)
+            .where(
+                Skill.tenant_id == tenant_id,
+                Skill.owner_id == holder_id,
+                Skill.kept_from_skill_id == source.id,
+            )
+            .order_by(Skill.id.asc())
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+        wanted = {(f.path, f.content_sha256) for f in manifest}
+        for candidate in rows.scalars().all():
+            if candidate.title != source.title:
+                continue
+            if candidate.description != source.description:
+                continue
+            files = await self._manifest(session, candidate.id)
+            if {(f.path, f.content_sha256) for f in files} == wanted:
+                return candidate
+        return None
+
+    async def keep_copies_for_others(
+        self, session: AsyncSession, skill: Skill, reason: KeptReason
+    ) -> KeptCopies:
+        """Give everyone else whose agents use ``skill`` a kept copy of it.
+
+        Call this before a shared skill stops being available to other people:
+        when its owner makes it private, deletes it, or leaves. Each other
+        person gets a private skill row of their own, marked as kept, whose
+        files name the same stored content, and their agents' attachments are
+        moved onto it. The bytes and the short name are unchanged, so those
+        agents keep running as they were. Afterwards only the owner's own
+        agents are still attached to ``skill``.
+
+        The caller holds ``skill``'s row lock, which keeps new attachments out.
+        This never locks an agent row: an attachment is moved by updating its
+        ``skill_id`` alone, so an attach that holds an agent and waits for this
+        skill cannot deadlock with it.
+        """
+        tenant_id = require_tenant_id()
+        result = KeptCopies()
+        rows = await session.execute(
+            select(agent_skills.c.agent_id, Agent.owner_id)
+            .join(Agent, Agent.id == agent_skills.c.agent_id)
+            .where(
+                agent_skills.c.tenant_id == tenant_id,
+                agent_skills.c.skill_id == skill.id,
+                Agent.tenant_id == tenant_id,
+                Agent.owner_id.is_distinct_from(skill.owner_id),
+            )
+            .order_by(agent_skills.c.agent_id.asc())
+        )
+        agents_by_holder: dict[str, list[str]] = {}
+        ownerless: list[str] = []
+        for agent_id, owner_id in rows.all():
+            if owner_id is None:
+                ownerless.append(agent_id)
+            else:
+                agents_by_holder.setdefault(owner_id, []).append(agent_id)
+
+        if ownerless:
+            # Nobody could hold a copy for an agent without an owner.
+            await self._detach_agents(session, skill.id, ownerless)
+            result.restart_agent_ids.extend(ownerless)
+        if not agents_by_holder:
+            return result
+
+        manifest = await self._manifest(session, skill.id)
+        now = datetime.now(UTC)
+        for holder_id in sorted(agents_by_holder):
+            agent_ids = agents_by_holder[holder_id]
+            kept = await self._reusable_kept_copy(session, holder_id, skill, manifest)
+            if kept is None:
+                kept = Skill(
+                    owner_id=holder_id,
+                    slug=await self._kept_copy_slug(
+                        session, holder_id, skill.slug, agent_ids, skill.id
+                    ),
+                    title=skill.title,
+                    description=skill.description,
+                    read_visibility="private",
+                    kept_from_skill_id=skill.id,
+                    kept_from_owner_id=skill.owner_id,
+                    kept_at=now,
+                    kept_reason=reason,
+                    # The copy is the version its source had: later edits by
+                    # the owner never reach it, and nothing else writes it.
+                    updated_at=skill.updated_at,
+                )
+                session.add(kept)
+                await session.flush()
+                await self._copy_manifest(session, manifest, kept.id, keep_times=True)
+            else:
+                # An agent that already uses the copy just drops the live one.
+                already = await session.execute(
+                    select(agent_skills.c.agent_id).where(
+                        agent_skills.c.tenant_id == tenant_id,
+                        agent_skills.c.skill_id == kept.id,
+                        agent_skills.c.agent_id.in_(agent_ids),
+                    )
+                )
+                duplicates = [row[0] for row in already.all()]
+                if duplicates:
+                    await self._detach_agents(session, skill.id, duplicates)
+                    result.restart_agent_ids.extend(duplicates)
+                    agent_ids = [a for a in agent_ids if a not in duplicates]
+            moved = await session.execute(
+                update(agent_skills)
+                .where(
+                    agent_skills.c.tenant_id == tenant_id,
+                    agent_skills.c.skill_id == skill.id,
+                    agent_skills.c.agent_id.in_(agent_ids),
+                )
+                .values(skill_id=kept.id)
+                .returning(agent_skills.c.agent_id)
+            )
+            moved_ids = [row[0] for row in moved.all()]
+            if kept.slug != skill.slug:
+                result.restart_agent_ids.extend(moved_ids)
+            result.copies.append(kept)
+        await session.flush()
+        # A copy whose agents were all detached meanwhile has nothing to keep.
+        gone = await self.delete_unused_kept_copies(
+            session, [copy.id for copy in result.copies]
+        )
+        result.copies = [copy for copy in result.copies if copy.id not in gone]
+        return result
+
+    async def _detach_agents(
+        self, session: AsyncSession, skill_id: str, agent_ids: list[str]
+    ) -> None:
+        await session.execute(
+            delete(agent_skills).where(
+                agent_skills.c.tenant_id == require_tenant_id(),
+                agent_skills.c.skill_id == skill_id,
+                agent_skills.c.agent_id.in_(agent_ids),
+            )
+        )
+
+    async def delete_unused_kept_copies(
+        self, session: AsyncSession, skill_ids: Collection[str] | None = None
+    ) -> list[str]:
+        """Delete kept copies no agent uses any more, and prune their content.
+
+        A kept copy exists only while an agent uses it, so call this after
+        anything that removes attachments: a detach, an agent's deletion or
+        its transfer. ``skill_ids`` narrows it to those rows; without it every
+        kept copy in the workspace is considered. Returns the ids deleted.
+
+        The rows are locked first and checked again afterwards, in a second
+        statement, so a copy that gained an agent while this waited is kept.
+        """
+        tenant_id = require_tenant_id()
+        if skill_ids is not None and not skill_ids:
+            return []
+        in_use = (
+            select(agent_skills.c.skill_id)
+            .where(
+                agent_skills.c.tenant_id == tenant_id,
+                agent_skills.c.skill_id == Skill.id,
+            )
+            .exists()
+        )
+        unused = select(Skill.id).where(
+            Skill.tenant_id == tenant_id,
+            Skill.kept_from_skill_id.is_not(None),
+            ~in_use,
+        )
+        if skill_ids is not None:
+            unused = unused.where(Skill.id.in_(skill_ids))
+        locked = await session.execute(
+            unused.order_by(Skill.id.asc()).with_for_update()
+        )
+        candidates = [row[0] for row in locked.all()]
+        if not candidates:
+            return []
+        still = await session.execute(
+            select(Skill.id).where(
+                Skill.tenant_id == tenant_id,
+                Skill.kept_from_skill_id.is_not(None),
+                Skill.id.in_(candidates),
+                ~in_use,
+            )
+        )
+        doomed = [row[0] for row in still.all()]
+        if not doomed:
+            return []
+        blob_rows = await session.execute(
+            select(SkillFile.content_sha256).where(
+                SkillFile.skill_id.in_(doomed), SkillFile.tenant_id == tenant_id
+            )
+        )
+        old_hashes = [row[0] for row in blob_rows.all()]
+        await session.execute(
+            delete(SkillFile).where(
+                SkillFile.skill_id.in_(doomed), SkillFile.tenant_id == tenant_id
+            )
+        )
+        await session.execute(
+            delete(Skill).where(Skill.id.in_(doomed), Skill.tenant_id == tenant_id)
+        )
+        await session.flush()
+        await self._blobs.delete_unreferenced_blobs(session, old_hashes)
+        return doomed
+
     async def update_fields(
         self,
         session: AsyncSession,
@@ -258,22 +657,22 @@ class SkillStore:
         )
 
     async def delete(self, session: AsyncSession, skill_id: str) -> list[str]:
-        """Delete a skill, prune unreferenced blobs, and return attached agent IDs.
+        """Delete a skill, prune unreferenced blobs, and return the agents to restart.
 
         Locks the ``user_skills`` row first so concurrent PATCH, re-import,
         attach, and delete transactions acquire locks in the same order and
         cannot deadlock or leave unreferenced blobs behind.
+
+        Other people whose agents use the skill keep a copy of it first
+        (``keep_copies_for_others``), so only the owner's own agents lose it.
+        The blobs a kept copy names stay: pruning only removes content no
+        manifest in the workspace still names.
         """
         tenant_id = require_tenant_id()
-        locked = (
-            await session.execute(
-                select(Skill.id)
-                .where(Skill.id == skill_id, Skill.tenant_id == tenant_id)
-                .with_for_update()
-            )
-        ).scalar_one_or_none()
-        if locked is None:
+        skill = await self.get(session, skill_id, for_update=True)
+        if skill is None:
             return []
+        kept = await self.keep_copies_for_others(session, skill, "deleted")
         rows = await session.execute(
             select(agent_skills.c.agent_id).where(
                 agent_skills.c.skill_id == skill_id,
@@ -303,7 +702,7 @@ class SkillStore:
         )
         await session.flush()
         await self._blobs.delete_unreferenced_blobs(session, old_hashes)
-        return agent_ids
+        return list(dict.fromkeys([*agent_ids, *kept.restart_agent_ids]))
 
     async def attach_to_agent(
         self, session: AsyncSession, agent_id: str, skill_id: str
@@ -440,6 +839,61 @@ class SkillStore:
             .order_by(Agent.name.asc())
         )
         return list(result.scalars().all())
+
+    async def list_skill_agents_of_owner(
+        self, session: AsyncSession, skill_id: str, owner_id: str
+    ) -> list[Agent]:
+        """``owner_id``'s own agents that have this skill attached, by name.
+
+        This is the list a response may carry. ``list_skill_agents`` has no
+        owner filter and is only for deciding which agents to restart.
+        """
+        tenant_id = require_tenant_id()
+        result = await session.execute(
+            select(Agent)
+            .join(agent_skills, agent_skills.c.agent_id == Agent.id)
+            .where(
+                agent_skills.c.tenant_id == tenant_id,
+                agent_skills.c.skill_id == skill_id,
+                Agent.tenant_id == tenant_id,
+                Agent.owner_id == owner_id,
+            )
+            .order_by(Agent.name.asc())
+        )
+        return list(result.scalars().all())
+
+    async def usage_counts(
+        self, session: AsyncSession, skill_ids: list[str], user_id: str
+    ) -> dict[str, SkillUsage]:
+        """Per skill: how many of ``user_id``'s agents use it, and how many
+        agents of how many other people. A skill nobody uses is absent."""
+        if not skill_ids:
+            return {}
+        tenant_id = require_tenant_id()
+        others = Agent.owner_id.is_distinct_from(user_id)
+        result = await session.execute(
+            select(
+                agent_skills.c.skill_id,
+                func.count().filter(Agent.owner_id == user_id),
+                func.count().filter(others),
+                func.count(Agent.owner_id.distinct()).filter(others),
+            )
+            .join(Agent, Agent.id == agent_skills.c.agent_id)
+            .where(
+                agent_skills.c.tenant_id == tenant_id,
+                agent_skills.c.skill_id.in_(skill_ids),
+                Agent.tenant_id == tenant_id,
+            )
+            .group_by(agent_skills.c.skill_id)
+        )
+        return {
+            row[0]: SkillUsage(
+                own_agents=int(row[1]),
+                others_agents=int(row[2]),
+                others_people=int(row[3]),
+            )
+            for row in result.all()
+        }
 
     async def attached_agent_counts(
         self, session: AsyncSession, skill_ids: list[str]

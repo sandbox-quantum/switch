@@ -1631,6 +1631,15 @@ class Skill(TenantScoped, Base):
             "slug",
             name="uq_user_skills_tenant_owner_slug",
         ),
+        Index("ix_user_skills_tenant_read_visibility", "tenant_id", "read_visibility"),
+        CheckConstraint(
+            "read_visibility IN ('private', 'public')",
+            name="ck_user_skills_read_visibility",
+        ),
+        CheckConstraint(
+            "kept_reason IS NULL OR kept_reason IN ('unshared', 'deleted', 'owner_left')",
+            name="ck_user_skills_kept_reason",
+        ),
     )
 
     id: Mapped[str] = mapped_column(Text, primary_key=True, default=_uuid)
@@ -1638,6 +1647,27 @@ class Skill(TenantScoped, Base):
     title: Mapped[str] = mapped_column(Text, nullable=False)
     description: Mapped[str] = mapped_column(Text, nullable=False, server_default="")
     owner_id: Mapped[str] = mapped_column(Text, ForeignKey("users.id"), nullable=False)
+    # `private` (the owner alone) or `public` (everyone in the workspace may
+    # read it and attach it to their agents). Only the owner ever writes.
+    read_visibility: Mapped[str] = mapped_column(
+        Text, nullable=False, server_default="private"
+    )
+    # A kept copy: the private row a person is given when the owner of a shared
+    # skill their agents use stops sharing it, deletes it or leaves. It exists
+    # only while an agent uses it and is never edited. `kept_from_skill_id` is
+    # set on every kept copy and has no foreign key: the source may be gone.
+    kept_from_skill_id: Mapped[str | None] = mapped_column(Text, nullable=True)
+    kept_from_owner_id: Mapped[str | None] = mapped_column(
+        Text,
+        ForeignKey(
+            "users.id", name="fk_user_skills_kept_from_owner", ondelete="SET NULL"
+        ),
+        nullable=True,
+    )
+    kept_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    kept_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
     source_kind: Mapped[str | None] = mapped_column(Text, nullable=True)
     imported_content_sha256: Mapped[str | None] = mapped_column(Text, nullable=True)
     imported_at: Mapped[datetime | None] = mapped_column(
@@ -1652,6 +1682,15 @@ class Skill(TenantScoped, Base):
         onupdate=func.now(),
         nullable=False,
     )
+
+    @property
+    def write_visibility(self) -> str:
+        """Nobody but the owner ever edits a skill, shared or not."""
+        return "private"
+
+    @property
+    def is_kept_copy(self) -> bool:
+        return self.kept_from_skill_id is not None
 
 
 class SkillBlob(Base):

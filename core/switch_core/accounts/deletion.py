@@ -183,6 +183,9 @@ USER_REFERENCES: dict[tuple[str, str], Handling] = {
     ("agents", "owner_id"): "deleted",
     ("skills", "created_by"): "cleared",
     ("user_skills", "owner_id"): "deleted",
+    # A copy somebody else kept of this person's shared skill stays theirs; the
+    # pointer back to the original owner goes with the account.
+    ("user_skills", "kept_from_owner_id"): "database clears",
     ("rooms", "created_by"): "cleared",
     ("rooms", "owner_id"): "cleared",
     ("rooms", "frozen_by"): "database clears",

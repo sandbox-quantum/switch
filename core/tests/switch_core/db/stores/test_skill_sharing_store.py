@@ -1,0 +1,266 @@
+"""Shared skills and the copies other people keep, against real Postgres.
+
+A person's agent uses someone else's shared skill by reference. When the owner
+stops sharing or deletes it, that person keeps a copy whose files name the same
+stored content, so their agent goes on running exactly what it ran before.
+"""
+
+from __future__ import annotations
+
+import hashlib
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from switch_core.db.models import Agent, Skill, SkillBlob, User
+from switch_core.db.stores.skill_store import SkillBundle, SkillStore
+from tests.switch_core.gateway.agent_route_harness import add_agent, add_user
+
+_STORE = SkillStore()
+
+_TEXT_V1 = "# Postmortem\n\nWrite down what happened.\n"
+_SCRIPT_V1 = "#!/bin/sh\necho v1\n"
+_TEXT_V2 = "# Postmortem\n\nBlame nobody.\n"
+_SCRIPT_V2 = "#!/bin/sh\necho v2\n"
+
+
+def _sha(text: str) -> str:
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+async def _people(session: AsyncSession) -> tuple[User, User, Agent, Agent]:
+    ada = await add_user(session, name="ada")
+    grace = await add_user(session, name="grace")
+    ada_bot = await add_agent(session, name="ada-bot", owner_id=ada.id)
+    grace_bot = await add_agent(session, name="grace-bot", owner_id=grace.id)
+    return ada, grace, ada_bot, grace_bot
+
+
+async def _shared_skill(
+    session: AsyncSession, owner: User, *agents: Agent, slug: str = "postmortem"
+) -> Skill:
+    bundle = await _STORE.create_with_files(
+        session,
+        Skill(owner_id=owner.id, slug=slug, title="Postmortem"),
+        content=_TEXT_V1,
+        files={"scripts/collect.sh": _SCRIPT_V1},
+    )
+    await _STORE.set_read_visibility(session, bundle.skill, "public")
+    for agent in agents:
+        await _STORE.attach_to_agent(session, agent.id, bundle.skill.id)
+    return bundle.skill
+
+
+async def _unshare(session: AsyncSession, skill_id: str) -> list[str]:
+    skill = await _STORE.get(session, skill_id, for_update=True)
+    assert skill is not None
+    kept = await _STORE.keep_copies_for_others(session, skill, "unshared")
+    await _STORE.set_read_visibility(session, skill, "private")
+    return kept.restart_agent_ids
+
+
+async def _delivered(session: AsyncSession, agent: Agent) -> list[SkillBundle]:
+    return (await _STORE.list_bundles_for_agents(session, [agent.id])).get(agent.id, [])
+
+
+async def _stored_blobs(session: AsyncSession) -> set[str]:
+    return set((await session.execute(select(SkillBlob.content_sha256))).scalars())
+
+
+async def test_unsharing_pins_the_version_other_people_use(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    async with session_factory() as session:
+        ada, grace, ada_bot, grace_bot = await _people(session)
+        created = await _STORE.create_with_files(
+            session,
+            Skill(owner_id=ada.id, slug="postmortem", title="Postmortem"),
+            content=_TEXT_V1,
+            files={"scripts/collect.sh": _SCRIPT_V1},
+        )
+        skill = created.skill
+        await session.commit()
+        written_at = skill.updated_at
+
+        # Sharing is not an edit: "updated" keeps meaning the content changed.
+        await _STORE.set_read_visibility(session, skill, "public")
+        await session.commit()
+        assert skill.read_visibility == "public"
+        assert skill.updated_at == written_at
+
+        await _STORE.attach_to_agent(session, ada_bot.id, skill.id)
+        await _STORE.attach_to_agent(session, grace_bot.id, skill.id)
+        assert [s.id for s in await _STORE.list_readable(session, grace.id)] == [
+            skill.id
+        ]
+
+        # The owner is told how widely it is used, never by whom.
+        usage = (await _STORE.usage_counts(session, [skill.id], ada.id))[skill.id]
+        assert (usage.own_agents, usage.others_agents, usage.others_people) == (1, 1, 1)
+        own = await _STORE.list_skill_agents_of_owner(session, skill.id, ada.id)
+        assert [a.id for a in own] == [ada_bot.id]
+
+        # Nothing Grace's agent runs changes, so it is not restarted.
+        assert await _unshare(session, skill.id) == []
+        await session.commit()
+        assert skill.read_visibility == "private"
+        assert skill.updated_at == written_at
+
+        [kept] = await _delivered(session, grace_bot)
+        assert kept.skill.id != skill.id
+        assert kept.skill.owner_id == grace.id
+        assert kept.skill.read_visibility == "private"
+        assert kept.skill.kept_from_skill_id == skill.id
+        assert kept.skill.kept_from_owner_id == ada.id
+        assert kept.skill.kept_reason == "unshared"
+        assert kept.skill.kept_at is not None
+        assert kept.skill.updated_at == written_at
+        assert (kept.skill.slug, kept.content) == ("postmortem", _TEXT_V1)
+        assert kept.files == {"scripts/collect.sh": _SCRIPT_V1}
+        # A kept copy is reached from the agent, never from the Library.
+        assert await _STORE.list_readable(session, grace.id) == []
+        assert await _STORE.list_readable(session, grace.id, include_shared=False) == []
+
+        # The owner's later edits reach the owner's agents only.
+        await _STORE.update_fields(
+            session,
+            skill.id,
+            content=_TEXT_V2,
+            files={"scripts/collect.sh": _SCRIPT_V2},
+        )
+        await session.commit()
+        [mine] = await _delivered(session, ada_bot)
+        assert (mine.content, mine.files) == (
+            _TEXT_V2,
+            {"scripts/collect.sh": _SCRIPT_V2},
+        )
+        [still] = await _delivered(session, grace_bot)
+        assert (still.content, still.files) == (
+            _TEXT_V1,
+            {"scripts/collect.sh": _SCRIPT_V1},
+        )
+
+        # Deleting the skill takes nothing from the copy either.
+        assert await _STORE.delete(session, skill.id) == [ada_bot.id]
+        await session.commit()
+        assert await _delivered(session, ada_bot) == []
+        [after_delete] = await _delivered(session, grace_bot)
+        assert after_delete.content == _TEXT_V1
+        assert await _stored_blobs(session) == {_sha(_TEXT_V1), _sha(_SCRIPT_V1)}
+
+        # Duplicating gives Grace an ordinary skill of her own; the agent
+        # stays on the kept copy.
+        source = await _STORE.get(session, kept.skill.id, for_update=True)
+        assert source is not None
+        renamed = "---\nname: postmortem-2\n---\n\n" + _TEXT_V1
+        copy = await _STORE.duplicate(
+            session, source, owner_id=grace.id, slug="postmortem-2", content=renamed
+        )
+        await session.commit()
+        assert copy.skill.kept_from_skill_id is None
+        assert (copy.content, copy.files) == (renamed, kept.files)
+        assert [s.id for s in await _STORE.list_readable(session, grace.id)] == [
+            copy.skill.id
+        ]
+        assert [b.skill.id for b in await _delivered(session, grace_bot)] == [
+            kept.skill.id
+        ]
+
+
+async def test_deleting_a_shared_skill_leaves_other_people_a_copy_until_they_detach(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    async with session_factory() as session:
+        ada, grace, ada_bot, grace_bot = await _people(session)
+        skill = await _shared_skill(session, ada, ada_bot, grace_bot)
+        await session.commit()
+
+        assert await _STORE.delete(session, skill.id) == [ada_bot.id]
+        await session.commit()
+
+        assert await _STORE.get(session, skill.id) is None
+        assert await _delivered(session, ada_bot) == []
+        [kept] = await _delivered(session, grace_bot)
+        assert kept.skill.kept_reason == "deleted"
+        assert kept.skill.owner_id == grace.id
+        assert (kept.content, kept.files) == (
+            _TEXT_V1,
+            {"scripts/collect.sh": _SCRIPT_V1},
+        )
+
+        # A copy in use is not cleaned up.
+        assert await _STORE.delete_unused_kept_copies(session) == []
+
+        # Detaching is final: the copy and the content only it named are gone.
+        await _STORE.detach_from_agent(session, grace_bot.id, kept.skill.id)
+        assert await _STORE.delete_unused_kept_copies(session, [kept.skill.id]) == [
+            kept.skill.id
+        ]
+        await session.commit()
+        assert await _STORE.get(session, kept.skill.id) is None
+        assert await _stored_blobs(session) == set()
+
+
+async def test_a_kept_copy_takes_a_free_short_name_when_its_holder_has_one_already(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    async with session_factory() as session:
+        ada, grace, _ada_bot, grace_bot = await _people(session)
+        other_bot = await add_agent(session, name="grace-other", owner_id=grace.id)
+        own = await _STORE.create_with_files(
+            session,
+            Skill(owner_id=grace.id, slug="postmortem", title="Grace's own"),
+            content="# Mine\n",
+        )
+        await _STORE.attach_to_agent(session, other_bot.id, own.skill.id)
+        skill = await _shared_skill(session, ada, grace_bot)
+        await session.commit()
+
+        # The delivered name changes on that agent, so it has to restart.
+        assert await _unshare(session, skill.id) == [grace_bot.id]
+        await session.commit()
+
+        [kept] = await _delivered(session, grace_bot)
+        assert (kept.skill.slug, kept.content) == ("postmortem-2", _TEXT_V1)
+        [untouched] = await _delivered(session, other_bot)
+        assert untouched.skill.id == own.skill.id
+
+
+async def test_unsharing_again_reuses_an_identical_kept_copy(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    async with session_factory() as session:
+        ada, grace, _ada_bot, grace_bot = await _people(session)
+        second_bot = await add_agent(session, name="grace-second", owner_id=grace.id)
+        skill = await _shared_skill(session, ada, grace_bot)
+        await session.commit()
+        assert await _unshare(session, skill.id) == []
+        await session.commit()
+        [first] = await _delivered(session, grace_bot)
+
+        # Shared again: the kept copy stays kept, and Grace attaches the live
+        # skill to another agent.
+        await _STORE.set_read_visibility(session, skill, "public")
+        await _STORE.attach_to_agent(session, second_bot.id, skill.id)
+        await session.commit()
+        assert [b.skill.id for b in await _delivered(session, grace_bot)] == [
+            first.skill.id
+        ]
+
+        assert await _unshare(session, skill.id) == []
+        await session.commit()
+        [second] = await _delivered(session, second_bot)
+        assert second.skill.id == first.skill.id
+
+        # After an edit the next copy is a different version, under a name of
+        # its own, and the agent it lands on restarts.
+        third_bot = await add_agent(session, name="grace-third", owner_id=grace.id)
+        await _STORE.set_read_visibility(session, skill, "public")
+        await _STORE.update_fields(session, skill.id, content=_TEXT_V2)
+        await _STORE.attach_to_agent(session, third_bot.id, skill.id)
+        await session.commit()
+        assert await _unshare(session, skill.id) == [third_bot.id]
+        await session.commit()
+        [third] = await _delivered(session, third_bot)
+        assert (third.skill.slug, third.content) == ("postmortem-2", _TEXT_V2)
+        assert [b.content for b in await _delivered(session, grace_bot)] == [_TEXT_V1]
