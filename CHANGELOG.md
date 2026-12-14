@@ -164,7 +164,10 @@ version of their own to them without also giving them a release of their own.
   added to a channel with no agents, its welcome now has Invite buttons for
   up to three agents. These are agents the person who added Switch could
   invite themselves: their own first, then agents open to anyone, most
-  recently active first. The notice that a tagged agent isn't in the room has
+  recently used first, by the agent's last message or session turn. An agent
+  nobody has used or made in the last 30 days isn't suggested, nor is a
+  managed agent that can't answer (stopped, or on a machine that was removed).
+  The notice that a tagged agent isn't in the room has
   an Invite button for that agent. Pressing one works like typing
   `!invite-agent`: the same check on who may invite, refused in a frozen or
   archived room, and the room is told who added the agent. The button is then

@@ -20,22 +20,31 @@ answers what it was asked rather than waiting to be asked again. After a press
 the notice is drawn again from who is in the room now (`invite_notice_text`),
 so what it shows never depends on which process drew it last.
 
-The welcome's suggestions start simple: the agents whoever added Switch could
-invite themselves, their own first, each most recently active first.
+The welcome's suggestions are the agents whoever added Switch could invite
+themselves and could use now: their own first, each most recently used first,
+and none that nobody has used for a month (`suggested_invites`).
 """
 
 from __future__ import annotations
 
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import datetime
-from typing import TYPE_CHECKING
+from datetime import UTC, datetime, timedelta
+from typing import TYPE_CHECKING, cast
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 
 from switch_core.addressing import can_address, parse_policy
 from switch_core.agent_display_name import defuse_label_markup
-from switch_core.db.models import Agent, AgentSession
+from switch_core.clients.admin_messages import AUTO_REPLY_FLAG, SAID_FOR_AGENT_FLAG
+from switch_core.db.models import (
+    Agent,
+    AgentDefinition,
+    AgentSessionActivityItem,
+    Client,
+    Message,
+)
+from switch_core.db.stores.session_activity_store import TURN_ITEM_ID
 from switch_core.ui_spec import (
     UI_POSITION_PREFIX,
     UISpec,
@@ -52,6 +61,10 @@ INVITE_OFFERS_KEY = "com.switch.invite_offers"
 
 # How many agents the welcome suggests. A row of buttons, not a directory.
 MAX_SUGGESTED_INVITES = 3
+
+# An agent the welcome suggests was used this recently, or made this recently:
+# a button for an agent nobody has used in months is not one anyone presses.
+RECENTLY_USED = timedelta(days=30)
 
 # How many absent agents one notice offers to invite. A message tagging more
 # than this many absent agents is rare, and the notice still names them all.
@@ -223,27 +236,43 @@ async def suggested_invites(
     a message from their chat account is (`AddressingResolver.permitted`):
     `sender_id` is the account's `ExternalUser` id, and `claimant_ids` the
     Switch users who linked it. Agents those users own come first, then the
-    rest, each most recently active first. With nobody known (`sender_id`
-    None) it is the agents open to anyone. Subagents and suspended agents are
-    never suggested.
+    rest, each most recently used first (`_last_used`), an agent never used
+    by when it was made. One neither used nor made within `RECENTLY_USED` is
+    not suggested. With nobody known (`sender_id` None) it is the agents open
+    to anyone.
+
+    Never suggested: subagents, suspended agents, and a managed agent that
+    cannot answer, stopped by its owner or placed on no machine (its machine
+    was removed).
 
     `session` is bound to the room's tenant.
     """
-    last_seen = (
-        select(AgentSession.agent_id, func.max(AgentSession.last_seen_at).label("seen"))
-        .group_by(AgentSession.agent_id)
-        .subquery()
+    since = datetime.now(UTC) - RECENTLY_USED
+    cannot_answer = (
+        select(AgentDefinition.id)
+        .where(
+            AgentDefinition.agent_id == Agent.id,
+            or_(
+                AgentDefinition.desired_state == "stopped",
+                AgentDefinition.controller_id.is_(None),
+            ),
+        )
+        .exists()
     )
     rows = (
         await session.execute(
-            select(Agent, last_seen.c.seen)
-            .outerjoin(last_seen, last_seen.c.agent_id == Agent.id)
-            .where(Agent.parent_agent_id.is_(None), Agent.suspended_at.is_(None))
+            select(Agent, Client.transport_user_id)
+            .join(Client, Client.id == Agent.client_id)
+            .where(
+                Agent.parent_agent_id.is_(None),
+                Agent.suspended_at.is_(None),
+                ~cannot_answer,
+            )
         )
     ).all()
-    candidates: list[tuple[Agent, datetime | None]] = [
-        (agent, seen)
-        for agent, seen in rows
+    candidates: dict[str, tuple[Agent, str]] = {
+        agent.id: (agent, transport_user_id)
+        for agent, transport_user_id in rows
         if parse_policy(agent.addressing_policy).is_open()
         or (
             sender_id is not None
@@ -258,15 +287,70 @@ async def suggested_invites(
                 owner_user_id=agent.owner_id,
             )
         )
-    ]
+    }
+    used = await _last_used(session, candidates, since)
+    recent: list[tuple[Agent, datetime]] = []
+    for agent_id, (agent, _) in candidates.items():
+        last = used.get(agent_id, cast(datetime, agent.created_at))
+        if last >= since:
+            recent.append((agent, last))
 
-    def order(candidate: tuple[Agent, datetime | None]) -> tuple[bool, float, str]:
-        agent, seen = candidate
+    def order(candidate: tuple[Agent, datetime]) -> tuple[bool, float, str]:
+        agent, last = candidate
         own = agent.owner_id is not None and agent.owner_id in claimant_ids
-        return (not own, -seen.timestamp() if seen is not None else 0.0, agent.name)
+        return (not own, -last.timestamp(), agent.name)
 
-    candidates.sort(key=order)
+    recent.sort(key=order)
     return [
-        offer_for(agent, message_id=None)
-        for agent, _ in candidates[:MAX_SUGGESTED_INVITES]
+        offer_for(agent, message_id=None) for agent, _ in recent[:MAX_SUGGESTED_INVITES]
     ]
+
+
+async def _last_used(
+    session: AsyncSession,
+    agents: Mapping[str, tuple[Agent, str]],
+    since: datetime,
+) -> dict[str, datetime]:
+    """When each of `agents` (by id, with its transport user id) was last used
+    since `since`, for those that were: the later of the last message it
+    posted in any room and the last turn its sessions ran. A turn counts
+    because one asked in Switch Console's session view answers there, never
+    in a room.
+
+    Not what Switch said in the agent's name (its greeting, a command's
+    answer, the notice that it is offline): an agent that only ever had
+    those said for it was never used. Turns are kept a week
+    (`ACTIVITY_RETENTION`), so further back the messages alone decide."""
+    if not agents:
+        return {}
+    agent_by_sender = {sender: agent.id for agent, sender in agents.values()}
+    posted = await session.execute(
+        select(Message.sender_id, func.max(Message.sent_at))
+        .where(
+            Message.sender_id.in_(list(agent_by_sender)),
+            Message.sent_at >= since,
+            Message.event_type == "m.room.message",
+            ~Message.content.has_key(SAID_FOR_AGENT_FLAG),
+            ~Message.content.has_key(AUTO_REPLY_FLAG),
+        )
+        .group_by(Message.sender_id)
+    )
+    worked = await session.execute(
+        select(
+            AgentSessionActivityItem.agent_id,
+            func.max(AgentSessionActivityItem.occurred_at),
+        )
+        .where(
+            AgentSessionActivityItem.agent_id.in_(list(agents)),
+            AgentSessionActivityItem.item_id == TURN_ITEM_ID,
+            AgentSessionActivityItem.occurred_at >= since,
+        )
+        .group_by(AgentSessionActivityItem.agent_id)
+    )
+    used: dict[str, datetime] = {}
+    for agent_id, at in [
+        *((agent_by_sender[sender], at) for sender, at in posted.tuples()),
+        *worked.tuples(),
+    ]:
+        used[agent_id] = max(used[agent_id], at) if agent_id in used else at
+    return used
