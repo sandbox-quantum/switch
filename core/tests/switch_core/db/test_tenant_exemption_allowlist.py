@@ -95,6 +95,11 @@ _ALLOWED_MODULES = {
     # enumerate, then bind each tenant and work under its own policy, the same
     # shape as session-activity upkeep.
     "switch_core.retention.service",
+    # The link sweep finds links that expired with no bridge, in every
+    # workspace, so the accounts they linked on the server's daemon can be
+    # removed: enumerate, then read each workspace's flows under its own
+    # policy, the same shape as data retention above.
+    "switch_core.db.stores.messaging_link_flow_store",
     # The erasure loop works every tenant's queue of person erasures:
     # enumerate, then bind each tenant and work under its own policy, the
     # same shape as session-activity upkeep.
