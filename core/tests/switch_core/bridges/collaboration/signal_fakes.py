@@ -17,6 +17,9 @@ What it models, from signal-cli 0.14.11:
 - Linking: `startLink`, `finishLink` ("User already exists" for an account
   it already has), and `deleteLocalAccountData`, which refuses without
   `ignoreRegistered`.
+
+`served_over_http` puts the same fake behind a real HTTP server on a loopback
+port, for tests that reach it the way Switch reaches signal-cli.
 """
 
 from __future__ import annotations
@@ -27,11 +30,13 @@ import itertools
 import json
 import time
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
+from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass, field
 from typing import Any
 
 import httpx
+import uvicorn
 
 from switch_core.bridges.collaboration.signal.daemon import (
     SignalDaemon,
@@ -96,6 +101,9 @@ class FakeSignalCli:
         self.accounts: dict[str, FakeAccount] = {}
         #: Every JSON-RPC call, as (method, params as sent).
         self.calls: list[tuple[str, dict[str, Any]]] = []
+        #: Every call answered with a result, as (method, params as sent,
+        #: result): what a send's timestamp was, as the phone would see it.
+        self.results: list[tuple[str, dict[str, Any], Any]] = []
         #: Every event-stream request.
         self.stream_requests: list[httpx.Request] = []
         #: What `finishLink` links next; None makes it time out (-3).
@@ -146,6 +154,12 @@ class FakeSignalCli:
     def sent(self, method: str = "send") -> list[dict[str, Any]]:
         return [params for name, params in self.calls if name == method]
 
+    def answered(self, method: str) -> list[tuple[dict[str, Any], Any]]:
+        """Each call of `method` that got a result, with that result."""
+        return [
+            (params, result) for name, params, result in self.results if name == method
+        ]
+
     def connected(self, aci: str) -> bool:
         return bool(self._streams.get(aci))
 
@@ -167,6 +181,17 @@ class FakeSignalCli:
         """An event as signal-cli writes it, `account` and all, on `aci`'s
         stream."""
         self._push(aci, payload)
+
+    def deliver_in_flight(self, aci: str, envelope: dict[str, Any]) -> None:
+        """A message signal-cli wrote to `aci`'s open stream as the connection
+        died: in its buffer under an id, and never read by the client."""
+        account = self.accounts[aci]
+        if not self.connected(aci):
+            raise AssertionError(f"No stream is open for {aci} to lose it on")
+        event_id = f"{self._run}-{next(self._seq)}"
+        self._buffer.append(
+            (event_id, aci, {"account": account.number or aci, "envelope": envelope})
+        )
 
     async def drop_streams(self) -> None:
         for queues in list(self._streams.values()):
@@ -343,9 +368,13 @@ class FakeSignalCli:
         method = body["method"]
         params = dict(body.get("params") or {})
         self.calls.append((method, dict(params)))
+        sent = dict(params)
         answers = self._answers.get(method)
         if answers:
-            return _reply(body["id"], answers.pop(0))
+            outcome = answers.pop(0)
+            if "result" in outcome:
+                self.results.append((method, sent, outcome["result"]))
+            return _reply(body["id"], outcome)
         try:
             result = self._run_method(method, params)
         except _RpcError as error:
@@ -353,6 +382,7 @@ class FakeSignalCli:
                 body["id"],
                 {"error": {"code": error.code, "message": error.message, "data": None}},
             )
+        self.results.append((method, sent, result))
         return _reply(body["id"], {"result": result})
 
     def _run_method(self, method: str, params: dict[str, Any]) -> Any:
@@ -477,3 +507,116 @@ def _reply(request_id: Any, outcome: dict[str, Any]) -> httpx.Response:
 
 def _sse(event_id: str, payload: dict[str, Any]) -> bytes:
     return f"id:{event_id}\nevent:receive\ndata:{json.dumps(payload)}\n\n".encode()
+
+
+# ── Over real HTTP ──────────────────────────────────────────────────────────
+
+
+class _Server(uvicorn.Server):
+    """uvicorn without its signal handlers, which belong to the test run."""
+
+    @contextmanager
+    def capture_signals(self) -> Iterator[None]:
+        yield
+
+
+Receive = Callable[[], Awaitable[dict[str, Any]]]
+Send = Callable[[dict[str, Any]], Awaitable[None]]
+
+
+class _Asgi:
+    """The fake as an ASGI app: each request handed to it as httpx would
+    have sent it, and its answer written back, an event stream until either
+    end closes it."""
+
+    def __init__(self, fake: FakeSignalCli) -> None:
+        self._fake = fake
+
+    async def __call__(
+        self, scope: dict[str, Any], receive: Receive, send: Send
+    ) -> None:
+        if scope["type"] != "http":
+            raise RuntimeError(f"The fake signal-cli serves HTTP, not {scope['type']}")
+        body = b""
+        more = True
+        while more:
+            message = await receive()
+            body += message.get("body", b"")
+            more = message.get("more_body", False)
+        headers = [
+            (name.decode("latin-1"), value.decode("latin-1"))
+            for name, value in scope["headers"]
+        ]
+        host = dict(headers).get("host", "localhost")
+        query = scope["query_string"].decode("latin-1")
+        url = f"http://{host}{scope['path']}" + (f"?{query}" if query else "")
+        response = await self._fake._handle(
+            httpx.Request(scope["method"], url, headers=headers, content=body)
+        )
+        await send(
+            {
+                "type": "http.response.start",
+                "status": response.status_code,
+                "headers": [
+                    (name.encode("latin-1"), value.encode("latin-1"))
+                    for name, value in response.headers.multi_items()
+                ],
+            }
+        )
+        if isinstance(response.stream, _SseStream):
+            await _stream(response.stream, receive, send)
+            return
+        await send({"type": "http.response.body", "body": response.content})
+
+
+async def _stream(stream: _SseStream, receive: Receive, send: Send) -> None:
+    """Write `stream` until it ends or the client goes away; either way the
+    fake learns the stream is closed, as signal-cli does."""
+
+    async def pump() -> None:
+        async for chunk in stream:
+            await send({"type": "http.response.body", "body": chunk, "more_body": True})
+        await send({"type": "http.response.body", "body": b"", "more_body": False})
+
+    async def gone() -> None:
+        while (await receive())["type"] != "http.disconnect":
+            pass
+
+    tasks = [asyncio.create_task(pump()), asyncio.create_task(gone())]
+    try:
+        await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        await stream.aclose()
+
+
+@asynccontextmanager
+async def served_over_http(fake: FakeSignalCli) -> AsyncIterator[str]:
+    """`fake` behind a real HTTP server on a loopback port; yields its
+    address. Its event streams are ended before the server stops."""
+    server = _Server(
+        uvicorn.Config(
+            _Asgi(fake),
+            host="127.0.0.1",
+            port=0,
+            lifespan="off",
+            log_level="warning",
+            access_log=False,
+            timeout_graceful_shutdown=2,
+        )
+    )
+    serving = asyncio.create_task(server.serve())
+    while not server.started:
+        if serving.done():
+            await serving
+            raise RuntimeError("The fake signal-cli's server stopped as it started")
+        await asyncio.sleep(0.01)
+    port = server.servers[0].sockets[0].getsockname()[1]
+    try:
+        yield f"http://127.0.0.1:{port}"
+    finally:
+        await fake.drop_streams()
+        server.should_exit = True
+        await serving
