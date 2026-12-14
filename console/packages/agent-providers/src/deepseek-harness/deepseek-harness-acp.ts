@@ -1,13 +1,14 @@
-import { createHash, randomUUID } from 'node:crypto';
-import { chmod, mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { chmod, mkdir, readdir, readFile, rm, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseDocument, stringify } from 'yaml';
 import { createAcpAdapter, type AcpAdapter } from '../acp/acp-adapter';
 import type { AcpAdapterOptions, AcpLaunch, AcpLaunchInput, AcpProviderHooks } from '../acp/hooks';
 import type { AcpToolCall } from '../acp/protocol';
 import type { ItemType } from '../events';
+import { writeFileReplacing } from '../host/replace-file';
 import { execProvider } from '../provider-process';
 import {
   commandOutputs,
@@ -499,12 +500,6 @@ async function privateDirectory(directory: string): Promise<void> {
     );
 }
 
-async function writeAtomically(path: string, text: string): Promise<void> {
-  const temporary = `${path}.${randomUUID()}`;
-  await writeFile(temporary, text, { mode: 0o600, flag: 'wx' });
-  await rename(temporary, path);
-}
-
 /**
  * A patch overlay in Switch's state directory, named by what it holds, so
  * sessions launched together with different ones never replace each other's.
@@ -515,7 +510,7 @@ async function statePatch(directory: string, kind: string, text: string): Promis
     directory,
     `${kind}-${createHash('sha256').update(text).digest('hex').slice(0, 12)}.patch.yml`
   );
-  await writeAtomically(path, text);
+  await writeFileReplacing(path, text);
   return path;
 }
 
@@ -541,7 +536,7 @@ export async function dshPatches(env: Record<string, string>, gated: boolean): P
     .digest('hex')
     .slice(0, 12);
   const settings = join(directory, `settings-${version}.patch.yml`);
-  await writeAtomically(settings, DSH_SETTINGS_PATCH);
+  await writeFileReplacing(settings, DSH_SETTINGS_PATCH);
   const patches = [settings];
   const route = parseDshLoginRoute(env[DSH_LOGIN_ROUTE]);
   if (route === 'invalid')
@@ -552,8 +547,8 @@ export async function dshPatches(env: Record<string, string>, gated: boolean): P
   if (gated) {
     const plugin = join(directory, `ask-gate-${version}.mjs`);
     const patch = join(directory, `ask-gate-${version}.patch.yml`);
-    await writeAtomically(plugin, DSH_ASK_GATE);
-    await writeAtomically(
+    await writeFileReplacing(plugin, DSH_ASK_GATE);
+    await writeFileReplacing(
       patch,
       [
         '- insert:',
@@ -579,12 +574,13 @@ export async function dshPatches(env: Record<string, string>, gated: boolean): P
  * A `--patch` overlay adding the session's Switch skills folder to the roots
  * dsh's filesystem skills provider scans (`customSkillDirs` on its
  * `skill-filesystem` row: after the project's, before the person's own).
- * Written beside the folder, in the session's own state, so nothing is kept
- * per session in dsh's or the person's folders. Returns its path.
+ * Written inside the folder (dsh looks there only for folders holding a
+ * SKILL.md), so session cleanup removes it with the skills and nothing is
+ * kept per session in dsh's or the person's folders. Returns its path.
  */
 export async function dshSkillsPatch(skillsDir: string): Promise<string> {
-  const path = join(dirname(skillsDir), 'dsh-skills.patch.yml');
-  await writeAtomically(
+  const path = join(skillsDir, '.dsh-skills.patch.yml');
+  await writeFileReplacing(
     path,
     stringify([{ id: 'skill-filesystem', config: { customSkillDirs: [skillsDir] } }])
   );

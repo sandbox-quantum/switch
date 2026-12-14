@@ -473,7 +473,7 @@ it('adds the session skills folder to a copy of the machine’s system defaults,
     // None on the machine: a copy with only the skills folder.
     const missing = await launch(env);
     expect(missing.env.QWEN_CODE_SYSTEM_DEFAULTS_PATH).toBe(
-      join(root, 'provider-home', 'qwen-system-defaults.json')
+      join(skillsDir, '.qwen-system-defaults.json')
     );
     expect(await qwenSkillsUsable(env)).toBe(true);
 

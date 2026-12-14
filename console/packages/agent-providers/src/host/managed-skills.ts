@@ -1,8 +1,9 @@
 import { createHash } from 'node:crypto';
-import { chmod, lstat, mkdir, readdir, realpath, rm, writeFile } from 'node:fs/promises';
+import { chmod, lstat, mkdir, readdir, realpath, rm } from 'node:fs/promises';
 import { dirname, isAbsolute, join, posix } from 'node:path';
 import { z } from 'zod';
 import { dirMode, fileMode } from './host-permissions';
+import { writeFileReplacing } from './replace-file';
 
 export const SKILL_NAME_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 export const RESERVED_SKILL_NAMES = new Set(['switch']);
@@ -89,14 +90,14 @@ export function isSafeSkillFilePath(relPath: string): boolean {
 /** Write one skill (`SKILL.md` plus any validated companion files) into `dir`. */
 export async function writeSkillBundle(dir: string, skill: ManagedSkill): Promise<void> {
   await mkdir(dir, { recursive: true });
-  await writeFile(join(dir, 'SKILL.md'), skill.content, 'utf8');
+  await writeFileReplacing(join(dir, 'SKILL.md'), skill.content, fileMode(0o644));
   if (!skill.files) return;
   for (const [relPath, content] of Object.entries(skill.files)) {
     if (!isSafeSkillFilePath(relPath)) continue;
     const normalized = posix.normalize(relPath);
     const target = join(dir, ...normalized.split('/'));
     await mkdir(dirname(target), { recursive: true });
-    await writeFile(target, content, 'utf8');
+    await writeFileReplacing(target, content, fileMode(0o644));
     if (process.platform !== 'win32' && isExecutableSkillFile(normalized)) {
       await chmod(target, fileMode(0o700));
     }
@@ -202,7 +203,7 @@ export async function prepareClaudeSkillsPlugin(
   }
   const pluginDir = await realDirectoryUnder(root, parts);
   const manifestDir = await realDirectoryUnder(root, [...parts, '.claude-plugin']);
-  await writeFile(
+  await writeFileReplacing(
     join(manifestDir, 'plugin.json'),
     JSON.stringify(
       {
@@ -212,7 +213,7 @@ export async function prepareClaudeSkillsPlugin(
       null,
       2
     ),
-    'utf8'
+    fileMode(0o644)
   );
   await syncSkillsDir(await realDirectoryUnder(root, [...parts, 'skills']), filtered);
   return pluginDir;

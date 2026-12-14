@@ -1,6 +1,7 @@
-import { readFile, writeFile } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { parse, type ParseError } from 'jsonc-parser/lib/esm/main.js';
+import { writeFileReplacing } from '../host/replace-file';
 
 /**
  * The machine's system-defaults settings file, as Qwen Code 0.29 finds it
@@ -63,7 +64,7 @@ export async function qwenSkillsUsable(env: Record<string, string>): Promise<boo
  * it scans for skills (Agent Skills, one level deep), merging the lists of
  * every settings scope. Its lowest scope is the system-defaults file, which
  * QWEN_CODE_SYSTEM_DEFAULTS_PATH can name: this writes a copy of the
- * machine's own (if it has one) with `skillsDir` added, beside `skillsDir` in
+ * machine's own (if it has one) with `skillsDir` added, inside `skillsDir` in
  * the session's own state, and returns the variable to set. Null when the
  * machine's defaults cannot be read (`qwenSkillsUsable`).
  */
@@ -79,14 +80,15 @@ export async function qwenSkillsDefaults(
       ? (defaults.skills as Record<string, unknown>)
       : {};
   const directories = Array.isArray(skills.directories) ? skills.directories : [];
-  const path = join(dirname(skillsDir), 'qwen-system-defaults.json');
-  await writeFile(
+  // Inside the skills folder, so session cleanup removes it with them; Qwen
+  // looks there only for folders holding a SKILL.md.
+  const path = join(skillsDir, '.qwen-system-defaults.json');
+  await writeFileReplacing(
     path,
     JSON.stringify({
       ...defaults,
       skills: { ...skills, directories: [...directories, skillsDir] },
-    }),
-    { mode: 0o600 }
+    })
   );
   return { QWEN_CODE_SYSTEM_DEFAULTS_PATH: path };
 }

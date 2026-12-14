@@ -1,5 +1,5 @@
-import { createHash, randomUUID } from 'node:crypto';
-import { chmod, copyFile, lstat, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { lstat, mkdir, readFile, rm, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { parse, stringify } from 'smol-toml';
@@ -13,7 +13,7 @@ import {
   writeSkillBundle,
 } from '../host/managed-skills';
 import { linkHomeAsset, linkSkills, optionalText } from '../host/provider-home';
-import { replaceFile } from '../host/replace-file';
+import { writeFileReplacing } from '../host/replace-file';
 import type { CodexSandboxMode } from './protocol';
 
 /**
@@ -84,7 +84,7 @@ export async function prepareCodexSessionHome(input: {
   for (const [name, plugin] of Object.entries(plugins ?? {})) {
     if (name.includes('switch-connector')) plugin.enabled = false;
   }
-  await writeFile(join(home, 'config.toml'), stringify(config), { mode: 0o600 });
+  await writeFileReplacing(join(home, 'config.toml'), stringify(config));
   for (const name of ['AGENTS.md', 'rules', 'plugins', 'hooks.json'])
     await linkHomeAsset(join(input.sourceHome, name), join(home, name));
   // Earlier builds wrote the Switch skill here; it now arrives as developer
@@ -146,7 +146,7 @@ async function syncCodexManagedSkills(
     await writeSkillBundle(target, skill);
     installed.push(skill.name);
   }
-  await replacePrivateFile(markerPath, JSON.stringify(installed));
+  await writeFileReplacing(markerPath, JSON.stringify(installed));
 }
 
 export const codexHomeNotAbsolute = (home: string) =>
@@ -183,22 +183,14 @@ async function copyCodexAuthenticationOnce(home: string, sourceHome: string): Pr
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
     try {
-      await copyFile(join(sourceHome, 'auth.json'), join(home, 'auth.json'));
-      await chmod(join(home, 'auth.json'), 0o600);
+      await writeFileReplacing(
+        join(home, 'auth.json'),
+        await readFile(join(sourceHome, 'auth.json'))
+      );
     } catch (cause) {
       if ((cause as NodeJS.ErrnoException).code !== 'ENOENT')
         throw new Error('Could not load the execution-host Codex login.', { cause });
     }
-  }
-}
-
-async function replacePrivateFile(path: string, value: string): Promise<void> {
-  const temporary = `${path}.${randomUUID()}.tmp`;
-  try {
-    await writeFile(temporary, value, { mode: 0o600, flag: 'wx' });
-    await replaceFile(temporary, path);
-  } finally {
-    await rm(temporary, { force: true });
   }
 }
 
@@ -219,6 +211,6 @@ export async function refreshCodexAuthentication(home: string, sourceHome: strin
   });
   if (auth && !auth.isFile()) throw new Error('Codex auth.json must be a regular file.');
   if (!auth || (previous !== null && previous !== fingerprint))
-    await replacePrivateFile(authPath, sourceAuth);
-  await replacePrivateFile(marker, fingerprint);
+    await writeFileReplacing(authPath, sourceAuth);
+  await writeFileReplacing(marker, fingerprint);
 }
