@@ -79,6 +79,10 @@ const CLIENT_VERSION = '0.1.0';
 
 export const CODEX_SIGN_IN_REQUIRED = 'Run codex login on this device to sign in.';
 
+/** A ChatGPT sign-in whose plan offers no Codex model. */
+export const CODEX_PLAN_WITHOUT_CODEX =
+  "This ChatGPT plan can't use Codex: it offers no Codex models. Sign in with a plan that includes Codex, or with an API key.";
+
 /**
  * Signed out with no auth.json on the machine: Codex reads a keyring login as
  * signed out when the keyring refuses it, so that is the likely cause when
@@ -258,13 +262,16 @@ async function configuredModel(codexHome: string | undefined): Promise<string | 
  * account's own default, with why. A model chosen for another kind of sign-in
  * (an API-only model with a ChatGPT plan, say), or a configuration written for
  * another account, names a model this sign-in is refused, and every turn
- * would fail on it.
+ * would fail on it. With no model named at all, the account's default is run
+ * too: Codex's built-in default is not on every plan (a Free plan's catalog
+ * leaves it out). A ChatGPT sign-in whose catalog is empty has no Codex
+ * model at all, and is refused.
  */
 async function usableModelFor(
   client: StdioJsonRpcClient,
-  wanted: { model: string; from: 'agent' | 'configuration' } | null
-): Promise<{ model: string; warning: string } | null> {
-  if (wanted === null) return null;
+  wanted: { model: string; from: 'agent' | 'configuration' } | null,
+  chatgpt: boolean
+): Promise<{ model: string; warning: string | null } | { refused: string } | null> {
   const offered: { model: string; isDefault?: boolean }[] = [];
   let cursor: string | null = null;
   do {
@@ -273,7 +280,12 @@ async function usableModelFor(
     offered.push(...page.data);
     cursor = page.nextCursor;
   } while (cursor);
-  if (offered.length === 0 || offered.some((each) => each.model === wanted.model)) return null;
+  if (offered.length === 0) return chatgpt ? { refused: CODEX_PLAN_WITHOUT_CODEX } : null;
+  if (wanted === null) {
+    const accountDefault = offered.find((each) => each.isDefault);
+    return accountDefault ? { model: accountDefault.model, warning: null } : null;
+  }
+  if (offered.some((each) => each.model === wanted.model)) return null;
   const fallback = offered.find((each) => each.isDefault) ?? offered[0]!;
   const named =
     wanted.from === 'agent'
@@ -520,7 +532,8 @@ export class CodexAdapter implements ProviderAdapter {
         : configuredName
           ? { model: configuredName, from: 'configuration' as const }
           : null;
-      const fallback = await usableModelFor(client, wanted).catch((error: unknown) => {
+      const chatgpt = z.object({ type: z.literal('chatgpt') }).safeParse(account.account).success;
+      const usable = await usableModelFor(client, wanted, chatgpt).catch((error: unknown) => {
         // The session still starts on the model it was given, as it always did.
         this.logger.warn('Could not check the model against this sign-in', {
           sessionId: input.sessionId,
@@ -528,11 +541,15 @@ export class CodexAdapter implements ProviderAdapter {
         });
         return null;
       });
+      if (usable && 'refused' in usable) throw new Error(usable.refused);
+      const fallback = usable;
       if (fallback) {
         state.model = fallback.model;
-        if (wanted?.from === 'agent') state.refusedModel = wanted.model;
-        modelWarning = fallback.warning;
-        state.firstTurnNotice = fallback.warning;
+        if (fallback.warning !== null) {
+          if (wanted?.from === 'agent') state.refusedModel = wanted.model;
+          modelWarning = fallback.warning;
+          state.firstTurnNotice = fallback.warning;
+        }
       }
       if (sandbox !== configured)
         sandboxWarning = `Auto mode runs Codex in the ${sandbox} sandbox instead of the configured ${configured}: unsandboxed, nothing would reach its automatic review.`;

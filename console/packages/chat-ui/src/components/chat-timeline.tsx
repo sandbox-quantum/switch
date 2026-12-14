@@ -40,7 +40,7 @@ import { Button } from '../primitives/button';
 import type { AgentActivity } from '../stores/chat-activity-store';
 import type { ChatTimeline, PendingSend } from '../stores/chat-timeline-store';
 import { ChatMarkdown } from '../ui/chat-markdown';
-import { FailedIcon, WorkLogRow } from '../ui/work-log';
+import { WorkLogRow } from '../ui/work-log';
 import { AgentChangeButtons } from './agent-change-buttons';
 import { BuddyPresetMessage } from './buddy-preset-message';
 import {
@@ -48,7 +48,7 @@ import {
   ChatActivityBlock,
   ChatRequests,
   type RowAgent,
-  turnEndLabel,
+  TurnEndRow,
   turnShown,
 } from './chat-activity-block';
 import { requestAsker } from './chat-approval-card';
@@ -512,17 +512,15 @@ export const ChatTimelineView = observer(function ChatTimelineView({
                 head={head}
                 role="status"
               >
-                <WorkLogRow
-                  icon={<FailedIcon />}
-                  label={turnEndLabel(
+                <TurnEndRow
+                  label={
                     ended.outcome === 'interrupted'
                       ? 'Stopped'
                       : ended.outcome === 'failed'
                         ? 'The turn ended with an error'
-                        : 'Finished without replying',
-                    ended.reason
-                  )}
-                  title={ended.reason ?? undefined}
+                        : 'Finished without replying'
+                  }
+                  reason={ended.reason}
                   tone={ended.outcome === 'completed' ? 'passive' : 'failed'}
                 />
               </AgentRow>

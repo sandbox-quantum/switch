@@ -25,6 +25,7 @@ import {
   ThinkingIcon,
   ToolKindIcon,
   WorkLogDetails,
+  WorkLogPre,
   WorkLogRow,
 } from '../ui/work-log';
 import { ChatApprovalCard, type RequestAsker } from './chat-approval-card';
@@ -103,6 +104,67 @@ export function turnEndLabel(label: string, reason: string | null): ReactNode {
       {label}
       <span className="text-foreground-passive"> — {reason}</span>
     </>
+  );
+}
+
+/**
+ * The host's reason for a failed turn, split where it puts the details
+ * (the provider's own words, the raw error) under its first paragraph.
+ */
+export function splitEndReason(reason: string): { headline: string; details: string | null } {
+  const at = reason.indexOf('\n\n');
+  if (at < 0) return { headline: reason, details: null };
+  const details = reason.slice(at + 2).trim();
+  return { headline: reason.slice(0, at).trim(), details: details || null };
+}
+
+/**
+ * How a turn ended, one line, opening to the host's whole reason: the
+ * headline in full, then the provider's words and the raw error as they came,
+ * with a button to copy it all.
+ */
+export function TurnEndRow({
+  label,
+  reason,
+  tone,
+}: {
+  label: string;
+  reason: string | null;
+  tone: 'failed' | 'passive';
+}) {
+  const [open, setOpen] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const split = reason ? splitEndReason(reason) : null;
+  return (
+    <WorkLogRow
+      icon={<FailedIcon />}
+      label={turnEndLabel(label, split?.headline ?? null)}
+      title={split?.headline ?? undefined}
+      tone={tone}
+      {...(reason ? { open, onToggle: () => setOpen((was) => !was) } : {})}
+    >
+      {open && split && reason && (
+        <WorkLogDetails>
+          <p className="text-sm break-words whitespace-pre-wrap text-foreground-muted select-text">
+            {split.headline}
+          </p>
+          {split.details && <WorkLogPre>{split.details}</WorkLogPre>}
+          <Button
+            className="self-start"
+            size="sm"
+            variant="ghost"
+            onClick={() =>
+              void navigator.clipboard
+                ?.writeText(reason)
+                .then(() => setCopied(true))
+                .catch(() => setCopied(false))
+            }
+          >
+            {copied ? 'Copied' : 'Copy error'}
+          </Button>
+        </WorkLogDetails>
+      )}
+    </WorkLogRow>
   );
 }
 
@@ -312,13 +374,9 @@ export const ChatActivityBlock = observer(function ChatActivityBlock({
       )}
       {ended && (
         <div role="status">
-          <WorkLogRow
-            icon={<FailedIcon />}
-            label={turnEndLabel(
-              turn.status === 'interrupted' ? 'Stopped' : 'The turn ended with an error',
-              endReason
-            )}
-            title={endReason ?? undefined}
+          <TurnEndRow
+            label={turn.status === 'interrupted' ? 'Stopped' : 'The turn ended with an error'}
+            reason={endReason}
             tone="failed"
           />
           {turn.status === 'error' && turn.messageId && (

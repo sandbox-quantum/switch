@@ -1,0 +1,178 @@
+import { describe, expect, it } from 'vitest';
+import type { TurnErrorKind, UsageLimit } from '../events';
+import { explainTurnFailure, failureDetails, readProviderError } from './turn-failure';
+
+function explain(
+  message: string | null,
+  {
+    provider = 'claude',
+    errorKind = null,
+    usageLimit = null,
+  }: { provider?: string; errorKind?: TurnErrorKind | null; usageLimit?: UsageLimit | null } = {}
+) {
+  return explainTurnFailure({ provider, message, errorKind, usageLimit });
+}
+
+describe('readProviderError', () => {
+  it('reads an Anthropic error body behind Claude Code’s prefix, exactly', () => {
+    expect(
+      readProviderError(
+        'API Error: 429 {"type":"error","error":{"type":"rate_limit_error","message":"Slow down."},"request_id":"req_1"}'
+      )
+    ).toEqual({ status: 429, codes: ['rate_limit_error'], message: 'Slow down.', exact: true });
+  });
+
+  it('reads an OpenAI error body behind Codex’s prefix, exactly', () => {
+    expect(
+      readProviderError(
+        'unexpected status 429 Too Many Requests: {"error":{"message":"You exceeded your current quota.","type":"insufficient_quota","param":null,"code":"insufficient_quota"}}'
+      )
+    ).toEqual({
+      status: 429,
+      codes: ['insufficient_quota', 'insufficient_quota'],
+      message: 'You exceeded your current quota.',
+      exact: true,
+    });
+  });
+
+  it('is not exact for a body with fields it does not know, or text it does not know around it', () => {
+    expect(
+      readProviderError(
+        '{"error":{"code":429,"message":"Quota exceeded.","status":"RESOURCE_EXHAUSTED","details":[{"@type":"x"}]}}'
+      )
+    ).toMatchObject({ status: 429, message: 'Quota exceeded.', exact: false });
+    expect(
+      readProviderError(
+        'stream broke after retries: {"error":{"message":"Overloaded","type":null}}'
+      )
+    ).toMatchObject({ message: 'Overloaded', exact: false });
+  });
+
+  it('takes plain text as the provider’s message', () => {
+    expect(readProviderError('API Error: 401 Invalid bearer token')).toEqual({
+      status: 401,
+      codes: [],
+      message: 'API Error: 401 Invalid bearer token',
+      exact: true,
+    });
+  });
+});
+
+describe('explainTurnFailure', () => {
+  it('says the usage limit is used up, with when it resets', () => {
+    const failure = explain('You’ve hit your 5-hour limit · resets 8:40am', {
+      usageLimit: { resetsAt: Date.UTC(2026, 11, 14, 15, 0) },
+    });
+    expect(failure).toMatchObject({
+      pattern: 'usage_limit',
+      headline:
+        "Claude's usage limit for this account is used up. It resets at 2026-12-14 15:00 UTC; address me again after that, or raise the plan's limit.",
+      providerMessage: 'You’ve hit your 5-hour limit · resets 8:40am',
+      raw: null,
+    });
+  });
+
+  it('recognises a usage limit by its wording when the adapter did not', () => {
+    expect(
+      explain('Codex usage limit reached. Try again later.', { provider: 'codex' }).pattern
+    ).toBe('usage_limit');
+  });
+
+  it.each([
+    [
+      '{"error":{"message":"You exceeded your current quota, please check your plan and billing details.","type":"insufficient_quota","param":null,"code":"insufficient_quota"}}',
+    ],
+    [
+      'API Error: 400 {"type":"error","error":{"type":"invalid_request_error","message":"Your credit balance is too low to access the Anthropic API."}}',
+    ],
+    [
+      '{"error":{"code":429,"message":"Resource has been exhausted (e.g. check quota).","status":"RESOURCE_EXHAUSTED"}}',
+    ],
+  ])('says the account is out of quota or credit: %s', (message) => {
+    expect(explain(message).pattern).toBe('out_of_quota');
+  });
+
+  it('names the model a plan cannot use', () => {
+    const failure = explain(
+      "The 'gpt-6.1-sol' model is not supported when using Codex with a ChatGPT account.",
+      { provider: 'codex' }
+    );
+    expect(failure.pattern).toBe('model_unavailable');
+    expect(failure.headline).toBe(
+      "This Codex account can't use gpt-6.1-sol. Pick another model in the agent's settings."
+    );
+  });
+
+  it('reads a bare 429 as rate limiting, hiding a body it fully understood', () => {
+    const failure = explain(
+      'API Error: 429 {"type":"error","error":{"type":"rate_limit_error","message":"Slow down."}}'
+    );
+    expect(failure).toMatchObject({
+      pattern: 'rate_limited',
+      providerMessage: 'Slow down.',
+      raw: null,
+    });
+  });
+
+  it('keeps the raw error when its body has parts it does not know', () => {
+    const message =
+      '{"error":{"code":503,"message":"The model is overloaded.","status":"UNAVAILABLE","details":[]}}';
+    expect(explain(message, { provider: 'antigravity' })).toMatchObject({
+      pattern: 'overloaded',
+      headline: 'Antigravity is overloaded or having an outage. Try again in a few minutes.',
+      providerMessage: 'The model is overloaded.',
+      raw: message,
+    });
+  });
+
+  it.each([
+    [
+      'API Error: 401 {"type":"error","error":{"type":"authentication_error","message":"OAuth token has expired."}}',
+      'sign_in_rejected',
+    ],
+    ['Invalid API key · Please run /login', 'sign_in_rejected'],
+    [
+      'API Error: 403 {"type":"error","error":{"type":"permission_error","message":"Not allowed."}}',
+      'permission_denied',
+    ],
+    [
+      'API Error: 529 {"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}',
+      'overloaded',
+    ],
+    ['Prompt is too long', 'too_large'],
+    [
+      'request to https://api.example/v1 failed, reason: connect ECONNREFUSED 127.0.0.1:443',
+      'network',
+    ],
+  ] as const)('recognises %s', (message, pattern) => {
+    expect(explain(message).pattern).toBe(pattern);
+  });
+
+  it('takes the kind the adapter named by error type, whatever the text', () => {
+    expect(explain('Something odd', { errorKind: 'rate_limited' }).pattern).toBe('rate_limited');
+  });
+
+  it('does not name a harness that runs any vendor’s models', () => {
+    expect(explain('429 Too Many Requests', { provider: 'opencode' }).headline).toMatch(
+      /^The model provider is rate-limiting this account/
+    );
+  });
+
+  it('leaves an error it does not recognise as it came', () => {
+    expect(explain('Tool crashed: undefined is not a function')).toEqual({
+      pattern: null,
+      headline: null,
+      providerMessage: null,
+      raw: 'Tool crashed: undefined is not a function',
+    });
+  });
+});
+
+describe('failureDetails', () => {
+  it('puts the provider’s words, then anything not understood in a code block', () => {
+    const message = '{"error":{"code":503,"message":"Busy.","status":"UNAVAILABLE","details":[]}}';
+    expect(failureDetails(explain(message, { provider: 'codex' }), 'codex', 1000)).toBe(
+      `Codex said: Busy.\n\n\`\`\`\n${message}\n\`\`\``
+    );
+  });
+});

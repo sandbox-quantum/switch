@@ -39,6 +39,7 @@ import { ReasoningBuffer, type HostReasoningList } from './reasoning-buffer';
 import type { Redactions } from './redaction';
 import { ToolDetailBuffer } from './tool-detail-buffer';
 import { TURN_ERROR_KINDS, type TurnErrorKind, turnErrorKind } from './turn-error-kind';
+import { cap, explainTurnFailure, failureDetails, type TurnFailure } from './turn-failure';
 
 export const hostInboxRecordSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('accepted'), command: commandSchema }),
@@ -1574,7 +1575,7 @@ export class HostedSession {
         code: 'TURN_FAILED',
         message: String(error),
       });
-      await this.replyIfUnposted(command.commandId, 'error', String(error), null);
+      await this.replyIfUnposted(command.commandId, 'error', String(error), null, null);
       this.activeTurn = null;
       void this.runNext().catch((error: unknown) => this.fail(error));
     }
@@ -1723,7 +1724,8 @@ export class HostedSession {
     turnId: string,
     outcome: TurnOutcome,
     detail: string | null,
-    usageLimit: UsageLimit | null
+    usageLimit: UsageLimit | null,
+    errorKind: TurnErrorKind | null
   ): Promise<void> {
     const posted = this.postedTurns.delete(turnId);
     const acted = this.actedTurns.delete(turnId);
@@ -1739,14 +1741,16 @@ export class HostedSession {
     const roomId = origin.roomId;
     // A turn whose every post was refused ended in silence as far as the room
     // could tell: it is told that, once, unless the turn failed and says so already.
+    const provider = this.config.session.provider;
+    const failure = explainTurnFailure({ provider, message: detail, errorKind, usageLimit });
     const body =
       usageLimit !== null
-        ? usageLimitReply(usageLimit, detail)
+        ? usageLimitReply(failure, provider)
         : failedPost !== null && outcome !== 'error'
           ? postFailedReply(failedPost)
           : (acted || unasked) && outcome === 'completed'
             ? null
-            : unpostedReply(outcome, detail);
+            : unpostedReply(outcome, detail, failure, provider);
     if (body === null) return;
     await this.inbox.append({ type: 'room-reply', commandId: turnId });
     this.roomReplies.add(turnId);
@@ -1911,7 +1915,8 @@ export class HostedSession {
         event.turnId,
         event.outcome,
         event.message ?? null,
-        event.usageLimit ?? null
+        event.usageLimit ?? null,
+        event.errorKind ?? null
       );
       this.activeTurn = null;
       void this.runNext().catch((error: unknown) => this.fail(error));
@@ -2117,13 +2122,6 @@ export function recentTurns(
 }
 
 /**
- * What the host posts for a room turn that ended without the agent doing
- * anything in Switch. A failed turn says why, so a crash is not silent. A
- * finished one says only that: its final text was never screened for the
- * room, so none of it is posted. A turn someone stopped posts nothing: they
- * know why it ended.
- */
-/**
  * The waits between tries of the "I was restarted" line within one start (box
  * mode): about 2 minutes in all, so a room Switch can't reach for a minute or
  * so still gets its line this start.
@@ -2134,18 +2132,32 @@ export const RESTART_REPLY_RETRY_MS = [5_000, 10_000, 15_000, 30_000, 60_000];
 export const RESTARTED_REPLY =
   'I was restarted while working on this and lost my reply. Please send it again.';
 
-export function unpostedReply(outcome: TurnOutcome, detail: string | null): string | null {
+/**
+ * What the host posts for a room turn that ended without the agent doing
+ * anything in Switch. A failed turn says why, so a crash is not silent. A
+ * finished one says only that: its final text was never screened for the
+ * room, so none of it is posted. A turn someone stopped posts nothing: they
+ * know why it ended. A failure that matched a known pattern leads with what
+ * it means (`explainTurnFailure`), the provider's words and anything not
+ * understood under it.
+ */
+export function unpostedReply(
+  outcome: TurnOutcome,
+  detail: string | null,
+  failure: TurnFailure,
+  provider: string
+): string | null {
   if (outcome === 'interrupted') return null;
   if (outcome === 'completed') return 'I finished without replying.';
-  const hint = REQUEST_TOO_LARGE.test(detail ?? '')
-    ? 'Use !reset to start a fresh session, then send your message again. '
-    : '';
-  const reason = detail?.trim() ? `: ${hint}${cap(detail.trim(), 1000)}` : '.';
+  if (failure.headline !== null)
+    return withDetails(
+      `I finished without replying. The turn failed: ${failure.headline}`,
+      failure,
+      provider
+    );
+  const reason = detail?.trim() ? `: ${cap(detail.trim(), 1000)}` : '.';
   return `I finished without replying. The turn failed${reason}`;
 }
-
-const REQUEST_TOO_LARGE =
-  /exceeds [\d.]+ ?MB limit|request_too_large|request too large|prompt is too long/i;
 
 /**
  * What the host posts for a turn the provider stopped at the account's usage
@@ -2153,30 +2165,18 @@ const REQUEST_TOO_LARGE =
  * a form the adapter reads, and the provider's own notice, which often names
  * the reset time in the account's local time.
  */
-export function usageLimitReply(limit: UsageLimit, detail: string | null): string {
-  const resets = limit.resetsAt === null ? '' : ` It resets at ${formatResetTime(limit.resetsAt)}.`;
-  const notice = detail?.trim() ? `\n\nThe provider said: ${cap(detail.trim(), 1000)}` : '';
-  return `I stopped before finishing: my provider's usage limit was reached.${resets} Address me again after it resets to continue.${notice}`;
+export function usageLimitReply(failure: TurnFailure, provider: string): string {
+  return withDetails(`I stopped before finishing: ${failure.headline}`, failure, provider);
 }
 
-function formatResetTime(epochMs: number): string {
-  const iso = new Date(epochMs).toISOString();
-  return `${iso.slice(0, 10)} ${iso.slice(11, 16)} UTC`;
+function withDetails(headline: string, failure: TurnFailure, provider: string): string {
+  const details = failureDetails(failure, provider, 1000);
+  return details ? `${headline}\n\n${details}` : headline;
 }
 
 /** What the host posts for a turn whose every post to the room was refused. */
 export function postFailedReply(reason: string): string {
   return `I couldn't post my reply here: ${cap(reason.trim(), 1000)}`;
-}
-
-function cap(text: string, limit: number): string {
-  const characters = Array.from(text);
-  return characters.length <= limit
-    ? text
-    : `${characters
-        .slice(0, limit - 1)
-        .join('')
-        .trimEnd()}…`;
 }
 
 type QuestionsContent = Extract<Request['content'], { kind: 'questions' }>;
