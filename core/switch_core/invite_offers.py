@@ -224,6 +224,7 @@ def pressed_offer(
 async def suggested_invites(
     session: AsyncSession,
     *,
+    tenant_id: str,
     room_id: str,
     sender_id: str | None,
     claimant_ids: list[str],
@@ -245,12 +246,15 @@ async def suggested_invites(
     cannot answer, stopped by its owner or placed on no machine (its machine
     was removed).
 
-    `session` is bound to the room's tenant.
+    `tenant_id` is the room's workspace. `session` is bound to it too, but
+    every query names it as well rather than leaning on row-level security,
+    which is a backstop that a privileged connection skips.
     """
     since = datetime.now(UTC) - RECENTLY_USED
     cannot_answer = (
         select(AgentDefinition.id)
         .where(
+            AgentDefinition.tenant_id == Agent.tenant_id,
             AgentDefinition.agent_id == Agent.id,
             or_(
                 AgentDefinition.desired_state == "stopped",
@@ -262,8 +266,12 @@ async def suggested_invites(
     rows = (
         await session.execute(
             select(Agent, Client.transport_user_id)
-            .join(Client, Client.id == Agent.client_id)
+            .join(
+                Client,
+                (Client.tenant_id == Agent.tenant_id) & (Client.id == Agent.client_id),
+            )
             .where(
+                Agent.tenant_id == tenant_id,
                 Agent.parent_agent_id.is_(None),
                 Agent.suspended_at.is_(None),
                 ~cannot_answer,
@@ -288,7 +296,7 @@ async def suggested_invites(
             )
         )
     }
-    used = await _last_used(session, candidates, since)
+    used = await _last_used(session, tenant_id, candidates, since)
     recent: list[tuple[Agent, datetime]] = []
     for agent_id, (agent, _) in candidates.items():
         last = used.get(agent_id, cast(datetime, agent.created_at))
@@ -308,11 +316,12 @@ async def suggested_invites(
 
 async def _last_used(
     session: AsyncSession,
+    tenant_id: str,
     agents: Mapping[str, tuple[Agent, str]],
     since: datetime,
 ) -> dict[str, datetime]:
     """When each of `agents` (by id, with its transport user id) was last used
-    since `since`, for those that were: the later of the last message it
+    in `tenant_id` since `since`, for those that were: the later of the last message it
     posted in any room and the last turn its sessions ran. A turn counts
     because one asked in Switch Console's session view answers there, never
     in a room.
@@ -320,13 +329,16 @@ async def _last_used(
     Not what Switch said in the agent's name (its greeting, a command's
     answer, the notice that it is offline): an agent that only ever had
     those said for it was never used. Turns are kept a week
-    (`ACTIVITY_RETENTION`), so further back the messages alone decide."""
+    (`ACTIVITY_RETENTION`), so further back the messages alone decide, and
+    only those the workspace still keeps: with a retention window shorter
+    than `RECENTLY_USED`, an agent last used before it reads as unused."""
     if not agents:
         return {}
     agent_by_sender = {sender: agent.id for agent, sender in agents.values()}
     posted = await session.execute(
         select(Message.sender_id, func.max(Message.sent_at))
         .where(
+            Message.tenant_id == tenant_id,
             Message.sender_id.in_(list(agent_by_sender)),
             Message.sent_at >= since,
             Message.event_type == "m.room.message",
@@ -341,6 +353,7 @@ async def _last_used(
             func.max(AgentSessionActivityItem.occurred_at),
         )
         .where(
+            AgentSessionActivityItem.tenant_id == tenant_id,
             AgentSessionActivityItem.agent_id.in_(list(agents)),
             AgentSessionActivityItem.item_id == TURN_ITEM_ID,
             AgentSessionActivityItem.occurred_at >= since,

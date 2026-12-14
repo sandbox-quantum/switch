@@ -25,6 +25,7 @@ from switch_core.db.models import (
     Client,
     Message,
     Room,
+    Tenant,
     User,
 )
 from switch_core.db.session_scope import tenant_session
@@ -36,6 +37,7 @@ from switch_core.invite_offers import (
     invite_offers_in,
     suggested_invites,
 )
+from switch_core.tenant_context import no_tenant
 from tests.routing import make_agent, make_room
 
 SessionFactory = async_sessionmaker[AsyncSession]
@@ -100,7 +102,7 @@ async def _posted(
     content: dict[str, object] | None = None,
 ) -> None:
     """A message from `client` in `room`, sent at `when`."""
-    async with tenant_session(session_factory, TENANT_ZERO_ID) as session:
+    async with tenant_session(session_factory, room.tenant_id) as session:
         last_seq = await session.scalar(
             select(func.max(Message.seq)).where(Message.room_id == room.id)
         )
@@ -182,6 +184,7 @@ async def _suggested(
     async with tenant_session(session_factory, TENANT_ZERO_ID) as session:
         offers = await suggested_invites(
             session,
+            tenant_id=TENANT_ZERO_ID,
             room_id="room-1",
             sender_id=sender_id,
             claimant_ids=claimant_ids,
@@ -281,6 +284,54 @@ async def test_a_turn_asked_outside_any_room_is_use(
         "console-only",
         "room-used",
     ]
+
+
+async def test_an_agent_is_ranked_by_the_later_of_its_last_message_and_turn(
+    session_factory: SessionFactory,
+) -> None:
+    room = await make_room(session_factory)
+    turned, turned_client = await _agent(session_factory, "turn-latest")
+    posted, posted_client = await _agent(session_factory, "message-latest")
+    _, only_posted = await _agent(session_factory, "message-only")
+    await _posted(session_factory, room, turned_client, _ago(days=10))
+    await _worked(session_factory, turned, _ago(hours=1))
+    await _posted(session_factory, room, posted_client, _ago(hours=2))
+    await _worked(session_factory, posted, _ago(days=5))
+    await _posted(session_factory, room, only_posted, _ago(hours=3))
+
+    assert await _suggested(session_factory, sender_id=None, claimant_ids=[]) == [
+        "turn-latest",
+        "message-latest",
+        "message-only",
+    ]
+
+
+async def test_another_workspaces_messages_never_count_as_use(
+    session_factory: SessionFactory,
+) -> None:
+    """Even from a client there with the same transport id as an agent here:
+    transport ids are unique only within a workspace."""
+    other = "tenant-other"
+    with no_tenant():
+        async with session_factory() as session:
+            session.add(Tenant(id=other, slug=other, name=other))
+            await session.commit()
+    _, here = await _agent(session_factory, "unused-here")
+    other_room = await make_room(session_factory, tenant_id=other)
+    _, theirs = await make_agent(session_factory, "used-there", tenant_id=other)
+    async with tenant_session(session_factory, other) as session:
+        lookalike = Client(
+            transport_user_id=here.transport_user_id,
+            display_name="lookalike",
+            type="agent",
+        )
+        session.add(lookalike)
+        await session.commit()
+        await session.refresh(lookalike)
+    await _posted(session_factory, other_room, lookalike, _ago(hours=1))
+    await _posted(session_factory, other_room, theirs, _ago(hours=1))
+
+    assert await _suggested(session_factory, sender_id=None, claimant_ids=[]) == []
 
 
 async def test_a_new_agent_is_suggested_before_anyone_has_used_it(
