@@ -74,6 +74,15 @@ describe.skipIf(process.platform === 'win32')('separate users', () => {
     expect(separateUserNames(4_294_967_294).agentUser(99).length).toBeLessThanOrEqual(31);
   });
 
+  it('hides every workspace’s controller from agents, not only their own controller’s folder', () => {
+    const inWorkspace = {
+      ...config,
+      dataDir: `${config.dataDir}/workspace-controllers/switch.example.com/workspace-ws-a`,
+    };
+    const unit = lines(agentUnitTemplate(inWorkspace, TOOLS, 'standard'));
+    expect(unit).toContain('InaccessiblePaths=-/home/builder/.local/state/switch/agent-controller');
+  });
+
   it('writes an agent unit that runs as the agent’s user and sees only its own directory', () => {
     const unit = lines(agentUnitTemplate(config, TOOLS, 'standard'));
     expect(unit).toContain('User=sa1001-%i');
