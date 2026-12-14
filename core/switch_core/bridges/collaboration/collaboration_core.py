@@ -4479,7 +4479,9 @@ class CollaborationCore:
         from it.
 
         Unless the refusal can only mean gone (`gone_for_certain`), only a
-        channel told it was connected to Switch, which the app has posted in:
+        channel told it was connected to Switch, which the app has posted in
+        (a channel bound before that notice existed has a row but was never
+        told, and does not count):
         one it never got into, such as a private channel nobody has added the
         app to yet, is answered the same, and is not gone. A direct room or a
         chat opened from Switch is never told, so it is unlinked on a certain
@@ -4496,7 +4498,10 @@ class CollaborationCore:
                 reached = await self._channel_connection_notice_store.get(
                     session, self._bridge_id, channel_id
                 )
-            if reached is None:
+            # A row with `predates_notice` was written for a channel bound
+            # before the notice existed: it was never told, so the row is no
+            # sign the app ever posted there.
+            if reached is None or reached.predates_notice:
                 return False
         if not await self._adapter.confirm_gone(channel_id, exc):
             logger.warning(

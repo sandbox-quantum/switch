@@ -330,9 +330,14 @@ async def _setup(
 
 
 async def _told_connected(
-    session_factory: async_sessionmaker[AsyncSession], room: Room
+    session_factory: async_sessionmaker[AsyncSession],
+    room: Room,
+    *,
+    predates_notice: bool,
 ) -> None:
-    """Record CHANNEL as told it is connected to Switch: the app posted there."""
+    """Record CHANNEL as told it is connected to Switch: the app posted there.
+    With `predates_notice`, the row the migration wrote for a channel bound
+    before the notice existed, which was never told."""
     assert room.bridge_id is not None
     async with session_factory() as session:
         session.add(
@@ -340,6 +345,7 @@ async def _told_connected(
                 tenant_id=room.tenant_id,
                 bridge_id=room.bridge_id,
                 external_channel_id=CHANNEL,
+                predates_notice=predates_notice,
             )
         )
         await session.commit()
@@ -577,7 +583,7 @@ class TestChannelRemoved:
         from the channel): the first refused post does what the event would
         have done, and does not fail the message."""
         core, room, _ = await _setup(session_factory)
-        await _told_connected(session_factory, room)
+        await _told_connected(session_factory, room, predates_notice=False)
         relay = _refusing_relay(core, _GoneRefusal())
 
         await core.handle_outbound_message(
@@ -599,7 +605,7 @@ class TestChannelRemoved:
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
         core, room, _ = await _setup(session_factory)
-        await _told_connected(session_factory, room)
+        await _told_connected(session_factory, room, predates_notice=False)
         core._adapter = _GoneAdapter(still_gone=False)  # type: ignore[assignment]
         _refusing_relay(core, _GoneRefusal())
 
@@ -618,6 +624,25 @@ class TestChannelRemoved:
         """A private channel nobody has added the app to yet is refused the
         same way, and is waiting to be set up, not gone."""
         core, room, _ = await _setup(session_factory)
+        _refusing_relay(core, _GoneRefusal())
+
+        with pytest.raises(_GoneRefusal):
+            await core.handle_outbound_message(
+                RoomRef(room_id=room.transport_room_id), _agent_message(room)
+            )
+
+        service: Any = core._room_service
+        adapter: Any = core._adapter
+        assert service.unlinked == []
+        assert adapter.asked == []
+
+    async def test_a_channel_bound_before_the_notice_existed_keeps_its_room(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        """Its row says it was never told, so it is no sign the app posted
+        there: a private channel the app was never added to stays linked."""
+        core, room, _ = await _setup(session_factory)
+        await _told_connected(session_factory, room, predates_notice=True)
         _refusing_relay(core, _GoneRefusal())
 
         with pytest.raises(_GoneRefusal):
@@ -656,7 +681,7 @@ class TestChannelRemoved:
         """Teams' refusal reaches the bridge as `PlatformRefused`, which is
         otherwise told in the room as a message that did not arrive."""
         core, room, _ = await _setup(session_factory)
-        await _told_connected(session_factory, room)
+        await _told_connected(session_factory, room, predates_notice=False)
         core._adapter = _TeamsLikeAdapter()  # type: ignore[assignment]
         core._bridge_type = "teams"
         roster = BotConnectorNotInConversation(
