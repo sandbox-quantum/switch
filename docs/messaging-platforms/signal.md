@@ -127,7 +127,10 @@ Use either:
   `--no-receive-stdout` matters most: without it signal-cli writes every
   message it receives, body and sender's number included, to its log.
   signal-cli also never deletes downloaded attachments, so prune its
-  `attachments` folder.
+  `attachments` folder. Switch takes an event stream that sends nothing for
+  45 seconds, keepalives included, for a dead connection and opens it again,
+  so if you set `--sse-keepalive-interval` yourself, keep it well under 45
+  seconds (signal-cli's default is 15).
 
 **Where Switch can reach it.** A daemon on a public address must use https and
 have a secret, since a signal-cli anyone can reach with no secret is an open

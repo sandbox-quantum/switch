@@ -13,6 +13,7 @@ from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 
+import httpx
 import pytest
 
 from switch_core.bridges.collaboration.adapter import (
@@ -45,7 +46,10 @@ from switch_core.bridges.collaboration.signal.adapter import (
     SignalAdapter,
     SignalConnectionConfig,
 )
-from switch_core.bridges.collaboration.signal.daemon import SignalDaemonError
+from switch_core.bridges.collaboration.signal.daemon import (
+    SignalDaemon,
+    SignalDaemonError,
+)
 from switch_core.bridges.collaboration.signal.formatting import (
     MENTION_MARK,
     utf16_len,
@@ -61,7 +65,7 @@ from switch_core.session_activity.cards import approval_request
 from switch_core.sessions.contract import DecidedBy
 
 from .agent_senders import every_sender_an_agent
-from .signal_fakes import DAEMON_URL, FakeSignalCli
+from .signal_fakes import DAEMON_URL, FakeSignalCli, served_over_http
 
 ACCOUNT = "0b6c1a52-1d3c-4f0e-9a51-6f1b2a3c4d5e"
 NUMBER = "+15550100001"
@@ -183,14 +187,16 @@ async def connect(
     linked: tuple[str, ...] = (ALICE,),
     listening: bool = True,
     attach: bool = True,
+    daemon: SignalDaemon | None = None,
 ) -> Bridge:
     """A started adapter wired as the bridge core wires it, on `fake`.
-    Own mode unless `config` says otherwise; confirmed unless `state` does."""
+    Own mode unless `config` says otherwise; confirmed unless `state` does.
+    A shared connection is handed `daemon`, or one on `fake` itself."""
     config = own_config(fake) if config is None else config
     adapter = FastSignalAdapter(config=SignalConnectionConfig.model_validate(config))
     b = Bridge(adapter=adapter, fake=fake, bridged=set(bridged), linked=set(linked))
     if config.get("event_delivery") == "shared" and attach:
-        adapter.attach_shared_connection(fake.daemon())
+        adapter.attach_shared_connection(daemon or fake.daemon())
     adapter.set_listening(listening)
     adapter.set_hold_check(lambda: b.holds)
     adapter.set_outbound_policy(OutboundPolicy.parse("signal-cli.test"))
@@ -851,6 +857,76 @@ class TestStream:
         with pytest.raises(RuntimeError, match="no longer holds"):
             await b.adapter.update_adapter_state({"disappearing_told": [ALICE]})
         assert dict(b.adapter.adapter_state) == before
+
+    async def test_a_stream_gone_silent_is_opened_again_from_its_position(
+        self, fake: FakeSignalCli, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A connection that died without closing sends nothing, not even
+        signal-cli's keepalives: the stream is taken for dead, and what
+        signal-cli wrote to it meanwhile is read again from after the last
+        event handled."""
+        monkeypatch.setattr(daemon_module, "STREAM_READ_TIMEOUT", 0.3)
+        async with served_over_http(fake) as url:
+            daemon = SignalDaemon(http=httpx.AsyncClient(), url=url, secret=fake.secret)
+            b = await connect(fake, config=shared_config(), daemon=daemon)
+            try:
+                fake.deliver(ACCOUNT, fake.message(ALICE, "before"))
+                await until(lambda: b.messages)
+                position = b.adapter._last_event_id
+                opened = len(fake.stream_requests)
+                fake.deliver_in_flight(ACCOUNT, fake.message(ALICE, "lost in transit"))
+
+                await until(lambda: len(fake.stream_requests) > opened, timeout=5.0)
+                assert fake.stream_requests[opened].headers["last-event-id"] == position
+                await until(lambda: len(b.messages) == 2, timeout=5.0)
+                assert [m.content for m in b.messages] == ["before", "lost in transit"]
+            finally:
+                await b.adapter.stop()
+                await daemon.aclose()
+        assert "aren't reaching Switch" not in (await b.adapter.attention() or "")
+
+    async def test_keepalives_keep_a_quiet_stream_open(
+        self, fake: FakeSignalCli, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(daemon_module, "STREAM_READ_TIMEOUT", 0.3)
+        fake.keepalive_every = 0.05
+        async with served_over_http(fake) as url:
+            daemon = SignalDaemon(http=httpx.AsyncClient(), url=url, secret=fake.secret)
+            b = await connect(fake, config=shared_config(), daemon=daemon)
+            try:
+                await asyncio.sleep(1.0)
+                assert len(fake.stream_requests) == 1
+                fake.deliver(ACCOUNT, fake.message(ALICE, "still here"))
+                await until(lambda: b.messages)
+            finally:
+                await b.adapter.stop()
+                await daemon.aclose()
+
+    async def test_a_stream_task_that_dies_says_so(
+        self,
+        running: Open,
+        fake: FakeSignalCli,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        b = await running()
+        assert b.adapter._session is not None
+
+        def broken(last_event_id: str | None) -> object:
+            raise RuntimeError("a fault nobody expected")
+
+        monkeypatch.setattr(b.adapter._session, "events", broken)
+        with caplog.at_level(logging.ERROR):
+            await fake.drop_streams()
+            await until(
+                lambda: b.adapter._listener is not None and b.adapter._listener.done()
+            )
+            await asyncio.sleep(0.01)
+        note = await b.adapter.attention()
+        assert note is not None
+        assert "messages sent to it aren't reaching Switch" in note
+        assert "Signal event stream for" in caplog.text
+        assert "a fault nobody expected" in caplog.text
 
     async def test_an_unreachable_daemon_is_retried(
         self, running: Open, fake: FakeSignalCli

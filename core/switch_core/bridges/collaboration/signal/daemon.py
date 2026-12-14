@@ -78,6 +78,13 @@ _RPC_TIMEOUT = 30.0
 _START_LINK_TIMEOUT = 30.0
 _FINISH_LINK_TIMEOUT = 120.0
 
+#: How long an event stream may send nothing before it is taken for dead.
+#: signal-cli sends a keepalive comment every `--sse-keepalive-interval`
+#: seconds (15 by default, 5 in Switch's image), so a stream silent for
+#: longer than this is a connection that died without closing: a proxy, NAT
+#: or load balancer that dropped it.
+STREAM_READ_TIMEOUT = 45.0
+
 #: The origins of the server's own daemons, as `for_server` registered them.
 _server_daemons: dict[str, tuple[str, int]] = {}
 
@@ -308,7 +315,9 @@ class SignalDaemon:
     ) -> AsyncIterator[SignalEvent]:
         """`account`'s events, from after `last_event_id` where signal-cli
         still has them, until the stream ends. Always for one account: a
-        stream opened without one would carry every account's."""
+        stream opened without one would carry every account's. Raises
+        `httpx.ReadTimeout` once it sends nothing, keepalives included, for
+        `STREAM_READ_TIMEOUT`."""
         if not account:
             raise ValueError("A Signal event stream is for one account")
         headers = {**self._headers, "Accept": "text/event-stream"}
@@ -319,7 +328,7 @@ class SignalDaemon:
             f"{self._url}/api/v1/events",
             params={"account": account},
             headers=headers,
-            timeout=httpx.Timeout(_RPC_TIMEOUT, read=None),
+            timeout=httpx.Timeout(_RPC_TIMEOUT, read=STREAM_READ_TIMEOUT),
         ) as response:
             if response.status_code != 200:
                 await response.aread()

@@ -111,6 +111,7 @@ from switch_core.bridges.collaboration.signal.config import (
 )
 from switch_core.bridges.collaboration.signal.daemon import (
     INVALID_PARAMS,
+    STREAM_READ_TIMEOUT,
     SignalAccountSession,
     SignalDaemon,
     SignalDaemonError,
@@ -490,7 +491,13 @@ class SignalAdapter(PlatformAdapter):
     async def attention(self) -> str | None:
         found = [
             self._attentions[kind]
-            for kind in ("pre_v5", "no_daemon", "link_again", "captcha")
+            for kind in (
+                "pre_v5",
+                "no_daemon",
+                "stream_stopped",
+                "link_again",
+                "captcha",
+            )
             if kind in self._attentions
         ]
         awaited = self._awaited_confirmation()
@@ -646,6 +653,26 @@ class SignalAdapter(PlatformAdapter):
         if resolved:
             await self._load_confirmation()
         self._listener = asyncio.create_task(self._listen())
+        self._listener.add_done_callback(self._listener_ended)
+
+    def _listener_ended(self, task: asyncio.Task[None]) -> None:
+        """The stream's task ends only when the bridge stops it. Ending any
+        other way leaves the connection looking healthy while nothing sent
+        to the account reaches Switch, so it is said in the log and on the
+        connection (`attention`)."""
+        if task.cancelled():
+            return
+        logger.error(
+            "The Signal event stream for %s stopped; nothing sent to the account "
+            "reaches Switch until the connection is restarted",
+            self._aci or self._config.account,
+            exc_info=task.exception(),
+        )
+        self._attentions["stream_stopped"] = (
+            "Switch stopped reading this Signal account after an unexpected "
+            "error, so messages sent to it aren't reaching Switch. Restart this "
+            "connection; the server's log has the error."
+        )
 
     async def stop(self) -> None:
         for task in [self._listener, self._position_task, *self._tasks]:
@@ -754,7 +781,6 @@ class SignalAdapter(PlatformAdapter):
     async def _load_confirmation(self) -> None:
         """Run if the phone confirmed this account; otherwise make a code for
         it to send, and stay paused until it does."""
-        self._confirmation_loaded = True
         stored = self.adapter_state.get("confirmation")
         if (
             isinstance(stored, Mapping)
@@ -762,6 +788,7 @@ class SignalAdapter(PlatformAdapter):
             and isinstance(stored.get("code"), str)
         ):
             self._confirmed = bool(stored.get("confirmed_at"))
+            self._confirmation_loaded = True
             return
         code = f"{secrets.randbelow(1_000_000):06d}"
         await self._save_state(
@@ -772,6 +799,7 @@ class SignalAdapter(PlatformAdapter):
                 "confirmed_at": None,
             }
         )
+        self._confirmation_loaded = True
 
     def _awaited_confirmation(self) -> Mapping[str, object] | None:
         """The stored confirmation this account still waits on: a code the
@@ -843,7 +871,17 @@ class SignalAdapter(PlatformAdapter):
                     continue
                 assert self._session is not None
                 if not self._confirmation_loaded:
-                    await self._load_confirmation()
+                    try:
+                        await self._load_confirmation()
+                    except Exception:
+                        logger.exception(
+                            "Could not save a confirmation code for Signal account "
+                            "%s; trying again",
+                            self._aci,
+                        )
+                        await asyncio.sleep(backoff)
+                        backoff = min(backoff * 2, self.max_backoff_seconds)
+                        continue
                 if self._confirmed:
                     self._schedule_sweep()
                 async for event in self._session.events(self._last_event_id):
@@ -868,6 +906,13 @@ class SignalAdapter(PlatformAdapter):
                     self._account_missing()
                     self._session = None
                 logger.warning("Signal event stream failed: %s", exc)
+            except httpx.ReadTimeout:
+                logger.warning(
+                    "Signal event stream for %s sent nothing, not even a "
+                    "keepalive, for %.0f s; taking it for dead and opening it again",
+                    self._aci,
+                    STREAM_READ_TIMEOUT,
+                )
             except (httpx.HTTPError, OutboundURLRefused) as exc:
                 logger.warning("Signal event stream dropped: %r", exc)
             await asyncio.sleep(backoff)
