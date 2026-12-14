@@ -4414,7 +4414,8 @@ class CollaborationCore:
                 deleted = await self._platform_deletions.delete_room_messages(
                     self._session_factory, tenant_id, room_id
                 )
-            await self._room_service.unlink_bridge_from_room(room_id)
+            with tenant_scope(tenant_id):
+                await self._room_service.unlink_bridge_from_room(room_id)
         self._room_service.room_changed(tenant_id, room_id)
         logger.warning(
             "Channel %s was %s on %s: room %s is no longer linked to it%s",
