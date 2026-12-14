@@ -1,0 +1,32 @@
+The switch-signal-cli image carries these programs unmodified, as their
+authors released them. The complete corresponding source of each is at the
+tag named here.
+
+signal-cli 0.14.11 (GPL-3.0-only), the GraalVM native build
+signal-cli-0.14.11-Linux-native.tar.gz from the project's release
+  Source: https://github.com/AsamK/signal-cli/tree/v0.14.11
+  Tag commit: b948ee6656eeaffc2227e0d1c8a21a71d9e58e61
+  Release: https://github.com/AsamK/signal-cli/releases/tag/v0.14.11
+  Licence: /usr/share/licenses/signal-cli/GPL-3.0.txt
+
+libsignal 0.108.8 (AGPL-3.0-only), compiled into the signal-cli binary
+  Source: https://github.com/signalapp/libsignal/tree/v0.108.8
+  Tag commit: b248c7c0fff748b3a105cdd224e9205144996b6c
+  Licence: /usr/share/licenses/libsignal/AGPL-3.0.txt
+
+libsignal-service-java 2.15.3_unofficial_158 (GPL-3.0-only), compiled into
+the signal-cli binary
+  Source: https://github.com/Turasa/libsignal-service-java/tree/v2.15.3_unofficial_158
+  Tag commit: 4a99b732a1049463e522fa41ebc58dd7aed3ad96
+  Licence: /usr/share/licenses/signal-cli/GPL-3.0.txt
+
+signal-cli's build (its gradle files at the tag above) names every other
+library compiled into the binary, at the version used.
+
+Caddy 2.11.9 (Apache-2.0), the token proxy, from the project's release
+caddy_2.11.9_linux_amd64.tar.gz
+  Source: https://github.com/caddyserver/caddy/tree/v2.11.9
+  Licence: /usr/share/licenses/caddy/LICENSE
+
+tini and the Debian base system come from Debian's own packages; their
+copyright files are under /usr/share/doc.

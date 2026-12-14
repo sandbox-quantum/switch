@@ -1,0 +1,49 @@
+# The token proxy in front of signal-cli. signal-cli's HTTP interface has no
+# authentication of its own, and anyone who can reach it can read and send as
+# every account it holds, so it listens on 127.0.0.1 only and this is the one
+# way in: every request must carry `Authorization: Bearer <SIGNAL_CLI_TOKEN>`,
+# except /healthz, which Caddy answers itself for probes and never passes on.
+# The entrypoint refuses to start Caddy without a token.
+{
+	admin off
+	persist_config off
+	auto_https off
+	# No access log, and no warning each time a client drops an events
+	# stream: a request's URL can name an account. Failures to reach
+	# signal-cli are errors, and still logged.
+	log {
+		output stderr
+		format json
+		level ERROR
+	}
+	# Plain HTTP/1.1 inside the cluster or compose network; TLS, where it is
+	# wanted, ends in front of this.
+	servers {
+		protocols h1
+	}
+}
+
+:8080 {
+	handle /healthz {
+		respond "ok" 200
+	}
+
+	@authorized header Authorization "Bearer {env.SIGNAL_CLI_TOKEN}"
+	handle @authorized {
+		# No timeout cuts a request short: linking a device holds its request
+		# open for up to two minutes while the phone scans, and the events
+		# stream stays open for as long as switch-core reads it.
+		reverse_proxy 127.0.0.1:7583 {
+			# signal-cli answers only requests addressed to localhost.
+			header_up Host localhost
+			header_up -Authorization
+			# Each event is passed on as it arrives, not buffered.
+			flush_interval -1
+		}
+	}
+
+	handle {
+		header WWW-Authenticate "Bearer"
+		respond "unauthorized" 401
+	}
+}
