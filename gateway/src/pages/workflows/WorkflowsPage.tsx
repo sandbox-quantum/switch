@@ -2100,7 +2100,7 @@ export default function WorkflowsPage() {
         </div>
       </div>
 
-      {/* Center: Adaptive Room Pills (in Sandbox) or Workflow Title (in Board, hidden when compact since Board shows h1) */}
+      {/* Center: Adaptive Room Pills (in Sandbox, moved to amber strip when tight) or Workflow Title (in Board, hidden when compact) */}
       <div
         style={{
           flex: "1 1 0",
@@ -2111,7 +2111,9 @@ export default function WorkflowsPage() {
           justifyContent: "center",
         }}
       >
-        {paneMode === "board" && compactToolbar ? null : renderCenterAnchor()}
+        {(paneMode === "board" && compactToolbar) || (paneMode === "sandbox" && tightToolbar)
+          ? null
+          : renderCenterAnchor()}
       </div>
 
       {/* Right: Quiet YAML (Board only) + Overflow Menu + Primary CTA + Switch Buddy Toggle */}
@@ -2761,8 +2763,33 @@ export default function WorkflowsPage() {
                           background: "var(--sw-warning, #b45309)",
                         }}
                       />
-                      Sandbox · Dry-run
+                      {tightToolbar ? "Sandbox" : "Sandbox · Dry-run"}
                     </span>
+                    {tightToolbar && allRooms.length > 1 && (
+                      <select
+                        aria-label="Sandbox room"
+                        value={selectedSandboxRoom.key}
+                        onChange={(e) => setSandboxRoomKey(e.target.value)}
+                        style={{
+                          height: 24,
+                          maxWidth: 130,
+                          borderRadius: 6,
+                          border: "1px solid var(--sw-border)",
+                          background: "var(--sw-card)",
+                          color: "var(--sw-foreground)",
+                          fontSize: 11.5,
+                          fontWeight: 600,
+                          padding: "0 6px",
+                          flexShrink: 0,
+                        }}
+                      >
+                        {allRooms.map((r) => (
+                          <option key={r.key} value={r.key}>
+                            {r.name}
+                          </option>
+                        ))}
+                      </select>
+                    )}
                     <span aria-hidden style={{ opacity: 0.28 }}>|</span>
                     {visibleAgents.length > 0 ? (
                       <div style={{ display: "inline-flex", alignItems: "center", gap: 6, minWidth: 0 }}>
@@ -2857,7 +2884,9 @@ export default function WorkflowsPage() {
                             ? "Starting..."
                             : liveAgentsInRoom.length > 0
                               ? "Sync agents"
-                              : "Start Sandbox agents"}
+                              : tightToolbar
+                                ? "Start agents"
+                                : "Start Sandbox agents"}
                         </button>
                         <button
                           type="button"

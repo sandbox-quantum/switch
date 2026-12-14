@@ -122,7 +122,28 @@ export function ConnectorLogoOrb({
   const [resourcesMeta, setResourcesMeta] = useState<WorkflowConnectorResourcesView | null>(null);
   const [resourcesLoading, setResourcesLoading] = useState(false);
   const [resourcesLoaded, setResourcesLoaded] = useState(false);
+  const [openUpward, setOpenUpward] = useState(false);
+  const [resolvedAlign, setResolvedAlign] = useState<"left" | "right">(align);
   const rootRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!open || !rootRef.current || typeof window === "undefined") {
+      setOpenUpward(false);
+      setResolvedAlign(align);
+      return;
+    }
+    const rect = rootRef.current.getBoundingClientRect();
+    const spaceBelow = window.innerHeight - rect.bottom;
+    const spaceAbove = rect.top;
+    setOpenUpward(spaceBelow < 360 && spaceAbove > spaceBelow);
+    if (align === "left" && rect.left + 312 > window.innerWidth - 12) {
+      setResolvedAlign("right");
+    } else if (align === "right" && rect.right - 312 < 12) {
+      setResolvedAlign("left");
+    } else {
+      setResolvedAlign(align);
+    }
+  }, [open, align, scopeExpanded]);
   const displayName = label ?? prettyName(service);
   const connected = status?.connected === true;
   const ceiling = status?.ceiling ?? null;
@@ -309,12 +330,14 @@ export function ConnectorLogoOrb({
           onClick={(e) => e.stopPropagation()}
           style={{
             position: "absolute",
-            top: trigger === "pill" ? 34 : 40,
-            ...(align === "left" ? { left: 0 } : { right: 0 }),
+            ...(openUpward
+              ? { bottom: trigger === "pill" ? 34 : 40 }
+              : { top: trigger === "pill" ? 34 : 40 }),
+            ...(resolvedAlign === "left" ? { left: 0 } : { right: 0 }),
             zIndex: 50,
             width: 304,
             maxWidth: "calc(100vw - 32px)",
-            maxHeight: "min(460px, calc(100vh - 110px))",
+            maxHeight: "min(440px, calc(100vh - 110px))",
             overflowY: "auto",
             overscrollBehavior: "contain",
             padding: 14,
