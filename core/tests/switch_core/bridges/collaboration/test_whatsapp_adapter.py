@@ -350,9 +350,10 @@ class TestTheAdapterDeclaresItself:
         assert WhatsAppAdapter.renders_custom_url_schemes is False
         assert WhatsAppAdapter.supports_private_channels is False
 
-    def test_it_is_the_one_platform_that_cannot_edit(self) -> None:
-        assert [p.key for p in PLATFORMS if not p.adapter.edits_messages] == [
-            "whatsapp"
+    def test_it_cannot_edit_like_signal(self) -> None:
+        assert sorted(p.key for p in PLATFORMS if not p.adapter.edits_messages) == [
+            "signal",
+            "whatsapp",
         ]
         assert WhatsAppAdapter.removes_cleared_attention is False
         assert WhatsAppAdapter.redraws_for_elapsed_time is False
