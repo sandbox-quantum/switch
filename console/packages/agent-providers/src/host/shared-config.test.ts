@@ -1,4 +1,14 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import {
+  lstat,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  realpath,
+  rm,
+  symlink,
+  writeFile,
+} from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -277,6 +287,29 @@ it('gives Codex the Switch skill as instructions, like the other providers', asy
     expect(prepared.input.systemContext).toBe('Switch skill text');
   } finally {
     await rm(root, { recursive: true, force: true });
+  }
+});
+
+it('replaces a link planted at provider-home before Codex writes its session home', async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'shared-config-test-')));
+  const elsewhere = await mkdtemp(join(tmpdir(), 'shared-config-elsewhere-'));
+  try {
+    await symlink(elsewhere, join(root, 'provider-home'));
+    const prepared = await prepareSharedConfig(
+      root,
+      await codexHostConfig(root),
+      CODEX_RUNTIME,
+      NO_SERVICES,
+      null,
+      {},
+      NO_REDACTIONS
+    );
+    expect(prepared.input.env.CODEX_HOME!.startsWith(join(root, 'provider-home'))).toBe(true);
+    expect((await lstat(join(root, 'provider-home'))).isDirectory()).toBe(true);
+    expect(await readdir(elsewhere)).toEqual([]);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+    await rm(elsewhere, { recursive: true, force: true });
   }
 });
 

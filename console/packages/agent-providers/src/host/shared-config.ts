@@ -15,6 +15,7 @@ import {
   prepareClaudeSkillsPlugin,
   buildFallbackSkillsContext,
   prepareSessionSkillsDir,
+  realDirectoryUnder,
   sessionSkills,
 } from './managed-skills';
 import { type HostedCredential, hostedCredentialSchema } from './provider-login';
@@ -238,10 +239,13 @@ export async function prepareSharedConfig(
       provider === 'opencode' ? () => undefined : undefined
     );
     const skills = provider === 'opencode' ? [] : precedence.skills;
+    // Every provider's files go under `provider-home`. Only the session root
+    // is trusted: a link planted there is replaced before anything is written.
+    const providerHome = await realDirectoryUnder(root, ['provider-home']);
     if (config.start.provider === 'codex') {
       const sourceHome = codexSourceHome(input.env);
       const prepared = await prepareCodexSessionHome({
-        root: join(root, 'provider-home'),
+        root: providerHome,
         sessionId: config.session.sessionId,
         sourceHome,
         config: execution.codexConfig,

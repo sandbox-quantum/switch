@@ -58,6 +58,22 @@ it('puts a repository skill first, then the Switch skill, then one in the home f
   }
 });
 
+it('tells the agent about a copy it can see, even when another of the person’s is hidden', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'skill-precedence-'));
+  roots.push(root);
+  const home = join(root, 'home');
+  await skill(join(home, '.codex', 'skills'), 'notes');
+  await skill(join(home, '.agents', 'skills'), 'notes');
+  const precedence = await applySkillPrecedence(
+    [{ name: 'notes', content: 'Switch' }],
+    skillFolders('codex', join(root, 'repo'), { HOME: home, CODEX_HOME: join(home, '.codex') }),
+    () => undefined
+  );
+  expect(precedence.home).toEqual([
+    { name: 'notes', path: join(home, '.agents', 'skills', 'notes', 'SKILL.md') },
+  ]);
+});
+
 it('tells the agent which skill to use, by the name it knows the Switch skill by', () => {
   expect(
     skillPrecedenceContext(

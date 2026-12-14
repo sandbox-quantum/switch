@@ -113,15 +113,21 @@ export async function applySkillPrecedence(
       continue;
     }
     result.skills.push(skill);
-    for (const { dir, hidden } of folders.home)
-      if (await hasSkill(dir, skill.name)) {
+    // Every home folder is looked at: a copy the session hides does not stop
+    // the agent seeing one in another folder, which it is told about.
+    let logged = false;
+    for (const { dir, hidden } of folders.home) {
+      if (!(await hasSkill(dir, skill.name))) continue;
+      if (!logged)
         log(
           `The person has their own skill named ${JSON.stringify(skill.name)}; the Switch skill with that name is used.`
         );
-        if (!hidden)
-          result.home.push({ name: skill.name, path: join(dir, skill.name, 'SKILL.md') });
+      logged = true;
+      if (!hidden) {
+        result.home.push({ name: skill.name, path: join(dir, skill.name, 'SKILL.md') });
         break;
       }
+    }
   }
   return result;
 }

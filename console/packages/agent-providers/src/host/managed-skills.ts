@@ -111,7 +111,7 @@ export async function writeSkillBundle(dir: string, skill: ManagedSkill): Promis
  * or let the agent read somewhere else. Returns the folder's real path, after
  * checking it is the one under the root's real path.
  */
-async function realDirectoryUnder(root: string, parts: readonly string[]): Promise<string> {
+export async function realDirectoryUnder(root: string, parts: readonly string[]): Promise<string> {
   let path = root;
   for (const part of parts) {
     path = join(path, part);

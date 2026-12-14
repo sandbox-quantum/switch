@@ -7,6 +7,7 @@ import type { RuntimeMode } from '../adapter';
 import { dirMode } from '../host/host-permissions';
 import {
   type ManagedSkill,
+  realDirectoryUnder,
   RESERVED_SKILL_NAMES,
   SKILL_NAME_RE,
   writeSkillBundle,
@@ -58,9 +59,10 @@ export async function prepareCodexSessionHome(input: {
   skills?: readonly ManagedSkill[];
 }): Promise<{ home: string; keyringLogin: boolean }> {
   const key = createHash('sha256').update(input.sessionId).digest('hex');
-  const home = join(input.root, key);
-  await mkdir(home, { recursive: true, mode: dirMode(0o700) });
-  await chmod(home, dirMode(0o700));
+  // `root` is trusted (the session's checked `provider-home`); a link at the
+  // home itself is replaced, never written through.
+  await mkdir(input.root, { recursive: true, mode: dirMode(0o700) });
+  const home = await realDirectoryUnder(input.root, [key]);
   const keyringLogin = !(await hasCodexAuthFile(input.sourceHome));
   if (!keyringLogin) await copyCodexAuthenticationOnce(home, input.sourceHome);
   const sourceConfig = await optionalText(join(input.sourceHome, 'config.toml'));
