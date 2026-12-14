@@ -2915,6 +2915,7 @@ class RoomService:
             room = _in_bound_tenant(await self._room_store.get(session, room_id))
             if room is None:
                 raise ValueError(f"Room not found: {room_id}")
+            agent_ids = await self._room_store.get_agent_ids(session, room_id)
 
         await self._require_tenant_bridge(bridge_id)
         collaboration_core = self._collab_lifecycle.get(bridge_id)
@@ -2976,6 +2977,21 @@ class RoomService:
         await self._ensure_channel_capture(
             collaboration_core, external_channel_id, channel_type
         )
+        # Invite the bridge's WorkspaceConsumer client into the Switch room so
+        # outbound messages, threads, and replies relay immediately to the
+        # external channel (matching `create_room` and `change_bridge`). Without
+        # this, inbound platform messages reach Switch via `add_room_mapping`,
+        # but outbound Switch -> platform relay stays blind until a Core restart.
+        with tenant_scope(room.tenant_id):
+            await self._provisioning.invite_to_room(
+                room.transport_room_id,
+                collaboration_core._workspace_consumer_transport_user_id,
+            )
+        if agent_ids and channel_type not in ("direct", "group"):
+            agent_names = await self._resolve_ids_to_names(agent_ids)
+            await collaboration_core.adapter.add_agents_to_channel(
+                external_channel_id, agent_names
+            )
         # Only a private channel the owner cannot get into is an error:
         # a public one they can still join themselves.
         if (
@@ -3060,6 +3076,11 @@ class RoomService:
             collaboration_core = self._collab_lifecycle.get(bridge_id)
             if collaboration_core:
                 collaboration_core.remove_room_mapping(room.id, room.transport_room_id)
+                with tenant_scope(room.tenant_id):
+                    await self._provisioning.kick_user(
+                        room.transport_room_id,
+                        collaboration_core._workspace_consumer_transport_user_id,
+                    )
             self._collab_lifecycle.rooms_changed(bridge_id)
 
         logger.info("Unlinked bridge from room %s", room_id)
