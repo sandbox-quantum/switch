@@ -159,6 +159,7 @@ describe('starting a session', () => {
   it('runs Pi in RPC mode with the Switch extension, its MCP servers and its context, from a directory of its own', async () => {
     const { pi, session, events } = await start({
       systemContext: 'Use the Switch tools.',
+      skillsDir: work,
       model: { id: `${MODEL.provider}/${MODEL.model}` },
       mcpServers: {
         switch: {
@@ -179,6 +180,8 @@ describe('starting a session', () => {
       join(dir, 'switch.js'),
       '--append-system-prompt',
       join(dir, 'context.md'),
+      '--skill',
+      work,
     ]);
     expect(pi.env).toEqual({ HOME: home, SWITCH_PI_SESSION: join(dir, 'session.json') });
     expect(await readFile(extension, 'utf8')).toBe(PI_EXTENSION_SOURCE);

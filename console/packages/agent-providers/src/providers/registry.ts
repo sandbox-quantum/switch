@@ -337,6 +337,8 @@ export const PROVIDER_RUNTIMES: readonly ProviderRuntime[] = [
   {
     ...PI_SUPPORT,
     id: 'pi',
+    // `--skill <folder>` (pi/pi-adapter.ts).
+    nativeSkillsDir: true,
     // No sign-in command is offered: Pi's `/login` offers a Claude Pro or Max
     // subscription. Pi signs in with a model provider's key or AWS credentials.
     loginCommand: null,

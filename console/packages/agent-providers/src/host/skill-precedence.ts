@@ -56,6 +56,17 @@ export function skillFolders(
         ],
       };
     }
+    case 'pi':
+      return {
+        repo: repo('.pi', '.agents'),
+        home: [
+          {
+            dir: join(env.PI_CODING_AGENT_DIR || join(home, '.pi', 'agent'), 'skills'),
+            hidden: false,
+          },
+          { dir: agents, hidden: false },
+        ],
+      };
     default:
       return { repo: repo('.agents'), home: [{ dir: agents, hidden: false }] };
   }

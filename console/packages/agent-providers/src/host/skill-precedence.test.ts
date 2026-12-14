@@ -27,6 +27,7 @@ it('puts a repository skill first, then the Switch skill, then one in the home f
     ['opencode', '.opencode/skills', '.config/opencode/skills', false],
     ['opencode', '.agents/skills', '.claude/skills', true],
     ['cursor', '.agents/skills', '.agents/skills', true],
+    ['pi', '.pi/skills', '.pi/agent/skills', true],
   ];
   for (const [provider, repoDir, homeDir, homeShown] of cases) {
     await rm(root, { recursive: true, force: true });

@@ -13,6 +13,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { codexHomeNotAbsolute } from '../codex/home';
+import { PROVIDER_RUNTIMES } from '../providers/registry';
 import {
   executionEnvironment,
   prepareSharedConfig,
@@ -454,6 +455,11 @@ describe('agent definitions in the launch spec', () => {
   });
 });
 
+/** The providers that load the session skills folder natively (`nativeSkillsDir`). */
+const NATIVE_SKILLS_DIR = PROVIDER_RUNTIMES.filter((runtime) => runtime.nativeSkillsDir).map(
+  (runtime) => runtime.id
+);
+
 describe('the skills of the agent’s service grants', () => {
   const GITHUB_SKILL = {
     name: 'github',
@@ -478,7 +484,7 @@ describe('the skills of the agent’s service grants', () => {
     headers: { Authorization: 'Bearer per-session' },
   };
 
-  async function configFor(root: string, provider: 'claude' | 'opencode' | 'cursor') {
+  async function configFor(root: string, provider: string) {
     const credentialsPath = join(root, 'credentials.json');
     await writeFile(
       credentialsPath,
@@ -590,6 +596,21 @@ describe('the skills of the agent’s service grants', () => {
       expect(await readFile(skillFile, 'utf8')).toBe(GITHUB_SKILL.content);
       expect(cursor.input.systemContext).toContain(`(\`${skillFile}\`)`);
       expect(cursor.input.systemContext).not.toContain('Use gh.');
+      // One that loads that folder as its own skills gets it with no index.
+      expect(NATIVE_SKILLS_DIR).toContain('pi');
+      for (const provider of NATIVE_SKILLS_DIR) {
+        const native = await prepareSharedConfig(
+          root,
+          await configFor(root, provider),
+          runtime,
+          grants,
+          null,
+          {},
+          NO_REDACTIONS
+        );
+        expect(native.input.skillsDir, provider).toBe(cursor.input.skillsDir);
+        expect(native.input.systemContext, provider).toBe('Switch skill text');
+      }
       // Without a service endpoint nothing is set up for GitHub.
       expect(claude.input.env.SWITCH_SERVICE_ENDPOINT).toBeUndefined();
       expect(claude.input.env.GIT_CONFIG_PARAMETERS).toBeUndefined();
