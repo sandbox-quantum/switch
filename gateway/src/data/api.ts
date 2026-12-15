@@ -2547,6 +2547,10 @@ export interface OrganizationService {
   slug: string;
   name: string;
   category: string;
+  /** Resolved browse categories (primary first); absent from older servers. */
+  categories?: CatalogCategory[];
+  /** Search-only keywords for this connector; absent from older servers. */
+  keywords?: string[];
   description: string;
   /** Null: the organization has no say, and each workspace decides. */
   setting: OrganizationServiceSetting | null;

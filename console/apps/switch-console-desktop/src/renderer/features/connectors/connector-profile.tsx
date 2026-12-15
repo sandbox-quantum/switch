@@ -6,6 +6,7 @@ import {
 } from '@switch-console/chat-ui/components/connector-profile';
 import { CustomConnectorTools } from '@switch-console/chat-ui/components/custom-connector-form';
 import {
+  type CatalogCategory,
   FIX_LABEL,
   audienceLabel,
   customSignInLabel,
@@ -68,6 +69,7 @@ export function ConnectorProfile({
   serverId,
   workspaceId,
   connection,
+  categories,
   replacements,
   onOpen,
   viewer,
@@ -77,6 +79,8 @@ export function ConnectorProfile({
   serverId: string;
   workspaceId: string;
   connection: ConnectionCatalogEntry;
+  /** Ordered browse taxonomy from `GET /service-connections`; passed to custom-connector edits. */
+  categories?: readonly CatalogCategory[];
   /** The connectors that replace this one (`replaced_by`), as the catalog lists them. */
   replacements: Pick<ConnectionCatalogEntry, 'slug' | 'name'>[];
   /** Opens another connector's profile. */
@@ -223,7 +227,9 @@ export function ConnectorProfile({
               <>
                 <Button
                   variant="outline"
-                  onClick={() => showEdit({ workspaceId, connection: { ...connection, custom } })}
+                  onClick={() =>
+                    showEdit({ workspaceId, connection: { ...connection, custom }, categories })
+                  }
                 >
                   Edit
                 </Button>
@@ -328,6 +334,7 @@ export function ConnectorProfile({
 
       <ConnectorGeneral
         category={connection.category}
+        categories={connection.categories}
         facts={
           custom
             ? [

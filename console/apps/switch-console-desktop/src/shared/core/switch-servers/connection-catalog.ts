@@ -432,6 +432,12 @@ export const serviceConnectionsSchema = z.object({
   connections: z.array(serviceConnectionWireSchema),
 });
 
+/** Catalog entries paired with the server's ordered browse taxonomy (empty on older servers). */
+export type ServiceConnectionsCatalog = {
+  connections: ConnectionCatalogEntry[];
+  categories: CatalogCategory[];
+};
+
 /** A tool a custom connector's server lists; `changes_data` unless it marks itself read-only. */
 export const customToolSchema = z.object({
   name: z.string(),

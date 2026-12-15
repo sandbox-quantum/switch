@@ -842,15 +842,21 @@ describe("the Connectors catalogue", () => {
     const docsBtn = within(categories).getByRole("button", { name: /^Docs & Files1/ });
     const projectsBtn = within(categories).getByRole("button", { name: /^Projects1/ });
 
-    // Multi-category connector appears under both its primary and secondary categories.
+    // Multi-category connector appears under both its primary and secondary categories,
+    // highlighting only the matched category label on the card.
     fireEvent.click(docsBtn);
     expect(screen.getByText("Atlassian")).toBeTruthy();
     expect(screen.queryByText("Snyk")).toBeNull();
+    const atlassianCard = screen.getByRole("button", { name: /^Atlassian/ });
+    expect(within(atlassianCard).getByText("Docs & Files").className).toContain("text-foreground-info");
+    expect(within(atlassianCard).getByText("Projects").className).not.toContain("text-foreground-info");
 
     fireEvent.click(docsBtn);
     fireEvent.click(projectsBtn);
     expect(screen.getByText("Atlassian")).toBeTruthy();
     expect(screen.queryByText("Snyk")).toBeNull();
+    expect(within(atlassianCard).getByText("Projects").className).toContain("text-foreground-info");
+    expect(within(atlassianCard).getByText("Docs & Files").className).not.toContain("text-foreground-info");
 
     fireEvent.click(projectsBtn);
     fireEvent.click(securityBtn);
@@ -866,6 +872,40 @@ describe("the Connectors catalogue", () => {
     fireEvent.change(screen.getByLabelText("Search connectors"), { target: { value: "sast" } });
     expect(screen.getByText("Snyk")).toBeTruthy();
     expect(screen.queryByText("Atlassian")).toBeNull();
+  });
+
+  it("hides category pills for a single multi-category connector and respects card-carried label renames", async () => {
+    signedIn();
+    const multi = serviceConnection({
+      slug: "atlassian",
+      name: "Atlassian",
+      category: "Project management",
+      categories: [
+        { id: "projects", label: "Work" },
+        { id: "docs_files", label: "Docs & Files" },
+      ],
+    });
+    const zoom = serviceConnection({
+      slug: "zoom",
+      name: "Zoom",
+      category: "Meetings",
+      categories: [{ id: "meetings", label: "Meetings" }],
+    });
+
+    // Only one connector -> no filter pill bar even though it spans 2 categories.
+    answer({ "GET /service-connections": { connections: [multi] } });
+    const first = renderPage();
+    expect(await screen.findByText("Atlassian")).toBeTruthy();
+    expect(screen.queryByRole("group", { name: "Connector categories" })).toBeNull();
+    first.unmount();
+
+    // Two connectors without root `categories`: card-carried rename ("Work") overrides legacy "Projects".
+    answer({ "GET /service-connections": { connections: [multi, zoom] } });
+    renderPage();
+    expect(await screen.findByText("Zoom")).toBeTruthy();
+    const categories = screen.getByRole("group", { name: "Connector categories" });
+    expect(within(categories).getByRole("button", { name: /^Work1/ })).toBeTruthy();
+    expect(within(categories).queryByRole("button", { name: /^Projects/ })).toBeNull();
   });
 });
 

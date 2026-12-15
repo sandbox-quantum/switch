@@ -20,6 +20,7 @@ import { RpcError, serializeRpcError } from '@shared/lib/ipc/rpc-error';
 
 const workspaces = vi.hoisted(() => ({
   getServiceConnections: vi.fn(),
+  getServiceConnectionsCatalog: vi.fn(),
   getConnectionAgents: vi.fn(),
   disconnectService: vi.fn(),
   getGitHubConnection: vi.fn(),
@@ -239,17 +240,14 @@ function ModalHost() {
     );
   }
   if (shown?.id === 'addCustomConnectorModal') {
-    const add = shown.args as {
-      workspaceId: string;
-      admin: boolean;
-      onSuccess: (added: ConnectionCatalogEntry) => void;
-    };
+    const add = shown.args as Parameters<typeof AddCustomConnectorDialog>[0];
     return (
       <Dialog open>
         <DialogContent>
           <AddCustomConnectorDialog
             workspaceId={add.workspaceId}
             admin={add.admin}
+            categories={add.categories}
             onSuccess={(added) => {
               setShown(null);
               add.onSuccess(added);
@@ -268,6 +266,7 @@ function ModalHost() {
           <EditCustomConnectorDialog
             workspaceId={edit.workspaceId}
             connection={edit.connection}
+            categories={edit.categories}
             onSuccess={() => setShown(null)}
             onClose={() => setShown(null)}
           />
@@ -380,6 +379,10 @@ beforeEach(() => {
   server.listed = true;
   for (const mock of Object.values(workspaces)) mock.mockReset();
   for (const mock of Object.values(switchServers)) mock.mockReset();
+  workspaces.getServiceConnectionsCatalog.mockImplementation(async (workspaceId: string) => ({
+    connections: await workspaces.getServiceConnections(workspaceId),
+    categories: [],
+  }));
   workspaces.getConnectionAgents.mockResolvedValue([]);
   opened.mockClear();
   switchServers.connectorAppManagement.mockResolvedValue({ canManage: null, inDashboard: null });

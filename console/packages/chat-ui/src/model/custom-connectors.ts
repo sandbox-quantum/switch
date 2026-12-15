@@ -82,19 +82,28 @@ export const SIGN_IN_LABEL: Record<CustomSignIn, string> = {
 };
 
 /**
- * Fallback browse category labels used only when the caller does not pass the
- * server's live `categories` taxonomy from `GET /service-connections` (for
- * example, older servers or standalone form tests).
+ * Fallback category labels used only when talking to an older server that
+ * predates `categories` on `GET /service-connections` (or in standalone tests).
+ * Kept on the legacy 16-value list so older servers never reject a submission
+ * with HTTP 422; newer servers supply their live `categories` taxonomy.
  */
 export const CATEGORIES = [
-  'Docs & Files',
-  'Engineering',
+  'Source control',
+  'Project management',
+  'Knowledge base',
+  'Productivity',
+  'File storage',
   'Observability',
-  'Projects',
+  'Deployment',
   'Data',
-  'Business',
-  'Meetings',
+  'CRM',
+  'Customer support',
   'Design',
+  'Payments',
+  'Meetings',
+  'Marketing',
+  'Analytics',
+  'E-commerce',
 ] as const;
 
 /** The links as a form holds them: each "" while not set. */

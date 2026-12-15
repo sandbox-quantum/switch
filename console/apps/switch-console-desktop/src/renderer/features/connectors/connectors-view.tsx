@@ -40,7 +40,7 @@ import {
 } from './connectors-catalog';
 import {
   useConnectorAppManagement,
-  useConnectorCatalog,
+  useConnectorCatalogWithTaxonomy,
   useReloadConnectors,
   useServerFeatureFlags,
 } from './connectors-queries';
@@ -147,7 +147,7 @@ function Connectors({
   /** The server's `custom_connectors` flag: whether people may add their own. */
   customConnectors: boolean;
 }) {
-  const catalog = useConnectorCatalog(workspaceId);
+  const catalog = useConnectorCatalogWithTaxonomy(workspaceId);
   const management = useConnectorAppManagement(workspaceId, servesDashboard);
   // A refetch that failed keeps the last answer in `data`; the page says it
   // couldn't check, so it goes by none.
@@ -161,7 +161,8 @@ function Connectors({
       inDashboard: answer?.inDashboard ?? null,
     }),
   };
-  const entries = management.isLoading ? undefined : catalog.data;
+  const entries = management.isLoading ? undefined : catalog.data?.connections;
+  const categories = catalog.data?.categories;
   const setUpUnchecked = management.isError ? (
     <AppSetUpUnchecked error={management.error} onRetry={() => void management.refetch()} />
   ) : null;
@@ -185,6 +186,7 @@ function Connectors({
     showAddCustom({
       workspaceId,
       admin: viewer.administers,
+      categories,
       onSuccess: (added) => {
         openProfile(added.slug);
         if (added.auth_type === 'oauth' && added.status === 'not_connected')
@@ -260,6 +262,7 @@ function Connectors({
               serverId={serverId}
               workspaceId={workspaceId}
               connection={opened}
+              categories={categories}
               replacements={(entries ?? []).filter((entry) =>
                 opened.replaced_by.includes(entry.slug)
               )}
@@ -311,6 +314,7 @@ function Connectors({
       }
     >
       <ConnectorsCatalog
+        categories={categories}
         notices={
           entries?.some((entry) => entry.unavailable_code === 'app_not_set_up') && setUpUnchecked
         }

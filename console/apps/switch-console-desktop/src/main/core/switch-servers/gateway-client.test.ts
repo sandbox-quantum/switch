@@ -51,6 +51,7 @@ const {
   cloudMachineLifecycle,
   listCloudMachines,
   getConnectionCatalog,
+  getConnectionCatalogWithTaxonomy,
   fetchConnectionAgents,
   fetchServiceGrants,
   fetchWorkspaceServices,
@@ -1732,6 +1733,50 @@ describe('GitHub connection transport', () => {
       ['example', null, entry.unavailable_reason],
       ['jira', null, null],
     ]);
+  });
+
+  it('returns the server ordered categories taxonomy alongside connection entries', async () => {
+    fetchMock.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          categories: [
+            { id: 'projects', label: 'Projects' },
+            { id: 'docs_files', label: 'Docs & Files' },
+            { id: 'security', label: 'Security' },
+          ],
+          connections: [
+            {
+              slug: 'atlassian',
+              name: 'Atlassian',
+              category: 'Project management',
+              categories: [
+                { id: 'projects', label: 'Projects' },
+                { id: 'docs_files', label: 'Docs & Files' },
+              ],
+              keywords: ['jira', 'confluence', 'wiki'],
+              description: 'Issues and pages.',
+              enabled: true,
+              auth_type: 'oauth',
+              connectable: true,
+              configured: true,
+              unavailable_reason: null,
+              status: 'not_connected',
+            },
+          ],
+        })
+      )
+    );
+    const result = await getConnectionCatalogWithTaxonomy(SERVER);
+    expect(result.categories).toEqual([
+      { id: 'projects', label: 'Projects' },
+      { id: 'docs_files', label: 'Docs & Files' },
+      { id: 'security', label: 'Security' },
+    ]);
+    expect(result.connections[0]?.categories).toEqual([
+      { id: 'projects', label: 'Projects' },
+      { id: 'docs_files', label: 'Docs & Files' },
+    ]);
+    expect(result.connections[0]?.keywords).toEqual(['jira', 'confluence', 'wiki']);
   });
   it('reads what a sign-in asks the person to pick first, and the site they connected at', async () => {
     const site = {

@@ -80,6 +80,7 @@ import {
   connectionCatalogSchema,
   knownPasteMethods,
   knownUnavailableCode,
+  type ServiceConnectionsCatalog,
   type ServiceConnectionWire,
   customInspectionSchema,
   customTestResultSchema,
@@ -5253,6 +5254,30 @@ export async function ensureCloudMachine(server: SwitchServer) {
 }
 
 /**
+ * The services the signed-in person can connect, their connection to each,
+ * and the server's ordered category taxonomy: from `/service-connections`, or
+ * the older catalog a server from before service connections answers instead.
+ */
+export async function getConnectionCatalogWithTaxonomy(
+  server: SwitchServer
+): Promise<ServiceConnectionsCatalog> {
+  let response: Response;
+  try {
+    response = await gatewayFetch(server, '/service-connections', { authenticated: true });
+  } catch (error) {
+    if (error instanceof GatewayError && error.status === 404) {
+      return { connections: await getOlderCatalog(server), categories: [] };
+    }
+    throw error;
+  }
+  const parsed = serviceConnectionsSchema.parse(await response.json());
+  return {
+    connections: parsed.connections.map(catalogEntry),
+    categories: parsed.categories ?? [],
+  };
+}
+
+/**
  * The services the signed-in person can connect, and their connection to
  * each: from `/service-connections`, or the older catalog a server from
  * before service connections answers instead.
@@ -5260,14 +5285,7 @@ export async function ensureCloudMachine(server: SwitchServer) {
 export async function getConnectionCatalog(
   server: SwitchServer
 ): Promise<ConnectionCatalogEntry[]> {
-  let response: Response;
-  try {
-    response = await gatewayFetch(server, '/service-connections', { authenticated: true });
-  } catch (error) {
-    if (error instanceof GatewayError && error.status === 404) return getOlderCatalog(server);
-    throw error;
-  }
-  return serviceConnectionsSchema.parse(await response.json()).connections.map(catalogEntry);
+  return (await getConnectionCatalogWithTaxonomy(server)).connections;
 }
 
 /** One `/service-connections` entry as the screens take it. */

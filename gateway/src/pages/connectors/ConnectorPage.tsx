@@ -831,6 +831,7 @@ function ConnectorProfile({ connectorId }: { connectorId: string }) {
 
       <ConnectorGeneral
         category={connection.category}
+        categories={connection.categories}
         // How one not built yet signs in, and for how long, is not known.
         facts={
           custom

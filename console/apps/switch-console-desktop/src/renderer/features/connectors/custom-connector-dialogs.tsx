@@ -2,6 +2,7 @@ import {
   AddCustomConnectorForm,
   EditCustomConnectorForm,
 } from '@switch-console/chat-ui/components/custom-connector-form';
+import type { CatalogCategory } from '@switch-console/chat-ui/contracts/connectors';
 import type { CustomConnectorChecks } from '@switch-console/chat-ui/model/custom-connectors';
 import { Button } from '@switch-console/chat-ui/primitives/button';
 import {
@@ -58,12 +59,14 @@ function useBusyGuard(): (busy: boolean) => void {
 export function AddCustomConnectorDialog({
   workspaceId,
   admin,
+  categories,
   onSuccess,
   onClose,
 }: {
   workspaceId: string;
   /** Whether the person may share it with everyone in the workspace. */
   admin: boolean;
+  categories?: readonly CatalogCategory[];
 } & BaseModalProps<ConnectionCatalogEntry>) {
   const reload = useReloadConnectors(workspaceId);
   const onBusyChange = useBusyGuard();
@@ -90,6 +93,7 @@ export function AddCustomConnectorDialog({
       checks={checks}
       admin={admin}
       workspaceName={workspaceName(workspaceId)}
+      categories={categories}
       onAdd={async (connector) => {
         const added = await described(
           rpc.workspaces.createCustomConnector,
@@ -108,11 +112,13 @@ export function AddCustomConnectorDialog({
 export function EditCustomConnectorDialog({
   workspaceId,
   connection,
+  categories,
   onSuccess,
   onClose,
 }: {
   workspaceId: string;
   connection: CustomConnectionCatalogEntry;
+  categories?: readonly CatalogCategory[];
 } & BaseModalProps) {
   const reload = useReloadConnectors(workspaceId);
   const onBusyChange = useBusyGuard();
@@ -121,6 +127,7 @@ export function EditCustomConnectorDialog({
       Icon={ConnectionIcon}
       connector={connection}
       workspaceName={workspaceName(workspaceId)}
+      categories={categories}
       siteIcon={described(
         (url: string) => rpc.workspaces.fetchCustomConnectorIcon({ workspaceId, url }),
         "Could not fetch the connector's icon."

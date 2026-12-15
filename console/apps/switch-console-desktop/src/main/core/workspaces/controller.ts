@@ -84,6 +84,7 @@ import {
   fetchServiceGrants,
   fetchWorkspaceServices,
   getConnectionCatalog,
+  getConnectionCatalogWithTaxonomy,
   getGitHubConnection,
   connectServiceWithKey,
   connectServiceWithPaste,
@@ -1998,6 +1999,10 @@ export const workspacesController = createRPCController({
   /** Every catalog service with the signed-in person's connection to it, in this workspace. */
   getServiceConnections: (workspaceId: string) =>
     withWorkspaceSession(workspaceId, getConnectionCatalog),
+
+  /** Every catalog service, connection state, and the server's ordered category taxonomy. */
+  getServiceConnectionsCatalog: (workspaceId: string) =>
+    withWorkspaceSession(workspaceId, getConnectionCatalogWithTaxonomy),
 
   /**
    * Start signing in to `service` for this workspace: the browser opens at the

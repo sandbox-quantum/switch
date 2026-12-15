@@ -14,6 +14,7 @@ import type { ConnectionCatalogEntry } from '@shared/core/switch-servers/connect
 
 const workspaces = vi.hoisted(() => ({
   getServiceConnections: vi.fn(),
+  getServiceConnectionsCatalog: vi.fn(),
   getConnectionAgents: vi.fn(),
   setWorkspaceService: vi.fn(),
 }));
@@ -192,6 +193,10 @@ beforeEach(async () => {
   navigation.navigate.mockReset();
   for (const mock of Object.values(workspaces)) mock.mockReset();
   workspaces.getServiceConnections.mockResolvedValue(CATALOG);
+  workspaces.getServiceConnectionsCatalog.mockImplementation(async (workspaceId: string) => ({
+    connections: await workspaces.getServiceConnections(workspaceId),
+    categories: [],
+  }));
   workspaces.getConnectionAgents.mockResolvedValue([
     { agent_id: 'reviewer', name: 'reviewer', granted: true, grant: null, addressing_open: false },
   ]);

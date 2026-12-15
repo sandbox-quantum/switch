@@ -107,12 +107,12 @@ function resolveCatalogTaxonomy(
   cards: readonly ConnectorCardView[]
 ): CatalogCategory[] {
   const ordered: CatalogCategory[] = [];
-  const byId = new Map<string, CatalogCategory>();
-  const seed =
-    serverCategories && serverCategories.length > 0 ? serverCategories : LEGACY_CATEGORIES;
+  const indexById = new Map<string, number>();
+  const hasServerCategories = Boolean(serverCategories && serverCategories.length > 0);
+  const seed = hasServerCategories ? serverCategories! : LEGACY_CATEGORIES;
   for (const category of seed) {
-    if (!byId.has(category.id)) {
-      byId.set(category.id, category);
+    if (!indexById.has(category.id)) {
+      indexById.set(category.id, ordered.length);
       ordered.push(category);
     }
   }
@@ -123,9 +123,14 @@ function resolveCatalogTaxonomy(
         hasOther = true;
         continue;
       }
-      if (!byId.has(category.id)) {
-        byId.set(category.id, category);
+      const existingIndex = indexById.get(category.id);
+      if (existingIndex === undefined) {
+        indexById.set(category.id, ordered.length);
         ordered.push(category);
+      } else if (!hasServerCategories && card.categories !== undefined) {
+        // When root categories were not supplied, prefer the server's card-carried
+        // label over the static fallback so backend renames still show up.
+        ordered[existingIndex] = category;
       }
     }
   }
@@ -232,7 +237,7 @@ export function ConnectorsCatalog({
 
   const distinctGroups = new Set(builtPool.flatMap((view) => categoriesOf(view).map((c) => c.id)));
   const showCategoryPills = Boolean(
-    cards && ((cards.length > 0 && distinctGroups.size >= 2) || selectedGroups.size > 0)
+    cards && ((builtPool.length >= 2 && distinctGroups.size >= 2) || selectedGroups.size > 0)
   );
 
   const stableCount = builtPool.filter((view) => !view.beta && matchesGroups(view)).length;
@@ -579,12 +584,7 @@ function ConnectorGrid({
     (view) => view.quick === 'set_up' && view.slug.startsWith('google-')
   );
   const renderCard = (view: ConnectorCardView) => (
-    <ConnectorCard
-      key={view.slug}
-      card={view}
-      highlightGroup={categoriesOf(view).some((category) => selectedGroups.has(category.id))}
-      host={host}
-    />
+    <ConnectorCard key={view.slug} card={view} selectedGroups={selectedGroups} host={host} />
   );
 
   const browseDiscoverTile = comingSoon.length === 0 &&
@@ -733,15 +733,15 @@ function parsePeopleMeta(meta: string): {
  */
 function ConnectorCard({
   card,
-  highlightGroup,
+  selectedGroups,
   host,
 }: {
   card: ConnectorCardView;
-  highlightGroup: boolean;
+  selectedGroups: ReadonlySet<string>;
   host: ConnectorsHost;
 }) {
   const { quick } = card;
-  const groupLabel = primaryCategoryOf(card).label;
+  const cardCategories = categoriesOf(card);
   const { peopleCount, peopleLabel } = parsePeopleMeta(card.meta);
   // Skip the repetitive "Set up its app once..." sentence on cards that already
   // show the Set up button; the full note remains on hover and the detail page.
@@ -808,8 +808,19 @@ function ConnectorCard({
         {card.description}
       </span>
       <span className="mt-2.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-foreground-muted">
-        <span className={cn(highlightGroup && 'font-medium text-foreground-info')}>
-          {groupLabel}
+        <span className="inline-flex flex-wrap items-center">
+          {cardCategories.map((category, index) => (
+            <span key={category.id} className="inline-flex items-center">
+              {index > 0 && <span aria-hidden>,&nbsp;</span>}
+              <span
+                className={cn(
+                  selectedGroups.has(category.id) && 'font-medium text-foreground-info'
+                )}
+              >
+                {category.label}
+              </span>
+            </span>
+          ))}
         </span>
         {peopleCount !== null && peopleLabel && (
           <>
