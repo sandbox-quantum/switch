@@ -96,6 +96,17 @@ async def link(world: World, tenant_id: str, user_id: str, **kwargs: Any) -> str
     return started.id
 
 
+async def beaten(world: World, tenant_id: str, flow_id: str) -> None:
+    """Wait until the task waiting on the phone has renewed the lease and the
+    heartbeat at least once, so what is read after is what renewals leave."""
+    for _ in range(250):
+        flow = await world.flow(tenant_id, flow_id)
+        if flow.heartbeat_at > flow.created_at:
+            return
+        await asyncio.sleep(0.02)
+    raise AssertionError(f"Signal link {flow_id} never renewed its heartbeat")
+
+
 async def linked(world: World, aci: str, number: str | None = NUMBER_A) -> str:
     """Link `aci` into workspace A on the official app, and wait for it."""
     world.fake.next_link = (aci, number)
@@ -426,6 +437,7 @@ class TestCancelling:
         world.fake.link_gate = asyncio.Event()
         flow_id = await link(world, world.tenant_a, world.admin_a)
         await world.fake.finishing.wait()
+        await beaten(world, world.tenant_a, flow_id)
         await world.links.aclose()
 
         # signal-cli still waits on the code, so no other link may start yet.
@@ -1015,7 +1027,8 @@ class TestNewCodeAfterCancelling:
         self, world: World
     ) -> None:
         world.fake.link_gate = asyncio.Event()
-        await link(world, world.tenant_b, world.admin_b)
+        theirs = await link(world, world.tenant_b, world.admin_b)
+        await beaten(world, world.tenant_b, theirs)
         with pytest.raises(LinkBusy) as busy:
             await link(world, world.tenant_a, world.admin_a)
         assert str(busy.value) == (
