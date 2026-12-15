@@ -331,12 +331,22 @@ export class AcpAdapter implements ProviderAdapter {
       runtimeMode: input.runtimeMode,
       mcpServers: input.mcpServers,
     });
-    const client = new StdioJsonRpcClient({
-      ...launch,
-      cwd,
-      logger: this.logger,
-      onExit: (reason) => this.exited(input.sessionId, reason),
-    });
+    let client: StdioJsonRpcClient;
+    try {
+      client = new StdioJsonRpcClient({
+        ...launch,
+        cwd,
+        logger: this.logger,
+        onExit: (reason) => this.exited(input.sessionId, reason),
+      });
+    } catch (cause) {
+      try {
+        await cleanup?.();
+      } catch {
+        // The failed start is the answer; a failed removal must not replace it.
+      }
+      throw cause;
+    }
     const state: State = {
       id: input.sessionId,
       cwd,
@@ -375,21 +385,21 @@ export class AcpAdapter implements ProviderAdapter {
       cleanup,
       tidied: undefined,
     };
-    this.sessions.set(state.id, state);
-    const context = this.context(state);
-    client.onNotification('session/update', (params) => {
-      const payload = params as { sessionId: string; update: AcpSessionUpdate };
-      if (payload.sessionId === state.nativeId) this.update(state, payload.update);
-    });
-    client.onServerRequest('session/request_permission', (params) =>
-      this.permission(state, context, params as AcpPermissionRequest)
-    );
-    hooks.extensions?.(context, {
-      request: (method, handler) => client.onServerRequest(method, async (p) => handler(p)),
-      notification: (method, handler) => client.onNotification(method, handler),
-    });
-    this.emit(state, { type: 'session.state.changed', status: 'starting' });
     try {
+      this.sessions.set(state.id, state);
+      const context = this.context(state);
+      client.onNotification('session/update', (params) => {
+        const payload = params as { sessionId: string; update: AcpSessionUpdate };
+        if (payload.sessionId === state.nativeId) this.update(state, payload.update);
+      });
+      client.onServerRequest('session/request_permission', (params) =>
+        this.permission(state, context, params as AcpPermissionRequest)
+      );
+      hooks.extensions?.(context, {
+        request: (method, handler) => client.onServerRequest(method, async (p) => handler(p)),
+        notification: (method, handler) => client.onNotification(method, handler),
+      });
+      this.emit(state, { type: 'session.state.changed', status: 'starting' });
       const initialized = await acpInitialize(client, hooks);
       const agent = initialized.agentCapabilities ?? {};
       if (!hooks.mcpServersAtLaunch)

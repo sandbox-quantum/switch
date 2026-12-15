@@ -2,6 +2,7 @@ import { mkdtemp, readFile, rm, writeFile, mkdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
+import * as catalogRelay from './model-catalog-relay';
 import {
   antigravityLaunch,
   antigravityProfile,
@@ -94,6 +95,37 @@ it('logs what the relay reports: a refused catalog as a warning naming the proje
   );
   reports.failed(new Error('accept EMFILE'));
   expect(error).toHaveBeenCalledWith("Antigravity's model catalog relay failed: accept EMFILE");
+  reports.skipped('a reason');
+  expect(warn).toHaveBeenLastCalledWith(
+    expect.stringMatching(
+      /^Antigravity runs without Switch's model catalog relay: a reason\. .*for Vertex AI project p.*roles\/serviceusage\.serviceUsageConsumer/
+    )
+  );
+  vi.restoreAllMocks();
+});
+
+it('runs a Vertex AI agy behind a proxy without the relay, saying why, on a Node that cannot proxy its calls', async () => {
+  vi.spyOn(catalogRelay, 'nodeFollowsProxySettings').mockReturnValue(false);
+  const start = vi.spyOn(catalogRelay, 'startModelCatalogRelay');
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  const env = { AGY_ADC_AUTH: 'true', HTTPS_PROXY: 'http://proxy.test:3128' };
+  const launch = await antigravityLaunch({ binaryPath: 'agy', cwd: '/work', env, mcpServers: {} });
+  expect(launch).toEqual({ command: 'agy', args: ['acp'], env: { ...env, BROWSER: 'false' } });
+  expect(start).not.toHaveBeenCalled();
+  expect(warn).toHaveBeenCalledWith(
+    expect.stringContaining('agy reaches Google through a proxy (HTTPS_PROXY)')
+  );
+  vi.restoreAllMocks();
+});
+
+it('gives a Vertex AI agy behind a proxy the relay, with the proxy, on a Node that can proxy its calls', async () => {
+  vi.spyOn(catalogRelay, 'nodeFollowsProxySettings').mockReturnValue(true);
+  const start = vi.spyOn(catalogRelay, 'startModelCatalogRelay');
+  const env = { AGY_ADC_AUTH: 'true', HTTPS_PROXY: 'http://proxy.test:3128' };
+  const launch = await antigravityLaunch({ binaryPath: 'agy', cwd: '/work', env, mcpServers: {} });
+  expect(launch.env.BAICODE_MANAGEMENT_ENDPOINT_URL).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
+  expect(start).toHaveBeenCalledWith(expect.objectContaining({ env }));
+  await launch.cleanup!();
   vi.restoreAllMocks();
 });
 

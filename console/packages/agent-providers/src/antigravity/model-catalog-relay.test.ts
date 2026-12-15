@@ -2,7 +2,12 @@ import type * as http from 'node:http';
 import { createServer, request, type IncomingMessage, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterEach, expect, it, vi } from 'vitest';
-import { startModelCatalogRelay, type ModelCatalogRelay } from './model-catalog-relay';
+import {
+  followsProxySettings,
+  reachesGoogleThroughProxy,
+  startModelCatalogRelay,
+  type ModelCatalogRelay,
+} from './model-catalog-relay';
 
 /** Every HTTP server created, the relay's included, so a test can reach the relay's own. */
 const created = vi.hoisted(() => [] as http.Server[]);
@@ -65,11 +70,12 @@ afterEach(async () => {
   );
 });
 
-async function relayTo(upstream: string) {
+async function relayTo(upstream: string, env: Record<string, string> = {}) {
   const refused: number[] = [];
   const errors: Error[] = [];
   const relay = await startModelCatalogRelay({
     upstream,
+    env,
     onRefused: () => refused.push(1),
     onError: (error) => errors.push(error),
   });
@@ -318,4 +324,49 @@ it('can be closed more than once', async () => {
   const { relay } = await relayTo(google.url);
   await Promise.all([relay.close(), relay.close()]);
   await expect(relay.close()).resolves.toBeUndefined();
+});
+
+it('answers a request target it cannot read with 400, and keeps serving', async () => {
+  const google = await fakeGoogle(() => ({ status: 200, body: '{}' }));
+  const { relay, errors } = await relayTo(google.url);
+  for (const target of ['//:80/foo', 'http://[bad/'])
+    expect(await sendTarget(relay.url, target)).toBe(400);
+  expect((await fetch(`${relay.url}${CATALOG}`)).status).toBe(200);
+  expect(google.seen.map((call) => call.url)).toEqual([CATALOG]);
+  expect(errors).toEqual([]);
+});
+
+it('reaches Google through the proxy agy is set to use', async () => {
+  const proxied: string[] = [];
+  const proxy = createServer((incoming, response) => {
+    proxied.push(incoming.url ?? '');
+    incoming.resume();
+    response.writeHead(200, { 'content-type': 'application/json' });
+    response.end('{"through":"proxy"}');
+  });
+  await new Promise<void>((resolve) => proxy.listen(0, '127.0.0.1', resolve));
+  servers.push(proxy);
+  const proxyUrl = `http://127.0.0.1:${(proxy.address() as AddressInfo).port}`;
+  const { relay } = await relayTo('http://google.invalid', {
+    HTTP_PROXY: proxyUrl,
+    ALL_PROXY: 'http://ignored.invalid:1',
+  });
+  const answer = await fetch(`${relay.url}${CATALOG}`);
+  expect(await answer.text()).toBe('{"through":"proxy"}');
+  expect(proxied).toEqual([`http://google.invalid${CATALOG}`]);
+});
+
+it('knows which Node versions send a call through the proxy an agent is given', () => {
+  for (const version of ['22.21.0', '22.22.1', '24.5.0', '24.19.0', '26.14.0'])
+    expect(followsProxySettings(version)).toBe(true);
+  for (const version of ['22.13.0', '22.20.0', '23.11.0', '24.4.1'])
+    expect(followsProxySettings(version)).toBe(false);
+});
+
+it('takes agy to go through a proxy only when one is set for HTTPS, as Go reads it', () => {
+  expect(reachesGoogleThroughProxy({ HTTPS_PROXY: 'http://proxy.test:3128' })).toBe(true);
+  expect(reachesGoogleThroughProxy({ https_proxy: 'http://proxy.test:3128' })).toBe(true);
+  expect(reachesGoogleThroughProxy({ HTTP_PROXY: 'http://proxy.test:3128' })).toBe(false);
+  expect(reachesGoogleThroughProxy({ ALL_PROXY: 'http://proxy.test:3128' })).toBe(false);
+  expect(reachesGoogleThroughProxy({})).toBe(false);
 });

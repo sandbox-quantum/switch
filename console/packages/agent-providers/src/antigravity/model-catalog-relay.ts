@@ -1,11 +1,12 @@
 import {
+  Agent as HttpAgent,
   createServer,
   request as httpRequest,
   type IncomingHttpHeaders,
   type IncomingMessage,
   type ServerResponse,
 } from 'node:http';
-import { request as httpsRequest } from 'node:https';
+import { Agent as HttpsAgent, request as httpsRequest } from 'node:https';
 import type { AddressInfo } from 'node:net';
 import { pipeline } from 'node:stream/promises';
 import { z } from 'zod';
@@ -21,6 +22,39 @@ export const BAIC_MANAGEMENT_URL_VARIABLE = 'BAICODE_MANAGEMENT_ENDPOINT_URL';
 
 /** Variables that already send agy's Business AI Code calls somewhere chosen on purpose. */
 export const BAIC_URL_VARIABLES = [BAIC_MANAGEMENT_URL_VARIABLE, 'BAICODE_ENDPOINT_URL'] as const;
+
+/**
+ * The variables that send agy's calls through a proxy. agy is a Go program,
+ * which reads these and ignores `ALL_PROXY`.
+ */
+const PROXY_VARIABLES = [
+  'HTTPS_PROXY',
+  'https_proxy',
+  'HTTP_PROXY',
+  'http_proxy',
+  'NO_PROXY',
+  'no_proxy',
+] as const;
+
+/** Whether agy, run with `env`, reaches Google's HTTPS APIs through a proxy. */
+export function reachesGoogleThroughProxy(env: Record<string, string>): boolean {
+  return Boolean(env.HTTPS_PROXY || env.https_proxy);
+}
+
+/**
+ * Whether Node `version` sends an agent's calls through the proxy its
+ * `proxyEnv` names: 22.21 and later 22s, and 24.5 and later. Older ones ignore
+ * it and connect directly.
+ */
+export function followsProxySettings(version: string): boolean {
+  const [major = 0, minor = 0] = version.split('.').map(Number);
+  return major >= 25 || (major === 24 && minor >= 5) || (major === 22 && minor >= 21);
+}
+
+/** Whether the Node running Switch sends the relay's calls through a proxy (`followsProxySettings`). */
+export function nodeFollowsProxySettings(): boolean {
+  return followsProxySettings(process.versions.node);
+}
 
 /** Headers that belong to one connection and are never passed along. */
 const HOP_BY_HOP = new Set([
@@ -130,77 +164,108 @@ export interface ModelCatalogRelay {
  * built-in catalog, as agy 1.5.29 always did. An account that may use the
  * project keeps the live catalog and Business AI Code's admin controls.
  *
- * It adds no timeout of its own: a call takes as long as it would going to
- * Google directly, under agy's own limits. Either side ending a call early
- * ends the other side too, so agy never waits on an answer that cannot come.
- * `onRefused` is called the first time it answers a refusal as "turned off";
- * `onError` for a failure of the relay itself after it started.
+ * It reaches `upstream` through the proxy `env`, the environment agy runs
+ * with, names, as agy would; on a Node that cannot (`followsProxySettings`)
+ * the caller runs agy without the relay instead. It adds no timeout of its
+ * own: a call takes as long as it would going to Google directly, under agy's
+ * own limits. Either side ending a call early ends the other side too, so agy
+ * never waits on an answer that cannot come. `onRefused` is called the first
+ * time it answers a refusal as "turned off"; `onError` for a failure of the
+ * relay itself after it started, which ends only the call it happened in.
  */
 export async function startModelCatalogRelay(options: {
   upstream: string;
+  env: Record<string, string>;
   onRefused: () => void;
   onError: (error: Error) => void;
 }): Promise<ModelCatalogRelay> {
   let refused = false;
+  const proxyEnv = Object.fromEntries(
+    PROXY_VARIABLES.flatMap((name) => (options.env[name] ? [[name, options.env[name]]] : []))
+  );
+  const agent =
+    new URL(options.upstream).protocol === 'https:'
+      ? new HttpsAgent({ proxyEnv })
+      : new HttpAgent({ proxyEnv });
+  const answerError = (outgoing: ServerResponse, code: number, message: string) => {
+    outgoing.writeHead(code, { 'content-type': 'application/json' });
+    outgoing.end(JSON.stringify({ error: { code, message } }));
+  };
   const fail = (outgoing: ServerResponse, error: Error) => {
     if (outgoing.destroyed || outgoing.writableEnded) return;
-    if (outgoing.headersSent) {
-      outgoing.destroy(error);
-      return;
-    }
-    outgoing.writeHead(502, { 'content-type': 'application/json' });
-    outgoing.end(
-      JSON.stringify({
-        error: {
-          code: 502,
-          message: `Switch could not reach ${options.upstream}: ${error.message}`,
-        },
-      })
-    );
+    if (outgoing.headersSent) outgoing.destroy(error);
+    else answerError(outgoing, 502, `Switch could not reach ${options.upstream}: ${error.message}`);
+  };
+  /** A failure of the relay's own, rather than Google's: reported, and the call ended. */
+  const broke = (outgoing: ServerResponse, error: unknown) => {
+    const failure = error instanceof Error ? error : new Error(String(error));
+    options.onError(failure);
+    fail(outgoing, failure);
   };
   const relay = (incoming: IncomingMessage, outgoing: ServerResponse) => {
-    const target = upstreamTarget(options.upstream, incoming.url ?? '/');
+    let target: URL;
+    try {
+      target = upstreamTarget(options.upstream, incoming.url ?? '/');
+    } catch {
+      incoming.resume();
+      answerError(outgoing, 400, `Switch could not read the request target ${incoming.url}.`);
+      return;
+    }
     const catalog = target.pathname.endsWith(':fetchDefaultConfig');
     const headers = forwardable(incoming.headers);
     // A refusal is read before it is answered, so it must come back unencoded.
     // One that comes back encoded anyway is not read, and goes to agy as sent.
     if (catalog) delete headers['accept-encoding'];
     const send = target.protocol === 'https:' ? httpsRequest : httpRequest;
-    const upstream = send(target, { method: incoming.method, headers });
+    const upstream = send(target, { method: incoming.method, headers, agent });
     outgoing.on('close', () => {
       if (!outgoing.writableFinished) upstream.destroy();
     });
     upstream.on('error', (error) => fail(outgoing, error));
     upstream.on('response', (answer) => {
-      const status = answer.statusCode ?? 502;
-      if (!catalog || status !== 403) {
-        outgoing.writeHead(status, forwardable(answer.headers));
-        // A cut on either side destroys the other, which is how agy learns of it.
-        pipeline(answer, outgoing).catch(() => {});
-        return;
+      try {
+        const status = answer.statusCode ?? 502;
+        if (!catalog || status !== 403) {
+          outgoing.writeHead(status, forwardable(answer.headers));
+          // A cut on either side destroys the other, which is how agy learns of it.
+          pipeline(answer, outgoing).catch(() => {});
+          return;
+        }
+        readAll(answer)
+          .then(
+            (body) => {
+              if (outgoing.destroyed) return;
+              if (!refusedUseOfProject(body)) {
+                outgoing.writeHead(status, forwardable(answer.headers));
+                outgoing.end(body);
+                return;
+              }
+              if (!refused) {
+                refused = true;
+                options.onRefused();
+              }
+              outgoing.writeHead(403, { 'content-type': 'application/json; charset=UTF-8' });
+              outgoing.end(SERVICE_DISABLED);
+            },
+            (error: Error) => fail(outgoing, error)
+          )
+          .catch((error: unknown) => broke(outgoing, error));
+      } catch (error) {
+        broke(outgoing, error);
+        upstream.destroy();
       }
-      readAll(answer).then(
-        (body) => {
-          if (outgoing.destroyed) return;
-          if (!refusedUseOfProject(body)) {
-            outgoing.writeHead(status, forwardable(answer.headers));
-            outgoing.end(body);
-            return;
-          }
-          if (!refused) {
-            refused = true;
-            options.onRefused();
-          }
-          outgoing.writeHead(403, { 'content-type': 'application/json; charset=UTF-8' });
-          outgoing.end(SERVICE_DISABLED);
-        },
-        (error: Error) => fail(outgoing, error)
-      );
     });
     // An upload agy abandons destroys the call to Google, which `fail` then answers.
     pipeline(incoming, upstream).catch(() => {});
   };
-  const server = createServer(relay);
+  // A throw in a request handler would take the whole host process down.
+  const server = createServer((incoming, outgoing) => {
+    try {
+      relay(incoming, outgoing);
+    } catch (error) {
+      broke(outgoing, error);
+    }
+  });
   await new Promise<void>((resolve, reject) => {
     server.once('error', reject);
     server.listen(0, '127.0.0.1', () => {
@@ -217,6 +282,7 @@ export async function startModelCatalogRelay(options: {
       (closed ??= new Promise<void>((resolve, reject) => {
         server.close((error) => (error ? reject(error) : resolve()));
         server.closeAllConnections();
+        agent.destroy();
       })),
   };
 }

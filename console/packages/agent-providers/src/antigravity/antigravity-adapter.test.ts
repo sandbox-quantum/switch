@@ -22,10 +22,13 @@ const acp = {
   newError: 'Authentication required',
   /** Whether `session/new` comes back with no models, as agy 1.5.30 does when Google refuses its catalog. */
   noModels: false,
+  /** Whether starting the process throws at once, as spawning can for a bad argument. */
+  spawnThrows: false,
 };
 const spawned: Array<{ command: string; args: string[] }> = [];
 vi.mock('node:child_process', () => ({
   spawn: (command: string, args: string[]) => {
+    if (acp.spawnThrows) throw new Error('spawn refused its arguments');
     spawned.push({ command, args });
     const server = new FakeAppServer();
     server.replyAlways('initialize', () => ({
@@ -83,6 +86,7 @@ beforeEach(() => {
   acp.newError = 'Authentication required';
   acp.http = true;
   acp.noModels = false;
+  acp.spawnThrows = false;
   vi.restoreAllMocks();
 });
 async function setup(
@@ -865,6 +869,26 @@ it('fails a Vertex AI session agy offered no models, saying why, rather than ask
   );
 });
 
+it('closes the relay when agy cannot even be started', async () => {
+  acp.spawnThrows = true;
+  const close = vi.fn(async () => {});
+  vi.spyOn(catalogRelay, 'startModelCatalogRelay').mockResolvedValue({
+    url: 'http://127.0.0.1:1',
+    close,
+  });
+  await expect(
+    createAntigravityAdapter().startSession({
+      sessionId: 'no-spawn',
+      cwd: '/work',
+      runtimeMode: 'approval-required',
+      env: { AGY_ADC_AUTH: 'true', GOOGLE_CLOUD_PROJECT: 'p' },
+      mcpServers: {},
+      connectorMcpServers: [],
+    })
+  ).rejects.toThrow('spawn refused its arguments');
+  expect(close).toHaveBeenCalledOnce();
+});
+
 it('asks for the model as before when agy signed in any other way offered no models', async () => {
   acp.noModels = true;
   const adapter = createAntigravityAdapter();
@@ -979,8 +1003,23 @@ describe('trying a Vertex AI login', () => {
       loginWontHelp(
         readiness(
           'unknown',
-          `Antigravity is signed in through Vertex AI, but agy could not list its models (Error: timed out waiting for available models). ${ANTIGRAVITY_VERTEX_NO_MODELS}`
+          `agy could not list its models with the Vertex AI login (Error: timed out waiting for available models). ${ANTIGRAVITY_VERTEX_NO_MODELS}`
         )
+      )
+    );
+  });
+
+  it('says the login was not accepted when Google turns its credentials down, as agy 1.5.30 says', async () => {
+    vi.spyOn(providerProcess, 'execProvider').mockRejectedValue(
+      Object.assign(new Error('Command failed: agy models'), {
+        stderr:
+          'Fetching available models...\nError: Please sign in to view available models. Launch the CLI without arguments to sign in.\n',
+      })
+    );
+    expect(await antigravityAcp.verifySignIn!(check(vertex))).toEqual(
+      readiness(
+        'unauthenticated',
+        "agy could not sign in to Vertex AI with the login's Google credentials (Error: Please sign in to view available models. Launch the CLI without arguments to sign in.)."
       )
     );
   });

@@ -117,10 +117,17 @@ export async function verifyAntigravitySignIn(
     const said =
       lastLine(String((error as { stderr?: unknown }).stderr ?? '')) ||
       (error instanceof Error ? error.message : String(error));
+    // agy says "Please sign in to view available models" when Google turns
+    // the login's credentials down, before it asks for any model list.
+    if (SIGNED_OUT_ERROR.test(said))
+      return readiness(
+        'unauthenticated',
+        `agy could not sign in to Vertex AI with the login's Google credentials (${said}).`
+      );
     return loginWontHelp(
       readiness(
         'unknown',
-        `Antigravity is signed in through Vertex AI, but agy could not list its models (${said}). ${ANTIGRAVITY_VERTEX_NO_MODELS}`
+        `agy could not list its models with the Vertex AI login (${said}). ${ANTIGRAVITY_VERTEX_NO_MODELS}`
       )
     );
   } finally {

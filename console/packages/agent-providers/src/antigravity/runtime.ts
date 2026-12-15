@@ -6,6 +6,8 @@ import {
   BAIC_MANAGEMENT_URL,
   BAIC_MANAGEMENT_URL_VARIABLE,
   BAIC_URL_VARIABLES,
+  nodeFollowsProxySettings,
+  reachesGoogleThroughProxy,
   startModelCatalogRelay,
 } from './model-catalog-relay';
 
@@ -89,6 +91,8 @@ export interface ModelCatalogReports {
   refused(): void;
   /** The relay itself failed after it started. */
   failed(error: Error): void;
+  /** agy runs without the relay, for `reason`. */
+  skipped(reason: string): void;
 }
 
 /** Model catalog reports written to the host's log. */
@@ -100,6 +104,10 @@ export function loggedModelCatalogReports(env: Record<string, string>): ModelCat
         `Google refused Antigravity's model catalog request${project ? ` for Vertex AI project ${project}` : ''}: the account may not use the project (serviceusage.services.use, which roles/serviceusage.serviceUsageConsumer grants). Antigravity uses the model list built into agy.`
       ),
     failed: (error) => console.error(`Antigravity's model catalog relay failed: ${error.message}`),
+    skipped: (reason) =>
+      console.warn(
+        `Antigravity runs without Switch's model catalog relay: ${reason}. If Google refuses agy's model list${project ? ` for Vertex AI project ${project}` : ''}, agy has no models until the account gets roles/serviceusage.serviceUsageConsumer there.`
+      ),
   };
 }
 
@@ -128,8 +136,15 @@ export async function launchAntigravity(
     const env = { ...input.env, BROWSER: 'false' };
     if (!signsInWithAdc(input.env) || BAIC_URL_VARIABLES.some((name) => input.env[name]))
       return { command: input.binaryPath, args: ['acp'], env };
+    if (reachesGoogleThroughProxy(input.env) && !nodeFollowsProxySettings()) {
+      reports.skipped(
+        `agy reaches Google through a proxy (HTTPS_PROXY), and Node ${process.versions.node} cannot send the relay's calls through one; Node 22.21, 24.5 or later can`
+      );
+      return { command: input.binaryPath, args: ['acp'], env };
+    }
     const relay = await startModelCatalogRelay({
       upstream: BAIC_MANAGEMENT_URL,
+      env: input.env,
       onRefused: reports.refused,
       onError: reports.failed,
     });

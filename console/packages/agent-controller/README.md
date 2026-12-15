@@ -425,6 +425,9 @@ so a key OpenAI turns down never replaces one that works.
   project the account may not use (`USER_PROJECT_DENIED`) as the service
   being turned off, so agy 1.5.30 and later run on their built-in model list
   rather than none (`agent-providers/src/antigravity/model-catalog-relay.ts`).
+  The relay reaches Google through the proxy agy is set to use
+  (`HTTPS_PROXY`). Node before 22.21 (or 24.5 on Node 24) cannot, so there
+  agy behind a proxy runs without the relay, and the host log says so.
 - Claude can also be given an Amazon Bedrock login, on a server with the
   `additional_agent_providers` flag on: a Bedrock API key, the AWS region it
   was made in, and optionally a model (a Bedrock model or inference profile
