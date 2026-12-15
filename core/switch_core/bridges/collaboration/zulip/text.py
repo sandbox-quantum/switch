@@ -4,6 +4,7 @@ quote-replies, topic names and the length of one message."""
 from __future__ import annotations
 
 import re
+import unicodedata
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 
@@ -36,15 +37,38 @@ _BLOCK_START = re.compile(
     r"| {4}|\t"
 )
 # The mentions a line opens with: `@**name**`, `@_**name**`, `@*group*` and a
-# plain `@name`, defused or not.
+# plain `@name`, defused or not, with the commas or colons after them.
 _LEADING_MENTIONS = re.compile(
-    rf"^(?:\s*@{ZERO_WIDTH_SPACE}?_?(?:\*\*[^*]+\*\*|\*[^*]+\*|[\w.-]+))+\s*"
+    rf"^(?:[\s,:;]*@{ZERO_WIDTH_SPACE}?_?(?:\*\*[^*]+\*\*|\*[^*]+\*|[\w.-]+))+[\s,:;]*"
 )
-_LINK = re.compile(r"\[([^\]]*)\]\([^)\s]*\)")
+# A link, whose target may hold one level of parentheses, as Wikipedia's do.
+_LINK = re.compile(r"\[([^\]]*)\]\((?:[^()\s]|\([^()\s]*\))*\)")
 _SENTENCE_END = re.compile(r"[.!?](?= )")
 _INLINE_CODE = re.compile(r"(`+)(?:(?!\1).)+?\1")
 # `@**name**` and `@_**name**` (silent), each optionally `|user_id`.
 _MENTION = re.compile(r"@_?\*\*([^*|]+)(?:\|\d+)?\*\*")
+# What marks a line as a block, at its start: a heading, a quote, or a list
+# item, any of them nested.
+_BLOCK_MARKERS = re.compile(
+    r"^(?:[ \t]{0,3}(?:>[ \t]?|(?:#{1,6}|[-*+]|\d{1,9}[.)])(?:[ \t]+|$)))+"
+)
+# A table row, and what is between its outer bars.
+_TABLE_ROW = re.compile(r" {0,3}\|(.*?)\|?\s*")
+# Zulip's own emphasis and strikethrough (`zerver/lib/markdown`): `*` and `~`
+# only, never `_`, which Zulip shows as written.
+_STRONG_EMPHASIS = re.compile(r"(\*\*\*)(?!\s+)([^\*^\n]+)(?<!\s)\*\*\*")
+_STRONG = re.compile(r"(\*\*)([^\n]+?)\1")
+_EMPHASIS = re.compile(r"(\*)(?!\s+)([^\*^\n]+)(?<!\s)\*")
+_STRIKETHROUGH = re.compile(r"(?<!~)(\~\~)([^~\n]+?)(\~\~)(?!~)")
+# A terminal's colour and cursor codes, as a tool's output carries them.
+_TERMINAL_CODE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
+# A line of Markdown punctuation and nothing else: a rule, a table's
+# delimiter row, a lone marker.
+_MARKUP_ONLY = re.compile(r"[\s*_~`#>|:=+-]*")
+# Characters Zulip takes in a topic that show nothing there.
+_INVISIBLE = frozenset({ZERO_WIDTH_SPACE, "\u2060", "\ufeff"})
+# Topic names Zulip takes for general chat (`Addressee.for_stream_id`).
+_GENERAL_CHAT_NAMES = frozenset({"general chat", "(no topic)"})
 # The `@` of a mention that notifies: `@**Name**` for a person, `@*group*` for
 # everyone in a user group. The silent `@_**name**` notifies nobody, and the
 # channel-wide ones are `defuse_mass_mentions`'s.
@@ -167,14 +191,56 @@ def quoted_message(content: str, stream_id: int) -> int | None:
 
 
 def new_topic(content: str, limit: int) -> str:
-    """A topic for a post that starts a conversation: its first line, plain,
-    without the mentions it opens with and with each link as its label."""
-    for line in content.splitlines():
-        line = _LINK.sub(r"\1", _LEADING_MENTIONS.sub("", line))
-        words = " ".join(re.sub(r"[*_`#>~|\[\]]", "", line).split())
+    """A topic for a post that starts a conversation: the first line of its
+    own prose, else of what it quotes or shows as code, as plain text a
+    Zulip topic takes as written. The mentions the line opens with are left
+    out, each link is its label, and the Markdown Zulip would draw is taken
+    off; anything else, `_` and `#` included, is kept as it reads."""
+    walked = list(_walk(content))
+    lines = [line for line, prose in walked if prose] + [
+        line for line, prose in walked if not prose and not _FENCE.match(line)
+    ]
+    for line in lines:
+        words = _topic_words(line)
         if words:
-            return _shortened(words, limit)
+            topic = _shortened(words, limit)
+            return NEW_CONVERSATION_TOPIC if topic in _GENERAL_CHAT_NAMES else topic
     return NEW_CONVERSATION_TOPIC
+
+
+def _topic_words(line: str) -> str:
+    """`line` as a topic's words, or "" when it says nothing to name one by."""
+    line = _TERMINAL_CODE.sub("", line)
+    row = _TABLE_ROW.fullmatch(line)
+    line = row.group(1) if row else _BLOCK_MARKERS.sub("", line)
+    line = _LINK.sub(r"\1", _LEADING_MENTIONS.sub("", line))
+    line = _INLINE_CODE.sub(
+        lambda code: code.group(0)[len(code.group(1)) : -len(code.group(1))],
+        _outside_inline_code(line, _undrawn),
+    )
+    words = " ".join("".join(char for char in line if _shows(char)).split())
+    return "" if _MARKUP_ONLY.fullmatch(words) else words
+
+
+def _undrawn(text: str) -> str:
+    """`text` with its mentions as `@name` and without Zulip's emphasis."""
+    text = _MENTION.sub(lambda mention: f"@{mention.group(1)}", text)
+    for drawn in (_STRONG_EMPHASIS, _STRONG, _EMPHASIS, _STRIKETHROUGH):
+        text = drawn.sub(r"\2", text)
+    return text
+
+
+def _shows(char: str) -> bool:
+    """Whether `char` is taken in a topic and shows there: Zulip refuses a
+    control character, a surrogate or a non-character (`check_stream_topic`),
+    and a zero-width space, word joiner or byte-order mark shows nothing."""
+    code = ord(char)
+    return not (
+        unicodedata.category(char) in ("Cc", "Cs")
+        or 0xFDD0 <= code <= 0xFDEF
+        or (code & 0xFFFE) == 0xFFFE
+        or char in _INVISIBLE
+    )
 
 
 def _shortened(words: str, limit: int) -> str:

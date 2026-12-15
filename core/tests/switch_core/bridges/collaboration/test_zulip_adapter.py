@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import json
+import unicodedata
 from collections.abc import Callable
 
 import httpx
+import hypothesis.strategies as st
 import pytest
+from hypothesis import given, settings
 from pydantic import ValidationError
 
 from switch_core.bridges.collaboration.adapter import (
@@ -27,6 +30,7 @@ from switch_core.bridges.collaboration.models import (
 )
 from switch_core.bridges.collaboration.session.renderers import RequestReference
 from switch_core.bridges.collaboration.zulip import client
+from switch_core.bridges.collaboration.zulip import text as ztext
 from switch_core.bridges.collaboration.zulip.adapter import (
     EDIT_CUT_MARKER,
     NEW_CONVERSATION_TOPIC,
@@ -463,6 +467,60 @@ async def test_a_long_first_line_names_its_topic_at_a_sentence_or_a_word(
     finally:
         await adapter.stop()
     assert zulip.posted()[-1]["topic"] == topic
+
+
+@pytest.mark.parametrize(
+    ("content", "topic"),
+    [
+        (
+            "Fixed `parse_config` crash in test_zulip.py",
+            "Fixed parse_config crash in test_zulip.py",
+        ),
+        ("Edit `__init__.py` and __main__.py", "Edit __init__.py and __main__.py"),
+        ("PR #2764 is ready", "PR #2764 is ready"),
+        ("C# build fails", "C# build fails"),
+        ("Use ~/bin and a > b", "Use ~/bin and a > b"),
+        ("**Bold**, *it*, ~~gone~~ and ***both***", "Bold, it, gone and both"),
+        ("ask @_**Alice|5** and @**Bob**", "ask @Alice and @Bob"),
+        ("| a | b |\n|---|---|\n| 1 | 2 |", "a | b"),
+        ("---\nafter the rule", "after the rule"),
+        ("```python\nprint(1)\n```\nHere is the fix", "Here is the fix"),
+        ("```quote\nsomeone said\n```\nmy reply", "my reply"),
+        ("```spoiler Secret plan\nhidden\n```", "hidden"),
+        ("> - only a quote", "only a quote"),
+        ("@Alice, the build is done.", "the build is done."),
+        ("@**Alice Smith**: hello", "hello"),
+        ("@**Alice**, @Bob: hi", "hi"),
+        (
+            "Wikipedia: [Python](https://en.wikipedia.org/wiki/Python_(language)) is fun",
+            "Wikipedia: Python is fun",
+        ),
+        ("See [`config.py`](https://example.com/c) now", "See config.py now"),
+        ("\x1b[32m✓ 42 tests passed\x1b[0m", "✓ 42 tests passed"),
+        ("\x07FAILED\x00 3 tests", "FAILED 3 tests"),
+        ("\u200b\ufeff\u2060\nreal start", "real start"),
+        ("general chat", NEW_CONVERSATION_TOPIC),
+        ("(no topic)", NEW_CONVERSATION_TOPIC),
+    ],
+)
+def test_a_new_topic_reads_as_the_post_does_where_zulip_shows_it(
+    content: str, topic: str
+) -> None:
+    assert ztext.new_topic(content, 60) == topic
+
+
+@settings(deadline=None)
+@given(content=st.text(), limit=st.integers(min_value=10, max_value=60))
+def test_whatever_an_agent_writes_names_a_topic_zulip_takes_as_written(
+    content: str, limit: int
+) -> None:
+    topic = ztext.new_topic(content, limit)
+    assert topic and topic == topic.strip() and len(topic) <= limit
+    assert topic not in ("general chat", "(no topic)")
+    for char in topic:
+        assert unicodedata.category(char) not in ("Cc", "Cs"), repr(topic)
+        assert not 0xFDD0 <= ord(char) <= 0xFDEF, repr(topic)
+        assert ord(char) & 0xFFFE != 0xFFFE, repr(topic)
 
 
 async def test_a_taken_topic_name_gets_a_number(zulip: FakeZulip) -> None:
