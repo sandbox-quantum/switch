@@ -219,8 +219,10 @@ def _usable_with_sharing_off() -> ColumnElement[bool]:
     """For a query joining ``agent_skills`` to ``Skill`` and ``Agent``: the
     attachments an agent keeps with sharing off, its owner's own skills and
     no kept copy. The SQL twin of `skill_access.can_read_skill`."""
+    # NOT DISTINCT, so an agent with no owner is plainly not its skill's
+    # owner's, and its negation finds it, rather than both answering NULL.
     return and_(
-        Skill.owner_id == Agent.owner_id,
+        Skill.owner_id.is_not_distinct_from(Agent.owner_id),
         Skill.kept_from_skill_id.is_(None),
     )
 
@@ -357,17 +359,19 @@ class SkillStore:
     async def set_sharing_on(self, session: AsyncSession, on: bool) -> bool:
         """Set the switch. Returns whether the value changed.
 
-        Takes the workspace row ``FOR UPDATE`` first, which waits for every
-        attach, share and transfer holding it ``FOR SHARE`` and keeps new ones
-        out until commit. The caller picks the agents to re-sync only after
-        this, so it sees every attachment that got in ahead of it.
+        Takes the workspace row ``FOR NO KEY UPDATE`` first, which waits for
+        every attach and share holding it ``FOR SHARE`` and keeps new ones out
+        until commit, while the ``FOR KEY SHARE`` a foreign-key check takes
+        (any insert of a workspace-scoped row) goes on unblocked. The caller
+        picks the agents to re-sync only after this, so it sees every
+        attachment that got in ahead of it.
         """
         tenant_id = require_tenant_id()
         before = (
             await session.execute(
                 select(Tenant.members_can_share_skills)
                 .where(Tenant.id == tenant_id)
-                .with_for_update()
+                .with_for_update(key_share=True)
             )
         ).scalar_one()
         if bool(before) == on:

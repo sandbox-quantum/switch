@@ -52,11 +52,6 @@ def can_view_skill(
     )
 
 
-def hidden_by_sharing_off(skill: Skill, user_id: str, *, sharing_on: bool) -> bool:
-    """A skill the viewer sees only as an admin, because sharing is off."""
-    return not can_read_skill(skill, user_id, sharing_on=sharing_on)
-
-
 def can_edit_skill(skill: Skill, user_id: str) -> bool:
     """Only the owner changes, shares or deletes a skill. A kept copy is a
     pinned version: not even its holder edits it."""

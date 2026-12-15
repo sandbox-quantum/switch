@@ -48,7 +48,7 @@ vi.mock('@renderer/lib/ipc', () => ({
   rpc: { workspaces: rpcMock },
 }));
 vi.mock('@renderer/features/switch-servers/workspace-admin', () => ({
-  administersWorkspaceInScope: () => workspaceAdmin.value,
+  passesTenantAdminInScope: () => workspaceAdmin.value,
 }));
 vi.mock('@renderer/lib/layout/navigation-provider', () => ({
   useNavigate: () => ({ navigate }),

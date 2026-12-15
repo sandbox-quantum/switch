@@ -37,7 +37,7 @@ import {
   Users,
 } from 'lucide-react';
 import { type ReactNode, useEffect, useRef, useState } from 'react';
-import { administersWorkspaceInScope } from '@renderer/features/switch-servers/workspace-admin';
+import { passesTenantAdminInScope } from '@renderer/features/switch-servers/workspace-admin';
 import type { ConfirmActionDialogArgs } from '@renderer/lib/components/confirm-action-dialog';
 import { failureText } from '@renderer/lib/errors/describe-failure';
 import { toast } from '@renderer/lib/hooks/use-toast';
@@ -219,7 +219,9 @@ export function SkillsPanel({
     enabled: workspaceId !== null && ownNone,
   });
 
-  const admin = sharing && administersWorkspaceInScope(serverId);
+  // Remove and the hidden list are whoever the server's `require_tenant_admin`
+  // admits, Org Admins included.
+  const admin = sharing && passesTenantAdminInScope(serverId);
   const { sharingOff, notices, dismissNotice } = useSharingState(workspaceId, sharing);
   // What sharing off hides, for an admin to look at and remove.
   const hiddenList = useQuery({
