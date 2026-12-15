@@ -104,8 +104,9 @@ def test_the_cluster_client_uses_the_pods_own_token_and_core_the_bearer_file(env
     assert read == [str(dm.SA_DIR / "token")]  # `switch-drain`'s projected token, nothing else
 
 
-def test_a_box_map_kept_through_a_failed_read_only_while_fresh(tmp_path, caplog):
+def test_a_box_map_kept_through_a_passing_error_only_while_fresh(tmp_path, caplog):
     from switch_hosted_controller.drain_actions import BoxMapNotReady
+    from switch_hosted_controller.list_shards import ShardNotReady
 
     now = {"t": 0.0}
     answers: list = [
@@ -124,12 +125,16 @@ def test_a_box_map_kept_through_a_failed_read_only_while_fresh(tmp_path, caplog)
     box_map = dm.BoxMap(tmp_path, load=load, clock=lambda: now["t"])
     assert box_map() == {"m": "agents-user-a"}
     now["t"] = 60.0
-    assert box_map() == {"m": "agents-user-a"}  # read a minute ago
+    assert box_map() == {"m": "agents-user-a"}  # a passing error, and read a minute ago
     now["t"] = 60.0 + dm.MAX_STALE_S
     with pytest.raises(BoxMapNotReady):  # read too long ago
         box_map()
     assert box_map() == {"m": "agents-user-a"}
-    assert caplog.text.count("Drain ALERT") == 1
+
+    answers[:] = [ShardNotReady("box-map-3 is not mounted")]
+    with pytest.raises(BoxMapNotReady):  # never the last good map, however fresh
+        box_map()
+    assert caplog.text.count("Drain ALERT") == 2  # one for each spell
 
 
 def test_a_box_map_never_read_is_not_ready(tmp_path):

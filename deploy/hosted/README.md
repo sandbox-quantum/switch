@@ -231,7 +231,9 @@ it can't see.
 The drain reads the mounted `box-map`. Mount each of its fifteen shards beside
 it as an optional Secret (`<folder>-1` to `<folder>-15`) before `box-map`
 passes its seal (about 13,900 boxes). A drain with the base alone mounted reads
-it until then, and is not ready after.
+it until then; after, it takes no step (no claim, cordon or move) and alerts
+(`Drain ALERT`), as it does whenever it can't read the map whole, a failed
+first read after a restart included. It has no readiness probe.
 
 **Alerts** (`List shards ALERT`, every service that reads a list):
 
