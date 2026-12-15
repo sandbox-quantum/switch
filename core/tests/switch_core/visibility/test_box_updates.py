@@ -193,12 +193,16 @@ async def _reports(  # type: ignore[no-untyped-def]
         await session.commit()
 
 
+async def _yes(_machine: CloudMachine) -> bool:
+    return True
+
+
 async def test_the_stop_is_an_ordinary_sleep_a_message_wakes(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
     machine_id = await _box(session_factory)
     async with session_factory() as session:
-        assert await stop_for_update(session, machine_id, lambda _: True, T0)
+        assert await stop_for_update(session, machine_id, _yes, T0)
         await session.commit()
     assert await _state(session_factory, machine_id) == ("stopped", "idle")
 
@@ -209,7 +213,7 @@ async def test_the_stop_never_replaces_a_hold(
 ) -> None:
     machine_id = await _box(session_factory, stop_reason=held, desired="stopped")
     async with session_factory() as session:
-        assert not await stop_for_update(session, machine_id, lambda _: True, T0)
+        assert not await stop_for_update(session, machine_id, _yes, T0)
         await session.commit()
     assert await _state(session_factory, machine_id) == ("stopped", held)
 
@@ -218,11 +222,23 @@ async def test_the_stop_never_replaces_a_hold(
 
 
 class _Pending:
+    """The pass's read, and the fresh one just before each stop: `held_now`
+    turns the hold on between the two."""
+
     def __init__(self, target, boxes, held: bool = False) -> None:  # type: ignore[no-untyped-def]
         self.target, self.boxes, self.held = target, boxes, held
+        self.held_now = held
 
     async def read(self, now: datetime) -> Pending:
         return Pending(self.target, self.boxes, self.held)
+
+    async def still_pending(
+        self, machine: CloudMachine, target: UpdateTarget, now: datetime
+    ) -> bool:
+        running = ((machine.heartbeat or {}).get("box") or {}).get("image")
+        return (
+            not self.held_now and isinstance(running, str) and not target.runs(running)
+        )
 
 
 class _Turns:
@@ -1006,3 +1022,108 @@ def test_the_limits_come_from_the_settings() -> None:
     fields = SwitchConfig.model_fields
     assert fields["hosted_box_update_stops_per_sweep"].default == 20
     assert fields["hosted_box_update_deadline_stops_per_sweep"].default == 50
+
+
+# ── a stop decides on fresh reads under the box's lock ──
+
+
+class _TurnStartsBeforeTheLock:
+    """A turn that starts after anything the pass read before the box's
+    lock: quiet to a read made without the lock, running to one made under
+    it (the stop holds the machine's lock). A stop that decided on an earlier
+    read would cut it off."""
+
+    def __init__(self, session_factory: async_sessionmaker[AsyncSession]) -> None:
+        self.session_factory = session_factory
+        self.under_lock: list[bool] = []
+
+    async def __call__(self, machine_id: str, now: datetime) -> TurnActivity:
+        from sqlalchemy import text
+
+        async with self.session_factory() as session:
+            free = await session.scalar(
+                text("SELECT pg_try_advisory_xact_lock(hashtextextended(:key, 0))"),
+                {"key": f"cloud-machine:{machine_id}"},
+            )
+            await session.rollback()
+        locked = not free
+        self.under_lock.append(locked)
+        return BUSY if locked else IDLE
+
+
+async def test_a_turn_that_starts_between_the_pass_s_read_and_the_stop_keeps_the_box_awake(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    box = await _pending_box(session_factory)
+    at = T0 + timedelta(minutes=10)
+    await _reports(session_factory, box.machine_id, at)
+    turns = _TurnStartsBeforeTheLock(session_factory)
+    result = await sweep_box_updates(
+        session_factory, _Pending(_target(), [box]), turns, _Notices(), at
+    )
+    assert turns.under_lock and all(turns.under_lock)  # every turns read under the lock
+    assert result.stopped == [] and result.waiting == [box.machine_id]
+    assert await _state(session_factory, box.machine_id) == ("running", None)
+
+
+async def test_a_hold_that_starts_mid_pass_stops_nothing_more(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    box = await _pending_box(session_factory)
+    at = T0 + timedelta(minutes=10)
+    await _reports(session_factory, box.machine_id, at)
+    pending = _Pending(_target(), [box])
+    pending.held_now = True  # the operator paused after the pass read its report
+    result = await sweep_box_updates(session_factory, pending, _Turns(), _Notices(), at)
+    assert result.stopped == []
+    assert await _state(session_factory, box.machine_id) == ("running", None)
+
+
+async def test_the_fresh_read_before_a_stop_sees_the_operator_s_hold_and_movable_boxes(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    machine_id = await _box(session_factory)
+    await _report(session_factory, machine_id, OLD_DIGEST)
+    await _operator(session_factory, T0, "b" * 12, movable=[_namespace(machine_id)])
+    pending = StoredPendingUpdates(session_factory, None, MOVABLE_KEY)
+    found = await pending.read(T0)
+    target = found.target
+    assert target is not None
+    async with session_factory() as session:
+        machine = await session.get(CloudMachine, machine_id)
+        assert await pending.still_pending(machine, target, T0)
+        # Then the operator says it would move other boxes, or holds.
+        await _operator(session_factory, T0, "b" * 12, movable=[])
+        assert not await pending.still_pending(machine, target, T0)
+        await _operator(
+            session_factory,
+            T0,
+            "b" * 12,
+            blocked=["paused"],
+            movable=[_namespace(machine_id)],
+        )
+        assert not await pending.still_pending(machine, target, T0)
+
+
+async def test_a_wake_another_process_settled_meanwhile_isn_t_made_again(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    from switch_core.db.stores.box_update_store import record_woken_everywhere
+    from switch_core.visibility.box_updates import wake_after_update
+
+    box = await _pending_box(session_factory)
+    at = T0 + timedelta(minutes=10)
+    await _reports(session_factory, box.machine_id, at)
+    await sweep_box_updates(
+        session_factory, _Pending(_target(), [box]), _Turns(), _Notices(), at
+    )
+    await _reports(session_factory, box.machine_id, at, image=TARGET_DIGEST)
+    async with session_factory() as session:
+        await record_woken_everywhere(
+            session, box.machine_id, at
+        )  # another process woke it,
+        await session.commit()  # and it has gone back to sleep idle since
+    async with session_factory() as session:
+        assert not await wake_after_update(session, box.machine_id, _target(), at)
+        await session.commit()
+    assert await _state(session_factory, box.machine_id) == ("stopped", "idle")

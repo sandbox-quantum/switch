@@ -35,7 +35,7 @@ import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
-from typing import TYPE_CHECKING, Literal, Protocol
+from typing import TYPE_CHECKING, Any, Literal, Protocol
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -44,6 +44,7 @@ from switch_core.db.audit import ServerAuditAction, record_server_audit_event
 from switch_core.db.models import AgentSessionActivityItem, CloudMachine
 from switch_core.db.stores.box_update_store import (
     BoxUpdateRecord,
+    owed_images,
     owed_wakes,
     owed_wakes_elsewhere,
     record_movable,
@@ -242,12 +243,14 @@ def may_stop(target: UpdateTarget, turns: TurnActivity, now: datetime) -> bool:
 async def stop_for_update(
     session: AsyncSession,
     machine_id: str,
-    allowed: Callable[[CloudMachine], bool],
+    allowed: Callable[[CloudMachine], Awaitable[bool]],
     now: datetime,
 ) -> bool:
     """Put an awake box to sleep (`idle`) for its update when `allowed` says
     so, read again under the machine's lock: the next message wakes it as
-    usual. Never replaces a stop that holds the box (a pause, a suspension,
+    usual. `allowed` decides on fresh reads made while the lock is held
+    (the box's turns, its update record, the operator's hold and movable
+    boxes), never on what the pass read before. Never replaces a stop that holds the box (a pause, a suspension,
     an administrator's, a turn-off, a move): `stop` leaves those. True when
     the box was set to stop. The caller commits."""
     store = CloudMachineStore()
@@ -257,7 +260,7 @@ async def stop_for_update(
         or machine.backend != "box"
         or machine.state == "deleted"
         or machine.desired_state != "running"
-        or not allowed(machine)
+        or not await allowed(machine)
     ):
         return False
     store.stop(machine, "idle", now)
@@ -265,26 +268,26 @@ async def stop_for_update(
 
 
 async def wake_after_update(
-    session: AsyncSession,
-    machine_id: str,
-    target: UpdateTarget,
-    stopped_for: str,
-    now: datetime,
+    session: AsyncSession, machine_id: str, target: UpdateTarget, now: datetime
 ) -> bool:
     """Wake a box put to sleep for an update once it reports the target
-    image, or the image `stopped_for` it was stopped for (a target a newer
-    one replaced: it got what it was stopped for), read again under its
-    lock. Its wakes are no longer owed once it's woken, awake already (a
-    message woke it), held by another stop, or gone. True when it was
-    woken. The caller commits."""
+    image, or an image it was stopped for (a target a newer one replaced:
+    it got what it was stopped for). Decided under its lock on fresh reads:
+    the machine, and the wakes still owed it, so a wake another process
+    settled meanwhile isn't made again. Its wakes are no longer owed once
+    it's woken, awake already (a message woke it), held by another stop, or
+    gone. True when it was woken. The caller commits."""
     store = CloudMachineStore()
     machine = await store.locked(session, machine_id)
     if machine is None or machine.state == "deleted" or not idle_sleeping(machine):
         await record_woken_everywhere(session, machine_id, now)
         return False
+    owed = await owed_images(session, machine_id)
+    if not owed:
+        return False
     running = ((machine.heartbeat or {}).get(BOX_KEY) or {}).get("image")
     if not isinstance(running, str) or not (
-        target.runs(running) or running.startswith(digest_of(stopped_for))
+        target.runs(running) or any(running.startswith(digest_of(i)) for i in owed)
     ):
         return False
     try:
@@ -441,6 +444,14 @@ class PendingUpdates(Protocol):
 
     async def read(self, now: datetime) -> Pending: ...
 
+    async def still_pending(
+        self, machine: CloudMachine, target: UpdateTarget, now: datetime
+    ) -> bool:
+        """Read again, just before a stop: whether `machine` (read under its
+        lock) is still behind `target`, the operator neither holding nor
+        silent, and still among the boxes it would move now."""
+        ...
+
 
 def digest_of(image: str) -> str:
     """The `sha256:…` digest of a pinned image (`name@sha256:…`), as the
@@ -520,17 +531,37 @@ class StoredPendingUpdates:
     # logged once rather than every pass.
     _was_silent: list[bool] = field(default_factory=lambda: [False], compare=False)
 
-    async def read(self, now: datetime) -> Pending:
-        reported = await operator_target(self.session_factory, now)
-        target, held = reported.target, reported.held
-        movable = reported.movable if self.key is not None else None
+    def _target(self, reported: OperatorTarget) -> UpdateTarget | None:
         # The configured update is for its own image: once the operator's
         # target has moved on to another, it no longer applies.
         if self.target is not None and (
-            target is None
-            or digest_of(self.target.image).startswith(digest_of(target.image))
+            reported.target is None
+            or digest_of(self.target.image).startswith(digest_of(reported.target.image))
         ):
-            target = self.target
+            return self.target
+        return reported.target
+
+    async def still_pending(
+        self, machine: CloudMachine, target: UpdateTarget, now: datetime
+    ) -> bool:
+        reported = await operator_target(self.session_factory, now)
+        if reported.silent or reported.held or self._target(reported) != target:
+            return False
+        running = ((machine.heartbeat or {}).get(BOX_KEY) or {}).get("image")
+        if not isinstance(running, str) or target.runs(running):
+            return False
+        if reported.movable is None or self.key is None:
+            return True
+        namespace = box_namespace_for(
+            box_keyed_id_at(self.key, machine.id, machine.box_generation or 0)
+        )
+        return namespace in reported.movable
+
+    async def read(self, now: datetime) -> Pending:
+        reported = await operator_target(self.session_factory, now)
+        held = reported.held
+        movable = reported.movable if self.key is not None else None
+        target = self._target(reported)
         if reported.silent != self._was_silent[0]:
             self._was_silent[0] = reported.silent
             if reported.silent:
@@ -758,26 +789,34 @@ async def sweep_box_updates(
             action = await _notify_if_due(
                 session_factory, box, mine, record, notify, now, result
             )
+            # What was read so far only skips a box: the stop itself is
+            # decided on fresh reads under the box's lock (`decide`).
             past = now >= mine.deadline()
             if (not past and not left["quiet"]) or (past and not any(left.values())):
                 result.waiting.append(box.machine_id)  # over this sweep's limit
                 continue
-            turns = await turns_of(box.machine_id, now)
-            budget = "deadline" if may_stop(mine, turns, now) else "quiet"
-            if not left[budget]:
-                result.waiting.append(box.machine_id)
-                continue
+            decided: dict[str, Any] = {}
 
-            def allowed(
-                machine: CloudMachine,
-                turns: TurnActivity = turns,
-                mine: UpdateTarget = mine,
-            ) -> bool:
-                return may_stop(mine, turns, now) or quiet(machine, turns, now)
+            async def decide(machine: CloudMachine, box: PendingBox = box) -> bool:
+                if not await pending.still_pending(machine, target, now):
+                    return False
+                with no_tenant():
+                    async with session_factory() as fresh:
+                        record = await update_record(
+                            fresh, box.machine_id, target.image
+                        )
+                        await fresh.commit()
+                mine = await box_target(session_factory, box, target, record, now)
+                turns = await turns_of(box.machine_id, now)
+                budget = "deadline" if may_stop(mine, turns, now) else "quiet"
+                decided.update(mine=mine, budget=budget)
+                return bool(left[budget]) and (
+                    may_stop(mine, turns, now) or quiet(machine, turns, now)
+                )
 
             with no_tenant():
                 async with session_factory() as session:
-                    if await stop_for_update(session, box.machine_id, allowed, now):
+                    if await stop_for_update(session, box.machine_id, decide, now):
                         await record_stopped(
                             session, box.machine_id, target.image, target.severity, now
                         )
@@ -786,11 +825,11 @@ async def sweep_box_updates(
                             ServerAuditAction.HOSTED_BOX_UPDATE_STOPPED,
                             box,
                             target,
-                            stop_at(mine, action, now),
+                            stop_at(decided["mine"], action, now),
                         )
                         record_machine_event(session, "stopped", "update", "box")
                         result.stopped.append(box.machine_id)
-                        left[budget] -= 1
+                        left[decided["budget"]] -= 1
                     else:
                         result.waiting.append(box.machine_id)
                     await session.commit()
@@ -816,16 +855,14 @@ async def sweep_box_updates(
             owed += await owed_wakes_elsewhere(session, target.image)
             await session.commit()
     seen: set[str] = set()
-    for machine_id, stopped_for in owed:
+    for machine_id, _ in owed:
         if machine_id in seen:
             continue
         seen.add(machine_id)
         try:
             with no_tenant():
                 async with session_factory() as session:
-                    if await wake_after_update(
-                        session, machine_id, target, stopped_for, now
-                    ):
+                    if await wake_after_update(session, machine_id, target, now):
                         result.woken.append(machine_id)
                     await session.commit()
         except Exception as exc:

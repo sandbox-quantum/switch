@@ -156,6 +156,20 @@ async def owed_wakes_elsewhere(
     return [(machine_id, stopped_for) for machine_id, stopped_for in rows.all()]
 
 
+async def owed_images(session: AsyncSession, machine_id: str) -> list[str]:
+    """The images `machine_id` was stopped for and not woken since: the wakes
+    still owed it, read fresh before a wake."""
+    return list(
+        await session.scalars(
+            select(BoxUpdateRow.image).where(
+                BoxUpdateRow.machine_id == machine_id,
+                BoxUpdateRow.stopped_at.is_not(None),
+                BoxUpdateRow.woken_at.is_(None),
+            )
+        )
+    )
+
+
 async def record_woken_everywhere(
     session: AsyncSession, machine_id: str, now: datetime
 ) -> None:
