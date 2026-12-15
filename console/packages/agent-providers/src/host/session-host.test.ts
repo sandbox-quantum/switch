@@ -1220,14 +1220,13 @@ async function startCompactingEarly(used: { tokens: number; afterCompaction: num
   );
   hosts.push(host);
   await until(() => expect(host.snapshot().session.capabilities.compact).toBe(true));
-  const compactedLines = () =>
-    reply.mock.calls.map(([call]) => call).filter((call) => call.body.startsWith('Compacted'));
-  return { ...fixture, host, reply, compactedLines };
+  const roomLines = () => reply.mock.calls.map(([call]) => call.body);
+  return { ...fixture, root, host, roomLines };
 }
 
 it('compacts early when a turn ends past the threshold, says so in the room, then runs the next turn', async () => {
   const used = { tokens: 120000, afterCompaction: 30000 };
-  const { host, adapter, emit, compactedLines } = await startCompactingEarly(used);
+  const { host, adapter, emit, root, roomLines } = await startCompactingEarly(used);
   await host.command(roomMessage('under', 'thread'));
   await until(() => expect(adapter.sendTurn).toHaveBeenCalledTimes(1));
   emit({ type: 'turn.completed', turnId: 'under', outcome: 'completed', usage: [] });
@@ -1259,19 +1258,33 @@ it('compacts early when a turn ends past the threshold, says so in the room, the
   expect(adapter.sendTurn).toHaveBeenCalledTimes(2);
   finishCompaction();
   await until(() => expect(adapter.sendTurn).toHaveBeenCalledTimes(3));
-  expect(compactedLines()).toEqual([
-    {
-      roomId: 'room',
-      threadId: 'thread',
-      body: "Compacted my context early: 160k → 30k tokens, since it was past the 150k tokens I'm set to compact at.",
-    },
-  ]);
+  // The turn that set it off says so in its summary, with the context it left;
+  // the room gets no message of its own.
+  expect(host.endOf('over')).toMatchObject({
+    context: { usedTokens: 30000, windowTokens: 200000 },
+    compactions: [{ trigger: 'early', tokensBefore: 160000, tokensAfter: 30000 }],
+  });
+  const overUpserts = host
+    .replay(0)
+    .events.filter((event) => event.body.type === 'turn.upsert' && event.body.turnId === 'over');
+  expect(overUpserts.at(-1)?.body).toMatchObject({ status: 'completed' });
+  expect(roomLines().filter((line) => line.startsWith('Compacted'))).toEqual([]);
   expect(host.snapshot().session.context).toMatchObject({ usedTokens: 30000 });
+  await host.shutdown();
+  const restarted = await startHost(
+    root,
+    { ...setup('claude').config, compactAtTokens: 150000 },
+    setup('claude').adapter
+  );
+  hosts.push(restarted);
+  expect(restarted.endOf('over').compactions).toEqual([
+    { trigger: 'early', tokensBefore: 160000, tokensAfter: 30000 },
+  ]);
 });
 
 it('does not compact early again after a compaction that stayed past the threshold, until the context is under it', async () => {
   const used = { tokens: 170000, afterCompaction: 155000 };
-  const { host, adapter, emit, compactedLines } = await startCompactingEarly(used);
+  const { host, adapter, emit } = await startCompactingEarly(used);
   const turn = async (id: string) => {
     await host.command(roomMessage(id, null));
     await until(() =>
@@ -1283,9 +1296,15 @@ it('does not compact early again after a compaction that stayed past the thresho
     );
   };
   await turn('first');
-  await until(() => expect(compactedLines()).toHaveLength(1));
-  expect(compactedLines()[0]!.body).toContain(
-    "It still holds 155k, so I won't compact early again until it's under that."
+  await until(() => expect(host.endOf('first').compactions).toHaveLength(1));
+  await until(() =>
+    expect(
+      host
+        .replay(0)
+        .events.some(
+          (event) => event.body.type === 'notice' && event.body.code === 'EARLY_COMPACTION_STALLED'
+        )
+    ).toBe(true)
   );
   await turn('second');
   expect(adapter.compactSession).toHaveBeenCalledTimes(1);

@@ -274,7 +274,7 @@ class TurnCompaction(_Model):
     asked to (`manual`), with the context's size before and after where the
     provider says."""
 
-    trigger: Literal["auto", "manual"]
+    trigger: Literal["auto", "manual", "early"]
     tokens_before: int | None = Field(ge=0)
     tokens_after: int | None = Field(ge=0)
 
