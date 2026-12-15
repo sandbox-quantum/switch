@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from collections.abc import Callable
 
 import httpx
 import pytest
@@ -56,6 +57,10 @@ async def _listening(
 
 def _content(heard: Heard) -> list[str]:
     return [m.content for m in heard.messages]
+
+
+def _dropped() -> httpx.Response:
+    raise httpx.ConnectError("the connection to Zulip dropped")
 
 
 # ── Registering ──────────────────────────────────────────────────────────────
@@ -168,14 +173,54 @@ async def test_what_arrived_while_away_is_relayed_oldest_first_and_marked_read(
     assert zulip.unread == set()
 
 
-async def test_catch_up_stops_at_seven_days(zulip: FakeZulip) -> None:
+async def test_catch_up_stops_at_seven_days(
+    zulip: FakeZulip, caplog: pytest.LogCaptureFixture
+) -> None:
     ops = zulip.add_stream("ops")
     zulip.post(PERSON, ops, "deploys", "ancient", age_seconds=8 * 86400)
+    zulip.post(PERSON, ops, "deploys", "two days old", age_seconds=2 * 86400)
     zulip.post(PERSON, ops, "deploys", "recent", age_seconds=3600)
-    adapter, heard = await _listening(zulip, listened_before())
+    with caplog.at_level(logging.WARNING):
+        adapter, heard = await _listening(zulip, listened_before())
     await adapter.stop()
-    assert _content(heard) == ["recent"]
+    assert _content(heard) == ["two days old", "recent"]
     assert zulip.unread == set()
+    assert "1 unread Zulip messages older than 7 days" in caplog.text
+
+
+async def test_catch_up_reads_on_page_after_page(
+    zulip: FakeZulip, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(zulip_adapter, "_UNREAD_PAGE", 3)
+    ops = zulip.add_stream("ops")
+    posted = [zulip.post(PERSON, ops, "deploys", f"message {n}") for n in range(8)]
+    # The first page is the oldest unread and the three after it, so the
+    # fourth message is the anchor the second page starts after.
+    poison = posted[3]
+    adapter, heard = make_adapter(listened_before(), listening=True)
+    tries = 0
+
+    async def hear(message: InboundMessage) -> None:
+        nonlocal tries
+        if message.message_ref == str(poison):
+            tries += 1
+            raise ValueError("this message breaks the bridge")
+        heard.messages.append(message)
+
+    await _start_hearing(zulip, hear, heard, adapter)
+    await until(lambda: zulip.unread == set())
+    await asyncio.sleep(0.1)
+    await adapter.stop()
+    assert _content(heard) == [f"message {n}" for n in range(8) if n != 3]
+    assert tries == 3
+    unread_pages = [
+        r
+        for r in zulip.sent("GET", "/api/v1/messages")
+        if "unread" in r.url.params.get("narrow", "")
+    ]
+    # Three pages the first time, then one for each walk that reads the
+    # message again.
+    assert len(unread_pages) == 5
 
 
 async def test_every_call_catch_up_makes_is_paced(
@@ -474,14 +519,25 @@ async def test_a_message_deleted_before_its_read_mark_counts_as_done(
 async def test_a_refused_read_mark_is_retried_one_by_one(zulip: FakeZulip) -> None:
     ops = zulip.add_stream("ops")
     adapter, heard = await _listening(zulip, listened_before())
+    marked_before = len(zulip.sent("POST", "/api/v1/messages/flags"))
+    good = zulip.post(PERSON, ops, "deploys", "one")
+    bad = zulip.post(PERSON, ops, "deploys", "two")
     zulip.fail(
         "POST",
         "/api/v1/messages/flags",
         lambda: error("BAD_REQUEST", "Invalid message flag operation"),
+        times=10,
+        when=lambda r: str(bad) in form(r).get("messages", ""),
     )
-    zulip.post(PERSON, ops, "deploys", "one")
-    await until(lambda: len(heard.messages) == 1 and zulip.unread == set())
+    await until(lambda: len(heard.messages) == 2 and good not in zulip.unread)
+    await asyncio.sleep(0.05)
     await adapter.stop()
+    marks = [
+        json.loads(form(r)["messages"])
+        for r in zulip.sent("POST", "/api/v1/messages/flags")[marked_before:]
+    ]
+    assert marks == [[good, bad], [good], [bad]]
+    assert bad in zulip.unread
 
 
 async def test_a_read_mark_zulip_could_not_take_goes_with_the_next(
@@ -741,6 +797,34 @@ async def test_a_dead_bot_attention_clears_once_a_new_queue_is_registered(
     await adapter.stop()
     assert len(zulip.registrations) == 2
     assert attention is None
+
+
+@pytest.mark.parametrize(
+    ("path", "respond"),
+    [
+        ("/api/v1/users/me", lambda: html(502)),
+        ("/api/v1/users/me", _dropped),
+        ("/api/v1/server_settings", lambda: html(502)),
+    ],
+    ids=[
+        "the bot, a bad gateway",
+        "the bot, no connection",
+        "the server, a bad gateway",
+    ],
+)
+async def test_a_zulip_out_of_reach_as_the_bridge_starts_is_asked_again(
+    zulip: FakeZulip, path: str, respond: Callable[[], httpx.Response]
+) -> None:
+    zulip.fail("GET", path, respond)
+    adapter, heard = make_adapter(listened_before(), listening=True)
+    await start(adapter, heard)
+    attention = await adapter.attention()
+    await until(lambda: adapter._queue_id in zulip.queues)
+    await adapter.stop()
+    assert attention is None
+    assert len(zulip.sent("GET", "/api/v1/server_settings")) == (
+        2 if path == "/api/v1/server_settings" else 1
+    )
 
 
 async def test_a_sign_in_page_instead_of_the_api_is_an_attention(
