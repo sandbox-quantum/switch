@@ -187,8 +187,8 @@ class BoxMap:
     """The box map, read each pass, for the drain only to act on when it's read whole (`BoxMapNotReady` otherwise):
 
     - never read yet (a pod just started whose first read failed): not ready;
-    - a shard not ready (`ShardNotReady`: shards mounted in part, or the base past its seal with only the base
-      mounted): not ready, however recent the last good read;
+    - a shard not ready (`ShardNotReady`: shards mounted in part, the base past its seal with only the base
+      mounted, or a machine id held in two shards): not ready, however recent the last good read;
     - any other failed read: the last good map, if it was read within `MAX_STALE_S`, else not ready.
 
     Each spell of not being ready is one alert. The drain has no readiness probe: not ready means it takes no step
@@ -212,6 +212,10 @@ class BoxMap:
     def __call__(self) -> dict[str, str]:
         try:
             boxes = self._load(self._path)
+            if getattr(boxes, "unsure", None):
+                # A box held in two shards could be on the node yet in no box's map: draining past it would leave
+                # it there and call the node done.
+                raise ShardNotReady("box-map holds an id in two shards")
         except (OSError, ValueError) as exc:
             fresh = self._last is not None and self._clock() - self._read_at <= MAX_STALE_S
             if fresh and not isinstance(exc, ShardNotReady):
