@@ -1988,7 +1988,23 @@ class ZulipAdapter(PlatformAdapter):
     ) -> None:
         self._poll_records[poll_id] = record
         while len(self._poll_records) > _POLLS_KEPT:
-            self._poll_records.pop(next(iter(self._poll_records)))
+            oldest = next(
+                (
+                    kept
+                    for kept, poll in self._poll_records.items()
+                    if poll.get("settled")
+                ),
+                next(iter(self._poll_records)),
+            )
+            if not self._poll_records[oldest].get("settled"):
+                logger.warning(
+                    "Switch keeps at most %d open Zulip polls, so it forgets poll "
+                    "%s, the oldest: votes on it no longer answer its card, though "
+                    "typing the answer still does",
+                    _POLLS_KEPT,
+                    oldest,
+                )
+            del self._poll_records[oldest]
         try:
             await self._save_state()
         except (_HoldLost, _StateNotSaved) as exc:
@@ -2011,7 +2027,10 @@ class ZulipAdapter(PlatformAdapter):
 
         Each vote is handled once, whatever order votes arrive in: the votes
         handled on a poll are kept with it, as Switch would answer a vote
-        handed over again as a second answer."""
+        handed over again as a second answer. A vote whose failure Zulip or
+        Switch's database may not repeat is raised, to be handled again; one
+        that fails for any other reason is logged and counted as handled, so
+        it can't fail again on every queue Switch registers."""
         submessage_id = int(submessage.get("submessage_id", submessage.get("id", 0)))
         poll = self._poll_records.get(str(message_id))
         if poll is None or submessage_id in poll["seen"]:
@@ -2024,62 +2043,109 @@ class ZulipAdapter(PlatformAdapter):
         )
         if vote is None:
             return
-        voter = await self._person(sender_id)
-        if voter.is_bot or self._on_interaction is None:
-            return
-        card_ref = poll.get("card_ref")
-        await self._on_interaction(
-            InboundInteraction(
-                channel_id=str(poll["channel"]),
-                sender_id=str(sender_id),
-                sender_name=voter.name,
-                sender_display_name=voter.name,
-                action_id=(
-                    PICKS_ACTION
-                    if card_ref is None
-                    else f"{UI_POSITION_PREFIX}{vote.position}"
-                ),
-                value="",
-                picked=[str(vote.position)] if card_ref is None else [],
-                message_ref=str(card_ref or message_id),
-                thread_ref=str(poll.get("thread") or message_id),
-                interaction_id=str(submessage_id),
+        try:
+            voter = await self._person(sender_id)
+            if voter.is_bot or self._on_interaction is None:
+                return
+            card_ref = poll.get("card_ref")
+            await self._on_interaction(
+                InboundInteraction(
+                    channel_id=str(poll["channel"]),
+                    sender_id=str(sender_id),
+                    sender_name=voter.name,
+                    sender_display_name=voter.name,
+                    action_id=(
+                        PICKS_ACTION
+                        if card_ref is None
+                        else f"{UI_POSITION_PREFIX}{vote.position}"
+                    ),
+                    value="",
+                    picked=[str(vote.position)] if card_ref is None else [],
+                    message_ref=str(card_ref or message_id),
+                    thread_ref=str(poll.get("thread") or message_id),
+                    interaction_id=str(submessage_id),
+                )
             )
-        )
+        except Exception as exc:
+            if _passing(exc) or isinstance(exc, _HoldLost):
+                raise
+            logger.exception(
+                "Could not answer vote %d on Zulip poll %d; it is not tried again",
+                submessage_id,
+                message_id,
+            )
         poll["seen"] = [*poll["seen"], submessage_id][-_VOTES_REMEMBERED:]
         await self._save_state()
 
     async def _replay_votes(self) -> None:
         """Votes cast on open polls while no queue was open: they are no
         unread message, so catch-up alone would miss them. Replayed in the
-        order they were cast, skipping those already handled."""
+        order they were cast, skipping those already handled.
+
+        Every open poll is read in one call, held to catch-up's share of the
+        bot's calls, and a failure Zulip may not repeat is waited out there,
+        so a rate limit can't throw the new queue away and start over. A poll
+        Zulip no longer gives back, deleted or out of the bot's reach, is
+        forgotten."""
+        open_polls = [
+            poll_id
+            for poll_id, poll in self._poll_records.items()
+            if not poll.get("settled")
+        ]
+        if not open_polls:
+            return
+        try:
+            answer = await self._persisting(partial(self._read_polls, open_polls))
+        except ZulipError as exc:
+            logger.warning(
+                "Could not read the votes on %d open Zulip polls, so votes cast "
+                "while no queue was open are not answered: %s",
+                len(open_polls),
+                exc,
+            )
+            return
+        found = {str(message["id"]): message for message in answer["messages"]}
+        gone = [poll_id for poll_id in open_polls if poll_id not in found]
+        if gone:
+            logger.warning(
+                "Zulip no longer gives back polls %s (deleted, or out of the bot's "
+                "reach), so Switch forgets them",
+                ", ".join(gone),
+            )
+            for poll_id in gone:
+                self._poll_records.pop(poll_id, None)
+            await self._save_state()
         seen: list[tuple[int, int, dict[str, Any]]] = []
-        for poll_id, poll in list(self._poll_records.items()):
-            if poll.get("settled"):
+        for poll_id, message in found.items():
+            poll = self._poll_records.get(poll_id)
+            if poll is None:
                 continue
-            try:
-                answer = await self._call(
-                    "GET",
-                    f"/api/v1/messages/{poll_id}",
-                    params={
-                        "apply_markdown": "false",
-                        "allow_empty_topic_name": "true",
-                    },
-                )
-            except ZulipError as exc:
-                if transient(exc):
-                    raise
-                logger.warning(
-                    "Could not read the votes on Zulip poll %s: %s", poll_id, exc
-                )
-                continue
-            for sub in answer["message"].get("submessages", []):
+            for sub in message.get("submessages", []):
                 sub_id = int(sub.get("id", sub.get("submessage_id", 0)))
                 if sub_id not in poll["seen"]:
                     seen.append((sub_id, int(poll_id), sub))
         for sub_id, voted_on, sub in sorted(seen, key=lambda found: found[0]):
             self._check_hold()
             await self._vote({**sub, "submessage_id": sub_id}, voted_on)
+
+    async def _read_polls(self, poll_ids: list[str]) -> dict[str, Any]:
+        await self._pace()
+        return await self._call(
+            "GET",
+            "/api/v1/messages",
+            params={
+                "message_ids": json.dumps([int(poll_id) for poll_id in poll_ids]),
+                "apply_markdown": "false",
+                "allow_empty_topic_name": "true",
+            },
+        )
+
+    def _poll_text(self, text: str) -> str:
+        """A poll's question or option as every agent post is written: a
+        mention in it, of anyone but the bot or of everyone, shown as written
+        without notifying anyone. Zulip notifies for mentions anywhere in a
+        poll's message, its options included."""
+        return self.defuse_mass_mentions(self._render_outbound(text))
 
     def _pollable(self, card: RequestCard) -> tuple[str, list[str]] | None:
         """The card's detail and its poll's options, or None where the card
@@ -2104,7 +2170,7 @@ class ZulipAdapter(PlatformAdapter):
         )
         if not drawn.answerable:
             return None
-        return drawn.text, labels
+        return drawn.text, [self._poll_text(label) for label in labels]
 
     async def _post_poll_card(
         self,
@@ -2121,15 +2187,12 @@ class ZulipAdapter(PlatformAdapter):
             channel_id, agent_name, detail, thread_root_id
         )
         agent = await self.agent_rendering(agent_name)
-        question = ztext.defuse_mass_mentions(
-            ztext.defuse_mentions(
-                polls.poll_question(agent.field_label, polls.question_of(card.request)),
-                "",
-            )
+        question = self._poll_text(
+            polls.poll_question(agent.field_label, polls.question_of(card.request))
         )
         thread = thread_root_id or detail_ref
         try:
-            topic = await self._topic_for(channel_id, thread, "")
+            topic = await self._topic_for(channel_id, detail_ref, "")
             sent = await self._post_to(
                 channel_id, topic, polls.poll_content(question, labels)
             )
@@ -2158,12 +2221,12 @@ class ZulipAdapter(PlatformAdapter):
         )
         return poll_ref
 
-    async def _settle_poll(self, poll_ref: str, card: RequestCard) -> None:
+    async def _settle_poll(
+        self, poll_ref: str, poll: dict[str, Any], card: RequestCard
+    ) -> None:
         """Retitle the poll with what became of the card: its author may at
-        any age, so this works whichever way turns are drawn."""
-        poll = self._poll_records.get(poll_ref)
-        if poll is None or poll.get("settled"):
-            return
+        any age, so this works whichever way turns are drawn. Built from the
+        question the poll was posted with, so asking again is harmless."""
         responder = card.responder_external_id
         outcome = request_record(
             card.request,
@@ -2173,7 +2236,7 @@ class ZulipAdapter(PlatformAdapter):
             markup=_PLAIN,
             responder=self._person_name(responder) if responder else None,
         )
-        question = ztext.cut(f"{poll['question']} · {outcome}", polls.QUESTION_LIMIT)
+        question = polls.settled_question(poll["question"], outcome)
         await self._call(
             "POST", "/api/v1/submessage", data=polls.retitle(poll_ref, question)
         )
@@ -2674,9 +2737,12 @@ class ZulipAdapter(PlatformAdapter):
         """The card as Markdown in place of the body, as on Slack, then its
         buttons as a poll in the same place, where a vote is a press. Buttons
         a poll can't show as written are listed in the card instead, to be
-        answered in words. The card's post is the Markdown one; the poll is
-        kept with it (`card_ref`)."""
-        labels = polls.button_labels([b.label for b in card_buttons(spec)])
+        answered in words, and so are those of a poll Zulip refuses, under
+        the card. The card's post is the Markdown one; the poll is kept with
+        it (`card_ref`)."""
+        labels = polls.button_labels(
+            [self._poll_text(b.label) for b in card_buttons(spec)]
+        )
         text = _card_markdown(spec, with_buttons=labels is None)
         if room_wide_mention and self.channel_mention:
             text = f"{self.channel_mention} {text}"
@@ -2692,25 +2758,25 @@ class ZulipAdapter(PlatformAdapter):
         root = spec.elements[spec.root].props
         title = root.title if isinstance(root, CardProps) and root.title else None
         agent = await self.agent_rendering(sender_name)
-        question = ztext.defuse_mass_mentions(
-            ztext.defuse_mentions(
-                polls.poll_question(agent.field_label, title or "Choose one"), ""
-            )
+        question = self._poll_text(
+            polls.poll_question(agent.field_label, title or "Choose one")
         )
         thread = thread_root_id or card_ref
         try:
-            topic = await self._topic_for(channel_id, thread, "")
+            topic = await self._topic_for(channel_id, card_ref, "")
             sent = await self._post_to(
                 channel_id, topic, polls.poll_content(question, labels)
             )
         except (ZulipError, httpx.HTTPError) as exc:
             logger.error(
                 "Zulip would not take the poll for the buttons of card %s in "
-                "channel %s, so they can't be pressed there: %s",
+                "channel %s, so they can't be pressed there and are listed "
+                "under it instead: %s",
                 card_ref,
                 channel_id,
                 exc,
             )
+            await self._list_buttons(channel_id, card_ref, thread, labels)
             return card_ref
         poll_ref = str(sent["id"])
         self._after_post(channel_id, topic, int(poll_ref), thread)
@@ -2729,6 +2795,32 @@ class ZulipAdapter(PlatformAdapter):
         )
         return card_ref
 
+    async def _list_buttons(
+        self, channel_id: str, card_ref: str, thread: str, labels: list[str]
+    ) -> None:
+        """Say under a card whose poll Zulip refused what its buttons were,
+        to be answered in words."""
+        notice = "\n".join(
+            [
+                "_Zulip would not show the buttons of the card above as a poll, "
+                "so they can't be pressed. Reply with one instead:_",
+                *(f"[{label}]" for label in labels),
+            ]
+        )
+        try:
+            topic = await self._topic_for(channel_id, card_ref, "")
+            sent = await self._post_to(channel_id, topic, notice)
+        except (ZulipError, httpx.HTTPError) as exc:
+            logger.error(
+                "Could not list the buttons of card %s in Zulip channel %s "
+                "either, so nothing there shows them: %s",
+                card_ref,
+                channel_id,
+                exc,
+            )
+            return
+        self._after_post(channel_id, topic, int(sent["id"]), thread)
+
     async def settle_card_press(
         self,
         interaction: InboundInteraction,
@@ -2739,7 +2831,10 @@ class ZulipAdapter(PlatformAdapter):
         body: str,
     ) -> None:
         """Retitle the card's poll with who chose what. A card takes one
-        answer: a later vote is told it was already answered."""
+        answer: a later vote is told it was already answered. The press has
+        reached the agent by now, so a retitle that fails is logged and the
+        poll counted settled all the same: raising would hand the vote over
+        again as a second press."""
         found = next(
             (
                 (poll_ref, poll)
@@ -2757,16 +2852,15 @@ class ZulipAdapter(PlatformAdapter):
             )
             return
         poll_ref, poll = found
-        question = ztext.cut(
-            f"{poll['question']} · {label} · chosen by "
-            f"{interaction.sender_display_name}",
-            polls.QUESTION_LIMIT,
+        question = polls.settled_question(
+            poll["question"],
+            f"{label} · chosen by {interaction.sender_display_name}",
         )
         try:
             await self._call(
                 "POST", "/api/v1/submessage", data=polls.retitle(poll_ref, question)
             )
-        except ZulipError as exc:
+        except (ZulipError, httpx.HTTPError) as exc:
             logger.warning(
                 "Zulip would not retitle poll %s with the card's answer: %s",
                 poll_ref,
@@ -2872,31 +2966,75 @@ class ZulipAdapter(PlatformAdapter):
         card_ref: str,
         thread_root_id: str | None,
     ) -> str:
-        """The base's reply, after retitling the card's poll where it has one."""
-        if card_ref in self._poll_records:
+        """The base's reply, after retitling the card's poll where it has one.
+
+        A poll's outcome is said once, whichever way turns are drawn: the poll
+        is marked settled, and that stored, before anything is sent, so that
+        neither a restart nor a hand-over says it again. The mark is taken
+        back where nothing reached Zulip, for the reply to be sent again. A
+        poll already settled has said its outcome, so it is not said again
+        and the poll's own reference is returned.
+
+        The retitle only changes how the poll reads: one Zulip refuses or
+        never answers is logged and the reply sent all the same, but a rate
+        limit is waited out with the reply."""
+        poll = self._poll_records.get(card_ref)
+        if poll is None:
+            return await super().post_request_outcome(
+                channel_id, agent_name, card, card_ref, thread_root_id
+            )
+        if poll.get("settled"):
+            logger.info(
+                "The outcome of request %s was said under Zulip poll %s already",
+                card.reference.handle,
+                card_ref,
+            )
+            return card_ref
+        poll["settled"] = True
+        if not await self._save_state():
+            poll["settled"] = False
+            raise RichContentFailed(
+                f"Zulip poll {card_ref} could not be stored as settled, so the "
+                f"outcome of request {card.reference.handle} is not said yet",
+                text=self._outcome_line(channel_id, card),
+            )
+        try:
             try:
-                await self._settle_poll(card_ref, card)
-            except ZulipError as error:
-                if throttled(error):
+                await self._settle_poll(card_ref, poll, card)
+            except (ZulipError, httpx.HTTPError) as error:
+                if isinstance(error, ZulipError) and throttled(error):
                     raise RichContentThrottled(
                         retry_after=error.retry_after or DEFAULT_RETRY_AFTER,
-                        text=str(error),
-                    ) from error
-                if transient(error):
-                    raise RichContentFailed(
-                        f"Zulip could not retitle poll {card_ref}: {error}",
-                        text=str(error),
+                        text=self._outcome_line(channel_id, card),
                     ) from error
                 logger.warning(
-                    "Zulip would not retitle poll %s with its outcome: %s",
+                    "Zulip would not retitle poll %s with its outcome, so it "
+                    "still reads as open above the reply: %s",
                     card_ref,
                     error,
                 )
-        ref = await super().post_request_outcome(
-            channel_id, agent_name, card, card_ref, thread_root_id
+            return await super().post_request_outcome(
+                channel_id, agent_name, card, card_ref, thread_root_id
+            )
+        except RichContentFailed:
+            poll["settled"] = False
+            await self._save_state()
+            raise
+
+    def _outcome_line(self, channel_id: str, card: RequestCard) -> str:
+        """The line the base's `post_request_outcome` says, for a failure to
+        name what could not be shown."""
+        responder = card.responder_external_id
+        return request_record(
+            card.request,
+            card.reference,
+            escape=self._rich_escape,
+            limit=self.rich_fallback_limit(),
+            markup=self.rich_markup(),
+            responder=self.responder_label(channel_id, responder)
+            if responder
+            else None,
         )
-        await self._poll_settled(card_ref)
-        return ref
 
     async def _labelled(
         self, agent_name: str, content: str, room_wide_mention: bool

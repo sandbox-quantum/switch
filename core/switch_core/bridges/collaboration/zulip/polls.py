@@ -71,21 +71,21 @@ def button_labels(labels: list[str]) -> list[str] | None:
     """A card's button labels as a poll's options, or None where Zulip would
     show one changed, merged, split or missing: a label on more than one
     line, blank, with spaces around it or a leading `-` or `*` Zulip strips,
-    or the same as another."""
+    or the same as another once both are cut to `LABEL_LIMIT`."""
     if not labels:
         return None
-    seen: set[str] = set()
     for label in labels:
         if (
             not one_poll_line(label)
             or not label.strip()
             or label != label.strip()
             or label[0] in "-*"
-            or label in seen
         ):
             return None
-        seen.add(label)
-    return [cut(label, LABEL_LIMIT) for label in labels]
+    shown = [cut(label, LABEL_LIMIT) for label in labels]
+    if len(set(shown)) != len(shown):
+        return None
+    return shown
 
 
 def poll_content(question: str, labels: list[str]) -> str:
@@ -104,6 +104,14 @@ def retitle(message_id: str, question: str) -> dict[str, str]:
         "msg_type": "widget",
         "content": json.dumps({"type": "question", "question": question}),
     }
+
+
+def settled_question(question: str, outcome: str) -> str:
+    """A poll's question once its card is settled, followed by what became of
+    it. The outcome keeps up to half of `QUESTION_LIMIT` and the question is
+    cut to what is left, so a long question never cuts the outcome off."""
+    suffix = f" · {cut(outcome, QUESTION_LIMIT // 2)}"
+    return cut(question, QUESTION_LIMIT - len(suffix)) + suffix
 
 
 @dataclass(frozen=True)
@@ -131,7 +139,11 @@ def vote_in(submessage: dict[str, Any], options: int) -> Vote | None:
     if not isinstance(key, str) or not key.startswith("canned,"):
         return None
     index = key.removeprefix("canned,")
-    if not index.isdigit() or int(index) >= options:
+    # Zulip matches a vote to its option by the exact key, so `canned,01` or a
+    # digit outside ASCII names no option anyone can see.
+    if not (index.isascii() and index.isdecimal()) or index != str(int(index)):
+        return None
+    if int(index) >= options:
         return None
     return Vote(
         voter_id=int(submessage["sender_id"]),

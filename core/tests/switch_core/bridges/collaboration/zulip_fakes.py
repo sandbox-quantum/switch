@@ -903,6 +903,20 @@ class FakeZulip:
         raise AssertionError(f"The fake has no narrow {term}")
 
     def _messages(self, params: dict[str, str]) -> httpx.Response:
+        if "message_ids" in params:
+            # Those asked for that the bot can read, with their votes; one it
+            # can't, or that is gone, is left out.
+            wanted = set(json.loads(params["message_ids"]))
+            return ok(
+                messages=[
+                    {**self._shown(m), "submessages": m["submessages"]}
+                    for m in self._visible([])
+                    if m["id"] in wanted
+                ],
+                found_anchor=False,
+                found_oldest=False,
+                found_newest=False,
+            )
         answer = self._page(params)
         hook = self.after_unread_page
         if hook is not None and "unread" in params.get("narrow", ""):
