@@ -83,15 +83,18 @@ async def request_secret(name: str, purpose: str) -> dict[str, Any]:
 
     The room you are connected to (connect to one first) is told that you
     asked your owner for a secret, with no name and no purpose; only your
-    owner sees those, and only your owner can answer. They answer in Switch
-    Console, or, on Slack and Discord, in a form opened from the Answer button
-    on the request notice. Your owner picks whether it arrives as an
-    environment variable or a file. The form is weaker than Console: the value passes through the
+    owner sees those, and only your owner can answer, in the chat itself: in
+    Switch Console they get a form under the request notice, and on Slack and
+    Discord the notice has an Answer button that opens one. Tell your owner to
+    fill in that form, and never to paste the key into the chat. Your owner
+    picks whether it arrives as an environment variable or a file. The Slack
+    and Discord form is weaker than Console: the value passes through the
     chat platform and Switch's server before it is sealed. When
     they answer, you get a message addressed to you naming the request id;
     then call `list_my_secrets`. A secret given while a session runs reaches
     your next session. Asking again for the same name while a request waits
-    returns that request; one nobody answers lapses after a week.
+    returns that request, and moves it to the room you ask in now, which is
+    told of it; one nobody answers lapses after a week.
 
     Args:
         name: The variable name you want it as, e.g. EXAMPLE_API_KEY
@@ -99,8 +102,9 @@ async def request_secret(name: str, purpose: str) -> dict[str, Any]:
         purpose: What you need it for, in a sentence, for your owner.
 
     Returns:
-        {status: "pending", request_id}, or {status: "granted", name,
-        delivery} when you already hold a secret by that name (`delivery` as
+        {status: "pending", request_id, tell_owner}, where `tell_owner` is
+        what to say to your owner, or {status: "granted", name, delivery}
+        when you already hold a secret by that name (`delivery` as
         `list_my_secrets` gives it).
     """
     problem = secret_name_problem(name)
@@ -141,7 +145,7 @@ async def request_secret(name: str, purpose: str) -> dict[str, Any]:
         if room is None:
             raise ValueError(f"Room not found: {room_id}")
         require_postable(room)
-        request, created = await ask_request(
+        request, asked_here = await ask_request(
             session,
             room_id=room_id,
             agent_id=agent.id,
@@ -149,8 +153,8 @@ async def request_secret(name: str, purpose: str) -> dict[str, Any]:
             name=name,
             purpose=purpose,
         )
-        if not created:
-            return {"status": "pending", "request_id": request.request_id}
+        if not asked_here:
+            return _pending(request.request_id)
         await record_audit_event(
             session,
             tenant_id=tenant_id,
@@ -175,6 +179,19 @@ async def request_secret(name: str, purpose: str) -> dict[str, Any]:
             ),
             addressed_to=None,
             asking=request.request_id,
+            state=request.state("asked"),
         )
         await session.commit()
-    return {"status": "pending", "request_id": request.request_id}
+    return _pending(request.request_id)
+
+
+# What the agent says, so its owner answers in the form and pastes nothing.
+TELL_OWNER = (
+    "Your owner answers in a form in this chat: under the request notice in "
+    "Switch Console, or from its Answer button on Slack and Discord. Ask them "
+    "to fill in that form, and not to paste the key into the chat."
+)
+
+
+def _pending(request_id: str) -> dict[str, Any]:
+    return {"status": "pending", "request_id": request_id, "tell_owner": TELL_OWNER}

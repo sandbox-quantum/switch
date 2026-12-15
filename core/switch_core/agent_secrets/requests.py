@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import delete, func, select, text
+from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -27,6 +27,7 @@ from switch_core.clients.admin_messages import (
     AUTO_REPLY_FLAG,
     SECRET_REQUEST_FOR_KEY,
     SECRET_REQUEST_KEY,
+    SECRET_REQUEST_STATE_KEY,
     AdminMessageType,
 )
 from switch_core.db.models import Agent, PendingAgentRequest, Room, require_tenant_id
@@ -47,6 +48,16 @@ class SecretRequest:
     purpose: str
     requested_at: datetime
     expires_at: datetime
+
+    def state(self, state: str) -> dict[str, str]:
+        """`SECRET_REQUEST_STATE_KEY` on a notice about this request."""
+        asked = {"expires_at": self.expires_at.isoformat()} if state == "asked" else {}
+        return {
+            "request_id": self.request_id,
+            "agent_id": self.agent_id,
+            "state": state,
+            **asked,
+        }
 
     def view(self, agent: Agent) -> dict[str, Any]:
         return {
@@ -123,10 +134,13 @@ async def ask_request(
     purpose: str,
 ) -> tuple[SecretRequest, bool]:
     """The agent's request of `owner_id` for `name`, case aside, and whether
-    this call made it. One waiting in any room for the same owner is kept;
-    one that lapsed, or that the agent's previous owner was asked, is
-    replaced. A single `INSERT … ON CONFLICT` on the kind's unique index, so
-    two asks at once make one request."""
+    `room_id` is to be told of it: this call made it, or moved it here. One
+    waiting for the same owner is kept, and moved to `room_id` when it was
+    asked in another room, so the room the agent asks in now gets the notice
+    and the answer. One that lapsed, or that the agent's previous owner was
+    asked, is replaced. A single `INSERT … ON CONFLICT` on the kind's unique
+    index, and a move conditional on the room, so two asks at once make one
+    request and tell one room."""
     target = _target(agent_id, name)
     for _attempt in range(2):
         now = datetime.now(UTC)
@@ -165,6 +179,21 @@ async def ask_request(
         ).first()
         if row is not None:
             return _request(*row), True
+        moved = (
+            await session.execute(
+                update(PendingAgentRequest)
+                .where(
+                    *_live(),
+                    PendingAgentRequest.target_key == target,
+                    _asked_of(owner_id),
+                    PendingAgentRequest.room_id != room_id,
+                )
+                .values(room_id=room_id)
+                .returning(*_RETURNED)
+            )
+        ).first()
+        if moved is not None:
+            return _request(*moved), True
         waiting = await _waiting(session, agent_id, name, owner_id)
         if waiting is not None:
             return waiting, False
@@ -283,15 +312,16 @@ async def post_notice(
     *,
     addressed_to: str | None,
     asking: str | None,
+    state: dict[str, str],
 ) -> None:
     """Post `body` in the room as Switch, addressed to the agent
     `addressed_to` alone when given, or telling the room of the request
     `asking`, which a platform that opens forms draws an Answer button for;
-    raises when it could not be posted."""
-    extra: dict[str, object] = {}
+    `state` is `SecretRequest.state`. Raises when it could not be posted."""
+    extra: dict[str, object] = {SECRET_REQUEST_STATE_KEY: state}
     if addressed_to is not None:
         # The agent answers nothing on Switch's behalf and no machine is woken.
-        extra = {AUTO_REPLY_FLAG: True, SECRET_REQUEST_FOR_KEY: addressed_to}
+        extra |= {AUTO_REPLY_FLAG: True, SECRET_REQUEST_FOR_KEY: addressed_to}
     if asking is not None:
         extra[SECRET_REQUEST_KEY] = asking
     posted = await admin_actor(client_lifecycle, require_tenant_id()).send_admin(
@@ -324,6 +354,7 @@ async def tell_answer(
             answer_text(request.request_id, granted),
             addressed_to=request.agent_id,
             asking=None,
+            state=request.state("granted" if granted else "declined"),
         )
     except Exception:
         logger.error(

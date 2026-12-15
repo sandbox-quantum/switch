@@ -32,6 +32,8 @@ from switch_core.clients.admin_messages import (
     ADMIN_MARKER,
     AGENT_CHANGE_KEY,
     AGENT_CHANGE_SETTLED_KEY,
+    SECRET_REQUEST_KEY,
+    SECRET_REQUEST_STATE_KEY,
 )
 from switch_core.clients.consumer import Consumer
 from switch_core.db.models import (
@@ -2647,6 +2649,80 @@ async def test_an_agent_change_notice_and_its_answer_read_back_for_the_buttons(
     }
     assert shown_look_alike["sender"]["kind"] == "human"
     assert shown_look_alike["agentChange"] is None
+
+
+async def test_a_secret_request_and_its_answer_read_back_for_the_form(
+    chats: _Harness,
+) -> None:
+    """Switch Console draws the owner's form under the notice that an agent
+    asked for a secret, and its outcome once Switch's answer names it. A
+    notice from before Switch said which agent asked still names the request."""
+    agent = await chats.agent("helper", owner=chats.alice)
+    room_id = await chats.new_chat(chats.alice, agent, "c1")
+    sent_ids = []
+    for txn in ("s1", "s2", "s3", "s4"):
+        sent = await chats.send(chats.alice, room_id, txn, txn)
+        assert sent.status_code == 200, sent.text
+        sent_ids.append(sent.json()["messages"][0]["messageId"])
+    asked = {
+        "request_id": "r-1",
+        "agent_id": agent.id,
+        "state": "asked",
+        "expires_at": "2030-01-01T00:00:00+00:00",
+    }
+    async with chats.factory() as session:
+        rows = {
+            row.transport_event_id: row
+            for row in (
+                await session.execute(
+                    select(Message).where(Message.transport_event_id.in_(sent_ids))
+                )
+            ).scalars()
+        }
+        notice, answer, older, look_alike = (rows[i] for i in sent_ids)
+        admin = {ADMIN_MARKER: {"type": "agent_secret_request"}}
+        notice.sender_client_id = None
+        notice.content = {
+            **admin,
+            SECRET_REQUEST_KEY: "r-1",
+            SECRET_REQUEST_STATE_KEY: asked,
+        }
+        answer.sender_client_id = None
+        answer.content = {
+            **admin,
+            SECRET_REQUEST_STATE_KEY: {
+                "request_id": "r-1",
+                "agent_id": agent.id,
+                "state": "granted",
+            },
+        }
+        older.sender_client_id = None
+        older.content = {**admin, SECRET_REQUEST_KEY: "r-0"}
+        # The person's own message, whatever it carries, draws no form.
+        look_alike.content = {**admin, SECRET_REQUEST_STATE_KEY: asked}
+        await session.commit()
+
+    page = await chats.client.get(
+        f"/chats/{room_id}/messages", headers=chats.as_user(chats.alice)
+    )
+    by_id = {m["messageId"]: m for m in page.json()["messages"]}
+    shown = [by_id[i]["secretRequest"] for i in sent_ids]
+    assert shown == [
+        {
+            "requestId": "r-1",
+            "agentId": agent.id,
+            "state": "asked",
+            "expiresAt": "2030-01-01T00:00:00+00:00",
+        },
+        {
+            "requestId": "r-1",
+            "agentId": agent.id,
+            "state": "granted",
+            "expiresAt": None,
+        },
+        {"requestId": "r-0", "agentId": None, "state": "asked", "expiresAt": None},
+        None,
+    ]
 
 
 async def test_a_typed_room_command_is_run_as_one(chats: _Harness) -> None:

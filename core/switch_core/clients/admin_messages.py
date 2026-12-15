@@ -80,6 +80,12 @@ SECRET_REQUEST_FOR_KEY = "com.switch.secret_request_for"
 # (`agent_secrets/forms.py`).
 SECRET_REQUEST_KEY = "com.switch.secret_request"
 
+# On both notices, for Switch Console to draw the owner's form under the first
+# and its outcome once the second arrives: {"request_id", "agent_id",
+# "state": "asked", "granted" or "declined"}, and "expires_at" (ISO-8601) on
+# the one that asked.
+SECRET_REQUEST_STATE_KEY = "com.switch.secret_request_state"
+
 
 # On the notice asking an owner to confirm a change an agent asked for
 # (`agent_change_requests`): {"agent": <name>, "nonce": <request nonce>,

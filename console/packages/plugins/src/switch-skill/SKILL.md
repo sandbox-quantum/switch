@@ -1535,12 +1535,15 @@ ui-avatars.com is not accepted.
   need; your owner picks whether it arrives as a variable or a file. It only asks:
   no tool takes or returns a value, and never ask anyone to paste one into a
   room. The room is told only that you asked, with no name and no purpose;
-  only your owner can answer: in Switch Console, or on Slack and Discord in a
-  form opened from the notice's Answer button. The form is weaker than Console: the
-  value passes through the chat platform and Switch's server before it is
-  sealed. It returns `pending` with a `request_id`, or
+  only your owner can answer, right where you asked: in a Switch Console chat
+  they get a form under the notice, and on Slack and Discord the notice has an
+  Answer button that opens one. Tell them to fill in that form, and never to
+  paste the key into the chat. The Slack and Discord form is weaker than
+  Console: the value passes through the chat platform and Switch's server
+  before it is sealed. It returns `pending` with a `request_id`, or
   `granted` when you already hold it; asking again while one waits returns
-  the same request. When your owner answers you get a message addressed to
+  the same request, moved to the room you ask in now, which gets the notice
+  (and its form or Answer button). When your owner answers you get a message addressed to
   you naming the request id: then call `list_my_secrets`, or poll it. A
   secret given mid-session reaches your next session.
 - **A connected service's own confirmations.** A service's MCP server may ask

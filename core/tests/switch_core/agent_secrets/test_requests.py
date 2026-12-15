@@ -39,6 +39,8 @@ from switch_core.bridges.agent.operations import context as op_context
 from switch_core.clients.actor import SystemActor
 from switch_core.clients.admin_messages import (
     SECRET_REQUEST_FOR_KEY,
+    SECRET_REQUEST_KEY,
+    SECRET_REQUEST_STATE_KEY,
     AdminMessageType,
     admin_extra_content,
     notice_addressed_to,
@@ -239,7 +241,18 @@ class TestRequestSecret:
         assert response.status_code == 200, response.text
         result = response.json()["result"]
         assert result["status"] == "pending" and result["request_id"]
+        assert "fill in that form" in result["tell_owner"]
+        assert "not to paste" in result["tell_owner"]
         [notice] = world.notices
+        state = notice.extra[SECRET_REQUEST_STATE_KEY]
+        assert isinstance(state, dict)
+        assert state["expires_at"]
+        assert state == {
+            "request_id": result["request_id"],
+            "agent_id": world.agent_id,
+            "state": "asked",
+            "expires_at": state["expires_at"],
+        }
         assert notice.transport_room_id == world.transport_room_id
         assert notice.body.endswith(ASKED) and "builder" in notice.body
         assert NAME not in notice.body and "weekly report" not in notice.body
@@ -334,6 +347,11 @@ class TestOwnerAnswers:
         )
         assert notice_addressed_to(told.content) == world.agent_id
         assert told.extra[SECRET_REQUEST_FOR_KEY] == world.agent_id
+        assert told.extra[SECRET_REQUEST_STATE_KEY] == {
+            "request_id": request_id,
+            "agent_id": world.agent_id,
+            "state": "declined",
+        }
         [event] = await _audit(world.harness, AuditAction.AGENT_SECRET_DECLINED)
         assert event.actor_user_id == world.owner.id
 
@@ -368,6 +386,11 @@ class TestOwnerAnswers:
             f"Your secret request {request_id} was granted; call list_my_secrets."
         )
         assert notice_addressed_to(told.content) == world.agent_id
+        assert told.extra[SECRET_REQUEST_STATE_KEY] == {
+            "request_id": request_id,
+            "agent_id": world.agent_id,
+            "state": "granted",
+        }
         assert scope["controllerId"] == world.controller.controller_id
         assert scope["expiresAt"] == secret["expires_at"]
         assert _open(world.keys, scope, sealed) == VALUE
@@ -510,11 +533,82 @@ class TestConcurrency:
             await asyncio.sleep(0.3)
             assert not racing.done()
             await first.commit()
-        found, found_created = await racing
+        found, told_here = await racing
 
-        assert not found_created
+        assert told_here
         assert found.request_id == made.request_id
-        assert [row.room_id for row in await _waiting(world.harness)] == [world.room_id]
+        assert [row.room_id for row in await _waiting(world.harness)] == [other_room]
+
+    async def test_asking_again_in_another_room_moves_the_request_there(
+        self, world: World, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        first = (await world.ask()).json()["result"]
+        other_room = await add_room(
+            world.harness.session_factory, world.agent_id, name="other"
+        )
+        async with world.harness.session_factory() as session:
+            other = await session.get(Room, other_room)
+            assert other is not None
+            other_transport = other.transport_room_id
+
+        async def connected() -> str:
+            return other_room
+
+        monkeypatch.setattr(secret_ops, "require_connected_room", connected)
+        again = (await world.ask()).json()["result"]
+        once_more = (await world.ask()).json()["result"]
+
+        assert again["request_id"] == once_more["request_id"] == first["request_id"]
+        assert [n.transport_room_id for n in world.notices] == [
+            world.transport_room_id,
+            other_transport,
+        ]
+        assert world.notices[-1].extra[SECRET_REQUEST_KEY] == first["request_id"]
+        assert [row.room_id for row in await _waiting(world.harness)] == [other_room]
+        assert len(await _audit(world.harness, AuditAction.AGENT_SECRET_REQUESTED)) == 2
+
+        declined = await world.client.post(
+            f"/gateway/agent-secrets/requests/{first['request_id']}/decline",
+            cookies=cookies_for(world.owner),
+        )
+        assert declined.status_code == 200, declined.text
+        assert world.notices[-1].transport_room_id == other_transport
+
+    async def test_two_asks_at_once_from_another_room_move_it_once(
+        self, world: World
+    ) -> None:
+        factory = world.harness.session_factory
+        async with tenant_session(factory, TENANT_ZERO_ID) as session:
+            made, _ = await ask_request(
+                session,
+                room_id=world.room_id,
+                agent_id=world.agent_id,
+                owner_id=world.owner.id,
+                name=NAME,
+                purpose=PURPOSE,
+            )
+            await session.commit()
+        other_room = await add_room(factory, world.agent_id, name="other")
+
+        async def ask_there() -> tuple[Any, bool]:
+            async with tenant_session(factory, TENANT_ZERO_ID) as session:
+                result = await ask_request(
+                    session,
+                    room_id=other_room,
+                    agent_id=world.agent_id,
+                    owner_id=world.owner.id,
+                    name=NAME,
+                    purpose=PURPOSE,
+                )
+                await asyncio.sleep(0.2)
+                await session.commit()
+                return result
+
+        results = await asyncio.gather(ask_there(), ask_there())
+
+        assert {request.request_id for request, _ in results} == {made.request_id}
+        assert sorted(told for _, told in results) == [False, True]
+        assert [row.room_id for row in await _waiting(world.harness)] == [other_room]
 
     async def test_a_decline_and_a_grant_at_once_answer_once(
         self, world: World
