@@ -51,13 +51,22 @@ own Zulip bot:
    how progress will show (below).
 4. **Connect.**
 
-To connect another bot of the same organization later, enter its email and
-API key: Switch never sends a stored key for a bot it wasn't given for. A
-connection stays with its Zulip server: an address on another host is
-refused, so connect another organization as a new messaging app. Zulip
-numbers people and channels per server, so on another server the
-connection's account links and rooms would point at other people and
-channels.
+**Replace token**, on the connection in Switch Console, takes a new API key
+for the same bot, as after Zulip gave it a new one. No screen changes which
+bot a connection uses. To move it to another bot of the same organization,
+send that bot's email and API key together with
+`PATCH /gateway/collaborations/{id}`, both in `connection_config`, since
+Switch never sends a stored key for a bot it wasn't given for. Or connect
+the other bot as a new messaging app.
+
+A connection stays with its Zulip organization. Zulip numbers people and
+channels per server, so anywhere else the connection's account links and
+rooms would point at other people and channels. An address on another host
+is refused, so connect another organization as a new messaging app. An
+organization moved with Zulip's export and import gets new numbers even at
+the same address, and its bot a new key, which Switch can't tell from a key
+regenerated in place: connect a moved organization as a new messaging app
+rather than giving the old connection the bot's new key.
 
 One bot can be connected only once. Every connection to a bot receives every
 message, so two would each relay everything; the second is refused when it
