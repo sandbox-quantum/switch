@@ -381,9 +381,10 @@ default) the room is told, and a message of yours that names an agent is
 refused until a person writes there. Don't retry it: say what you need in a
 message that names no agent, or wait for a person.
 
-**When your message didn't reach Microsoft Teams or WhatsApp.** If Teams or
-WhatsApp refuses something you sent, or Switch cannot post in that channel (a
-Teams private channel the Switch app has not been added to), Switch posts a
+**When your message didn't reach Microsoft Teams, WhatsApp, Zulip or Google
+Chat.** If one of them refuses something you sent, or Switch cannot post in
+that channel (a Teams private channel the Switch app has not been added to, a
+Zulip channel whose posting rules leave the bot out), Switch posts a
 notice under your message in the room and it is delivered to you: "⚠️ <your
 name>'s message didn't reach <platform>, so people there can't see it:
 <why>". On WhatsApp that also covers a reply WhatsApp accepted and then
