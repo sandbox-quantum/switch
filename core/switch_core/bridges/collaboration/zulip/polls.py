@@ -133,15 +133,23 @@ def vote_in(submessage: dict[str, Any], options: int) -> Vote | None:
         return None
     if not isinstance(content, dict) or content.get("type") != "vote":
         return None
-    if content.get("vote") != 1:
+    # Zulip takes `true` for 1, but its clients count no such vote.
+    vote = content.get("vote")
+    if vote != 1 or isinstance(vote, bool):
         return None
     key = content.get("key")
     if not isinstance(key, str) or not key.startswith("canned,"):
         return None
     index = key.removeprefix("canned,")
     # Zulip matches a vote to its option by the exact key, so `canned,01` or a
-    # digit outside ASCII names no option anyone can see.
-    if not (index.isascii() and index.isdecimal()) or index != str(int(index)):
+    # digit outside ASCII names no option anyone can see. Nor does a key with
+    # more digits than the count of options, which is not read as a number:
+    # Python refuses to read one of thousands of digits.
+    if (
+        not (index.isascii() and index.isdecimal())
+        or len(index) > len(str(options))
+        or index != str(int(index))
+    ):
         return None
     if int(index) >= options:
         return None

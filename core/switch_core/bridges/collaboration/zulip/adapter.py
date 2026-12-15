@@ -209,6 +209,8 @@ _ACTIVITY_EMOJI: dict[ActivityMark, str] = {"working": "eyes", "queued": "hourgl
 # messages are, and the polls Switch posted.
 _REMEMBERED = 2000
 _POLLS_KEPT = 200
+# How many settled polls are known as polls once their records are let go.
+_SETTLED_POLLS_KEPT = 1000
 # How many of a poll's votes are remembered as handled, so a vote Zulip
 # hands over again is not answered twice.
 _VOTES_REMEMBERED = 200
@@ -481,6 +483,9 @@ class ZulipAdapter(PlatformAdapter):
         # Polls Switch posted, by message id: where each is, its options and
         # question, whether it is settled, and the votes handled on it.
         self._poll_records: dict[str, dict[str, Any]] = {}
+        # Settled polls whose records were let go, by message id: each has
+        # said its outcome, and Zulip refuses to edit a poll.
+        self._settled_polls: _Recent[str, bool] = _Recent(_SETTLED_POLLS_KEPT)
         self._next_catch_up_call = 0.0
         # The task catching up, whose every call to Zulip is paced.
         self._catching_up: asyncio.Task[Any] | None = None
@@ -494,11 +499,13 @@ class ZulipAdapter(PlatformAdapter):
         self._unmarked: list[int] = []
         self._people: dict[int, _Person] = {}
         self._people_loaded = False
-        # People core knows on this bridge, by name (lowercased; None where
+        # People core knows on this bridge, by name (casefolded; None where
         # two share it) and by id: whom an agent's `@name` notifies.
         self._mentionable: dict[str, int | None] = {}
+        # How each of those names is written, by the same key.
+        self._spellings: dict[str, set[str]] = {}
         self._mentionable_ids: set[int] = set()
-        self._mention_pattern: re.Pattern[str] | None = None
+        self._mention_pattern: ztext.PeoplePattern | None = None
         self._subscribed: set[int] | None = None
         self._self_subscribed: set[int] = set()
         # The names (lowercased) of channels `create_channel` is making.
@@ -815,6 +822,10 @@ class ZulipAdapter(PlatformAdapter):
                 for poll_id, record in stored_polls.items()
                 if isinstance(record, dict)
             }
+        settled_polls = state.get("settled_polls")
+        if isinstance(settled_polls, list):
+            for poll_id in settled_polls:
+                self._settled_polls.put(str(poll_id), True)
         system_bots = state.get("system_bots")
         if isinstance(system_bots, dict):
             for user_id, name in system_bots.items():
@@ -850,6 +861,7 @@ class ZulipAdapter(PlatformAdapter):
                 "topics_policy": self._realm_topics_policy,
             },
             "polls": copy.deepcopy(self._poll_records),
+            "settled_polls": [poll_id for poll_id, _ in self._settled_polls.items()],
             "system_bots": {
                 str(user_id): person.name
                 for user_id, person in self._people.items()
@@ -2204,7 +2216,9 @@ class ZulipAdapter(PlatformAdapter):
                 ),
                 next(iter(self._poll_records)),
             )
-            if not self._poll_records[oldest].get("settled"):
+            if self._poll_records[oldest].get("settled"):
+                self._settled_polls.put(oldest, True)
+            else:
                 logger.warning(
                     "Switch keeps at most %d open Zulip polls, so it forgets poll "
                     "%s, the oldest: votes on it no longer answer its card, though "
@@ -2233,12 +2247,15 @@ class ZulipAdapter(PlatformAdapter):
         """A vote on one of the poll's own options, pressed as that option
         (Signal's token-less shape: the card is found by the poll's id).
 
-        Each vote is handled once, whatever order votes arrive in: the votes
-        handled on a poll are kept with it, as Switch would answer a vote
-        handed over again as a second answer. A vote whose failure Zulip or
-        Switch's database may not repeat is raised, to be handled again; one
-        that fails for any other reason is logged and counted as handled, so
-        it can't fail again on every queue Switch registers."""
+        Each vote is pressed at most once, whatever order votes arrive in and
+        whoever holds the bridge: the votes handled on a poll are kept with
+        it, and a vote is stored as handled before it is pressed, as Switch
+        would answer a vote pressed again as a second answer. A stop that
+        cuts a press off leaves it pressed once or not at all, and says so.
+        A vote whose failure Zulip or Switch's database may not repeat is
+        taken back and raised, to be handled again; one that fails for any
+        other reason, reading it included, is logged and counted as handled,
+        so it can't fail again on every queue Switch registers."""
         submessage_id = int(submessage.get("submessage_id", submessage.get("id", 0)))
         poll = self._poll_records.get(str(message_id))
         if poll is None or submessage_id in poll["seen"]:
@@ -2246,15 +2263,34 @@ class ZulipAdapter(PlatformAdapter):
         sender_id = int(submessage["sender_id"])
         if sender_id == self._bot_user_id:
             return
-        vote = polls.vote_in(
-            {**submessage, "submessage_id": submessage_id}, int(poll["options"])
-        )
-        if vote is None:
-            return
         try:
-            voter = await self._person(sender_id)
-            if voter.is_bot or self._on_interaction is None:
+            vote = polls.vote_in(
+                {**submessage, "submessage_id": submessage_id}, int(poll["options"])
+            )
+            if vote is None:
                 return
+            voter = await self._person(sender_id)
+        except Exception as exc:
+            if _passing(exc) or isinstance(exc, _HoldLost):
+                raise
+            logger.exception(
+                "Could not read vote %d on Zulip poll %d; it is not read again",
+                submessage_id,
+                message_id,
+            )
+            poll["seen"] = [*poll["seen"], submessage_id][-_VOTES_REMEMBERED:]
+            await self._save_state()
+            return
+        if voter.is_bot or self._on_interaction is None:
+            return
+        handled = poll["seen"]
+        poll["seen"] = [*handled, submessage_id][-_VOTES_REMEMBERED:]
+        try:
+            await self._save_state()
+        except BaseException:
+            poll["seen"] = handled
+            raise
+        try:
             card_ref = poll.get("card_ref")
             await self._on_interaction(
                 InboundInteraction(
@@ -2274,16 +2310,36 @@ class ZulipAdapter(PlatformAdapter):
                     interaction_id=str(submessage_id),
                 )
             )
-        except Exception as exc:
-            if _passing(exc) or isinstance(exc, _HoldLost):
-                raise
-            logger.exception(
-                "Could not answer vote %d on Zulip poll %d; it is not tried again",
+        except asyncio.CancelledError:
+            logger.warning(
+                "Zulip stopped listening while vote %d on poll %d was being "
+                "answered: it counts as answered, so if Switch had not taken it "
+                "yet it answers nothing, though typing the answer still does",
                 submessage_id,
                 message_id,
             )
-        poll["seen"] = [*poll["seen"], submessage_id][-_VOTES_REMEMBERED:]
-        await self._save_state()
+            raise
+        except Exception as exc:
+            if not (_passing(exc) or isinstance(exc, _HoldLost)):
+                logger.exception(
+                    "Could not answer vote %d on Zulip poll %d; it is not tried again",
+                    submessage_id,
+                    message_id,
+                )
+                return
+            poll["seen"] = handled
+            try:
+                await self._save_state()
+            except (_HoldLost, _StateNotSaved) as unsaved:
+                logger.warning(
+                    "Vote %d on Zulip poll %d is to be answered again, but that "
+                    "could not be saved: once another process listens it reads "
+                    "as answered, and only typing the answer still answers it",
+                    submessage_id,
+                    message_id,
+                    exc_info=unsaved.__cause__,
+                )
+            raise
 
     async def _replay_votes(self) -> None:
         """Votes cast on open polls while no queue was open: they are no
@@ -2293,8 +2349,9 @@ class ZulipAdapter(PlatformAdapter):
         Every open poll is read in one call, held to catch-up's share of the
         bot's calls, and a failure Zulip may not repeat is waited out there,
         so a rate limit can't throw the new queue away and start over. A poll
-        Zulip no longer gives back, deleted or out of the bot's reach, is
-        forgotten."""
+        Zulip no longer gives back, deleted or older than the history the
+        organization's plan shows, is forgotten. Leaving its channel is no
+        reason: Zulip gives the bot its own messages there still."""
         open_polls = [
             poll_id
             for poll_id, poll in self._poll_records.items()
@@ -2316,8 +2373,8 @@ class ZulipAdapter(PlatformAdapter):
         gone = [poll_id for poll_id in open_polls if poll_id not in found]
         if gone:
             logger.warning(
-                "Zulip no longer gives back polls %s (deleted, or out of the bot's "
-                "reach), so Switch forgets them",
+                "Zulip no longer gives back polls %s (deleted, or older than the "
+                "history the organization's plan shows), so Switch forgets them",
                 ", ".join(gone),
             )
             for poll_id in gone:
@@ -2349,11 +2406,12 @@ class ZulipAdapter(PlatformAdapter):
         )
 
     def _poll_text(self, text: str) -> str:
-        """A poll's question or option as every agent post is written: a
-        mention in it, of anyone but the bot or of everyone, shown as written
-        without notifying anyone. Zulip notifies for mentions anywhere in a
-        poll's message, its options included."""
-        return self.defuse_mass_mentions(self._render_outbound(text))
+        """A poll's question or option with every mention in it, of anyone
+        but the bot, shown as written without notifying anyone. Zulip
+        notifies for mentions anywhere in a poll's message, its options
+        included, but its poll shows them as plain text: a person Switch
+        would mention in a post (`_render_outbound`) would read as markup."""
+        return self.defuse_mass_mentions(self._defused(text))
 
     def _pollable(self, card: RequestCard) -> tuple[str, list[str]] | None:
         """The card's detail and its poll's options, or None where the card
@@ -3150,13 +3208,16 @@ class ZulipAdapter(PlatformAdapter):
         """Redraw a card or a turn with the agent's name at its head again.
 
         A poll can't be edited: once its card is settled it is retitled with
-        the outcome and the outcome said under it, once."""
+        the outcome and the outcome said under it, once, and it is left as
+        it is from then on, its record kept or not."""
+        if self._settled_polls.get(message_ref):
+            return
         if isinstance(content, RequestCard) and message_ref in self._poll_records:
             if content.request.state in (
                 "resolved",
                 "closed",
             ) and not self._poll_records[message_ref].get("settled"):
-                await self.post_request_outcome(
+                await self._say_outcome(
                     channel_id, agent_name, content, message_ref, thread_root_id
                 )
             return
@@ -3195,20 +3256,44 @@ class ZulipAdapter(PlatformAdapter):
 
         A poll's outcome is said once, whichever way turns are drawn: the poll
         is marked settled, and that stored, before anything is sent, so that
-        neither a restart nor a hand-over says it again. The mark is taken
+        neither a restart nor a hand-over says it again; a mark that can't
+        be stored raises `RichContentFailed`, nothing sent. The mark is taken
         back where nothing reached Zulip, for the reply to be sent again. A
-        poll already settled has said its outcome, so it is not said again
-        and the poll's own reference is returned.
+        poll already settled, its record kept or not, has said its outcome,
+        so it is not said again and the poll's own reference is returned.
 
         The retitle only changes how the poll reads: one Zulip refuses or
         never answers is logged and the reply sent all the same, but a rate
         limit is waited out with the reply."""
+        try:
+            return await self._say_outcome(
+                channel_id, agent_name, card, card_ref, thread_root_id
+            )
+        except (_HoldLost, _StateNotSaved) as exc:
+            raise RichContentFailed(
+                f"Zulip poll {card_ref} could not be stored as settled, so the "
+                f"outcome of request {card.reference.handle} is not said yet",
+                text=self._outcome_line(channel_id, card),
+            ) from exc
+
+    async def _say_outcome(
+        self,
+        channel_id: str,
+        agent_name: str,
+        card: RequestCard,
+        card_ref: str,
+        thread_root_id: str | None,
+    ) -> str:
+        """`post_request_outcome`, with a settled mark that can't be stored
+        raised as it is, nothing sent. A redraw (`update_rich`) lets it
+        through to be tried again: as a `RichContentFailed`, the publisher
+        would say under the card that it could not be updated."""
         poll = self._poll_records.get(card_ref)
-        if poll is None:
+        if poll is None and not self._settled_polls.get(card_ref):
             return await super().post_request_outcome(
                 channel_id, agent_name, card, card_ref, thread_root_id
             )
-        if poll.get("settled"):
+        if poll is None or poll.get("settled"):
             logger.info(
                 "The outcome of request %s was said under Zulip poll %s already",
                 card.reference.handle,
@@ -3218,13 +3303,9 @@ class ZulipAdapter(PlatformAdapter):
         poll["settled"] = True
         try:
             await self._save_state()
-        except (_HoldLost, _StateNotSaved) as exc:
+        except BaseException:
             poll["settled"] = False
-            raise RichContentFailed(
-                f"Zulip poll {card_ref} could not be stored as settled, so the "
-                f"outcome of request {card.reference.handle} is not said yet",
-                text=self._outcome_line(channel_id, card),
-            ) from exc
+            raise
         try:
             try:
                 await self._settle_poll(card_ref, poll, card)
@@ -3884,15 +3965,18 @@ class ZulipAdapter(PlatformAdapter):
         a post was for, `_notifying_mention`) is mentioned so they are
         notified: their mention by id stays one, and an `@Full Name` naming
         them, outside quotes and code, becomes one."""
-        own = self.render_app_mention(self._bot_name) if self._bot_name else ""
-        defused = _DEFUSED_ID_MENTION.sub(
-            self._rearmed, ztext.defuse_mentions(content, own)
-        )
+        defused = _DEFUSED_ID_MENTION.sub(self._rearmed, self._defused(content))
         if not self._mentionable:
             return defused
         if self._mention_pattern is None:
-            self._mention_pattern = ztext.people_pattern(self._mentionable)
+            self._mention_pattern = ztext.people_pattern(self._spellings)
         return ztext.mention_people(defused, self._mention_pattern, self._named)
+
+    def _defused(self, content: str) -> str:
+        """`content` with every `@**Name**` and `@*group*` but the bot's own
+        shown as written without notifying anyone."""
+        own = self.render_app_mention(self._bot_name) if self._bot_name else ""
+        return ztext.defuse_mentions(content, own)
 
     def _rearmed(self, match: re.Match[str]) -> str:
         """A mention by id `defuse_mentions` broke, notifying again where it
@@ -3903,20 +3987,22 @@ class ZulipAdapter(PlatformAdapter):
 
     def _named(self, name: str) -> str | None:
         """The notifying mention of the one person Switch knows by `name`."""
-        user_id = self._mentionable.get(name.lower())
+        user_id = self._mentionable.get(name)
         return self._notifying_mention(str(user_id)) if user_id is not None else None
 
     def prime_mention_targets(self, targets: dict[str, str]) -> None:
         """Learn whom an `@Full Name` names: core's people on this bridge, by
         their Zulip name and user id. A name two people share names neither."""
         for name, external_id in targets.items():
-            key = name.strip().lower()
+            spelling = name.strip()
+            key = spelling.casefold()
             if not key or not external_id.isdigit():
                 continue
             user_id = int(external_id)
             self._mentionable_ids.add(user_id)
             known = self._mentionable.get(key, user_id)
             self._mentionable[key] = user_id if known == user_id else None
+            self._spellings.setdefault(key, set()).add(spelling)
             self._mention_pattern = None
 
     def translate_inbound(self, raw_message: str) -> str:

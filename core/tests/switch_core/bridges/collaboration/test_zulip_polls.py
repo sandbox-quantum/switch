@@ -172,7 +172,9 @@ async def test_votes_taken_back_on_added_options_or_by_bots_are_ignored(
     assert [i.picked for i in heard.interactions] == [["1"]]
 
 
-@pytest.mark.parametrize("key", ["canned,\u00b2", "canned,01", "canned,\u0661"])
+@pytest.mark.parametrize(
+    "key", ["canned,\u00b2", "canned,01", "canned,\u0661", "canned," + "1" * 4301]
+)
 def test_a_vote_key_naming_no_option_anyone_sees_is_no_vote(key: str) -> None:
     def vote(key: str) -> dict[str, object]:
         content = json.dumps({"type": "vote", "key": key, "vote": 1})
@@ -180,6 +182,12 @@ def test_a_vote_key_naming_no_option_anyone_sees_is_no_vote(key: str) -> None:
 
     assert polls.vote_in(vote("canned,1"), 2) is not None
     assert polls.vote_in(vote(key), 2) is None
+
+
+def test_a_vote_zulip_takes_but_its_clients_count_nowhere_is_no_vote() -> None:
+    content = json.dumps({"type": "vote", "key": "canned,1", "vote": True})
+    submessage = {"msg_type": "widget", "content": content, "sender_id": PERSON}
+    assert polls.vote_in(submessage, 2) is None
 
 
 @pytest.mark.parametrize(
@@ -219,15 +227,33 @@ async def test_mentions_in_a_polls_question_and_options_notify_nobody(
     zulip: FakeZulip,
 ) -> None:
     adapter, _ = await _listening(zulip, listened_before())
+    adapter.prime_mention_targets({"Test Person": str(PERSON)})
     request = _titled(
-        _with_labels("Ask @**Test Person**", "@**all** of us"), "Tell @*ops*?"
+        _with_labels(
+            "Ask @**Test Person**",
+            "@**all** of us",
+            "Ask @Test Person",
+            f"@**|{OTHER}**",
+        ),
+        f"Tell @*ops* or @Test Person or @**|{PERSON}**?",
     )
-    await _card(zulip, adapter, request)
+    ops = zulip.add_stream("ops")
+    root = zulip.post(PERSON, ops, "deploys", "please run the tests")
+    await adapter.post_rich(
+        str(ops),
+        "deployer",
+        RequestCard(request, REFERENCE, notify_external_id=str(OTHER)),
+        str(root),
+    )
     await adapter.stop()
-    assert zulip.posted()[-1]["content"] == (
-        "/poll deployer: Tell @\u200b*ops*?\n"
+    detail, poll = zulip.posted()
+    assert detail["content"].startswith(f"**deployer:** @**|{OTHER}**")
+    assert poll["content"] == (
+        f"/poll deployer: Tell @\u200b*ops* or @Test Person or @\u200b**|{PERSON}**?\n"
         "1. Ask @\u200b**Test Person**\n"
-        "2. @\u200ball of us"
+        "2. @\u200ball of us\n"
+        "3. Ask @Test Person\n"
+        f"4. @\u200b**|{OTHER}**"
     )
 
 
@@ -365,6 +391,36 @@ async def test_an_outcome_zulip_refuses_is_said_on_the_next_try(
     await adapter.post_request_outcome(str(ops), "deployer", settled, ref, str(root))
     await adapter.stop()
     assert len(_outcomes(zulip)) == 1
+
+
+async def test_a_settled_mark_that_cannot_be_stored_is_no_card_that_failed_to_show(
+    zulip: FakeZulip,
+) -> None:
+    adapter, heard = await _listening(zulip, listened_before())
+    ops, root, ref = await _card(zulip, adapter, open_request())
+    settled = RequestCard(_closed(open_request()), REFERENCE)
+    refusing = True
+
+    async def persist(state: dict[str, object]) -> None:
+        if refusing:
+            raise RuntimeError("the database pool timed out")
+        heard.saved.append(state)
+
+    adapter.set_adapter_state_persister(persist)
+    with pytest.raises(Exception) as unsaved:
+        await adapter.update_rich(str(ops), "deployer", ref, settled, str(root))
+    assert not isinstance(unsaved.value, RichContentFailed)
+    assert ZulipAdapter.classify_refusal(unsaved.value) == "transient"
+    with pytest.raises(RichContentFailed):
+        await adapter.post_request_outcome(
+            str(ops), "deployer", settled, ref, str(root)
+        )
+    assert _outcomes(zulip) == []
+    refusing = False
+    await adapter.update_rich(str(ops), "deployer", ref, settled, str(root))
+    await adapter.stop()
+    assert len(_outcomes(zulip)) == 1
+    assert len(zulip.sent("POST", "/api/v1/submessage")) == 1
 
 
 async def test_a_rate_limited_retitle_names_the_outcome_and_is_tried_again(
@@ -510,14 +566,42 @@ async def test_an_open_poll_outlasts_settled_ones_past_the_number_kept(
     for n in range(2, 202):
         await adapter._remember_poll(str(n), record(settled=True), f"R{n}")
     assert "1" in adapter._poll_records and "2" not in adapter._poll_records
-    for n in range(202, 402):
+    for n in range(202, 401):
         await adapter._remember_poll(str(n), record(settled=False), f"R{n}")
+    assert "1" in adapter._poll_records
     with caplog.at_level(logging.WARNING):
-        await adapter._remember_poll("402", record(settled=False), "R402")
+        await adapter._remember_poll("401", record(settled=False), "R401")
     await adapter.stop()
     assert "1" not in adapter._poll_records
     assert len(adapter._poll_records) == 200
     assert "so it forgets poll 1, the oldest" in caplog.text
+
+
+async def test_a_settled_poll_whose_record_is_let_go_is_still_never_edited(
+    zulip: FakeZulip,
+) -> None:
+    adapter, heard = await _listening(zulip, listened_before())
+    ops, root, ref = await _card(zulip, adapter, open_request())
+    settled = RequestCard(_closed(open_request()), REFERENCE)
+    await adapter.update_rich(str(ops), "deployer", ref, settled, str(root))
+    for n in range(1, 201):
+        await adapter._remember_poll(
+            str(10_000 + n),
+            {"channel": str(ops), "options": 2, "settled": False, "seen": []},
+            f"card {n}",
+        )
+    assert ref not in adapter._poll_records
+    await adapter.update_rich(str(ops), "deployer", ref, settled, str(root))
+    stored = {**heard.saved[-1], "queue_id": "queue-gone"}
+    await adapter.stop()
+    again, _ = await _listening(zulip, stored)
+    await again.update_rich(str(ops), "deployer", ref, settled, str(root))
+    zulip.set_realm(message_content_edit_limit_seconds=600)
+    await until(lambda: not again.edits_messages)
+    await again.post_request_outcome(str(ops), "deployer", settled, ref, str(root))
+    await again.stop()
+    assert not zulip.sent("PATCH", f"/api/v1/messages/{ref}")
+    assert len(_outcomes(zulip)) == 1
 
 
 async def test_a_vote_while_no_queue_was_open_is_replayed_once(
@@ -561,6 +645,76 @@ async def test_a_vote_that_fails_to_answer_is_not_tried_on_every_new_queue(
     assert f"Could not answer vote {vote} on Zulip poll {ref}" in caplog.text
 
 
+async def test_a_vote_that_cannot_be_read_does_not_hold_up_the_next_queue(
+    zulip: FakeZulip,
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    adapter, heard = await _listening(zulip, listened_before())
+    _, _, ref = await _card(zulip, adapter, open_request())
+
+    def unreadable(submessage: dict[str, object], options: int) -> polls.Vote | None:
+        raise ValueError("Exceeds the limit for integer string conversion")
+
+    monkeypatch.setattr(polls, "vote_in", unreadable)
+    zulip.expire_queues()
+    vote = zulip.vote(PERSON, int(ref), 0)
+    await until(lambda: len(zulip.registrations) == 2)
+    await until(lambda: adapter._queue_id in zulip.queues)
+    await adapter.stop()
+    assert heard.interactions == []
+    assert vote in heard.saved[-1]["polls"][ref]["seen"]  # type: ignore[index]
+    assert f"Could not read vote {vote} on Zulip poll {ref}" in caplog.text
+
+
+async def test_a_vote_is_pressed_only_once_it_is_stored_as_handled(
+    zulip: FakeZulip, caplog: pytest.LogCaptureFixture
+) -> None:
+    adapter, heard = await _listening(zulip, listened_before())
+    _, _, ref = await _card(zulip, adapter, open_request())
+    refusing = True
+
+    async def persist(state: dict[str, object]) -> None:
+        if refusing:
+            raise RuntimeError("this process no longer holds the bridge")
+        heard.saved.append(state)
+
+    adapter.set_adapter_state_persister(persist)
+    zulip.vote(PERSON, int(ref), 0)
+    await until(lambda: "Could not handle a Zulip submessage event" in caplog.text)
+    assert heard.interactions == []
+    refusing = False
+    zulip.expire_queues()
+    await until(lambda: len(heard.interactions) == 1)
+    await adapter.stop()
+    assert [i.picked for i in heard.interactions] == [["1"]]
+
+
+async def test_a_vote_whose_press_a_stop_cuts_off_is_not_pressed_again(
+    zulip: FakeZulip, caplog: pytest.LogCaptureFixture
+) -> None:
+    adapter, heard = await _listening(zulip, listened_before())
+    _, _, ref = await _card(zulip, adapter, open_request())
+    pressed: list[InboundInteraction] = []
+
+    async def press_until_stopped(interaction: InboundInteraction) -> None:
+        pressed.append(interaction)
+        await asyncio.Event().wait()
+
+    adapter.set_interaction_handler(press_until_stopped)
+    vote = zulip.vote(PERSON, int(ref), 0)
+    await until(lambda: len(pressed) == 1)
+    with caplog.at_level(logging.WARNING):
+        await adapter.stop()
+    again, heard_again = await _listening(zulip, heard.saved[-1])
+    zulip.vote(OTHER, int(ref), 1)
+    await until(lambda: len(heard_again.interactions) == 1)
+    await again.stop()
+    assert len(zulip.registrations) == 1
+    assert [i.sender_id for i in heard_again.interactions] == [str(OTHER)]
+    assert f"while vote {vote} on poll {ref} was being answered" in caplog.text
+
+
 def _reads_votes(request: httpx.Request) -> bool:
     """A read of what was voted on a poll, by its id or with others."""
     return request.method == "GET" and (
@@ -597,6 +751,24 @@ async def test_a_poll_zulip_no_longer_has_is_forgotten_and_the_rest_replayed(
     await adapter.stop()
     assert heard.interactions[0].message_ref == kept
     assert set(heard.saved[-1]["polls"]) == {kept}  # type: ignore[call-overload]
+
+
+async def test_a_poll_in_a_private_channel_the_bot_left_is_not_forgotten(
+    zulip: FakeZulip, caplog: pytest.LogCaptureFixture
+) -> None:
+    adapter, _ = await _listening(zulip, listened_before())
+    secret = zulip.add_stream("secret", private=True, members=(PERSON,))
+    root = zulip.post(PERSON, secret, "deploys", "please run the tests")
+    ref = await adapter.post_rich(
+        str(secret), "deployer", RequestCard(open_request(), REFERENCE), str(root)
+    )
+    zulip.unsubscribe(BOT_ID, secret)
+    zulip.expire_queues()
+    await until(lambda: len(zulip.registrations) == 2)
+    await until(lambda: adapter._queue_id in zulip.queues)
+    await adapter.stop()
+    assert ref in adapter._poll_records
+    assert "no longer gives back" not in caplog.text
 
 
 # ── An agent's card with buttons ─────────────────────────────────────────────
@@ -679,10 +851,18 @@ async def test_a_cards_buttons_are_a_poll_under_its_markdown(
 
 async def test_mentions_in_a_cards_buttons_notify_nobody(zulip: FakeZulip) -> None:
     adapter, _ = await _listening(zulip, listened_before())
-    await _ui_posted(zulip, adapter, _ui_card("@**all** Apple", "Ask @*fruit*"))
+    adapter.prime_mention_targets({"Test Person": str(PERSON)})
+    await _ui_posted(
+        zulip,
+        adapter,
+        _ui_card(
+            "@**all** Apple", "Ask @*fruit*", "Ask @Test Person", f"@**|{PERSON}**"
+        ),
+    )
     await adapter.stop()
     assert zulip.posted()[-1]["content"] == (
-        "/poll deployer: Pick a fruit\n@\u200ball Apple\nAsk @\u200b*fruit*"
+        "/poll deployer: Pick a fruit\n@\u200ball Apple\nAsk @\u200b*fruit*\n"
+        f"Ask @Test Person\n@\u200b**|{PERSON}**"
     )
 
 
