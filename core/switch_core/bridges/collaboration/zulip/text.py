@@ -41,6 +41,7 @@ _LEADING_MENTIONS = re.compile(
     rf"^(?:\s*@{ZERO_WIDTH_SPACE}?_?(?:\*\*[^*]+\*\*|\*[^*]+\*|[\w.-]+))+\s*"
 )
 _LINK = re.compile(r"\[([^\]]*)\]\([^)\s]*\)")
+_SENTENCE_END = re.compile(r"[.!?](?= )")
 _INLINE_CODE = re.compile(r"(`+)(?:(?!\1).)+?\1")
 # `@**name**` and `@_**name**` (silent), each optionally `|user_id`.
 _MENTION = re.compile(r"@_?\*\*([^*|]+)(?:\|\d+)?\*\*")
@@ -172,8 +173,21 @@ def new_topic(content: str, limit: int) -> str:
         line = _LINK.sub(r"\1", _LEADING_MENTIONS.sub("", line))
         words = " ".join(re.sub(r"[*_`#>~|\[\]]", "", line).split())
         if words:
-            return cut(words, limit)
+            return _shortened(words, limit)
     return NEW_CONVERSATION_TOPIC
+
+
+def _shortened(words: str, limit: int) -> str:
+    """`words` within `limit`: whole, else up to the last sentence that fits
+    and says enough to name the topic by, else cut at a word with an
+    ellipsis."""
+    if len(words) <= limit:
+        return words
+    ends = [end.end() for end in _SENTENCE_END.finditer(words) if end.end() <= limit]
+    if ends and ends[-1] >= limit // 4:
+        return words[: ends[-1]]
+    space = words.rfind(" ", 0, limit)
+    return cut(words[:space], limit) + "…" if space > 0 else cut(words, limit)
 
 
 def suffixed_topic(topic: str, mark: str, limit: int) -> str:

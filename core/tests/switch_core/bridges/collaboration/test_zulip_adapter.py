@@ -435,6 +435,35 @@ async def test_a_post_outside_any_thread_starts_a_topic_named_by_its_first_line(
     ]
 
 
+@pytest.mark.parametrize(
+    ("first_line", "topic"),
+    [
+        (
+            "Hi! I'm the helper. While it's just you and me here, write and I'll answer.",
+            "Hi! I'm the helper.",
+        ),
+        (
+            "Deploy finished for all regions without problems and the dashboards are green",
+            "Deploy finished for all regions without problems and the…",
+        ),
+        (
+            "See e.g. the notes on how to set up the very long thing over here",
+            "See e.g. the notes on how to set up the very long thing…",
+        ),
+    ],
+)
+async def test_a_long_first_line_names_its_topic_at_a_sentence_or_a_word(
+    zulip: FakeZulip, first_line: str, topic: str
+) -> None:
+    ops = zulip.add_stream("ops")
+    adapter, _ = await _quiet(zulip)
+    try:
+        await adapter.send_message(str(ops), "deployer", first_line)
+    finally:
+        await adapter.stop()
+    assert zulip.posted()[-1]["topic"] == topic
+
+
 async def test_a_taken_topic_name_gets_a_number(zulip: FakeZulip) -> None:
     ops = zulip.add_stream("ops")
     zulip.post(PERSON, ops, "Status", "old talk")
