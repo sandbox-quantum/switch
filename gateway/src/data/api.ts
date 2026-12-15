@@ -3868,7 +3868,8 @@ function buildWebImportFormData(
     return form;
   }
   if (source.kind === "md") {
-    form.append("folder_name", source.file.name);
+    // No folder_name: a SKILL.md with no name of its own must not be named
+    // after the file. The server falls back to "imported-skill" instead.
     form.append("paths", "SKILL.md");
     form.append("files", source.file, "SKILL.md");
     return form;

@@ -616,6 +616,7 @@ export default function SkillFilesEditor({
 
       <Tooltip title={isFull ? fullTooltip : ""}>
         <Box
+          role="group"
           aria-label="Drop files to add them"
           aria-disabled={dropBlocked}
           onDragOver={(e) => {

@@ -469,7 +469,7 @@ describe('Console SkillImportDialog & SkillFilesEditor (interactive)', () => {
   function dropOnFilesZone(files: File[]) {
     const dt = new DataTransfer();
     for (const f of files) dt.items.add(f);
-    const zone = container.querySelector('[aria-label="Drop files to add them"]')!;
+    const zone = container.querySelector('[role="group"][aria-label="Drop files to add them"]')!;
     zone.dispatchEvent(
       new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt })
     );
@@ -514,7 +514,7 @@ describe('Console SkillImportDialog & SkillFilesEditor (interactive)', () => {
         onChange={onChange}
       />
     );
-    const zone = container.querySelector('[aria-label="Drop files to add them"]')!;
+    const zone = container.querySelector('[role="group"][aria-label="Drop files to add them"]')!;
     expect(zone.getAttribute('aria-disabled')).toBe('true');
 
     // A drop that's taken starts reading the file synchronously.

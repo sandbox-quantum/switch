@@ -39,6 +39,7 @@ import {
 import {
   SKILL_HEADER_MISSING_MESSAGE,
   hasSkillHeader,
+  isFallbackSkillName,
   isSkillHeaderRejection,
 } from "@switch-console/chat-ui/model/skill-frontmatter";
 import { MONO_SX } from "../../theme/format";
@@ -427,7 +428,8 @@ export default function ImportSkillDialog({
     // after the file and import it with no description.
     const isMd = picked.kind === "md";
     try {
-      if (isMd && !hasSkillHeader(await picked.file.text())) {
+      const mdText = isMd ? await picked.file.text() : "";
+      if (isMd && !hasSkillHeader(mdText)) {
         if (!stale()) refuse(SKILL_HEADER_MISSING_MESSAGE, what);
         return;
       }
@@ -456,7 +458,12 @@ export default function ImportSkillDialog({
           signal: ctrl.signal,
         });
         if (stale()) return;
-        if (isMd && "requires_confirmation" in res && !res.description) {
+        // The server found no description or no name in the header after all.
+        if (
+          isMd &&
+          "requires_confirmation" in res &&
+          (!res.description || isFallbackSkillName(res.slug, mdText))
+        ) {
           refuse(SKILL_HEADER_MISSING_MESSAGE, what);
           return;
         }
@@ -538,7 +545,15 @@ export default function ImportSkillDialog({
     const droppedFiles = Array.from(e.dataTransfer.files);
     try {
       if (e.dataTransfer.items && e.dataTransfer.items.length > 0) {
-        const walked = await readDroppedWebFolder(e.dataTransfer.items, limits);
+        // Busy while a dropped folder is walked, so a pick made meanwhile
+        // can't be overwritten when the walk ends.
+        setBusy(true);
+        let walked: Awaited<ReturnType<typeof readDroppedWebFolder>>;
+        try {
+          walked = await readDroppedWebFolder(e.dataTransfer.items, limits);
+        } finally {
+          if (!closedRef.current) setBusy(false);
+        }
         if (walked) {
           if (closedRef.current) return;
           void checkSource({

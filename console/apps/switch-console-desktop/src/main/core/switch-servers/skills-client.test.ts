@@ -60,7 +60,8 @@ describe('importSkill from a lone .md file', () => {
     const outcome = await importSkill(server, { source: { kind: 'md', filePath }, preview: true });
 
     expect(outcome.kind).toBe('confirmation');
-    expect(sent?.get('folder_name')).toBe('Release-Notes.MD');
+    // Never the file name: a header with no name must not be named after the file.
+    expect(sent?.has('folder_name')).toBe(false);
     expect(sent?.getAll('paths')).toEqual(['SKILL.md']);
     const files = sent?.getAll('files') as File[];
     expect(files).toHaveLength(1);
@@ -101,5 +102,34 @@ describe('importSkill from a lone .md file', () => {
       message: expect.stringMatching(/too big for a skill/),
     });
     expect(gatewayFetchMock).not.toHaveBeenCalledWith(server, '/skills/import', expect.anything());
+  });
+
+  it('refuses a preview that fell back to the default name', async () => {
+    const filePath = await pickedMd(
+      'notes.md',
+      '---\nname: notes\ndescription: Takes notes\nbad: [unclosed\n---\n'
+    );
+    gatewayFetchMock.mockImplementation((_server: unknown, url: string) => {
+      if (url === '/skills/limits') throw new Error('limits unavailable');
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({
+            requires_confirmation: true,
+            preview_sha256: 'sha',
+            slug: 'imported-skill',
+            suggested_slug: 'imported-skill',
+            title: 'imported-skill',
+            description: 'Takes notes',
+            source_kind: 'folder',
+            files: [{ path: 'SKILL.md', size_bytes: 60 }],
+            total_size_bytes: 60,
+          })
+        )
+      );
+    });
+
+    await expect(
+      importSkill(server, { source: { kind: 'md', filePath }, preview: true })
+    ).rejects.toMatchObject({ name: 'SkillFileRefusedError' });
   });
 });

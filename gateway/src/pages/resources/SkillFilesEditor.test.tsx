@@ -21,7 +21,7 @@ function Harness({
 }
 
 const dropFiles = (files: File[]) => {
-  fireEvent.drop(screen.getByLabelText("Drop files to add them"), {
+  fireEvent.drop(screen.getByRole("group", { name: "Drop files to add them" }), {
     dataTransfer: { files, types: ["Files"] },
   });
 };
@@ -103,7 +103,7 @@ describe("SkillFilesEditor", () => {
         limits={{ ...DEFAULT_SKILL_LIMITS, maxExtraFiles: 1 }}
       />,
     );
-    const zone = screen.getByLabelText("Drop files to add them");
+    const zone = screen.getByRole("group", { name: "Drop files to add them" });
     expect(zone.getAttribute("aria-disabled")).toBe("true");
 
     // A drop that's taken starts reading the file synchronously.

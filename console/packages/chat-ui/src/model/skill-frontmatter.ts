@@ -192,12 +192,99 @@ export function setFrontmatterKeyInPlace(
 export const SKILL_HEADER_MISSING_MESSAGE =
   "This file doesn't have a skill header (name and description at the top). Are you sure it's a skill?";
 
-/** True when a lone `.md` file has the header a skill needs: frontmatter with
- * a non-empty `name` and `description`. The server stays the authority on the
- * header's details; this only spots files that aren't skills at all. */
+// Plain YAML scalars the server's YAML 1.1 safe loader reads as something
+// other than text (PyYAML's implicit resolvers), so a `name: 2048` header has
+// no name as far as the server is concerned.
+const YAML_NON_STRING_PLAIN = [
+  /^(?:yes|Yes|YES|no|No|NO|true|True|TRUE|false|False|FALSE|on|On|ON|off|Off|OFF)$/,
+  /^(?:~|null|Null|NULL)$/,
+  /^(?:[-+]?0b[0-1_]+|[-+]?0[0-7_]+|[-+]?(?:0|[1-9][0-9_]*)|[-+]?0x[0-9a-fA-F_]+|[-+]?[1-9][0-9_]*(?::[0-5]?[0-9])+)$/,
+  /^(?:[-+]?(?:[0-9][0-9_]*)\.[0-9_]*(?:[eE][-+][0-9]+)?|\.[0-9][0-9_]*(?:[eE][-+][0-9]+)?|[-+]?[0-9][0-9_]*(?::[0-5]?[0-9])+\.[0-9_]*|[-+]?\.(?:inf|Inf|INF)|\.(?:nan|NaN|NAN))$/,
+  /^(?:[0-9]{4}-[0-9]{2}-[0-9]{2}|[0-9]{4}-[0-9]{1,2}-[0-9]{1,2}(?:[Tt]|[ \t]+)[0-9]{1,2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]*)?(?:[ \t]*(?:Z|[-+][0-9]{1,2}(?::[0-9]{2})?))?)$/,
+  /^(?:<<|=)$/,
+];
+
+const HEADER_KEY_LINE_RE = /^(?:"([^"\\]*)"|'([^']*)'|([^\s:#"'][^:#]*?))[ \t]*:(?:[ \t]+(.*)|)$/;
+
+/** The text a header value holds as far as YAML is concerned, or null when it
+ * isn't text (a number, a boolean, a date, a list, null, an alias…) or can't
+ * be read. `rest` is what follows the colon; `more` the indented lines below. */
+function headerTextValue(rest: string, more: string[]): string | null {
+  const v = rest.trim();
+  if (v.startsWith('"')) {
+    const m = /^"((?:[^"\\]|\\.)*)"[ \t]*(?:#.*)?$/.exec(v);
+    return m ? unquoteYamlScalar(`"${m[1]}"`) : null;
+  }
+  if (v.startsWith("'")) {
+    const m = /^'((?:[^']|'')*)'[ \t]*(?:#.*)?$/.exec(v);
+    return m ? m[1]!.replace(/''/g, "'") : null;
+  }
+  if (/^[|>][-+0-9]*[ \t]*(?:#.*)?$/.test(v)) {
+    return more.map((l) => l.trim()).join('\n');
+  }
+  const plain = [v.replace(/(?:^|[ \t]+)#.*$/, ''), ...more.map((l) => l.trim())]
+    .filter(Boolean)
+    .join(' ')
+    .trim();
+  if (!plain) return null;
+  if (/^[[{&*!|>@`%#]/.test(plain) || /^[-?](?:[ \t]|$)/.test(plain)) return null;
+  if (/:(?:[ \t]|$)/.test(plain)) return null;
+  if (YAML_NON_STRING_PLAIN.some((re) => re.test(plain))) return null;
+  return plain;
+}
+
+/** The `name` and `description` a header holds as text, the way the
+ * server's YAML reads them (null when missing or not text), or null when
+ * there's no header or the server would refuse it whole. */
+export function readSkillHeaderText(
+  content: string
+): { name: string | null; description: string | null } | null {
+  const match = FRONTMATTER_RE.exec(content.replace(/^\uFEFF/, ''));
+  if (!match) return null;
+  const lines = (match[2] ?? '').split(/\r?\n/);
+  const values = new Map<string, string | null>();
+  const seen = new Set<string>();
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]!;
+    if (!line.trim() || /^[ \t]/.test(line) || line.trimStart().startsWith('#')) continue;
+    const m = HEADER_KEY_LINE_RE.exec(line);
+    if (!m) continue;
+    const key = (m[1] ?? m[2] ?? m[3] ?? '').trim();
+    // The server refuses a header with a key twice, so it has no name at all.
+    if (seen.has(key)) return null;
+    seen.add(key);
+    if (key !== 'name' && key !== 'description') continue;
+    const more: string[] = [];
+    for (let j = i + 1; j < lines.length && (/^[ \t]/.test(lines[j]!) || !lines[j]!.trim()); j++) {
+      more.push(lines[j]!);
+    }
+    values.set(key, headerTextValue(m[4] ?? '', more));
+  }
+  const text = (key: string) => values.get(key)?.trim() || null;
+  return { name: text('name'), description: text('description') };
+}
+
+/** True when a lone `.md` file has the header a skill needs: `name` and
+ * `description` that are non-empty text as the server's YAML reads them. The
+ * server stays the authority on the header's details; this only spots files
+ * it would import with no name of their own. */
 export function hasSkillHeader(content: string): boolean {
-  const parsed = parseSkillFrontmatter(content.replace(/^\uFEFF/, ''));
-  return Boolean(parsed.name?.trim() && parsed.description?.trim());
+  const header = readSkillHeaderText(content);
+  return Boolean(header?.name && header.description);
+}
+
+/** The name the server gives an upload whose SKILL.md has no name and that
+ * came with no folder name: a lone .md is sent that way, so its file name
+ * can never become the skill's name. */
+export const SKILL_FALLBACK_SLUG = 'imported-skill';
+
+/** True when the server's preview of a lone .md fell back to
+ * {@link SKILL_FALLBACK_SLUG}, i.e. it found no name in the header, unless
+ * the header really is called that. */
+export function isFallbackSkillName(previewSlug: string, content: string): boolean {
+  if (previewSlug !== SKILL_FALLBACK_SLUG) return false;
+  const name = readSkillHeaderText(content)?.name;
+  return !name || slugifySkillTitle(name) !== SKILL_FALLBACK_SLUG;
 }
 
 /** True when the server refused an imported SKILL.md because its header

@@ -624,6 +624,7 @@ export function SkillFilesEditor({
       )}
 
       <div
+        role="group"
         aria-label="Drop files to add them"
         aria-disabled={dropBlocked}
         title={isFull ? fullTooltip : undefined}

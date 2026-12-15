@@ -126,8 +126,11 @@ describe("ImportSkillDialog", () => {
     expect(importSkillMock).not.toHaveBeenCalled();
   });
 
-  it("shows the header message when the server finds no description in the .md", async () => {
-    importSkillMock.mockResolvedValueOnce(preview({ description: "" }));
+  it.each([
+    ["no description", { description: "" }],
+    ["no name, so the default one", { slug: "imported-skill", suggested_slug: "imported-skill" }],
+  ])("shows the header message when the server finds %s in the .md", async (_label, over) => {
+    importSkillMock.mockResolvedValueOnce(preview(over));
     render(<ImportSkillDialog open onClose={vi.fn()} />);
     pickFile(new File([SKILL_MD], "notes.md", { type: "text/markdown" }));
 
@@ -344,5 +347,23 @@ describe("ImportSkillDialog", () => {
       { kind: "md", file },
       expect.objectContaining({ confirm: false }),
     );
+  });
+
+  it("takes no other pick while a dropped folder is still being read", async () => {
+    render(<ImportSkillDialog open onClose={vi.fn()} />);
+    // A folder whose listing never comes back.
+    const folder = {
+      isDirectory: true,
+      isFile: false,
+      name: "slow",
+      createReader: () => ({ readEntries: () => {} }),
+    };
+    fireEvent.drop(dropzone(), {
+      dataTransfer: { items: [{ webkitGetAsEntry: () => folder }], files: [] },
+    });
+
+    await waitFor(() => expect(dropzone().getAttribute("aria-busy")).toBe("true"));
+    pickFile(new File([SKILL_MD], "notes.md", { type: "text/markdown" }));
+    expect(importSkillMock).not.toHaveBeenCalled();
   });
 });

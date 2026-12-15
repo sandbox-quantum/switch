@@ -25,6 +25,7 @@ from switch_core.skill_limits import (
 )
 from switch_core.skill_validation import (
     compute_skill_bundle_sha256,
+    extract_frontmatter_name,
     render_skill_markdown,
     validate_skill_content,
     validate_skill_files,
@@ -366,6 +367,21 @@ def test_bad_skill_header_refusal_names_the_frontmatter(header: str) -> None:
         extract_folder_upload([("SKILL.md", content.encode())], fallback_name="x.md")
     assert exc.value.error_code == "invalid_skill_md"
     assert "frontmatter" in str(exc.value).lower()
+
+
+@pytest.mark.parametrize(
+    "name", ["2048", "1.0", "true", "on", "null", "2026-01-01", "[a, b]"]
+)
+def test_single_skill_file_with_a_non_text_name_is_not_named_after_the_file(
+    name: str,
+) -> None:
+    # YAML reads these as numbers, booleans, dates or lists, so the header has
+    # no name. The clients send a lone .md with no folder name, so the server
+    # falls back to "imported-skill" (which they spot), never the file name.
+    content = f"---\nname: {name}\ndescription: Takes notes\n---\n\n# Notes\n"
+    assert extract_frontmatter_name(content) == ""
+    bundle = extract_folder_upload([("SKILL.md", content.encode())])
+    assert bundle.slug == "imported-skill"
 
 
 def test_folder_upload_and_bundle_hash() -> None:
