@@ -31,6 +31,7 @@ from tests.switch_core.management.harness import (
     add_member,
     build_harness,
     enroll_console,
+    status_report,
 )
 from tests.switch_core.management.test_agent_operations import (
     _agent_with_key,
@@ -193,6 +194,34 @@ class TestTheMachineGetsARoomsSettings:
 
 
 class TestWhatIsRefused:
+    async def test_a_machine_from_before_room_settings(
+        self, harness: Harness, client: httpx.AsyncClient
+    ) -> None:
+        owner = await add_member(harness.session_factory, "ada")
+        controller = await enroll_console(harness, client, owner, name="laptop")
+        await _online(client, controller)
+        helper_id, key = await _agent_with_key(
+            harness, owner, "helper", can_manage_agents=True
+        )
+        agent_id = await _created(client, helper_id, key, "laptop")
+        room_id = await _room_with(harness, owner, agent_id, "security")
+        old = status_report(2)
+        old["controller"]["features"] = ["provider.login.browser"]
+        reported = await client.put(
+            f"/v1/management/controllers/{controller.controller_id}/status",
+            json=old,
+            headers=controller.headers,
+        )
+        assert reported.status_code == 200, reported.text
+
+        with pytest.raises(ManagementError) as refused:
+            await _set(harness, agent_id, room_id, RoomAgentSettings(model="opus"))
+
+        assert refused.value.status_code == 409
+        assert "Update that machine" in refused.value.message
+        assert await _stored(harness, agent_id, room_id) is None
+        assert await _set(harness, agent_id, room_id, RoomAgentSettings()) is None
+
     async def test_a_setting_the_provider_does_not_take(
         self, harness: Harness, client: httpx.AsyncClient
     ) -> None:
