@@ -707,6 +707,9 @@ async def update_bridge(
         )
 
     if payload.connection_config is not None:
+        unoffered = collab_lifecycle.unoffered_platform(bridge.type)
+        if unoffered is not None:
+            raise HTTPException(status_code=422, detail=_unoffered_attention(unoffered))
         current = bridge.connection_config or {}
         merged = {**current, **payload.connection_config}
         # How a bridge receives its events is decided by where it came from —
