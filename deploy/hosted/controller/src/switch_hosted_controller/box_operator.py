@@ -38,6 +38,7 @@ from .box_image_rollout import (
     OLD_STAGES,
     STAGES,
     URGENCIES,
+    Check,
     Health,
     Moved,
     Rollout,
@@ -608,6 +609,20 @@ ROLLOUT_FAILED_PASSES_ALERT = 5
 # never on a box. It holds image digests, box namespaces and ages, nothing about a person.
 ROLLOUT_CONFIGMAP = "box-rollout"
 ROLLOUT_KEY = "state"
+# The rest of the progress, beside `state` in the same ConfigMap: how the wakes on the target went (wakes checked and
+# failed, the boxes that failed, the wakes being checked), whether a canary has proven the target, why it stopped, the
+# last `rollout.resume` word acted on, and when each moved box woke and whether it came ready. A key of its own because
+# an operator from before refuses `state` with any key it doesn't know; it reads `state` alone and writes it alone, so
+# this key goes when one writes, and a later operator then carries on from `state` as from before. Read leniently:
+# progress that's off, or for another target, is set aside with a warning, never holding the rollout.
+ROLLOUT_PROGRESS_KEY = "progress"
+# Each list in it is cut to this many boxes, so it stays well inside a ConfigMap beside `state` (a few hundred KB at
+# most); a box cut off is only checked afresh after a restart.
+MAX_PROGRESS_BOXES = 1_000
+MAX_PROGRESS_PROVEN = 3_000
+# The cluster refused the progress key (an admission policy that takes `state` alone): `state` is saved without it, and
+# it isn't sent again for this long.
+PROGRESS_REFUSED_RETRY_S = 3600.0
 # The most boxes the saved progress names: well above any ceiling, so a corrupt one can't grow without bound.
 MAX_ROLLOUT_MOVED = 10_000
 
@@ -671,6 +686,146 @@ def rollout_from_json(text: str, now: float, wall: float) -> Rollout:
         stage = OLD_STAGES.get(entry["stage"], entry["stage"])
         state.moved[ns] = Moved(ns, stage, now - float(entry["age_s"]) - away, entry["ready"])
     return state
+
+
+def progress_to_json(state: Rollout, now: float, wall: float) -> str:
+    """The rest of the update pass's progress as saved (`ROLLOUT_PROGRESS_KEY`), with ages rather than times."""
+
+    def age(at: float | None) -> float | None:
+        return None if at is None else max(0.0, now - at)
+
+    checks = sorted(state.checks.items())[:MAX_PROGRESS_BOXES]
+    moved = sorted(
+        (
+            m
+            for m in state.moved.values()
+            if (m.woke_at is not None and not m.ready) or m.came_ready
+        ),
+        key=lambda m: (not m.came_ready, m.namespace),
+    )[:MAX_PROGRESS_BOXES]
+    return json.dumps(
+        {
+            "image": state.image,
+            "saved_at": wall,
+            "canary_passed": state.canary_passed,
+            "checked": state.checked,
+            "failures": state.failures,
+            "failed": sorted(state.failed)[:MAX_PROGRESS_BOXES],
+            "proven": sorted(state.proven)[:MAX_PROGRESS_PROVEN],
+            "stop_reason": state.stop_reason,
+            "resumed": state.resumed,
+            "checks": {
+                ns: {
+                    "awake_age_s": age(c.awake_since),
+                    "last_awake_age_s": age(c.last_awake),
+                    "ready_age_s": age(c.ready_since),
+                    "was_ready": c.was_ready,
+                }
+                for ns, c in checks
+            },
+            "moved": {
+                m.namespace: {"woke_age_s": age(m.woke_at), "came_ready": m.came_ready}
+                for m in moved
+            },
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+
+
+def _count(value: Any) -> int:
+    if not isinstance(value, int) or isinstance(value, bool) or not 0 <= value <= 10_000_000:
+        raise ValueError("a count is off")
+    return value
+
+
+def _age(value: Any) -> float | None:
+    if value is None:
+        return None
+    if not isinstance(value, (int, float)) or isinstance(value, bool) or value < 0:
+        raise ValueError("an age is off")
+    return float(value)
+
+
+def _box(value: Any) -> str:
+    if not isinstance(value, str) or not KNOWN_BOX_NAMESPACE_RE.fullmatch(value):
+        raise ValueError("a box is off")
+    return value
+
+
+def progress_from_json(text: str, state: Rollout, now: float, wall: float) -> None:
+    """The rest of the progress read back onto `state` (as `rollout_from_json` read it), all or nothing:
+    ValueError, and `state` unchanged, if anything in it is off or it's for another target. Keys it doesn't know are
+    ignored, so a later operator may add some."""
+    raw = json.loads(text)
+    if not isinstance(raw, dict):
+        raise ValueError("not the update pass's progress")
+    if raw.get("image") != state.image:
+        raise ValueError("progress for another target")
+    saved_at = raw.get("saved_at")
+    if not isinstance(saved_at, (int, float)) or isinstance(saved_at, bool):
+        raise ValueError("the saved time isn't a number")
+    away = max(0.0, wall - float(saved_at))
+
+    def at(value: Any) -> float | None:
+        aged = _age(value)
+        return None if aged is None else now - aged - away
+
+    canary_passed = raw.get("canary_passed", False)
+    if not isinstance(canary_passed, bool):
+        raise ValueError("canary_passed isn't true or false")
+    stop_reason = raw.get("stop_reason")
+    if stop_reason not in (None, "canary", "failures"):
+        raise ValueError("the stop reason is off")
+    resumed = raw.get("resumed")
+    if resumed is not None and not (isinstance(resumed, str) and RESUME_RE.fullmatch(resumed)):
+        raise ValueError("the resume word is off")
+    failed = raw.get("failed", [])
+    proven = raw.get("proven", [])
+    checks_raw = raw.get("checks", {})
+    moved_raw = raw.get("moved", {})
+    if (
+        not isinstance(failed, list)
+        or not isinstance(proven, list)
+        or not isinstance(checks_raw, dict)
+        or not isinstance(moved_raw, dict)
+        or max(len(failed), len(checks_raw), len(moved_raw)) > MAX_PROGRESS_BOXES
+        or len(proven) > MAX_PROGRESS_PROVEN
+    ):
+        raise ValueError("a saved list is off")
+    checks: dict[str, Check] = {}
+    for ns, entry in checks_raw.items():
+        if not isinstance(entry, dict) or not isinstance(entry.get("was_ready"), bool):
+            raise ValueError("a saved check is off")
+        awake, last = at(entry.get("awake_age_s")), at(entry.get("last_awake_age_s"))
+        if awake is None or last is None:
+            raise ValueError("a saved check has no wake")
+        checks[_box(ns)] = Check(
+            awake_since=awake,
+            last_awake=last,
+            was_ready=entry["was_ready"],
+            ready_since=at(entry.get("ready_age_s")),
+        )
+    woke: dict[str, tuple[float | None, bool]] = {}
+    for ns, entry in moved_raw.items():
+        if not isinstance(entry, dict) or not isinstance(entry.get("came_ready"), bool):
+            raise ValueError("a saved move is off")
+        woke[_box(ns)] = (at(entry.get("woke_age_s")), entry["came_ready"])
+    state.checked = _count(raw.get("checked", 0))
+    state.failures = _count(raw.get("failures", 0))
+    state.failed = {_box(ns) for ns in failed}
+    state.proven = {_box(ns) for ns in proven}
+    # The wakes this progress names are known: any other box awake now woke since, and is checked.
+    state.baseline_done = True
+    state.canary_passed = canary_passed
+    state.stop_reason = stop_reason if state.stopped is not None else None
+    state.resumed = resumed
+    state.checks = checks
+    for ns, (woke_at, came_ready) in woke.items():
+        moved = state.moved.get(ns)
+        if moved is not None:
+            moved.woke_at = woke_at
+            moved.came_ready = moved.came_ready or came_ready
 
 
 #: The box namespace's label that marks a migration's copy window (`enforce: baseline`): its `agent-egress` is the
@@ -1655,8 +1810,11 @@ class OperatorKube(Protocol):
     ) -> tuple[
         str | None, str | None
     ]: ...  # the update pass's saved progress and its version, or (None, None)
+    def rollout_progress(
+        self,
+    ) -> str | None: ...  # the rest of the saved progress (`ROLLOUT_PROGRESS_KEY`), or None
     def write_rollout_state(
-        self, state: str, resource_version: str | None
+        self, state: str, resource_version: str | None, progress: str | None
     ) -> str: ...  # made, or replaced at that version (BoxMapConflict on 409); the new version
 
 
@@ -1717,6 +1875,7 @@ class BoxOperator:
         self._rollout_saved: str | None = None
         self._rollout_version: str | None = None
         self._rollout_failed_passes = 0
+        self._progress_refused_until = 0.0
         self._health: Health | None = None
         self._health_for: str | None = None  # the target image Core's word on health is about
         self._health_refused_until = 0.0
@@ -2296,6 +2455,8 @@ class BoxOperator:
             if was_held:
                 logger.warning("Box image update progress cleared; the rollout starts again.")
                 self._rollout = Rollout()
+            # Nothing saved: a `rollout.resume` word already in the configuration has nothing to lift.
+            self._rollout.resumed = self._config.rollout.resume
             return
         try:
             loaded = rollout_from_json(text, now, self._wall())
@@ -2309,27 +2470,85 @@ class BoxOperator:
                 )
             self._rollout_held = True
             return
+        self._load_progress(loaded, now)
         self._rollout = loaded
         self._rollout_held = False
         self._rollout_saved = rollout_to_json(self._rollout, now, self._wall())
         logger.info(
-            "Box image update progress read back: %d box(es) moved%s",
+            "Box image update progress read back: %d box(es) moved%s%s",
             len(self._rollout.moved),
+            ", canary passed" if self._rollout.canary_passed else "",
             ", stopped" if self._rollout.stopped else "",
         )
+
+    def _load_progress(self, state: Rollout, now: float) -> None:
+        """The rest of the progress (`ROLLOUT_PROGRESS_KEY`) onto `state`, when it's there, readable and for its
+        target. Without it (saved by an operator from before, say), the counts start from nothing, a canary has to
+        prove the target again, and a `rollout.resume` word already in the configuration counts as acted on."""
+        try:
+            text = self._kube.rollout_progress()
+            if text is not None:
+                progress_from_json(text, state, now, self._wall())
+                return
+        except Exception as error:
+            logger.warning(
+                "Box image update progress beside the moves not used (%s); the counts start again.",
+                error if isinstance(error, ValueError) else type(error).__name__,
+            )
+        state.resumed = self._config.rollout.resume
 
     def _save_rollout(self, now: float) -> None:
         """Writes the progress when this pass changed it (an age moving on alone isn't a change). Never raises: an
         unsaved pass is saved by the next one."""
         if not self._rollout_loaded or self._rollout_held:
             return  # held: the unreadable progress stays for someone to look at
-        moved = {ns: (m.stage, m.ready) for ns, m in self._rollout.moved.items()}
-        shape = json.dumps([self._rollout.image, self._rollout.stopped, sorted(moved.items())])
+        state = self._rollout
+        moved = {
+            ns: (m.stage, m.ready, m.woke_at is not None, m.came_ready)
+            for ns, m in state.moved.items()
+        }
+        checks = {ns: (c.was_ready, c.ready_since is not None) for ns, c in state.checks.items()}
+        shape = json.dumps(
+            [
+                state.image,
+                state.stopped,
+                sorted(moved.items()),
+                state.stop_reason,
+                state.resumed,
+                state.canary_passed,
+                state.checked,
+                state.failures,
+                sorted(state.failed),
+                sorted(state.proven),
+                sorted(checks.items()),
+            ]
+        )
         if shape == getattr(self, "_rollout_shape", None):
             return
-        text = rollout_to_json(self._rollout, now, self._wall())
+        text = rollout_to_json(state, now, self._wall())
+        progress = (
+            progress_to_json(state, now, self._wall())
+            if now >= self._progress_refused_until
+            else None
+        )
         try:
-            self._rollout_version = self._kube.write_rollout_state(text, self._rollout_version)
+            try:
+                self._rollout_version = self._kube.write_rollout_state(
+                    text, self._rollout_version, progress
+                )
+            except HTTPError as error:
+                if progress is None or error.code not in (403, 422):
+                    raise
+                # An admission policy that takes `state` alone: saved without the rest, as an operator from before.
+                self._progress_refused_until = now + PROGRESS_REFUSED_RETRY_S
+                logger.warning(
+                    "The cluster refused the box image update progress beside the moves (HTTP %s); saving the moves"
+                    " alone for an hour.",
+                    error.code,
+                )
+                self._rollout_version = self._kube.write_rollout_state(
+                    text, self._rollout_version, None
+                )
             self._rollout_saved = text
             self._rollout_shape = shape
         except BoxMapConflict:

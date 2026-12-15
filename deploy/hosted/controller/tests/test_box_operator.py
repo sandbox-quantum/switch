@@ -145,12 +145,18 @@ class FakeKube:
         saved = self.__dict__.get("rollout_saved")
         return (None, None) if saved is None else saved
 
-    def write_rollout_state(self, state, resource_version):  # type: ignore[no-untyped-def]
+    def rollout_progress(self):  # type: ignore[no-untyped-def]
+        return self.__dict__.get("progress_saved")
+
+    def write_rollout_state(self, state, resource_version, progress):  # type: ignore[no-untyped-def]
         current = self.__dict__.get("rollout_saved")
         if (current[1] if current else None) != resource_version:
             raise BoxMapConflict()
         version = str(int(resource_version or 0) + 1)
         self.rollout_saved = (state, version)
+        self.progress_saved = (
+            progress  # a write without it leaves none, as the real ConfigMap's replace does
+        )
         return version
 
     # The two add-only lists (`pool-map`, `box-owners`) and a namespace read, as the real client has them.

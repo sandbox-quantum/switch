@@ -36,6 +36,7 @@ from .box_operator import (
     POOL_MAP_SECRET,
     ROLLOUT_CONFIGMAP,
     ROLLOUT_KEY,
+    ROLLOUT_PROGRESS_KEY,
     BoxMapConflict,
     BoxOperator,
     Refused,
@@ -262,15 +263,35 @@ class OperatorKubeApi:
         state = (cm.get("data") or {}).get(ROLLOUT_KEY)
         return (state if isinstance(state, str) else None), cm["metadata"]["resourceVersion"]
 
-    def write_rollout_state(self, state: str, resource_version: str | None) -> str:
-        """Saves the update pass's progress: made the first time, then replaced at the version read (a 409 means
-        another operator wrote meanwhile: BoxMapConflict, read again). Returns the new resourceVersion."""
+    def rollout_progress(self) -> str | None:
+        """The rest of the update pass's progress (`ROLLOUT_PROGRESS_KEY` in `box-rollout`), or None when there is
+        none (never saved, or saved last by an operator from before, which writes `state` alone)."""
+        try:
+            cm = self._call(
+                "GET", f"/api/v1/namespaces/{HOME_NAMESPACE}/configmaps/{ROLLOUT_CONFIGMAP}"
+            )
+        except HTTPError as error:
+            if error.code == 404:
+                return None
+            raise
+        progress = (cm.get("data") or {}).get(ROLLOUT_PROGRESS_KEY)
+        return progress if isinstance(progress, str) else None
+
+    def write_rollout_state(
+        self, state: str, resource_version: str | None, progress: str | None
+    ) -> str:
+        """Saves the update pass's progress, `state` and (when given) `progress` beside it: made the first time,
+        then replaced at the version read (a 409 means another operator wrote meanwhile: BoxMapConflict, read
+        again). Returns the new resourceVersion."""
         path = f"/api/v1/namespaces/{HOME_NAMESPACE}/configmaps"
+        data = {ROLLOUT_KEY: state}
+        if progress is not None:
+            data[ROLLOUT_PROGRESS_KEY] = progress
         body: dict[str, Any] = {
             "apiVersion": "v1",
             "kind": "ConfigMap",
             "metadata": {"name": ROLLOUT_CONFIGMAP, "namespace": HOME_NAMESPACE},
-            "data": {ROLLOUT_KEY: state},
+            "data": data,
         }
         try:
             if resource_version is None:

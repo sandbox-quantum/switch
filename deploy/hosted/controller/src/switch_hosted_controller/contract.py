@@ -820,9 +820,10 @@ def run_services() -> Cluster:
     # restarted operator carries on: read back (none yet), saved the first time, then replaced at the version read.
     with cluster.acting(ACCOUNT["provisioner"], "provisioner: the update pass's progress saved"):
         _, version = kube.rollout_state()
-        version = kube.write_rollout_state('{"image":""}', version)
+        version = kube.write_rollout_state('{"image":""}', version, '{"image":""}')
         kube.rollout_state()
-        kube.write_rollout_state('{"image":""}', version)
+        kube.rollout_progress()
+        kube.write_rollout_state('{"image":""}', version, '{"image":""}')
 
     return cluster
 
