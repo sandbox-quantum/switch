@@ -20,10 +20,12 @@ Java.
 from __future__ import annotations
 
 import argparse
+import concurrent.futures
 import json
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 SPECS = Path(__file__).resolve().parent
@@ -202,25 +204,74 @@ def check(module: str, invariants: list[str]) -> tuple[str, str]:
     return "error", f"status {status!r}, exit {run.returncode}\n{said}"
 
 
-def verify(modules: list[tuple[str, list[str]]]) -> int:
-    failures = 0
-    for module, invariants in modules:
+def _parse_shard(spec: str) -> tuple[int, int]:
+    parts = spec.split("/")
+    if len(parts) != 2 or not parts[0].isdigit() or not parts[1].isdigit():
+        raise argparse.ArgumentTypeError(f"shard must be K/N (got {spec!r})")
+    index, total = int(parts[0]), int(parts[1])
+    if total < 1 or not (1 <= index <= total):
+        raise argparse.ArgumentTypeError(
+            f"shard index must satisfy 1 <= K <= N (got {spec!r})"
+        )
+    return index, total
+
+
+def _take_shard[T](items: list[T], shard: tuple[int, int] | None) -> list[T]:
+    if shard is None:
+        return items
+    index, total = shard
+    return items[index - 1 :: total]
+
+
+def verify(modules: list[tuple[str, list[str]]], *, jobs: int = 1) -> int:
+    def _one(entry: tuple[str, list[str]]) -> tuple[str, list[str], str, str, float]:
+        module, invariants = entry
+        started = time.monotonic()
         status, said = check(module, invariants)
+        return module, invariants, status, said, time.monotonic() - started
+
+    failures = 0
+    if jobs <= 1:
+        results = (_one(entry) for entry in modules)
+    else:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as pool:
+            results = iter(list(pool.map(_one, modules)))
+    for module, invariants, status, said, elapsed in results:
         if status == "ok":
-            print(f"ok     {module}: {', '.join(invariants)}")
+            print(
+                f"ok     {module} ({elapsed:.1f}s): {', '.join(invariants)}",
+                flush=True,
+            )
             continue
         failures += 1
-        print(f"FAILED {module}: {status}", file=sys.stderr)
-        print(said[-4000:], file=sys.stderr)
+        print(
+            f"FAILED {module} ({elapsed:.1f}s): {status}", file=sys.stderr, flush=True
+        )
+        print(said[-4000:], file=sys.stderr, flush=True)
     return failures
 
 
-def mutants() -> int:
-    failures = 0
-    for module, invariant in MUTANTS:
+def mutants(entries: list[tuple[str, str]] | None = None, *, jobs: int = 1) -> int:
+    selected = MUTANTS if entries is None else entries
+
+    def _one(entry: tuple[str, str]) -> tuple[str, str, str, str, float]:
+        module, invariant = entry
+        started = time.monotonic()
         status, said = check(module, [invariant])
+        return module, invariant, status, said, time.monotonic() - started
+
+    failures = 0
+    if jobs <= 1:
+        results = (_one(entry) for entry in selected)
+    else:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as pool:
+            results = iter(list(pool.map(_one, selected)))
+    for module, invariant, status, said, elapsed in results:
         if status == "violation":
-            print(f"ok     {module} violates {invariant}")
+            print(
+                f"ok     {module} ({elapsed:.1f}s) violates {invariant}",
+                flush=True,
+            )
             continue
         failures += 1
         reason = (
@@ -228,8 +279,10 @@ def mutants() -> int:
             if status == "ok"
             else "the check did not run to a conclusion"
         )
-        print(f"FAILED {module}: {reason}", file=sys.stderr)
-        print(said[-4000:], file=sys.stderr)
+        print(
+            f"FAILED {module} ({elapsed:.1f}s): {reason}", file=sys.stderr, flush=True
+        )
+        print(said[-4000:], file=sys.stderr, flush=True)
     return failures
 
 
@@ -239,12 +292,25 @@ def main() -> int:
         "mode", nargs="?", choices=["verify", "mutants", "all"], default="all"
     )
     parser.add_argument("--deep", action="store_true", help="also the larger bounds")
+    parser.add_argument(
+        "--shard",
+        type=_parse_shard,
+        default=None,
+        help="run only shard K/N (1-indexed round-robin across checks and mutants)",
+    )
+    parser.add_argument(
+        "--jobs",
+        type=int,
+        default=1,
+        help="concurrent quint/TLC processes within this worker (default: 1)",
+    )
     args = parser.parse_args()
     failures = 0
     if args.mode in ("verify", "all"):
-        failures += verify(CHECKS + (DEEP_CHECKS if args.deep else []))
+        modules = _take_shard(CHECKS + (DEEP_CHECKS if args.deep else []), args.shard)
+        failures += verify(modules, jobs=args.jobs)
     if args.mode in ("mutants", "all"):
-        failures += mutants()
+        failures += mutants(_take_shard(MUTANTS, args.shard), jobs=args.jobs)
     return 1 if failures else 0
 
 

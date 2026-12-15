@@ -289,3 +289,22 @@ async def test_differential_oracle_python_vs_python_and_divergences() -> None:
     assert oracle.compare_snapshots(snap_a, snap_b) == []
     snap_c = {"rooms": [{"id": "22222222-2222-4222-8222-222222222222", "name": "eng"}]}
     assert len(oracle.compare_snapshots(snap_a, snap_c)) == 1
+
+
+def test_property_models_runner_shards_cover_all_checks_and_mutants() -> None:
+    """`properties/specs/run.py --shard K/N` partitions `CHECKS` and `MUTANTS`
+    disjointly and exhaustively across all N shards."""
+    runner = _load_module(
+        "_p4_specs_run", REPO_ROOT / "properties" / "specs" / "run.py"
+    )
+    total = 6
+    seen_checks: list[str] = []
+    seen_mutants: list[str] = []
+    for k in range(1, total + 1):
+        shard = runner._parse_shard(f"{k}/{total}")
+        seen_checks.extend(m for m, _ in runner._take_shard(runner.CHECKS, shard))
+        seen_mutants.extend(m for m, _ in runner._take_shard(runner.MUTANTS, shard))
+    assert sorted(seen_checks) == sorted(m for m, _ in runner.CHECKS)
+    assert len(seen_checks) == len(runner.CHECKS)
+    assert sorted(seen_mutants) == sorted(m for m, _ in runner.MUTANTS)
+    assert len(seen_mutants) == len(runner.MUTANTS)
