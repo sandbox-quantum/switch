@@ -4154,6 +4154,32 @@ describe('checking a Zulip bot of your own', () => {
       'This Switch server is too old to connect Zulip. Ask whoever runs it to update it, then try again.'
     );
   });
+
+  it('waits as long as a long call, so the server says when Zulip does not answer', async () => {
+    const timeoutSpy = vi.spyOn(AbortSignal, 'timeout');
+    try {
+      fetchMock.mockResolvedValueOnce(jsonResponse(ORG) as never);
+      await checkZulipServer(SERVER, 'https://zulip.example.com');
+      fetchMock.mockResolvedValueOnce(
+        jsonResponse({
+          ...ORG,
+          bot_full_name: 'Switch',
+          bot_email: 'switch-bot@zulip.example.com',
+          owner_name: null,
+          turn_mode: 'live',
+        }) as never
+      );
+      await checkZulipBot(SERVER, {
+        serverUrl: 'https://zulip.example.com',
+        botEmail: 'switch-bot@zulip.example.com',
+        apiKey: 'not-a-real-key',
+      });
+
+      expect(timeoutSpy.mock.calls).toEqual([[120_000], [120_000]]);
+    } finally {
+      timeoutSpy.mockRestore();
+    }
+  });
 });
 
 describe('invitations addressed to the signed-in account', () => {

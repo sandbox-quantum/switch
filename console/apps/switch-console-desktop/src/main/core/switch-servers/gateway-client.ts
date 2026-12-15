@@ -2982,9 +2982,12 @@ export async function checkZulipBot(server: SwitchServer, bot: ZulipBot): Promis
 }
 
 /**
- * A check the server makes with the platform itself. A refusal is raised with
- * the server's sentence; `missing`, where given, is said instead when the
- * server is older than the route.
+ * A check the server makes with the platform itself, which can take several
+ * of the platform's calls, each with a time limit of its own on the server.
+ * It waits as long as a long call does, so a platform that does not answer
+ * gets the server's sentence rather than a timeout here. A refusal is raised
+ * with that sentence; `missing`, where given, is said instead when the server
+ * is older than the route.
  */
 async function ownAppCheck(
   server: SwitchServer,
@@ -2993,7 +2996,12 @@ async function ownAppCheck(
   missing: string | null
 ): Promise<Response> {
   try {
-    return await gatewayFetch(server, path, { authenticated: true, method: 'POST', body });
+    return await gatewayFetch(server, path, {
+      authenticated: true,
+      method: 'POST',
+      body,
+      long: true,
+    });
   } catch (error) {
     if (missing !== null && isNotFound(error)) throw new Error(missing);
     if (error instanceof GatewayError && error.detail) throw new Error(error.detail);
