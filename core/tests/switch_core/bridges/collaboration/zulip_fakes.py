@@ -786,6 +786,8 @@ class FakeZulip:
             "last_event_id": -1,
             "zulip_feature_level": self.feature_level,
         }
+        if self.feature_level >= 481:
+            answer["idle_queue_timeout_secs"] = int(data.get("idle_queue_timeout", 600))
         if "realm" in fetched:
             answer.update(
                 realm_allow_message_editing=self.realm["allow_message_editing"],

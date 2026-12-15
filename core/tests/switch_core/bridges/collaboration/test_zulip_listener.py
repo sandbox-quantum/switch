@@ -12,6 +12,7 @@ import pytest
 from sqlalchemy import exc as sa_exc
 
 from switch_core.bridges.collaboration.models import InboundMessage
+from switch_core.bridges.collaboration.zulip import adapter as zulip_adapter
 from switch_core.bridges.collaboration.zulip.adapter import EVENT_TYPES, ZulipAdapter
 
 from .zulip_fakes import (
@@ -175,6 +176,29 @@ async def test_catch_up_stops_at_seven_days(zulip: FakeZulip) -> None:
     await adapter.stop()
     assert _content(heard) == ["recent"]
     assert zulip.unread == set()
+
+
+@pytest.mark.parametrize(
+    ("feature_level", "warned"),
+    [(450, True), (530, False)],
+    ids=["zulip's own queue lifetime", "a queue lifetime asked for"],
+)
+async def test_a_catch_up_that_outlived_its_queue_says_what_was_lost(
+    zulip: FakeZulip,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    feature_level: int,
+    warned: bool,
+) -> None:
+    monkeypatch.setattr(zulip_adapter, "_DEFAULT_QUEUE_TIMEOUT_SECONDS", 0)
+    zulip.feature_level = feature_level
+    ops = zulip.add_stream("ops")
+    zulip.post(PERSON, ops, "deploys", "waiting")
+    with caplog.at_level(logging.WARNING):
+        adapter, heard = await _listening(zulip, listened_before())
+    await adapter.stop()
+    assert _content(heard) == ["waiting"]
+    assert ("longer than Zulip keeps a queue nobody polls" in caplog.text) is warned
 
 
 async def _start_hearing(
@@ -533,6 +557,26 @@ async def test_a_queue_that_let_go_of_the_stored_position_is_made_again(
     await adapter.stop()
     assert len(zulip.registrations) == 1
     assert adapter._queue_id != queue
+
+
+async def test_a_queue_that_could_not_be_caught_up_on_is_deleted(
+    zulip: FakeZulip,
+) -> None:
+    ops = zulip.add_stream("ops")
+    zulip.post(PERSON, ops, "deploys", "waiting")
+    zulip.fail(
+        "GET",
+        "/api/v1/messages",
+        lambda: error("BAD_REQUEST", "Zulip refused this once"),
+        when=lambda r: "unread" in r.url.params.get("narrow", ""),
+    )
+    adapter, heard = await _listening(zulip, listened_before())
+    await until(lambda: _content(heard) == ["waiting"])
+    await adapter.stop()
+    assert len(zulip.registrations) == 2
+    deleted = [r.url.params["queue_id"] for r in zulip.sent("DELETE", "/api/v1/events")]
+    assert len(deleted) == 1 and deleted[0] != adapter._queue_id
+    assert list(zulip.queues) == [adapter._queue_id]
 
 
 async def test_stopping_saves_the_position_reached(zulip: FakeZulip) -> None:

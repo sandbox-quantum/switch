@@ -163,6 +163,8 @@ FETCH_EVENT_TYPES = ("realm", "realm_user", "subscription", "message")
 #: The first feature level that lets a client ask for a longer-lived queue.
 _IDLE_QUEUE_TIMEOUT_LEVEL = 481
 _IDLE_QUEUE_TIMEOUT_SECONDS = 3600
+# How long Zulip keeps a queue nobody polls, where it can't be asked for longer.
+_DEFAULT_QUEUE_TIMEOUT_SECONDS = 600
 # How many unread messages catch-up reads at a time.
 _UNREAD_PAGE = 100
 # Zulip's defaults; the server's own figures replace them once registered.
@@ -418,6 +420,10 @@ class ZulipAdapter(PlatformAdapter):
         self._last_event_id = -1
         self._acked_event_id = -1
         self._resume_stored = True
+        # Whether a queue this process registered, or polled, may have held
+        # events: once it is lost, what it held about channels is lined up
+        # again.
+        self._had_queue = False
         # The queue and position in the stored state.
         self._stored_position: tuple[str, int] | None = None
         self._position_saved_at = 0.0
@@ -831,6 +837,7 @@ class ZulipAdapter(PlatformAdapter):
         answer = await self._poll(self._queue_id)
         if answer is None:
             return
+        self._had_queue = True
         self._check_hold()
         events = [
             event
@@ -896,7 +903,7 @@ class ZulipAdapter(PlatformAdapter):
             logger.warning(
                 "Zulip dropped the event queue, or let go of events past the "
                 "position saved (%s); registering a new one and catching up on "
-                "what it missed",
+                "the messages it missed. Edits and deletions it held are lost",
                 found,
             )
             self._queue_id = None
@@ -937,7 +944,10 @@ class ZulipAdapter(PlatformAdapter):
 
         Catch-up reaches back `catch_up_days`, or `first_catch_up_hours`
         where no queue was ever stored for this bot: on the bridge's first
-        start, and until its first position is saved."""
+        start, and until its first position is saved. A queue registered but
+        not caught up is deleted, so a failure that repeats doesn't leave one
+        behind on Zulip each time. One that replaces a queue lost while
+        events may have been in it lines channels up again first."""
         stored = self._stored_position
         if self._resume_stored and stored is not None:
             await self._load_people()
@@ -956,27 +966,83 @@ class ZulipAdapter(PlatformAdapter):
         }
         if self._feature_level >= _IDLE_QUEUE_TIMEOUT_LEVEL:
             data["idle_queue_timeout"] = str(_IDLE_QUEUE_TIMEOUT_SECONDS)
+        registered_at = time.monotonic()
         registered = await self._call("POST", "/api/v1/register", data=data)
         self._dead = None
         queue_id = str(registered["queue_id"])
-        last_event_id = int(registered["last_event_id"])
-        self._learn_registered(registered)
-        first = stored is None
-        self._rewalk_at = None
-        await self._catch_up(
-            int(registered.get("max_message_id", 0)),
-            max_age_seconds=(
-                self.first_catch_up_hours * 3600
-                if first
-                else self.catch_up_days * 86400
-            ),
-            first=first,
+        try:
+            last_event_id = int(registered["last_event_id"])
+            lost = self._subscribed if self._had_queue else None
+            self._had_queue = True
+            if lost is not None:
+                await self._line_up_channels(lost, registered.get("subscriptions", []))
+            self._learn_registered(registered)
+            first = stored is None
+            self._rewalk_at = None
+            await self._catch_up(
+                int(registered.get("max_message_id", 0)),
+                max_age_seconds=(
+                    self.first_catch_up_hours * 3600
+                    if first
+                    else self.catch_up_days * 86400
+                ),
+                first=first,
+            )
+            await self._replay_votes()
+        except Exception:
+            await self._delete_queue(queue_id)
+            raise
+        took = time.monotonic() - registered_at
+        lifetime = int(
+            registered.get("idle_queue_timeout_secs", _DEFAULT_QUEUE_TIMEOUT_SECONDS)
         )
-        await self._replay_votes()
+        if took >= lifetime:
+            logger.warning(
+                "Zulip catch-up took %.0fs, longer than Zulip keeps a queue "
+                "nobody polls (%ds): the queue is likely gone, and with it the "
+                "edits and deletions made meanwhile",
+                took,
+                lifetime,
+            )
         self._queue_id = queue_id
         self._last_event_id = last_event_id
         self._acked_event_id = last_event_id
         await self._save_position(force=True)
+
+    async def _line_up_channels(
+        self, before: set[int], subscriptions: list[dict[str, Any]]
+    ) -> None:
+        """What a lost queue held about channels: those the bot was added to
+        or taken out of meanwhile are told as their events would have been,
+        then the bridged channels' rooms are lined up with their people, as
+        who joined or left went with the queue."""
+        now = {int(sub["stream_id"]): sub for sub in subscriptions}
+        added = [sub for stream_id, sub in now.items() if stream_id not in before]
+        if added:
+            await self._on_subscription({"op": "add", "subscriptions": added})
+        gone = sorted(before - now.keys())
+        if gone:
+            await self._on_subscription(
+                {"op": "remove", "subscriptions": [{"stream_id": s} for s in gone]}
+            )
+        self._resync_members(
+            sorted(
+                channel_id
+                for channel_id in self._bridged_channel_ids()
+                if channel_id.isdigit() and int(channel_id) in now
+            )
+        )
+
+    async def _delete_queue(self, queue_id: str) -> None:
+        try:
+            await self._call("DELETE", "/api/v1/events", params={"queue_id": queue_id})
+        except Exception as exc:
+            logger.warning(
+                "Could not delete Zulip event queue %s, which Zulip lets go of "
+                "once nobody polls it: %s",
+                queue_id,
+                exc,
+            )
 
     def _learn_registered(self, registered: dict[str, Any]) -> None:
         self._message_limit = int(
