@@ -17,7 +17,6 @@ import { MoveAgentModal, type MoveAgentMachine } from "@switch-console/chat-ui/c
 import { NewRoomRow } from "@switch-console/chat-ui/components/new-room-row";
 import type { ChatSummary } from "@switch-console/chat-ui/contracts/chats";
 import {
-  MACHINE_REST_BADGE,
   type MachineRest,
   agentRestState,
   deviceRest,
@@ -73,6 +72,10 @@ import { linkTargetFor } from "../../data/channelLinks";
 import type { RoomsNotice } from "../rooms/roomsListPath";
 import { agentsClient, useManagedAgent, useWorkspaceManagedAgent } from "../../data/useManagedAgent";
 import { mayBeInAnotherWorkspace } from "../../data/workspaceLink";
+import { ChangeProviderDialog, withProvider } from "./ChangeProviderDialog";
+import { moveTargetOn } from "@switch-console/chat-ui/model/provider-placement";
+import { providerReport } from "../ai-providers/DeviceProviders";
+import { fetchProviders } from "../../data/management";
 import { NewRoomDialog } from "./NewRoomDialog";
 import { RoomChat, type RoomTab, RoomTabsNav, WebRoomRoster } from "./RoomChat";
 import { ALL_ROOMS, filterRooms, heldPlace, IN_SWITCH, type RoomPlace, roomApps } from "./roomFilter";
@@ -108,50 +111,32 @@ const agentPath = (agentId: string, query = "") =>
 
 function adaptMachineForMove(
   machine: Machine,
-  provider: string,
+  provider: { id: string; name: string },
+  offered: readonly { id: string; name: string }[],
   currentMachineId: string | null,
   rest: MachineRest | null,
 ): MoveAgentMachine | null {
-  if (machine.id === currentMachineId || machine.state === 'revoked') return null;
-  const online = machine.state === 'online';
-  const reported = machine.status?.providers.find((p) => p.provider === provider);
-  let selectable = false;
-  let tone: 'ok' | 'warning' | 'problem' | 'idle' = 'idle';
-  let line = '';
-  if (!online && rest) {
-    line = `${MACHINE_REST_BADGE[rest].label}. It can take agents once it is up.`;
-  } else if (!online) {
-    tone = 'idle';
-    line = 'Offline. Bring it online to move agents here.';
-  } else if (!reported) {
-    tone = 'warning';
-    line = `${provider} isn't installed here.`;
-  } else if (reported.auth === 'ok') {
-    selectable = true;
-    tone = 'ok';
-    line = `Ready: ${provider} signed in`;
-  } else if (!reported.installed) {
-    tone = 'warning';
-    line = `${provider} isn't installed here.`;
-  } else if (reported.auth === 'expired' || reported.auth === 'missing') {
-    tone = 'warning';
-    line = `${provider} ${reported.auth === 'expired' ? 'sign-in has expired' : "isn't signed in"} here. Sign in first.`;
-  } else {
-    selectable = true;
-    tone = 'warning';
-    line = `${provider}: ${reported.auth_problem ?? 'not checked yet'}`;
-  }
+  if (machine.id === currentMachineId || machine.state === "revoked") return null;
+  const reports = (machine.status?.providers ?? []).map(providerReport);
+  const target = moveTargetOn({
+    state: machine.state,
+    rest,
+    report: (id) => reports.find((each) => each.provider === id),
+    provider,
+    offered,
+  });
   return {
     id: machine.id,
-    name: machine.name,
+    name: machine.kind === "ec2" ? "Switch Cloud" : machine.name,
     kind: machine.kind,
     state: machine.state,
     rest,
     thisComputer: false,
-    selectable,
-    selectabilityTone: tone,
-    selectabilityLine: line,
+    selectable: target.selectable,
+    selectabilityTone: target.tone,
+    selectabilityLine: target.line,
     namesake: null,
+    otherProviders: target.otherProviders,
   };
 }
 
@@ -762,6 +747,7 @@ const AgentPage = observer(function AgentPage({ agent }: { agent: AgentListEntry
   const [updating, setUpdating] = useState(false);
   const [toggleError, setToggleError] = useState<string | null>(null);
   const [moveModalOpen, setMoveModalOpen] = useState(false);
+  const [changingProvider, setChangingProvider] = useState(false);
   const [creatingRoom, setCreatingRoom] = useState(false);
   const [moving, setMoving] = useState(false);
   const [moveError, setMoveError] = useState<string | null>(null);
@@ -770,6 +756,13 @@ const AgentPage = observer(function AgentPage({ agent }: { agent: AgentListEntry
     queryFn: async () => agentsClient.listMachines(),
     enabled: moveModalOpen && managedAgent.data !== null,
   });
+  const providersQuery = useQuery({
+    queryKey: ["ai-providers", "list"],
+    queryFn: fetchProviders,
+    enabled: moveModalOpen && managedAgent.data !== null,
+  });
+  const offeredProviders = (providersQuery.data ?? []).map((each) => ({ id: each.id, name: each.label }));
+  const providerOf = (id: string) => ({ id, name: offeredProviders.find((each) => each.id === id)?.name ?? id });
   // As on New agent: where Switch runs agents on Switch Cloud, there is no other device to move one to.
   const hosted = useQuery({ queryKey: ["hosted-machines"], queryFn: fetchHostedMachines });
   const restOf = useCloudRests();
@@ -781,6 +774,7 @@ const AgentPage = observer(function AgentPage({ agent }: { agent: AgentListEntry
           setMoveError(null);
           setMoveModalOpen(true);
         };
+  const openChangeProvider = managedAgent.data?.controller_id ? () => setChangingProvider(true) : null;
   const { direct, rooms } = agentConversations(
     chats.chatsOfAgent(agentId),
     // Only the rooms the person is in themselves, not every room the agent is in.
@@ -925,6 +919,7 @@ const AgentPage = observer(function AgentPage({ agent }: { agent: AgentListEntry
                   }
                 }}
                 onMove={openMove}
+                onChangeProvider={openChangeProvider}
               />
             )}
           </div>
@@ -982,6 +977,7 @@ const AgentPage = observer(function AgentPage({ agent }: { agent: AgentListEntry
             runForOwner={runForOwner.data ?? null}
             onManagedChanged={managedAgent.refetch}
             onMove={openMove}
+            onChangeProvider={openChangeProvider}
           />
         ) : section === "connectors" ? (
           <AgentConnectorsView agentId={agentId} />
@@ -1058,6 +1054,18 @@ const AgentPage = observer(function AgentPage({ agent }: { agent: AgentListEntry
         ) : null}
       </div>
       <NewRoomDialog open={creatingRoom} onClose={() => setCreatingRoom(false)} agentId={agentId} />
+      {managedAgent.data && (
+        <ChangeProviderDialog
+          open={changingProvider}
+          agentName={agentLabel(agent)}
+          managed={managedAgent.data}
+          onClose={() => setChangingProvider(false)}
+          save={async (definition) => {
+            await agentsClient.updateManagedAgent(agentId, { definition });
+            await managedAgent.refetch();
+          }}
+        />
+      )}
       <Dialog open={moveModalOpen} onOpenChange={closeUnlessBusy(moving, () => setMoveModalOpen(false))}>
         <DialogContent>
           {managedAgent.data && (
@@ -1066,12 +1074,13 @@ const AgentPage = observer(function AgentPage({ agent }: { agent: AgentListEntry
               currentMachineName={managedAgent.data.controller_name}
               workingDirectory={managedAgent.data.definition.directory}
               machines={
-                machinesQuery.data
+                machinesQuery.data && providersQuery.data
                   ? machinesQuery.data
                       .map((m) =>
                         adaptMachineForMove(
                           m,
-                          managedAgent.data!.definition.provider,
+                          providerOf(managedAgent.data!.definition.provider),
+                          offeredProviders,
                           managedAgent.data!.controller_id,
                           deviceRest(m, hosted.data?.machines, Date.now()),
                         ),
@@ -1085,16 +1094,22 @@ const AgentPage = observer(function AgentPage({ agent }: { agent: AgentListEntry
                   : null
               }
               machinesError={
-                machinesQuery.error ? String(machinesQuery.error) : null
+                machinesQuery.error
+                  ? String(machinesQuery.error)
+                  : providersQuery.error
+                    ? String(providersQuery.error)
+                    : null
               }
               moving={moving}
               moveError={moveError}
-              onMove={async (machineId: string) => {
+              onMove={async (machineId: string, providerId: string | null) => {
                 setMoving(true);
                 setMoveError(null);
+                const provider = providerId ? providersQuery.data?.find((each) => each.id === providerId) : null;
                 try {
                   await agentsClient.updateManagedAgent(agentId, {
                     controller_id: machineId,
+                    ...(provider ? { definition: withProvider(managedAgent.data!.definition, provider) } : {}),
                   });
                   await managedAgent.refetch();
                   setMoveModalOpen(false);

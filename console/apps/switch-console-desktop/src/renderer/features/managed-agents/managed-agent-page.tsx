@@ -111,6 +111,7 @@ function ManagedAgentPageContent({
   const showAddToRoom = useShowModal('addAgentToRoomModal');
   const showRename = useShowModal('renameAgentModal');
   const showMove = useShowModal('moveAgentModal');
+  const showChangeProvider = useShowModal('changeProviderModal');
   const schemaQuery = useAdvancedConfigSchema(agent.serverId);
   const machines = useManagedMachines(agent.serverId);
   const schema = schemaQuery.data?.[agent.definition.provider] ?? NO_FIELDS;
@@ -323,6 +324,8 @@ function ManagedAgentPageContent({
         onDirectoryChange: (value) => setValue('directory', value),
         onIsolationChange: (value) => setValue('ownProcess', value === 'isolated'),
         onChangeDevice: () => showMove({ agent }),
+        providerName: provider ?? agent.definition.provider,
+        onChangeProvider: agent.machine ? () => showChangeProvider({ agent }) : undefined,
         directorySelector:
           machine?.local?.kind === 'this-computer' ? (
             <LocalDirectorySelector

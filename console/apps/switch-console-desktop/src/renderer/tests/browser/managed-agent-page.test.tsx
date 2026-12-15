@@ -218,9 +218,23 @@ it('lays out the agent the way a Console agent’s page does', () => {
 
 it('says which device the agent runs on, and changes it with the move dialog', async () => {
   expect(container.textContent).toContain('Runs on laptop (this computer).');
-  await act(async () => button(/^Change…$/)?.click());
+  const device = [...container.querySelectorAll('button')].find(
+    (b) => b.textContent?.trim() === 'Change…' && !b.hasAttribute('aria-label')
+  );
+  await act(async () => device?.click());
   expect(showModal).toHaveBeenCalledWith(
     'moveAgentModal',
+    expect.objectContaining({ agent: expect.objectContaining({ agentId: 'agent-1' }) })
+  );
+});
+
+it('says which provider the agent runs with, and changes it with its own dialog', async () => {
+  expect(container.textContent).toContain('Runs with Claude Code.');
+  await act(async () =>
+    container.querySelector<HTMLButtonElement>('button[aria-label="Change AI provider…"]')?.click()
+  );
+  expect(showModal).toHaveBeenCalledWith(
+    'changeProviderModal',
     expect.objectContaining({ agent: expect.objectContaining({ agentId: 'agent-1' }) })
   );
 });

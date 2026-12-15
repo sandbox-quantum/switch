@@ -206,6 +206,7 @@ export function AgentSettingsView({
   runForOwner,
   onManagedChanged,
   onMove,
+  onChangeProvider,
 }: {
   agentId: string;
   /** The definition Switch runs it with, when the person owns it and Switch runs it; null otherwise. */
@@ -216,6 +217,7 @@ export function AgentSettingsView({
   onManagedChanged: () => Promise<unknown>;
   /** Opens the move dialog; null where the agent cannot be moved from here. */
   onMove: (() => void) | null;
+  onChangeProvider: (() => void) | null;
 }) {
   const agentQuery = useQuery({
     queryKey: ["agent-settings", agentId],
@@ -243,6 +245,7 @@ export function AgentSettingsView({
       refetchAgent={agentQuery.refetch}
       onManagedChanged={onManagedChanged}
       onMove={onMove}
+      onChangeProvider={onChangeProvider}
     />
   );
 }
@@ -254,6 +257,7 @@ function AgentSettings({
   refetchAgent,
   onManagedChanged,
   onMove,
+  onChangeProvider,
 }: {
   agent: AgentDetail;
   managed: ManagedAgentView | null;
@@ -261,6 +265,7 @@ function AgentSettings({
   refetchAgent: () => Promise<unknown>;
   onManagedChanged: () => Promise<unknown>;
   onMove: (() => void) | null;
+  onChangeProvider: (() => void) | null;
 }) {
   const navigate = useNavigate();
   const { capabilities, user } = useAuth();
@@ -492,6 +497,8 @@ function AgentSettings({
             onDirectoryChange: (value) => setValue("directory", value),
             onIsolationChange: (value) => setValue("isolation", value),
             onChangeDevice: onMove ?? undefined,
+            providerName: providerName ?? undefined,
+            onChangeProvider: onChangeProvider ?? undefined,
           }
         }
         advanced={

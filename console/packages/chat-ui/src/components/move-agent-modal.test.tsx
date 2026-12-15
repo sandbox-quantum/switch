@@ -1,6 +1,6 @@
-import { render, screen, within } from '@testing-library/react';
+import { cleanup, render, screen, within } from '@testing-library/react';
 import { userEvent } from '@testing-library/user-event';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Dialog, DialogContent } from '../primitives/dialog';
 import { MoveAgentModal, type MoveAgentMachine } from './move-agent-modal';
 
@@ -106,7 +106,7 @@ describe('MoveAgentModal', () => {
     const radioGroup = screen.getByRole('radiogroup');
     await user.click(within(radioGroup).getByText('Desktop Machine'));
     await user.click(screen.getByRole('button', { name: 'Move' }));
-    expect(onMove).toHaveBeenCalledWith('machine-1');
+    expect(onMove).toHaveBeenCalledWith('machine-1', null);
   });
 
   it('shows error message when machinesError provided', () => {
@@ -133,7 +133,7 @@ describe('MoveAgentModal', () => {
     await user.click(within(radioGroup).getByText('Desktop Machine'));
     await user.click(screen.getByRole('button', { name: 'Move' }));
 
-    expect(onMove).toHaveBeenCalledWith('machine-1');
+    expect(onMove).toHaveBeenCalledWith('machine-1', null);
 
     rerender(
       <Dialog open={true} onOpenChange={vi.fn()}>
@@ -154,5 +154,49 @@ describe('MoveAgentModal', () => {
     );
 
     expect(screen.getByRole('alert')).toHaveTextContent('Move failed');
+  });
+});
+
+describe('MoveAgentModal changing the provider with the move', () => {
+  afterEach(cleanup);
+
+  const elsewhere: MoveAgentMachine = {
+    id: 'box',
+    name: 'Switch Cloud',
+    kind: 'ec2',
+    state: 'online',
+    rest: null,
+    thisComputer: false,
+    selectable: true,
+    selectabilityTone: 'warning',
+    selectabilityLine: "Cursor doesn't run here: pick a provider that does.",
+    namesake: null,
+    otherProviders: [
+      { id: 'claude', name: 'Claude Code' },
+      { id: 'codex', name: 'Codex' },
+    ],
+  };
+
+  it('asks which provider to run with, and moves with it', async () => {
+    const onMove = vi.fn().mockResolvedValue(undefined);
+    renderModal({ machines: [elsewhere], onMove });
+
+    await userEvent.click(screen.getByRole('radio', { name: /Switch Cloud/ }));
+    expect(screen.getByText(/starts its conversations afresh/)).toBeInTheDocument();
+    await userEvent.selectOptions(screen.getByLabelText('Run with'), 'codex');
+    await userEvent.click(screen.getByRole('button', { name: 'Move' }));
+
+    expect(onMove).toHaveBeenCalledWith('box', 'codex');
+  });
+
+  it('keeps the provider where it runs on the machine picked', async () => {
+    const onMove = vi.fn().mockResolvedValue(undefined);
+    renderModal({ onMove });
+
+    await userEvent.click(screen.getByRole('radio', { name: /Desktop Machine/ }));
+    expect(screen.queryByLabelText('Run with')).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: 'Move' }));
+
+    expect(onMove).toHaveBeenCalledWith('machine-1', null);
   });
 });

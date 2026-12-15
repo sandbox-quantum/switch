@@ -111,6 +111,7 @@ const PROVIDERS = [
 ];
 
 const onMove = vi.fn();
+const onChangeProvider = vi.fn();
 const onManagedChanged = vi.fn();
 
 function renderSettings(
@@ -118,6 +119,7 @@ function renderSettings(
   managedAgent: ManagedAgentView | null,
   move: (() => void) | null = onMove,
   runForOwner: WorkspaceManagedAgent | null = null,
+  changeProvider: (() => void) | null = onChangeProvider,
 ) {
   api.fetchAgent.mockResolvedValue(agent);
   const router = createMemoryRouter(
@@ -133,6 +135,7 @@ function renderSettings(
               runForOwner={runForOwner}
               onManagedChanged={onManagedChanged}
               onMove={move}
+              onChangeProvider={changeProvider}
             />
           </>
         ),
@@ -197,6 +200,14 @@ describe("AgentSettingsView", () => {
     expect((screen.getByRole("button", { name: /^Advanced configuration/ })).textContent).toContain("opus · high");
     expect(screen.getByRole("heading", { level: 2, name: "Danger zone" })).toBeTruthy();
     expect(screen.queryByText("Unsaved changes")).toBeNull();
+  });
+
+  it("offers changing the AI provider beside where the agent runs", async () => {
+    const user = userEvent.setup();
+    renderSettings(detail(), managed());
+    expect(await screen.findByText("Runs with Claude Code.")).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "Change AI provider…" }));
+    expect(onChangeProvider).toHaveBeenCalled();
   });
 
   it("saves the description, instructions and an advanced setting together from the save bar, changing only what was edited", async () => {

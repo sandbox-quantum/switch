@@ -286,7 +286,7 @@ describe('moveTarget', () => {
   };
 
   it('takes an agent on a connected machine with its provider signed in', () => {
-    expect(moveTarget(machine({ id: 'm', providers: [ready] }), 'claude', null)).toMatchObject({
+    expect(moveTarget(machine({ id: 'm', providers: [ready] }), 'claude', null, [])).toMatchObject({
       selectable: true,
       tone: 'ok',
     });
@@ -294,33 +294,70 @@ describe('moveTarget', () => {
 
   it('refuses what Switch refuses: offline, not installed, signed out', () => {
     expect(
-      moveTarget(machine({ id: 'm', state: 'offline', providers: [ready] }), 'claude', null)
+      moveTarget(machine({ id: 'm', state: 'offline', providers: [ready] }), 'claude', null, [])
     ).toMatchObject({
       selectable: false,
       line: 'Offline. Bring it online to move agents here.',
     });
-    expect(moveTarget(machine({ id: 'm', providers: [] }), 'claude', null).selectable).toBe(false);
+    expect(moveTarget(machine({ id: 'm', providers: [] }), 'claude', null, []).selectable).toBe(
+      false
+    );
     for (const problem of ['not installed', 'not logged in', 'login expired'])
       expect(
         moveTarget(
           machine({ id: 'm', providers: [{ ...ready, ready: false, problem }] }),
           'claude',
-          null
+          null,
+          []
         ).selectable
       ).toBe(false);
   });
 
-  it('says a sleeping Switch Cloud machine is asleep, not offline', () => {
+  it('takes a sleeping Switch Cloud machine, which the move wakes', () => {
     expect(
       moveTarget(
         machine({ id: 'cloud', kind: 'ec2', cloud: true, state: 'offline', providers: [ready] }),
         'claude',
-        'asleep'
+        'asleep',
+        []
+      )
+    ).toEqual({
+      selectable: true,
+      tone: 'ok',
+      line: 'Wakes for the move. Ready: Claude Code signed in',
+    });
+  });
+
+  it('refuses a Switch Cloud machine put away, which only its owner starts', () => {
+    expect(
+      moveTarget(
+        machine({ id: 'cloud', kind: 'ec2', cloud: true, state: 'offline', providers: [ready] }),
+        'claude',
+        'put-away',
+        []
       )
     ).toEqual({
       selectable: false,
       tone: 'idle',
       line: 'Asleep. It can take agents once it is up.',
+    });
+  });
+
+  it('takes a machine without the provider when another offered one runs there', () => {
+    const codex = { ...ready, provider: 'codex' };
+    const offered = [
+      { id: 'claude', name: 'Claude Code' },
+      { id: 'codex', name: 'Codex' },
+      { id: 'cursor', name: 'Cursor' },
+    ];
+    expect(moveTarget(machine({ id: 'm', providers: [codex] }), 'claude', null, offered)).toEqual({
+      selectable: true,
+      tone: 'warning',
+      line: 'No Claude Code here: runs with Codex instead.',
+      otherProviders: [{ id: 'codex', name: 'Codex' }],
+    });
+    expect(moveTarget(machine({ id: 'm', providers: [] }), 'claude', null, offered)).toMatchObject({
+      selectable: false,
     });
   });
 
@@ -332,7 +369,8 @@ describe('moveTarget', () => {
           providers: [{ ...ready, ready: false, problem: 'login not checked yet' }],
         }),
         'claude',
-        null
+        null,
+        []
       )
     ).toMatchObject({ selectable: true, tone: 'warning' });
   });

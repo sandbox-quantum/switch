@@ -13,11 +13,14 @@ export type AgentMachineRowsProps = {
   onDirectoryChange?: (value: string) => void;
   onIsolationChange?: (value: 'shared' | 'isolated') => void;
   onChangeDevice?: () => void;
+  /** The AI provider it runs with, by name; absent where the page shows none. */
+  providerName?: string;
+  onChangeProvider?: () => void;
   directorySelector?: ReactNode;
 };
 
 /**
- * Device, directory, and isolation rows for a managed agent's settings.
+ * AI provider, device, directory, and isolation rows for a managed agent's settings.
  * When editing, provide onChange handlers; in read-only mode, omit them.
  */
 export function AgentMachineRows({
@@ -29,6 +32,8 @@ export function AgentMachineRows({
   onDirectoryChange,
   onIsolationChange,
   onChangeDevice,
+  providerName,
+  onChangeProvider,
   directorySelector,
   machineWord,
 }: AgentMachineRowsProps & { machineWord: 'machine' | 'device' }) {
@@ -37,6 +42,31 @@ export function AgentMachineRows({
 
   return (
     <>
+      {providerName !== undefined && (
+        <SettingRow
+          title="AI provider"
+          info={{
+            label: 'More info about the AI provider',
+            content:
+              'The agent CLI that runs the agent. Changing it restarts the agent with the new ' +
+              "one and starts its conversations afresh; its model and the old provider's " +
+              "settings go back to the new provider's defaults.",
+          }}
+          description={`Runs with ${providerName}.`}
+          control={
+            onChangeProvider ? (
+              <Button
+                variant="outline"
+                size="sm"
+                aria-label="Change AI provider…"
+                onClick={onChangeProvider}
+              >
+                Change…
+              </Button>
+            ) : null
+          }
+        />
+      )}
       <SettingRow
         title="Device"
         info={null}

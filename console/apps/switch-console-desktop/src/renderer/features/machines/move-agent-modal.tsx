@@ -13,13 +13,19 @@ import {
   useOwnedMachines,
 } from '@renderer/features/managed-agents/use-managed-agents';
 import { failureText } from '@renderer/lib/errors/describe-failure';
+import { useFeatureFlags } from '@renderer/lib/hooks/useFeatureFlags';
 import {
   getEffectiveHotkey,
   getHotkeyRegistration,
 } from '@renderer/lib/hooks/useKeyboardShortcuts';
 import { rpc } from '@renderer/lib/ipc';
 import type { BaseModalProps } from '@renderer/lib/modal/modal-provider';
+import { newAgentPermissions } from '@shared/core/agents/agents';
 import type { ManagedAgentView } from '@shared/core/managed-agents/managed-agents';
+import {
+  type AgentProviderId,
+  offeredAgentProviders,
+} from '@shared/core/providers/agent-provider-registry';
 import { machineKindLabel, moveTarget, namesakeLabel } from './machine-state';
 
 type Props = BaseModalProps<void> & { agent: ManagedAgentView };
@@ -37,6 +43,10 @@ export function MoveAgentModal({ agent, onSuccess, onClose }: Props) {
   const [error, setError] = useState<string | null>(null);
   const label = managedAgentLabel(agent);
   const provider = agent.definition.provider;
+  const offered = offeredAgentProviders(useFeatureFlags(agent.serverId)).map((p) => ({
+    id: p.id,
+    name: p.name,
+  }));
   const confirmButtonRef = useRef<HTMLButtonElement>(null);
   const confirmHotkey = getEffectiveHotkey('confirm');
 
@@ -49,7 +59,7 @@ export function MoveAgentModal({ agent, onSuccess, onClose }: Props) {
         .filter((machine) => machine.id !== agent.machine?.id && machine.state !== 'revoked')
         .map((machine) => {
           const rest = restOf(machine);
-          const target = moveTarget(machine, provider, rest);
+          const target = moveTarget(machine, provider, rest, offered);
           const Icon =
             machine.local?.kind === 'this-computer'
               ? Laptop
@@ -70,6 +80,7 @@ export function MoveAgentModal({ agent, onSuccess, onClose }: Props) {
             selectable: target.selectable,
             selectabilityTone: target.tone,
             selectabilityLine: target.line,
+            otherProviders: target.otherProviders,
             namesake: namesakeLabel(machine, machinesQuery.data ?? [], new Date()),
           };
         })
@@ -83,14 +94,17 @@ export function MoveAgentModal({ agent, onSuccess, onClose }: Props) {
 
   const folder = agent.status?.directory ?? agent.definition.directory;
 
-  const handleMove = async (machineId: string) => {
+  const handleMove = async (machineId: string, providerId: string | null) => {
     setMoving(true);
     setError(null);
     try {
       await rpc.managedAgents.update({
         serverId: agent.serverId,
         agentId: agent.agentId,
-        changes: { definition: {}, machineId },
+        changes: {
+          definition: providerId ? providerChange(providerId as AgentProviderId) : {},
+          machineId,
+        },
       });
       await queryClient.invalidateQueries({ queryKey: [MANAGED_AGENTS_KEY, agent.serverId] });
       onSuccess();
@@ -119,4 +133,18 @@ export function MoveAgentModal({ agent, onSuccess, onClose }: Props) {
       confirmButtonRef={confirmButtonRef}
     />
   );
+}
+
+/**
+ * The definition fields a change to `providerId` sets: the model and the
+ * advanced settings belonged to the old provider, so they go back to the
+ * new one's defaults, and auto mode starts as a new agent on it would.
+ */
+export function providerChange(providerId: AgentProviderId) {
+  return {
+    provider: providerId,
+    model: null,
+    advancedConfig: {},
+    autoMode: newAgentPermissions(providerId).autoMode,
+  };
 }

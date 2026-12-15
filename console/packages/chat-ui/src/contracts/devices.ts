@@ -152,6 +152,8 @@ export type DevicesHost = {
   openAgent: (agent: DeviceAgent) => void;
   /** Moves an agent to another device; null where the app offers no move from here. */
   moveAgent: ((agent: DeviceAgent) => void) | null;
+  /** Changes the AI provider an agent runs; null where the app offers no change from here. */
+  changeAgentProvider: ((agent: DeviceAgent) => void) | null;
   /** Starts a new agent on the device; null where the app offers none from here. */
   newAgent: ((machine: DeviceDetail) => void) | null;
   AgentAvatar: ComponentType<{ agent: DeviceAgent; size: number }>;

@@ -2,6 +2,7 @@ import { Info } from 'lucide-react';
 import { useState } from 'react';
 import { MACHINE_REST_BADGE, type MachineRest } from '../model/cloud-machine-state';
 import { cn } from '../model/cn';
+import { providerChangeNote } from '../model/provider-placement';
 import { Button } from '../primitives/button';
 import {
   DialogContentArea,
@@ -26,6 +27,12 @@ export type MoveAgentMachine = {
   selectabilityTone: 'ok' | 'warning' | 'problem' | 'idle';
   selectabilityLine: string;
   namesake: string | null;
+  /**
+   * The providers the agent could run with here instead, where its own
+   * cannot run here: picking the machine then asks which, and the move
+   * changes the provider too. Absent where its own provider runs here.
+   */
+  otherProviders?: { id: string; name: string }[];
 };
 
 export type MoveAgentModalProps = {
@@ -36,13 +43,14 @@ export type MoveAgentModalProps = {
   machinesError: string | null;
   moving: boolean;
   moveError: string | null;
-  onMove: (machineId: string) => Promise<void>;
+  /** `providerId`: the provider it changes to with the move, or null to keep its own. */
+  onMove: (machineId: string, providerId: string | null) => Promise<void>;
   onClose: () => void;
   confirmLabel?: string;
   confirmButtonRef?: React.RefObject<HTMLButtonElement | null>;
 };
 
-const LINE_TEXT = {
+export const LINE_TEXT = {
   ok: 'text-foreground-muted',
   warning: 'text-foreground-warning',
   problem: 'text-foreground-error',
@@ -56,7 +64,7 @@ const TONE_PILL_COLORS = {
   warning: 'bg-yellow-500/10 text-yellow-700 dark:text-yellow-400',
 } as const;
 
-function TonePill({
+export function TonePill({
   tone,
   label,
   dot = true,
@@ -151,7 +159,7 @@ function TargetRow({
             <span className="shrink-0 text-xs text-foreground-muted">{machine.namesake}</span>
           )}
         </span>
-        <span className={cn('mt-0.5 block truncate text-xs', LINE_TEXT[machine.selectabilityTone])}>
+        <span className={cn('mt-0.5 block text-xs', LINE_TEXT[machine.selectabilityTone])}>
           {machine.selectabilityLine}
         </span>
       </span>
@@ -178,12 +186,18 @@ export function MoveAgentModal({
   confirmButtonRef,
 }: MoveAgentModalProps) {
   const [picked, setPicked] = useState<string | null>(null);
-  const chosen = machines?.find((m) => m.id === picked && m.selectable)?.id ?? null;
+  const [pickedProvider, setPickedProvider] = useState<string | null>(null);
+  const chosenMachine = machines?.find((m) => m.id === picked && m.selectable) ?? null;
+  const chosen = chosenMachine?.id ?? null;
+  const others = chosenMachine?.otherProviders ?? null;
+  const provider = others
+    ? (others.find((p) => p.id === pickedProvider) ?? others[0] ?? null)
+    : null;
 
   const handleMove = async () => {
-    if (!chosen) return;
+    if (!chosen || (others && !provider)) return;
     try {
-      await onMove(chosen);
+      await onMove(chosen, provider?.id ?? null);
     } catch {
       // Error is shown via moveError prop from wrapper
     }
@@ -226,6 +240,29 @@ export function MoveAgentModal({
             ))}
           </div>
         )}
+        {chosenMachine && others && others.length > 0 && provider && (
+          <div className="space-y-1.5">
+            <label htmlFor="move-provider" className="block text-[12px] text-foreground-muted">
+              Run with
+            </label>
+            <select
+              id="move-provider"
+              value={provider.id}
+              onChange={(event) => setPickedProvider(event.target.value)}
+              className="h-8 w-full rounded-md border border-border bg-background px-2 text-sm text-foreground"
+            >
+              {others.map((option) => (
+                <option key={option.id} value={option.id}>
+                  {option.name}
+                </option>
+              ))}
+            </select>
+            <p className="flex gap-2 rounded-md bg-background-tertiary px-3 py-2 text-xs text-foreground-muted">
+              <Info className="mt-px size-3.5 shrink-0" />
+              <span>{providerChangeNote(agentName)}</span>
+            </p>
+          </div>
+        )}
         <p className="flex gap-2 rounded-md bg-background-tertiary px-3 py-2 text-xs text-foreground-muted">
           <Info className="mt-px size-3.5 shrink-0" />
           <span>
@@ -247,7 +284,7 @@ export function MoveAgentModal({
         <Button
           ref={confirmButtonRef}
           onClick={() => void handleMove()}
-          disabled={!chosen || moving}
+          disabled={!chosen || (others !== null && !provider) || moving}
         >
           {moving ? 'Moving…' : confirmLabel}
         </Button>

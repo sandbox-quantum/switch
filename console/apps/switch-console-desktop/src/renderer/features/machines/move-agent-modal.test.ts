@@ -5,7 +5,7 @@ import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ManagedAgentView, OwnedMachine } from '@shared/core/managed-agents/managed-agents';
-import { MoveAgentModal } from './move-agent-modal';
+import { MoveAgentModal, providerChange } from './move-agent-modal';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -16,6 +16,7 @@ vi.mock('@renderer/lib/ipc', () => ({
   events: { on: () => () => {} },
   rpc: { managedAgents: { update } },
 }));
+vi.mock('@renderer/lib/hooks/useFeatureFlags', () => ({ useFeatureFlags: () => ({}) }));
 vi.mock('@renderer/features/managed-agents/use-managed-agents', async (importOriginal) => ({
   ...(await importOriginal<object>()),
   useOwnedMachines: () => ({ data: owned.machines, error: null }),
@@ -142,5 +143,35 @@ describe('the Move dialog', () => {
       changes: { definition: {}, machineId: 'target' },
     });
     expect(onSuccess).toHaveBeenCalledTimes(1);
+  });
+
+  it('moves to a device without its provider by switching to one that runs there', async () => {
+    const view = await render([
+      device('codex-only', {
+        providers: [
+          { provider: 'codex', ready: true, problem: null, detail: null, loginHelps: true },
+        ],
+      }),
+    ] as OwnedMachine[]);
+
+    await act(async () => row(view, 'codex-only').click());
+    const select = view.querySelector<HTMLSelectElement>('#move-provider');
+    expect(select?.value).toBe('codex');
+    expect(view.textContent).toContain('starts its conversations afresh');
+    await pressConfirm();
+
+    expect(update).toHaveBeenCalledWith({
+      serverId: 's',
+      agentId: 'a',
+      changes: {
+        definition: providerChange('codex'),
+        machineId: 'codex-only',
+      },
+    });
+    expect(providerChange('codex')).toMatchObject({
+      provider: 'codex',
+      model: null,
+      advancedConfig: {},
+    });
   });
 });

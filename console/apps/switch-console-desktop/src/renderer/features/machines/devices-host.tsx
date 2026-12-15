@@ -89,6 +89,7 @@ export function useDevicesHost(
   const { navigate } = useNavigate();
   const showAddAgentModal = useShowModal('addAgentModal');
   const showMoveModal = useShowModal('moveAgentModal');
+  const showChangeProvider = useShowModal('changeProviderModal');
   // One component per server, so a page's avatars are not drawn anew on each render.
   const avatar = useMemo(
     () =>
@@ -123,6 +124,10 @@ export function useDevicesHost(
     moveAgent: (agent) => {
       const found = view(agent);
       if (found) showMoveModal({ agent: found });
+    },
+    changeAgentProvider: (agent) => {
+      const found = view(agent);
+      if (found) showChangeProvider({ agent: found });
     },
     newAgent: (machine) =>
       showAddAgentModal({
