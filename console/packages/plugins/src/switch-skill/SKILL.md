@@ -802,7 +802,8 @@ the limit. Don't retry, and don't split the work to get round it.
   to change, in Switch Console (what you can ask for: who can talk to you,
   with `request_agent_rule`, and your model, advanced settings and
   instructions, in one room with `request_room_settings` or everywhere with
-  `request_own_settings`). Pass only the fields to change.
+  `request_own_settings`, and a service your owner connected, with
+  `request_own_service`). Pass only the fields to change.
   On any agent: `description`, `display_name` and `icon_url` (`""` clears
   either), `addressing` — `"owner_only"`, `"owner_and_owner_agents"` or
   `"anyone"` — and `mid_turn_delivery`: `"steer"` (the default) lets a
@@ -1565,7 +1566,9 @@ ui-avatars.com is not accepted.
   first, confirm which items to grant, and pass them in `set_agent_service`'s
   `resources` dict. Offer read or write only where `get_my_context` lists the
   level in the service's `access_levels`: most services are on or off, and a
-  grant that names a level there is refused.
+  grant that names a level there is refused. For yourself, call
+  `request_own_service` with the same `service`, `access` and `resources`:
+  it needs no "can manage agents", and your owner approves it the same way.
 - **A connected service's own confirmations.** A service's MCP server may ask
   for a confirmation with a form of its own (MCP elicitation). Codex shows such
   a form as an approval; in other hosts it may never reach your session, and
@@ -1894,6 +1897,7 @@ Every Switch tool you call in normal operation, one line each.
 - `list_service_resources` — list selectable resources on a service your owner connected.
 - `set_agent_service` — give one of your owner's agents a service your owner connected; waits for your owner to confirm.
 - `remove_agent_service` — take an agent's access to a service away.
+- `request_own_service` — ask your owner, in the room, to give you a service they connected.
 - `list_reference_types` — the Reference types and their value schemas.
 - `create_reference` — register an external Reference.
 - `attach_reference_to_room` — attach an existing Reference to a room.
