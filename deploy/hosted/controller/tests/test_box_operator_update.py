@@ -463,6 +463,23 @@ def test_forward_finishes_on_the_version_pressed_for_after_the_target_moves_on()
     assert BOX_A not in op._rollout.moved
 
 
+@pytest.mark.parametrize("closed", ["paused", "stopped", "no_canaries"])
+def test_forward_to_the_version_pressed_for_is_refused_while_the_rollout_is_closed(closed):  # type: ignore[no-untyped-def]
+    rollout_kube = RolloutKube([BOX_A])
+    clock = Clock()
+    core = FakeCore([update_action(target_image="sha256:" + "b" * 12)])
+    config = {"rollout": {"paused": True}} if closed == "paused" else {}
+    if closed == "no_canaries":
+        config = {"rollout": {"canary": []}}
+    op = operator_with(core, rollout_kube, clock, **config)
+    _open(op)
+    if closed == "stopped":
+        op._rollout.stopped = BOX_B
+    rollout_kube.written.clear()
+    assert _refused(op, core) == "update_rollout_closed"
+    assert rollout_kube.written == []
+
+
 def test_forward_to_a_version_no_longer_allowed_is_refused():
     rollout_kube = RolloutKube([BOX_A])
     clock = Clock()

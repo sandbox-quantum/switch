@@ -2170,16 +2170,23 @@ class BoxOperator:
             if "@" in image
         }
 
-    def _update_open(self) -> bool:
-        """Whether a box may be moved at its owner's press now: the last update pass ran on the configured target,
-        found its canaries proven (so never with none configured), and the rollout is neither paused, stopped nor
-        held."""
+    def _press_allowed(self) -> bool:
+        """What any move at an owner's press needs, whatever the target: an update pass, canaries configured, and
+        the rollout neither held, paused nor stopped."""
         return (
             self._rollout_kube is not None
             and bool(self._config.rollout.canary)
             and not self._rollout_held
             and not self._config.rollout.paused
             and self._rollout.stopped is None
+        )
+
+    def _update_open(self) -> bool:
+        """Whether a box may be moved at its owner's press now: the last update pass ran on the configured target,
+        found its canaries proven (so never with none configured), and the rollout is neither paused, stopped nor
+        held."""
+        return (
+            self._press_allowed()
             and self._rollout.image == self._config.image
             and self._rollout.canaries_passed
         )
@@ -2214,7 +2221,10 @@ class BoxOperator:
                 action.target_image
             ):
                 # The target moved on after Core began restarting the box: it finishes on the version its owner pressed
-                # for, so long as that's still allowed, and the newer one is offered after.
+                # for, so long as that's still allowed and the rollout neither paused, stopped, held nor without
+                # canaries, and the newer one is offered after.
+                if not self._press_allowed():
+                    raise ProvisionFailed("update_rollout_closed")
                 image = next(
                     (
                         i
