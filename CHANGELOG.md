@@ -340,6 +340,17 @@ version of their own to them without also giving them a release of their own.
   and a throttle or outage delays a reply rather than dropping it.
 
 #### Fixed
+- **A workspace with more than 32,767 clients no longer stops the server from
+  starting.** As it starts, Core reads the agent behind every agent client of
+  a workspace in one query, with one bind parameter per client, and Postgres
+  refuses a statement with more than 32,767. Past that the read failed and
+  the pods never became ready. The ids now go as one array, as do the other
+  lists of agent ids that grow with a workspace.
+- **Deleting a client no longer scans every message.** Deleting a client
+  clears it from the messages it sent, and no index covered that lookup, so
+  each one read the whole table: about 2.5 s a client at 4.9 million
+  messages. A new index on `messages (tenant_id, sender_client_id)`, built
+  without blocking writes, serves it.
 - **The dashboard's Agents page shows your agents online once your Switch
   Cloud device is awake.** The page read the agent list once, while the
   device slept, so its agents went from "Waking up" to "Offline" and stayed
