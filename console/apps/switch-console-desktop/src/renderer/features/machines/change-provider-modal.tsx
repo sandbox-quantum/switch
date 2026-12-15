@@ -6,6 +6,7 @@ import { providerReadiness } from '@switch-console/chat-ui/model/provider-placem
 import { useHotkey } from '@tanstack/react-hotkeys';
 import { useQueryClient } from '@tanstack/react-query';
 import { useRef, useState } from 'react';
+import { machineLabel } from '@renderer/features/locations/components/add-agent-modal/server-run-locations';
 import { managedAgentLabel } from '@renderer/features/managed-agents/managed-agent-state';
 import {
   MANAGED_AGENTS_KEY,
@@ -91,7 +92,7 @@ export function ChangeProviderModal({ agent, onSuccess, onClose }: Props) {
       agentName={label}
       currentProviderId={current}
       currentProviderName={providerDisplayName(current) ?? current}
-      machineName={agent.machine?.name ?? null}
+      machineName={machine ? machineLabel(machine) : (agent.machine?.name ?? null)}
       options={options}
       optionsError={
         machinesQuery.error

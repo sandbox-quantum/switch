@@ -6,6 +6,7 @@ import { useHotkey } from '@tanstack/react-hotkeys';
 import { useQueryClient } from '@tanstack/react-query';
 import { Cloud, Laptop, Monitor, Server } from 'lucide-react';
 import { createElement, useRef, useState } from 'react';
+import { machineLabel } from '@renderer/features/locations/components/add-agent-modal/server-run-locations';
 import { managedAgentLabel } from '@renderer/features/managed-agents/managed-agent-state';
 import { useDeviceRests } from '@renderer/features/managed-agents/use-machine-rest';
 import {
@@ -54,6 +55,7 @@ export function MoveAgentModal({ agent, onSuccess, onClose }: Props) {
     enabled: !moving && confirmHotkey !== null,
   });
 
+  const currentMachine = machinesQuery.data?.find((m) => m.id === agent.machine?.id) ?? null;
   const adaptedMachines: MoveAgentMachine[] | null = machinesQuery.data
     ? machinesQuery.data
         .filter((machine) => machine.id !== agent.machine?.id && machine.state !== 'revoked')
@@ -117,7 +119,9 @@ export function MoveAgentModal({ agent, onSuccess, onClose }: Props) {
   return (
     <SharedMoveAgentModal
       agentName={label}
-      currentMachineName={agent.machine?.name ?? null}
+      currentMachineName={
+        currentMachine ? machineLabel(currentMachine) : (agent.machine?.name ?? null)
+      }
       workingDirectory={folder}
       machines={adaptedMachines}
       machinesError={
