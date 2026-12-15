@@ -167,6 +167,18 @@ async def test_what_arrived_while_away_is_relayed_oldest_first_and_marked_read(
     assert zulip.unread == set()
 
 
+async def test_a_general_chat_message_that_arrived_while_away_roots_its_own_thread(
+    zulip: FakeZulip,
+) -> None:
+    ops = zulip.add_stream("ops")
+    asked = zulip.post(PERSON, ops, "", "anyone around?")
+    adapter, heard = await _listening(zulip, listened_before())
+    await adapter.stop()
+    assert _content(heard) == ["anyone around?"]
+    assert heard.messages[0].message_ref == str(asked)
+    assert heard.messages[0].root_id is None
+
+
 async def test_catch_up_stops_at_seven_days(zulip: FakeZulip) -> None:
     ops = zulip.add_stream("ops")
     zulip.post(PERSON, ops, "deploys", "ancient", age_seconds=8 * 86400)

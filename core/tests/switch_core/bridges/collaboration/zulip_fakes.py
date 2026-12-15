@@ -571,6 +571,22 @@ class FakeZulip:
         shown["flags"] = flags
         return shown
 
+    def _fetched(
+        self, message: dict[str, Any], params: dict[str, str]
+    ) -> dict[str, Any]:
+        """A message as a fetch returns it: general chat under the name Zulip
+        shows it by, unless the fetch says it takes the empty topic
+        (`zerver/lib/message_cache.py`). Events always carry the empty topic,
+        since the register asks for that."""
+        shown = self._shown(message)
+        if (
+            shown["type"] == "stream"
+            and shown["subject"] == ""
+            and params.get("allow_empty_topic_name") != "true"
+        ):
+            shown["subject"] = "general chat"
+        return shown
+
     def _subscription(self, stream_id: int) -> dict[str, Any]:
         stream = self.streams[stream_id]
         return {
@@ -721,7 +737,10 @@ class FakeZulip:
                 if found is None:
                     return error("BAD_REQUEST", "Invalid message(s)")
                 return ok(
-                    message={**self._shown(found), "submessages": found["submessages"]}
+                    message={
+                        **self._fetched(found, params),
+                        "submessages": found["submessages"],
+                    }
                 )
             case ("PATCH", ["messages", message_id]):
                 return self._edit(int(message_id), data)
@@ -892,7 +911,7 @@ class FakeZulip:
             newer = [m for m in found if m["id"] > pivot][:after]
             picked = older + at + newer
         return ok(
-            messages=[self._shown(m) for m in picked],
+            messages=[self._fetched(m, params) for m in picked],
             found_newest=not found or (picked and picked[-1]["id"] == found[-1]["id"]),
             found_oldest=True,
             found_anchor=True,
