@@ -319,8 +319,8 @@ class UserExport:
             "email_verified_at": _iso(getattr(user, "email_verified_at", None)),
             "oidc_identities": [
                 {
-                    "issuer": o.issuer,
-                    "subject": o.subject,
+                    "issuer": o.iss,
+                    "subject": o.sub,
                     "created_at": _iso(o.created_at),
                 }
                 for o in oidc_rows

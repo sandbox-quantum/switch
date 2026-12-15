@@ -4153,9 +4153,7 @@ class MattermostAdapter(PlatformAdapter):
         except Exception as e:
             logger.exception("Failed to create token for bot %s: %s", agent_name, e)
             return
-        await self._revoke_other_switch_tokens(
-            bot_id, token_description, keep=token_id
-        )
+        await self._revoke_other_switch_tokens(bot_id, token_description, keep=token_id)
 
         self._agent_bots[agent_name] = {
             "bot_id": bot_id,

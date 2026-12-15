@@ -18,6 +18,8 @@ export function throughApp(app: SignInApp): string {
 
 export type ConnectorTone = 'muted' | 'problem' | 'good';
 
+export type ConnectorTag = { label: string; tone: ConnectorTone };
+
 /** The badge variant for a card's tone. */
 export const TONE_BADGE = {
   problem: 'destructive',
@@ -44,7 +46,9 @@ export type ConnectorCardView = {
   /** Can't be used here as things stand: listed after the usable ones in its section. */
   blocked: boolean;
   /** Its state, where the control does not already say it. */
-  badge: { label: string; tone: ConnectorTone } | null;
+  badge: ConnectorTag | null;
+  /** Small tags after the badge: a custom connector's, saying so and who can use it. */
+  tags: ConnectorTag[];
   /** Why, under the badge; null when the badge says it all. */
   detail: string | null;
   quick: ConnectorQuickAction;
@@ -75,14 +79,12 @@ export type CustomConnectorFacts = {
   can_change_audience: boolean;
 };
 
-/** "Custom" for one person's own, "Your workspace" for one shared with everyone. */
-export function customBadge(custom: Pick<CustomConnectorFacts, 'audience'>): {
-  label: string;
-  tone: ConnectorTone;
-} {
-  return custom.audience === 'workspace'
-    ? { label: 'Your workspace', tone: 'good' }
-    : { label: 'Custom', tone: 'muted' };
+/** "Custom", then who can use it: "Only you" for one person's own, "Shared" for everyone's. */
+export function customTags(custom: Pick<CustomConnectorFacts, 'audience'>): ConnectorTag[] {
+  return [
+    { label: 'Custom', tone: 'muted' },
+    { label: custom.audience === 'workspace' ? 'Shared' : 'Only you', tone: 'good' },
+  ];
 }
 
 /** How a custom connector signs in, as its page's facts say it. */
@@ -101,13 +103,13 @@ export function audienceLabel(
   custom: Pick<CustomConnectorFacts, 'audience'>,
   workspaceName: string
 ): string {
-  return custom.audience === 'workspace' ? `Everyone in ${workspaceName}` : 'Only me';
+  return custom.audience === 'workspace' ? `Everyone in ${workspaceName}` : 'Only you';
 }
 
 /**
  * A custom connector's card: its own icon, its server's host where it has no
- * description, whose it is in place of the state's badge unless that state
- * is a problem, and who added it where nothing more pressing is said.
+ * description, its tags in place of the state's badge unless that state is
+ * a problem, and who added it where nothing more pressing is said.
  */
 export function customCardView(
   card: ConnectorCardView,
@@ -117,7 +119,8 @@ export function customCardView(
     ...card,
     description: card.description || new URL(custom.url).hostname,
     iconUrl: custom.icon_data_url,
-    badge: card.badge?.tone === 'problem' ? card.badge : customBadge(custom),
+    badge: card.badge?.tone === 'problem' ? card.badge : null,
+    tags: customTags(custom),
     detail: card.detail ?? `Added by ${custom.added_by.name}`,
   };
 }
