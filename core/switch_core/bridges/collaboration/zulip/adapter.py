@@ -181,9 +181,9 @@ _CARD_IMAGE = re.compile(r"!\[([^\]]*)\]\((https://[^)\s]+)\)")
 #: Said under a room-wide post Zulip would not let the bot notify everyone
 #: with, in place of the mention.
 WILDCARD_MENTION_NOTE = (
-    "_Switch couldn't notify everyone here: Zulip lets only the roles an "
+    "*Switch couldn't notify everyone here: Zulip lets only the roles an "
     "administrator chooses mention a whole channel of more than 15 people. "
-    "An administrator can allow the bot under Organization permissions._"
+    "An administrator can allow the bot under Organization permissions.*"
 )
 _DEFAULT_MESSAGE_LIMIT = 10_000
 _DEFAULT_TOPIC_LIMIT = 60
@@ -2753,8 +2753,8 @@ class ZulipAdapter(PlatformAdapter):
         self, channel_id: str, topic: str, delivered: int, total: int
     ) -> None:
         notice = (
-            f"_Only {delivered} of {total} parts of this message could be "
-            "delivered; Zulip refused the rest._"
+            f"*Only {delivered} of {total} parts of this message could be "
+            "delivered; Zulip refused the rest.*"
         )
         try:
             await self._post_to(channel_id, topic, notice)
@@ -2818,7 +2818,7 @@ class ZulipAdapter(PlatformAdapter):
                 if refusal is exc:
                     raise
                 raise refusal from exc
-            return f"_sent {file.filename}, which Zulip would not take: {exc.msg}_"
+            return f"*sent {file.filename}, which Zulip would not take: {exc.msg}*"
         return f"[{file.filename}]({uploaded['url']})"
 
     async def mark_activity(
@@ -2939,8 +2939,8 @@ class ZulipAdapter(PlatformAdapter):
         to be answered in words."""
         notice = "\n".join(
             [
-                "_Zulip would not show the buttons of the card above as a poll, "
-                "so they can't be pressed. Reply with one instead:_",
+                "*Zulip would not show the buttons of the card above as a poll, "
+                "so they can't be pressed. Reply with one instead:*",
                 *(f"[{label}]" for label in labels),
             ]
         )

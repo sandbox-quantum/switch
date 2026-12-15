@@ -15,7 +15,7 @@ from switch_core.agent_display_name import ZERO_WIDTH_SPACE
 NEW_CONVERSATION_TOPIC = "Switch"
 #: What an edit too long for one message ends with: the post it edits was
 #: split, and an edit reaches only its first part.
-EDIT_CUT_MARKER = "\n\n_… cut to fit one Zulip message._"
+EDIT_CUT_MARKER = "\n\n*… cut to fit one Zulip message.*"
 
 # A file a person attached, as Zulip writes its link into the message.
 _UPLOAD_LINK = re.compile(r"\[([^\]]*)\]\(/user_uploads/([^)\s]+)\)")

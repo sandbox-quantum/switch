@@ -1146,7 +1146,10 @@ async def test_a_refusal_part_way_through_a_long_post_says_so_and_raises(
     finally:
         await adapter.stop()
     assert raised.value.delivered == 1
-    assert "Only 1 of 2 parts" in zulip.posted()[-1]["content"]
+    assert zulip.posted()[-1]["content"] == (
+        "*Only 1 of 2 parts of this message could be delivered; Zulip refused "
+        "the rest.*"
+    )
 
 
 async def test_a_rate_limit_longer_than_a_send_waits_is_handed_back(
@@ -1554,6 +1557,14 @@ async def test_an_edit_too_long_for_one_message_is_cut_visibly(
     assert zulip.messages[int(ref)]["content"].endswith(EDIT_CUT_MARKER)
 
 
+@pytest.mark.parametrize(
+    "notice", [WILDCARD_MENTION_NOTE, EDIT_CUT_MARKER.strip()], ids=["wildcard", "cut"]
+)
+def test_a_notice_is_in_the_italics_zulip_draws(notice: str) -> None:
+    """Zulip draws `*text*` in italics and shows `_text_` as written."""
+    assert ztext._EMPHASIS.fullmatch(notice)
+
+
 async def test_a_redraw_zulip_refuses_is_reported_and_a_throttle_handed_back(
     zulip: FakeZulip,
 ) -> None:
@@ -1707,8 +1718,8 @@ async def test_a_file_too_large_for_a_proxy_in_front_of_zulip_is_named(
         await adapter.stop()
     assert zulip.posted()[-1]["content"] == (
         "**deployer:** logs\n"
-        "_sent big.bin, which Zulip would not take: too large for the server "
-        "(HTTP 413)_"
+        "*sent big.bin, which Zulip would not take: too large for the server "
+        "(HTTP 413)*"
     )
     assert adapter._dead is None
 
@@ -1739,7 +1750,7 @@ async def test_several_files_go_out_as_one_post_under_the_caption(
     assert zulip.posted()[0]["content"] == (
         "**deployer:** the logs\n"
         "[log.txt](/user_uploads/1/ab/log.txt)\n"
-        "_sent big.bin, which Zulip would not take: File too large_\n"
+        "*sent big.bin, which Zulip would not take: File too large*\n"
         "[dot.png](/user_uploads/1/ab/dot.png)"
     )
 
@@ -1756,6 +1767,25 @@ async def test_a_file_posted_outside_any_thread_names_its_topic_after_the_file(
     finally:
         await adapter.stop()
     assert zulip.posted()[-1]["topic"] == "log.txt"
+
+
+async def test_a_file_zulip_will_not_take_names_its_topic_in_plain_words(
+    zulip: FakeZulip,
+) -> None:
+    ops = zulip.add_stream("ops")
+    adapter, _ = await _quiet(zulip)
+    zulip.fail(
+        "POST", "/api/v1/user_uploads", lambda: error("BAD_REQUEST", "File too large")
+    )
+    try:
+        await adapter.send_attachment(
+            str(ops), "deployer", "my_report.pdf", "application/pdf", b"x"
+        )
+    finally:
+        await adapter.stop()
+    assert zulip.posted()[-1]["topic"] == (
+        "sent my_report.pdf, which Zulip would not take: File too…"
+    )
 
 
 # ── Channels ─────────────────────────────────────────────────────────────────
