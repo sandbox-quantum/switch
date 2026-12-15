@@ -431,3 +431,34 @@ async def test_a_turn_started_while_the_pass_works_keeps_its_box_awake(
     assert result.stopped == first
     assert other in result.waiting
     assert (await _machine(db, other)).desired_state == "running"
+
+
+async def test_asleep_boxes_with_agents_and_awake_boxes_in_use_are_never_locked(
+    db: Db, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With an agent on an asleep box there is nothing to release, and an
+    awake box in use isn't idle: the lifecycle sweep leaves both as they are,
+    unlocked. The asleep box with no agent beside them is locked and
+    retained."""
+    kept = [(await _box(db, agent=True, **_asleep()))[0] for _ in range(3)]
+    in_use = [(await _box(db, agent=True, **_busy()))[0] for _ in range(3)]
+    empty, _ = await _box(db, **_asleep())
+    original = CloudMachineStore.locked
+    asked: list[str] = []
+
+    async def locked(
+        self: CloudMachineStore, session: AsyncSession, machine_id: str
+    ) -> CloudMachine | None:
+        asked.append(machine_id)
+        return await original(self, session, machine_id)
+
+    monkeypatch.setattr(CloudMachineStore, "locked", locked)
+    await _sweep(db)
+    assert asked == [empty]
+    assert (await _machine(db, empty)).desired_state == "retained"
+    for machine_id in kept:
+        machine = await _machine(db, machine_id)
+        assert (machine.desired_state, machine.stop_reason) == ("stopped", "idle")
+    for machine_id in in_use:
+        machine = await _machine(db, machine_id)
+        assert (machine.desired_state, machine.stop_reason) == ("running", None)
