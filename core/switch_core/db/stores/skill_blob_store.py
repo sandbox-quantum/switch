@@ -482,11 +482,11 @@ class DefaultSkillBlobStore:
 
         # Acquire rows in sorted digest order so concurrent saves sharing files
         # cannot deadlock on each other's row locks.
-        newly_inserted_s3: list[tuple[str, bytes]] = []
+        s3_to_put: list[tuple[str, bytes]] = []
         for digest in sorted(by_digest):
             raw = by_digest[digest]
             size = len(raw)
-            inserted = await self._insert_or_lock_row(
+            inserted, row_storage = await self._insert_or_lock_row(
                 session,
                 tenant_id,
                 digest,
@@ -494,10 +494,12 @@ class DefaultSkillBlobStore:
                 data=raw if storage == "db" else None,
                 size=size,
             )
-            if inserted and storage == "s3":
-                newly_inserted_s3.append((digest, raw))
+            if (inserted and storage == "s3") or (
+                row_storage == "s3" and self._object_client is not None
+            ):
+                s3_to_put.append((digest, raw))
 
-        if newly_inserted_s3:
+        if s3_to_put:
             assert self._object_client is not None
             deadline = self._deadline_for(session)
             client = self._object_client
@@ -508,7 +510,7 @@ class DefaultSkillBlobStore:
 
             try:
                 await asyncio.gather(
-                    *(_put_one(digest, raw) for digest, raw in newly_inserted_s3)
+                    *(_put_one(digest, raw) for digest, raw in s3_to_put)
                 )
             except ObjectStorageError as exc:
                 metrics().increment(SKILL_STORAGE_S3_ERRORS, {"operation": "put"})
@@ -525,11 +527,12 @@ class DefaultSkillBlobStore:
         storage: Literal["db", "s3"],
         data: bytes | None,
         size: int,
-    ) -> bool:
+    ) -> tuple[bool, str]:
         """Insert a new ``skill_blobs`` row or lock the existing row ``FOR KEY SHARE``.
 
-        Returns True if this transaction inserted the row, False if an existing row
-        was locked instead.
+        Returns ``(inserted, row_storage)`` where ``row_storage`` is the row's
+        ``storage`` column (either the newly inserted value or the value read
+        under ``FOR KEY SHARE``).
         """
         insert_stmt = (
             pg_insert(SkillBlob)
@@ -556,10 +559,10 @@ class DefaultSkillBlobStore:
         for _ in range(_MAX_PUT_CONFLICT_ROUNDS):
             inserted = (await session.execute(insert_stmt)).scalar_one_or_none()
             if inserted is not None:
-                return True
+                return True, storage
             locked = (await session.execute(lock_stmt)).scalar_one_or_none()
             if locked is not None:
-                return False
+                return False, str(locked)
         raise SkillBlobConflictError(
             "This skill is being updated by another request. Try again."
         )

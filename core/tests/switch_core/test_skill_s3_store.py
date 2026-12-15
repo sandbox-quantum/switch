@@ -786,3 +786,53 @@ def test_s3_off_does_not_import_boto3() -> None:
         check=False,
     )
     assert proc.returncode == 0, f"stdout={proc.stdout}\nstderr={proc.stderr}"
+
+
+async def test_resave_repairs_missing_s3_object_even_with_warm_cache(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """Re-saving identical bytes repairs a missing S3 object even when the
+    in-process cache is warm (no cache shortcut and no HEAD)."""
+    mem = InMemoryObjectClient()
+    store = DefaultSkillBlobStore(
+        write_mode="s3",
+        object_client=mem,
+        key_prefix="repair",
+        cache_max_bytes=1024 * 1024,
+    )
+    tid = require_tenant_id()
+    payload = b"# Repairable\nExact bytes to restore in S3.\n"
+
+    # 1) Save and commit.
+    async with session_factory() as session:
+        digest, _ = await store.put_blob(session, payload)
+        await session.commit()
+
+    key = build_skill_object_key("repair", tid, digest)
+    assert key in mem.objects
+
+    # 2) Warm the in-process cache via get_blob.
+    async with session_factory() as session:
+        assert await store.get_blob(session, digest) == payload
+
+    # 3) Remove the object from S3 while the cache is still warm.
+    mem.objects.pop(key)
+    assert key not in mem.objects
+
+    # 4) Re-save the same bytes and commit: must re-PUT to S3 despite warm cache.
+    async with session_factory() as session:
+        digest2, _ = await store.put_blob(session, payload)
+        await session.commit()
+    assert digest2 == digest
+    assert key in mem.objects
+    assert mem.objects[key][0] == payload
+
+    # 5) Verify a fresh cold-cache store reads the restored bytes from S3.
+    cold_store = DefaultSkillBlobStore(
+        write_mode="s3",
+        object_client=mem,
+        key_prefix="repair",
+        cache_max_bytes=0,
+    )
+    async with session_factory() as session:
+        assert await cold_store.get_blob(session, digest) == payload
