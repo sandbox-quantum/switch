@@ -12,19 +12,27 @@ bridge is catching up after its queue was dropped. Zulip drops the queue,
 fails a call (a bad gateway, a rate limit, a dropped connection, or a refusal
 it won't repeat) at the queue, at catch-up, at a topic lookup, at a channel
 lookup or at a read mark, and the bridge is handed over as a deploy replaces
-the process holding it. The queue's position is saved at most every
-`POSITION_SAVE_SECONDS`, as in production it is not saved after every event.
+the process holding it. Some hand-overs come at a moment a run of single
+steps seldom finds: right after a relay failed and the holder saved its
+position past the message, before it reads it again; while the holder
+catches up after Zulip dropped its queue; and while a message the holder
+relayed is being marked read, where the holder is either shut down or stalls
+past its lease and is taken over while it still runs. The queue's position
+is saved at most every `POSITION_SAVE_SECONDS`, as in production it is not
+saved after every event.
 
 What is checked, once everything has had time to arrive:
 
 - Each message is in the room once, including the one written an hour before
   the first start; a poison message never, nor the one written two days
   before it.
-- The bot's unread drains to poison messages: everything else was relayed or
-  marked read, so a later catch-up won't read it again, and a poison message
-  is given up on and marked read after a few tries.
+- The bot's unread drains: everything was relayed or marked read, so a later
+  catch-up won't read it again, and a poison message is given up on and
+  marked read after a few tries.
 - Nothing waits forever: every check is bounded by `TIMEOUT`.
-- Only the process holding the bridge polls Zulip's queue.
+- Only the process holding the bridge polls Zulip's queue, as the bridge's
+  lease row in Postgres names it at each poll, whatever the adapter or its
+  process believes.
 """
 
 from __future__ import annotations
@@ -32,6 +40,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import time
 import uuid
 from collections import Counter
 from collections.abc import Callable
@@ -41,9 +50,10 @@ from typing import Any, ClassVar
 import httpx
 import hypothesis.strategies as st
 from hypothesis.stateful import RuleBasedStateMachine, precondition, rule
-from sqlalchemy import select
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
+from switch_core.bridges.collaboration.lifecycle_service import BRIDGE_CONNECTIONS
 from switch_core.bridges.collaboration.zulip.adapter import (
     ZulipAdapter,
     ZulipConnectionConfig,
@@ -54,9 +64,12 @@ from switch_core.db.models import (
     Client,
     CollaborationBridge,
     Message,
+    OwnershipLease,
     Room,
+    SwitchCoreProcess,
 )
 from switch_core.db.stores.room_store import RoomStore
+from switch_core.process_lease import LEASE_TTL
 from switch_core.tenant_context import tenant_scope
 from tests.conftest import empty_the_database
 from tests.switch_core.bridges.collaboration.bridge_processes import (
@@ -68,6 +81,7 @@ from tests.switch_core.bridges.collaboration.zulip_fakes import (
     CONFIG,
     FakeZulip,
     error,
+    form,
     html,
     rate_limited,
 )
@@ -75,11 +89,15 @@ from tests.switch_core.bridges.collaboration.zulip_fakes import (
 ZULIP = "zulip"
 PERSON = 9
 POISON_TOPIC = "poison"
+UNREAD = {"operator": "is", "operand": "unread"}
 # How long the room is watched for a second copy of a message, once the
 # first is there.
 QUIET_SECONDS = 0.2
 MAX_HANDOVERS = 2
 POSITION_SAVE_SECONDS = 0.3
+# How long a holder waits to read a failed message again while a step hands
+# the bridge over before it does: longer than any run.
+REWALK_HELD_OFF_SECONDS = 3600.0
 
 # Where a call can fail, as (method, path, which requests).
 PLACES: dict[str, tuple[str, str, Callable[[httpx.Request], bool]]] = {
@@ -118,6 +136,10 @@ SHOULD_REACH = (
     "a message while the bridge caught up",
     "Zulip dropped the queue",
     "handed the bridge over",
+    "handed over before a failed relay was read again",
+    "handed over while catching up",
+    "handed over while marking read",
+    "a holder stalled past its lease, taken over while it ran",
     *(f"{how} at {where}" for where in PLACES for how in FAILURES),
 )
 
@@ -129,6 +151,30 @@ class World:
     # Written too long before the bridge first started to be relayed.
     too_old: list[str] = field(default_factory=list)
     topics: int = 0
+
+
+@dataclass
+class Gate:
+    """A call to Zulip held until a step lets it go: `reached` once the call
+    is held, answered once `released` is set, and `passed` once answered."""
+
+    reached: asyncio.Event = field(default_factory=asyncio.Event)
+    released: asyncio.Event = field(default_factory=asyncio.Event)
+    passed: asyncio.Event = field(default_factory=asyncio.Event)
+
+    async def hold(self) -> None:
+        self.reached.set()
+        await self.released.wait()
+
+
+def _looks_up(topic: str) -> Callable[[httpx.Request], bool]:
+    """Whether a request is the lookup of `topic`'s first message."""
+
+    def which(request: httpx.Request) -> bool:
+        narrow = json.loads(request.url.params.get("narrow", "[]"))
+        return {"operator": "topic", "operand": topic} in narrow
+
+    return which
 
 
 async def add_zulip_bridge(
@@ -184,9 +230,15 @@ class ZulipHeardOnce(RuleBasedStateMachine):
         self.zulip.add_user(PERSON, "Test Person")
         self.stream = self.zulip.add_stream("ops", members=(PERSON,))
         self.zulip.on("GET", "/api/v1/messages", self._poison_topics)
+        self.zulip.on("POST", "/api/v1/messages/flags", self._read_marks)
+        # Where a step holds the holder's next catch-up page, or its next read
+        # mark of one message (by id), until it lets go.
+        self.catching_up: Gate | None = None
+        self.marking: tuple[int, Gate] | None = None
         self._unpatch = self.zulip.patch()
         self._tuned = self._tune()
-        # Whether each poll of the queue came from a process holding the bridge.
+        # Whether each poll of the queue came from the process the bridge's
+        # lease names.
         self.polls: list[bool] = []
         self._call_before = ZulipAdapter._call
         machine = self
@@ -195,11 +247,14 @@ class ZulipHeardOnce(RuleBasedStateMachine):
             adapter: ZulipAdapter, method: str, path: str, **kwargs: Any
         ) -> dict[str, Any]:
             if method == "GET" and path == "/api/v1/events":
-                machine.polls.append(adapter.still_holds())
+                machine.polls.append(await machine._polled_by_holder(adapter))
             return await machine._call_before(adapter, method, path, **kwargs)
 
         ZulipAdapter._call = recording  # type: ignore[method-assign,assignment]
         self.processes: list[Process] = []
+        # Processes that stalled past their lease: no longer counted, and
+        # stopped only as the machine tears down.
+        self.stalled: list[Process] = []
         self.world = World()
         self.handovers = 0
         # A failure is planted only once the last one is settled, so stacked
@@ -232,7 +287,42 @@ class ZulipHeardOnce(RuleBasedStateMachine):
         narrow = json.loads(request.url.params.get("narrow", "[]"))
         if {"operator": "topic", "operand": POISON_TOPIC} in narrow:
             return error("BAD_REQUEST", "This topic breaks the bridge")
+        if self.catching_up is not None and UNREAD in narrow:
+            await self.catching_up.hold()
         return await self.zulip._route(request)
+
+    async def _read_marks(self, request: httpx.Request) -> httpx.Response:
+        if self.marking is None:
+            return await self.zulip._route(request)
+        message_id, gate = self.marking
+        if message_id not in json.loads(form(request)["messages"]):
+            return await self.zulip._route(request)
+        await gate.hold()
+        answer = await self.zulip._route(request)
+        gate.passed.set()
+        return answer
+
+    async def _polled_by_holder(self, adapter: ZulipAdapter) -> bool:
+        """Whether `adapter` is the running adapter of the process the
+        bridge's lease row names now: what Postgres says, not what the
+        adapter's hold check or its process's ownership believes."""
+        process = next(
+            (
+                p
+                for p in [*self.processes, *self.stalled]
+                if (running := p.bridges.get(self.bridge_id)) is not None
+                and running.adapter is adapter
+            ),
+            None,
+        )
+        async with self.session_factory() as session:
+            holder = await session.scalar(
+                select(OwnershipLease.process_id).where(
+                    OwnershipLease.kind == BRIDGE_CONNECTIONS,
+                    OwnershipLease.key == self.bridge_id,
+                )
+            )
+        return process is not None and holder == process.lease.process_id
 
     def run(self, coroutine: Any) -> Any:
         return self.loop.run_until_complete(coroutine)
@@ -295,7 +385,7 @@ class ZulipHeardOnce(RuleBasedStateMachine):
             self._scope.__exit__(None, None, None)
 
     async def _stop(self) -> None:
-        for process in self.processes:
+        for process in [*self.processes, *self.stalled]:
             with contextlib.suppress(Exception):
                 await process.stop()
         await self.engine.dispose()
@@ -321,6 +411,56 @@ class ZulipHeardOnce(RuleBasedStateMachine):
                 )
             ).all()
         return Counter(body for body in bodies if body is not None)
+
+    async def _stored_position(self) -> tuple[str, int] | None:
+        """The queue and event the bridge's state in Postgres resumes from."""
+        async with self.session_factory() as session:
+            state = await session.scalar(
+                select(CollaborationBridge.adapter_state).where(
+                    CollaborationBridge.id == self.bridge_id
+                )
+            )
+        if not state or "queue_id" not in state:
+            return None
+        return str(state["queue_id"]), int(state["last_event_id"])
+
+    async def _stop_holders(self) -> None:
+        """The process holding the bridge shuts down, as a deploy replaces
+        it."""
+        holders = [p for p in self.processes if p.bridges.holds(self.bridge_id)]
+        for holder in holders:
+            await holder.stop()
+            self.processes.remove(holder)
+
+    async def _stall_holder(self) -> Process:
+        """The process holding the bridge stalls past its lease, a long pause
+        say: it stops renewing, its own clock passes half the lease, so it
+        surely holds nothing any more though its work runs on until a
+        balance stops it, and the database's clock passes the whole lease,
+        so another process may take its work over."""
+        [holder] = [p for p in self.processes if p.bridges.holds(self.bridge_id)]
+        renewing = holder.lease._renewing
+        assert renewing is not None
+        renewing.cancel()
+        await asyncio.wait({renewing})
+        ahead = LEASE_TTL.total_seconds()
+        holder.lease.monotonic = lambda: time.monotonic() + ahead
+        async with self.session_factory() as session:
+            await session.execute(
+                update(SwitchCoreProcess)
+                .where(SwitchCoreProcess.id == holder.lease.process_id)
+                .values(beat_at=func.now() - 2 * LEASE_TTL)
+            )
+            await session.commit()
+        self.processes.remove(holder)
+        self.stalled.append(holder)
+        return holder
+
+    async def _start_another(self) -> None:
+        """A new process starts beside the others, and the bridge settles on
+        one of them."""
+        await self._start_process()
+        await self._balance()
 
     def _text(self) -> str:
         return f"from zulip {len(self.world.said) + len(self.world.poison) + 1}"
@@ -383,16 +523,146 @@ class ZulipHeardOnce(RuleBasedStateMachine):
         it, and a new process starts beside the other."""
 
         async def go() -> None:
-            holders = [p for p in self.processes if p.bridges.holds(self.bridge_id)]
-            for holder in holders:
-                await holder.stop()
-                self.processes.remove(holder)
-            await self._start_process()
-            await self._balance()
+            await self._stop_holders()
+            await self._start_another()
 
         self.run(go())
         self.handovers += 1
         COVERAGE["handed the bridge over"] += 1
+
+    @precondition(
+        lambda self: self.handovers < MAX_HANDOVERS and not self.failure_planted
+    )
+    @rule()
+    def hand_over_before_a_rewalk(self) -> None:
+        """Someone writes in a new topic, and the holder fails to relay it for
+        a reason Zulip won't repeat. It saves its position past the message,
+        leaving it unread to read again later, and is shut down before it
+        does: the next holder relays it."""
+        self.world.topics += 1
+        topic = f"topic {self.world.topics}"
+        text = self._text()
+
+        async def saved_past(events: dict[str, int]) -> bool:
+            stored = await self._stored_position()
+            if stored is None:
+                return False
+            queue_id, last_event_id = stored
+            queue = self.zulip.queues.get(queue_id)
+            if queue is None or not queue.alive:
+                return False
+            # A queue registered after the message never had it.
+            return queue_id not in events or last_event_id >= events[queue_id]
+
+        async def go() -> None:
+            relay_retry_seconds = ZulipAdapter.relay_retry_seconds
+            ZulipAdapter.relay_retry_seconds = REWALK_HELD_OFF_SECONDS
+            try:
+                self.zulip.fail(
+                    "GET",
+                    "/api/v1/messages",
+                    FAILURES["a refusal"],
+                    when=_looks_up(topic),
+                )
+                refusal = self.zulip.failures[-1]
+                self.zulip.post(PERSON, self.stream, topic, text)
+                self.world.said.append(text)
+                events = {
+                    queue_id: queue.next_id - 1
+                    for queue_id, queue in self.zulip.queues.items()
+                    if queue.alive
+                }
+                await self._until(
+                    lambda: refusal not in self.zulip.failures,
+                    "the holder to fail to relay the message",
+                )
+                async with asyncio.timeout(TIMEOUT):
+                    while not await saved_past(events):
+                        await asyncio.sleep(0.01)
+            except TimeoutError:
+                raise AssertionError(
+                    f"waited {TIMEOUT}s for the holder to save its position "
+                    "past a message whose relay failed"
+                ) from None
+            finally:
+                ZulipAdapter.relay_retry_seconds = relay_retry_seconds
+            await self._stop_holders()
+            await self._start_another()
+
+        self.run(go())
+        self.handovers += 1
+        self.failure_planted = True
+        COVERAGE["handed over before a failed relay was read again"] += 1
+
+    @precondition(lambda self: self.handovers < MAX_HANDOVERS)
+    @rule()
+    def hand_over_while_catching_up(self) -> None:
+        """Zulip drops the queue, someone writes, and the holder is shut down
+        while it reads what it missed: the next holder catches up on it."""
+        text = self._text()
+
+        async def go() -> None:
+            gate = Gate()
+            self.catching_up = gate
+            try:
+                self.zulip.expire_queues()
+                self.zulip.post(PERSON, self.stream, "", text)
+                self.world.said.append(text)
+                await self._until(gate.reached.is_set, "the holder to catch up")
+                await self._stop_holders()
+            finally:
+                self.catching_up = None
+                gate.released.set()
+            await self._start_another()
+
+        self.run(go())
+        self.handovers += 1
+        COVERAGE["handed over while catching up"] += 1
+        COVERAGE["Zulip dropped the queue"] += 1
+
+    @precondition(lambda self: self.handovers < MAX_HANDOVERS)
+    @rule(stalled=st.booleans())
+    def hand_over_while_marking_read(self, stalled: bool) -> None:
+        """Someone writes, and the holder has relayed it into the room but
+        not yet marked it read when it is shut down, or when it stalls past
+        its lease and is taken over while it still runs, in which case its
+        read mark goes through beside the new holder."""
+        text = self._text()
+
+        async def go() -> None:
+            gate = Gate()
+            message = self.zulip.post(PERSON, self.stream, "", text)
+            self.marking = (message, gate)
+            self.world.said.append(text)
+            stalled_holder: Process | None = None
+            try:
+                await self._until(
+                    gate.reached.is_set, "the holder to mark the message read"
+                )
+                if stalled:
+                    stalled_holder = await self._stall_holder()
+                    await self._start_another()
+                else:
+                    await self._stop_holders()
+            finally:
+                self.marking = None
+                gate.released.set()
+            if stalled_holder is None:
+                await self._start_another()
+                return
+            await self._until(
+                gate.passed.is_set, "the stalled holder's read mark to go through"
+            )
+            # It runs on beside the new holder until its next balance stops
+            # its work, as its timer would.
+            await asyncio.sleep(QUIET_SECONDS)
+            await stalled_holder.ownership.balance()
+
+        self.run(go())
+        self.handovers += 1
+        COVERAGE["handed over while marking read"] += 1
+        if stalled:
+            COVERAGE["a holder stalled past its lease, taken over while it ran"] += 1
 
     @rule()
     def settle(self) -> None:
@@ -420,9 +690,9 @@ class ZulipHeardOnce(RuleBasedStateMachine):
                 f"missing {missing}, unread on Zulip {sorted(self.zulip.unread)}"
             ) from None
         await self._until(
-            lambda: self.zulip.unread <= set(self.world.poison),
-            f"the bot's unread to drain to the poison messages "
-            f"{self.world.poison}, not {sorted(self.zulip.unread)}",
+            lambda: not self.zulip.unread,
+            f"the bot's unread to drain, poison messages {self.world.poison} "
+            f"given up on; unread is {sorted(self.zulip.unread)}",
         )
         await asyncio.sleep(QUIET_SECONDS)
         bodies = await self._room_bodies()
@@ -435,12 +705,12 @@ class ZulipHeardOnce(RuleBasedStateMachine):
         assert not set(self.world.too_old) & set(bodies), (
             "a message from days before the bridge first started reached the room"
         )
-        assert self.zulip.unread <= set(self.world.poison), (
-            f"unread on Zulip is {sorted(self.zulip.unread)}, "
-            f"more than the poison messages {self.world.poison}"
+        assert not self.zulip.unread, (
+            f"unread on Zulip is {sorted(self.zulip.unread)}, poison messages "
+            f"{self.world.poison} included"
         )
         assert all(self.polls), (
-            "a process polled Zulip's queue without holding the bridge"
+            "a process polled Zulip's queue while the bridge's lease named another"
         )
 
 
