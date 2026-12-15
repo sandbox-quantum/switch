@@ -65,6 +65,7 @@ it('moves rooms one at a time, so a refused move puts back only what it replaced
     redactions: new Redactions(),
     openSecret: null,
     secretLeases: new SecretLeases(),
+    recheckSecrets: async () => {},
   });
   let refuseFirst!: () => void;
   calls.connect.mockImplementation((sessionId: string) =>
@@ -107,6 +108,7 @@ it('scrubs every service token handed out from what it sends to Switch', async (
     redactions,
     openSecret: null,
     secretLeases: new SecretLeases(),
+    recheckSecrets: async () => {},
   });
   calls.connect.mockResolvedValue({ content: [{ type: 'text', text: 'posted' }] });
   await answer(await caller(base, 'session'), {
@@ -118,6 +120,31 @@ it('scrubs every service token handed out from what it sends to Switch', async (
     body: 'my token is [REDACTED]',
     mentions: ['[REDACTED]'],
   });
+});
+
+it('checks the agent’s secret grants before it lists them, so one just granted is in the session’s folder', async () => {
+  const base = await mkdtemp(join(tmpdir(), 'watcher-tools-'));
+  roots.push(base);
+  const order: string[] = [];
+  const answer = sessionToolAnswerer({
+    identity: { agentId: 'agent', endpoint: 'https://switch.test', token: 't' },
+    connectionId: 'connection',
+    placements: await SessionPlacements.open(base, () => []),
+    publish: async () => {},
+    placementsNameCallRooms: () => false,
+    redactions: new Redactions(),
+    openSecret: null,
+    secretLeases: new SecretLeases(),
+    recheckSecrets: async () => void order.push('recheck'),
+  });
+  calls.connect.mockImplementation(async (_: string, name: string) => {
+    order.push(name);
+    return { content: [{ type: 'text', text: 'ok' }] };
+  });
+  const session = await caller(base, 'session');
+  await answer(session, { type: 'tool', name: 'list_my_secrets', arguments: {} });
+  await answer(session, { type: 'tool', name: 'post_message', arguments: { body: 'hi' } });
+  expect(order).toEqual(['recheck', 'list_my_secrets', 'post_message']);
 });
 
 it('scrubs a delivered secret from messages, cards and captions it sends to Switch', async () => {
@@ -171,6 +198,7 @@ it('scrubs a delivered secret from messages, cards and captions it sends to Swit
         { controllerId: 'controller-1' }
       ),
       secretLeases: new SecretLeases(),
+      recheckSecrets: async () => {},
     });
     const session = await caller(base, 'session');
     expect(await answer(session, { type: 'agent-secrets' })).toMatchObject({
@@ -254,6 +282,7 @@ it('scrubs a delivered secret from every outgoing tool call, through the product
         { controllerId: 'controller-1' }
       ),
       secretLeases: new SecretLeases(),
+      recheckSecrets: async () => {},
     });
     const session = await caller(base, 'session');
     // The real parent and host ends, joined by an in-memory stand-in for the IPC pipe.
@@ -354,6 +383,7 @@ it('answers a service token ask from Switch, as the agent, and scrubs the token 
       redactions,
       openSecret: null,
       secretLeases: new SecretLeases(),
+      recheckSecrets: async () => {},
     });
     const answered = await answer(await caller(base, 'session'), {
       type: 'service-token',
@@ -430,6 +460,7 @@ it('posts a session’s room reply only into the room it still attends', async (
     redactions: new Redactions(),
     openSecret: null,
     secretLeases: new SecretLeases(),
+    recheckSecrets: async () => {},
   });
   calls.connect.mockResolvedValue({ content: [{ type: 'text', text: '{"event_id":"e"}' }] });
   const session = await caller(base, 'session');
@@ -469,6 +500,7 @@ it('reads the instructions of the room a session attends, without moving it', as
     redactions: new Redactions(),
     openSecret: null,
     secretLeases: new SecretLeases(),
+    recheckSecrets: async () => {},
   });
   const session = await caller(base, 'session');
   await placements.place('session', 'room');
@@ -524,6 +556,7 @@ describe('a move behind an agent controller, whose relay names each call’s roo
       redactions: new Redactions(),
       openSecret: null,
       secretLeases: new SecretLeases(),
+      recheckSecrets: async () => {},
     });
     calls.connect.mockResolvedValue({
       content: [{ type: 'text', text: 'connected' }],
@@ -610,6 +643,7 @@ it('keeps a move Switch recorded itself when the stream does not take the placem
     redactions: new Redactions(),
     openSecret: null,
     secretLeases: new SecretLeases(),
+    recheckSecrets: async () => {},
   });
   calls.connect.mockResolvedValue({ content: [{ type: 'text', text: 'connected' }] });
   const result = (await answer(await caller(base, 'session'), {
@@ -636,6 +670,7 @@ describe('the tool list', () => {
       redactions: new Redactions(),
       openSecret: null,
       secretLeases: new SecretLeases(),
+      recheckSecrets: async () => {},
     });
     return { answer, who: await caller(base, 'session') };
   }

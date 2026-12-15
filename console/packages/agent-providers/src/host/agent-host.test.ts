@@ -2241,6 +2241,114 @@ it.each([0, 1])(
   }
 );
 
+it('hands a running session a secret given after it started, records it, and stops the session when it is revoked', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'shared-watch-secret-live-'));
+  roots.push(root);
+  paths.root = root;
+  const config = await spawning(root);
+  const session = await existing(root, config);
+  await assignTo(root, config, 1, 'room', session.sessionId);
+  const scope: SecretScope = {
+    controllerId: 'controller-1',
+    agentId: config.session.agentId,
+    secretId: 'secret-1',
+    name: 'EXAMPLE_LIVE_KEY',
+    expiresAt: null,
+    delivery: 'env',
+  };
+  const granted = {
+    grant_id: 'grant-1',
+    revision: 1,
+    scope,
+    sealed: sealAgentSecret({
+      publicKey: generateSealingKeyPair().publicKey,
+      scope,
+      value: 'example-live-value',
+    }),
+  };
+  const switchGrants = { now: [] as unknown[] };
+  const recorded: unknown[] = [];
+  vi.stubGlobal(
+    'fetch',
+    vi.fn<typeof fetch>(async (url, init) => {
+      if (String(url).endsWith('/secret-grants'))
+        return Response.json({ grants: switchGrants.now });
+      if (String(url).endsWith('/secret-deliveries')) recorded.push(JSON.parse(String(init?.body)));
+      return Response.json({ recorded: 1 });
+    })
+  );
+  vi.spyOn(console, 'warn').mockImplementation(() => {});
+  const hosts = sessionHosts();
+  const stop = vi.fn(async (sessionRoot: string) => {
+    hosts.exit(sessionRoot);
+  });
+  hosts.supervision.stop = stop;
+  await hosts.start(session.sessionRoot);
+  hosts.busy(session.sessionRoot, false);
+  const openStream: OpenAgentStream = Object.assign(
+    (deps: AgentStreamDeps) => openSwitchStream(deps),
+    { openSecret: Object.assign(() => 'example-live-value', { controllerId: 'controller-1' }) }
+  );
+  const abort = new AbortController();
+  const run = runAgentHost(
+    root,
+    config,
+    abort.signal,
+    hosts.supervision,
+    new WatcherControl(),
+    openStream
+  );
+  try {
+    await eventually(() => streams.length === 1);
+    const answer = await hosts.ask(
+      session.sessionRoot,
+      { agentId: config.session.agentId, sessionId: session.sessionId },
+      { type: 'agent-secrets' }
+    );
+    expect(answer).toMatchObject({
+      ok: true,
+      value: { controllerId: 'controller-1', secrets: [] },
+    });
+    switchGrants.now = [granted];
+    const handed = () =>
+      hosts.to(session.sessionRoot).filter((request) => request?.type === 'agent-secret');
+    await eventually(() => handed().length === 1);
+    expect(handed()[0]).toEqual({
+      type: 'agent-secret',
+      secret: { grantId: 'grant-1', scope, value: 'example-live-value' },
+    });
+    expect(recorded).toEqual([
+      { session_id: session.sessionId, deliveries: [{ grant_id: 'grant-1', revision: 1 }] },
+    ]);
+    expect(hosts.links.redactions.text('example-live-value')).toBe('[REDACTED]');
+    // Offered once: later checks hand it nothing more.
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(handed()).toHaveLength(1);
+    await createSessionSecretsDir('controller-1', session.sessionId);
+    switchGrants.now = [];
+    await eventually(() => stop.mock.calls.length === 1);
+    expect(hosts.to(session.sessionRoot).filter((request) => request?.type === 'notice')).toEqual([
+      {
+        type: 'notice',
+        message: expect.stringMatching(
+          /holds the secret EXAMPLE_LIVE_KEY and its owner revoked it/
+        ),
+      },
+    ]);
+    await eventually(async () => {
+      try {
+        await stat(sessionSecretsDir('controller-1', session.sessionId));
+        return false;
+      } catch {
+        return true;
+      }
+    });
+  } finally {
+    abort.abort();
+    await run;
+  }
+});
+
 it('restarts a session for its agent’s granted services once, even if it comes back without them', async () => {
   const root = await mkdtemp(join(tmpdir(), 'shared-watch-regranted-once-'));
   roots.push(root);

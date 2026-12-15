@@ -12,7 +12,12 @@ import type { SwitchIdentity } from '@sandboxaq/switch-agent-runtime/hosted';
 import { z } from 'zod';
 import { isProcessAlive } from '../process-alive';
 import { secretInstantNow } from '../sealed-secret';
-import { readSecretGrants, SecretLeases, type SecretOpener } from './agent-secrets';
+import {
+  deliverLiveSecrets,
+  readSecretGrants,
+  SecretLeases,
+  type SecretOpener,
+} from './agent-secrets';
 import type { AdmitKind, BoxValve, LetGoReason } from './box/box-valve';
 import type { HostValve, ValveChannel } from './box/box-valve-client';
 import type { ParkCandidate } from './box/memory-pressure';
@@ -30,6 +35,7 @@ import {
 } from './launch';
 import { releaseOwner, replaceOwner, withOwnershipLockOutlasting } from './ownership-lock';
 import { SessionPlacements } from './placements';
+import { tokenForms } from './redaction';
 import { RESET_FAILED_LINE, SESSION_READY_MS } from './room-control-followup';
 import { roomInputId } from './room-inbox';
 import { type GiveUpReason, RESET_WHILE_WAITING_MESSAGE, type RoomWaitList } from './room-wait';
@@ -1543,6 +1549,68 @@ export async function runAgentHost(
     const secretLeases = new SecretLeases();
     /** The controller whose folder this agent's sessions keep secret files in; null where none can be opened. */
     const secretsController = openStream.openSecret?.controllerId ?? null;
+    /**
+     * Stops the host of a session holding a secret it may no longer use,
+     * after showing it why, and removes its secret files. Only the host: its
+     * conversation is not ended, and its next start (the room's next message,
+     * say) is delivered the agent's secrets as they are then.
+     */
+    const stopForSecrets = async (sessionId: string, notices: string[]) => {
+      const sessionRoot = sharedSessionRoot(sessionId);
+      if (notices.length === 0)
+        console.warn(
+          `Stopping session ${sessionId} again: it still holds a secret it may no longer use.`
+        );
+      for (const message of notices) {
+        console.warn(`Session ${sessionId}: ${message}`);
+        await links
+          .request(sessionRoot, { type: 'notice', message }, 5_000)
+          .catch((error: unknown) =>
+            console.warn(
+              `Could not show session ${sessionId} why it is stopped: ${error instanceof Error ? error.message : String(error)}`
+            )
+          );
+      }
+      await supervision.stop(sessionRoot);
+      if (secretsController !== null) await removeSessionSecrets(secretsController, sessionId);
+    };
+    const recheckSecretsNow = async () => {
+      const ended = await secretLeases.recheck({
+        live: (sessionId) => links.live().includes(sharedSessionRoot(sessionId)),
+        read: () => readSecretGrants(identity),
+        now: secretInstantNow,
+        deliver: async (offer) => {
+          if (!openStream.openSecret) return [];
+          return deliverLiveSecrets(offer, {
+            endpoint: identity,
+            openSecret: openStream.openSecret,
+            redact: (value) => {
+              links.redactions.add(value);
+              links.shareForms(agentId, tokenForms(value));
+            },
+            send: (request) => links.request(sharedSessionRoot(offer.sessionId), request, 10_000),
+            fetch,
+          });
+        },
+      });
+      for (const [sessionId, notices] of ended) {
+        try {
+          await stopForSecrets(sessionId, notices);
+        } catch (error) {
+          console.error(
+            `Could not stop session ${sessionId}, which holds a secret it may no longer use: ${error instanceof Error ? error.message : String(error)}`
+          );
+        }
+      }
+    };
+    /** One check at a time; one asked for while another runs follows it, so it reads grants given since. */
+    let secretsChecks = Promise.resolve();
+    const recheckSecrets = (): Promise<void> =>
+      (secretsChecks = secretsChecks.then(recheckSecretsNow).catch((error: unknown) => {
+        console.error(
+          `Could not check agent ${agentId}'s secrets: ${error instanceof Error ? error.message : String(error)}`
+        );
+      }));
     // Before any session is started below: a host asks for its tools as soon
     // as its provider comes up.
     unbind.push(
@@ -1573,6 +1641,7 @@ export async function runAgentHost(
           redactions: links.redactions,
           openSecret: openStream.openSecret ?? null,
           secretLeases,
+          recheckSecrets,
         })
       )
     );
@@ -3131,47 +3200,6 @@ export async function runAgentHost(
         assignments.sessions().map((config) => sharedSessionRoot(config.session.sessionId))
       );
       return links.live().some((sessionRoot) => ours.has(sessionRoot));
-    };
-    /**
-     * Stops the host of a session holding a secret it may no longer use,
-     * after showing it why, and removes its secret files. Only the host: its
-     * conversation is not ended, and its next start (the room's next message,
-     * say) is delivered the agent's secrets as they are then.
-     */
-    const stopForSecrets = async (sessionId: string, notices: string[]) => {
-      const sessionRoot = sharedSessionRoot(sessionId);
-      if (notices.length === 0)
-        console.warn(
-          `Stopping session ${sessionId} again: it still holds a secret it may no longer use.`
-        );
-      for (const message of notices) {
-        console.warn(`Session ${sessionId}: ${message}`);
-        await links
-          .request(sessionRoot, { type: 'notice', message }, 5_000)
-          .catch((error: unknown) =>
-            console.warn(
-              `Could not show session ${sessionId} why it is stopped: ${error instanceof Error ? error.message : String(error)}`
-            )
-          );
-      }
-      await supervision.stop(sessionRoot);
-      if (secretsController !== null) await removeSessionSecrets(secretsController, sessionId);
-    };
-    const recheckSecrets = async () => {
-      const ended = await secretLeases.recheck({
-        live: (sessionId) => links.live().includes(sharedSessionRoot(sessionId)),
-        read: () => readSecretGrants(identity),
-        now: secretInstantNow,
-      });
-      for (const [sessionId, notices] of ended) {
-        try {
-          await stopForSecrets(sessionId, notices);
-        } catch (error) {
-          console.error(
-            `Could not stop session ${sessionId}, which holds a secret it may no longer use: ${error instanceof Error ? error.message : String(error)}`
-          );
-        }
-      }
     };
     let checkingGrants = false;
     grantsCheck = setInterval(() => {

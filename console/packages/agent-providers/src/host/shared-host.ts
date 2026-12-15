@@ -7,7 +7,7 @@ import type { Command, CommandStatus, Session, Snapshot } from '@switch-console/
 import { z } from 'zod';
 import type { ProviderAdapter, ProviderSessionStartInput } from '../adapter';
 import { ActivityReporter, type Report } from './activity-reporter';
-import { readSecretGrants, receiveSessionSecrets } from './agent-secrets';
+import { liveSecretNotice, readSecretGrants, receiveSessionSecrets } from './agent-secrets';
 import { readStagedAttachment, stageAttachment, MAX_ATTACHMENT_BYTES } from './attachments';
 import { cliToolsBase, pinnedBinary } from './cli-binaries';
 import { HostWaker } from './handoff';
@@ -50,7 +50,7 @@ import {
 } from './session-channel';
 import { HostedSession, type SessionHostBox } from './session-host';
 import { startSessionMcp } from './session-mcp';
-import { removeSessionSecretsAt } from './session-secret-files';
+import { removeSessionSecretsAt, writeSessionSecretFile } from './session-secret-files';
 import { owedSessionStart, settleSessionStart, type OwedSessionStart } from './session-start';
 import {
   needsGitHubHelpers,
@@ -124,6 +124,8 @@ export type SharedHostOptions = {
   redactions: Redactions;
   /** Its services falling back to the machine's own sign-in, shown in the session once it is up. */
   serviceNotices: ServiceNotices;
+  /** The session's private secrets folder (`SWITCH_SECRETS_DIR`); null where it has none. */
+  secretsDir: string | null;
   /** Box mode only; absent, the host behaves as on Console's own hosts. */
   box?: SharedHostBox;
 };
@@ -835,6 +837,8 @@ export async function runSharedHost(
           `Could not give session ${options.session.sessionId} its changed instructions as a developer message (${error instanceof Error ? error.message : String(error)}); it is told with its next room message instead.`
         );
       }
+    /** Secrets given while the session runs, told with its next room message. */
+    const secretNotes: string[] = [];
     // ── Telling a conversation the instructions of the rooms it is in ─────
     let toldRooms = await readToldRoomInstructions(options.root);
     const roomInstructionsTold = async (rooms: Record<string, string>): Promise<void> => {
@@ -1080,7 +1084,8 @@ export async function runSharedHost(
           }
         }
         const room = await roomInstructionsFor(event.roomId);
-        const preface = [instructionsNote, room.note].filter((note) => note !== null);
+        const told = secretNotes.splice(0);
+        const preface = [instructionsNote, ...told, room.note].filter((note) => note !== null);
         const snapshot = host!.snapshot();
         const command = roomCommand({
           agentId,
@@ -1104,7 +1109,7 @@ export async function runSharedHost(
           if (instructionsNote !== null) await instructionsTold();
           if (room.instructions !== null)
             await roomInstructionsTold({ ...toldRooms, [event.roomId]: room.instructions });
-        }
+        } else secretNotes.unshift(...told);
         await inbox.acknowledge(event);
       }
     };
@@ -1172,6 +1177,16 @@ export async function runSharedHost(
       },
       snapshot: async () => host!.snapshot(),
       notice: async ({ message }) => host!.serviceFallback(message),
+      'agent-secret': async ({ secret }) => {
+        if (options.secretsDir === null)
+          throw new Error('This session has no secrets folder to write a secret into.');
+        options.redactions.add(secret.value);
+        await writeSessionSecretFile(options.secretsDir, secret.scope.name, secret.value);
+        const notice = liveSecretNotice(secret.scope.name);
+        secretNotes.push(notice);
+        options.serviceNotices.raise(notice);
+        return null;
+      },
       reasoning: async ({ turnIds }) => host!.reasoning(turnIds),
       ...(options.box
         ? {
@@ -1520,6 +1535,7 @@ export async function hostSessionProcess(input: {
         instructions: config.execution?.instructions ?? null,
         redactions,
         serviceNotices,
+        secretsDir: secrets.filesDir,
         ...(box ? { box: box.sharedHostBox } : {}),
       },
       input.adapter,

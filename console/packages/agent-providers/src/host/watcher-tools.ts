@@ -99,6 +99,8 @@ export function sessionToolAnswerer(deps: {
   openSecret: SecretOpener | null;
   /** What each running session was delivered, held until the watcher's next recheck. */
   secretLeases: SecretLeases;
+  /** Checks the agent's secret grants now, delivering any added into its running sessions. */
+  recheckSecrets: () => Promise<void>;
 }): AskHandler {
   const services = new AgentServiceTokens({
     endpoint: deps.identity,
@@ -348,6 +350,8 @@ export function sessionToolAnswerer(deps: {
     const catalog = await toolsFor(ask.name);
     const args = deps.redactions.value(ask.arguments);
     if (ask.name === 'connect_to_room') return connect(caller, catalog, args);
+    // An agent told its request was granted lists its secrets: the one granted is in its folder by the answer.
+    if (ask.name === 'list_my_secrets') await deps.recheckSecrets();
     if (deps.box && deps.box.heldTools.has(ask.name) && catalog.has(ask.name))
       return deps.box.heldPost(
         { placements: deps.placements, context },

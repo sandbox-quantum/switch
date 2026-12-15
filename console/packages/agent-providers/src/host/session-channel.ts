@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { serverEventSchema, type ServerEvent } from '@switch-console/shared/session-v1';
 import { z } from 'zod';
-import { agentSecretsAnswerSchema } from './agent-secrets';
+import { agentSecretsAnswerSchema, deliveredSecretSchema } from './agent-secrets';
 import { killProcessTree } from './process-fence';
 import { hostReasoningListSchema, type HostReasoningList } from './reasoning-buffer';
 import { Redactions, tokenForms } from './redaction';
@@ -98,6 +98,11 @@ export const sessionRequestSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('restart-replies') }),
   /** Show this in the session: its host is about to be stopped, and the session says why. */
   z.object({ type: z.literal('notice'), message: z.string().min(1) }),
+  /**
+   * A secret the agent was given while this session runs: written into the
+   * session's secrets folder, and the session told. Its value travels only here.
+   */
+  z.object({ type: z.literal('agent-secret'), secret: deliveredSecretSchema }),
 ]);
 export type SessionRequest = z.infer<typeof sessionRequestSchema>;
 
@@ -486,7 +491,7 @@ export class SessionLinks {
   }
 
   /** Hand the forms of a token or secret just answered to every host of the agent it was issued for. */
-  private shareForms(agentId: string, given: string[]): void {
+  shareForms(agentId: string, given: string[]): void {
     const held = this.agentTokens.get(agentId) ?? new Set<string>();
     this.agentTokens.set(agentId, held);
     const forms = [...new Set(given)].filter((form) => !held.has(form));

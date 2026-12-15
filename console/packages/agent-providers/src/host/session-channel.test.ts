@@ -162,6 +162,7 @@ it('serves requests on the host side once it has handlers', async () => {
     room: async () => null,
     snapshot: async () => 'snapshot',
     notice: async () => null,
+    'agent-secret': async () => null,
     approvals: async () => null,
     reasoning: async () => null,
   });
@@ -295,6 +296,7 @@ it("answers a host's ask for its secrets, sharing each value with its agent's ho
   host.onRedactions((values) => order.push(`redactions:${values.join(',')}`));
   const value = 'example-secret-value';
   const answer = {
+    controllerId: 'controller-1',
     secrets: [
       {
         grantId: 'grant-1',

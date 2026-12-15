@@ -12,6 +12,10 @@ import {
 import {
   type AgentSecretsAnswer,
   deliverAgentSecrets,
+  deliverLiveSecrets,
+  type LeasedSecret,
+  type LiveOffer,
+  type LiveSecretRequest,
   receiveSessionSecrets,
   SecretLeases,
   type SecretOpener,
@@ -136,6 +140,7 @@ describe('delivering an agent’s secrets at launch', () => {
       },
     ]);
     expect(answer).toEqual({
+      controllerId: 'controller-1',
       secrets: [
         { grantId: 'grant-env', scope: ENV, value: VALUE },
         { grantId: 'grant-file', scope: FILE, value: OTHER_VALUE },
@@ -198,7 +203,11 @@ describe('delivering an agent’s secrets at launch', () => {
   });
 
   it('says nothing on a machine that cannot open secrets when the agent has none', async () => {
-    expect(await deliver(core([]).fetchImpl, null)).toEqual({ secrets: [], notices: [] });
+    expect(await deliver(core([]).fetchImpl, null)).toEqual({
+      controllerId: null,
+      secrets: [],
+      notices: [],
+    });
   });
 
   it.each<[string, () => ReturnType<typeof grant>, SecretOpener | null, RegExp]>([
@@ -260,7 +269,7 @@ describe('a session host receiving its secrets', () => {
   });
 
   function receive(
-    answer: AgentSecretsAnswer | Error,
+    answer: (Omit<AgentSecretsAnswer, 'controllerId'> & { controllerId?: string | null }) | Error,
     readGrants: () => Promise<unknown[]> = async () => {
       throw new Error('Switch could not be reached.');
     }
@@ -278,7 +287,7 @@ describe('a session host receiving its secrets', () => {
         ask: async (ask) => {
           expect(ask).toEqual({ type: 'agent-secrets' });
           if (answer instanceof Error) throw answer;
-          return answer;
+          return { controllerId: 'controller-1', ...answer };
         },
         readGrants,
         redactions,
@@ -328,17 +337,30 @@ describe('a session host receiving its secrets', () => {
     expect(shown).toEqual([expect.stringMatching(/EXAMPLE_MCP_KEY and example_mcp_key/)]);
   });
 
-  it('makes no folder and names none without file secrets', async () => {
+  it('makes an empty folder without file secrets, and names it, for one given while it runs', async () => {
     const secrets = await receive({
       secrets: [{ grantId: 'grant-env', scope: ENV, value: VALUE }],
       notices: [],
     }).received;
+    const dir = sessionSecretsDir('controller-1', 'session-1');
+    expect(secrets.filesDir).toBe(dir);
+    if (process.platform !== 'win32') expect((await stat(dir)).mode & 0o777).toBe(0o700);
+    expect(secrets.context).toEqual([
+      expect.stringContaining(
+        `${dir} (also $SWITCH_SECRETS_DIR). One your owner gives you while this session runs appears there too`
+      ),
+    ]);
+  });
+
+  it('makes no folder where its watcher cannot open secrets', async () => {
+    const secrets = await receive({ controllerId: null, secrets: [], notices: [] }).received;
     expect(secrets.filesDir).toBeNull();
     expect(secrets.context).toEqual([]);
   });
 
   it('shows the watcher’s notices and tells the agent', async () => {
     const { received, shown } = receive({
+      controllerId: null,
       secrets: [],
       notices: ['The secret X was not delivered.'],
     });
@@ -390,7 +412,7 @@ describe('rechecking the secrets running sessions hold', () => {
       if (grants instanceof Error) throw grants;
       return grants as ReturnType<typeof grant>[];
     });
-    return { read, ended: leases.recheck({ live, read, now: () => now }) };
+    return { read, ended: leases.recheck({ live, read, now: () => now, deliver: async () => [] }) };
   }
 
   it('reads nothing when no running session holds a secret', async () => {
@@ -403,7 +425,9 @@ describe('rechecking the secrets running sessions hold', () => {
   it('forgets a session whose host is gone, and then reads nothing', async () => {
     const leases = await delivered([grant('grant-env', ENV)]);
     const read = vi.fn(async () => []);
-    expect(await leases.recheck({ live: () => false, read, now: () => at(1) })).toEqual(new Map());
+    expect(
+      await leases.recheck({ live: () => false, read, now: () => at(1), deliver: async () => [] })
+    ).toEqual(new Map());
     expect(read).not.toHaveBeenCalled();
     expect(leases.size).toBe(0);
   });
@@ -429,7 +453,12 @@ describe('rechecking the secrets running sessions hold', () => {
     const again = recheck(leases, new Error('not read'), at(2));
     expect([...(await again.ended)]).toEqual([['session-1', []]]);
     expect(again.read).not.toHaveBeenCalled();
-    const gone = await leases.recheck({ live: () => false, read: again.read, now: () => at(3) });
+    const gone = await leases.recheck({
+      live: () => false,
+      read: again.read,
+      now: () => at(3),
+      deliver: async () => [],
+    });
     expect(gone).toEqual(new Map());
     expect(leases.size).toBe(0);
   });
@@ -441,7 +470,12 @@ describe('rechecking the secrets running sessions hold', () => {
       () => new Promise<ReturnType<typeof grant>[]>((resolve) => (answerRead = resolve as never))
     );
     // A check already reading when the session is delivered to holds it on to the next.
-    const racing = leases.recheck({ live, read: () => read(), now: () => at(1) });
+    const racing = leases.recheck({
+      live,
+      read: () => read(),
+      now: () => at(1),
+      deliver: async () => [],
+    });
     await deliver(core([grant('grant-env', ENV)]).fetchImpl, opener(), new Redactions(), leases);
     answerRead([]);
     expect(await racing).toEqual(new Map());
@@ -491,5 +525,193 @@ describe('rechecking the secrets running sessions hold', () => {
     const forward = await delivered([grant('grant-env', expiring)]);
     const ended = await recheck(forward, [grant('grant-env', expiring)], at(5, 30)).ended;
     expect(ended.get('session-1')).toEqual([expect.stringMatching(/it expired at/)]);
+  });
+});
+
+describe('delivering a secret given while a session runs', () => {
+  const live = () => true;
+  const at = (minutes: number): SecretInstant => ({
+    wall: new Date(NOW.getTime() + minutes * 60_000),
+    mono: minutes * 60_000,
+  });
+
+  /** A delivery that holds every grant it is offered, recording the offers. */
+  function offers() {
+    const made: LiveOffer[] = [];
+    const deliver = vi.fn(async (offer: LiveOffer): Promise<LeasedSecret[]> => {
+      made.push(offer);
+      return offer.added.map((grant) => ({
+        grantId: grant.grant_id,
+        revision: grant.revision,
+        scope: grant.scope as SecretScope,
+        lease: { heldSince: offer.readAt, lastConfirmedMono: offer.readAt.mono },
+      }));
+    });
+    return { made, deliver };
+  }
+
+  it('offers a running session, once, a grant added since it started, and ends it when that is revoked', async () => {
+    const leases = new SecretLeases();
+    await deliver(core([grant('grant-env', ENV)]).fetchImpl, opener(), new Redactions(), leases);
+    const { made, deliver: offer } = offers();
+    const now = [grant('grant-env', ENV), grant('grant-file', FILE, OTHER_VALUE)];
+    const read = async () => now;
+    expect(await leases.recheck({ live, read, now: () => at(1), deliver: offer })).toEqual(
+      new Map()
+    );
+    expect(made.map((o) => [o.sessionId, o.added.map((g) => g.grant_id)])).toEqual([
+      ['session-1', ['grant-file']],
+    ]);
+    await leases.recheck({ live, read, now: () => at(2), deliver: offer });
+    expect(offer).toHaveBeenCalledTimes(1);
+    const ended = await leases.recheck({
+      live,
+      read: async () => [grant('grant-env', ENV)],
+      now: () => at(3),
+      deliver: offer,
+    });
+    expect(ended.get('session-1')).toEqual([
+      expect.stringMatching(/EXAMPLE_DB_PASSWORD and its owner revoked it/),
+    ]);
+  });
+
+  it('holds a session started with no secrets, and offers it the first one given', async () => {
+    const leases = new SecretLeases();
+    await deliver(core([]).fetchImpl, opener(), new Redactions(), leases);
+    expect(leases.size).toBe(1);
+    const { made, deliver: offer } = offers();
+    await leases.recheck({
+      live,
+      read: async () => [grant('grant-file', FILE)],
+      now: () => at(1),
+      deliver: offer,
+    });
+    expect(made[0]!.added.map((g) => g.grant_id)).toEqual(['grant-file']);
+  });
+
+  it('holds nothing on a machine that cannot open secrets', async () => {
+    const leases = new SecretLeases();
+    await deliver(core([]).fetchImpl, null, new Redactions(), leases);
+    expect(leases.size).toBe(0);
+  });
+
+  it('offers a grant again at the next check when its delivery failed', async () => {
+    const leases = new SecretLeases();
+    await deliver(core([]).fetchImpl, opener(), new Redactions(), leases);
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const failing = vi.fn(async (): Promise<LeasedSecret[]> => {
+      throw new Error('Switch refused the delivery of this agent’s secrets (HTTP 503).');
+    });
+    const read = async () => [grant('grant-file', FILE)];
+    await leases.recheck({ live, read, now: () => at(1), deliver: failing });
+    await leases.recheck({ live, read, now: () => at(2), deliver: failing });
+    expect(failing).toHaveBeenCalledTimes(2);
+  });
+
+  function liveDelivery(
+    added: ReturnType<typeof grant>[],
+    grants: ReturnType<typeof grant>[],
+    fetchImpl: typeof fetch,
+    openSecret = opener(),
+    redactions = new Redactions(),
+    sent: LiveSecretRequest[] = []
+  ) {
+    const delivered = deliverLiveSecrets(
+      { sessionId: 'session-1', added, grants, readAt: { wall: NOW, mono: 0 } },
+      {
+        endpoint: ENDPOINT,
+        openSecret,
+        redact: (value) => redactions.add(value),
+        send: async (request) => {
+          // Scrubbed before the host is handed it.
+          if (request.type === 'agent-secret')
+            expect(redactions.text(request.secret.value)).toBe('[REDACTED]');
+          sent.push(request);
+        },
+        fetch: fetchImpl,
+      }
+    );
+    return { redactions, sent, delivered };
+  }
+
+  it('redacts a grant added mid-session, records its delivery, and only then hands it to the host', async () => {
+    const added = grant('grant-file', FILE, OTHER_VALUE, 4);
+    const redactions = new Redactions();
+    const sent: LiveSecretRequest[] = [];
+    let sentBeforeRecord = false;
+    const { fetchImpl, deliveries } = core([], () => {
+      sentBeforeRecord = sent.length > 0;
+      expect(redactions.text(OTHER_VALUE)).toBe('[REDACTED]');
+      return Response.json({ recorded: 1 });
+    });
+    const live = liveDelivery(
+      [added],
+      [grant('grant-env', ENV), added],
+      fetchImpl,
+      opener(),
+      redactions,
+      sent
+    );
+    const leased = await live.delivered;
+    expect(sentBeforeRecord).toBe(false);
+    expect(deliveries).toEqual([
+      { session_id: 'session-1', deliveries: [{ grant_id: 'grant-file', revision: 4 }] },
+    ]);
+    expect(live.sent).toEqual([
+      { type: 'agent-secret', secret: { grantId: 'grant-file', scope: FILE, value: OTHER_VALUE } },
+    ]);
+    expect(leased).toEqual([
+      expect.objectContaining({ grantId: 'grant-file', revision: 4, scope: FILE }),
+    ]);
+  });
+
+  it.each<[string, () => ReturnType<typeof grant>, SecretOpener, RegExp]>([
+    [
+      'expired',
+      () => grant('grant-env', { ...ENV, expiresAt: '2026-05-01T00:00:00Z' }),
+      opener(),
+      /expired at 2026-05-01/,
+    ],
+    [
+      'for another agent',
+      () => grant('grant-env', { ...ENV, agentId: 'agent-2' }),
+      opener(),
+      /another agent \(agent-2\)/,
+    ],
+    [
+      'for another machine',
+      () => grant('grant-env', ENV),
+      opener({ controllerId: 'controller-2', agentId: 'agent-1' }),
+      /another machine \(controller-1\)/,
+    ],
+  ])('does not deliver a grant %s, and says why', async (_, bad, openSecret, why) => {
+    const { fetchImpl, deliveries } = core([]);
+    const added = bad();
+    const live = liveDelivery([added], [added], fetchImpl, openSecret);
+    expect(await live.delivered).toEqual([]);
+    expect(deliveries).toEqual([]);
+    expect(live.sent).toEqual([{ type: 'notice', message: expect.stringMatching(why) }]);
+    expect(JSON.stringify(live.sent)).not.toContain(VALUE);
+  });
+
+  it('does not deliver one whose name differs only in case from another of the agent’s', async () => {
+    const { fetchImpl, deliveries } = core([]);
+    const added = grant('grant-lower', { ...UPPER, secretId: 'secret-4', name: 'example_mcp_key' });
+    const live = liveDelivery([added], [grant('grant-upper', UPPER), added], fetchImpl);
+    expect(await live.delivered).toEqual([]);
+    expect(deliveries).toEqual([]);
+    expect(live.sent).toEqual([
+      {
+        type: 'notice',
+        message: expect.stringMatching(/example_mcp_key .*same name but for case/),
+      },
+    ]);
+  });
+
+  it('hands the host nothing when the delivery cannot be recorded', async () => {
+    const { fetchImpl } = core([], () => Response.json({ error: 'nope' }, { status: 409 }));
+    const live = liveDelivery([grant('grant-file', FILE)], [grant('grant-file', FILE)], fetchImpl);
+    await expect(live.delivered).rejects.toThrow(/HTTP 409/);
+    expect(live.sent).toEqual([]);
   });
 });

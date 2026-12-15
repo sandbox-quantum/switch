@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
-import { access, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Command, Session, Snapshot } from '@switch-console/shared/session-v1';
@@ -21,7 +21,7 @@ import { Redactions } from './redaction';
 import { ServiceNotices } from './service-notices';
 import { connectParent, type ParentChannel } from './session-channel';
 import type * as sessionSecretFiles from './session-secret-files';
-import { sessionSecretsDir } from './session-secret-files';
+import { createSessionSecretsDir, sessionSecretsDir } from './session-secret-files';
 import { sharedConfigSchema } from './shared-config';
 import {
   actedInSwitch,
@@ -222,6 +222,8 @@ async function start(
     continuing?: ConversationHistoryTurn[];
     /** The provider takes a message into its running turn, as Claude Code does. */
     steering?: boolean;
+    /** The session's secrets folder, made by its launch. */
+    secretsDir?: string;
   } = {}
 ): Promise<Harness> {
   const parent = fakeParent();
@@ -378,6 +380,7 @@ async function start(
       root,
       redactions: new Redactions(),
       serviceNotices: new ServiceNotices(),
+      secretsDir: opts.secretsDir ?? null,
       agentApiUrl: 'http://127.0.0.1/agent',
       token: randomUUID(),
       session,
@@ -2068,6 +2071,7 @@ async function launchFailingWithSecrets() {
             id: sent.id,
             ok: true,
             value: {
+              controllerId: 'controller-1',
               secrets: [
                 {
                   grantId: 'grant-file',
@@ -2142,4 +2146,45 @@ it('closes every server even when its secret files cannot be removed, and says s
   expect(error).toHaveBeenCalledWith(
     'Session session did not clean up after itself: The secrets directory is accessible to other users.'
   );
+});
+
+it('writes a secret given while it runs into its secrets folder, shows it once and tells the agent with its next message', async () => {
+  const base = await mkdtemp(join(tmpdir(), 'shared-host-live-secret-'));
+  roots.push(base);
+  vi.stubEnv(SDK_SESSIONS_DIR_ENV, join(base, 'sdk-sessions'));
+  const secretsDir = await createSessionSecretsDir('controller-1', 'session');
+  const host = await start({ rooms: true, secretsDir });
+  try {
+    const secret = {
+      grantId: 'grant-1',
+      scope: {
+        controllerId: 'controller-1',
+        agentId: 'agent',
+        secretId: 'secret-1',
+        name: 'EXAMPLE_LIVE_KEY',
+        delivery: 'env' as const,
+        expiresAt: null,
+      },
+      value: 'example-live-secret-value',
+    };
+    expect(await host.parent.ask({ type: 'agent-secret', secret })).toMatchObject({ ok: true });
+    const path = join(secretsDir, 'EXAMPLE_LIVE_KEY');
+    expect(await readFile(path, 'utf8')).toBe('example-live-secret-value');
+    if (process.platform !== 'win32') expect((await stat(path)).mode & 0o777).toBe(0o600);
+    const notice = 'EXAMPLE_LIVE_KEY is now available in $SWITCH_SECRETS_DIR/EXAMPLE_LIVE_KEY.';
+    const shown = async () =>
+      (await readFile(join(host.root, 'events.jsonl'), 'utf8'))
+        .split('\n')
+        .filter(Boolean)
+        .map((line) => JSON.parse(line))
+        .filter((event) => event.body.type === 'notice' && event.body.message === notice).length;
+    await until(async () => expect(await shown()).toBe(1));
+    await host.parent.ask({ type: 'room', handoff: roomMessage(1, 'use it') });
+    await until(() => expect(host.turns).toHaveLength(1));
+    expect(host.turns[0]!.text).toContain(notice);
+    expect(host.turns[0]!.text).not.toContain('example-live-secret-value');
+    expect(await shown()).toBe(1);
+  } finally {
+    await host.stop();
+  }
 });
