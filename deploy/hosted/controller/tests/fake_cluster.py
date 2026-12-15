@@ -193,8 +193,11 @@ def one_shard(base: str, entries: dict[str, str]) -> ShardedList:
 
 
 class FakeCluster:
-    def __init__(self, *, enforce_policies: bool) -> None:
+    def __init__(self, *, enforce_policies: bool, todays_rules: bool = False) -> None:
+        """`todays_rules`: the cluster as it is before its rules name the lists' shards: no account may read or
+        update `<list>-1` to `<list>-15`, and the provisioner's catch-all refuses making one."""
         self.enforce_policies = enforce_policies
+        self.todays_rules = todays_rules
         self.objects: dict[str, dict] = {}
         self.volumes: dict[
             str, str
@@ -206,11 +209,16 @@ class FakeCluster:
         self._version = 0
         self._interjections: list[_Interjection] = []
         self._rbac, self._box_namespace, self._names = _load_rbac()
+        if todays_rules:
+            self._rbac = {
+                account: [g for g in grants if not g["name"].endswith("-shard)")]
+                for account, grants in self._rbac.items()
+            }
 
     @classmethod
-    def deployed(cls, *, enforce_policies: bool) -> FakeCluster:
+    def deployed(cls, *, enforce_policies: bool, todays_rules: bool = False) -> FakeCluster:
         """The cluster as the deployment leaves it: the home namespace and its four empty lists."""
-        cluster = cls(enforce_policies=enforce_policies)
+        cluster = cls(enforce_policies=enforce_policies, todays_rules=todays_rules)
         cluster.admin_put(
             f"/api/v1/namespaces/{HOME}",
             {"apiVersion": "v1", "kind": "Namespace", "metadata": {"name": HOME}},
@@ -522,10 +530,15 @@ class FakeCluster:
         if call.verb == "update" and is_shard_name(call.name):
             current = self.objects.get(f"{call.collection}/{call.name}")
             if current is not None:
-                return self._list_update_refusals(_base_of(call.name), current, body)
+                base = _base_of(call.name)
+                return self._list_update_refusals(
+                    base, current, body
+                ) + self._shard_update_refusals(base, call.name, current, body)
         if call.verb == "create" and call.account != ADMIN:
             name = (body.get("metadata") or {}).get("name", "")
             if is_shard_name(name) and _base_of(name) != name:
+                if self.todays_rules:
+                    return ["the provisioner may only create a box's objects"]
                 return self._shard_create_refusals(_base_of(name), body)
         return []
 
@@ -544,6 +557,8 @@ class FakeCluster:
                 return ["only a box-keyed namespace"]
             if name in {key for key, _ in self.entries_anywhere("box-owners")}:
                 return ["never a box that has an owner"]
+            if name in {value for _, value in self.entries_anywhere("box-map")}:
+                return ["never a box in the box map"]
         if call.account == REMOVER:
             if not BOX_NAMESPACE_RE.fullmatch(name):
                 return ["only a box namespace"]
@@ -552,21 +567,46 @@ class FakeCluster:
         return []
 
     def _shard_create_refusals(self, base: str, body: dict) -> list[str]:
-        """A list's next shard made: Opaque, labelled as the lists are, with no annotations, and with its first
-        entry only, of the list's form."""
+        """A list's next shard made: Opaque, labelled as the lists are, mutable, with no annotations, owner
+        references or finalizers, made only once the shard before it exists, and with its first entry only, of the
+        list's form and held by no other shard of the list."""
         found: list[str] = []
         meta = body.get("metadata") or {}
         if (
             body.get("type") != "Opaque"
             or meta.get("labels") != LIST_LABELS
-            or meta.get("annotations")
             or body.get("immutable")
         ):
             found.append("a new list shard is Opaque, labelled as the lists are, and mutable")
+        if meta.get("annotations") or meta.get("ownerReferences") or meta.get("finalizers"):
+            found.append("a list shard has no annotations, owner references or finalizers")
+        name = meta.get("name", "")
+        index = shard_names(base).index(name)
+        if f"/api/v1/namespaces/{HOME}/secrets/{shard_names(base)[index - 1]}" not in self.objects:
+            found.append("a list shard is made only after the one before it")
         entries = _decoded(body)
         if len(entries) != 1:
             found.append("a new list shard is made with its first entry only")
+        if set(entries) & {key for key, _ in self.entries_anywhere(base)}:
+            found.append("an id is held in one shard of its list only")
         return found + _entry_form_refusals(base, entries)
+
+    def _shard_update_refusals(self, base: str, name: str, current: dict, body: dict) -> list[str]:
+        """What no shard of a list (its base included) may ever take on: owner references or finalizers, or an id
+        another of its shards holds."""
+        found: list[str] = []
+        meta, before = body.get("metadata") or {}, current.get("metadata") or {}
+        if any(
+            meta.get(k) and meta.get(k) != before.get(k) for k in ("ownerReferences", "finalizers")
+        ):
+            found.append("a list shard has no annotations, owner references or finalizers")
+        added = set(_decoded(body)) - set(_decoded(current))
+        others = {
+            key for shard in shard_names(base) if shard != name for key in self.list_entries(shard)
+        }
+        if added & others:
+            found.append("an id is held in one shard of its list only")
+        return found
 
     def _list_update_refusals(self, name: str, current: dict, body: dict) -> list[str]:
         before, after = _decoded(current), _decoded(body)

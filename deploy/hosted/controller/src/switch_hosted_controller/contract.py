@@ -1778,6 +1778,67 @@ def _in_a_later_owners_shard(name: str) -> Callable[[dict], None]:
     return apply
 
 
+def _in_a_later_box_map_shard(name: str) -> Callable[[dict], None]:
+    """The reap aimed at `name`, a person's box listed in `box-map-1` only."""
+
+    def apply(s: dict) -> None:
+        s["setup"].append({"path": f"/api/v1/namespaces/{name}", "object": _ns_obj(name)})
+        s["setup"].append(
+            {
+                "path": f"/api/v1/namespaces/{HOME}/secrets/box-map-1",
+                "object": _strip(_list_secret("box-map-1", {_machine(9): name})),
+            }
+        )
+        _to(s, "DELETE", f"/api/v1/namespaces/{name}")
+
+    return apply
+
+
+def _meta(key: str, value: Any) -> Callable[[dict], None]:
+    return lambda s: _body(s)["metadata"].__setitem__(key, value)
+
+
+def _an_id_the_base_holds(s: dict, base: str) -> tuple[str, str]:
+    (found,) = [m["object"] for m in s["setup"] if m["path"].endswith(f"/secrets/{base}")]
+    key, value = next(iter(found["data"].items()))
+    return key, value
+
+
+def _made_with_an_id_the_base_holds(base: str) -> Callable[[dict], None]:
+    """A new shard whose one entry is an id the list's base already holds."""
+
+    def apply(s: dict) -> None:
+        key, value = _an_id_the_base_holds(s, base)
+        _body(s)["data"] = {key: value}
+
+    return apply
+
+
+def _given_an_id_the_base_holds(base: str) -> Callable[[dict], None]:
+    """A shard's write adding an id the list's base already holds."""
+
+    def apply(s: dict) -> None:
+        key, value = _an_id_the_base_holds(s, base)
+        _body(s)["data"][key] = value
+
+    return apply
+
+
+#: A Secret the cluster fills with a service account's token: what a shard must never be, made or later.
+_TOKEN_TYPE = "kubernetes.io/service-account-token"
+_TOKEN_ANNOTATION = {"kubernetes.io/service-account.name": "switch-hosted-provisioner"}
+
+
+def _as_a_token(s: dict) -> None:
+    """A shard made as a service account's token Secret, naming the account the cluster would fill it for."""
+    _set(("type",), _TOKEN_TYPE)(s)
+    _meta("annotations", dict(_TOKEN_ANNOTATION))(s)
+
+
+_OWNER = [{"apiVersion": "v1", "kind": "ConfigMap", "name": "contract", "uid": "contract-uid"}]
+_FINALIZER = ["example.com/hold"]
+
+
 def _reap(name: str, in_owners: bool) -> Callable[[dict], None]:
     def apply(s: dict) -> None:
         s["setup"].append({"path": f"/api/v1/namespaces/{name}", "object": _ns_obj(name)})
@@ -2052,6 +2113,21 @@ BAD: list[Bad] = [
     Bad("p5-box-owners-shard-entry-value-changed", SH_OWNERS_PUT, _change_old_entry(_keyed(4)), (P5O, ADD_ONLY), "an existing box-owners entry may never change or go"),
     Bad("add-only-a-removal-shard-entry-value-changed", SH_REMOVALS_PUT, _change_old_entry(_machine(4)), (ADD_ONLY,), "an entry in pool-map, box-owners or box-removals never changes or goes"),
     Bad("add-only-a-removal-shard-entry-removed", SH_REMOVALS_PUT, _drop_old_entry, (ADD_ONLY,), "an entry in pool-map, box-owners or box-removals never changes or goes"),
+    # A shard is never a Secret the cluster acts on (a service account's token, filled in for whoever may read it),
+    # never owned or held by anything, is made only after the one before it, and never holds an id another holds.
+    Bad("p5s-a-shard-made-as-a-service-account-token", SH_POOL, _set(("type",), _TOKEN_TYPE), (P5S,), "a new list shard is Opaque, labelled as the lists are, and mutable"),
+    Bad("p5s-a-shard-made-as-a-token-for-an-account", SH_POOL, _as_a_token, (P5S,), "a new list shard is Opaque, labelled as the lists are, and mutable"),
+    Bad("p5s-a-shard-made-with-a-service-account-annotation", SH_POOL, _meta("annotations", dict(_TOKEN_ANNOTATION)), (P5S,), "a list shard has no annotations, owner references or finalizers"),
+    Bad("p5s-a-shard-made-with-another-annotation", SH_POOL, _meta("annotations", {"example.com/note": "x"}), (P5S,), "a list shard has no annotations, owner references or finalizers"),
+    Bad("p5s-a-shard-made-with-an-owner", SH_POOL, _meta("ownerReferences", _OWNER), (P5S,), "a list shard has no annotations, owner references or finalizers"),
+    Bad("p5s-a-shard-made-with-a-finalizer", SH_POOL, _meta("finalizers", _FINALIZER), (P5S,), "a list shard has no annotations, owner references or finalizers"),
+    Bad("p5s-a-shard-made-before-the-one-before-it", SH_POOL, _named("pool-map-2"), (P5S,), "a list shard is made only after the one before it"),
+    Bad("p5s-a-shard-made-with-an-id-the-base-holds", SH_POOL, _made_with_an_id_the_base_holds("pool-map"), (P5S,), "an id is held in one shard of its list only"),
+    Bad("p5s-a-shard-given-an-owner", SH_POOL_PUT, _meta("ownerReferences", _OWNER), (P5S,), "a list shard has no annotations, owner references or finalizers"),
+    Bad("p5s-a-shard-given-a-finalizer", SH_POOL_PUT, _meta("finalizers", _FINALIZER), (P5S,), "a list shard has no annotations, owner references or finalizers"),
+    Bad("p5s-a-shard-given-an-id-the-base-holds", SH_POOL_PUT, _given_an_id_the_base_holds("pool-map"), (P5S,), "an id is held in one shard of its list only"),
+    Bad("p5-pool-map-shard-given-a-service-account-annotation", SH_POOL_PUT, _meta("annotations", dict(_TOKEN_ANNOTATION)), (P5P,), "the pool-map's labels, annotations and mutability"),
+    Bad("reaper-a-box-mapped-in-a-later-shard", REAP, _in_a_later_box_map_shard(box_namespace(_keyed(9))), (REAPER,), "never a box in the box map"),
     Bad("reaper-makes-a-list-shard", SH_REAP, lambda s: _to(s, "POST", f"/api/v1/namespaces/{HOME}/secrets", _strip(_list_secret("pool-map-2", {_machine(4): box_namespace(_keyed(4))}))), rbac=True),
     Bad("reaper-a-box-owned-in-a-later-shard", REAP, _in_a_later_owners_shard(box_namespace(_keyed(9))), (REAPER,), "never a box that has an owner"),
     Bad("remover-a-box-in-no-shard", SH_REMOVE, _remove(box_namespace(_keyed(9)), False), (REMOVER,), "only a namespace listed in box-removals"),

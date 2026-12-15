@@ -152,8 +152,13 @@ def test_the_kube_client_touches_only_box_namespaces_and_reads_the_list_by_name(
 
     api = object.__new__(remover_main.RemoverKubeApi)
     calls: list[tuple[str, str]] = []
+
+    def refused() -> HTTPError:  # today's cluster: no account may read a list's shards
+        return HTTPError("u", 403, "x", None, io.BytesIO(b"{}"))  # type: ignore[arg-type]
+
     answers: list[Any] = [
         {"data": {NS1: base64.b64encode(M1.encode()).decode()}},
+        refused(),
         HTTPError("u", 404, "x", None, io.BytesIO(b"{}")),  # type: ignore[arg-type]
     ]
 
@@ -170,6 +175,7 @@ def test_the_kube_client_touches_only_box_namespaces_and_reads_the_list_by_name(
     api.delete_namespace(NS1)
     assert calls == [
         ("GET", "/api/v1/namespaces/switch-hosted/secrets/box-removals"),
+        ("GET", "/api/v1/namespaces/switch-hosted/secrets/box-removals-1"),
         ("GET", "/api/v1/namespaces/switch-hosted/secrets/box-removals"),
         ("DELETE", f"/api/v1/namespaces/{NS1}"),
     ]
