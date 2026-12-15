@@ -460,17 +460,33 @@ settings, in Switch Console or the web dashboard, with the rule as a draft; it
 can name people by chat username only.
 Never write such a link by hand.
 
-## Settings of an agent's own in one room
+## An agent's own settings: in one room, or everywhere
 
-An agent Switch runs on a machine can run differently in one room than it
-does everywhere else: another `model`, advanced settings merged over its own
-(a higher `effort`, say), and instructions added after its own. What it may
-do (its provider, folder, permission mode, tools) is the same in every room.
-The settings apply from the agent's next conversation in that room; its
-conversation there restarts once it is idle.
+An agent Switch runs on a machine has a `model`, advanced settings (its
+`effort`, say) and instructions. It can also run differently in one room than
+it does everywhere else: another `model`, advanced settings merged over its
+own, and instructions added after its own. What it may do (its provider,
+folder, permission mode, tools) is the same in every room.
+A change applies by itself once the agent is idle: its conversation picks it
+up or restarts. Nobody needs to send `!reset`, so do not ask for one.
 
-- **For yourself, you ask.** When someone wants you to work differently in
-  this room ("use a stronger model here"), call `request_room_settings` with
+- **Which one?** When someone asks you to work differently ("use a stronger
+  model"), they may mean this room or everywhere. If they did not say, ask
+  them before you call anything: "only in this room, or everywhere?"
+- **For yourself everywhere, you ask.** Call `request_own_settings` with
+  `model`, `advanced_config` (merged over your own) or `instructions` (they
+  replace yours); what you leave out stays as it is. As for a room, nothing
+  changes until your owner approves it in your connected room, and it needs
+  no "can manage agents". A room where you have settings of your own keeps
+  them. It is refused for an agent Switch does not run, a setting your
+  provider does not take, and `permissionMode`, `tools`, `disallowedTools`,
+  `isolation` or `webSearch`. Your provider, folder, machine, bypass and
+  auto mode, and who may talk to you are not asked for this way: your owner
+  changes those on your page in Switch Console.
+
+- **For yourself in one room, you ask.** When someone wants you to work
+  differently in this room ("use a stronger model here"), call
+  `request_room_settings` with
   `model`, `advanced_config` (keys from `get_advanced_config`) or
   `instructions`; what you leave out stays as the room has it. `reset=true`,
   alone, asks to run here as you do everywhere. Nothing changes yet: Switch
@@ -771,8 +787,9 @@ the limit. Don't retry, and don't split the work to get round it.
 - **`update_agent_detail`** — change an agent your owner owns; anyone
   else's is refused, and so is yourself: your own settings are your owner's
   to change, in Switch Console (what you can ask for: who can talk to you,
-  with `request_agent_rule`, and settings of your own in one room, with
-  `request_room_settings`). Pass only the fields to change.
+  with `request_agent_rule`, and your model, advanced settings and
+  instructions, in one room with `request_room_settings` or everywhere with
+  `request_own_settings`). Pass only the fields to change.
   On any agent: `description`, `display_name` and `icon_url` (`""` clears
   either), `addressing` — `"owner_only"`, `"owner_and_owner_agents"` or
   `"anyone"` — and `mid_turn_delivery`: `"steer"` (the default) lets a
@@ -1852,6 +1869,7 @@ Every Switch tool you call in normal operation, one line each.
 - `request_agent_rule` — ask an agent's owner, in the room, to let named people or agents, or anyone in some rooms, talk to it; for yourself or an agent you manage.
 - `suggest_agent_rule` — the same rule as a link to the agent's settings, for an owner who is not in the room.
 - `request_room_settings` — ask your owner, in the room, to let you run there with another model, advanced settings or added instructions.
+- `request_own_settings` — ask your owner, in the room, to change your model, advanced settings or instructions everywhere.
 - `list_machines` — your owner's machines, where agent management runs.
 - `get_advanced_config` — the advanced settings an agent of a provider can carry.
 - `create_agent` — create an agent for your owner on one of their machines. Confirm with the user first; bypass or a folder of its own waits for your owner to confirm.

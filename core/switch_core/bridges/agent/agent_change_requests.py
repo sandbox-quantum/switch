@@ -13,7 +13,8 @@ machine's own workspace for it; and giving another agent its owner's
 connection to a service (`set_agent_service`); and a rule letting more
 people or agents talk to an agent (`request_agent_rule`), which an agent may
 also ask for itself, as it may ask for settings of its own in one room
-(`request_room_settings`). It is posted in the room the
+(`request_room_settings`) or everywhere (`request_own_settings`: its model,
+advanced settings and instructions, never what it may do). It is posted in the room the
 asking agent is connected to and kept in Postgres (`AgentRequests`) until the
 owner confirms it there with `!agent-change <name> confirm`, or the notice's
 Approve button where the platform draws one, within ten minutes. One nobody
@@ -996,7 +997,9 @@ async def hold_change(
             agent_name=target.name,
             agent_id=agent_id,
             asks_to=(
-                "change "
+                "change its own settings everywhere"
+                if caller.id == agent_id
+                else "change "
                 f"**{agent_label_with_identifier(target.display_name, target.name)}**"
             ),
             fields=fields,
