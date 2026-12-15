@@ -3,6 +3,7 @@ from __future__ import annotations
 import copy
 
 from switch_hosted_controller.box_image_rollout import (
+    Moved,
     Rollout,
     RolloutSettings,
     rollout_pass,
@@ -66,7 +67,7 @@ def test_canary_first_then_everyone_else_once_it_came_ready():
     assert kube.updated == [ns(1)]  # waits for the canary to come ready
     kube.wake(ns(1))
     state = rollout_pass(kube, kube.sts, settings(), state, 20)
-    # No 10% step: every other box goes in one batch.
+    # Every other box goes in the same pass.
     assert sorted(kube.updated) == sorted(kube.sts)
 
 
@@ -231,8 +232,9 @@ def test_summary_walks_the_stages_with_their_counts():
 def test_summary_dropped_stage_and_idle_with_no_boxes():
     kube = Kube({ns(2): DROPPED, ns(3): OLD})
     state = rollout_pass(kube, kube.sts, settings(canary=frozenset()), Rollout(), 0)
-    # The dropped box moved; the rest waits for it to come ready.
+    # No canary: the dropped box and everyone else move together, without waiting for each other.
     assert _counts(rollout_summary(state, False), "dropped")["moved"] == 1
+    assert _counts(rollout_summary(state, False), "rest")["moved"] == 1
     kube = Kube({ns(2): DROPPED}, awake={ns(2)})
     state = rollout_pass(kube, kube.sts, settings(canary=frozenset()), Rollout(), 0)
     summary = rollout_summary(state, False)
@@ -284,7 +286,7 @@ def test_summary_blocked_waiting_on_canaries_that_only_slept():
     assert _counts(summary, "canary") == {"moved": 1, "waiting_to_wake": 1, "ready": 0}
 
 
-def test_summary_after_a_restart_names_the_latest_batch_moved():
+def test_summary_after_a_restart_names_the_latest_stage_moved():
     kube = Kube({ns(i): OLD for i in range(1, 5)})
     state = rollout_pass(kube, kube.sts, settings(), Rollout(), 0)
     state.stage = None  # as read back from the saved progress
@@ -428,3 +430,138 @@ def test_a_critical_summary_for_an_older_core_counts_its_boxes_as_rest():
     assert older["stage"] == "rest"
     assert older["boxes"]["rest"] == {"moved": 2, "waiting_to_wake": 2, "ready": 0}
     assert older["blocked"] == summary["blocked"] and older["image"] == summary["image"]
+
+
+# --- No waiting between moves: once the canary gate is passed, each box moves the first pass it's asleep. ---
+
+
+def test_a_box_that_falls_asleep_later_moves_without_waiting_for_the_others_to_wake():
+    kube = Kube({ns(i): OLD for i in range(1, 8)}, awake={ns(3), ns(4)})
+    state = rollout_pass(kube, kube.sts, settings(), Rollout(), 0)
+    assert kube.updated == [ns(1)]
+    assert state.blocked is None and state.stage == "canary"  # the canary is still within its wait
+    kube.wake(ns(1))
+    state = rollout_pass(kube, kube.sts, settings(), state, 20)
+    assert sorted(kube.updated) == sorted({ns(1), ns(2), ns(5), ns(6), ns(7)})
+    # None of those has woken yet, but a box falling asleep now moves on the next pass anyway.
+    kube.sts[ns(3)]["spec"]["replicas"] = 0
+    state = rollout_pass(kube, kube.sts, settings(), state, 30)
+    assert kube.updated[-1] == ns(3)
+    assert not state.moved[ns(2)].ready
+    assert state.stage == "rest" and state.blocked is None
+    kube.sts[ns(4)]["spec"]["replicas"] = 0
+    state = rollout_pass(kube, kube.sts, settings(), state, 40)
+    assert sorted(kube.updated) == sorted(kube.sts)
+    assert state.stage == "rest"  # the moved boxes are still to wake ready
+    for n in kube.updated[1:]:
+        kube.wake(n)
+    state = rollout_pass(kube, kube.sts, settings(), state, 50)
+    assert state.stage == "done"
+
+
+def test_canaries_move_with_the_dropped_boxes_without_waiting_for_them():
+    kube = Kube({ns(1): OLD, ns(2): OLD, ns(9): DROPPED})
+    state = rollout_pass(kube, kube.sts, settings(), Rollout(), 0)
+    assert kube.updated == [ns(9), ns(1)]
+    assert state.moved[ns(9)].stage == "dropped" and state.moved[ns(1)].stage == "canary"
+    assert state.movable == frozenset({ns(9), ns(1)})
+
+
+def test_a_canary_that_falls_asleep_later_moves_at_once():
+    kube = Kube({ns(1): OLD, ns(2): OLD, ns(3): OLD}, awake={ns(2)})
+    s = settings(canary=frozenset({ns(1), ns(2)}))
+    state = rollout_pass(kube, kube.sts, s, Rollout(), 0)
+    assert kube.updated == [ns(1)]
+    kube.sts[ns(2)]["spec"]["replicas"] = 0
+    rollout_pass(kube, kube.sts, s, state, 10)
+    assert kube.updated == [ns(1), ns(2)]  # not held for the first canary to wake
+
+
+def test_without_canaries_everyone_moves_at_once_awake_ones_movable():
+    kube = Kube({ns(i): OLD for i in range(1, 6)} | {ns(9): DROPPED}, awake={ns(4)})
+    state = rollout_pass(kube, kube.sts, settings(canary=frozenset()), Rollout(), 0)
+    assert kube.updated[0] == ns(9)
+    assert sorted(kube.updated) == sorted(set(kube.sts) - {ns(4)})
+    assert state.movable == frozenset(kube.sts)
+    assert {m.stage for m in state.moved.values()} == {"dropped", "rest"}
+
+
+def test_canaries_configured_but_gone_hold_no_one_up():
+    kube = Kube({ns(i): OLD for i in range(2, 5)})
+    rollout_pass(kube, kube.sts, settings(), Rollout(), 0)
+    assert sorted(kube.updated) == sorted(kube.sts)
+
+
+def test_movable_is_everyone_behind_once_the_gate_is_passed():
+    kube = Kube({ns(i): OLD for i in range(1, 6)} | {ns(9): DROPPED}, awake={ns(1), ns(2), ns(9)})
+    state = rollout_pass(kube, kube.sts, settings(), Rollout(), 0)
+    assert state.movable == frozenset({ns(9), ns(1)})
+    assert state.blocked == "no_boxes_asleep"  # the canary is awake, so nothing can move
+    kube.sts[ns(1)]["spec"]["replicas"] = 0
+    state = rollout_pass(kube, kube.sts, settings(), state, 10)
+    state = rollout_pass(kube, kube.sts, settings(), state, 15)
+    assert state.movable == frozenset({ns(9)})
+    kube.wake(ns(1))
+    state = rollout_pass(kube, kube.sts, settings(), state, 20)
+    assert state.movable == frozenset({ns(9), ns(2), ns(3), ns(4), ns(5)})
+    assert {ns(3), ns(4), ns(5)} <= set(kube.updated)
+    state = rollout_pass(kube, kube.sts, settings(), state, 30)
+    assert state.movable == frozenset({ns(9), ns(2)})  # still awake: Core may put them to sleep
+    assert state.blocked == "no_boxes_asleep"
+
+
+def test_a_later_box_still_stops_the_rollout_if_it_doesn_t_come_ready(caplog):  # type: ignore[no-untyped-def]
+    kube = Kube({ns(i): OLD for i in range(1, 5)}, awake={ns(4)})
+    s = settings(ready_within_s=60)
+    state = rollout_pass(kube, kube.sts, s, Rollout(), 0)
+    kube.wake(ns(1))
+    state = rollout_pass(kube, kube.sts, s, state, 10)
+    kube.wake(ns(2), ready=False)
+    state = rollout_pass(kube, kube.sts, s, state, 20)
+    kube.sts[ns(4)]["spec"]["replicas"] = 0
+    caplog.set_level("ERROR")
+    state = rollout_pass(kube, kube.sts, s, state, 100)
+    assert state.stopped == ns(2)
+    assert ns(4) not in kube.updated  # nothing more moves once stopped
+    assert state.movable == frozenset()
+    assert any("didn't come ready" in r.message for r in caplog.records)
+
+
+def test_low_with_every_box_behind_awake_alerts_once_stalled(caplog):  # type: ignore[no-untyped-def]
+    kube = Kube({ns(i): OLD for i in range(2, 5)}, awake={ns(i) for i in range(2, 5)})
+    s = settings(canary=frozenset(), ready_within_s=60)
+    caplog.set_level("ERROR")
+    state = Rollout()
+    for now in (0, 60, 121, 200, 300):
+        state = rollout_pass(kube, kube.sts, s, state, now)
+    assert kube.updated == []
+    assert rollout_summary(state, False)["blocked"] == ["no_boxes_asleep"]
+    assert sum("stalled" in r.message for r in caplog.records) == 1
+
+
+def test_a_new_target_starts_over_with_the_canary_gate():
+    newer = "registry.example/box@sha256:" + "4" * 64
+    kube = Kube({ns(i): OLD for i in range(1, 5)}, awake={ns(3)})
+    state = rollout_pass(kube, kube.sts, settings(), Rollout(), 0)
+    kube.wake(ns(1))
+    state = rollout_pass(kube, kube.sts, settings(), state, 10)
+    assert ns(2) in kube.updated
+    for n in (ns(1), ns(2), ns(4)):
+        kube.sts[n]["spec"]["replicas"] = 0
+    kube.updated.clear()
+    s = settings(image=newer, allowed=frozenset({OLD, NEW}))
+    state = rollout_pass(kube, kube.sts, s, state, 20)
+    assert state.image == newer
+    assert kube.updated == [ns(1)]  # the canary has to prove the newer image too
+    assert state.stage == "canary"
+
+
+def test_a_box_left_waiting_by_an_older_operator_holds_no_one_up():
+    """Progress saved mid-stage by an operator that waited between stages: a box it moved that hasn't woken yet no
+    longer holds the others back once the canary is proven."""
+    kube = Kube({ns(1): NEW, ns(2): NEW, ns(3): OLD}, awake={ns(1)})
+    kube.wake(ns(1))
+    state = Rollout(image=NEW, moved={ns(2): Moved(ns(2), "rest", 0)})
+    state = rollout_pass(kube, kube.sts, settings(), state, 10)
+    assert kube.updated == [ns(3)]
+    assert state.stage == "rest"

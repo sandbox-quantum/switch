@@ -138,7 +138,7 @@ class BoxSize:
     memory_limit: str
 
 
-# Box namespaces at most in the update pass's canary list: a handful of test boxes, not a batch.
+# Box namespaces at most in the update pass's canary list: a handful of test boxes, not a share of everyone.
 MAX_CANARY_BOXES = 50
 # The longest a moved box may take to come ready after its wake before the rollout stops: a day.
 MAX_READY_WITHIN_S = 24 * 3600.0
@@ -148,7 +148,8 @@ MAX_READY_WITHIN_S = 24 * 3600.0
 class RolloutConfig:
     """The `rollout:` block: whether the update pass is paused, the box namespaces it moves first, how long a moved
     box may take to come ready after its next wake before the rollout stops, and the update's urgency (the same word
-    Core gets in `HOSTED_BOX_UPDATE`): `critical` moves every asleep box at once, `high` and `low` go in batches."""
+    Core gets in `HOSTED_BOX_UPDATE`): `critical` moves every asleep box at once, `high` and `low` wait for a canary
+    to prove the image first."""
 
     paused: bool = False
     canary: frozenset[str] = frozenset()
@@ -2123,8 +2124,8 @@ class BoxOperator:
 
     def rollout_once(self) -> None:
         """Every ROLLOUT_RECHECK_S: one update pass over the live boxes (`box_image_rollout.rollout_pass`), moving
-        asleep boxes to the configured image in its batches. Its progress is kept between passes, and anything it
-        raises is logged by type and never stops a claim."""
+        asleep boxes to the configured image. Its progress is kept between passes, and anything it raises is logged by
+        type and never stops a claim."""
         if self._rollout_kube is None:
             return
         now = self._clock()

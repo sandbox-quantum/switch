@@ -258,6 +258,15 @@ version of their own to them without also giving them a release of their own.
   it. A box that doesn't come ready still stops the rollout. High and low
   updates drop the 10% step: boxes on a dropped image, then the canaries, then
   everyone else.
+- **Box updates no longer wait between stages.** A low or high box update
+  moves boxes on a dropped image and the canary boxes as soon as each is
+  asleep. Everyone else waits only until a canary has woken ready on the new
+  image, then each box moves as soon as it is asleep, without waiting for the
+  boxes moved before it to wake. The operator tells Core every box behind once
+  the canary is through, so Core puts any box to sleep at its first quiet spell
+  and no box sits asleep on its old image waiting for its turn. A box that
+  doesn't come ready still stops the rollout, and critical updates are
+  unchanged. Progress saved by an older operator carries on the same way.
 - **Boxes waiting their turn are left alone.** The operator tells Core which
   boxes it would move now (`rollout_movable` in its claim), and Core only puts
   those to sleep for an update. A box waiting behind the canaries is no longer

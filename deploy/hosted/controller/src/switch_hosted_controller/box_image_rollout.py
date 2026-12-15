@@ -6,10 +6,13 @@ operator make to an existing box.
 
 How it moves depends on the update's urgency:
 
-- `low` and `high`: a box whose image has dropped off `allowed_images` first, then the canary boxes, then everyone
-  else. A batch only starts once every box moved in the batches before it has come ready after its next wake.
-- `critical`: no batches. Every asleep box that isn't on the target yet moves on each pass, canaries or not, without
-  waiting for the boxes moved before it, so a box that went quiet fast never waits behind a stage.
+- `low` and `high`: boxes whose image has dropped off `allowed_images` and the canary boxes move on each pass
+  they're asleep. Everyone else waits only until a canary has woken ready on the new image (the canary gate); from
+  then on every asleep box that isn't on the target yet moves on each pass.
+- `critical`: no canary gate. Every asleep box that isn't on the target yet moves on each pass, canaries or not.
+
+Either way a box never waits for the boxes moved before it to wake, so a box that went quiet fast moves on the next
+pass, and Core is told every box whose turn has come (`movable`) so it can put any quiet one to sleep for the update.
 
 Whatever the urgency, a moved box that doesn't come ready within `ready_within_s` of its wake stops the rollout (an
 alert) until the target changes, and `paused` stops it at the next pass.
@@ -49,9 +52,7 @@ class RolloutSettings:
     canary: frozenset[str] = frozenset()  # box namespaces to move first
     paused: bool = False
     ready_within_s: float = DEFAULT_READY_WITHIN_S
-    urgency: str = (
-        "low"  # `URGENCIES`: `critical` moves every asleep box at once, the others go in batches
-    )
+    urgency: str = "low"  # `URGENCIES`: `critical` skips the canary gate
 
 
 @dataclass
@@ -177,62 +178,63 @@ def rollout_pass(
                 moved.namespace,
             )
             return state
-    waiting = [m for m in state.moved.values() if not m.ready]
     state.blocked = None
-    at: str | None = None
-
     pending = {
         ns: sts
         for ns, sts in current.items()
         if any(image != settings.image for image in _images(sts))
     }
     if settings.urgency == "critical":
-        state.movable = frozenset(pending)
-        state.stage = _critical_pass(kube, sorted(pending), settings, state, now) or (
+        state.stage = _move_pass(kube, {"critical": sorted(pending)}, settings, state, now) or (
             "done" if current else "idle"
         )
         return state
-    stages: dict[str, list[str]] = {s: [] for s in STAGES}
+    groups: dict[str, list[str]] = {"dropped": [], "canary": [], "rest": []}
     for ns, sts in pending.items():
         stage = _stage_of(ns, _images(sts), settings)
-        stages["rest" if stage == "later" else stage].append(ns)
-    movable = set(stages["dropped"])
-    for stage in ("dropped", "canary", "rest"):
-        # Dropped images move at once; each later stage waits for every earlier move to come ready.
-        if stage != "dropped" and waiting:
-            at = max((m.stage for m in waiting), key=STAGES.index)
-            break
-        if stage == "rest" and _canary_unproven(state, settings, current):
-            # The canary must actually run the new image once before anyone else gets it: a canary that only
-            # slept past the wait proves nothing.
-            if stages["rest"]:
-                at, state.blocked = "canary", "waiting_on_canaries"
-            break
-        movable.update(stages[stage])
-        moved_now = _move_asleep(kube, stages[stage], stage, settings, state, now)
-        if stages[stage]:
-            at = stage
-            state.blocked = None if moved_now else "no_boxes_asleep"
-        if stage != "dropped" and stages[stage]:
-            # One stage per pass, then wait for it.
-            _note_stall(state, stage, len(stages[stage]), moved_now, settings, now)
-            break
-    state.movable = frozenset(movable)
+        groups["rest" if stage == "later" else stage].append(ns)
+    # The canary must actually run the new image once before anyone else gets it: a canary that only slept past the
+    # wait proves nothing.
+    gated = bool(groups["rest"]) and _canary_unproven(state, settings, current)
+    if gated:
+        del groups["rest"]
+    at = _move_pass(kube, groups, settings, state, now)
+    if gated:
+        at = "canary"
+        # Unless the canaries left are all awake (`no_boxes_asleep`), the gate holds it up, once no moved canary is
+        # still within its wait.
+        if not (groups["canary"] and state.blocked):
+            in_wait = any(
+                not m.ready and m.namespace in settings.canary for m in state.moved.values()
+            )
+            state.blocked = None if in_wait else "waiting_on_canaries"
+    if at is None:
+        # Nothing left to move: the boxes moved still to come ready, if any.
+        waiting = [m.stage for m in state.moved.values() if not m.ready]
+        at = max(waiting, key=STAGES.index, default=None)
     state.stage = at or ("done" if current else "idle")
     return state
 
 
-def _critical_pass(
-    kube: RolloutKube, pending: list[str], settings: RolloutSettings, state: Rollout, now: float
+def _move_pass(
+    kube: RolloutKube,
+    groups: dict[str, list[str]],
+    settings: RolloutSettings,
+    state: Rollout,
+    now: float,
 ) -> str | None:
-    """A critical update: every pending box that's asleep moves now, canaries or not, whatever the boxes moved before
-    it are doing. The stage it's at, or None with nothing left to move."""
-    if not pending:
+    """Every box in `groups` (by stage, in order) that's asleep moves now, whatever the boxes moved before it are
+    doing; the ones awake are `movable`, for Core to put to sleep. The last stage with boxes left, or None."""
+    state.movable = frozenset(ns for boxes in groups.values() for ns in boxes)
+    moved_now = sum(
+        _move_asleep(kube, boxes, stage, settings, state, now) for stage, boxes in groups.items()
+    )
+    at = next((stage for stage in reversed(groups) if groups[stage]), None)
+    if at is None:
         return None
-    moved_now = _move_asleep(kube, pending, "critical", settings, state, now)
     state.blocked = None if moved_now else "no_boxes_asleep"
-    _note_stall(state, "critical", len(pending), moved_now, settings, now)
-    return "critical"
+    _note_stall(state, at, len(state.movable), moved_now, settings, now)
+    return at
 
 
 def _move_asleep(
@@ -298,7 +300,7 @@ def rollout_summary(state: Rollout, paused: bool) -> dict[str, Any]:
     and what's holding it up. Only fixed words, a short digest and counts: never a box, a person or a namespace."""
     stage = state.stage
     if stage is None:
-        # No pass has got that far (paused or stopped since the operator started): the latest batch moved, if any.
+        # No pass has got that far (paused or stopped since the operator started): the latest stage moved, if any.
         latest = max((m.stage for m in state.moved.values()), key=STAGES.index, default=None)
         stage = latest or "idle"
     boxes = {

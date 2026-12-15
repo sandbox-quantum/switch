@@ -139,7 +139,7 @@ def test_without_its_kube_there_is_no_pass() -> None:
 
 def test_a_restarted_operator_carries_on_where_the_last_one_left_off() -> None:
     """Progress is saved in the home namespace (`box-rollout`), never on a box: a new operator reads it back, so
-    it neither moves the canary again nor starts the next batch before the canary comes ready."""
+    it neither moves the canary again nor moves anyone else before the canary comes ready."""
     kube = FakeKube()
     kube.boxes = {"m-a": BOX_A, "m-b": BOX_B}
     rollout_kube = RolloutKube([BOX_A, BOX_B])
@@ -320,7 +320,7 @@ def test_each_claim_names_the_boxes_the_pass_would_move_now() -> None:
     assert BOX_B not in repr(op._core.reports[-1]["rollout"])
 
 
-def test_a_saved_rollout_from_before_with_a_tenth_batch_carries_on_as_the_rest() -> None:
+def test_a_saved_rollout_from_before_with_a_tenth_stage_carries_on_as_the_rest() -> None:
     kube = FakeKube()
     kube.boxes = {"m-a": BOX_A, "m-b": BOX_B}
     rollout_kube = RolloutKube([BOX_A, BOX_B])
@@ -332,3 +332,28 @@ def test_a_saved_rollout_from_before_with_a_tenth_batch_carries_on_as_the_rest()
     restarted.run_once()
     assert not restarted._rollout_held
     assert restarted._rollout.moved[BOX_A].stage == "rest"
+
+
+def test_a_box_saved_mid_stage_by_an_older_operator_holds_no_one_up() -> None:
+    """An older operator moved B in its `tenth` batch and waited for it to wake before moving anyone else. Its saved
+    progress still loads, and with the canary proven, C moves at once instead of waiting for B."""
+    box_c = "agents-user-k1-00000000000000cc"
+    kube = FakeKube()
+    kube.boxes = {"m-a": BOX_A, "m-b": BOX_B, "m-c": box_c}
+    rollout_kube = RolloutKube([BOX_A, BOX_B, box_c])
+    canary = rollout_kube.sts[BOX_A]
+    canary["spec"]["template"]["spec"]["containers"][0]["image"] = TARGET
+    canary["spec"]["replicas"], canary["status"] = 1, {"readyReplicas": 1}
+    rollout_kube.sts[BOX_B]["spec"]["template"]["spec"]["containers"][0]["image"] = TARGET
+    entry = '{{"age_s":10,"namespace":"{}","ready":{},"stage":"{}"}}'
+    moved = ",".join([entry.format(BOX_A, "true", "canary"), entry.format(BOX_B, "false", "tenth")])
+    kube.rollout_saved = (
+        f'{{"image":"{TARGET}","moved":[{moved}],"saved_at":0,"stopped":null}}',
+        "1",
+    )
+    op = operator(kube, rollout_kube, Clock(), rollout={"canary": [BOX_A]})
+    op.run_once()
+    assert not op._rollout_held
+    assert op._rollout.moved[BOX_B].stage == "rest"
+    assert rollout_kube.written == [(box_c, TARGET)]
+    assert op._core.reports[-1]["rollout"]["stage"] == "rest"
