@@ -608,6 +608,57 @@ describe('delivering a secret given while a session runs', () => {
     expect(failing).toHaveBeenCalledTimes(2);
   });
 
+  it('hands a host that took over during the delivery nothing, and offers it the grant itself', async () => {
+    const leases = new SecretLeases();
+    await deliver(core([]).fetchImpl, opener(), new Redactions(), leases);
+    const added = grant('grant-file', FILE, OTHER_VALUE);
+    let record!: () => void;
+    const recording = new Promise<void>((resolve) => (record = resolve));
+    const { fetchImpl } = core([], () => Response.json({ recorded: 1 }));
+    const paused = vi.fn<typeof fetch>(async (...args) => {
+      await recording;
+      return fetchImpl(...args);
+    });
+    const sent: LiveSecretRequest[] = [];
+    const offered: string[][] = [];
+    const deliverLive = (offer: LiveOffer) => {
+      offered.push(offer.added.map((g) => g.grant_id));
+      return deliverLiveSecrets(offer, {
+        endpoint: ENDPOINT,
+        openSecret: opener(),
+        redact: () => {},
+        send: async (request) => void sent.push(request),
+        fetch: paused,
+      });
+    };
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const read = async () => [added];
+    const first = leases.recheck({ live, read, now: () => at(1), deliver: deliverLive });
+    await vi.waitFor(() => expect(paused).toHaveBeenCalled());
+    // The host restarts while the delivery is being recorded; its own launch held nothing.
+    leases.forget('session-1');
+    leases.hold('session-1', [], []);
+    record();
+    expect(await first).toEqual(new Map());
+    expect(sent).toEqual([]);
+    expect(warn).toHaveBeenCalledWith(expect.stringMatching(/its host changed/));
+    // The new host is offered the grant at the next check, and then holds it: revoking it ends the session.
+    await leases.recheck({ live, read, now: () => at(2), deliver: deliverLive });
+    expect(offered).toEqual([['grant-file'], ['grant-file']]);
+    expect(sent).toEqual([
+      { type: 'agent-secret', secret: { grantId: 'grant-file', scope: FILE, value: OTHER_VALUE } },
+    ]);
+    const ended = await leases.recheck({
+      live,
+      read: async () => [],
+      now: () => at(3),
+      deliver: deliverLive,
+    });
+    expect(ended.get('session-1')).toEqual([
+      expect.stringMatching(/EXAMPLE_DB_PASSWORD and its owner revoked it/),
+    ]);
+  });
+
   function liveDelivery(
     added: ReturnType<typeof grant>[],
     grants: ReturnType<typeof grant>[],
@@ -617,7 +668,13 @@ describe('delivering a secret given while a session runs', () => {
     sent: LiveSecretRequest[] = []
   ) {
     const delivered = deliverLiveSecrets(
-      { sessionId: 'session-1', added, grants, readAt: { wall: NOW, mono: 0 } },
+      {
+        sessionId: 'session-1',
+        added,
+        grants,
+        readAt: { wall: NOW, mono: 0 },
+        current: () => true,
+      },
       {
         endpoint: ENDPOINT,
         openSecret,

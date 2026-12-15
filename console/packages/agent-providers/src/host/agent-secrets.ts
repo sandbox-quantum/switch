@@ -236,6 +236,12 @@ export type LiveOffer = {
   grants: RawGrant[];
   /** When the grants were read, taken before the read. */
   readAt: SecretInstant;
+  /**
+   * Whether the host this offer was made to still runs the session: false
+   * once a new host of it has been delivered to, which is offered the grants
+   * itself. Nothing is sent once it is false.
+   */
+  current: () => boolean;
 };
 
 /**
@@ -361,7 +367,13 @@ export class SecretLeases {
     for (const grant of added) offered.add(offerKey(grant));
     let delivered: LeasedSecret[];
     try {
-      delivered = await deliver({ sessionId, added, grants, readAt });
+      delivered = await deliver({
+        sessionId,
+        added,
+        grants,
+        readAt,
+        current: () => this.sessions.get(sessionId) === kept,
+      });
     } catch (error) {
       for (const grant of added) offered.delete(offerKey(grant));
       console.warn(
@@ -531,6 +543,9 @@ export type LiveSecretRequest =
  *
  * Returns what the session holds now, a secret whose sending failed
  * included: its host may have written it, so it is leased all the same.
+ * Sends nothing once `offer.current()` is false, so a host started since
+ * never gets a secret leased to the one before it; `send` checks it again
+ * just before each message goes.
  * Throws when the delivery could not be recorded, before anything is sent.
  */
 export async function deliverLiveSecrets(
@@ -562,6 +577,12 @@ export async function deliverLiveSecrets(
       opened.map((secret) => ({ grant_id: secret.grantId, revision: secret.revision })),
       input.fetch
     );
+  if (!offer.current()) {
+    console.warn(
+      `Not handing running session ${offer.sessionId} ${namesOf(offer.added)}: its host changed while the delivery was recorded, and the new one is offered them itself.`
+    );
+    return [];
+  }
   const said = (what: string) => (error: unknown) =>
     console.warn(
       `Could not ${what} running session ${offer.sessionId}: ${error instanceof Error ? error.message : String(error)}`

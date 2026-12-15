@@ -1588,7 +1588,11 @@ export async function runAgentHost(
               links.redactions.add(value);
               links.shareForms(agentId, tokenForms(value));
             },
-            send: (request) => links.request(sharedSessionRoot(offer.sessionId), request, 10_000),
+            // Refused at the last moment if a new host took over: it is offered the grants itself.
+            send: (request) =>
+              links.dispatch(sharedSessionRoot(offer.sessionId), request, 10_000, () => {
+                if (!offer.current()) throw new Error('a new host of the session took over');
+              }),
             fetch,
           });
         },
