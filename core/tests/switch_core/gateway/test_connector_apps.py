@@ -282,7 +282,12 @@ class World:
             return self.snowflake.handle(request)
         return self.google.handle(request)
 
-    async def install(self, environ: dict[str, str] | None = None) -> ConnectorApps:
+    async def install(
+        self,
+        environ: dict[str, str] | None = None,
+        *,
+        feature_flags: dict[str, bool] | None = None,
+    ) -> ConnectorApps:
         http = httpx.AsyncClient(transport=httpx.MockTransport(self.handle))
         config = _config(gateway_public_url=self.public_url, **self.config)
         registration = ClientRegistration(
@@ -311,6 +316,7 @@ class World:
                 oauth_clients=apps.oauth_clients(),
                 http=http,
                 registration=registration,
+                feature_flags=feature_flags,
             ),
             organization_apps=None,
             disabled={},
@@ -320,6 +326,7 @@ class World:
             workspace_gate=False,
             public_url=self.public_url,
             allow_non_expiring_keys=False,
+            feature_flags=feature_flags,
         )
         app = self.harness.gateway_app
         app.state.service_broker = broker
@@ -508,7 +515,6 @@ class TestOnlyTheOperator:
             "gitlab",
             "salesforce",
             "asana",
-            SNOWFLAKE,
         }
         assert apps["salesforce"]["needs_public_url"] is True
         assert apps[GOOGLE]["source"] == "none"
@@ -1231,10 +1237,34 @@ class TestAirtable:
 
 
 class TestPinnedAccount:
-    async def test_the_list_asks_for_the_account_snowflake_pins(
+    async def test_beta_apps_are_hidden_when_beta_connectors_is_off_and_shown_when_on(
         self, world: World, operator
     ) -> None:
         await world.install()
+        async with world.harness.client() as client:
+            cookies = cookies_for(operator)
+            off_listed = await client.get(APPS, cookies=cookies)
+            refused = await client.put(
+                f"{APPS}/box", json=_google_body(), cookies=cookies
+            )
+        assert off_listed.status_code == 200, off_listed.text
+        off_slugs = {entry["slug"] for entry in off_listed.json()["apps"]}
+        for beta_slug in ("box", "hubspot", "pagerduty", SNOWFLAKE, "zoom"):
+            assert beta_slug not in off_slugs
+        assert refused.status_code == 404, refused.text
+
+        await world.install(feature_flags={"beta_connectors": True})
+        async with world.harness.client() as client:
+            on_listed = await client.get(APPS, cookies=cookies_for(operator))
+        assert on_listed.status_code == 200, on_listed.text
+        on_slugs = {entry["slug"] for entry in on_listed.json()["apps"]}
+        for beta_slug in ("box", "hubspot", "pagerduty", SNOWFLAKE, "zoom"):
+            assert beta_slug in on_slugs
+
+    async def test_the_list_asks_for_the_account_snowflake_pins(
+        self, world: World, operator
+    ) -> None:
+        await world.install(feature_flags={"beta_connectors": True})
         async with world.harness.client() as client:
             listed = await client.get(APPS, cookies=cookies_for(operator))
         apps = {entry["slug"]: entry for entry in listed.json()["apps"]}
@@ -1254,7 +1284,7 @@ class TestPinnedAccount:
     async def test_an_app_is_checked_at_its_own_account_and_kept_with_it(
         self, world: World, operator, session_factory
     ) -> None:
-        await world.install()
+        await world.install(feature_flags={"beta_connectors": True})
         async with world.harness.client() as client:
             cookies = cookies_for(operator)
             saved = await client.put(
@@ -1289,7 +1319,7 @@ class TestPinnedAccount:
     async def test_an_account_not_in_snowflakes_form_asks_no_one(
         self, world: World, operator, session_factory, choices, says
     ) -> None:
-        await world.install()
+        await world.install(feature_flags={"beta_connectors": True})
         body = _google_body() if choices is None else _google_body(choices=choices)
         async with world.harness.client() as client:
             refused = await client.put(
@@ -1305,7 +1335,7 @@ class TestPinnedAccount:
     async def test_another_account_is_saved_only_on_purpose_and_ends_connections(
         self, world: World, operator, session_factory
     ) -> None:
-        await world.install()
+        await world.install(feature_flags={"beta_connectors": True})
         store = ServiceConnectionStore()
         moved = {**SNOWFLAKE_PINS, "server": "OTHER_MCP"}
         async with world.harness.client() as client:
@@ -1376,7 +1406,7 @@ class TestPinnedAccount:
     async def test_the_saved_account_is_held_to_a_size(
         self, world: World, operator
     ) -> None:
-        await world.install()
+        await world.install(feature_flags={"beta_connectors": True})
         async with world.harness.client() as client:
             refused = await client.put(
                 f"{APPS}/{SNOWFLAKE}",
@@ -1541,6 +1571,8 @@ class TestCheckAndImpact:
                                 chosen_resources={},
                                 account_id="account-ada-default",
                                 created_by=user.id,
+                                destructive_mode="off",
+                                allowed_destructive_tools=[],
                             )
                             await session.commit()
         async with world.harness.client() as client:

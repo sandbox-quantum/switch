@@ -1678,6 +1678,7 @@ describe('GitHub connection transport', () => {
         custom: null,
         sign_in_app: null,
         app_in_review: false,
+        beta: false,
       },
       expect.objectContaining({ slug: 'jira', status: 'coming_soon', unavailable_reason: null }),
       expect.objectContaining({

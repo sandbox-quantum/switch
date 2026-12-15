@@ -94,6 +94,25 @@ export const serviceGrantSchema = z.object({
   vendor_read_only: z.boolean().default(false),
   /** Tools of the vendor's MCP servers no grant is offered, whatever their label. */
   withheld_tools: z.array(z.string()).default([]),
+  /**
+   * True where the session enforces Read / Write / Destructive tier filtering
+   * (`vendor_labels` or `classified` modes); false for pure `pass_through`
+   * connectors. Absent from older Switch servers.
+   */
+  enforces_tiers: z.boolean().optional(),
+  /** Destructive tool policy for write grants (`off` | `allow`); legacy `ask` maps to `off`. */
+  destructive_mode: z
+    .enum(['off', 'ask', 'allow'])
+    .transform((mode): 'off' | 'allow' => (mode === 'allow' ? 'allow' : 'off'))
+    .optional(),
+  /** Specific destructive tools explicitly confirmed under `destructive_mode: 'allow'`. */
+  allowed_destructive_tools: z.array(z.string()).optional(),
+  /** Catalog overrides marking specific tools as destructive. */
+  destructive_tools: z.array(z.string()).optional(),
+  /** Catalog overrides marking specific tools as read-only (`classified` mode). */
+  classified_read_tools: z.array(z.string()).optional(),
+  /** Catalog overrides marking specific tools as write (`classified` mode). */
+  classified_write_tools: z.array(z.string()).optional(),
   resources: z.record(z.string(), z.unknown()),
   /** Moves on every change to the grant. Absent from a Switch from before it. */
   revision: z.number().int().optional(),
@@ -441,9 +460,9 @@ export async function issueServiceToken(
   const url =
     switchEndpoint.endpoint.replace(/\/$/, '') +
     `/agents/${encodeURIComponent(switchEndpoint.agentId)}/service-tokens/${encodeURIComponent(service)}` +
-    // This host offers a grant only its level's vendor tools (`VendorServer`),
-    // which Switch asks of a host before it hands out a Stripe token.
-    '?tool_levels=true';
+    // This host enforces both access levels and Read/Write/Destructive tool
+    // classification (`VendorServer`), which Switch checks before issuing tokens.
+    '?tool_levels=true&destructive_tiers=true';
   let response: Response;
   try {
     response = await agentFetch(

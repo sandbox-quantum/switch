@@ -223,10 +223,9 @@ export function catalogueMeta(
   connection: Pick<ServiceConnection, "category">,
   peopleConnected: number | null,
 ): string {
+  if (peopleConnected === null || peopleConnected === 0) return connection.category ?? "";
   const people = peopleConnected === 1 ? "1 person" : `${peopleConnected} people`;
-  return [connection.category, peopleConnected === null ? null : `${people} connected`]
-    .filter(Boolean)
-    .join(" · ");
+  return [connection.category, `${people} connected`].filter(Boolean).join(" · ");
 }
 
 /**
@@ -453,7 +452,9 @@ function stateCardView(
     name: connection.name,
     description: connection.description,
     meta,
+    category: connection.category,
     comingSoon: !connection.enabled,
+    beta: Boolean(connection.beta),
     blocked: !connection.workspace_enabled || !connection.connectable,
     busy,
     iconUrl: null,

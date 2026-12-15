@@ -226,6 +226,9 @@ export default function ConnectorsPage() {
         ),
       )
     : undefined;
+  const hasBetaInTab = connections
+    ? inTab(connections, tab, "").some((connection) => connection.enabled && Boolean(connection.beta))
+    : undefined;
   // From Yours, whether Discover lists anything for the search that Yours
   // does not.
   const more =
@@ -270,6 +273,7 @@ export default function ConnectorsPage() {
       >
         <ConnectorsCatalog
           cards={cards}
+          hasBetaInTab={hasBetaInTab}
           notices={
             <>
               {error && connections !== null && (

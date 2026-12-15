@@ -715,6 +715,8 @@ async def test_it_tells_an_agent_what_it_was_granted(
             chosen_resources={},
             account_id="1001",
             created_by=ada_id,
+            destructive_mode="off",
+            allowed_destructive_tools=[],
         )
         await session.commit()
 
@@ -747,6 +749,8 @@ async def _grant_github(harness: Harness, buddy_id: str, ada_id: str, account: s
             chosen_resources={},
             account_id=account,
             created_by=ada_id,
+            destructive_mode="off",
+            allowed_destructive_tools=[],
         )
         await session.commit()
 

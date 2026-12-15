@@ -89,9 +89,21 @@ export function AgentConnectionsTab({
       grants={grants}
       services={services}
       github={github.data}
-      setGrant={async (service, access, resources) =>
+      setGrant={async (service, access, resources, destructive) =>
         afterReread(
-          await rpc.workspaces.setServiceGrant({ workspaceId, agentId, service, access, resources })
+          await rpc.workspaces.setServiceGrant({
+            workspaceId,
+            agentId,
+            service,
+            access,
+            resources,
+            ...(destructive
+              ? {
+                  destructive_mode: destructive.mode,
+                  allowed_destructive_tools: destructive.allowedTools,
+                }
+              : {}),
+          })
         )
       }
       removeGrant={async (service) =>
