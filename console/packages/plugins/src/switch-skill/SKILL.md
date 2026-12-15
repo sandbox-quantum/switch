@@ -606,8 +606,10 @@ session details; use the Switch messaging tools for explicit room replies.
   message they quoted.
 - **Zulip — always pass `thread_id`.** Each topic in a Zulip channel is a
   thread, and the channel's general chat (no topic) is the top level. A post
-  with no `thread_id` starts a new topic, named after its first line, so an
-  answer meant for a conversation must carry its `thread_id`. A person's
+  with no `thread_id` starts a new topic, named after its first line. So
+  answer with the `thread_id` the message came with, or with its
+  `message_id` when it came without one: that message started its topic, or
+  is in general chat. A person's
   quote-reply in general chat reaches you threaded under the message they
   quoted.
 - **Mattermost and Discord — post at the root unless you were asked in a
