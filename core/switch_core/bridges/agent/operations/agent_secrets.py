@@ -87,7 +87,8 @@ async def request_secret(name: str, purpose: str) -> dict[str, Any]:
     Switch Console they get a form under the request notice, and on Slack and
     Discord the notice has an Answer button that opens one. Tell your owner to
     fill in that form, and never to paste the key into the chat. Your owner
-    picks whether it arrives as an environment variable or a file. The Slack
+    Switch makes it a file when the value has several lines, a key block or
+    JSON, and an environment variable otherwise. The Slack
     and Discord form is weaker than Console: the value passes through the
     chat platform and Switch's server before it is sealed. When
     they answer, you get a message addressed to you naming the request id;

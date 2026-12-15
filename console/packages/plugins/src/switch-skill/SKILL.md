@@ -1579,7 +1579,8 @@ ui-avatars.com is not accepted.
   read: never post it, write it into a file you keep, or print it. If someone pastes a secret into a room, tell
   them to rotate it.
 - **`request_secret(name, purpose)`** — ask your owner for a secret you
-  need; your owner picks whether it arrives as a variable or a file. It only asks:
+  need; Switch makes it a file when the value has several lines, a key block
+  or JSON, and a variable otherwise. It only asks:
   no tool takes or returns a value, and never ask anyone to paste one into a
   room. The room is told only that you asked, with no name and no purpose;
   only your owner can answer, right where you asked: in a Switch Console chat
