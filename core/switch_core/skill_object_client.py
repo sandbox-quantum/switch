@@ -25,7 +25,7 @@ from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Any, Protocol
+from typing import Any, Literal, Protocol
 from urllib.parse import urlparse
 
 _SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
@@ -445,7 +445,7 @@ class S3ObjectClient:
         bucket: str,
         region: str | None = None,
         endpoint_url: str | None = None,
-        force_path_style: bool = False,
+        addressing_style: Literal["auto", "path", "virtual"] = "auto",
         kms_key_id: str | None = None,
         max_workers: int = _S3_THREAD_POOL_WORKERS,
     ) -> None:
@@ -454,15 +454,12 @@ class S3ObjectClient:
 
         self.bucket = bucket
         self.kms_key_id = kms_key_id
-        s3_cfg: dict[str, Any] = {}
-        if force_path_style:
-            s3_cfg["addressing_style"] = "path"
         boto_config = BotoConfig(
             connect_timeout=_S3_CONNECT_TIMEOUT_SECONDS,
             read_timeout=_S3_READ_TIMEOUT_SECONDS,
             retries={"max_attempts": _S3_MAX_ATTEMPTS, "mode": "standard"},
             max_pool_connections=max_workers,
-            s3=s3_cfg or None,
+            s3={"addressing_style": addressing_style},
         )
         session = boto3.Session()
         client_kwargs: dict[str, Any] = {"config": boto_config}

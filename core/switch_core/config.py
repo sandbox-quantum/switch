@@ -1256,7 +1256,7 @@ class SwitchConfig(BaseSettings):
     skill_s3_region: str | None = None
     skill_s3_endpoint_url: str | None = None
     skill_s3_allow_insecure_endpoint: bool = False
-    skill_s3_force_path_style: bool = False
+    skill_s3_addressing_style: Literal["auto", "path", "virtual"] = "auto"
     skill_s3_kms_key_id: str | None = None
     skill_s3_cache_max_bytes: int = Field(
         default=DEFAULT_SKILL_S3_CACHE_MAX_BYTES, ge=0
@@ -1271,7 +1271,7 @@ class SwitchConfig(BaseSettings):
             region=(self.skill_s3_region or "").strip() or None,
             endpoint_url=(self.skill_s3_endpoint_url or "").strip() or None,
             allow_insecure_endpoint=self.skill_s3_allow_insecure_endpoint,
-            force_path_style=self.skill_s3_force_path_style,
+            addressing_style=self.skill_s3_addressing_style,
             kms_key_id=(self.skill_s3_kms_key_id or "").strip() or None,
             cache_max_bytes=self.skill_s3_cache_max_bytes,
         )

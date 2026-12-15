@@ -43,7 +43,7 @@ class SkillStorageSettings:
     region: str | None = None
     endpoint_url: str | None = None
     allow_insecure_endpoint: bool = False
-    force_path_style: bool = False
+    addressing_style: Literal["auto", "path", "virtual"] = "auto"
     kms_key_id: str | None = None
     cache_max_bytes: int = DEFAULT_SKILL_S3_CACHE_MAX_BYTES
 
@@ -61,6 +61,11 @@ class SkillStorageSettings:
         if self.endpoint_url:
             validate_skill_s3_endpoint_url(
                 self.endpoint_url, allow_insecure=self.allow_insecure_endpoint
+            )
+        if self.addressing_style not in ("auto", "path", "virtual"):
+            raise ValueError(
+                "SKILL_S3_ADDRESSING_STYLE must be 'auto', 'path', or 'virtual', "
+                f"got {self.addressing_style!r}."
             )
         if self.cache_max_bytes < 0:
             raise ValueError("SKILL_S3_CACHE_MAX_BYTES must be >= 0.")
@@ -130,7 +135,7 @@ def configure_skill_storage(
         bucket=settings.bucket,
         region=settings.region,
         endpoint_url=settings.endpoint_url,
-        force_path_style=settings.force_path_style,
+        addressing_style=settings.addressing_style,
         kms_key_id=settings.kms_key_id,
     )
     _active_s3_client = client

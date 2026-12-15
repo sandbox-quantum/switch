@@ -690,6 +690,8 @@ switchCore:
         endpointUrl: ""                 # optional; for S3-compatible stores (MinIO, R2, Ceph)
         addressingStyle: ""             # optional: "auto", "path", or "virtual"
         allowInsecureEndpoint: false    # dev only; allows http:// on non-loopback endpoints
+        kmsKeyId: ""                    # optional; AWS KMS key ID/ARN for SSE-KMS
+        cacheMaxBytes: ""               # optional; in-process verified blob LRU cache bytes (0 disables)
         credentialsSecret: ""           # optional Secret with AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY
 ```
 

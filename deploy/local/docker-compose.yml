@@ -309,7 +309,6 @@ services:
     environment:
       MINIO_ROOT_USER: ${MINIO_ROOT_USER:-minioadmin}
       MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-minioadmin}
-      SKILL_S3_ALLOW_INSECURE_ENDPOINT: "true"
     volumes:
       - minio-data:/data
     healthcheck:
@@ -328,7 +327,6 @@ services:
       MINIO_ROOT_USER: ${MINIO_ROOT_USER:-minioadmin}
       MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-minioadmin}
       SKILL_S3_BUCKET: ${SKILL_S3_BUCKET:-switch-skills}
-      SKILL_S3_ALLOW_INSECURE_ENDPOINT: "true"
     entrypoint: >
       sh -c "
         mc alias set local http://minio:9000 \"$$MINIO_ROOT_USER\" \"$$MINIO_ROOT_PASSWORD\" &&

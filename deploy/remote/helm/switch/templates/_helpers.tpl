@@ -1289,6 +1289,8 @@ the default chart render stays unchanged.
 {{- $endpointUrl := $s3.endpointUrl | default "" -}}
 {{- $addressingStyle := $s3.addressingStyle | default "" -}}
 {{- $allowInsecure := $s3.allowInsecureEndpoint | default false -}}
+{{- $kmsKeyId := $s3.kmsKeyId | default "" -}}
+{{- $cacheMaxBytes := $s3.cacheMaxBytes -}}
 {{- $credentialsSecret := $s3.credentialsSecret | default "" -}}
 {{- if not (has $mode (list "database" "s3")) -}}
 {{- fail (printf "switchCore.skills.storage.mode must be \"database\" or \"s3\". Got %q." $mode) -}}
@@ -1313,6 +1315,13 @@ the default chart render stays unchanged.
 {{- end -}}
 {{- if and $addressingStyle (not (has $addressingStyle (list "auto" "path" "virtual"))) -}}
 {{- fail (printf "switchCore.skills.storage.s3.addressingStyle must be \"auto\", \"path\", or \"virtual\". Got %q." $addressingStyle) -}}
+{{- end -}}
+{{- $cacheMaxBytesStr := "" -}}
+{{- if and (not (kindIs "invalid" $cacheMaxBytes)) (ne (toString $cacheMaxBytes) "") -}}
+{{- $cacheMaxBytesStr = toString $cacheMaxBytes -}}
+{{- if not (regexMatch "^[0-9]+$" $cacheMaxBytesStr) -}}
+{{- fail (printf "switchCore.skills.storage.s3.cacheMaxBytes must be a non-negative integer. Got %q." $cacheMaxBytesStr) -}}
+{{- end -}}
 {{- end -}}
 {{- $saAnnotations := (.Values.switchCore.serviceAccount | default dict).annotations | default dict -}}
 {{- if and $credentialsSecret (index $saAnnotations "eks.amazonaws.com/role-arn") -}}
@@ -1344,6 +1353,14 @@ the default chart render stays unchanged.
 {{- if $allowInsecure }}
 - name: SKILL_S3_ALLOW_INSECURE_ENDPOINT
   value: "true"
+{{- end }}
+{{- with $kmsKeyId }}
+- name: SKILL_S3_KMS_KEY_ID
+  value: {{ . | quote }}
+{{- end }}
+{{- with $cacheMaxBytesStr }}
+- name: SKILL_S3_CACHE_MAX_BYTES
+  value: {{ . | quote }}
 {{- end }}
 {{- if $credentialsSecret }}
 - name: AWS_ACCESS_KEY_ID

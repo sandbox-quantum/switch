@@ -119,9 +119,33 @@ def test_settings_validation() -> None:
         allow_insecure_endpoint=True,
     ).validate()
 
-    # SwitchConfig enforces the same validation.
+    # SwitchConfig enforces the same validation, addressing style, and MinIO http endpoint.
     with pytest.raises(ValidationError, match="SKILL_S3_BUCKET is required"):
         _config(skill_storage="s3", skill_s3_bucket="")
+
+    with pytest.raises(ValidationError):
+        _config(
+            skill_storage="s3",
+            skill_s3_bucket="valid-bucket",
+            skill_s3_addressing_style="bogus",
+        )
+
+    with pytest.raises(ValidationError, match="SKILL_S3_ALLOW_INSECURE_ENDPOINT"):
+        _config(
+            skill_storage="s3",
+            skill_s3_bucket="switch-skills",
+            skill_s3_endpoint_url="http://minio:9000",
+        )
+
+    minio_cfg = _config(
+        skill_storage="s3",
+        skill_s3_bucket="switch-skills",
+        skill_s3_endpoint_url="http://minio:9000",
+        skill_s3_addressing_style="path",
+        skill_s3_allow_insecure_endpoint=True,
+    )
+    assert minio_cfg.skill_storage_settings.addressing_style == "path"
+    assert minio_cfg.skill_storage_settings.endpoint_url == "http://minio:9000"
 
 
 # ── Test 7: Key builder & boto3 S3ObjectClient against moto ──────────────────

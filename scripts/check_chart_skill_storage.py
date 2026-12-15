@@ -17,14 +17,17 @@ Needs `helm` on PATH and PyYAML. Run from the repo root:
 
 from __future__ import annotations
 
+import ast
 import subprocess
 import sys
+from pathlib import Path
 from typing import Any
 
 import yaml
 
 CHART = "deploy/remote/helm/switch"
 BASE = "deploy/remote/helm/render-check-values.yaml"
+CONFIG_PY = Path("core/switch_core/config.py")
 RELEASE = "rel"
 
 
@@ -77,6 +80,8 @@ def check_s3_mode_renders_all_settings() -> None:
             "switchCore.skills.storage.s3.endpointUrl=https://s3.example.test",
             "switchCore.skills.storage.s3.addressingStyle=path",
             "switchCore.skills.storage.s3.allowInsecureEndpoint=true",
+            "switchCore.skills.storage.s3.kmsKeyId=arn:aws:kms:us-east-1:123456789012:key/example",
+            "switchCore.skills.storage.s3.cacheMaxBytes=67108864",
         ]
     )
     assert env["SKILL_STORAGE"]["value"] == "s3", env
@@ -86,7 +91,44 @@ def check_s3_mode_renders_all_settings() -> None:
     assert env["SKILL_S3_ENDPOINT_URL"]["value"] == "https://s3.example.test", env
     assert env["SKILL_S3_ADDRESSING_STYLE"]["value"] == "path", env
     assert env["SKILL_S3_ALLOW_INSECURE_ENDPOINT"]["value"] == "true", env
+    assert (
+        env["SKILL_S3_KMS_KEY_ID"]["value"]
+        == "arn:aws:kms:us-east-1:123456789012:key/example"
+    ), env
+    assert env["SKILL_S3_CACHE_MAX_BYTES"]["value"] == "67108864", env
     assert "AWS_ACCESS_KEY_ID" not in env, env
+
+
+def _switch_config_fields() -> set[str]:
+    tree = ast.parse(CONFIG_PY.read_text(encoding="utf-8"))
+    for node in tree.body:
+        if isinstance(node, ast.ClassDef) and node.name == "SwitchConfig":
+            return {
+                stmt.target.id
+                for stmt in node.body
+                if isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name)
+            }
+    raise AssertionError(f"SwitchConfig not found in {CONFIG_PY}")
+
+
+def check_every_emitted_skill_env_is_a_switch_config_field() -> None:
+    env = core_env_entries(
+        [
+            "switchCore.skills.storage.mode=s3",
+            "switchCore.skills.storage.s3.bucket=example-skills-bucket",
+            "switchCore.skills.storage.s3.prefix=prod/skills",
+            "switchCore.skills.storage.s3.region=us-east-1",
+            "switchCore.skills.storage.s3.endpointUrl=https://s3.example.test",
+            "switchCore.skills.storage.s3.addressingStyle=path",
+            "switchCore.skills.storage.s3.allowInsecureEndpoint=true",
+            "switchCore.skills.storage.s3.kmsKeyId=alias/example",
+            "switchCore.skills.storage.s3.cacheMaxBytes=1048576",
+        ]
+    )
+    fields = _switch_config_fields()
+    skill_vars = sorted(k for k in env if k.startswith("SKILL_"))
+    unknown = [k for k in skill_vars if k.lower() not in fields]
+    assert not unknown, f"Chart emits SKILL_* env vars not in SwitchConfig: {unknown}"
 
 
 def check_database_mode_with_bucket_for_migration_step() -> None:
@@ -176,6 +218,7 @@ def check_credentials_secret_with_irsa_annotation_is_refused() -> None:
 CHECKS = [
     check_default_emits_no_skill_storage_env,
     check_s3_mode_renders_all_settings,
+    check_every_emitted_skill_env_is_a_switch_config_field,
     check_database_mode_with_bucket_for_migration_step,
     check_credentials_secret_uses_secret_key_ref,
     check_s3_without_bucket_is_refused,

@@ -775,6 +775,11 @@ switchCore:
         addressingStyle: ""
         # Allow a plain http:// endpointUrl on non-loopback hosts (dev only).
         allowInsecureEndpoint: false
+        # Optional AWS KMS key ID/ARN for SSE-KMS on uploaded skill objects.
+        kmsKeyId: ""
+        # Optional in-process verified blob LRU cache size in bytes (empty uses
+        # switch-core's default; 0 disables the cache).
+        cacheMaxBytes: ""
         # Optional existing Secret with keys AWS_ACCESS_KEY_ID,
         # AWS_SECRET_ACCESS_KEY (and optional AWS_SESSION_TOKEN) read via
         # secretKeyRef. Static keys override IRSA and cannot be combined with
