@@ -156,8 +156,13 @@ MAX_ROLLOUT_BOXES = 100_000
 # full are about 3.8 MB, under the 4 MiB every request is held to
 # (`request_max_bytes`).
 MAX_REPORTED_BOXES = 55_000
-# The most entries the remover's report lists: `box-removals` is one Secret
-# (1 MiB, about 11,000 entries), so this is well above what it can hold.
+# The most entries the remover's report lists. `box-removals` is sharded
+# (`list_shards`: the base Secret, then up to 15 smaller ones), so a
+# report can pass this. Past it Core refuses the report (422): the remover logs
+# that the pass wasn't reported and goes on deleting under its own check of
+# each entry, but Core's audit of the list (an alert for each entry it doesn't
+# back) and its `confirmed_gone` answer stop until the list is compacted below
+# it. Raise it, or send the report in parts, before the list nears it.
 MAX_LISTED_REMOVALS = 20_000
 
 

@@ -18,8 +18,10 @@ sent twice, never missed.
 **It is a trigger rather than a column the writers set** so that no write can
 forget it, the same reason `notify_ddl.py` gives for messages. A writer that
 changes something the list derives from another table sets nothing here
-directly: it touches the row (`mark_machine_changed`), and the trigger stamps
-it.
+directly: it writes the machine's row in the same transaction, and the trigger
+stamps it. A provision result sets the row's `updated_at`
+(`record_provision_result`) and a missing report sets `change_xid` itself
+(`record_box_missing`), so `box_expected` is sent again either way.
 
 The migration that installs this carries its own frozen copy; this copy is
 what `create_all` builds for the tests.
