@@ -1266,6 +1266,9 @@ class Observation(_UpstreamObservation):
 # A box's usage is logged at most once a minute per process, however often the
 # scaler observes it.
 USAGE_LOG_EVERY_S = 60.0
+# Above the box ceiling's limit (50,000): past it the times are cleared, and
+# each box is logged once more.
+USAGE_LOG_MAX_BOXES = 60_000
 _usage_logged_at: dict[str, float] = {}
 _monotonic = time.monotonic
 
@@ -1274,7 +1277,7 @@ def usage_due(machine_id: str, now: float) -> bool:
     last = _usage_logged_at.get(machine_id)
     if last is not None and now - last < USAGE_LOG_EVERY_S:
         return False
-    if len(_usage_logged_at) > 10_000:
+    if len(_usage_logged_at) > USAGE_LOG_MAX_BOXES:
         _usage_logged_at.clear()
     _usage_logged_at[machine_id] = now
     return True
@@ -1609,9 +1612,10 @@ def _box_not_made(machine: CloudMachine) -> bool:
     return machine.state == "error" and machine.error_code == BOX_NOT_MADE
 
 
-# A cluster report is at most 200 nodes and a short list of services; this is
-# well above that, and is checked before anything is parsed.
-MAX_CLUSTER_REPORT_BYTES = 64 * 1024
+# A cluster report is at most `cluster_report.MAX_NODES` nodes (each well under 512 bytes)
+# and a short list of services; this is above that, and is checked before
+# anything is parsed.
+MAX_CLUSTER_REPORT_BYTES = 8 * 1024 * 1024
 
 
 async def _capped_body(request: Request, cap: int) -> bytes:

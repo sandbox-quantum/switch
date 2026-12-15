@@ -1,0 +1,230 @@
+"""The operator's hard limits, raised for 50,000 boxes (the box ceiling's limit in Core): each limit itself, and that
+what's kept under it still fits where it's kept."""
+
+from __future__ import annotations
+
+import base64
+import json
+import zlib
+
+import pytest
+from test_box_image_rollout import NEW
+from test_box_operator import cfg
+from test_cluster_watch import node
+
+from switch_hosted_controller import box_operator, cluster_watch, network_report
+from switch_hosted_controller.box_image_rollout import Moved, Rollout, kept_moves
+from switch_hosted_controller.box_operator import (
+    MAX_CEILING,
+    ROLLOUT_MAX_BYTES,
+    ROLLOUT_PLAIN_MAX_BYTES,
+    ConfigError,
+    RolloutTooLarge,
+    rollout_from_json,
+    rollout_to_json,
+)
+from switch_hosted_controller.network_report import Aggregator, Reporter
+
+
+def box_ns(i: int) -> str:
+    return f"agents-box-k1-{i:016x}"
+
+
+# ---- the ceiling ----
+
+
+def test_the_ceiling_goes_up_to_50000_and_no_further() -> None:
+    assert MAX_CEILING == 50_000
+    assert cfg(ceiling=50_000).ceiling == 50_000
+    with pytest.raises(ConfigError, match="from 1 to 50000"):
+        cfg(ceiling=50_001)
+
+
+# ---- the rollout's saved progress ----
+
+
+def _waiting(count: int, start: int = 0, passes: int = 15) -> Rollout:
+    """`count` boxes moved and not yet ready, over `passes` passes a minute apart, as a critical update leaves them."""
+    state = Rollout(image=NEW)
+    for i in range(start, start + count):
+        state.moved[box_ns(i)] = Moved(box_ns(i), "critical", -60.0 * (i % passes))
+    return state
+
+
+def test_the_saved_progress_names_only_moves_that_still_matter() -> None:
+    state = Rollout(image=NEW)
+    a, b, c = ("agents-box-k1-" + x * 16 for x in "abc")
+    state.moved = {
+        a: Moved(a, "rest", 0.0, ready=True),
+        b: Moved(b, "rest", 0.0),
+        c: Moved(c, "canary", 0.0, ready=True),
+    }
+    back = rollout_from_json(rollout_to_json(state, now=10.0, wall=100.0), now=10.0, wall=100.0)
+    assert sorted(back.moved) == [b, c]
+    assert {m.namespace for m in kept_moves(state)} == set(back.moved)
+
+
+def test_progress_that_fits_is_saved_plain_as_an_operator_from_before_reads_it() -> None:
+    text = rollout_to_json(_waiting(8_000), now=0.0, wall=1.8e9)
+    raw = json.loads(text)
+    assert set(raw) == {
+        "image",
+        "stopped",
+        "saved_at",
+        "moved",
+    }  # exactly what an older operator takes
+    assert len(raw["moved"]) == 8_000 and len(text) <= ROLLOUT_PLAIN_MAX_BYTES
+
+
+def test_50000_boxes_waiting_are_saved_packed_none_held_back_and_read_back_whole() -> None:
+    state = _waiting(50_000)
+    state.stopped = box_ns(7)
+    text = rollout_to_json(state, now=0.0, wall=1.8e9)
+    raw = json.loads(text)
+    assert set(raw) == {"image", "stopped", "saved_at", "moved_packed"}
+    assert len(text) < 800_000 < ROLLOUT_MAX_BYTES  # about 730 KB: room under the ConfigMap's 1 MiB
+    back = rollout_from_json(text, now=100.0, wall=1.8e9 + 30)
+    assert back.stopped == box_ns(7) and len(back.moved) == 50_000
+    for i in (0, 1, 14, 49_999):
+        m = back.moved[box_ns(i)]
+        assert (m.stage, m.ready) == ("critical", False)
+        assert m.at == pytest.approx(100.0 - 30 - 60.0 * (i % 15))
+
+
+def test_the_worst_case_at_the_ceiling_still_fits() -> None:
+    """Every one of 50,000 boxes moved at a different time: still under the ConfigMap's limit."""
+    text = rollout_to_json(_waiting(50_000, passes=50_000), now=0.0, wall=1.8e9)
+    assert len(text) < ROLLOUT_MAX_BYTES
+
+
+def test_progress_too_large_even_packed_is_refused_not_cut(monkeypatch) -> None:
+    monkeypatch.setattr(box_operator, "MAX_ROLLOUT_PACKED", 10_000)
+    with pytest.raises(RolloutTooLarge):
+        rollout_to_json(_waiting(10_001), now=0.0, wall=1.8e9)
+    monkeypatch.setattr(box_operator, "MAX_ROLLOUT_PACKED", 100_000)
+    monkeypatch.setattr(box_operator, "ROLLOUT_MAX_BYTES", 1000)
+    with pytest.raises(RolloutTooLarge):
+        rollout_to_json(_waiting(10_001), now=0.0, wall=1.8e9)
+
+
+def _packed(groups) -> str:  # type: ignore[no-untyped-def]
+    body = base64.b64encode(zlib.compress(json.dumps(groups).encode())).decode()
+    return json.dumps({"image": NEW, "stopped": None, "saved_at": 1.0, "moved_packed": body})
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        _packed(
+            [{"stage": "critical", "age_s": 1.0, "ready": False, "namespaces": ["kube-system"]}]
+        ),
+        _packed([{"stage": "critical", "age_s": 1.0, "ready": "no", "namespaces": [box_ns(1)]}]),
+        _packed(
+            [
+                {
+                    "stage": "critical",
+                    "age_s": 1.0,
+                    "ready": False,
+                    "extra": 1,
+                    "namespaces": [box_ns(1)],
+                }
+            ]
+        ),
+        _packed(
+            [
+                {
+                    "stage": "critical",
+                    "age_s": 1.0,
+                    "ready": False,
+                    "namespace": box_ns(2),
+                    "namespaces": [],
+                }
+            ]
+        ),
+        _packed({"not": "a list"}),
+        json.dumps({"image": NEW, "stopped": None, "saved_at": 1.0, "moved_packed": "not base64!"}),
+        json.dumps(
+            {
+                "image": NEW,
+                "stopped": None,
+                "saved_at": 1.0,
+                "moved_packed": base64.b64encode(b"x").decode(),
+            }
+        ),
+        # Cut short.
+        json.dumps(
+            {
+                "image": NEW,
+                "stopped": None,
+                "saved_at": 1.0,
+                "moved_packed": base64.b64encode(zlib.compress(b"[" * 100)[:-4]).decode(),
+            }
+        ),
+        json.dumps(
+            {"image": NEW, "stopped": None, "saved_at": 1.0, "moved": [], "moved_packed": ""}
+        ),
+    ],
+)
+def test_packed_progress_that_is_off_is_refused_whole(text: str) -> None:
+    with pytest.raises(ValueError):
+        rollout_from_json(text, now=0.0, wall=2.0)
+
+
+def test_packed_progress_that_unpacks_too_far_is_refused_while_unpacking(monkeypatch) -> None:
+    monkeypatch.setattr(box_operator, "ROLLOUT_UNPACKED_MAX_BYTES", 1000)
+    body = base64.b64encode(zlib.compress(b" " * 100_000 + b"[]")).decode()
+    text = json.dumps({"image": NEW, "stopped": None, "saved_at": 1.0, "moved_packed": body})
+    with pytest.raises(ValueError, match="too many"):
+        rollout_from_json(text, now=0.0, wall=2.0)
+
+
+def test_packed_progress_with_more_boxes_than_ever_saved_is_refused(monkeypatch) -> None:
+    monkeypatch.setattr(box_operator, "MAX_ROLLOUT_PACKED", 2)
+    text = _packed(
+        [
+            {
+                "stage": "critical",
+                "age_s": 1.0,
+                "ready": False,
+                "namespaces": [box_ns(i) for i in range(3)],
+            }
+        ]
+    )
+    with pytest.raises(ValueError):
+        rollout_from_json(text, now=0.0, wall=2.0)
+
+
+# ---- the network report ----
+
+
+def test_the_network_report_keeps_boxes_well_past_20000() -> None:
+    assert network_report.MAX_BOXES == 60_000
+    sent: list[dict] = []
+    agg = Aggregator()
+    reporter = Reporter(agg, sent.append, clock=iter([0.0, 60.0]).__next__)
+    for i in range(20_001):
+        agg.add_line(f"1795680000.123 box-k1-{i:016x} TCP_TUNNEL/200 github.com 443 1 1 -")
+    assert reporter.tick()
+    [body] = sent
+    assert len(body["boxes"]) == 20_001 and body["unattributed_requests"] == 0
+
+
+def test_a_box_past_the_network_limit_counts_as_unattributed(monkeypatch) -> None:
+    monkeypatch.setattr(network_report, "MAX_BOXES", 2)
+    sent: list[dict] = []
+    agg = Aggregator()
+    reporter = Reporter(agg, sent.append, clock=iter([0.0, 60.0]).__next__)
+    for i in range(3):
+        agg.add_line(f"1795680000.123 box-k1-{i:016x} TCP_TUNNEL/200 github.com 443 1 1 -")
+    assert reporter.tick()
+    assert len(sent[0]["boxes"]) == 2 and sent[0]["unattributed_requests"] == 1
+
+
+# ---- the cluster report ----
+
+
+def test_the_cluster_report_names_up_to_10000_nodes() -> None:
+    assert cluster_watch.MAX_NODES == 10_000
+    nodes = [node(name=f"ip-10-0-{i // 250}-{i % 250}") for i in range(cluster_watch.MAX_NODES + 1)]
+    entries = cluster_watch.node_entries(nodes, {}, {}, 0.0)
+    assert len(entries) == cluster_watch.MAX_NODES

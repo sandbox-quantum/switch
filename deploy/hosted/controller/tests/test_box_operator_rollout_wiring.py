@@ -332,3 +332,35 @@ def test_a_saved_rollout_from_before_with_a_tenth_batch_carries_on_as_the_rest()
     restarted.run_once()
     assert not restarted._rollout_held
     assert restarted._rollout.moved[BOX_A].stage == "rest"
+
+
+def test_progress_too_large_to_save_is_an_alert_once_and_never_stops_a_claim(
+    caplog, monkeypatch
+) -> None:  # type: ignore[no-untyped-def]
+    from switch_hosted_controller import box_operator
+
+    monkeypatch.setattr(box_operator, "ROLLOUT_PLAIN_MAX_BYTES", 10)
+    monkeypatch.setattr(box_operator, "ROLLOUT_MAX_BYTES", 10)
+    kube = FakeKube()
+    kube.boxes = {"m-a": BOX_A, "m-b": BOX_B}
+    rollout_kube = RolloutKube([BOX_A, BOX_B])
+    clock = Clock()
+    op = operator(kube, rollout_kube, clock, rollout={"urgency": "critical"})
+    op.run_once()
+    assert sorted(rollout_kube.written) == [(BOX_A, TARGET), (BOX_B, TARGET)]  # none held back
+    assert getattr(kube, "rollout_saved", None) is None
+    assert caplog.text.count("ALERT: the box image update progress doesn't fit") == 1
+    # A change (A woke ready), so the next pass tries to save again: still too large, no second alert.
+    rollout_kube.sts[BOX_A]["spec"]["replicas"] = 1
+    rollout_kube.sts[BOX_A]["status"] = {"readyReplicas": 1}
+    saves: list[int] = []
+
+    def too_large(*_args: object) -> str:
+        saves.append(1)
+        raise box_operator.RolloutTooLarge("too large")
+
+    monkeypatch.setattr(box_operator, "rollout_to_json", too_large)
+    clock.now += ROLLOUT_RECHECK_S
+    op.run_once()
+    assert saves and op._rollout.moved[BOX_A].ready
+    assert caplog.text.count("ALERT: the box image update progress doesn't fit") == 1

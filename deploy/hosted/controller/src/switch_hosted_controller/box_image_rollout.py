@@ -338,6 +338,13 @@ def _move_asleep(
     return moved_now
 
 
+def kept_moves(state: Rollout) -> list[Moved]:
+    """The moved boxes the saved progress names: those not yet ready, and the canaries (one that only slept past the
+    wait still proves the image on its next wake). A box already ready changes nothing once the operator restarts:
+    it's on the target image, so it's never moved again."""
+    return [m for m in state.moved.values() if not m.ready or m.stage == "canary"]
+
+
 def _note_stall(
     state: Rollout, stage: str, boxes: int, moved_now: int, settings: RolloutSettings, now: float
 ) -> None:
