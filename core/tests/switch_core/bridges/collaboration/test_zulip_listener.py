@@ -754,6 +754,60 @@ async def test_a_sign_in_page_instead_of_the_api_is_an_attention(
     assert attention is not None and "web page instead of its API" in attention
 
 
+async def test_a_quiet_copy_finds_the_bot_working_again_without_being_asked(
+    zulip: FakeZulip,
+) -> None:
+    zulip.fail(
+        "GET",
+        "/api/v1/users/me",
+        lambda: error("USER_DEACTIVATED", "Account is deactivated", status=401),
+    )
+    adapter, heard = make_adapter(listened_before(), listening=False)
+    adapter.quiet_check_seconds = 0.02
+    await start(adapter, heard)
+    calls = len(zulip.requests)
+    attention = await adapter.attention()
+    asked = len(zulip.requests) - calls
+    await until(lambda: adapter._dead is None)
+    assert await adapter.attention() is None
+    await adapter.stop()
+    assert attention is not None and "deactivated" in attention
+    assert asked == 0
+
+
+async def test_a_quiet_copy_finds_a_regenerated_key(zulip: FakeZulip) -> None:
+    adapter, heard = make_adapter(listened_before(), listening=False)
+    adapter.quiet_check_seconds = 0.02
+    await start(adapter, heard)
+    assert await adapter.attention() is None
+    zulip.fail(
+        "GET",
+        "/api/v1/users/me",
+        lambda: error("INVALID_API_KEY", "Invalid API key", status=401),
+        times=1000,
+    )
+    await until(lambda: adapter._dead is not None)
+    attention = await adapter.attention()
+    await adapter.stop()
+    assert attention is not None and "API key" in attention
+
+
+async def test_a_quiet_copy_finds_its_zulip_upgraded(zulip: FakeZulip) -> None:
+    zulip.feature_level = 300
+    zulip.version = "10.4"
+    adapter, heard = make_adapter(listened_before(), listening=False)
+    adapter.quiet_check_seconds = 0.02
+    await start(adapter, heard)
+    paused = await adapter.attention()
+    zulip.feature_level = 530
+    zulip.version = "12.0"
+    await until(lambda: adapter._version_pause is None)
+    attention = await adapter.attention()
+    await adapter.stop()
+    assert paused is not None and "10.4" in paused
+    assert attention is None
+
+
 async def test_an_older_zulip_starts_paused_and_resumes_once_upgraded(
     zulip: FakeZulip,
 ) -> None:

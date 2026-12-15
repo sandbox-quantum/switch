@@ -197,9 +197,6 @@ _VOTES_REMEMBERED = 200
 # How many times a message that fails to relay is tried before it is marked
 # read and given up on, so one that always fails can't be walked forever.
 _RELAY_TRIES = 3
-# How often a quiet copy, which hears nothing, asks Zulip whether the bot
-# still works, to answer `attention`.
-_QUIET_CHECK_SECONDS = 60.0
 # How many numbered names a new topic tries before a random one.
 _TOPIC_SUFFIXES = 5
 _DM_PREFIX = "dm:"
@@ -368,6 +365,10 @@ class ZulipAdapter(PlatformAdapter):
     dead_bot_retry_seconds: float = 60.0
     #: Seconds between checks of a Zulip too old to listen to (D6).
     version_recheck_seconds: float = 600.0
+    #: Seconds between a quiet copy's checks that the bot still works and its
+    #: Zulip is one Switch listens to: it hears nothing, and `attention` says
+    #: what it last found.
+    quiet_check_seconds: float = 60.0
     #: Catch-up's share of Zulip's 200 calls a minute per bot: every call it
     #: makes, reading pages and relaying what they hold.
     catch_up_calls_per_minute: float = 100.0
@@ -400,11 +401,11 @@ class ZulipAdapter(PlatformAdapter):
         self.edits_messages = False
         self._started = False
         self._listener: asyncio.Task[None] | None = None
+        self._quiet_check: asyncio.Task[None] | None = None
         self._bot_user_id: int | None = None
         self._bot_name = ""
         self._feature_level = 0
         self._identified = False
-        self._identity_checked_at = 0.0
         self._version_pause: ZulipServerInfo | None = None
         self._dead: str | None = None
         self._message_limit = _DEFAULT_MESSAGE_LIMIT
@@ -573,19 +574,11 @@ class ZulipAdapter(PlatformAdapter):
         return False
 
     async def attention(self) -> str | None:
+        """What is wrong with the bot or its Zulip, as last found: by the
+        listener where this process holds the bridge, else by the quiet
+        check. Asks Zulip nothing itself."""
         if self._version_pause is not None:
             return setup.version_paused(self._version_pause)
-        if (
-            not self._listening
-            and self._started
-            and (not self._identified or self._dead is not None)
-            and time.monotonic() - self._identity_checked_at > _QUIET_CHECK_SECONDS
-        ):
-            try:
-                await self._identify()
-            except Exception as exc:
-                self._noticed(exc)
-                logger.warning("Zulip could not confirm the bot: %s", exc)
         return self._dead
 
     # ── Lifecycle ────────────────────────────────────────────────────────────
@@ -622,33 +615,57 @@ class ZulipAdapter(PlatformAdapter):
         self._started = True
         if self._listening:
             self._start_listener()
+        else:
+            self._start_quiet_check()
 
     def set_listening(self, listening: bool) -> None:
         """Before `start` as the base has it, and after it too: the listener
-        starts or stops with the change."""
+        starts or stops with the change, and the quiet check the other way."""
         super().set_listening(listening)
         if not self._started:
             return
         if listening:
             self._start_listener()
-        elif self._listener is not None:
-            self._listener.cancel()
-            self._listener = None
+        else:
+            self._start_quiet_check()
 
     def _start_listener(self) -> None:
+        if self._quiet_check is not None:
+            self._quiet_check.cancel()
+            self._quiet_check = None
         if self._listener is None or self._listener.done():
             self._listener = asyncio.create_task(self._listen())
+
+    def _start_quiet_check(self) -> None:
+        if self._listener is not None:
+            self._listener.cancel()
+            self._listener = None
+        if self._quiet_check is None or self._quiet_check.done():
+            self._quiet_check = asyncio.create_task(self._check_quietly())
+
+    async def _check_quietly(self) -> None:
+        """Ask Zulip every `quiet_check_seconds` whether the bot still works
+        and its Zulip is one Switch listens to, for `attention`, in a process
+        that does not hold the bridge and so hears nothing that would say."""
+        while True:
+            await asyncio.sleep(self.quiet_check_seconds)
+            try:
+                await self._identify()
+            except Exception as exc:
+                if not self._noticed(exc):
+                    logger.warning("Zulip could not confirm the bot: %s", exc)
 
     async def stop(self) -> None:
         self._started = False
         try:
-            if self._listener is not None:
-                self._listener.cancel()
-                try:
-                    await self._listener
-                except asyncio.CancelledError:
-                    pass
-                self._listener = None
+            for task in (self._listener, self._quiet_check):
+                if task is not None:
+                    task.cancel()
+                    try:
+                        await task
+                    except asyncio.CancelledError:
+                        pass
+            self._listener = self._quiet_check = None
             if self._http is not None and self._unmarked:
                 await self._mark_read([])
             await self._save_position(force=True)
@@ -763,7 +780,6 @@ class ZulipAdapter(PlatformAdapter):
 
     async def _identify(self) -> None:
         """Who the bot is, and whether its Zulip is one Switch works with."""
-        self._identity_checked_at = time.monotonic()
         me = await self._call("GET", "/api/v1/users/me")
         settings = await self._call("GET", "/api/v1/server_settings")
         info = setup.info_from_settings(self._config.server_url, settings)
