@@ -615,6 +615,20 @@ class SupportsReadBack(Protocol):
         ...
 
 
+def refused_as_gone(adapter: object, exc: BaseException) -> bool:
+    """`PlatformAdapter.refused_as_gone`, read with getattr: an adapter
+    without the hook never says so."""
+    refused = getattr(type(adapter), "refused_as_gone", None)
+    return refused is not None and bool(refused(exc))
+
+
+def gone_for_certain(adapter: object, exc: BaseException) -> bool:
+    """`PlatformAdapter.gone_for_certain`, read with getattr: an adapter
+    without the hook never says so."""
+    certain = getattr(type(adapter), "gone_for_certain", None)
+    return certain is not None and bool(certain(exc))
+
+
 class PlatformAdapter(ABC):
     #: The platform as a person names it — "Microsoft Teams", not "teams".
     #:
@@ -644,6 +658,11 @@ class PlatformAdapter(ABC):
     #: Whether this platform draws agents' session activity: each turn step by
     #: step, and the approval and question cards a session waits on.
     draws_session_activity: ClassVar[bool] = False
+
+    #: Whether `show_status_on_post` can draw a turn's status on an agent's own
+    #: post rather than in a status message of its own
+    #: (`session_activity/reply_status.py`).
+    draws_status_on_posts: ClassVar[bool] = False
 
     #: Whether a problem somebody has to act on gets a message of its own.
     #:
@@ -1244,12 +1263,31 @@ class PlatformAdapter(ABC):
         return "transient"
 
     @classmethod
-    def refused_as_archived(cls, exc: BaseException) -> bool:
-        """Whether the platform refused a send because the channel is
-        archived. The bridge then unlinks the room, as when the platform
-        reports the archiving itself, instead of failing every message after.
-        False unless the adapter can tell."""
+    def refused_as_gone(cls, exc: BaseException) -> bool:
+        """Whether the platform refused a send because the channel is gone
+        for this app: archived, deleted, or the app removed from it. The
+        bridge then unlinks the room (once `confirm_gone` agrees), as when the
+        platform reports the channel removed itself, instead of failing every
+        message after. False unless the adapter can tell."""
         return False
+
+    @classmethod
+    def gone_for_certain(cls, exc: BaseException) -> bool:
+        """Whether a refusal read as gone (`refused_as_gone`) can only mean
+        that, such as Slack's `is_archived`. Most are also what the platform
+        answers for a channel the app never got into, and the bridge then
+        unlinks only a channel it was told it had connected. One that is
+        certain unlinks any linked channel, including a direct room or a chat
+        opened from Switch, which are never told. False unless the adapter
+        can tell."""
+        return False
+
+    async def confirm_gone(self, channel_id: str, exc: BaseException) -> bool:
+        """Whether `channel_id` is still gone when asked again, after a send
+        to it was refused with `exc` (`refused_as_gone`). For a platform whose
+        refusal can also mean something passing; one whose refusal is
+        unambiguous need not ask."""
+        return True
 
     @classmethod
     async def prepare_config(
@@ -1962,6 +2000,16 @@ class PlatformAdapter(ABC):
                 text=text,
             )
         return ref
+
+    async def show_status_on_post(
+        self, channel_id: str, message_ref: str, activity: TurnActivity | None
+    ) -> None:
+        """Draw a turn's status under an agent's own post at `message_ref`, or,
+        with `activity` None, take it off again, leaving the post as it was
+        posted. Only where `draws_status_on_posts`."""
+        raise NotImplementedError(
+            f"{self.platform_name} does not draw a turn's status on an agent's post"
+        )
 
     async def update_rich(
         self,

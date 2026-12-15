@@ -30,6 +30,7 @@ from switch_core.box_cluster import (
 )
 from switch_core.bridges.agent.app import create_agent_bridge_app
 from switch_core.bridges.agent.protocol.event_buffer import EventBuffer
+from switch_core.feature_flags import CUSTOM_CONNECTORS
 from switch_core.gateway.auth import get_current_user
 from switch_core.gateway.hosted_controller import (
     box_controller_session,
@@ -144,6 +145,14 @@ NOT_BOX_ROUTES = {
     ("gateway", "POST", "/agents/{agent_id}/skills/{skill_id}"),
     ("gateway", "DELETE", "/agents/{agent_id}/skills/{skill_id}"),
     ("gateway", "POST", "/collaborations/{bridge_id}/restart"),
+    ("gateway", "POST", "/custom-connectors"),
+    ("gateway", "POST", "/custom-connectors/icon"),
+    ("gateway", "POST", "/custom-connectors/inspect"),
+    ("gateway", "POST", "/custom-connectors/test"),
+    ("gateway", "PATCH", "/custom-connectors/{slug}"),
+    ("gateway", "DELETE", "/custom-connectors/{slug}"),
+    ("gateway", "POST", "/custom-connectors/{slug}/connect"),
+    ("gateway", "GET", "/custom-connectors/{slug}/tools"),
 }
 
 
@@ -168,7 +177,7 @@ def _gated(dependant: Dependant | None) -> bool:
 
 def _apps() -> dict[str, Any]:
     # Flags that mount routes are on, so the walk sees every route.
-    gateway = _app(feature_flags_enabled="skills")
+    gateway = _app(feature_flags_enabled=f"skills,{CUSTOM_CONNECTORS}")
     mount_gateway_routes(gateway)  # as `Management.install` does
     bridge, _ = create_agent_bridge_app(
         agent_store=object(),  # type: ignore[arg-type]

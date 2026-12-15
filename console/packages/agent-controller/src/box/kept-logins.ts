@@ -1,6 +1,7 @@
 import { mkdir, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import {
+  boxLoginMode,
   keepsSignInFiles,
   loginVariables,
   PROVIDER_RUNTIMES,
@@ -94,14 +95,15 @@ export async function writeKeptLogin(
  * then hold the key, so a prompt-injected agent could read it: the risk
  * already accepted for Cursor's and Antigravity's kept sign-ins, as a box is
  * one person's and the key is that person's own. Only the kinds a box takes
- * for it (`box.loginKinds`): never a subscription or a sign-in file.
+ * for it (`box.loginKinds`) and keeps (`boxLoginMode`): never a subscription
+ * or a sign-in file, and never a model provider's key Cline or Junie runs on
+ * through the gateway, which is fronted, sign-in check and all.
  */
 export function keptGivenLogin(login: GivenLogin): boolean {
   const runtime = PROVIDER_RUNTIMES.find((each) => each.id === login.provider);
+  if (!runtime?.box || runtime.loginEnvironment === null) return false;
   return (
-    runtime?.box?.login === 'kept' &&
-    runtime.loginEnvironment !== null &&
-    runtime.box.loginKinds.includes(login.kind)
+    runtime.box.loginKinds.includes(login.kind) && boxLoginMode(runtime.box, login.kind) === 'kept'
   );
 }
 

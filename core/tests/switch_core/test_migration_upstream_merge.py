@@ -141,6 +141,10 @@ _AFTER_SEVENTEENTH = (
     "bd4f29bd588b",  # Google products take Google Workspace's settings
     "a9c4e1f7b2d3",  # room_agents.settings
     "b61ac7cab64b",  # agent_events.created_at is when the event was inserted
+    "82b2eb7cd84f",  # custom_connectors
+    "c3f7e8a1b204",  # purge_expired_organization_audit_history
+    "d4e8f9a2c305",  # rooms.bridge_disconnected_at, messages_purge_after
+    "e5f9a0b3d406",  # organizations trial lifecycle columns
 )
 _HEAD = _AFTER_SEVENTEENTH[-1]
 _EIGHTH_MAIN_MERGE = "97c1c62e3ca3"

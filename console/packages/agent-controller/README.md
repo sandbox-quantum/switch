@@ -373,10 +373,13 @@ it (`Login key:`), and `status` shows it, so it can be checked on the machine.
 
 Switch then queues a `provider.login` operation. The controller fetches the
 login, opens it, checks the provider signs in with it, and reports the result.
-Console shows that result: the operation fails with `provider_login_expired`
-when the provider does not sign in with the login, and `provider_login_missing`
-when there is none. From then on the provider is reported ready with
-`auth_source: "sealed"`.
+Console shows that result: the operation fails with `login_rejected` when the
+provider turns the login down before it ever signed in here (the provider is
+then reported `auth: "missing"`, saying the login was not accepted, and the
+give form in Console and on the web takes it back), `provider_login_expired`
+when a login that signed in no longer does or its check cannot confirm it, and
+`provider_login_missing` when there is none. From then on the provider is
+reported ready with `auth_source: "sealed"`.
 
 On a box, a login can also be checked before it is given: Switch queues a
 `provider.check_login` operation carrying the sealed login, and the controller
@@ -415,7 +418,26 @@ so a key OpenAI turns down never replaces one that works.
   `agy` CLI only, not the retired `antigravity-acp`) gets `AGY_ADC_AUTH=true`,
   `GOOGLE_CLOUD_PROJECT` and `GOOGLE_CLOUD_QUOTA_PROJECT` (the project),
   `GOOGLE_CLOUD_LOCATION` (the region) and the same
-  `GOOGLE_APPLICATION_CREDENTIALS`, with `GEMINI_API_KEY` blanked.
+  `GOOGLE_APPLICATION_CREDENTIALS`, with `GEMINI_API_KEY` blanked. Each agy
+  process also gets `BAICODE_MANAGEMENT_ENDPOINT_URL`, pointing at a loopback
+  relay in the agent host that passes agy's Business AI Code calls to Google
+  unchanged, but answers Google's refusal to bill the model catalog to a
+  project the account may not use (`USER_PROJECT_DENIED`) as the service
+  being turned off, so agy 1.5.30 and later run on their built-in model list
+  rather than none (`agent-providers/src/antigravity/model-catalog-relay.ts`).
+  The relay reaches Google through the proxy agy is set to use
+  (`HTTPS_PROXY`). Node before 22.21 (or 24.5 on Node 24) cannot, so there
+  agy behind a proxy runs without the relay, and the host log says so.
+- Claude can also be given an Amazon Bedrock login, on a server with the
+  `additional_agent_providers` flag on: a Bedrock API key, the AWS region it
+  was made in, and optionally a model (a Bedrock model or inference profile
+  id). The agent's environment gets `CLAUDE_CODE_USE_BEDROCK=1`,
+  `AWS_BEARER_TOKEN_BEDROCK` and `AWS_REGION`, here as on a person's own
+  computer in Console. On a Switch Cloud box the provider gateway holds the
+  key instead (see `src/box/BOX-MODE.md`).
+- On a Switch Cloud box, a model login can also be given to the box once, for
+  every provider there that can use it (box model logins, in
+  `src/box/BOX-MODE.md`).
 - Logins are kept in memory only, and fetched again every ten minutes and on
   each `provider.login` and `provider.recheck`. When Switch cannot be reached,
   the login already held is kept.

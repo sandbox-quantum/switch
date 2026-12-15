@@ -335,6 +335,7 @@ function onOff(
     app: null,
     workspace_enabled: null,
     organization_locked: false,
+    custom: null,
     ...overrides,
   };
 }

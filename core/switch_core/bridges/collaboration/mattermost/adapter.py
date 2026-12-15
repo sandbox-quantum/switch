@@ -199,6 +199,9 @@ _TEAM_DEFAULT_CHANNELS = frozenset({_TOWN_SQUARE, "off-topic"})
 # in it, which no agent's name has.
 _SWITCH_BOT_SOCKET = "switch-admin (Switch's own bot)"
 
+# The most Mattermost returns per page of a user's access tokens.
+_TOKEN_PAGE_SIZE = 200
+
 # Emoji marking the message an agent is currently working on.
 _REACTION: dict[ActivityMark, str] = {
     "working": "eyes",
@@ -816,6 +819,8 @@ class MattermostAdapter(PlatformAdapter):
     def __init__(self, *, config: MattermostConnectionConfig) -> None:
         super().__init__()
         self._config = config
+        self._tenant_id: str | None = None
+        self._bridge_id: str | None = None
 
         self._admin_driver: Driver | None = None
         self._team_id: str = ""
@@ -851,6 +856,10 @@ class MattermostAdapter(PlatformAdapter):
         # DM channels admin_message falls back to the agent's own bot.
         self._admin_bot_driver: Driver | None = None
         self._admin_bot_id: str | None = None
+
+        # The admin bot's token, minted by this process and revoked by stop().
+        # An agent bot's token id is kept on its `_agent_bots` entry.
+        self._admin_bot_token_id: str | None = None
 
         self._seen_post_ids: OrderedDict[str, None] = OrderedDict()
         self._seen_post_ids_max = 1000
@@ -964,9 +973,96 @@ class MattermostAdapter(PlatformAdapter):
         self._connected.clear()
         for agent_name in list(self._ws_stops):
             self._close_bot_socket(agent_name)
+        await self._revoke_minted_tokens()
         self._admin_driver = None
         self._bot_drivers.clear()
         logger.info("Mattermost adapter stopped")
+
+    async def _revoke_minted_tokens(self) -> None:
+        """Revoke every token this process minted. Mattermost tokens never
+        expire, and the next bridge holder mints its own."""
+        token_ids = [
+            bot["token_id"] for bot in self._agent_bots.values() if "token_id" in bot
+        ]
+        if self._admin_bot_token_id is not None:
+            token_ids.append(self._admin_bot_token_id)
+        for bot in self._agent_bots.values():
+            bot.pop("token_id", None)
+        self._admin_bot_token_id = None
+        await asyncio.gather(*(self._revoke_token(t) for t in token_ids))
+
+    def set_tenant_id(self, tenant_id: str) -> None:
+        self._tenant_id = tenant_id
+
+    def set_bridge_id(self, bridge_id: str) -> None:
+        self._bridge_id = bridge_id
+
+    def _token_scope(self) -> str:
+        parts: list[str] = []
+        if self._tenant_id:
+            parts.append(f"tenant={self._tenant_id}")
+        if self._bridge_id:
+            parts.append(f"bridge={self._bridge_id}")
+        return " ".join(parts) if parts else f"team={self._config.team_name}"
+
+    def _admin_bot_token_description(self) -> str:
+        return f"Switch admin bot token ({self._token_scope()})"
+
+    def _agent_bot_token_description(self) -> str:
+        return f"Switch bridge token ({self._token_scope()})"
+
+    async def _revoke_token(self, token_id: str) -> None:
+        try:
+            await self._mm_api("post", "/users/tokens/revoke", {"token_id": token_id})
+        except Exception as exc:
+            if (
+                self.classify_error(exc) == "not_found"
+                or "already revoked" in str(exc).lower()
+            ):
+                logger.debug("Mattermost token %s was already revoked", token_id)
+                return
+            logger.exception(
+                "Failed to revoke Mattermost token %s; it stays valid until an "
+                "admin revokes it",
+                token_id,
+            )
+
+    async def _revoke_other_switch_tokens(
+        self, bot_id: str, description: str, keep: str
+    ) -> None:
+        """Revoke the Switch tokens on `bot_id` with `description` other than `keep`.
+
+        Earlier runs of this same bridge leave theirs behind: a crash skips
+        stop(), and a process taking the bridge over never knew the previous
+        holder's ids. Matching the exact scoped description leaves tokens
+        minted by other Switch workspaces or deployments on the same
+        Mattermost server untouched."""
+        stale: list[str] = []
+        try:
+            page = 0
+            while True:
+                result = await self._mm_api(
+                    "get",
+                    f"/users/{bot_id}/tokens?page={page}&per_page={_TOKEN_PAGE_SIZE}",
+                )
+                tokens: list[dict[str, Any]] = result  # type: ignore[assignment]
+                stale.extend(
+                    str(token["id"])
+                    for token in tokens
+                    if token["id"] != keep
+                    and str(token.get("description", "")) == description
+                )
+                if len(tokens) < _TOKEN_PAGE_SIZE:
+                    break
+                page += 1
+        except Exception:
+            logger.exception(
+                "Could not list the tokens of Mattermost bot %s; earlier Switch "
+                "tokens on it stay valid",
+                bot_id,
+            )
+            return
+        await asyncio.gather(*(self._revoke_token(t) for t in stale))
 
     def _close_bot_socket(self, agent_name: str) -> None:
         """Close an agent bot's socket and keep its thread from reconnecting.
@@ -4045,21 +4141,27 @@ class MattermostAdapter(PlatformAdapter):
             logger.info("Found Mattermost bot identity %s (quiet)", agent_name)
             return
 
+        token_description = self._agent_bot_token_description()
         try:
             token_resp = await self._mm_api(
                 "post",
                 f"/users/{bot_id}/tokens",
-                {"description": f"Switch bridge token for {agent_name}"},
+                {"description": token_description},
             )
             token: str = str(token_resp["token"])
+            token_id = str(token_resp["id"])
         except Exception as e:
             logger.exception("Failed to create token for bot %s: %s", agent_name, e)
             return
+        await self._revoke_other_switch_tokens(
+            bot_id, token_description, keep=token_id
+        )
 
         self._agent_bots[agent_name] = {
             "bot_id": bot_id,
             "user_id": bot_id,
             "token": token,
+            "token_id": token_id,
             "username": agent_name,
         }
         self._bridge_bot_ids.add(bot_id)
@@ -4310,16 +4412,21 @@ class MattermostAdapter(PlatformAdapter):
             self._admin_bot_id = bot_id
             self._bridge_bot_ids.add(bot_id)
             return
+        token_description = self._admin_bot_token_description()
         try:
             token_resp = await self._mm_api(
                 "post",
                 f"/users/{bot_id}/tokens",
-                {"description": "Switch admin bot token"},
+                {"description": token_description},
             )
             token = str(token_resp["token"])
+            self._admin_bot_token_id = str(token_resp["id"])
         except Exception:
             logger.exception("Failed to create token for Switch Admin bot")
             return
+        await self._revoke_other_switch_tokens(
+            bot_id, token_description, keep=self._admin_bot_token_id
+        )
 
         self._admin_bot_id = bot_id
         self._bridge_bot_ids.add(bot_id)
@@ -4366,8 +4473,10 @@ class MattermostAdapter(PlatformAdapter):
 
     async def remove_agent_identity(self, agent: AgentIdentity) -> None:
         self._close_bot_socket(agent.name)
-        self._agent_bots.pop(agent.name, None)
+        bot = self._agent_bots.pop(agent.name, None)
         self._bot_drivers.pop(agent.name, None)
+        if bot is not None and "token_id" in bot:
+            await self._revoke_token(bot["token_id"])
 
     async def get_channel_agent_names(self, channel_id: str) -> list[str]:
         if not self._admin_driver or not self._main_loop:

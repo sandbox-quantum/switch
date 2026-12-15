@@ -72,6 +72,7 @@ import {
   cloudMachineLifecycle,
   fetchProviders,
   providerSupport,
+  removeGivenLogin,
   sendSignInCode,
 } from "../../data/management";
 import {
@@ -1186,6 +1187,7 @@ function ProviderPage({
                         queryKey={PROVIDERS_KEY}
                         give={(login) => giveMachineLogin(controller, selected.id, providerLogin(login))}
                         outcome={(operationId) => loginOutcome(controller.id, operationId)}
+                        withdraw={() => removeGivenLogin(controller.id, selected.id)}
                         failureText={failureText}
                         sealing={null}
                         onClose={() => {

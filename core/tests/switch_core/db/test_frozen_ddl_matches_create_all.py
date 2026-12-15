@@ -50,7 +50,10 @@ from sqlalchemy import Connection, text
 from sqlalchemy.ext.asyncio import create_async_engine
 
 import switch_core.db.models  # noqa: F401 — registers every table, and the RLS/notify DDL, on Base.metadata
-from switch_core.db.audit_history_ddl import PURGE_FUNCTION_NAME
+from switch_core.db.audit_history_ddl import (
+    ORG_AUDIT_PURGE_FUNCTION_NAME,
+    PURGE_FUNCTION_NAME,
+)
 from switch_core.db.base import Base
 from switch_core.db.email_verification_ddl import (
     EMAIL_VERIFIED_FUNCTION_NAME,
@@ -192,7 +195,8 @@ def _tenant_lookups(connection: Connection) -> dict[str, tuple[Any, ...]]:
         ),
         {
             "names": sorted(
-                [lookup.name for lookup in TENANT_LOOKUPS] + [PURGE_FUNCTION_NAME]
+                [lookup.name for lookup in TENANT_LOOKUPS]
+                + [PURGE_FUNCTION_NAME, ORG_AUDIT_PURGE_FUNCTION_NAME]
             )
         },
     )
@@ -375,7 +379,8 @@ async def test_migration_ddl_matches_the_live_copy(ddl_parity_urls: Any) -> None
         "db/rls_ddl.py is not wired into Base.metadata"
     )
     assert set(live.tenant_lookups) == {lookup.name for lookup in TENANT_LOOKUPS} | {
-        PURGE_FUNCTION_NAME
+        PURGE_FUNCTION_NAME,
+        ORG_AUDIT_PURGE_FUNCTION_NAME,
     }, (
         "create_all did not build every tenant lookup — db/tenant_lookup.py "
         "is not wired into Base.metadata, and the comparison below would "

@@ -72,6 +72,7 @@ const EXAMPLE: ConnectionCatalogEntry = {
   app: null,
   workspace_enabled: null,
   organization_locked: false,
+  custom: null,
 };
 
 let container: HTMLDivElement | null = null;

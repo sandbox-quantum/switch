@@ -212,7 +212,7 @@ def test_a_third_party_logger_gets_the_same_fields(monkeypatch: pytest.MonkeyPat
 
 def test_binding_an_unknown_field_is_an_error() -> None:
     with pytest.raises(ValueError, match="Unknown log context field"):
-        bind_log_context(session_id="session-1")  # type: ignore[call-arg]
+        bind_log_context(sesion_id="session-1")  # type: ignore[call-arg]
 
 
 def test_a_room_can_be_bound_and_reaches_the_record() -> None:

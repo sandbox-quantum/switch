@@ -164,6 +164,7 @@ class OwnOrganizationsDeletion:
         *,
         with_organizations: bool,
         actor_id: str,
+        delete_messages: bool,
     ) -> list[AdminChange]:
         """Delete the account, with its own organizations when
         `with_organizations`, then leave at WorkOS the organizations other
@@ -182,11 +183,19 @@ class OwnOrganizationsDeletion:
         workos_users = await self._workos_users(user_id)
         if not with_organizations:
             changes = await self.deletion.delete(
-                session, user, workspaces, actor_id=actor_id
+                session,
+                user,
+                workspaces,
+                actor_id=actor_id,
+                delete_messages=delete_messages,
             )
         else:
             changes = await self._delete_with_organizations(
-                session, user, workspaces, actor_id
+                session,
+                user,
+                workspaces,
+                actor_id,
+                delete_messages=delete_messages,
             )
         await self._leave_at_workos(user_id, workos_organizations, workos_users)
         return changes
@@ -197,6 +206,8 @@ class OwnOrganizationsDeletion:
         user: User,
         workspaces: list[Workspace],
         actor_id: str,
+        *,
+        delete_messages: bool,
     ) -> list[AdminChange]:
         planned = await self._plan(user, workspaces)
         # First, as a deletion's always is: the account's machine rows must
@@ -208,7 +219,11 @@ class OwnOrganizationsDeletion:
         if planned.deleted_by_purge:
             return []
         return await self.deletion.delete(
-            session, user, planned.remaining, actor_id=actor_id
+            session,
+            user,
+            planned.remaining,
+            actor_id=actor_id,
+            delete_messages=delete_messages,
         )
 
     async def _purge(self, user_id: str, plan: PurgePlan, request: str) -> None:

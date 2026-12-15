@@ -53,6 +53,8 @@ from tests.telemetry_records import recording_telemetry
 def _app(
     session_factory: async_sessionmaker[AsyncSession],
     mailer: InviteMailer | None = None,
+    *,
+    allow_account_deletion: bool = True,
 ) -> FastAPI:
     deletion, _, _ = _deletion(session_factory, mailer)
 
@@ -86,6 +88,7 @@ def _app(
         gateway_cookie_secure=False,
         gateway_admin_email=ADMIN_EMAIL,
         gateway_tenant_choice_enabled=False,
+        gateway_allow_account_deletion=allow_account_deletion,
         dashboard_base_url="https://switch.example.test",
     )
     return app
@@ -489,3 +492,23 @@ async def test_deleting_an_account_is_reported_as_the_person(
     assert 0 <= event["age_days"] < 1
     (record,) = [r for r in sink.sent if r.name == "switch_core.account_deleted"]
     assert record.identity["user_id"] == service.person_ids(member).user_id  # type: ignore[union-attr]
+
+
+async def test_account_deletion_routes_return_404_when_disabled(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    _, member = await _people(session_factory)
+    async with _client(
+        _app(session_factory, allow_account_deletion=False),
+        member,
+        "leaving@example.invalid",
+    ) as client:
+        check = await client.get("/auth/me/deletion")
+        deleted = await client.request(
+            "DELETE", "/auth/me", json={"email": "leaving@example.invalid"}
+        )
+
+    assert check.status_code == 404
+    assert deleted.status_code == 404
+    async with session_factory() as session:
+        assert await session.get(User, member) is not None

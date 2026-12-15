@@ -123,6 +123,12 @@ ADDITIONAL_AGENT_PROVIDERS = "additional_agent_providers"
 # status answer carries it (CONTROLLER_FEATURE_FLAGS).
 GROK_BUILD = "grok_build"
 
+# Custom connectors: people add their own remote MCP servers beside the
+# catalog's (`connections/custom.py`). With it off the `/custom-connectors`
+# routes are not mounted and the broker resolves no custom slug, so none is
+# listed, granted, issued or shown to an agent; the table is kept.
+CUSTOM_CONNECTORS = "custom_connectors"
+
 # Skills: the skills Library (people write skills and attach them to their
 # agents) and delivering attached skills to those agents. Off, the Library's
 # routes are not mounted (`gateway/app.py`), an assignment built while it is
@@ -149,7 +155,9 @@ CONTROLLER_FEATURE_FLAGS: frozenset[str] = frozenset({GROK_BUILD})
 # Flags that need another flag on: the server refuses a configuration with
 # the key on and any of its values off, and tools that turn flags off one at a
 # time (scripts/e2e_surface.py) turn the dependants off with it.
-FLAG_REQUIRES: dict[str, frozenset[str]] = {}
+FLAG_REQUIRES: dict[str, frozenset[str]] = {
+    CUSTOM_CONNECTORS: frozenset({SERVICE_CONNECTIONS})
+}
 
 
 def without_flag(flags: frozenset[str], flag: str) -> frozenset[str]:
@@ -215,6 +223,7 @@ KNOWN_FEATURE_FLAGS: frozenset[str] = frozenset(
         ADDITIONAL_MESSAGING_PLATFORMS,
         ADDITIONAL_AGENT_PROVIDERS,
         GROK_BUILD,
+        CUSTOM_CONNECTORS,
         SKILLS,
     }
 )

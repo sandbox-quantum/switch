@@ -12,7 +12,6 @@ from switch_core.bridges.collaboration.adapter import (
     PlatformThrottled,
 )
 from switch_core.bridges.collaboration.collaboration_core import CollaborationCore
-from switch_core.bridges.collaboration.models import InboundChannelRemoved
 from switch_core.clients.workspace_consumer import RelayFailed
 from switch_core.transport import (
     DownloadResult,
@@ -167,6 +166,9 @@ def _fake_bridge(
 
     ns = SimpleNamespace(
         _bridge_type="slack",
+        _bridge_id="bridge-1",
+        _bridge_display_name="Test workspace",
+        _bridge_tenant_id="tenant-1",
         _adapter=adapter,
         _human_user_ids={"@human actor:s"},
         _workspace_consumer_transport_user_id="@bridge:s",
@@ -198,7 +200,10 @@ def _fake_bridge(
     )
     ns._relay_outbound_media = CollaborationCore._relay_outbound_media.__get__(ns)
     ns._counted_outbound = CollaborationCore._counted_outbound.__get__(ns)
-    ns._unlinked_if_archived = CollaborationCore._unlinked_if_archived.__get__(ns)
+    ns._count_outbound_error = CollaborationCore._count_outbound_error.__get__(ns)
+    ns._unlinked_if_gone = CollaborationCore._unlinked_if_gone.__get__(ns)
+    ns.log_scope = CollaborationCore.log_scope.__get__(ns)
+    ns._channel_scope = CollaborationCore._channel_scope.__get__(ns)
     ns._flush_incomplete_outbound_group = (
         CollaborationCore._flush_incomplete_outbound_group.__get__(ns)
     )
@@ -550,20 +555,20 @@ async def test_an_incomplete_group_the_platform_refuses_is_held_and_tried_again(
     assert (batch["caption"] or "").count("1 of 3") == 1
 
 
-class _ChannelArchived(Exception):
+class _ChannelGone(Exception):
     pass
 
 
-class _ArchivedChannelAdapter(_FakeAdapter):
+class _GoneChannelAdapter(_FakeAdapter):
     @classmethod
-    def refused_as_archived(cls, exc: BaseException) -> bool:
-        return isinstance(exc, _ChannelArchived)
+    def refused_as_gone(cls, exc: BaseException) -> bool:
+        return isinstance(exc, _ChannelGone)
 
     async def send_attachments(self, *args: Any, **kwargs: Any) -> str | None:
-        raise _ChannelArchived("is_archived")
+        raise _ChannelGone("is_archived")
 
 
-async def test_an_incomplete_group_refused_as_archived_unlinks_the_room() -> None:
+async def test_an_incomplete_group_refused_as_gone_unlinks_the_room() -> None:
     """The timer posts the group from its own task, outside the relay that
     armed it, so it unlinks the room itself."""
     import switch_core.bridges.collaboration.collaboration_core as bc
@@ -572,13 +577,14 @@ async def test_an_incomplete_group_refused_as_archived_unlinks_the_room() -> Non
     bc.OUTBOUND_GROUP_TIMEOUT_SECONDS = 0.01
     try:
         bridge = _fake_bridge()
-        bridge._adapter = _ArchivedChannelAdapter()
-        removed: list[InboundChannelRemoved] = []
+        bridge._adapter = _GoneChannelAdapter()
+        unlinked: list[str] = []
 
-        async def _handle_channel_removed(event: InboundChannelRemoved) -> None:
-            removed.append(event)
+        async def _unlink_gone_channel(channel_id: str, exc: BaseException) -> bool:
+            unlinked.append(channel_id)
+            return True
 
-        bridge._handle_channel_removed = _handle_channel_removed
+        bridge._unlink_gone_channel = _unlink_gone_channel
         await CollaborationCore.handle_outbound_media(
             bridge,
             _room(),
@@ -586,7 +592,7 @@ async def test_an_incomplete_group_refused_as_archived_unlinks_the_room() -> Non
                 msgtype="m.file",
                 body="only.md",
                 mimetype="text/markdown",
-                group={"id": "grp-archived", "index": 0, "total": 3},
+                group={"id": "grp-gone", "index": 0, "total": 3},
             ),
             bridge.client,
         )
@@ -595,7 +601,7 @@ async def test_an_incomplete_group_refused_as_archived_unlinks_the_room() -> Non
     finally:
         bc.OUTBOUND_GROUP_TIMEOUT_SECONDS = original
 
-    assert removed == [InboundChannelRemoved(channel_id="chan-1", deleted=False)]
+    assert unlinked == ["chan-1"]
     assert bridge.released == ["!room:s"]
 
 

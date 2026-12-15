@@ -45,7 +45,9 @@ from switch_core.bridges.collaboration.install import MessagingInstallerRegistry
 from switch_core.bridges.resource.service import ResourceService
 from switch_core.config import SwitchConfig
 from switch_core.connections.app_credentials import ConnectorApps
+from switch_core.connections.custom import CustomConnectors
 from switch_core.connections.organization_apps import OrganizationApps
+from switch_core.connections.registry import ClientRegistration
 from switch_core.db.models import (
     Organization,
     OrganizationMember,
@@ -90,7 +92,7 @@ from switch_core.management.wiring import (
     mount_gateway_routes,
 )
 from switch_core.organization_directory import LocalDirectory
-from switch_core.outbound import OutboundPolicy
+from switch_core.outbound import GuardedAsyncClient, OutboundPolicy
 from switch_core.process_lease import ProcessLease
 from switch_core.providers.github import GitHubConnections, GitHubReach
 from switch_core.signals import SignalBus
@@ -416,6 +418,18 @@ def build_gateway(session_factory: async_sessionmaker[AsyncSession]) -> FastAPI:
         mount_gateway_routes(gateway)
     gateway.state.service_broker = github_broker(
         session_factory, settings.keyring, FakeVendor()
+    )
+    gateway.state.service_broker.use_custom_connectors(
+        CustomConnectors(
+            session_factory=session_factory,
+            http=GuardedAsyncClient(OutboundPolicy.parse(""), verify=True),
+            registration=ClientRegistration(
+                session_factory=session_factory,
+                keyring=settings.keyring,
+                public_url=None,
+                server_name="Switch",
+            ),
+        )
     )
     gateway.state.organization_apps = stand_in(
         OrganizationApps,

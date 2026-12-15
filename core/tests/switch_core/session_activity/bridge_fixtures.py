@@ -82,6 +82,7 @@ class RecordingPlatform:
 
     platform_name: str = "Test"
     draws_session_activity: bool = True
+    draws_status_on_posts: bool = False
     separate_attention_slot: bool = True
     notifies_only_by_mention: bool = False
     broadcasts_thread_replies: bool = False

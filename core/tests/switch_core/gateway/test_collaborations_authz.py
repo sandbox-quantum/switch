@@ -47,8 +47,10 @@ from switch_core.db.stores.external_user_store import ExternalUserStore
 from switch_core.db.stores.messaging_install_store import MessagingInstallStore
 from switch_core.db.stores.room_store import RoomStore
 from switch_core.db.stores.user_store import UserStore
+from switch_core.gateway import collaborations
 from switch_core.gateway.auth import get_current_user, require_tenant_admin
 from switch_core.gateway.collaborations import (
+    RESTART_COOLDOWN_SECONDS,
     _claimants,
     _require_directory_account,
     cancel_identity_link_request,
@@ -418,6 +420,73 @@ async def test_restart_restarts_the_bridge_and_records_who_asked(
             )
         ).all()
     assert [e.actor_user_id for e in events] == ["admin-1"]
+
+
+async def test_restart_again_too_soon_is_refused_and_says_when(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    async with session_factory() as session:
+        bridge_id = await _make_bridge(session)
+        await session.commit()
+
+    lifecycle = _Restarts()
+    async with session_factory() as session:
+        await restart_bridge(
+            bridge_id,
+            session,
+            _BRIDGE_STORE,
+            _ROOM_STORE,
+            lifecycle,  # type: ignore[arg-type]
+            _admin(),
+        )
+    async with session_factory() as session:
+        with pytest.raises(HTTPException) as exc:
+            await restart_bridge(
+                bridge_id,
+                session,
+                _BRIDGE_STORE,
+                _ROOM_STORE,
+                lifecycle,  # type: ignore[arg-type]
+                _admin(),
+            )
+    assert exc.value.status_code == 429
+    assert exc.value.headers is not None
+    assert 0 < int(exc.value.headers["Retry-After"]) <= RESTART_COOLDOWN_SECONDS
+    assert lifecycle.restarted == [bridge_id]
+
+    async with session_factory() as session:
+        events = (
+            await session.scalars(
+                select(AuditEvent).where(
+                    AuditEvent.action == AuditAction.BRIDGE_RESTARTED.value,
+                    AuditEvent.target_id == bridge_id,
+                )
+            )
+        ).all()
+    assert len(events) == 1
+
+
+async def test_restart_is_allowed_again_once_the_cooldown_has_passed(
+    session_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async with session_factory() as session:
+        bridge_id = await _make_bridge(session)
+        await session.commit()
+
+    monkeypatch.setattr(collaborations, "RESTART_COOLDOWN_SECONDS", 0)
+    lifecycle = _Restarts()
+    for _ in range(2):
+        async with session_factory() as session:
+            await restart_bridge(
+                bridge_id,
+                session,
+                _BRIDGE_STORE,
+                _ROOM_STORE,
+                lifecycle,  # type: ignore[arg-type]
+                _admin(),
+            )
+    assert lifecycle.restarted == [bridge_id, bridge_id]
 
 
 async def test_restart_refused_says_why(

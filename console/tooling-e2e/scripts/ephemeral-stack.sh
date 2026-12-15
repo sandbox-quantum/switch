@@ -198,6 +198,9 @@ printf 'GATEWAY_SIGNUP_ENABLED=true\nGATEWAY_SIGNUP_MAX_PER_HOUR=1000\n' >>"$ENV
 # One organization per person and one workspace per organization, as on
 # Switch Cloud: the organizations and role-matrix scenarios expect the refusals.
 printf 'GATEWAY_ONE_ORGANIZATION_ONE_WORKSPACE=true\n' >>"$ENV_FILE"
+# Account-lifecycle scenarios exercise self-service account deletion on this
+# isolated local stack (no shared WorkOS environment).
+printf 'GATEWAY_ALLOW_ACCOUNT_DELETION=true\n' >>"$ENV_FILE"
 chmod 600 "$ENV_FILE"
 set -a; source "$ENV_FILE"; set +a
 
