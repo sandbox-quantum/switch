@@ -115,7 +115,9 @@ async def server_info(
 
 
 def info_from_settings(origin: str, settings: dict[str, Any]) -> ZulipServerInfo:
-    realm_url = settings.get("realm_url")
+    # Zulip before 9.0 names it `realm_uri` only: such a server is still
+    # read, to be refused or paused for its version rather than its address.
+    realm_url = settings.get("realm_url") or settings.get("realm_uri")
     if not isinstance(realm_url, str) or not realm_url:
         raise BridgeCredentialError(
             f"There's no Zulip organization at {origin}. Use your "

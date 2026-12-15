@@ -289,6 +289,30 @@ async def test_verification_refuses_an_older_zulip_in_the_setup_words(
             await check(CONFIG, outbound_policy=OutboundPolicy.parse(""))
 
 
+async def test_zulip_before_9_is_refused_for_its_version_not_its_address(
+    zulip: FakeZulip,
+) -> None:
+    """Zulip before 9.0 gives its address as `realm_uri` only."""
+    zulip.on(
+        "GET",
+        "/api/v1/server_settings",
+        lambda r: ok(
+            zulip_version="8.4",
+            zulip_feature_level=237,
+            realm_uri=SERVER,
+            realm_name="Example Org",
+        ),
+    )
+    info = await ZulipAdapter.server_info(
+        SERVER, outbound_policy=OutboundPolicy.parse("")
+    )
+    assert info.realm_url == SERVER and not info.supported
+    with pytest.raises(BridgeCredentialError, match=r"8\.4.*11\.0 or newer"):
+        await ZulipAdapter.verify_credentials(
+            CONFIG, outbound_policy=OutboundPolicy.parse("")
+        )
+
+
 @pytest.mark.parametrize(
     ("me", "said"),
     [
