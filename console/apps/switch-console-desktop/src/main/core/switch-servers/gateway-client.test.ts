@@ -4146,6 +4146,14 @@ describe('checking a Zulip bot of your own', () => {
     await expect(refused).rejects.toThrow('That bot is a webhook bot. Make a Generic bot instead.');
     await expect(refused).rejects.not.toThrow(/not-a-real-key/);
   });
+
+  it('says a server from before the guided setup is too old, rather than "Not Found"', async () => {
+    fetchMock.mockResolvedValue(errorResponse(404, '{"detail":"Not Found"}') as never);
+
+    await expect(checkZulipServer(SERVER, 'https://zulip.example.com')).rejects.toThrow(
+      'This Switch server is too old to connect Zulip. Ask whoever runs it to update it, then try again.'
+    );
+  });
 });
 
 describe('invitations addressed to the signed-in account', () => {

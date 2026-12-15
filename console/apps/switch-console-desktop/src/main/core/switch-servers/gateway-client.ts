@@ -2920,10 +2920,12 @@ export async function checkSlackTokens(
   server: SwitchServer,
   tokens: { botToken: string; appToken: string }
 ): Promise<SlackTokensChecked> {
-  const res = await ownAppCheck(server, '/collaborations/setup/slack/check', {
-    bot_token: tokens.botToken,
-    app_token: tokens.appToken,
-  });
+  const res = await ownAppCheck(
+    server,
+    '/collaborations/setup/slack/check',
+    { bot_token: tokens.botToken, app_token: tokens.appToken },
+    null
+  );
   const body = z
     .object({ workspace_id: z.string(), workspace_name: z.string(), bot_name: z.string() })
     .parse(await res.json());
@@ -2935,9 +2937,18 @@ export async function checkSlackTokens(
 }
 
 /**
+ * What a server older than Zulip's guided setup is told. With its additional
+ * platforms on, such a server lists Zulip all the same, though it has none of
+ * the routes the guide asks.
+ */
+const ZULIP_SETUP_UNSUPPORTED =
+  'This Switch server is too old to connect Zulip. Ask whoever runs it to update it, then try again.';
+
+/**
  * A Zulip organization as its server describes itself: its own address, its
  * name and version, and whether Switch works with it. A refusal (the address
- * does not answer, or is not a Zulip) is raised with the server's own sentence.
+ * does not answer, or is not a Zulip) is raised with the server's own sentence,
+ * and a server without the route says it is too old.
  */
 export async function checkZulipServer(
   server: SwitchServer,
@@ -2946,7 +2957,8 @@ export async function checkZulipServer(
   const res = await ownAppCheck(
     server,
     '/collaborations/setup/zulip/server',
-    zulipServerBody(serverUrl)
+    zulipServerBody(serverUrl),
+    ZULIP_SETUP_UNSUPPORTED
   );
   return zulipServerInfoFromJson(await res.json());
 }
@@ -2958,18 +2970,32 @@ export async function checkZulipServer(
  * not logged nor quoted in errors.
  */
 export async function checkZulipBot(server: SwitchServer, bot: ZulipBot): Promise<ZulipBotChecked> {
-  const res = await ownAppCheck(server, '/collaborations/setup/zulip/check', zulipBotBody(bot));
+  // Asked only once the server check passed, so the route is there: a 404
+  // is the server's own sentence that it no longer offers Zulip.
+  const res = await ownAppCheck(
+    server,
+    '/collaborations/setup/zulip/check',
+    zulipBotBody(bot),
+    null
+  );
   return zulipBotCheckedFromJson(await res.json());
 }
 
+/**
+ * A check the server makes with the platform itself. A refusal is raised with
+ * the server's sentence; `missing`, where given, is said instead when the
+ * server is older than the route.
+ */
 async function ownAppCheck(
   server: SwitchServer,
   path: string,
-  body: Record<string, string>
+  body: Record<string, string>,
+  missing: string | null
 ): Promise<Response> {
   try {
     return await gatewayFetch(server, path, { authenticated: true, method: 'POST', body });
   } catch (error) {
+    if (missing !== null && isNotFound(error)) throw new Error(missing);
     if (error instanceof GatewayError && error.detail) throw new Error(error.detail);
     throw error;
   }
