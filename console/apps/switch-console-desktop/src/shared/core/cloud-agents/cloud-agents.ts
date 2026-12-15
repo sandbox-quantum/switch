@@ -26,7 +26,10 @@ export const cloudVersionSchema = z.object({
       downgraded: z.boolean().optional(),
       was_asleep: z.boolean().optional(),
     })
-    .nullable(),
+    .nullable()
+    // A state or mode a newer server adds reads as no update shown, never as
+    // a machines list that won't load.
+    .catch(null),
 });
 
 /** What the update route takes, checked before it leaves for the server. */

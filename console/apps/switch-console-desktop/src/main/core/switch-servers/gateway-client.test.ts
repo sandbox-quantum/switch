@@ -1,5 +1,6 @@
 import { ownerOnlyPolicy } from '@switch-console/chat-ui/model/owner-policy';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { cloudVersionSchema } from '@shared/core/cloud-agents/cloud-agents';
 import {
   type LocalServerPhase,
   ManagedServerStoppedError,
@@ -5602,5 +5603,26 @@ describe('updateCloudMachine', () => {
     await expect(
       updateCloudMachine(SERVER, 'm-1', { mode: 'now', seen_busy: false })
     ).rejects.toMatchObject({ status: 500 });
+  });
+});
+
+describe('a cloud version from a newer server', () => {
+  it('reads an update state it does not know as no update, and keeps the list', () => {
+    const parsed = cloudVersionSchema.parse({
+      current: '0.3.0',
+      target: '0.4.0',
+      update_available: true,
+      can_update: true,
+      busy_agents: 0,
+      update: {
+        mode: 'now',
+        state: 'some_new_state',
+        started_at: '2026-12-15T10:00:00Z',
+        wait_until: null,
+        error: null,
+      },
+    });
+    expect(parsed.update).toBeNull();
+    expect(parsed.current).toBe('0.3.0');
   });
 });
