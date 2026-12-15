@@ -117,6 +117,7 @@ describe("Resources → Skills tab", () => {
       can_edit: false,
       read_visibility: "public",
       hidden_by_sharing_off: true,
+      attached_agents_count: 1,
     });
     const tenant = { id: "t1", slug: "acme", name: "Acme", role: "admin" };
     for (const admin of [true, false]) {
@@ -126,11 +127,8 @@ describe("Resources → Skills tab", () => {
       } as unknown as ReturnType<typeof useAuth>);
       answer({
         "GET /skills/sharing-setting": [200, { members_can_share_skills: false }],
-        // The list first, then (for the admin) what sharing off hides.
-        "GET /skills": [
-          [200, [skill("release-checklist", { can_edit: true })]],
-          [200, [hidden]],
-        ],
+        "GET /skills?scope=all": [200, [skill("release-checklist", { can_edit: true })]],
+        "GET /skills?scope=hidden": [200, [hidden]],
       });
       render(
         <MemoryRouter initialEntries={["/resources?tab=skills"]}>
@@ -141,6 +139,9 @@ describe("Resources → Skills tab", () => {
       if (admin) {
         const group = await screen.findByRole("region", { name: "Hidden while sharing is off" });
         expect(within(group).getByText("Triage")).toBeTruthy();
+        // No agent has it while sharing is off, as the heading says.
+        expect(within(group).getByText(/^Grace Hopper · updated/)).toBeTruthy();
+        expect(group.textContent).not.toMatch(/your agents/);
       } else {
         await screen.findByText("Release checklist");
         expect(screen.queryByText("Hidden while sharing is off")).toBeNull();

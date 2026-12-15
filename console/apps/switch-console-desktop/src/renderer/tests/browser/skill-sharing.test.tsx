@@ -457,3 +457,15 @@ describe('Remove from workspace', () => {
     expect(button('Remove from workspace…')).toBeUndefined();
   });
 });
+
+describe("when the sharing state can't be read", () => {
+  it('says so, rather than taking it for sharing on and no notices', async () => {
+    rpcMock.getSkillSharingSetting.mockRejectedValue(new Error('Server error'));
+    rpcMock.listSkillRemovalNotices.mockRejectedValue(new Error('Server error'));
+    await mount(
+      <SkillsPanel serverId="srv" workspaceId="ws" skillId={null} createNonce={0} sharing />
+    );
+    expect(container.textContent).toContain('Server error');
+    expect(button('Try again')).toBeDefined();
+  });
+});

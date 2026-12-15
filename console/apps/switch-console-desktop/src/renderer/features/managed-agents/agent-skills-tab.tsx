@@ -23,6 +23,7 @@ import {
   detachKeptQuestion,
   duplicateToLibrary,
   KeptBadge,
+  LoadFailure,
   SharedBadge,
   useSharingState,
 } from '@renderer/features/library/skill-sharing-parts';
@@ -84,7 +85,10 @@ export function AgentSkillsTab({
   const [error, setError] = useState<string | null>(null);
   const [duplicatingId, setDuplicatingId] = useState<string | null>(null);
 
-  const { sharingOff, notices, dismissNotice } = useSharingState(workspaceId, sharing);
+  const { sharingOff, settingError, notices, noticesError, retry, dismissNotice } = useSharingState(
+    workspaceId,
+    sharing
+  );
   // Skills a workspace admin removed from this agent: shown where they were.
   const removedHere = notices.filter((notice) =>
     notice.agents.some((agent) => agent.id === agentId)
@@ -193,6 +197,8 @@ export function AgentSkillsTab({
           </div>
         )}
 
+        {settingError && <LoadFailure message={settingError} onRetry={retry} />}
+        {noticesError && <LoadFailure message={noticesError} onRetry={retry} />}
         {sharingOff && (
           <div className="bg-muted/40 text-muted-foreground rounded-md border border-border px-3 py-2 text-sm">
             {SHARING_OFF_LINE}

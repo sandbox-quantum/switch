@@ -91,6 +91,7 @@ import {
   deleteQuestion,
   duplicateToLibrary,
   makePrivateQuestion,
+  LoadFailure,
   RemovalNoticeLines,
   removeQuestion,
   shareQuestion,
@@ -222,7 +223,10 @@ export function SkillsPanel({
   // Remove and the hidden list are whoever the server's `require_tenant_admin`
   // admits, Org Admins included.
   const admin = sharing && passesTenantAdminInScope(serverId);
-  const { sharingOff, notices, dismissNotice } = useSharingState(workspaceId, sharing);
+  const { sharingOff, settingError, notices, noticesError, retry, dismissNotice } = useSharingState(
+    workspaceId,
+    sharing
+  );
   // What sharing off hides, for an admin to look at and remove.
   const hiddenList = useQuery({
     queryKey: skillsScopeKey(workspaceId ?? '', 'hidden'),
@@ -399,8 +403,16 @@ export function SkillsPanel({
           {failure}
         </div>
       )}
+      {settingError && <LoadFailure message={settingError} onRetry={retry} />}
+      {noticesError && <LoadFailure message={noticesError} onRetry={retry} />}
       <RemovalNoticeLines notices={notices} now={now} onDismiss={dismissNotice} />
       {sharingOff && <SkillCallout icon={Lock}>{SHARING_OFF_LINE}</SkillCallout>}
+      {admin && sharingOff && hiddenList.isError && (
+        <LoadFailure
+          message={failureText(hiddenList.error, 'Could not load the skills sharing off hides.')}
+          onRetry={() => void hiddenList.refetch()}
+        />
+      )}
 
       {list.isError ? (
         <div className="flex flex-col items-start gap-2 rounded-[11px] border border-border px-4 py-4">
@@ -652,6 +664,9 @@ function SkillCard({
  * with the counts the server gives, then remove it and say what happened.
  * A failure, a 403 included, is said where `fail` puts it.
  */
+// One removal question at a time: a second click while the counts load asks nothing.
+let removalAsking = false;
+
 async function askRemoveFromWorkspace(
   workspaceId: string,
   skill: Pick<LibrarySkillSummary, 'id' | 'title'>,
@@ -660,6 +675,8 @@ async function askRemoveFromWorkspace(
   changed: () => Promise<void>,
   done?: () => void
 ): Promise<void> {
+  if (removalAsking) return;
+  removalAsking = true;
   fail(null);
   let preview;
   try {
@@ -667,6 +684,8 @@ async function askRemoveFromWorkspace(
   } catch (err) {
     fail(failureText(err, 'Could not remove the skill.'));
     return;
+  } finally {
+    removalAsking = false;
   }
   confirm({
     ...removeQuestion(preview),

@@ -27,12 +27,19 @@ import {
   type SkillPageState,
   canEdit,
   isShared,
+  ownerAndUpdated,
   skillOwnerName,
   skillPath,
   skillRowText,
   yourAgentsText,
 } from "./skillSharing";
-import { RemovalNoticeLines, SkillAccessChip, useNarrow, useSkillSharingState } from "./skillSharingParts";
+import {
+  RemovalNoticeLines,
+  SharingLoadErrors,
+  SkillAccessChip,
+  useNarrow,
+  useSkillSharingState,
+} from "./skillSharingParts";
 
 interface Props {
   refreshKey: number;
@@ -206,8 +213,21 @@ const loadHidden = () => loadSkills("hidden");
 /** For a workspace admin while sharing is off: the skills other people share
  * that the switch hides, view-only, each leading to its page to remove it. */
 function HiddenSkills({ refreshKey }: { refreshKey: number }) {
-  const { data, refetch } = useLoad(loadHidden);
+  const { data, error, refetch } = useLoad(loadHidden);
   useRefetchOnRefresh(refreshKey, refetch);
+  if (error !== null)
+    return (
+      <Alert
+        severity="error"
+        action={
+          <Button color="inherit" size="small" onClick={() => void refetch()}>
+            Retry
+          </Button>
+        }
+      >
+        Couldn't load the skills sharing off hides: {error}
+      </Alert>
+    );
   if (!data || data.length === 0) return null;
   return (
     <Stack spacing={1} component="section" aria-label={HIDDEN_GROUP_HEADING}>
@@ -235,7 +255,8 @@ function HiddenSkills({ refreshKey }: { refreshKey: number }) {
                 {row.title}
               </Typography>
               <Typography variant="caption" sx={{ color: "text.secondary", display: "block" }}>
-                {skillRowText(row)}
+                {/* On nobody's agent while sharing is off, so no agent count. */}
+                {ownerAndUpdated(row)}
               </Typography>
             </MuiLink>
           </Box>
@@ -252,7 +273,9 @@ export default function SkillsTab({ refreshKey, onImport }: Props) {
   const rows = useMemo(() => data ?? [], [data]);
   const narrow = useNarrow();
   const admin = useAuth().capabilities.administersWorkspace;
-  const { sharingOff, notices, dismiss } = useSkillSharingState();
+  const { sharingOff, settingError, notices, noticesError, dismiss, reload } = useSkillSharingState();
+  // The page's refresh reads the switch and the notices again too.
+  useRefetchOnRefresh(refreshKey, reload);
   // What a skill's page said on leaving it, such as after a removal: once.
   const location = useLocation();
   const [notice, setNotice] = useState<string | null>(
@@ -338,6 +361,7 @@ export default function SkillsTab({ refreshKey, onImport }: Props) {
 
   return (
     <Box sx={{ display: "flex", flexDirection: "column", flexGrow: 1, minHeight: 0, gap: 2 }}>
+      <SharingLoadErrors settingError={settingError} noticesError={noticesError} onRetry={reload} />
       <RemovalNoticeLines notices={notices} onDismiss={dismiss} />
       {sharingOff && <Alert severity="info">{SHARING_OFF_LINE}</Alert>}
       {admin && sharingOff && <HiddenSkills refreshKey={refreshKey} />}

@@ -262,6 +262,8 @@ describe("an agent's Skills section", () => {
     answer({
       "GET /agents/a1/skills": [[500, { detail: "Server error" }], [200, []]],
       "GET /skills": [200, []],
+      "GET /skills/sharing-setting": [200, { members_can_share_skills: true }],
+      "GET /skills/removal-notices": [200, []],
     });
     render(
       <MemoryRouter>
@@ -382,5 +384,23 @@ describe("Remove from workspace", () => {
     openSkill();
     await screen.findByText("Removed by a workspace admin");
     expect(screen.getByText(/^This skill was removed from the workspace on /)).toBeTruthy();
+  });
+});
+
+describe("when the sharing state can't be read", () => {
+  it("says so, rather than taking it for sharing on and no notices", async () => {
+    answer({
+      "GET /agents/a1/skills": [200, []],
+      "GET /skills": [200, []],
+      "GET /skills/sharing-setting": [500, { detail: "Server error" }],
+      "GET /skills/removal-notices": [500, { detail: "Server error" }],
+    });
+    render(
+      <MemoryRouter>
+        <AgentSkillsSection agentId="a1" agentName="Scout" />
+      </MemoryRouter>,
+    );
+    await screen.findByText(/^Couldn't check whether skill sharing is on/);
+    expect(screen.getByText(/^Couldn't load the notices of removed skills/)).toBeTruthy();
   });
 });

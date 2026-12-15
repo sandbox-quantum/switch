@@ -44,6 +44,7 @@ import {
 import {
   KeptChip,
   SkillAccessChip,
+  SharingLoadErrors,
   detachKeptQuestion,
   useSkillSharingState,
 } from "../resources/skillSharingParts";
@@ -111,11 +112,16 @@ export default function AgentSkillsSection({ agentId, agentName, managedAgent }:
   const [detachOpen, setDetachOpen] = useState(false);
   const [duplicatingId, setDuplicatingId] = useState<string | null>(null);
 
-  const { sharingOff, notices, dismiss } = useSkillSharingState();
+  const { sharingOff, settingError, notices, noticesError, dismiss, reload } = useSkillSharingState();
   const requestSeqRef = useRef(0);
+  const listedOnce = useRef(false);
 
   /** Reload both lists. `notice` is what the reload leaves on screen: why it was needed. */
   const refresh = useCallback(async (notice: string | null = null) => {
+    // The sharing switch and the notices are read again with the lists (the
+    // first time, the hook has just read them).
+    if (listedOnce.current) reload();
+    listedOnce.current = true;
     const seq = ++requestSeqRef.current;
     setLoading(true);
     setError(notice);
@@ -132,7 +138,7 @@ export default function AgentSkillsSection({ agentId, agentName, managedAgent }:
         setLoading(false);
       }
     }
-  }, [agentId]);
+  }, [agentId, reload]);
 
   useEffect(() => {
     setSelectedId("");
@@ -212,6 +218,7 @@ export default function AgentSkillsSection({ agentId, agentName, managedAgent }:
         its next message.
       </Typography>
 
+      <SharingLoadErrors settingError={settingError} noticesError={noticesError} onRetry={reload} />
       {sharingOff && <Alert severity="info">{SHARING_OFF_LINE}</Alert>}
 
       {error && (

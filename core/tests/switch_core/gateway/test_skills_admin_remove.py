@@ -273,6 +273,11 @@ async def test_with_sharing_off_an_admin_can_still_find_and_remove_a_shared_skil
             await client.get("/gateway/skills", params={"scope": "hidden"})
         ).json()
         assert hidden["id"] == shared
+        # It is on nobody's agent while sharing is off, the admin's included,
+        # though the attachment stays for when it comes back on.
+        assert hidden["attached_agents_count"] == 0
+        page = (await client.get(f"/gateway/skills/{shared}")).json()
+        assert (page["attached_agents_count"], page["attached_agents"]) == (0, [])
         # Looking is all: not on the admin's agent, not to copy.
         assert (await client.get(f"/gateway/agents/{admin_bot.id}/skills")).json() == []
         assert _answer(await _duplicate(client, shared)) == _NOT_FOUND

@@ -277,26 +277,44 @@ export function detachKeptQuestion(skill: Pick<SkillSummary, "title" | "attached
 }
 
 /** Whether the workspace has sharing off, and the viewer's notices of skills a
- * workspace admin removed. `reload` reads both again. */
+ * workspace admin removed. A failed read is said, never taken for "sharing
+ * on" or "no notices". `reload` reads both again. */
 export function useSkillSharingState(): {
   sharingOff: boolean;
+  settingError: string | null;
   notices: SkillRemovalNotice[];
+  noticesError: string | null;
   dismiss: (notice: SkillRemovalNotice) => void;
   reload: () => void;
 } {
   const [sharingOff, setSharingOff] = useState(false);
+  const [settingError, setSettingError] = useState<string | null>(null);
   const [notices, setNotices] = useState<SkillRemovalNotice[]>([]);
+  const [noticesError, setNoticesError] = useState<string | null>(null);
   const [round, setRound] = useState(0);
   useEffect(() => {
     let current = true;
-    void Promise.all([
-      loadSkillSharingSetting().catch(() => null),
-      loadSkillRemovalNotices().catch(() => []),
-    ]).then(([setting, rows]) => {
-      if (!current) return;
-      setSharingOff(setting?.members_can_share_skills === false);
-      setNotices(rows);
-    });
+    const failed = (err: unknown, fallback: string) => (err instanceof Error ? err.message : fallback);
+    loadSkillSharingSetting().then(
+      (setting) => {
+        if (!current) return;
+        setSharingOff(setting.members_can_share_skills === false);
+        setSettingError(null);
+      },
+      (err: unknown) => {
+        if (current) setSettingError(failed(err, "Could not check whether skill sharing is on."));
+      },
+    );
+    loadSkillRemovalNotices().then(
+      (rows) => {
+        if (!current) return;
+        setNotices(rows);
+        setNoticesError(null);
+      },
+      (err: unknown) => {
+        if (current) setNoticesError(failed(err, "Could not load the notices of removed skills."));
+      },
+    );
     return () => {
       current = false;
     };
@@ -306,7 +324,41 @@ export function useSkillSharingState(): {
     setNotices((rows) => rows.filter((row) => row.id !== notice.id));
     void dismissSkillRemovalNotice(notice.id).catch(() => setRound((n) => n + 1));
   }, []);
-  return { sharingOff, notices, dismiss, reload };
+  return { sharingOff, settingError, notices, noticesError, dismiss, reload };
+}
+
+/** What the skill screens say when sharing state or notices couldn't be read. */
+export function SharingLoadErrors({
+  settingError,
+  noticesError,
+  onRetry,
+}: {
+  settingError: string | null;
+  noticesError: string | null;
+  onRetry: () => void;
+}) {
+  const errors = [
+    settingError && `Couldn't check whether skill sharing is on: ${settingError}`,
+    noticesError && `Couldn't load the notices of removed skills: ${noticesError}`,
+  ].filter((text): text is string => Boolean(text));
+  if (errors.length === 0) return null;
+  return (
+    <Stack spacing={1}>
+      {errors.map((text) => (
+        <Alert
+          key={text}
+          severity="error"
+          action={
+            <Button color="inherit" size="small" onClick={onRetry}>
+              Retry
+            </Button>
+          }
+        >
+          {text}
+        </Alert>
+      ))}
+    </Stack>
+  );
 }
 
 /** The viewer's notices of skills a workspace admin removed, each with Dismiss. */

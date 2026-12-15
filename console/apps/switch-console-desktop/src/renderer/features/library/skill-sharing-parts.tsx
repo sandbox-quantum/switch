@@ -9,6 +9,7 @@ import { type QueryClient, useQuery, useQueryClient } from '@tanstack/react-quer
 import { Bot, type LucideIcon, Snowflake, Users } from 'lucide-react';
 import type { ReactNode } from 'react';
 import type { ConfirmActionDialogArgs } from '@renderer/lib/components/confirm-action-dialog';
+import { failureText } from '@renderer/lib/errors/describe-failure';
 import { toast } from '@renderer/lib/hooks/use-toast';
 import { rpc } from '@renderer/lib/ipc';
 import type {
@@ -337,7 +338,30 @@ export function useSharingState(workspaceId: string | null, sharing: boolean) {
   };
   return {
     sharingOff: sharing && setting.data?.membersCanShareSkills === false,
+    // A failed read is said, never taken for "sharing on" or "no notices".
+    settingError: setting.isError
+      ? failureText(setting.error, 'Could not check whether skill sharing is on.')
+      : null,
     notices: notices.data ?? [],
+    noticesError: notices.isError
+      ? failureText(notices.error, 'Could not load the notices of removed skills.')
+      : null,
+    retry: () => {
+      void setting.refetch();
+      void notices.refetch();
+    },
     dismissNotice,
   };
+}
+
+/** A load that failed, with Try again, as the skill screens say it. */
+export function LoadFailure({ message, onRetry }: { message: string; onRetry: () => void }) {
+  return (
+    <div className="flex items-center justify-between gap-3 rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-sm text-destructive">
+      <span className="min-w-0">{message}</span>
+      <Button type="button" size="sm" variant="outline" onClick={onRetry}>
+        Try again
+      </Button>
+    </div>
+  );
 }

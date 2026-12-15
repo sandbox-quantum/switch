@@ -67,6 +67,7 @@ import {
   type SkillQuestion,
   SkillUnavailable,
   RemoveFromWorkspaceButton,
+  SharingLoadErrors,
   SkillWhen,
   deleteQuestion,
   makePrivateQuestion,
@@ -110,7 +111,7 @@ export default function SkillDetailPage() {
   // Deleted, or no longer shared with this viewer.
   const [gone, setGone] = useState(false);
   const admin = useAuth().capabilities.administersWorkspace;
-  const { sharingOff, notices } = useSkillSharingState();
+  const { sharingOff, settingError, notices, noticesError, reload } = useSkillSharingState();
   const [notice, setNotice] = useState<string | null>(null);
 
   const [title, setTitle] = useState("");
@@ -503,6 +504,7 @@ export default function SkillDetailPage() {
           sx={{ width: { xs: "100%", sm: 420 } }}
         />
         {accessError && <Alert severity="error">{accessError}</Alert>}
+        <SharingLoadErrors settingError={settingError} noticesError={noticesError} onRetry={reload} />
         {shared && sharingOff && <SkillCallout icon={Lock}>{SHARED_WHILE_OFF_TEXT}</SkillCallout>}
         {shared && !sharingOff && (
           <SkillCallout icon={Users}>

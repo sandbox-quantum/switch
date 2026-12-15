@@ -384,7 +384,9 @@ def _summary_fields(
         "can_edit": can_edit_skill(skill, viewer.id) and not hidden,
         "hidden_by_sharing_off": hidden,
         "has_scripts": has_scripts,
-        "attached_agents_count": shown.usage.own_agents,
+        # Hidden by sharing off, it is on nobody's agent right now: say so,
+        # rather than count attachments the switch keeps from being used.
+        "attached_agents_count": 0 if hidden else shown.usage.own_agents,
         "others_agents_count": shown.usage.others_agents if is_owner else None,
         "others_people_count": shown.usage.others_people if is_owner else None,
         "kept": shown.kept,
@@ -543,7 +545,11 @@ async def _detail_for(
         content=bundle.content,
         files=dict(bundle.files),
         edited_since_import=_is_edited_since_import(bundle),
-        attached_agents=await _own_attached_agents(session, store, skill.id, viewer),
+        attached_agents=(
+            []
+            if hidden
+            else await _own_attached_agents(session, store, skill.id, viewer)
+        ),
     )
 
 
