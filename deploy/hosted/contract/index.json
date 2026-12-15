@@ -685,12 +685,76 @@
       "sha256": "aa1570ad79f4971e88e428f0e42cac675e4dffa029eab0211ad2b64bf276b767"
     },
     {
+      "path": "admission/good/egress-lists-a-login-shard-written-sharded-layout-patch-secret-squid-passwd-0.json",
+      "sha256": "74bd0ceb194c4114da40bbe6f07f8d3ece85818b1273635c7bfb7ed086b15a0d"
+    },
+    {
+      "path": "admission/good/egress-lists-a-login-shard-written-sharded-layout-patch-secret-squid-passwd-1.json",
+      "sha256": "7e06171686cd20aa503cc54904c5935cbdf689030012d735b3217ca7c23a7d6c"
+    },
+    {
+      "path": "admission/good/egress-lists-a-login-shard-written-sharded-layout-patch-secret-squid-passwd-10.json",
+      "sha256": "80971eb10282d9627905ee35940a0df4c5cfefec27ace5f0916d7fbc9d31784d"
+    },
+    {
+      "path": "admission/good/egress-lists-a-login-shard-written-sharded-layout-patch-secret-squid-passwd-11.json",
+      "sha256": "7c0b7043551921970ed803e29c10c1ff544ad60e3b5943da42e5ca49b9344ca8"
+    },
+    {
+      "path": "admission/good/egress-lists-a-login-shard-written-sharded-layout-patch-secret-squid-passwd-12.json",
+      "sha256": "4c5a15680a7da10709794ec09697ecc5c9d9ee828ce15f304d2c76e8b010ba26"
+    },
+    {
+      "path": "admission/good/egress-lists-a-login-shard-written-sharded-layout-patch-secret-squid-passwd-13.json",
+      "sha256": "2a6901964918335a833d6d142c6a8614c298e1db5ccf3f0ce6810299efedc3d8"
+    },
+    {
+      "path": "admission/good/egress-lists-a-login-shard-written-sharded-layout-patch-secret-squid-passwd-14.json",
+      "sha256": "03ce3fad0f40a2d2a453237da41bbad0c88e178d04693bf4b4d3637bfc3bbc96"
+    },
+    {
+      "path": "admission/good/egress-lists-a-login-shard-written-sharded-layout-patch-secret-squid-passwd-15.json",
+      "sha256": "5641c7a33d06c64d6e302d82df2dd69196ac2c31d756564f6a7143693bdd37bf"
+    },
+    {
+      "path": "admission/good/egress-lists-a-login-shard-written-sharded-layout-patch-secret-squid-passwd-2.json",
+      "sha256": "012a3aa536b37edc1f8b28fb59ae3bf7477cf5d87a35c0c7ad2f409aff822507"
+    },
+    {
+      "path": "admission/good/egress-lists-a-login-shard-written-sharded-layout-patch-secret-squid-passwd-3.json",
+      "sha256": "90089266940fb64b0c849011e4f314c6b2988cb2bc22b992b3d0dae7d643b4fd"
+    },
+    {
+      "path": "admission/good/egress-lists-a-login-shard-written-sharded-layout-patch-secret-squid-passwd-4.json",
+      "sha256": "2dab778d6612d087d3e1e4063ca80f2a01966bab1ff84ffc9ace33222f35e01a"
+    },
+    {
+      "path": "admission/good/egress-lists-a-login-shard-written-sharded-layout-patch-secret-squid-passwd-5.json",
+      "sha256": "3d7b4a1667a9eed3ca307c872764218326d46ba9ee8c2bfde9b77359d603baeb"
+    },
+    {
+      "path": "admission/good/egress-lists-a-login-shard-written-sharded-layout-patch-secret-squid-passwd-6.json",
+      "sha256": "f75de1e7142caa14359e395681e1cb7c2d46121491f1e5f5196615b610d9f0de"
+    },
+    {
+      "path": "admission/good/egress-lists-a-login-shard-written-sharded-layout-patch-secret-squid-passwd-7.json",
+      "sha256": "55c139cb7859a06ae196df498a8943491a9e7e54331f25c5c4b0c703ddcc0073"
+    },
+    {
+      "path": "admission/good/egress-lists-a-login-shard-written-sharded-layout-patch-secret-squid-passwd-8.json",
+      "sha256": "e6ee7af0abe43363049afe242af41ce0daba04367ce762b16a0a2749db84dfc7"
+    },
+    {
+      "path": "admission/good/egress-lists-a-login-shard-written-sharded-layout-patch-secret-squid-passwd-9.json",
+      "sha256": "49f3ed6dc24ae1cc8f7d25eb5768ef5582a251aa29f4b95fca6c11ddea3a38de"
+    },
+    {
       "path": "admission/good/egress-lists-squid-s-box-files-written-patch-configmap-squid-boxes.json",
-      "sha256": "24884022ac1ea077c989a1eccba378a5f7e4870137640df012a05c4ee8b7e09a"
+      "sha256": "e5d0cfe6342348bcf2b287dd84242793af57b434b91c2dff0afad3e66ebc6d90"
     },
     {
       "path": "admission/good/egress-lists-squid-s-logins-written-patch-secret-squid-passwd.json",
-      "sha256": "95be60ef78751ccb6152fe7c375d065362bfa85a403b3b10d110a9ccb23cba3b"
+      "sha256": "1991f99719e320cf0db3b2eda9f3c26b23cc32eb2b09a8a9bb037380fad0fd89"
     },
     {
       "path": "admission/good/eviction-watch-a-warning-event-on-a-box-post-event.json",
@@ -1338,7 +1402,7 @@
     },
     {
       "path": "rbac.json",
-      "sha256": "c0f971226435c5cb0fc0a8d421879d5a5f0e53a2fe3309d0ca839889296e05ce"
+      "sha256": "dd3b456c272fd7104b6450761de1332a7d1a4160eabaf295a309c1ed87f6a00b"
     },
     {
       "path": "tiers.json",

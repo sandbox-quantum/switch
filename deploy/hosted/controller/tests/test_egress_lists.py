@@ -11,6 +11,7 @@ from switch_hosted_controller.egress_lists import (
     AI_PROVIDERS_LIST,
     AI_REFUSED_LIST,
     PARTS,
+    PASSWD_SHARDS,
     PROVIDER_PARTS,
     BoxEgress,
     EgressConfigError,
@@ -280,6 +281,8 @@ class FakeKube:
         self.files: dict[str, str] = {"gone.conf": "old", "gone.list": "old"}
         self.passwd_text = ""
         self.writes = []
+        # The login shards, as the cluster makes them before sharding is switched on: empty. None is one not made.
+        self.shards: list[dict[str, str] | None] = [{} for _ in range(PASSWD_SHARDS)]
 
     def login(self, namespace):
         return dict(self.logins[namespace]) if namespace in self.logins else None
@@ -305,6 +308,19 @@ class FakeKube:
     def set_passwd(self, text):
         self.writes.append(("passwd",))
         self.passwd_text = text
+
+    def passwd_shard(self, n):
+        if self.shards[n] is None:
+            raise HTTPError("u", 404, "not found", {}, None)
+        return dict(self.shards[n])
+
+    def patch_passwd_shard(self, n, changes):
+        self.writes.append(("shard", n))
+        for key, value in changes.items():
+            if value is None:
+                self.shards[n].pop(key, None)
+            else:
+                self.shards[n][key] = value
 
 
 def fixed():
@@ -887,8 +903,8 @@ def test_main_uses_the_fresh_token_client_and_reads_through_the_api(tmp_path, mo
     monkeypatch.setattr(workers_main.ssl, "create_default_context", lambda cafile=None: object())
     seen = {}
 
-    def fake_run(kube, load, proxy, stop, load_rules):
-        seen["kube"], seen["proxy"] = kube, proxy
+    def fake_run(kube, load, proxy, stop, load_rules, layout):
+        seen["kube"], seen["proxy"], seen["layout"] = kube, proxy, layout
 
     monkeypatch.setattr(egress_lists, "run", fake_run)
     monkeypatch.setattr(egress_lists.signal, "signal", lambda *a: None)
@@ -896,6 +912,11 @@ def test_main_uses_the_fresh_token_client_and_reads_through_the_api(tmp_path, mo
     assert egress_lists.main(env, sa_dir=tmp_path) == 0
     assert isinstance(seen["kube"]._call.__self__, workers_main.InClusterKubeApi)
     assert seen["proxy"] == "squid.egress-proxy.svc:3128"
+    assert seen["layout"] == "per-box"  # nothing changes until the layout is switched
+    for layout in ("shared", "sharded", "unsharding", "per-box"):
+        assert egress_lists.main({**env, "SWITCH_EGRESS_LAYOUT": layout}, sa_dir=tmp_path) == 0
+        assert seen["layout"] == layout
+    assert egress_lists.main({**env, "SWITCH_EGRESS_LAYOUT": "grouped"}, sa_dir=tmp_path) == 2
 
 
 def test_the_fresh_token_client_rereads_a_rotated_token(tmp_path, monkeypatch):
@@ -992,7 +1013,7 @@ def _clocked_run(monkeypatch, loads, fail_passes=()):
     passes: list[float] = []
     calls = {"n": 0}
 
-    def fake_reconcile(kube, boxes, proxy, rules):
+    def fake_reconcile(kube, boxes, proxy, rules, layout):
         calls["n"] += 1
         if calls["n"] in fail_passes:
             raise RuntimeError("API down")
@@ -1131,7 +1152,9 @@ def test_main_reads_the_open_setting_and_refuses_a_bad_one(tmp_path, monkeypatch
     (tmp_path / "token").write_text("t1")
     (tmp_path / "ca.crt").write_text("x")
     monkeypatch.setattr(workers_main.ssl, "create_default_context", lambda cafile=None: object())
-    monkeypatch.setattr(egress_lists, "run", lambda kube, load, proxy, stop, load_rules: None)
+    monkeypatch.setattr(
+        egress_lists, "run", lambda kube, load, proxy, stop, load_rules, layout: None
+    )
     monkeypatch.setattr(egress_lists.signal, "signal", lambda *a: None)
     env = {"KUBERNETES_SERVICE_HOST": "10.100.0.1", "SWITCH_EGRESS_OPEN": "maybe"}
     assert egress_lists.main(env, sa_dir=tmp_path) == 2
