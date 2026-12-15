@@ -30,7 +30,12 @@ import pytest_asyncio
 from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from switch_core.db.models import TENANT_ZERO_ID, CloudMachine, User
+from switch_core.db.models import (
+    TENANT_ZERO_ID,
+    AgentSessionActivityItem,
+    CloudMachine,
+    User,
+)
 from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.box_update_store import record_stopped
 from switch_core.db.stores.hosted_machine_store import CloudMachineStore
@@ -40,6 +45,7 @@ from switch_core.visibility.box_facts import BOX_KEY
 from switch_core.visibility.box_updates import (
     Pending,
     UpdateTarget,
+    box_update_pass,
     sweep_box_updates,
     wake_may_change,
 )
@@ -322,3 +328,106 @@ async def test_a_box_owed_a_wake_is_locked_only_when_its_wake_can_change(
             db.sweep, _NoneBehind(), _no_turns, _no_notice, datetime.now(UTC)
         )
     assert again.woken == [waiting]
+
+
+# ── A turn that starts during the update pass ────────────────────────────────
+
+
+async def _behind_with_agent(db: Db) -> tuple[str, str]:
+    """An awake box on the old image, up two hours, its controller reporting
+    no session: quiet, so either rule could stop it. Its id and its agent's."""
+    now = datetime.now(UTC)
+    machine_id, controller_id = await _box(
+        db,
+        active_at=now - timedelta(hours=2),
+        heartbeat={
+            BOX_KEY: {"image": OLD_DIGEST},
+            "controllers": {
+                "w": {
+                    "at": now.isoformat(),
+                    "sessions_running": 0,
+                    "started_at": (now - timedelta(hours=2)).isoformat(),
+                }
+            },
+        },
+    )
+    machine = await _machine(db, machine_id)
+    async with tenant_session(db.setup, TENANT_ZERO_ID) as session:
+        definition = await place_managed_agent(
+            session,
+            owner_id=machine.owner_id,
+            controller_id=controller_id,
+            name=f"agent-{uuid.uuid4().hex[:8]}",
+        )
+        await session.commit()
+        return machine_id, definition.agent_id
+
+
+async def _start_turn(db: Db, agent_id: str, status: str) -> None:
+    now = datetime.now(UTC)
+    async with tenant_session(db.setup, TENANT_ZERO_ID) as session:
+        session.add(
+            AgentSessionActivityItem(
+                tenant_id=TENANT_ZERO_ID,
+                agent_id=agent_id,
+                session_id="s1",
+                turn_id=f"t-{uuid.uuid4().hex[:8]}",
+                item_id="turn",
+                kind="turn",
+                revision=1,
+                status=status,
+                title="",
+                text="",
+                occurred_at=now,
+                updated_at=now,
+            )
+        )
+        await session.commit()
+
+
+async def _nobody(**notice: Any) -> None:
+    return None
+
+
+@pytest.mark.parametrize(
+    ("severity", "status"),
+    [
+        # Past a critical deadline: stopped once no turn runs.
+        ("critical", "running"),
+        # A low update long before its deadline: stopped only while quiet,
+        # which a turn just now, even finished, is not.
+        ("low", "running"),
+        ("low", "completed"),
+    ],
+)
+async def test_a_turn_started_while_the_pass_works_keeps_its_box_awake(
+    db: Db, monkeypatch: pytest.MonkeyPatch, severity: str, status: str
+) -> None:
+    """Two boxes behind, both quiet as the pass starts. Just before the
+    first is locked, a turn starts on the other: the first is stopped, the
+    other left awake (QA's repro)."""
+    boxes = dict([await _behind_with_agent(db), await _behind_with_agent(db)])
+    target = UpdateTarget(
+        f"registry.example/box@{TARGET_DIGEST}",
+        severity,  # type: ignore[arg-type]
+        datetime.now(UTC) - timedelta(minutes=1),
+    )
+    original = CloudMachineStore.locked
+    first: list[str] = []
+
+    async def locked(
+        self: CloudMachineStore, session: AsyncSession, machine_id: str
+    ) -> CloudMachine | None:
+        if not first:
+            first.append(machine_id)
+            (other,) = [m for m in boxes if m != machine_id]
+            await _start_turn(db, boxes[other], status)
+        return await original(self, session, machine_id)
+
+    monkeypatch.setattr(CloudMachineStore, "locked", locked)
+    with no_tenant():
+        result = await box_update_pass(db.sweep, target, _nobody)(datetime.now(UTC))
+    (other,) = [m for m in boxes if m != first[0]]
+    assert result.stopped == first
+    assert other in result.waiting
+    assert (await _machine(db, other)).desired_state == "running"
