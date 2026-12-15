@@ -329,13 +329,13 @@ describe("with the workspace's skill sharing off", () => {
     answer({ ...off, "GET /skills/s1": [200, theirs({ hidden_by_sharing_off: true })] });
     openSkill();
     await screen.findByText("Hidden while skill sharing is off. Only workspace admins can see this page.");
-    expect(screen.getByRole("button", { name: "Remove from workspace…" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Delete for everyone…" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: /Attach to agent/ })).toBeNull();
     expect(screen.queryByRole("button", { name: /Duplicate to my Library/ })).toBeNull();
   });
 });
 
-describe("Remove from workspace", () => {
+describe("Delete for everyone", () => {
   it("is offered to an admin on a shared skill, asks with the counts, and removes it", async () => {
     auth.admin = true;
     const calls = answer({
@@ -344,23 +344,38 @@ describe("Remove from workspace", () => {
       "POST /skills/s1/remove-from-workspace": [200, { agents_count: 1, people_count: 1, source_deleted: true }],
     });
     const router = openSkill();
-    fireEvent.click(await screen.findByRole("button", { name: "Remove from workspace…" }));
-    const dialog = await screen.findByRole("dialog", { name: 'Remove "Release notes" from the workspace?' });
+    fireEvent.click(await screen.findByRole("button", { name: "Delete for everyone…" }));
+    const dialog = await screen.findByRole("dialog", { name: 'Delete "Release notes" for everyone?' });
     expect(dialog.textContent).toContain(
       "It will be deleted for its owner and taken off 1 agent belonging to 1 person, including any frozen copies. This can't be undone.",
     );
-    fireEvent.click(within(dialog).getByRole("button", { name: "Remove" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Delete for everyone" }));
     await waitFor(() => expect(router.state.location.pathname).toBe("/resources"));
     expect(calls.some((call) => call.method === "POST" && call.path === "/skills/s1/remove-from-workspace")).toBe(
       true,
     );
   });
 
+  it("is offered to an admin on their own shared skill only once other people have it", async () => {
+    auth.admin = true;
+    answer({ "GET /skills/s1": [200, skill({ read_visibility: "public" })] });
+    openSkill();
+    await screen.findByRole("button", { name: "Delete" });
+    expect(screen.queryByRole("button", { name: "Delete for everyone…" })).toBeNull();
+    cleanup();
+
+    answer({
+      "GET /skills/s1": [200, skill({ read_visibility: "public", others_agents_count: 2, others_people_count: 1 })],
+    });
+    openSkill();
+    expect(await screen.findByRole("button", { name: "Delete for everyone…" })).toBeTruthy();
+  });
+
   it("is not offered to a member", async () => {
     answer({ "GET /skills/s1": [200, theirs()] });
     openSkill();
     await screen.findByRole("button", { name: /Attach to agent/ });
-    expect(screen.queryByRole("button", { name: "Remove from workspace…" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Delete for everyone…" })).toBeNull();
   });
 
   it("leaves a page that says an admin removed the skill", async () => {

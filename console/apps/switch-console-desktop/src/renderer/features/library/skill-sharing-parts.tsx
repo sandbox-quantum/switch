@@ -268,7 +268,7 @@ export async function duplicateToLibrary(
   return copy;
 }
 
-/** Asked before a workspace admin removes a shared skill from the workspace. */
+/** Asked before a workspace admin deletes a shared skill for everyone. */
 export function removeQuestion(preview: SkillRemovalPreview): Question {
   const { title, body } = removeQuestionText(
     preview.title,
@@ -279,8 +279,8 @@ export function removeQuestion(preview: SkillRemovalPreview): Question {
     title,
     description: body,
     cancelLabel: 'Cancel',
-    confirmLabel: 'Remove',
-    pendingLabel: 'Removing…',
+    confirmLabel: 'Delete for everyone',
+    pendingLabel: 'Deleting…',
     variant: 'destructive',
   };
 }

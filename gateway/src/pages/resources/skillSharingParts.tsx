@@ -19,7 +19,7 @@ import { absoluteTitle } from "../../theme/format";
 import { statusEdge, statusTone } from "../../theme/theme";
 import {
   REMOVED_BY_ADMIN,
-  REMOVE_MENU_LABEL,
+  DELETE_FOR_EVERYONE_LABEL,
   SKILLS_PATH,
   SKILL_GONE_TEXT,
   agentsText,
@@ -392,7 +392,7 @@ export function RemovalNoticeLines({
 }
 
 /**
- * "Remove from workspace…" for a workspace admin: reads the counts, asks with
+ * "Delete for everyone…" for a workspace admin: reads the counts, asks with
  * them, removes, and says what happened. `onRemoved` gets the sentence to show.
  */
 export function RemoveFromWorkspaceButton({
@@ -417,7 +417,7 @@ export function RemoveFromWorkspaceButton({
         name: preview.title,
       });
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not remove the skill.");
+      setError(err instanceof Error ? err.message : "Could not delete the skill.");
     } finally {
       setLoading(false);
     }
@@ -432,7 +432,7 @@ export function RemoveFromWorkspaceButton({
         fullWidth={fullWidth}
         onClick={() => void open()}
       >
-        {REMOVE_MENU_LABEL}
+        {DELETE_FOR_EVERYONE_LABEL}
       </Button>
       {error && <Alert severity="error">{error}</Alert>}
       {question && (
@@ -440,7 +440,7 @@ export function RemoveFromWorkspaceButton({
           open
           title={question.title}
           description={question.body}
-          confirmLabel="Remove"
+          confirmLabel="Delete for everyone"
           tone="destructive"
           onConfirm={async () => {
             const result = await removeSkillFromWorkspace(skillId);

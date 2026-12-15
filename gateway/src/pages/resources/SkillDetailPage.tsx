@@ -58,6 +58,7 @@ import {
   SHARED_WHILE_OFF_TEXT,
   SHARING_OFF_REASON,
   isSkillGone,
+  offersDeleteForEveryone,
   othersAgents,
   othersText,
 } from "./skillSharing";
@@ -479,7 +480,7 @@ export default function SkillDetailPage() {
               >
                 Delete
               </Button>
-              {admin && isShared(skill) && (
+              {admin && offersDeleteForEveryone(skill) && (
                 <RemoveFromWorkspaceButton skillId={skill.id} onRemoved={removed} />
               )}
             </Stack>

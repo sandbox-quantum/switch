@@ -182,14 +182,23 @@ export const SHARING_OFF_LINE =
 /** The admin's view of what sharing off hides. */
 export const HIDDEN_GROUP_HEADING = 'Hidden while sharing is off';
 export const HIDDEN_GROUP_TEXT =
-  'Only workspace admins see these. No agent has them and nobody can attach them until sharing is turned back on. You can remove one from the workspace.';
+  'Only workspace admins see these. No agent has them and nobody can attach them until sharing is turned back on. You can delete one for everyone.';
 export const HIDDEN_PAGE_TEXT =
   'Hidden while skill sharing is off. Only workspace admins can see this page.';
 
-export const REMOVE_MENU_LABEL = 'Remove from workspace…';
+/**
+ * Whether a workspace admin is offered "Delete for everyone" on a shared skill.
+ * Its owner already has Delete, so they get it only once other people's
+ * agents have the skill; anyone else's shared skill always offers it.
+ */
+export const offersDeleteForEveryone = (
+  skill: Pick<LibrarySkillSummary, 'readVisibility' | 'canEdit'> & Reach
+) => isShared(skill) && (!skill.canEdit || othersAgents(skill) > 0);
+
+export const DELETE_FOR_EVERYONE_LABEL = 'Delete for everyone…';
 export const REMOVED_BY_ADMIN = 'Removed by a workspace admin';
 
-/** The question asked before "Remove from workspace". */
+/** The question asked before "Delete for everyone". */
 export function removeQuestionText(
   title: string,
   agents: number,
@@ -199,7 +208,7 @@ export function removeQuestionText(
     agents === 0
       ? "It will be deleted for its owner. No agents have it. This can't be undone."
       : `It will be deleted for its owner and taken off ${agentsText(agents)} belonging to ${peopleText(people)}, including any frozen copies. This can't be undone.`;
-  return { title: `Remove "${title}" from the workspace?`, body };
+  return { title: `Delete "${title}" for everyone?`, body };
 }
 
 /** Said once it is done. Its owner may have made it private, or deleted it,
@@ -208,7 +217,7 @@ export function removedText(
   title: string,
   result: { sourceDeleted: boolean; ownerKept: boolean; ownerName: string | null }
 ): string {
-  if (result.sourceDeleted) return `Removed "${title}" from the workspace.`;
+  if (result.sourceDeleted) return `Deleted "${title}" for everyone.`;
   const owner = result.ownerName ?? 'Its owner';
   if (!result.ownerKept) {
     return `${owner} deleted "${title}" just before. It's been removed from everyone else's agents, including frozen copies.`;

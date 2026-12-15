@@ -76,7 +76,8 @@ import {
   HIDDEN_GROUP_HEADING,
   HIDDEN_GROUP_TEXT,
   HIDDEN_PAGE_TEXT,
-  REMOVE_MENU_LABEL,
+  DELETE_FOR_EVERYONE_LABEL,
+  offersDeleteForEveryone,
   REMOVED_BY_ADMIN,
   removedPageText,
   removedText,
@@ -462,7 +463,9 @@ export function SkillsPanel({
               onMakePrivate={() => askMakePrivate(skill)}
               onDelete={() => askDeleteSkill(skill)}
               shareBlocked={sharingOff}
-              onRemove={admin && isShared(skill) ? () => askRemove(skill) : undefined}
+              onRemove={
+                admin && offersDeleteForEveryone(skill) ? () => askRemove(skill) : undefined
+              }
             />
           ))}
         </div>
@@ -536,7 +539,7 @@ function SkillCard({
   onDelete: () => void;
   /** The workspace has sharing off: Share is offered greyed out, with why. */
   shareBlocked?: boolean;
-  /** For a workspace admin on a shared skill: "Remove from workspace…". */
+  /** For a workspace admin on a shared skill: "Delete for everyone…". */
   onRemove?: () => void;
 }) {
   const mine = skill.canEdit;
@@ -636,7 +639,7 @@ function SkillCard({
               {onRemove && (
                 <DropdownMenuItem variant="destructive" onClick={onRemove}>
                   <Trash2 className="size-4" />
-                  {REMOVE_MENU_LABEL}
+                  {DELETE_FOR_EVERYONE_LABEL}
                 </DropdownMenuItem>
               )}
               {mine && (
@@ -676,7 +679,7 @@ async function askRemoveFromWorkspace(
   try {
     preview = await rpc.workspaces.previewSkillRemoval({ workspaceId, skillId: skill.id });
   } catch (err) {
-    fail(failureText(err, 'Could not remove the skill.'));
+    fail(failureText(err, 'Could not delete the skill.'));
     return;
   } finally {
     removalAsking = false;
@@ -692,7 +695,7 @@ async function askRemoveFromWorkspace(
         toast({ title: removedText(preview.title, result) });
         done?.();
       } catch (err) {
-        fail(failureText(err, 'Could not remove the skill.'));
+        fail(failureText(err, 'Could not delete the skill.'));
       } finally {
         await changed();
       }
@@ -722,7 +725,7 @@ function SkillDetailView({
   skillId: string;
   supportsImport?: boolean;
   sharing?: boolean;
-  /** The caller administers the workspace: Remove from workspace on a shared skill. */
+  /** The caller administers the workspace: Delete for everyone on a shared skill. */
   admin?: boolean;
   /** The workspace has sharing off. */
   sharingOff?: boolean;
@@ -963,10 +966,10 @@ function SkillDetailView({
                 ]}
               />
               {reimport}
-              {admin && shared && (
+              {admin && shared && offersDeleteForEveryone(skill) && (
                 <Button type="button" variant="outline" size="sm" onClick={askRemove}>
                   <Trash2 className="size-3.5" />
-                  {REMOVE_MENU_LABEL}
+                  {DELETE_FOR_EVERYONE_LABEL}
                 </Button>
               )}
             </div>
@@ -1120,7 +1123,7 @@ function ReadOnlySkillPage({
   limits: SkillLimits;
   supportsFiles: boolean;
   fromAgent?: SkillPageOrigin;
-  /** The caller administers the workspace: Remove from workspace on a shared skill. */
+  /** The caller administers the workspace: Delete for everyone on a shared skill. */
   admin?: boolean;
   onBack: () => void;
   /** The skill turned out to be no longer shared. */
@@ -1206,7 +1209,7 @@ function ReadOnlySkillPage({
             {admin && !kept && (
               <Button type="button" variant="outline" size="sm" onClick={askRemove}>
                 <Trash2 className="size-3.5" />
-                {REMOVE_MENU_LABEL}
+                {DELETE_FOR_EVERYONE_LABEL}
               </Button>
             )}
             {!hidden && duplicateButton}

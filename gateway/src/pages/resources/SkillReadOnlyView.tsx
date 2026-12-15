@@ -36,7 +36,7 @@ interface Props {
   skill: SkillDetail;
   /** The agent a kept copy was opened from, to lead back to. */
   fromAgent?: SkillPageState["fromAgent"];
-  /** The viewer administers the workspace: Remove from workspace on a shared skill. */
+  /** The viewer administers the workspace: Delete for everyone on a shared skill. */
   admin?: boolean;
   /** The skill turned out to be deleted or no longer shared. */
   onGone: () => void;

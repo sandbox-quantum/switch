@@ -412,7 +412,7 @@ describe('with skill sharing switched off', () => {
     expect(container.textContent).toContain('Your workspace admin has turned off skill sharing.');
   });
 
-  it('shows an admin what it hides, view-only, with Remove as the one thing to do', async () => {
+  it('shows an admin what it hides, view-only, with Delete for everyone as the one thing to do', async () => {
     workspaceAdmin.value = true;
     rpcMock.listSkills.mockImplementation(async ({ scope }: { scope?: string }) =>
       scope === 'hidden' ? [theirs({ id: 'sk-h', title: 'Triage', hiddenBySharingOff: true })] : []
@@ -428,13 +428,13 @@ describe('with skill sharing switched off', () => {
     expect(container.textContent).toContain(
       'Hidden while skill sharing is off. Only workspace admins can see this page.'
     );
-    expect(button('Remove from workspace…')).toBeDefined();
+    expect(button('Delete for everyone…')).toBeDefined();
     expect(button(/Attach to agent/)).toBeUndefined();
     expect(button(/Duplicate to my Library/)).toBeUndefined();
   });
 });
 
-describe('Remove from workspace', () => {
+describe('Delete for everyone', () => {
   it('is offered to an admin on a shared skill, and asks with the counts', async () => {
     workspaceAdmin.value = true;
     rpcMock.getSkill.mockResolvedValue(theirs());
@@ -444,18 +444,32 @@ describe('Remove from workspace', () => {
       peopleCount: 1,
     });
     await mount(page('sk-2'));
-    await act(async () => button('Remove from workspace…')?.click());
-    expect(asked().title).toBe('Remove "Release notes" from the workspace?');
+    await act(async () => button('Delete for everyone…')?.click());
+    expect(asked().title).toBe('Delete "Release notes" for everyone?');
     expect(asked().description).toBe(
       "It will be deleted for its owner and taken off 2 agents belonging to 1 person, including any frozen copies. This can't be undone."
     );
+  });
+
+  it('is offered to an admin on their own shared skill only once other people have it', async () => {
+    workspaceAdmin.value = true;
+    rpcMock.getSkill.mockResolvedValue(skill());
+    await mount(page('sk-1'));
+    expect(button(/Delete skill/)).toBeDefined();
+    expect(button('Delete for everyone…')).toBeUndefined();
+    await act(async () => root.unmount());
+    root = createRoot(container);
+
+    rpcMock.getSkill.mockResolvedValue(skill({ othersAgentsCount: 2, othersPeopleCount: 1 }));
+    await mount(page('sk-1'));
+    expect(button('Delete for everyone…')).toBeDefined();
   });
 
   it('is not offered to a member', async () => {
     rpcMock.getSkill.mockResolvedValue(theirs());
     await mount(page('sk-2'));
     expect(button(/Attach to agent/)).toBeDefined();
-    expect(button('Remove from workspace…')).toBeUndefined();
+    expect(button('Delete for everyone…')).toBeUndefined();
   });
 });
 

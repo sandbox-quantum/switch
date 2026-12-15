@@ -128,7 +128,7 @@ describe("skill sharing words", () => {
       "It will be deleted for its owner and taken off 1 agent belonging to 1 person, including any frozen copies. This can't be undone.",
     );
     expect(removeQuestionText("Triage", 5, 3)).toEqual({
-      title: 'Remove "Triage" from the workspace?',
+      title: 'Delete "Triage" for everyone?',
       body: "It will be deleted for its owner and taken off 5 agents belonging to 3 people, including any frozen copies. This can't be undone.",
     });
     expect(removeQuestionText("Triage", 0, 0).body).toBe(
@@ -148,7 +148,7 @@ describe("skill sharing words", () => {
 
   it("tells the admin when the owner made it private just before the removal", () => {
     expect(removedText("Triage", { source_deleted: true, owner_name: "Ada" })).toBe(
-      'Removed "Triage" from the workspace.',
+      'Deleted "Triage" for everyone.',
     );
     expect(removedText("Triage", { source_deleted: false, owner_kept: true, owner_name: "Ada" })).toBe(
       'Ada made "Triage" private just before. It\'s been removed from everyone else\'s agents, including frozen copies; Ada still has it as a private skill.',
