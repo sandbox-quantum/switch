@@ -93,11 +93,22 @@ export async function gatewayFetch(
   // outlasts it fails with that, not a bare "aborted". Left to run once the
   // answer begins: a body that stalls is as stuck as no answer.
   const controller = new AbortController();
-  setTimeout(() => controller.abort(new ServerTimeout(timeoutMs)), timeoutMs);
+  const callerSignal = init.signal;
+  const onCallerAbort = () => controller.abort(callerSignal?.reason);
+  if (callerSignal) {
+    if (callerSignal.aborted) {
+      controller.abort(callerSignal.reason);
+    } else {
+      callerSignal.addEventListener("abort", onCallerAbort, { once: true });
+    }
+  }
+  const timer = setTimeout(() => controller.abort(new ServerTimeout(timeoutMs)), timeoutMs);
   let res: Response;
   try {
     res = await fetch(url, { ...init, headers, credentials: "include", signal: controller.signal });
   } catch (err) {
+    clearTimeout(timer);
+    callerSignal?.removeEventListener("abort", onCallerAbort);
     if (controller.signal.reason instanceof ServerTimeout) throw controller.signal.reason;
     throw err;
   }

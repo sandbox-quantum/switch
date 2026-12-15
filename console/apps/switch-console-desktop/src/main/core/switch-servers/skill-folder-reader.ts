@@ -49,6 +49,15 @@ function isPotentialMainSkillMd(rel: string): boolean {
   return parts.length === 2 && parts[1] === 'skill.md';
 }
 
+export class SkillFileTooLargeError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'SkillFileTooLargeError';
+  }
+}
+
+const READ_CHUNK_BYTES = 64 * 1024;
+
 export async function readRegularFileNoFollow(
   filePath: string,
   opts?: { maxBytes?: number; tooLargeMessage?: string }
@@ -60,14 +69,30 @@ export async function readRegularFileNoFollow(
     if (!st.isFile()) {
       throw new Error('Not a regular file.');
     }
-    if (opts?.maxBytes !== undefined && st.size > opts.maxBytes) {
-      throw new Error(opts.tooLargeMessage ?? 'File is too large.');
+    const tooLargeMessage = opts?.tooLargeMessage ?? 'File is too large.';
+    if (opts?.maxBytes !== undefined) {
+      if (st.size > opts.maxBytes) {
+        throw new SkillFileTooLargeError(tooLargeMessage);
+      }
+      const chunks: Buffer[] = [];
+      let total = 0;
+      const cap = opts.maxBytes;
+      while (true) {
+        // Read at most one byte past `cap` so concurrent file growth cannot
+        // allocate unbounded memory before tripping the size limit.
+        const toRead = Math.min(READ_CHUNK_BYTES, cap - total + 1);
+        const buf = Buffer.allocUnsafe(toRead);
+        const { bytesRead } = await fh.read(buf, 0, toRead, null);
+        if (bytesRead === 0) break;
+        total += bytesRead;
+        if (total > cap) {
+          throw new SkillFileTooLargeError(tooLargeMessage);
+        }
+        chunks.push(bytesRead === toRead ? buf : buf.subarray(0, bytesRead));
+      }
+      return chunks.length === 1 ? chunks[0] : Buffer.concat(chunks, total);
     }
-    const buf = await fh.readFile();
-    if (opts?.maxBytes !== undefined && buf.length > opts.maxBytes) {
-      throw new Error(opts.tooLargeMessage ?? 'File is too large.');
-    }
-    return buf;
+    return await fh.readFile();
   } finally {
     await fh.close();
   }
@@ -161,22 +186,25 @@ export async function readSkillFolderSafe(
         });
         continue;
       }
+      const folderTooLargeMsg = `That folder is too big to upload (more than ${formatSkillBytes(limits.uploadMaxBytes)}).`;
       if (totalBytes + st.size > limits.uploadMaxBytes) {
-        throw new Error(
-          `That folder is too big to upload (more than ${formatSkillBytes(limits.uploadMaxBytes)}).`
-        );
+        throw new SkillFileTooLargeError(folderTooLargeMsg);
       }
       let data: Buffer;
       try {
-        data = await readRegularFileNoFollow(fullPath);
-      } catch {
+        data = await readRegularFileNoFollow(fullPath, {
+          maxBytes: limits.uploadMaxBytes - totalBytes,
+          tooLargeMessage: folderTooLargeMsg,
+        });
+      } catch (err) {
+        if (err instanceof SkillFileTooLargeError) {
+          throw err;
+        }
         skippedFiles.push({ path: rel, reason: 'unreadable file' });
         continue;
       }
       if (totalBytes + data.length > limits.uploadMaxBytes) {
-        throw new Error(
-          `That folder is too big to upload (more than ${formatSkillBytes(limits.uploadMaxBytes)}).`
-        );
+        throw new SkillFileTooLargeError(folderTooLargeMsg);
       }
       totalBytes += data.length;
       if (!isMain) {

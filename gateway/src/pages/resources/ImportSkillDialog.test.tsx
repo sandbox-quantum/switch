@@ -114,4 +114,104 @@ describe("ImportSkillDialog", () => {
       expect(screen.getByText(/changed since the preview/i)).toBeTruthy();
     });
   });
+
+  it("snapshots dropped .zip before await and resets file input values on change", async () => {
+    render(<ImportSkillDialog open onClose={vi.fn()} />);
+    const dropzone = screen.getByText(/Drop a folder or a \.zip here/i).closest("div")!;
+    const zipFile = new File(["PK"], "dropped.zip", { type: "application/zip" });
+
+    // Simulate browser clearing DataTransfer.files after the synchronous drop handler returns.
+    let filesSnapshot: File[] = [zipFile];
+    const fakeDataTransfer = {
+      items: [{ webkitGetAsEntry: () => null }],
+      get files() {
+        return filesSnapshot;
+      },
+    };
+    fireEvent.drop(dropzone, { dataTransfer: fakeDataTransfer });
+    filesSnapshot = [];
+
+    await waitFor(() => {
+      expect(screen.getByText(/Selected: dropped\.zip/i)).toBeTruthy();
+    });
+
+    // Hidden inputs must clear value so re-picking the same file fires onChange.
+    const zipInput = document.querySelector('input[accept=".zip"]') as HTMLInputElement;
+    fireEvent.change(zipInput, { target: { files: [zipFile] } });
+    expect(zipInput.value).toBe("");
+  });
+
+  it("resets re-import target when clicking Back after Replace mine instead", async () => {
+    importSkillMock.mockResolvedValueOnce({
+      requires_confirmation: true,
+      preview_sha256: "sha-1",
+      slug: "alpha",
+      suggested_slug: "alpha-2",
+      existing_skill_id: "sk-alpha",
+      title: "Alpha",
+      description: "",
+      source_kind: "zip",
+      files: [{ path: "SKILL.md", size_bytes: 20 }],
+      total_size_bytes: 20,
+      skipped_files: [],
+    });
+    reimportSkillMock.mockResolvedValueOnce({
+      requires_confirmation: true,
+      preview_sha256: "sha-reimp",
+      skill_id: "sk-alpha",
+      slug: "alpha",
+      title: "Alpha",
+      source_kind: "zip",
+      file_count: 1,
+      total_size_bytes: 20,
+      files: [{ path: "SKILL.md", size_bytes: 20 }],
+      diff: { changed: 1, added: 0, removed: 0 },
+      skipped_files: [],
+      renamed_from: null,
+      edited_since_import: false,
+      description_preserved: false,
+      attached_agents: [],
+    });
+    importSkillMock.mockResolvedValueOnce({
+      requires_confirmation: true,
+      preview_sha256: "sha-2",
+      slug: "beta",
+      suggested_slug: "beta",
+      existing_skill_id: null,
+      title: "Beta",
+      description: "",
+      source_kind: "zip",
+      files: [{ path: "SKILL.md", size_bytes: 20 }],
+      total_size_bytes: 20,
+      skipped_files: [],
+    });
+
+    render(<ImportSkillDialog open onClose={vi.fn()} />);
+    const zipInput = document.querySelector('input[accept=".zip"]') as HTMLInputElement;
+    fireEvent.change(zipInput, {
+      target: { files: [new File(["PK"], "alpha.zip", { type: "application/zip" })] },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+
+    await waitFor(() => {
+      expect(screen.getByText(/Replace mine instead/i)).toBeTruthy();
+    });
+    fireEvent.click(screen.getByText(/Replace mine instead/i));
+
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: /← Back/i })).toBeTruthy();
+    });
+    fireEvent.click(screen.getByRole("button", { name: /← Back/i }));
+
+    // Picking a different zip and continuing must call importSkill (not reimportSkill).
+    fireEvent.change(zipInput, {
+      target: { files: [new File(["PK"], "beta.zip", { type: "application/zip" })] },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+
+    await waitFor(() => {
+      expect(importSkillMock).toHaveBeenCalledTimes(2);
+      expect(reimportSkillMock).toHaveBeenCalledTimes(1);
+    });
+  });
 });

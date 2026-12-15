@@ -145,7 +145,8 @@ describe('readSkillFolderSafe', () => {
   });
 
   it('refuses oversized files in readRegularFileNoFollow before reading', async () => {
-    const { readRegularFileNoFollow } = await import('./skill-folder-reader');
+    const { readRegularFileNoFollow, SkillFileTooLargeError } =
+      await import('./skill-folder-reader');
     const dir = await mkdtemp(path.join(os.tmpdir(), 'skill-big-zip-'));
     try {
       const zipPath = path.join(dir, 'big.zip');
@@ -155,8 +156,25 @@ describe('readSkillFolderSafe', () => {
           maxBytes: 1024,
           tooLargeMessage: 'Zip is too big.',
         })
-      ).rejects.toThrow('Zip is too big.');
+      ).rejects.toBeInstanceOf(SkillFileTooLargeError);
     } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('bounds folder file reads with remaining uploadMaxBytes and rethrows size errors', async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'skill-folder-cap-'));
+    try {
+      await writeFile(path.join(dir, 'SKILL.md'), '---\nname: cap\n---\n# Hi\n');
+      await writeFile(path.join(dir, 'notes.md'), 'x'.repeat(2048));
+      recordPickedSkillFolderPath(dir);
+      await expect(
+        readSkillFolderSafe(dir, {
+          limits: { ...DEFAULT_SKILL_LIMITS, uploadMaxBytes: 1024 },
+        })
+      ).rejects.toThrow(/too big to upload/i);
+    } finally {
+      clearPickedSkillFolderPaths();
       await rm(dir, { recursive: true, force: true });
     }
   });

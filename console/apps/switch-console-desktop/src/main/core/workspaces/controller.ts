@@ -1416,7 +1416,6 @@ export const workspacesController = createRPCController({
     confirm?: boolean;
     confirmSkipped?: boolean;
     previewSha256?: string;
-    limits?: SkillLimits;
   }): Promise<SkillImportOutcome> =>
     withReachableWorkspaceSession(params.workspaceId, (server) =>
       importSkill(server, {
@@ -1425,7 +1424,6 @@ export const workspacesController = createRPCController({
         confirm: params.confirm,
         confirmSkipped: params.confirmSkipped,
         previewSha256: params.previewSha256,
-        limits: params.limits,
       })
     ),
 
@@ -1435,14 +1433,12 @@ export const workspacesController = createRPCController({
     source: SkillImportSource;
     confirm?: boolean;
     previewSha256?: string;
-    limits?: SkillLimits;
   }): Promise<SkillReimportOutcome> =>
     withReachableWorkspaceSession(params.workspaceId, (server) =>
       reimportSkill(server, params.skillId, {
         source: params.source,
         confirm: params.confirm,
         previewSha256: params.previewSha256,
-        limits: params.limits,
       })
     ),
 

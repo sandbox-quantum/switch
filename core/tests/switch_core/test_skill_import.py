@@ -515,3 +515,134 @@ async def test_crafted_zip_cd_mismatch_offset_past_eof_and_corrupt_lzma_return_4
         await import_from_zip(bytes(raw))
     assert exc_lzma.value.status_code == 422
     assert exc_lzma.value.error_code == "invalid_archive"
+
+
+def _build_zip64_without_sentinels(
+    claimed_entries: int, *, comment_len: int = 0
+) -> bytes:
+    """Build a synthetic ZIP whose classic EOCD has (0, 0, 0) (no 0xFFFF /
+    0xFFFFFFFF sentinels) immediately preceded by a valid Zip64 EOCD + locator
+    claiming `claimed_entries` entries — which CPython's zipfile._EndRecData64
+    unconditionally honours."""
+    z64_eocd_offset = 0
+    z64_eocd = (
+        b"PK\x06\x06"
+        + struct.pack("<Q", 44)  # size of remaining z64 EOCD record
+        + struct.pack("<HH", 45, 45)  # version made by / needed
+        + struct.pack("<II", 0, 0)  # disk numbers
+        + struct.pack("<QQ", claimed_entries, claimed_entries)
+        + struct.pack("<QQ", 0, 0)  # cd_size, cd_offset
+    )
+    z64_locator = (
+        b"PK\x06\x07"
+        + struct.pack("<I", 0)
+        + struct.pack("<Q", z64_eocd_offset)
+        + struct.pack("<I", 1)
+    )
+    comment = b"c" * comment_len
+    classic_eocd = (
+        b"PK\x05\x06" + struct.pack("<HHHHIIH", 0, 0, 0, 0, 0, 0, comment_len) + comment
+    )
+    return z64_eocd + z64_locator + classic_eocd
+
+
+def test_zip64_locator_without_classic_sentinels_cannot_bypass_member_count() -> None:
+    """Finding #1: Zip64 EOCD locator must be inspected even when classic EOCD
+    fields are (0, 0, 0) and even when a near-65535-byte comment pushes the
+    locator before the 65,557-byte tail window."""
+    import io
+
+    from switch_core.skill_import import _check_zip_member_count
+
+    for comment_len in (0, 65_535):
+        raw = _build_zip64_without_sentinels(10_000, comment_len=comment_len)
+        with pytest.raises(SkillImportError) as exc_info:
+            _check_zip_member_count(io.BytesIO(raw), max_members=100)
+        assert exc_info.value.status_code == 400
+        assert exc_info.value.error_code == "archive_too_large"
+
+
+async def test_import_from_zip_stream_close_stream_on_mid_unpack_cancel() -> None:
+    """Findings #2 and #3: cancelling mid-unpack must not release the slot or
+    close the stream while the worker thread is still reading it, and must
+    close the stream and release the slot once the worker finishes."""
+    import asyncio
+    import io
+    import threading
+
+    from switch_core import skill_import as si
+
+    entered = threading.Event()
+    proceed = threading.Event()
+    worker_done = threading.Event()
+    closed_while_running = False
+
+    class _TrackedBytesIO(io.BytesIO):
+        def close(self) -> None:
+            nonlocal closed_while_running
+            if entered.is_set() and not worker_done.is_set():
+                closed_while_running = True
+            super().close()
+
+    raw = _make_zip([("SKILL.md", "---\nname: cancel-safe\n---\n# Hi\n")])
+    stream = _TrackedBytesIO(raw)
+    orig_unpack = si._unpack_zip_stream_sync
+
+    def _slow_unpack(s: io.BytesIO, *, fallback_name: str = "imported-skill"):
+        entered.set()
+        proceed.wait(timeout=5)
+        try:
+            return orig_unpack(s, fallback_name=fallback_name)
+        finally:
+            worker_done.set()
+
+    si._unpack_zip_stream_sync = _slow_unpack  # type: ignore[assignment]
+    caller_id = "cancel-race-caller"
+    try:
+        si.acquire_import_slot(caller_id=caller_id)
+        task = asyncio.create_task(
+            si.import_from_zip_stream(
+                stream,
+                fallback_name="cancel-safe",
+                slot_held=True,
+                caller_id=caller_id,
+                close_stream=True,
+            )
+        )
+        await asyncio.to_thread(entered.wait, 5)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        # Worker is still running: stream must NOT be closed and caller slot must still be active.
+        assert not stream.closed
+        assert not closed_while_running
+        assert caller_id in si._ACTIVE_CALLERS
+        proceed.set()
+        await asyncio.to_thread(worker_done.wait, 5)
+        # Wait briefly for worker's finally to close stream and release slot.
+        for _ in range(50):
+            if stream.closed and caller_id not in si._ACTIVE_CALLERS:
+                break
+            await asyncio.sleep(0.01)
+        assert stream.closed
+        assert not closed_while_running
+        assert caller_id not in si._ACTIVE_CALLERS
+    finally:
+        si._unpack_zip_stream_sync = orig_unpack  # type: ignore[assignment]
+
+
+def test_render_skill_markdown_cache_keys_do_not_retain_raw_content() -> None:
+    """Finding #4: render cache must be keyed by (slug, description, sha256)
+    only, never retaining raw SKILL.md content in the key."""
+    from switch_core import skill_validation as sv
+
+    marker = "UNIQUE_RAW_CONTENT_MARKER_FOR_KEY_CHECK"
+    raw = f"---\nname: cache-key-check\ndescription: Desc\n---\n# Body\n{marker}\n"
+    rendered = sv.render_skill_markdown_cached("cache-key-check", "Desc", raw)
+    assert marker in rendered
+    with sv._RENDER_CACHE_LOCK:
+        keys = list(sv._RENDER_CACHE.keys())
+    assert keys
+    for key in keys:
+        assert len(key) == 3
+        assert all(marker not in part for part in key)
