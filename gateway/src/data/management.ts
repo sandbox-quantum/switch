@@ -9,6 +9,13 @@ import { browserSignInState } from "@switch-console/chat-ui/model/browser-sign-i
 import type { ListedLogin } from "@switch-console/chat-ui/model/box-model-logins";
 import type { MachineAtRest } from "@switch-console/chat-ui/model/cloud-machine-state";
 import {
+  type CloudUpdateOutcome,
+  type CloudUpdateRequest,
+  type CloudVersion,
+  refusalCode,
+  updateRefusal,
+} from "@switch-console/chat-ui/model/cloud-update";
+import {
   noProviderSupport,
   type ProviderSupport,
   providerSupportFromServer,
@@ -680,6 +687,35 @@ export async function cloudMachineLifecycle(
       body: JSON.stringify({ action, revision }),
     })
   ).machine;
+}
+
+/** The refusals the update route answers with: not the owner, nothing to install,
+ *  already under way, and too many today or across Switch Cloud at once. */
+const UPDATE_REFUSAL_STATUSES = new Set([403, 409, 429]);
+
+/**
+ * Ask for the caller's cloud device to be updated now, or once its agents
+ * finish. A refusal comes back by name, for the page to say in a sentence;
+ * any other failure is thrown.
+ */
+export async function updateCloudMachine(
+  machineId: string,
+  request: CloudUpdateRequest,
+): Promise<CloudUpdateOutcome> {
+  const res = await gatewayFetch(`${HOSTED}/${encodeURIComponent(machineId)}/update`, {
+    method: "POST",
+    credentials: "include",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(request),
+  });
+  if (!res.ok) {
+    const body: unknown = await res.json().catch(() => null);
+    if (UPDATE_REFUSAL_STATUSES.has(res.status))
+      return { kind: "refused", refusal: updateRefusal(res.status, refusalCode(body)) };
+    throw new ManagementApiError(res.status, "http_error", `${res.status} ${res.statusText}`);
+  }
+  const answer = (await res.json()) as { version: CloudVersion; downgraded: boolean };
+  return { kind: "started", version: answer.version, downgraded: answer.downgraded };
 }
 
 /** One word for a POSIX shell: as it is when nothing in it is special, else single-quoted. */

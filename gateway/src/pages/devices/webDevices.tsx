@@ -12,6 +12,7 @@ import {
   cloudMachineRest,
   deviceRest,
 } from "@switch-console/chat-ui/model/cloud-machine-state";
+import { UPDATE_POLL_MS, anyUpdateUnderway } from "@switch-console/chat-ui/model/cloud-update";
 import type { Tone } from "@switch-console/chat-ui/primitives/tone-pill";
 import { useQuery } from "@tanstack/react-query";
 import { Alert, AlertTitle } from "@mui/material";
@@ -38,6 +39,7 @@ import {
   operationOutcome,
   providerLabel,
   revokeController,
+  updateCloudMachine,
 } from "../../data/management";
 import { PROVIDERS_KEY, REFRESH_MS, providerReport } from "../ai-providers/DeviceProviders";
 import EditMachineDialog from "../machines/EditMachineDialog";
@@ -259,7 +261,7 @@ export function useDevicesData(user: { id: string; name: string }) {
   const clouds = useQuery({
     queryKey: [...PROVIDERS_KEY, "cloud"],
     queryFn: fetchCloudMachines,
-    refetchInterval: REFRESH_MS,
+    refetchInterval: (query) => (anyUpdateUnderway(query.state.data) ? UPDATE_POLL_MS : REFRESH_MS),
   });
   const ownAgents = useQuery({
     queryKey: [...PROVIDERS_KEY, "managed-agents"],
@@ -473,6 +475,16 @@ export function useWebDevicesHost({
     newAgent: null,
     AgentAvatar: DeviceAgentPicture,
     Notice: DeviceNoticeBanner,
+    cloudUpdate: (machine) => {
+      const cloud = find(machine)?.cloud;
+      if (!cloud?.version) return null;
+      return {
+        version: cloud.version,
+        sleeping: cloud.sleeping,
+        start: (request) => updateCloudMachine(cloud.machine_id, request),
+        onChanged: () => void refresh(),
+      };
+    },
   };
 
   const removingRow = removing?.row ?? null;
