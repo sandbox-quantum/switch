@@ -435,9 +435,8 @@ async def test_an_operator_from_before_offers_no_update(app) -> None:  # type: i
 async def test_someone_else_never_may_update_it(app) -> None:  # type: ignore[no-untyped-def]
     app.viewer["user"] = app.admin
     refused = await _press(app)
-    assert refused.status_code == 403, refused.text
-    assert refused.json()["code"] == "not_owner"
-    assert refused.json()["detail"]
+    assert refused.status_code == 404, refused.text
+    assert refused.json()["code"] == "not_found"
     assert await _requests(app) == []
     async with app.factory() as session:
         machine = await session.get(CloudMachine, app.machine_id)
@@ -448,8 +447,8 @@ async def test_someone_else_never_may_update_it(app) -> None:  # type: ignore[no
         )
     assert version["update_available"] is True
     assert version["can_update"] is False
-    (audit,) = await _presses(app)
-    assert audit["actor"] == app.admin.id and audit["outcome"] == "not_owner"
+    # Nothing recorded of a move nobody may make.
+    assert await _presses(app) == []
 
 
 @pytest.mark.parametrize(

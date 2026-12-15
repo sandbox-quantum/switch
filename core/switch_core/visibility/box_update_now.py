@@ -189,7 +189,7 @@ ROLLOUT_HELD = frozenset({"paused", "stopped_box_not_ready"})
 #: A move that has ended, either way.
 MIGRATION_ENDED = ("done", "rolled_back", "cleaned")
 
-NOT_OWNER = "Only the person whose cloud device this is can update it."
+NOT_FOUND = "Cloud machine not found."
 NOT_AVAILABLE = "There's no update for this cloud device right now."
 IN_PROGRESS = "This cloud device is already updating."
 DAILY_LIMIT_REACHED = (
@@ -710,14 +710,10 @@ async def press(
     (`busy_agents_on`, every workspace it serves). The caller commits either
     way."""
     if machine.owner_id != user_id:
-        raise await _refuse(
-            session,
-            key,
-            machine,
-            user_id,
-            mode,
-            PressRefused(403, "not_owner", NOT_OWNER),
-        )
+        # As the lifecycle route answers someone else's machine: as if it
+        # weren't there, and nothing recorded of a move nobody may make.
+        record_update_now("not_owner")
+        raise PressRefused(404, "not_found", NOT_FOUND)
     if await _presses_last_minute(session, user_id, now) >= PRESSES_PER_MINUTE:
         raise await _refuse(
             session, key, machine, user_id, mode, PressRefused(429, "limit", TOO_MANY)

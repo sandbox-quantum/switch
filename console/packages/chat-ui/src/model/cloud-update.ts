@@ -99,6 +99,8 @@ export const DONE_SHOWN_MS = 15_000;
 
 const REFUSALS: Record<string, CloudUpdateRefusal> = {
   not_owner: 'not_owner',
+  // Someone else's cloud device, answered as one that isn't there.
+  not_found: 'not_owner',
   not_available: 'not_available',
   target_changed: 'target_changed',
   in_progress: 'in_progress',
@@ -114,7 +116,7 @@ const REFUSALS: Record<string, CloudUpdateRefusal> = {
 export function updateRefusal(status: number, code: string | null): CloudUpdateRefusal {
   const named = code === null ? undefined : REFUSALS[code];
   if (named) return named;
-  if (status === 403) return 'not_owner';
+  if (status === 403 || status === 404) return 'not_owner';
   return 'unknown';
 }
 

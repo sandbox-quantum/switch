@@ -697,7 +697,8 @@ async def update_now(
     """Update the cloud device now, or once its agents are idle
     (`box_update_now`): 202 with its `version` and whether `now` was taken
     as `when_idle` (`downgraded`). Only its owner may; refusals answer a
-    plain `detail` and a fixed `code`: 403 `not_owner`, 409 `not_available`,
+    plain `detail` and a fixed `code`: 404 `not_found` (someone else's, as
+    the lifecycle route answers), 409 `not_available`,
     `target_changed` or `in_progress`, 429 `limit`, `daily_limit` or
     `busy`."""
     machine = await CloudMachineStore().locked(session, machine_id)

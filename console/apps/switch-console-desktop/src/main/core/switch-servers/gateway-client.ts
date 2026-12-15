@@ -5191,9 +5191,10 @@ async function postMachineLifecycle(
   ).machine;
 }
 
-/** The refusals an update route answers with: not the owner, nothing to install, already
- * under way, and too many today or across Switch Cloud at once. */
-const UPDATE_REFUSAL_STATUSES = new Set([403, 409, 429]);
+/** The refusals an update route answers with: not the owner (a 404, as the lifecycle route
+ * answers), nothing to install, already under way, and too many today or across Switch Cloud
+ * at once. */
+const UPDATE_REFUSAL_STATUSES = new Set([403, 404, 409, 429]);
 
 /**
  * Ask for a cloud device to be updated now, or once its agents finish. A
