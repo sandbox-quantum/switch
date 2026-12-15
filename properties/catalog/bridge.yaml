@@ -35,14 +35,17 @@ properties:
     statement: >
       Every message that reaches a Zulip bridge's bot appears in its room
       once, across its first start, restarts, hand-overs, dropped event
-      queues and failed calls; one the bridge can never relay is given up on
-      after a few tries rather than holding up the rest, and only the process
-      holding the bridge reads Zulip's event queue.
+      queues and failed calls, except that an unread message older than a
+      day at the bridge's first start, or older than seven days when it
+      catches up after a dropped queue, is marked read and never appears;
+      one the bridge can never relay is given up on after a few tries rather
+      than holding up the rest, and only the process holding the bridge
+      reads Zulip's event queue.
     kind: safety
     formality: semi-formal
     levels: [code]
     owner: platform
-    status: proposed
+    status: checked
     notes: >
       `bridges/collaboration/zulip/adapter.py`: a queue is registered before
       the bot's unread messages are caught up on, so whatever arrives during
@@ -65,7 +68,11 @@ properties:
       handed over. Each message must be in the room once, the hour-old one
       included, and a poison or two-day-old one never; the bot's unread
       must drain to poison messages, and every poll of the queue must come
-      from the process holding the bridge.
+      from the process holding the bridge. Acknowledging the queue ahead of
+      the saved position, or not taking Zulip's "already pruned" as a lost
+      queue, delays messages rather than losing them, since catch-up relays
+      them, so the machine misses both; unit tests in
+      `test_zulip_listener.py` pin them.
   - id: bridge.split-preserves-content
     title: A message split to fit a platform keeps what it said
     statement: >
