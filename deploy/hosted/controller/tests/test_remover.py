@@ -121,6 +121,22 @@ def test_a_failed_report_or_one_failing_box_doesnt_stop_the_others():
     assert counts["failed"] == 1 and counts["deleted"] == 1 and kube.deleted == [NS2]
 
 
+@pytest.mark.parametrize("status", [422, 500])
+def test_a_report_core_refuses_pages(status, caplog):
+    """Past Core's cap on the report (422), or with Core failing, Core can't check the list: that pages, and
+    deleting goes on under each entry's own check."""
+    kube = Kube({NS1: M1}, {NS1: _ns(M1)})
+    with caplog.at_level(logging.WARNING):
+        counts = remove_once(Core(listed_error=HTTPError("u", status, "x", None, None)), kube)  # type: ignore[arg-type]
+    paging = [
+        r
+        for r in caplog.records
+        if r.levelno >= logging.ERROR and r.getMessage().startswith("Remover ALERT")
+    ]
+    assert len(paging) == 1 and "not reported to Core" in paging[0].getMessage()
+    assert counts["deleted"] == 1 and kube.deleted == [NS1]
+
+
 # ---- the clients ----
 
 
