@@ -116,6 +116,24 @@ def test_only_an_https_origin_or_this_machine_is_accepted(
             ZulipConnectionConfig.model_validate({**CONFIG, "server_url": url})
 
 
+@pytest.mark.parametrize(
+    "url", ["https://chat..example.com", "https://xn--zz.example.com"]
+)
+async def test_an_address_that_is_no_host_name_is_refused_in_a_sentence(
+    zulip: FakeZulip, url: str
+) -> None:
+    sentence = "The server URL's address isn't a valid host name."
+    with pytest.raises(ValidationError, match=sentence):
+        ZulipConnectionConfig.model_validate({**CONFIG, "server_url": url})
+    with pytest.raises(BridgeCredentialError, match=sentence):
+        await ZulipAdapter.server_info(url, outbound_policy=OutboundPolicy.parse(""))
+    with pytest.raises(BridgeCredentialError, match=sentence):
+        await ZulipAdapter.check_setup(
+            {**CONFIG, "server_url": url}, outbound_policy=OutboundPolicy.parse("")
+        )
+    assert zulip.requests == []
+
+
 def test_a_servers_port_is_kept() -> None:
     config = ZulipConnectionConfig.model_validate(
         {**CONFIG, "server_url": "https://zulip.example.com:8443"}

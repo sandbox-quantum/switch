@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from typing import Literal
 from urllib.parse import urlsplit
 
+import httpx
 from pydantic import Field, field_validator
 
 from switch_core.bridges.collaboration.models import BridgeConnectionConfig
@@ -46,7 +47,22 @@ def canonical_origin(value: str) -> str:
     netloc = f"[{host}]" if ":" in host else host
     if parts.port is not None:
         netloc = f"{netloc}:{parts.port}"
-    return f"{parts.scheme}://{netloc}"
+    origin = f"{parts.scheme}://{netloc}"
+    if not _a_host_name(host, origin):
+        raise ValueError("The server URL's address isn't a valid host name.")
+    return origin
+
+
+def _a_host_name(host: str, origin: str) -> bool:
+    """Whether `host` is a name that can be looked up: no label empty or too
+    long, and one written as an A-label (`xn--`) a real one."""
+    try:
+        host.encode("idna")
+        # Encoding takes any `xn--` label as it is; reading the host decodes it.
+        httpx.URL(origin).host
+    except (UnicodeError, httpx.InvalidURL):
+        return False
+    return True
 
 
 class ZulipConnectionConfig(BridgeConnectionConfig):

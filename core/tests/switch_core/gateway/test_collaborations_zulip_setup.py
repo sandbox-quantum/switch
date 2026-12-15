@@ -17,6 +17,7 @@ from switch_core.bridges.collaboration.zulip.adapter import (
 )
 from switch_core.gateway.collaborations import check_zulip_bot, check_zulip_server
 from switch_core.gateway.schemas import ZulipBotCheck, ZulipServerCheck
+from switch_core.outbound import OutboundPolicy
 from tests.switch_core.gateway.test_collaborations_authz import _admin
 
 _KEY = "placeholder-api-key"
@@ -31,6 +32,10 @@ _INFO = ZulipServerInfo(
 
 class _Config:
     outbound_policy = object()
+
+
+class _GuardedConfig:
+    outbound_policy = OutboundPolicy.parse("")
 
 
 class _Lifecycle:
@@ -128,6 +133,37 @@ async def test_a_refusal_is_its_sentence(monkeypatch: pytest.MonkeyPatch) -> Non
 
     assert refused.value.status_code == 422
     assert refused.value.detail == "Switch needs a Generic bot."
+
+
+@pytest.mark.parametrize(
+    "server_url", ["https://chat..example.com", "https://xn--zz.example.com"]
+)
+async def test_an_address_that_is_no_host_name_is_a_sentence_not_a_crash(
+    server_url: str,
+) -> None:
+    """A typo such as a doubled dot otherwise fails inside the name lookup,
+    with an error neither check expects."""
+    sentence = "The server URL's address isn't a valid host name."
+    with pytest.raises(HTTPException) as refused:
+        await check_zulip_server(
+            ZulipServerCheck(server_url=server_url),
+            _admin(),
+            _GuardedConfig(),  # type: ignore[arg-type]
+            _Lifecycle(offered=True),  # type: ignore[arg-type]
+        )
+    assert (refused.value.status_code, refused.value.detail) == (422, sentence)
+    with pytest.raises(HTTPException) as refused:
+        await check_zulip_bot(
+            ZulipBotCheck(
+                server_url=server_url,
+                bot_email="switch-bot@zulip.example.com",
+                api_key=_KEY,  # type: ignore[arg-type]
+            ),
+            _admin(),
+            _GuardedConfig(),  # type: ignore[arg-type]
+            _Lifecycle(offered=True),  # type: ignore[arg-type]
+        )
+    assert (refused.value.status_code, refused.value.detail) == (422, sentence)
 
 
 async def test_a_server_that_does_not_offer_zulip_checks_nothing() -> None:
