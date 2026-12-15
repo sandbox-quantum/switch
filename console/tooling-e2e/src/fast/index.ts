@@ -26,6 +26,7 @@ import { roomSchedules } from "./room-schedules.ts";
 import { roomScheduleTools } from "./room-schedule-tools.ts";
 import type { FastScenario } from "./scenario.ts";
 import { workspaceInvites } from "./workspace-invites.ts";
+import { zulipSetupChecks } from "./zulip-setup.ts";
 
 /** Every fast-lane scenario. A scenario not listed here does not run. */
 export const FAST_SCENARIOS: readonly FastScenario[] = [
@@ -52,6 +53,7 @@ export const FAST_SCENARIOS: readonly FastScenario[] = [
   roomScheduleTools,
   privateChannelRooms,
   workspaceInvites,
+  zulipSetupChecks,
   // Last: each stops a replica and waits out a hand-over.
   ...REPLICA_FAULT_SCENARIOS,
   ...REPLICA_CONNECTION_SCENARIOS,

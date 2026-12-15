@@ -1772,6 +1772,32 @@ export class SwitchClient {
     return body.code;
   }
 
+  /**
+   * `POST /gateway/collaborations/setup/zulip/server` — what the Zulip at
+   * `serverUrl` says about itself, which the guided setup asks before anyone
+   * makes a bot. Stores nothing. Admin only.
+   */
+  async checkZulipServer(serverUrl: string): Promise<Record<string, unknown>> {
+    return this.gateway('POST', '/collaborations/setup/zulip/server', { server_url: serverUrl });
+  }
+
+  /**
+   * `POST /gateway/collaborations/setup/zulip/check` — whether a Zulip bot's
+   * email and key work, its owner and the turn mode. Stores nothing. Admin
+   * only.
+   */
+  async checkZulipBot(bot: {
+    serverUrl: string;
+    botEmail: string;
+    apiKey: string;
+  }): Promise<Record<string, unknown>> {
+    return this.gateway('POST', '/collaborations/setup/zulip/check', {
+      server_url: bot.serverUrl,
+      bot_email: bot.botEmail,
+      api_key: bot.apiKey,
+    });
+  }
+
   /** `GET /gateway/agents/{agent_id}`: the rooms the agent's detail lists. */
   async agentDetailRooms(agentId: string): Promise<AgentRoomMembership[]> {
     const detail = await this.gateway<{ rooms: RawAgentRoomMembership[] }>(
