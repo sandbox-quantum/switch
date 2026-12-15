@@ -289,6 +289,18 @@ describe('waiting and progress', () => {
   });
 });
 
+describe('someone who may not update it', () => {
+  it('sees an update under way, with nothing to press', () => {
+    show(updating('waiting', { can_update: false, busy_agents: 1 }));
+    expect(section()).toHaveTextContent('Waiting for 1 agent to finish replying');
+    expect(screen.queryByRole('button')).toBeNull();
+    cleanup();
+    show(updating('still_busy', { can_update: false }));
+    expect(section()).toHaveTextContent('Agents are still busy');
+    expect(screen.queryByRole('button')).toBeNull();
+  });
+});
+
 describe('when it did not update', () => {
   it('back on its old version: says so, and offers Try again', async () => {
     show(updating('failed', {}, { error: 'start_failed' }));

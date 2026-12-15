@@ -129,6 +129,8 @@ export function CloudUpdateSection({
     </Button>
   );
   const busyCount = shownVersion.busy_agents;
+  // Only its owner changes an update under way; anyone else sees how it goes.
+  const mayAct = shownVersion.can_update;
   const steps = (step: 'waiting' | 'restarting' | 'starting') => (
     <div role="status" aria-live="polite" className="space-y-1.5">
       <p className="text-[13px] font-medium text-foreground">Updating to {target}</p>
@@ -183,15 +185,17 @@ export function CloudUpdateSection({
             </p>
           )}
           {steps('waiting')}
-          <p className="text-[12px] text-[var(--fg-dim)]">
-            <WarningLink
-              disabled={pending}
-              onClick={() => void send({ mode: 'now', seen_busy: true })}
-            >
-              Update now instead
-            </WarningLink>{' '}
-            · stops their replies
-          </p>
+          {mayAct && (
+            <p className="text-[12px] text-[var(--fg-dim)]">
+              <WarningLink
+                disabled={pending}
+                onClick={() => void send({ mode: 'now', seen_busy: true })}
+              >
+                Update now instead
+              </WarningLink>{' '}
+              · stops their replies
+            </p>
+          )}
         </>
       );
       break;
@@ -206,27 +210,29 @@ export function CloudUpdateSection({
                 After 30 minutes. Nothing has changed yet.
               </p>
             </div>
-            <div className="flex flex-wrap items-center gap-2">
-              <Button
-                size="sm"
-                variant="outline"
-                disabled={pending}
-                onClick={() =>
-                  void send({ mode: 'when_idle', seen_busy: true, keep_waiting: true })
-                }
-              >
-                Keep waiting
-              </Button>
-              <Button
-                size="sm"
-                variant="outline"
-                className={WARNING_BUTTON}
-                disabled={pending}
-                onClick={() => void send({ mode: 'now', seen_busy: true })}
-              >
-                Update now
-              </Button>
-            </div>
+            {mayAct && (
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={pending}
+                  onClick={() =>
+                    void send({ mode: 'when_idle', seen_busy: true, keep_waiting: true })
+                  }
+                >
+                  Keep waiting
+                </Button>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className={WARNING_BUTTON}
+                  disabled={pending}
+                  onClick={() => void send({ mode: 'now', seen_busy: true })}
+                >
+                  Update now
+                </Button>
+              </div>
+            )}
           </div>
         </>
       );

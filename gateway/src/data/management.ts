@@ -552,6 +552,9 @@ export interface WorkspaceDevice {
    *  (`cloudMachineRest`), whoever's it is. Null for any other device, and
    *  for a cloud device on no machine serving the workspace. */
   cloud_rest: MachineAtRest | null;
+  /** A Switch Cloud device's version, for whoever sees it; only its owner
+   *  may update it. Absent for any other device, and from older servers. */
+  cloud_version?: CloudVersion;
 }
 
 /** A managed agent in the workspace's list, as the caller may see it. */
