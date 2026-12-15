@@ -11,12 +11,19 @@ import httpx
 import pytest
 
 from switch_core.bridges.collaboration.adapter import RequestCard
+from switch_core.bridges.collaboration.models import InboundInteraction
 from switch_core.bridges.collaboration.session.renderers import (
     PICKS_ACTION,
     RequestReference,
 )
 from switch_core.bridges.collaboration.zulip.adapter import ZulipAdapter
 from switch_core.sessions.contract import ApprovalOption, SnapshotRequest
+from switch_core.ui_spec import (
+    UI_POSITION_PREFIX,
+    UISpec,
+    parse_ui_spec,
+    pressed_button,
+)
 
 from .session_fixtures import open_request
 from .zulip_fakes import (
@@ -322,3 +329,140 @@ async def test_a_vote_while_no_queue_was_open_is_replayed_once(
     await until(lambda: adapter._queue_id in zulip.queues)
     await adapter.stop()
     assert [i.picked for i in heard.interactions] == [["1"]]
+
+
+# ── An agent's card with buttons ─────────────────────────────────────────────
+
+
+def _ui_card(*labels: str) -> UISpec:
+    buttons = {
+        f"b{n}": {
+            "type": "Button",
+            "props": {"id": f"pick-{n}", "label": label},
+            "children": [],
+        }
+        for n, label in enumerate(labels)
+    }
+    return parse_ui_spec(
+        {
+            "root": "card",
+            "elements": {
+                "card": {
+                    "type": "Card",
+                    "props": {"title": "Pick a fruit"},
+                    "children": ["t", "img", "a"],
+                },
+                "t": {
+                    "type": "Text",
+                    "props": {"content": "One, please."},
+                    "children": [],
+                },
+                "img": {
+                    "type": "Image",
+                    "props": {"url": "https://example.com/f.png", "alt": "fruit"},
+                    "children": [],
+                },
+                "a": {
+                    "type": "Actions",
+                    "props": {},
+                    "children": [*buttons, "docs"],
+                },
+                **buttons,
+                "docs": {
+                    "type": "LinkButton",
+                    "props": {"label": "Docs", "url": "https://example.com/docs"},
+                    "children": [],
+                },
+            },
+        }
+    )
+
+
+async def _ui_posted(
+    zulip: FakeZulip, adapter: ZulipAdapter, spec: UISpec
+) -> tuple[int, int, str | None]:
+    ops = zulip.add_stream("ops")
+    root = zulip.post(PERSON, ops, "fruit", "which fruit?")
+    ref = await adapter.send_ui_message(
+        str(ops), "deployer", spec, "fallback", str(root), room_wide_mention=False
+    )
+    return ops, root, ref
+
+
+async def test_a_cards_buttons_are_a_poll_under_its_markdown(
+    zulip: FakeZulip,
+) -> None:
+    adapter, heard = await _listening(zulip, listened_before())
+    ops, root, ref = await _ui_posted(zulip, adapter, _ui_card("Apple", "Banana"))
+    await adapter.stop()
+    card, poll = zulip.posted()
+    assert card["content"] == (
+        "**deployer:** **Pick a fruit**\nOne, please.\n"
+        "[fruit](https://example.com/f.png)\n[Docs](https://example.com/docs)"
+    )
+    assert poll["content"] == "/poll deployer: Pick a fruit\nApple\nBanana"
+    assert card["topic"] == poll["topic"] == "fruit"
+    assert ref is not None and zulip.messages[int(ref)]["content"] == card["content"]
+    poll_ref = next(iter(adapter._poll_records))
+    assert adapter._poll_records[poll_ref]["card_ref"] == ref
+    stored = heard.saved[-1]["polls"]
+    assert isinstance(stored, dict) and stored[poll_ref]["card_ref"] == ref
+
+
+async def test_a_vote_on_a_cards_poll_presses_that_button_on_the_card(
+    zulip: FakeZulip,
+) -> None:
+    adapter, heard = await _listening(zulip, listened_before())
+    ops, root, ref = await _ui_posted(zulip, adapter, _ui_card("Apple", "Banana"))
+    poll_ref = next(iter(adapter._poll_records))
+    zulip.vote(PERSON, int(poll_ref), 1)
+    await until(lambda: len(heard.interactions) == 1)
+    await adapter.stop()
+    pressed = heard.interactions[0]
+    assert pressed.message_ref == ref
+    assert pressed.picked == []
+    spec = _ui_card("Apple", "Banana")
+    button = pressed_button(spec, pressed.action_id, pressed.value)
+    assert button is not None and button.label == "Banana"
+
+
+async def test_a_pressed_cards_poll_is_retitled_with_who_chose_what(
+    zulip: FakeZulip,
+) -> None:
+    adapter, heard = await _listening(zulip, listened_before())
+    ops, root, ref = await _ui_posted(zulip, adapter, _ui_card("Apple", "Banana"))
+    poll_ref = next(iter(adapter._poll_records))
+    await adapter.settle_card_press(
+        InboundInteraction(
+            channel_id=str(ops),
+            sender_id=str(PERSON),
+            sender_name="Test Person",
+            sender_display_name="Test Person",
+            action_id=f"{UI_POSITION_PREFIX}2",
+            value="",
+            message_ref=ref,
+        ),
+        "Banana",
+        author="deployer",
+        spec=_ui_card("Apple", "Banana"),
+        body="fallback",
+    )
+    await adapter.stop()
+    retitle = json.loads(form(zulip.sent("POST", "/api/v1/submessage")[-1])["content"])
+    assert retitle == {
+        "type": "question",
+        "question": "deployer: Pick a fruit · Banana · chosen by Test Person",
+    }
+    assert adapter._poll_records[poll_ref]["settled"] is True
+
+
+@pytest.mark.parametrize("labels", [("Apple", "Apple"), ("- Apple", "Banana")])
+async def test_buttons_a_poll_would_change_are_listed_in_the_card_instead(
+    zulip: FakeZulip, labels: tuple[str, ...]
+) -> None:
+    adapter, heard = await _listening(zulip, listened_before())
+    await _ui_posted(zulip, adapter, _ui_card(*labels))
+    await adapter.stop()
+    (card,) = zulip.posted()
+    assert all(f"[{label}]" in card["content"] for label in labels)
+    assert adapter._poll_records == {}

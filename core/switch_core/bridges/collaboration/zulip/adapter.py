@@ -31,6 +31,7 @@ import asyncio
 import copy
 import json
 import logging
+import re
 import secrets
 import time
 from collections import OrderedDict
@@ -120,6 +121,14 @@ from switch_core.bridges.collaboration.zulip.text import (
     NEW_CONVERSATION_TOPIC,
 )
 from switch_core.outbound import OutboundPolicy, OutboundURLRefused
+from switch_core.ui_spec import (
+    UI_POSITION_PREFIX,
+    CardProps,
+    UISpec,
+    card_buttons,
+    card_link_buttons,
+    to_text,
+)
 
 __all__ = [
     "EDIT_CUT_MARKER",
@@ -155,6 +164,8 @@ _IDLE_QUEUE_TIMEOUT_SECONDS = 3600
 # How many unread messages catch-up reads at a time.
 _UNREAD_PAGE = 100
 # Zulip's defaults; the server's own figures replace them once registered.
+# An image as `to_text` writes it, which Zulip shows as a link it previews.
+_CARD_IMAGE = re.compile(r"!\[([^\]]*)\]\((https://[^)\s]+)\)")
 #: Said under a room-wide post Zulip would not let the bot notify everyone
 #: with, in place of the mention.
 WILDCARD_MENTION_NOTE = (
@@ -263,6 +274,20 @@ class _PlainMarkup(Markup):
 
 
 _PLAIN = _PlainMarkup()
+
+
+def _card_markdown(spec: UISpec, *, with_buttons: bool) -> str:
+    """An agent's card as Zulip Markdown: images as links Zulip previews, and
+    link buttons as links. Its buttons are listed only `with_buttons`, where
+    no poll stands in for them."""
+    text = _CARD_IMAGE.sub(
+        lambda image: f"[{image.group(1) or 'image'}]({image.group(2)})",
+        to_text(spec, with_buttons=with_buttons),
+    )
+    if with_buttons:
+        return text
+    links = [f"[{button.label}]({button.url})" for button in card_link_buttons(spec)]
+    return "\n".join([text, *links]) if links else text
 
 
 def _dm_user(channel_id: str) -> int | None:
@@ -1793,16 +1818,21 @@ class ZulipAdapter(PlatformAdapter):
         voter = await self._person(sender_id)
         if voter.is_bot or self._on_interaction is None:
             return
+        card_ref = poll.get("card_ref")
         await self._on_interaction(
             InboundInteraction(
                 channel_id=str(poll["channel"]),
                 sender_id=str(sender_id),
                 sender_name=voter.name,
                 sender_display_name=voter.name,
-                action_id=PICKS_ACTION,
+                action_id=(
+                    PICKS_ACTION
+                    if card_ref is None
+                    else f"{UI_POSITION_PREFIX}{vote.position}"
+                ),
                 value="",
-                picked=[str(vote.position)],
-                message_ref=str(message_id),
+                picked=[str(vote.position)] if card_ref is None else [],
+                message_ref=str(card_ref or message_id),
                 thread_ref=str(poll.get("thread") or message_id),
                 interaction_id=str(submessage_id),
             )
@@ -2348,6 +2378,119 @@ class ZulipAdapter(PlatformAdapter):
                 f"Zulip refused to {'add' if on else 'remove'} the {mark} reaction on "
                 f"{message_ref}: {exc.msg}"
             ) from exc
+
+    async def send_ui_message(
+        self,
+        channel_id: str,
+        sender_name: str,
+        spec: UISpec,
+        fallback_text: str,
+        thread_root_id: str | None,
+        *,
+        room_wide_mention: bool,
+    ) -> str | None:
+        """The card as Markdown in place of the body, as on Slack, then its
+        buttons as a poll in the same place, where a vote is a press. Buttons
+        a poll can't show as written are listed in the card instead, to be
+        answered in words. The card's post is the Markdown one; the poll is
+        kept with it (`card_ref`)."""
+        labels = polls.button_labels([b.label for b in card_buttons(spec)])
+        text = _card_markdown(spec, with_buttons=labels is None)
+        if room_wide_mention and self.channel_mention:
+            text = f"{self.channel_mention} {text}"
+        card_ref = await self.send_message(
+            channel_id,
+            sender_name,
+            text,
+            thread_root_id,
+            room_wide_mention=room_wide_mention,
+        )
+        if labels is None or card_ref is None:
+            return card_ref
+        root = spec.elements[spec.root].props
+        title = root.title if isinstance(root, CardProps) and root.title else None
+        agent = await self.agent_rendering(sender_name)
+        question = ztext.defuse_mass_mentions(
+            ztext.defuse_mentions(
+                polls.poll_question(agent.field_label, title or "Choose one"), ""
+            )
+        )
+        thread = thread_root_id or card_ref
+        try:
+            topic = await self._topic_for(channel_id, thread, "")
+            sent = await self._post_to(
+                channel_id, topic, polls.poll_content(question, labels)
+            )
+        except (ZulipError, httpx.HTTPError) as exc:
+            logger.error(
+                "Zulip would not take the poll for the buttons of card %s in "
+                "channel %s, so they can't be pressed there: %s",
+                card_ref,
+                channel_id,
+                exc,
+            )
+            return card_ref
+        poll_ref = str(sent["id"])
+        self._after_post(channel_id, topic, int(poll_ref), thread)
+        await self._remember_poll(
+            poll_ref,
+            {
+                "channel": channel_id,
+                "thread": thread,
+                "options": len(labels),
+                "question": question,
+                "settled": False,
+                "seen": [],
+                "card_ref": card_ref,
+            },
+            f"card {card_ref}",
+        )
+        return card_ref
+
+    async def settle_card_press(
+        self,
+        interaction: InboundInteraction,
+        label: str,
+        *,
+        author: str,
+        spec: UISpec,
+        body: str,
+    ) -> None:
+        """Retitle the card's poll with who chose what. A card takes one
+        answer: a later vote is told it was already answered."""
+        found = next(
+            (
+                (poll_ref, poll)
+                for poll_ref, poll in self._poll_records.items()
+                if poll.get("card_ref") == interaction.message_ref
+            ),
+            None,
+        )
+        if found is None:
+            logger.warning(
+                "Cannot show the press on card %s in Zulip channel %s: its poll "
+                "is not remembered",
+                interaction.message_ref,
+                interaction.channel_id,
+            )
+            return
+        poll_ref, poll = found
+        question = ztext.cut(
+            f"{poll['question']} · {label} · chosen by "
+            f"{interaction.sender_display_name}",
+            polls.QUESTION_LIMIT,
+        )
+        try:
+            await self._call(
+                "POST", "/api/v1/submessage", data=polls.retitle(poll_ref, question)
+            )
+        except ZulipError as exc:
+            logger.warning(
+                "Zulip would not retitle poll %s with the card's answer: %s",
+                poll_ref,
+                exc,
+            )
+        await self._poll_settled(poll_ref)
 
     async def update_message(
         self, channel_id: str, message_ref: str, new_content: str

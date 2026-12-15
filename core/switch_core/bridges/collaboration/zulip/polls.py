@@ -1,4 +1,4 @@
-"""A request card as a Zulip poll.
+"""A request card, or the buttons of an agent's card, as a Zulip poll.
 
 A poll is a message whose content starts with `/poll`: its first line is the
 question and each line after it an option, where Zulip splits lines as
@@ -65,6 +65,27 @@ def poll_labels(controls: list[Control]) -> list[str] | None:
             return None
         seen.add(label)
     return labels
+
+
+def button_labels(labels: list[str]) -> list[str] | None:
+    """A card's button labels as a poll's options, or None where Zulip would
+    show one changed, merged, split or missing: a label on more than one
+    line, blank, with spaces around it or a leading `-` or `*` Zulip strips,
+    or the same as another."""
+    if not labels:
+        return None
+    seen: set[str] = set()
+    for label in labels:
+        if (
+            not one_poll_line(label)
+            or not label.strip()
+            or label != label.strip()
+            or label[0] in "-*"
+            or label in seen
+        ):
+            return None
+        seen.add(label)
+    return [cut(label, LABEL_LIMIT) for label in labels]
 
 
 def poll_content(question: str, labels: list[str]) -> str:
