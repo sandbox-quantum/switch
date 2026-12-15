@@ -103,6 +103,7 @@ from switch_core.observability.hosted import (
     record_update_now_seconds,
 )
 from switch_core.tenant_context import no_tenant
+from switch_core.visibility.alerts import Condition, Verdict, apply_alert
 from switch_core.visibility.box_facts import BOX_KEY
 from switch_core.visibility.box_identity import box_keyed_id
 from switch_core.visibility.box_provision import ProvisionRefused, current_box_namespace
@@ -1109,12 +1110,42 @@ async def advance(
             if state in ("done", "failed"):
                 await _audit_outcome(session, key, machine, request)
             tenant_id = None if machine is None else machine.tenant_id
+            error = request.error
+            box = None if key is None or machine is None else box_keyed_id(key, machine)
             await session.commit()
+    if box is not None and state in ("done", "failed"):
+        await _alert_outcome(session_factory, box, state, error, now)
     if interrupt and tenant_id is not None:
         await interrupt_turns(
             session_factory, _Interrupt(tenant_id, machine_id), post_as_agent
         )
     return state
+
+
+#: The alert each failure that leaves the team something to look at raises.
+FAILURE_ALERTS: Mapping[str, Condition] = {
+    "start_failed": Condition.BOX_UPDATE_MOVED_BACK,
+    "rollback_failed": Condition.BOX_UPDATE_STUCK,
+}
+
+
+async def _alert_outcome(
+    session_factory: async_sessionmaker[AsyncSession],
+    box: str,
+    state: str,
+    error: str | None,
+    now: datetime,
+) -> None:
+    """Raise the team's alert for an update that didn't start on the new
+    version (moved back, or stuck on neither), so the card's "we've been
+    alerted" is true; clear both once a later update of the box finishes."""
+    if state == "failed":
+        condition = FAILURE_ALERTS.get(error or "")
+        if condition is not None:
+            await apply_alert(session_factory, Verdict(condition, box, True), now)
+        return
+    for condition in FAILURE_ALERTS.values():
+        await apply_alert(session_factory, Verdict(condition, box, False), now)
 
 
 async def interrupt_turns(

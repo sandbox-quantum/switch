@@ -46,6 +46,7 @@ from switch_core.gateway.hosted_machines import router as machines_router
 from switch_core.gateway.hosted_provisioner import router as provisioner_router
 from switch_core.providers.hosted import HostedControllerSettings
 from switch_core.visibility import box_update_now
+from switch_core.visibility.alerts import open_alerts as box_update_now_alerts
 from switch_core.visibility.box_identity import box_keyed_id_at
 from switch_core.visibility.box_update_now import (
     DAILY_LIMIT,
@@ -1201,3 +1202,47 @@ async def test_a_box_moved_back_that_doesnt_start_either_is_rollback_failed(
     await _sweep(app)
     request = await _request(app)
     assert (request.state, request.error) == ("failed", "rollback_failed")
+
+
+async def _open_alerts(app) -> set[str]:  # type: ignore[no-untyped-def]
+    async with app.factory() as session:
+        return {alert.condition.value for alert in await box_update_now_alerts(session)}
+
+
+async def test_a_box_moved_back_or_stuck_raises_the_teams_alert(app) -> None:  # type: ignore[no-untyped-def]
+    """The card's "we've been alerted" is true: start_failed and
+    rollback_failed each raise an alert naming only the box's keyed id, and a
+    later update that finishes clears it."""
+    await _press(app)
+    await _sweep(app)
+    await _to_action(app)
+    await _moved(app)
+    await _sweep(app)
+    await _sweep(app, datetime.now(UTC) + START_WITHIN + timedelta(minutes=1))
+    await _to_action(app)
+    await _moved(app)
+    await _sweep(app)
+    await _box(app, state="error")
+    await _sweep(app)
+    assert (await _request(app)).error == "rollback_failed"
+    assert await _open_alerts(app) == {"box_update_stuck"}
+    async with app.factory() as session:
+        (alert,) = await box_update_now_alerts(session)
+    assert alert.target_id == box_keyed_id_at(KEY, app.machine_id, 0)
+
+    # A later update that finishes clears it.
+    await _box(app, image=OLD, state="ready", desired_state="running")
+    assert (await _press(app)).status_code == 202
+    await _sweep(app)
+    await _to_action(app)
+    await _moved(app)
+    await _sweep(app)
+    await _box(
+        app,
+        image=NEW,
+        state="ready",
+        reported_at=datetime.now(UTC) + timedelta(seconds=1),
+    )
+    await _sweep(app)
+    assert (await _request(app)).state == "done"
+    assert await _open_alerts(app) == set()

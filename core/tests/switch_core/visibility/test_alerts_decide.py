@@ -272,6 +272,8 @@ class TestWords:
             Condition.BOX_MAP_NEAR_CEILING: "box_map_80",
             Condition.V1_LEFTOVERS_WAITING: KEY.keyed_id(KeyedIdKind.MACHINE, MACHINE),
             Condition.V1_LEFTOVERS_OVERDUE: KEY.keyed_id(KeyedIdKind.MACHINE, MACHINE),
+            Condition.BOX_UPDATE_MOVED_BACK: KEY.keyed_id(KeyedIdKind.BOX, MACHINE),
+            Condition.BOX_UPDATE_STUCK: KEY.keyed_id(KeyedIdKind.BOX, MACHINE),
             Condition.OPERATOR_BULK_ACTIONS: KEY.keyed_id(
                 KeyedIdKind.USER, "operator-1"
             ),
