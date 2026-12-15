@@ -685,6 +685,26 @@ async def test_stopping_saves_the_position_reached(zulip: FakeZulip) -> None:
     assert heard.saved[-1]["last_event_id"] == 7
 
 
+async def test_a_graceful_hand_over_still_saves_the_position_reached(
+    zulip: FakeZulip,
+) -> None:
+    ops = zulip.add_stream("ops")
+    adapter, heard = make_adapter(listened_before(), listening=True)
+    adapter.position_save_seconds = 3600.0
+
+    async def hand_over_mid_message(message: InboundMessage) -> None:
+        heard.messages.append(message)
+        heard.holds = False
+        heard.handing_over = True
+
+    await _start_hearing(zulip, hand_over_mid_message, heard, adapter)
+    in_hand = zulip.post(PERSON, ops, "deploys", "in hand at the hand-over")
+    await until(lambda: in_hand not in zulip.unread)
+    await adapter.stop()
+    assert heard.saved[-1]["queue_id"] == adapter._queue_id
+    assert heard.saved[-1]["last_event_id"] == adapter._last_event_id
+
+
 async def test_stopping_without_the_hold_says_the_position_was_not_saved(
     zulip: FakeZulip, caplog: pytest.LogCaptureFixture
 ) -> None:

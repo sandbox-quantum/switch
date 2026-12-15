@@ -1176,6 +1176,9 @@ class Heard:
     typed: list[tuple[str, str]] = field(default_factory=list)
     saved: list[dict[str, object]] = field(default_factory=list)
     holds: bool = True
+    # A graceful hand-over: the hold is let go, but the bridge's lease is
+    # still this process's, so a save still lands.
+    handing_over: bool = False
     linked: set[str] = field(default_factory=set)
 
     @property
@@ -1197,7 +1200,7 @@ def make_adapter(
     adapter.set_adapter_state(state)
 
     async def persist(saved: dict[str, object]) -> None:
-        if not heard.holds:
+        if not (heard.holds or heard.handing_over):
             raise RuntimeError("this process no longer holds the bridge")
         heard.saved.append(saved)
 
