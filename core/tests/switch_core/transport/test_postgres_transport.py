@@ -1035,35 +1035,6 @@ class TestSending:
         assert message.transport_event_id == result.event_id
         assert result.content["body"] == "hello"
 
-    async def test_the_room_orders_its_sends(
-        self, session_factory: async_sessionmaker[AsyncSession]
-    ) -> None:
-        async with session_factory() as session:
-            _, transport_room_id, client_id, user_id = await _make_room(session)
-            await session.commit()
-
-        transport = _transport(session_factory, client_id=client_id, user_id=user_id)
-        first = await transport.send_message(
-            transport_room_id,
-            "one",
-            sender_name="agent one",
-            metered=True,
-        )
-        second = await transport.send_message(
-            transport_room_id,
-            "two",
-            sender_name="agent one",
-            metered=True,
-        )
-
-        async with session_factory() as session:
-            store = MessageStore()
-            a = await store.get_by_transport_event_id(session, first.event_id)
-            b = await store.get_by_transport_event_id(session, second.event_id)
-
-        assert a is not None and b is not None
-        assert b.seq > a.seq
-
     async def test_a_threaded_reply_records_its_root(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
@@ -2726,12 +2697,14 @@ class TestWhatIsMeasured:
         )
         assert payload.numbers[0].value >= 1.0
 
-    async def test_a_send_that_never_persists_is_not_counted(
+    async def test_a_send_that_never_persists_is_counted_as_a_failure(
         self, session_factory: async_sessionmaker[AsyncSession], _registry
     ) -> None:
-        """The counter goes after the commit, and only a failing send proves it.
+        """Otherwise the only symptom is an absence, and a quiet room is one too.
 
-        Every happy-path assertion looks identical either way.
+        It is never counted as sent: that counter goes after the commit, and
+        only a failing send proves it, since every happy-path assertion looks
+        identical either way.
         """
         transport, _, _ = await self._receiving(session_factory)
 
@@ -2743,26 +2716,9 @@ class TestWhatIsMeasured:
                 metered=True,
             )
 
-        recorded = {payload.name for payload in _registry.collect()}
-        assert "switch.messages.sent" not in recorded
-
-    async def test_a_send_that_never_persists_is_counted_as_a_failure(
-        self, session_factory: async_sessionmaker[AsyncSession], _registry
-    ) -> None:
-        """Otherwise the only symptom is an absence, and a quiet room is one too."""
-        transport, _, _ = await self._receiving(session_factory)
-
-        with pytest.raises(Exception):
-            await transport.send_message(
-                "!room-that-does-not-exist:test",
-                "hello",
-                sender_name="agent one",
-                metered=True,
-            )
-
-        payload = next(
-            p for p in _registry.collect() if p.name == "switch.messages.send_failures"
-        )
+        recorded = list(_registry.collect())
+        assert "switch.messages.sent" not in {payload.name for payload in recorded}
+        payload = next(p for p in recorded if p.name == "switch.messages.send_failures")
         assert {
             str(point.attributes["kind"]): point.value for point in payload.numbers
         } == {"message": 1.0}

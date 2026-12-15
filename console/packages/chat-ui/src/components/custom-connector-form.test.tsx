@@ -61,6 +61,12 @@ function renderAdd(props: {
   );
 }
 
+async function checkAddress(user: ReturnType<typeof userEvent.setup>, url: string) {
+  await user.type(screen.getByLabelText('Connector URL'), url);
+  await user.click(screen.getByRole('button', { name: 'Check connector' }));
+  await screen.findByLabelText('Name');
+}
+
 async function pickCategory(user: ReturnType<typeof userEvent.setup>, name: string) {
   await user.click(screen.getByRole('combobox', { name: 'Category' }));
   await user.click(await screen.findByRole('option', { name }));
@@ -68,6 +74,52 @@ async function pickCategory(user: ReturnType<typeof userEvent.setup>, name: stri
 
 describe('adding a custom connector', () => {
   afterEach(() => cleanup());
+
+  it('starts with only the address and the check', async () => {
+    const user = userEvent.setup();
+    renderAdd({ checks: checksWith(), admin: true });
+    const check = screen.getByRole('button', { name: 'Check connector' }) as HTMLButtonElement;
+    expect(check.disabled).toBe(true);
+    expect(screen.queryByLabelText('Name')).toBeNull();
+    expect(screen.queryByRole('radio')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'More info (optional)' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Test connector' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Add connector' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Cancel' })).toBeTruthy();
+    await user.type(screen.getByLabelText('Connector URL'), 'https://mcp.acme.example/mcp');
+    expect(check.disabled).toBe(false);
+  });
+
+  it('shows the form after a check, and hides it again when the address changes', async () => {
+    const user = userEvent.setup();
+    renderAdd({ checks: checksWith(), admin: true });
+    await checkAddress(user, 'https://mcp.acme.example/mcp');
+    expect(screen.getByRole('radio', { name: 'Everyone in Acme' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'More info (optional)' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Test connector' })).toBeTruthy();
+
+    await user.type(screen.getByLabelText('Connector URL'), '/x');
+    expect(screen.queryByLabelText('Name')).toBeNull();
+    expect(screen.queryByRole('radio')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Test connector' })).toBeNull();
+  });
+
+  it('shows only the error when the check fails', async () => {
+    const user = userEvent.setup();
+    const checks = checksWith({
+      inspect: vi.fn(async () => {
+        throw new Error('No connector answers at this address (HTTP 404). Check the address.');
+      }),
+    });
+    renderAdd({ checks, admin: true });
+    await user.type(screen.getByLabelText('Connector URL'), 'https://example.com/nothing');
+    await user.click(screen.getByRole('button', { name: 'Check connector' }));
+    expect(
+      await screen.findByText('No connector answers at this address (HTTP 404). Check the address.')
+    ).toBeTruthy();
+    expect(screen.queryByLabelText('Name')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Test connector' })).toBeNull();
+  });
 
   it('adds a server that takes a key only once its test passed, with what the server says of itself', async () => {
     const user = userEvent.setup();
@@ -87,9 +139,8 @@ describe('adding a custom connector', () => {
     const onAdd = vi.fn(async () => {});
     renderAdd({ checks, admin: false, onAdd });
 
-    await user.type(screen.getByLabelText('Connector URL'), 'https://mcp.acme.example/mcp');
-    await user.click(screen.getByRole('button', { name: 'Check MCP server' }));
-    expect(await screen.findByText(/likely takes an API key/)).toBeTruthy();
+    await checkAddress(user, 'https://mcp.acme.example/mcp');
+    expect(screen.getByText(/likely takes an API key/)).toBeTruthy();
     expect((screen.getByLabelText('Name') as HTMLInputElement).value).toBe('Acme CRM');
     expect(
       screen.getByText('Only workspace admins can share a connector with everyone.')
@@ -136,8 +187,7 @@ describe('adding a custom connector', () => {
   it('swaps Test connector for Add connector after a pass, and back when the address changes', async () => {
     const user = userEvent.setup();
     renderAdd({ checks: checksWith(), admin: false });
-    const url = screen.getByLabelText('Connector URL');
-    await user.type(url, 'https://mcp.acme.example/mcp');
+    await checkAddress(user, 'https://mcp.acme.example/mcp');
     await user.click(screen.getByRole('button', { name: 'None' }));
     expect(screen.queryByRole('button', { name: 'Add connector' })).toBeNull();
 
@@ -145,9 +195,37 @@ describe('adding a custom connector', () => {
     expect(await screen.findByRole('button', { name: 'Add connector' })).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Test connector' })).toBeNull();
 
-    await user.type(url, '/x');
+    await user.type(screen.getByLabelText('Connector URL'), '/x');
+    await user.click(screen.getByRole('button', { name: 'Check connector' }));
+    await user.click(await screen.findByRole('button', { name: 'None' }));
     expect(screen.getByRole('button', { name: 'Test connector' })).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Add connector' })).toBeNull();
+  });
+
+  it('drops a check result that comes back after the address changed', async () => {
+    const user = userEvent.setup();
+    let release: () => void = () => {};
+    const inspect = checksWith().inspect;
+    const checks = checksWith({
+      inspect: vi.fn(
+        (url: string) =>
+          new Promise<Awaited<ReturnType<CustomConnectorChecks['inspect']>>>((resolve) => {
+            release = () => void inspect(url).then(resolve);
+          })
+      ),
+    });
+    renderAdd({ checks, admin: false });
+    const url = screen.getByLabelText('Connector URL');
+    await user.type(url, 'https://mcp.acme.example/mcp');
+    await user.click(screen.getByRole('button', { name: 'Check connector' }));
+    await user.clear(url);
+    await user.type(url, 'https://mcp.other.example/mcp');
+    release();
+
+    await waitFor(() => expect(checks.inspect).toHaveBeenCalledTimes(1));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(screen.queryByLabelText('Name')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Test connector' })).toBeNull();
   });
 
   it('drops a test result that comes back after the address changed', async () => {
@@ -162,14 +240,16 @@ describe('adding a custom connector', () => {
       ),
     });
     renderAdd({ checks, admin: false });
-    const url = screen.getByLabelText('Connector URL');
-    await user.type(url, 'https://mcp.acme.example/mcp');
+    await checkAddress(user, 'https://mcp.acme.example/mcp');
     await user.click(screen.getByRole('button', { name: 'None' }));
 
     await user.click(screen.getByRole('button', { name: 'Test connector' }));
+    const url = screen.getByLabelText('Connector URL');
     await user.clear(url);
     await user.type(url, 'https://mcp.other.example/mcp');
     release({ tools: [], sign_in_ready: null });
+    await user.click(screen.getByRole('button', { name: 'Check connector' }));
+    await user.click(await screen.findByRole('button', { name: 'None' }));
 
     await waitFor(() =>
       expect(
@@ -186,7 +266,7 @@ describe('adding a custom connector', () => {
       throw new Error('That address is already added.');
     });
     renderAdd({ checks: checksWith(), admin: true, onAdd });
-    await user.type(screen.getByLabelText('Connector URL'), 'https://mcp.acme.example/mcp');
+    await checkAddress(user, 'https://mcp.acme.example/mcp');
     await user.click(screen.getByRole('button', { name: 'None' }));
     await user.click(screen.getByRole('radio', { name: 'Everyone in Acme' }));
     await user.click(screen.getByRole('button', { name: 'More info (optional)' }));
@@ -207,6 +287,7 @@ describe('adding a custom connector', () => {
 
   it('refuses an icon that is too big, before anything is sent', async () => {
     renderAdd({ checks: checksWith(), admin: true });
+    await checkAddress(userEvent.setup(), 'https://mcp.acme.example/mcp');
     const input = document.querySelector('input[type="file"]') as HTMLInputElement;
     const big = new File([new Uint8Array(64 * 1024 + 1)], 'icon.png', { type: 'image/png' });
     await userEvent.upload(input, big);
@@ -245,7 +326,7 @@ describe('editing a custom connector', () => {
         </DialogContent>
       </Dialog>
     );
-    expect(screen.getByText('Only me')).toBeTruthy();
+    expect(screen.getByText('Only you')).toBeTruthy();
     expect(screen.queryByRole('radio')).toBeNull();
     const name = screen.getByLabelText('Name');
     await user.clear(name);

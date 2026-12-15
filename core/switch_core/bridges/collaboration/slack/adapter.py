@@ -1057,9 +1057,10 @@ class SlackAdapter(PlatformAdapter):
         # a publication after that collapses the message. See `_settle_stream`.
         self._unredrawable: OrderedDict[str, bool] = OrderedDict()
         # Agent posts as Slack holds them before a turn's status was drawn on
-        # them (`show_status_on_post`), so taking it off restores them.
+        # them (`show_status_on_post`), so taking it off restores them. None
+        # for a post that is a status alone (`post_status`).
         self._posts_before_status: OrderedDict[
-            str, tuple[str, list[dict[str, Any]]]
+            str, tuple[str, list[dict[str, Any]]] | None
         ] = OrderedDict()
         # Folded Slack username → user id, for resolving outbound @mentions to
         # real Slack mentions. Primed from the bridge's known external users and
@@ -1667,37 +1668,69 @@ class SlackAdapter(PlatformAdapter):
             **metadata,
         )
 
+    async def post_status(
+        self,
+        channel_id: str,
+        agent_name: str,
+        activity: TurnActivity,
+        thread_root_id: str | None,
+    ) -> str:
+        """The turn's plan as a message of the agent's, with nothing above it."""
+        plan = self._status_plan(activity)
+        ref = await self.post_blocks(
+            channel_id,
+            agent_name,
+            plan.text,
+            plan.blocks,
+            thread_root_id,
+            reply_broadcast=False,
+        )
+        self._remember_post_before_status(ref, None)
+        return ref
+
+    def _status_plan(self, activity: TurnActivity) -> SlackMessage:
+        return render_activity_plan(
+            activity.items,
+            activity.turn,
+            elapsed_seconds=activity.elapsed_seconds,
+            interrupt_turn_id=activity.interrupt_turn_id,
+        )
+
     async def show_status_on_post(
         self, channel_id: str, message_ref: str, activity: TurnActivity | None
     ) -> None:
         """The post's own blocks, then the turn's plan as its own message
-        draws it, stop control and all; or the post's own blocks alone."""
-        text, blocks = await self._post_before_status(channel_id, message_ref)
+        draws it, stop control and all; or the post's own blocks alone. A post
+        that is a status alone is redrawn whole, or deleted."""
+        before = await self._post_before_status(channel_id, message_ref)
+        if before is None:
+            if activity is None:
+                await self.remove_publication(channel_id, message_ref)
+                self._posts_before_status.pop(message_ref, None)
+            else:
+                plan = self._status_plan(activity)
+                await self._write_blocks(
+                    channel_id, message_ref, plan.text, plan.blocks, {}
+                )
+            return
+        text, blocks = before
         if activity is not None:
             # A post Slack holds as text alone shows it only while it has no
             # blocks, so drawing beside it takes the text along.
             body = blocks or [
                 {"type": "section", "text": {"type": "mrkdwn", "text": text[:3000]}}
             ]
-            blocks = (
-                body
-                + render_activity_plan(
-                    activity.items,
-                    activity.turn,
-                    elapsed_seconds=activity.elapsed_seconds,
-                    interrupt_turn_id=activity.interrupt_turn_id,
-                ).blocks
-            )
+            blocks = body + self._status_plan(activity).blocks
         await self._write_blocks(channel_id, message_ref, text, blocks, {})
 
     async def _post_before_status(
         self, channel_id: str, message_ref: str
-    ) -> tuple[str, list[dict[str, Any]]]:
-        """An agent's post as it was before any status was drawn on it: read
-        from Slack once, then remembered."""
-        cached = self._posts_before_status.get(message_ref)
-        if cached is not None:
-            return cached
+    ) -> tuple[str, list[dict[str, Any]]] | None:
+        """An agent's post as it was before any status was drawn on it, or
+        None for a post that is a status alone: read from Slack once, then
+        remembered."""
+        if message_ref in self._posts_before_status:
+            return self._posts_before_status[message_ref]
         _, ts = self._parse_message_ref(message_ref)
         result = await self._require_web_client().conversations_replies(
             channel=channel_id, ts=ts, oldest=ts, latest=ts, inclusive=True, limit=1
@@ -1710,20 +1743,24 @@ class SlackAdapter(PlatformAdapter):
                 f"Cannot draw a status on Slack message {message_ref}: not found"
             )
         # A status an earlier process drew is not part of the post: this
-        # process never saw the post without it.
-        original = (
-            str(found.get("text") or ""),
-            [
-                block
-                for block in found.get("blocks") or []
-                if block.get("type") != "plan"
-                and block.get("block_id") not in STREAM_SLOTS
-            ],
-        )
-        self._posts_before_status[message_ref] = original
+        # process never saw the post without it. A post holding a status and
+        # nothing else is one `post_status` made.
+        held = found.get("blocks") or []
+        own = [
+            block
+            for block in held
+            if block.get("type") != "plan" and block.get("block_id") not in STREAM_SLOTS
+        ]
+        original = (str(found.get("text") or ""), own) if own or not held else None
+        self._remember_post_before_status(message_ref, original)
+        return original
+
+    def _remember_post_before_status(
+        self, message_ref: str, before: tuple[str, list[dict[str, Any]]] | None
+    ) -> None:
+        self._posts_before_status[message_ref] = before
         while len(self._posts_before_status) > 500:
             self._posts_before_status.popitem(last=False)
-        return original
 
     async def post_rich(
         self,

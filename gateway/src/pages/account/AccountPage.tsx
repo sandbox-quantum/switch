@@ -66,12 +66,28 @@ function AccountSections({ me, onRenamed }: { me: Me; onRenamed: (me: Me) => voi
   const { logout, recheck } = useAuth();
   const [passwordOpen, setPasswordOpen] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState<"delete" | "reset" | null>(null);
+  const [accountDeletionEnabled, setAccountDeletionEnabled] = useState(false);
   const [testServer, setTestServer] = useState(false);
+  const [configError, setConfigError] = useState<string | null>(null);
   useEffect(() => {
+    let current = true;
     fetchAuthConfig().then(
-      (config) => setTestServer(config?.test_account_reset_enabled === true),
-      () => setTestServer(false),
+      (config) => {
+        if (!current) return;
+        setConfigError(null);
+        setAccountDeletionEnabled(config?.account_deletion_enabled === true);
+        setTestServer(config?.test_account_reset_enabled === true);
+      },
+      (err) => {
+        if (!current) return;
+        setAccountDeletionEnabled(false);
+        setTestServer(false);
+        setConfigError(err instanceof Error ? err.message : String(err));
+      },
     );
+    return () => {
+      current = false;
+    };
   }, []);
   const [notice, setNotice] = useState<string | null>(null);
   // A sign-out that fails says so here, and this browser stays signed in.
@@ -146,15 +162,22 @@ function AccountSections({ me, onRenamed }: { me: Me; onRenamed: (me: Me) => voi
             Sign out
           </Button>
         </AccountCard>
-        <AccountCard
-          title="Delete account"
-          description="Removes you from every workspace you're in, and deletes the agents you own and the connector accounts you connected."
-          error={null}
-        >
-          <Button variant="outlined" color="error" onClick={() => setDeleteOpen("delete")}>
-            Delete account
-          </Button>
-        </AccountCard>
+        {configError && (
+          <Alert severity="warning">
+            Couldn&apos;t load account options ({configError}); some actions may be hidden.
+          </Alert>
+        )}
+        {accountDeletionEnabled && (
+          <AccountCard
+            title="Delete account"
+            description="Removes you from every workspace you're in, and deletes the agents you own and the connector accounts you connected."
+            error={null}
+          >
+            <Button variant="outlined" color="error" onClick={() => setDeleteOpen("delete")}>
+              Delete account
+            </Button>
+          </AccountCard>
+        )}
         {testServer && (
           <AccountCard
             title="Reset test account"

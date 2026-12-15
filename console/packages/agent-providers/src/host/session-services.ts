@@ -34,9 +34,25 @@ export function servicesShape(services: SessionServices): string | null {
         // Left out where null, so a session from before the lists keeps its shape.
         ...(grant.listed_tools === null ? {} : { listed_tools: [...grant.listed_tools].sort() }),
         ...(grant.vendor_read_only ? { vendor_read_only: true } : {}),
+        ...(grant.enforces_tiers ? { enforces_tiers: true } : {}),
         ...(grant.withheld_tools.length === 0
           ? {}
           : { withheld_tools: [...grant.withheld_tools].sort() }),
+        ...(grant.destructive_mode === 'allow'
+          ? {
+              destructive_mode: 'allow',
+              allowed_destructive_tools: [...(grant.allowed_destructive_tools ?? [])].sort(),
+            }
+          : {}),
+        ...((grant.destructive_tools?.length ?? 0) === 0
+          ? {}
+          : { destructive_tools: [...(grant.destructive_tools ?? [])].sort() }),
+        ...((grant.classified_read_tools?.length ?? 0) === 0
+          ? {}
+          : { classified_read_tools: [...(grant.classified_read_tools ?? [])].sort() }),
+        ...((grant.classified_write_tools?.length ?? 0) === 0
+          ? {}
+          : { classified_write_tools: [...(grant.classified_write_tools ?? [])].sort() }),
         skill: grant.skill,
         mcp_servers: grant.mcp_servers,
         cli_tools: grant.cli_tools,

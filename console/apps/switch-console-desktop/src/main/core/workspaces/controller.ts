@@ -158,13 +158,20 @@ import {
   startServiceBrowserFlow,
 } from '@main/core/switch-servers/service-browser-flow';
 import {
+  recordPickedSkillFolderPath,
+  recordPickedSkillZipPath,
+} from '@main/core/switch-servers/skill-fs-picker';
+import {
   attachSkillToAgent,
   createSkill,
   deleteSkill,
   detachSkillFromAgent,
   fetchAgentSkills,
   fetchSkill,
+  fetchSkillLimits,
   fetchSkills,
+  importSkill,
+  reimportSkill,
   updateSkill,
 } from '@main/core/switch-servers/skills-client';
 import { saveTeamsPackage } from '@main/core/switch-servers/teams-package';
@@ -219,6 +226,10 @@ import type {
   LibrarySkillDetail,
   LibrarySkillInput,
   LibrarySkillSummary,
+  SkillImportOutcome,
+  SkillImportSource,
+  SkillLimits,
+  SkillReimportOutcome,
 } from '@shared/core/switch-servers/skills';
 import type {
   BridgeInstallState,
@@ -1395,6 +1406,60 @@ export const workspacesController = createRPCController({
       deleteSkill(server, params.skillId)
     ),
 
+  getSkillLimits: (params: { workspaceId: string }): Promise<SkillLimits> =>
+    withWorkspaceSession(params.workspaceId, (server) => fetchSkillLimits(server)),
+
+  importSkill: (params: {
+    workspaceId: string;
+    source: SkillImportSource;
+    preview?: boolean;
+    confirm?: boolean;
+    confirmSkipped?: boolean;
+    previewSha256?: string;
+  }): Promise<SkillImportOutcome> =>
+    withReachableWorkspaceSession(params.workspaceId, (server) =>
+      importSkill(server, {
+        source: params.source,
+        preview: params.preview,
+        confirm: params.confirm,
+        confirmSkipped: params.confirmSkipped,
+        previewSha256: params.previewSha256,
+      })
+    ),
+
+  reimportSkill: (params: {
+    workspaceId: string;
+    skillId: string;
+    source: SkillImportSource;
+    confirm?: boolean;
+    previewSha256?: string;
+  }): Promise<SkillReimportOutcome> =>
+    withReachableWorkspaceSession(params.workspaceId, (server) =>
+      reimportSkill(server, params.skillId, {
+        source: params.source,
+        confirm: params.confirm,
+        previewSha256: params.previewSha256,
+      })
+    ),
+
+  pickSkillFolder: async (): Promise<string | undefined> => {
+    const picked = await appService.openSelectDirectoryDialog({
+      title: 'Choose a skill folder',
+      message: 'Select a folder containing SKILL.md',
+    });
+    if (picked) recordPickedSkillFolderPath(picked);
+    return picked;
+  },
+
+  pickSkillZip: async (): Promise<string | undefined> => {
+    const picked = await appService.openSelectZipFileDialog({
+      title: 'Choose a skill .zip archive',
+      message: 'Select a .zip archive containing SKILL.md',
+    });
+    if (picked) recordPickedSkillZipPath(picked);
+    return picked;
+  },
+
   listAgentSkills: (params: {
     workspaceId: string;
     agentId: string;
@@ -2072,11 +2137,15 @@ export const workspacesController = createRPCController({
     service: string;
     access: 'read' | 'write' | null;
     resources: Record<string, unknown>;
+    destructive_mode?: 'off' | 'allow';
+    allowed_destructive_tools?: string[];
   }): Promise<string | null> =>
     withWorkspaceSession(params.workspaceId, (server) =>
       setServiceGrant(server, params.agentId, params.service, {
         access: params.access,
         resources: params.resources,
+        destructive_mode: params.destructive_mode,
+        allowed_destructive_tools: params.allowed_destructive_tools,
       })
     ),
 

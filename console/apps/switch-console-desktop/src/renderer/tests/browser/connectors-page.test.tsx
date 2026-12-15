@@ -435,8 +435,9 @@ it("shows the workspace's catalog, everything on Discover and what the person ha
   expect(button(/^Example/, grid(page)!)).toBeDefined();
   expect(page.querySelector('button[aria-label="Connect Example"]')).not.toBeNull();
   expect(button(/^Linear/, grid(page)!)).toBeUndefined();
-  expect(button(/^Linear/, comingSoonGrid(page)!)?.disabled).toBe(true);
-  expect(button(/^Linear/, comingSoonGrid(page)!)?.textContent).toMatch(/Coming soon/);
+  expect(comingSoonGrid(page)?.textContent).toContain('Linear');
+  expect(comingSoonGrid(page)?.querySelector('button')).toBeNull();
+  expect(page.querySelector('#connectors-coming-soon')?.textContent).toMatch(/^Coming soon/);
 
   await act(async () => page.querySelector<HTMLElement>('button[aria-label="Yours"]')!.click());
   await vi.waitFor(() => expect(button(/^Example/, grid(page)!)).toBeUndefined());
@@ -448,7 +449,7 @@ it("shows the workspace's catalog, everything on Discover and what the person ha
   expect(page.querySelector('[aria-label="Atlassian connected"]')).not.toBeNull();
 });
 
-it("lists the ones that can't be used here last in their section", async () => {
+it("lists the ones that can't be used here in a separate section below the usable ones", async () => {
   workspaces.getServiceConnections.mockResolvedValue([
     entry({ slug: 'atlassian', name: 'Atlassian', workspace_enabled: false }),
     entry({
@@ -462,12 +463,21 @@ it("lists the ones that can't be used here last in their section", async () => {
   ]);
   const page = await render();
   await vi.waitFor(() => expect(grid(page)).not.toBeNull());
-  const names = [...grid(page)!.querySelectorAll('button')]
+  const readyNames = [...grid(page)!.querySelectorAll('button')]
     .map((b) => b.textContent ?? '')
     .filter((text) => /^(Atlassian|GitHub|Example)/.test(text))
     .map((text) => text.match(/^(Atlassian|GitHub|Example)/)![1]);
-  expect(names).toEqual(['Example', 'Atlassian', 'GitHub']);
-  expect(page.querySelector('#connectors-built')?.textContent).toMatch(/^Supported/);
+  expect(readyNames).toEqual(['Example']);
+  const setupGrid = page.querySelector<HTMLElement>(
+    '[role="group"][aria-label="Connectors needing setup"]'
+  );
+  expect(setupGrid).not.toBeNull();
+  const blockedNames = [...setupGrid!.querySelectorAll('button')]
+    .map((b) => b.textContent ?? '')
+    .filter((text) => /^(Atlassian|GitHub|Example)/.test(text))
+    .map((text) => text.match(/^(Atlassian|GitHub|Example)/)![1]);
+  expect(blockedNames).toEqual(['Atlassian', 'GitHub']);
+  expect(comingSoonGrid(page)?.textContent).toContain('Linear');
 });
 
 it('stays on the tab the person picks', async () => {
@@ -494,9 +504,11 @@ it('marks a service the server cannot use with its reason, without offering to c
   await vi.waitFor(() => expect(grid(page)).not.toBeNull());
   await act(async () => page.querySelector<HTMLElement>('button[aria-label="Discover"]')!.click());
 
-  await vi.waitFor(() => expect(button(/^GitHub/, grid(page)!)).toBeDefined());
-  expect(button(/^GitHub/, grid(page)!)!.textContent).toMatch(/Unavailable/);
-  expect(button(/^GitHub/, grid(page)!)!.textContent).toContain(
+  const setupGrid = () =>
+    page.querySelector<HTMLElement>('[role="group"][aria-label="Connectors needing setup"]');
+  await vi.waitFor(() => expect(button(/^GitHub/, setupGrid()!)).toBeDefined());
+  expect(button(/^GitHub/, setupGrid()!)!.textContent).toMatch(/Unavailable/);
+  expect(button(/^GitHub/, setupGrid()!)!.textContent).toContain(
     'GitHub is not set up on this server.'
   );
   expect(page.querySelector('button[aria-label="Connect GitHub"]')).toBeNull();
@@ -601,7 +613,7 @@ it('says when a search on Yours finds only a coming soon service on Discover', a
     expect(page.textContent).toContain('None of your connectors match “linear”.')
   );
   await act(async () => button(/^Search Discover for/, page)!.click());
-  await vi.waitFor(() => expect(button(/^Linear/, comingSoonGrid(page)!)).toBeDefined());
+  await vi.waitFor(() => expect(comingSoonGrid(page)?.textContent).toContain('Linear'));
 });
 
 it('offers a way to Discover from an empty Yours', async () => {
@@ -1523,6 +1535,7 @@ it('lists custom connectors first among the supported ones', async () => {
   await vi.waitFor(() => expect(grid(page)).not.toBeNull());
   const first = grid(page)!.querySelector('button')?.textContent ?? '';
   expect(first).toMatch(/^Acme/);
+  expect(first).toContain('CustomOnly you');
 });
 
 it('offers no Add custom connector on a server with custom_connectors off', async () => {
@@ -1544,6 +1557,13 @@ it('offers no Add custom connector on a server with custom_connectors off', asyn
 it('adds a custom connector that takes no sign-in, then opens its page with its tools', async () => {
   workspaces.getServiceConnections.mockResolvedValue(CATALOG);
   workspaces.fetchCustomConnectorIcon.mockResolvedValue(null);
+  workspaces.inspectCustomConnector.mockResolvedValue({
+    url: 'https://mcp.acme.example/mcp',
+    suggested_name: 'Acme',
+    auth_type: 'none',
+    suggested_description: null,
+    icon_data_url: null,
+  });
   workspaces.testCustomConnector.mockResolvedValue({
     tools: [{ name: 'read_wiki', description: '', changes_data: false }],
     sign_in_ready: null,
@@ -1566,7 +1586,13 @@ it('adds a custom connector that takes no sign-in, then opens its page with its 
       .find((each) => each.textContent === label)!
       .closest('[data-slot="field"]')!
       .querySelector('input')!;
+  const checkConnector = async () => {
+    await act(async () => button(/^Check connector$/, dialog()!)!.click());
+    await vi.waitFor(() => expect(button(/^Test connector$/, dialog()!)).toBeDefined());
+  };
   await userEvent.fill(field('Connector URL'), 'https://mcp.acme.example/mcp');
+  expect(button(/^Test connector$/, dialog()!)).toBeUndefined();
+  await checkConnector();
   await act(async () => dialog()!.querySelector<HTMLElement>('button[aria-label="None"]')!.click());
   await userEvent.fill(field('Name'), 'Acme');
   expect(button(/^Add connector$/, dialog()!)).toBeUndefined();
@@ -1574,9 +1600,10 @@ it('adds a custom connector that takes no sign-in, then opens its page with its 
   await vi.waitFor(() => expect(dialog()?.textContent).toContain('Connector works. 1 tools.'));
   expect(button(/^Test connector$/, dialog()!)).toBeUndefined();
   await userEvent.fill(field('Connector URL'), 'https://mcp.acme.example/mcp/x');
-  expect(button(/^Test connector$/, dialog()!)).toBeDefined();
+  expect(button(/^Test connector$/, dialog()!)).toBeUndefined();
   expect(button(/^Add connector$/, dialog()!)).toBeUndefined();
   await userEvent.fill(field('Connector URL'), 'https://mcp.acme.example/mcp');
+  await checkConnector();
   await act(async () => button(/^Test connector$/, dialog()!)!.click());
   await vi.waitFor(() => expect(button(/^Add connector$/, dialog()!)).toBeDefined());
   await act(async () => button(/^Add connector$/, dialog()!)!.click());

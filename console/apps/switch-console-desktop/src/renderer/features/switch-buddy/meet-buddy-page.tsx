@@ -3,9 +3,7 @@ import type { BuddyLoginFailure } from '@switch-console/chat-ui/components/buddy
 import { BuddyStartCard } from '@switch-console/chat-ui/components/buddy-start-card';
 import {
   GetStartedAlert,
-  GetStartedHint,
   GetStartedLimit,
-  HINT_LINK_CLASS,
   MeetBuddyScreen,
   ProviderScreen,
 } from '@switch-console/chat-ui/components/get-started';
@@ -13,6 +11,8 @@ import { Button } from '@switch-console/chat-ui/primitives/button';
 import { observer } from 'mobx-react-lite';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useCloudMachines } from '@renderer/features/cloud-agents/use-cloud-agents';
+import { RunPlaceSwitch } from '@renderer/features/locations/components/run-place-switch';
+import type { RunPlace } from '@renderer/features/locations/run-place';
 import { useManagedAgents } from '@renderer/features/managed-agents/use-managed-agents';
 import {
   FirstRunBackdrop,
@@ -27,8 +27,8 @@ import {
 } from '@shared/core/providers/agent-provider-registry';
 import { findBuddy, firstNameOf } from './buddy-identity';
 import { buddyPerson } from './buddy-person';
-import { buddyPlacement } from './buddy-placement';
-import { buddyProviders, startButtons } from './buddy-providers';
+import { buddyPlacement, buddyWhere } from './buddy-placement';
+import { buddyProviders, readyHere, startButtons } from './buddy-providers';
 import { reportBuddyStep } from './buddy-telemetry';
 import { CloudBuddySettingUp } from './cloud-buddy-setting-up';
 import { cloudBoxNames, CloudProviderChoice } from './cloud-buddy-start';
@@ -63,21 +63,21 @@ type Page =
  * started draws it (`get-started` in chat-ui): Meet switch-buddy, Set up an
  * AI provider, Setting up switch-buddy, and then its chat.
  *
- * Where the buddy runs follows the server, as on the dashboard: where the
- * server offers this person a cloud box (`cloudOffered`, its `hosted_agents`
- * flag, and its answer that they can have one or already have one), the buddy
- * goes on that box, and getting started opens on choosing its AI provider,
- * as the dashboard does: the login given there is held while the box starts,
- * and handed over once it runs. Everywhere else it runs on this computer, as
- * the dashboard runs it on a device of the person's own: buddy asks for an AI
- * provider as it does on a cloud box, offering those already signed in here,
- * the rest a page further, and Setting up switch-buddy makes it here. A
- * computer that does not run agents for the workspace yet is turned on as
- * buddy is started on it: choosing to run buddy here is the person's say-so.
- * Running it in the other place is offered at the foot of the card.
- * Once on the box for this visit it stays there unless the person picks this
- * computer. The box is called Switch Cloud only on Switch Cloud (its
- * `switch_cloud` flag): a self-hosted server can have cloud boxes too.
+ * Where the server offers this person a cloud box (`cloudOffered`, its
+ * `hosted_agents` flag, and its answer that they can have one or already
+ * have one), the providers come under a location switch, This computer or
+ * the cloud box, starting on the place with a provider ready
+ * (`buddyWhere`): this computer when one is signed in here, else the box.
+ * On the box, the login given is held while the box starts, and handed over
+ * once it runs, as the dashboard does. On this computer, buddy offers the
+ * providers already signed in here, the rest a page further, and Setting up
+ * switch-buddy makes it here. A computer that does not run agents for the
+ * workspace yet is turned on as buddy is started on it: choosing to run
+ * buddy here is the person's say-so. Where the server offers no cloud box it
+ * runs on this computer, with no switch. Once the box is offered on this
+ * visit it stays offered. The box is called Switch Cloud only on Switch
+ * Cloud (its `switch_cloud` flag): a self-hosted server can have cloud boxes
+ * too.
  *
  * Someone who already has a buddy (made on the dashboard, or replaying these
  * pages) has nothing to meet: the first run ends for the app (`onHasBuddy`),
@@ -176,9 +176,18 @@ export const MeetBuddyPage = observer(function MeetBuddyPage({
   });
   if (placement.kind === 'cloud' && !placedInCloud) setPlacedInCloud(true);
   const names = cloudBoxNames(flags.switch_cloud);
-  // The person chose this computer over their cloud box.
-  const [hereInstead, setHereInstead] = useState(false);
-  const where = !agentsKnown ? 'checking' : hereInstead ? 'local' : placement.kind;
+  // The place the person picked on the location switch, if they did.
+  const [chosen, setChosen] = useState<RunPlace | null>(null);
+  const readyHereNow = computer.kind === 'failed' ? false : readyHere(providers, outOfPatience);
+  // Decided once: the switch does not move under the person as checks come back.
+  const [firstReadyHere, setFirstReadyHere] = useState<boolean | null>(null);
+  if (firstReadyHere === null && readyHereNow !== null) setFirstReadyHere(readyHereNow);
+  const whereNow = agentsKnown
+    ? buddyWhere({ placement, chosen, readyHere: firstReadyHere })
+    : ({ kind: 'checking' } as const);
+  const where = whereNow.kind;
+  const switchable =
+    whereNow.kind === 'unknown' || ('switchable' in whereNow && whereNow.switchable);
   const cloud = useCloudBuddyMachine({
     serverId,
     workspaceId,
@@ -209,10 +218,19 @@ export const MeetBuddyPage = observer(function MeetBuddyPage({
     reportBuddyStep('computer_retry', null, serverId);
     thisComputer.retry();
   };
-  const moveTo = (here: boolean) => {
-    setHereInstead(here);
+  const moveTo = (place: RunPlace) => {
+    setChosen(place);
     setPage({ kind: 'start' });
   };
+  // Where the buddy runs, above the providers: they are those of the place chosen.
+  const placeSwitch =
+    switchable && (where === 'local' || where === 'cloud' || where === 'unknown') ? (
+      <RunPlaceSwitch
+        value={where === 'local' ? 'local' : 'cloud'}
+        onChange={moveTo}
+        cloudName={names.label}
+      />
+    ) : null;
   const firstName = firstNameOf(buddyPerson(serverId).name);
 
   const skip = () => {
@@ -234,6 +252,7 @@ export const MeetBuddyPage = observer(function MeetBuddyPage({
     const { provider } = page;
     return page.place === 'cloud' ? (
       <CloudBuddySettingUp
+        Frame={GetStartedWindowFrame}
         serverId={serverId}
         workspaceId={workspaceId}
         switchCloud={flags.switch_cloud}
@@ -290,24 +309,17 @@ export const MeetBuddyPage = observer(function MeetBuddyPage({
         here={HERE}
         actions={<Button onClick={() => void cloudMachines.refetch()}>Try again</Button>}
       >
+        {placeSwitch}
         <GetStartedAlert>
           {failureText(
-            placement.kind === 'unknown' ? placement.error : null,
+            whereNow.kind === 'unknown' ? whereNow.error : null,
             'Could not check whether switch-buddy can run on a cloud box for you.'
           )}
         </GetStartedAlert>
-        <PlaceHint
-          lead={null}
-          label="Run it on this computer instead"
-          onPick={() => moveTo(true)}
-        />
       </MeetBuddyScreen>
     );
 
   if (where === 'cloud') {
-    const runHere = (lead: string) => (
-      <PlaceHint lead={lead} label="Run it on this computer instead" onPick={() => moveTo(true)} />
-    );
     // A limit, not a failure: Meet switch-buddy says it, with this computer as the way on.
     if (cloud.state.kind === 'full')
       return (
@@ -321,8 +333,8 @@ export const MeetBuddyPage = observer(function MeetBuddyPage({
             </Button>
           }
         >
+          {placeSwitch}
           <GetStartedLimit title={cloud.state.notice.title} line={cloud.state.notice.line} />
-          {runHere('You can still run switch-buddy on this computer.')}
         </MeetBuddyScreen>
       );
     const { state } = cloud;
@@ -334,12 +346,13 @@ export const MeetBuddyPage = observer(function MeetBuddyPage({
         onSkip={skip}
         retry={state.kind === 'failed' && state.retryable ? cloud.retry : null}
       >
+        {placeSwitch}
         <CloudProviderChoice
           serverId={serverId}
           switchCloud={flags.switch_cloud}
           state={state}
           failure={page.kind === 'providers' ? page.failure : null}
-          hint={runHere(`switch-buddy runs on your ${names.box}.`)}
+          hint={null}
           onStart={(provider, login) =>
             setPage({ kind: 'setting-up', place: 'cloud', provider, login })
           }
@@ -348,15 +361,7 @@ export const MeetBuddyPage = observer(function MeetBuddyPage({
     );
   }
 
-  // On this computer. The cloud box, where the person chose this computer over it.
-  const runOnBox = hereInstead ? (
-    <PlaceHint
-      lead="switch-buddy runs on this computer."
-      label={`Run it on ${names.place} instead`}
-      onPick={() => moveTo(false)}
-    />
-  ) : null;
-
+  // On this computer.
   if (page.kind === 'providers')
     return (
       <ProviderScreen
@@ -369,6 +374,7 @@ export const MeetBuddyPage = observer(function MeetBuddyPage({
         onSkip={skip}
         retry={null}
       >
+        {placeSwitch}
         {page.failure && <GetStartedAlert>{page.failure.reason}</GetStartedAlert>}
         <ProviderSetup
           serverId={serverId}
@@ -390,6 +396,7 @@ export const MeetBuddyPage = observer(function MeetBuddyPage({
       onSkip={skip}
       retry={computer.kind === 'failed' ? retryComputer : null}
     >
+      {placeSwitch}
       <BuddyStartCard
         heading={null}
         checking={computer.kind !== 'failed' && !checked}
@@ -403,32 +410,6 @@ export const MeetBuddyPage = observer(function MeetBuddyPage({
         info={null}
       />
       {computer.kind === 'failed' && <GetStartedAlert>{computer.error}</GetStartedAlert>}
-      {runOnBox}
     </ProviderScreen>
   );
 });
-
-/** Another place switch-buddy can run, as a line at the foot of the card with the way there. */
-function PlaceHint({
-  lead,
-  label,
-  onPick,
-}: {
-  /** Where it runs now, or why the other place; null for nothing before the link. */
-  lead: string | null;
-  label: string;
-  onPick: () => void;
-}) {
-  return (
-    <GetStartedHint>
-      {lead && `${lead} `}
-      <button
-        type="button"
-        className={`${HINT_LINK_CLASS} font-medium text-foreground`}
-        onClick={onPick}
-      >
-        {label}
-      </button>
-    </GetStartedHint>
-  );
-}

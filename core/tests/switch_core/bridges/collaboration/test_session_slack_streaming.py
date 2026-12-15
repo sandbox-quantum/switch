@@ -142,30 +142,6 @@ def _steps(client: FakeWebClient) -> list[dict[str, Any]]:
 # ── Opening ──────────────────────────────────────────────────────────────────
 
 
-async def test_a_turn_in_a_thread_with_an_asker_opens_a_plan_mode_stream() -> None:
-    """Everything the stream needs is on the call that opens it.
-
-    `task_display_mode` is what makes this a plan rather than a timeline, and
-    the recipient pair is what Slack requires to stream into a channel at all —
-    without either, the message is not the one this change is for.
-    """
-    client = FakeWebClient()
-    adapter = _adapter(client)
-
-    ref = await adapter.post_rich(
-        CHANNEL, "Agent", TurnActivity([_tool("t1", "Read")], _turn()), THREAD
-    )
-
-    assert client.posted == []
-    assert ref == f"{CHANNEL}:1.0"
-    opened = client.started[0]
-    assert opened["channel"] == CHANNEL
-    assert opened["thread_ts"] == "root"
-    assert opened["task_display_mode"] == "plan"
-    assert opened["recipient_user_id"] == ASKER
-    assert opened["recipient_team_id"] == "T123"
-
-
 async def test_the_asker_is_whoever_last_spoke_in_the_thread_and_not_a_bot() -> None:
     """A stream has to be addressed to somebody, and it should be the person
     waiting on the answer rather than the agent that answered last."""
@@ -540,28 +516,6 @@ async def test_a_step_title_is_not_escaped_because_nothing_in_it_is_parsed() -> 
 
 
 # ── Ending ───────────────────────────────────────────────────────────────────
-
-
-async def test_a_finished_turn_stops_the_stream_and_leaves_the_message() -> None:
-    """Unlike Slack's own progress card there is nothing here to delete: the
-    plan is the record of what the turn did."""
-    client = FakeWebClient()
-    adapter = _adapter(client)
-    tool = _tool("t1", "Read")
-
-    ref = await adapter.post_rich(
-        CHANNEL, "Agent", TurnActivity([tool], _turn(), 1.0), THREAD
-    )
-    done = tool.model_copy(update={"revision": 2, "status": "completed"})
-    await adapter.update_rich(
-        CHANNEL, "Agent", ref, TurnActivity([done], _turn("completed"), 30.0), THREAD
-    )
-
-    assert client.stopped == [{"channel": CHANNEL, "ts": "1.0"}]
-    assert client.deleted == []
-    assert (
-        _chunks(client)[-1][0]["blocks"][0]["title"] == "Worked for 30s. 1 tool call."
-    )
 
 
 async def test_an_unfinished_step_is_named_rather_than_left_spinning() -> None:

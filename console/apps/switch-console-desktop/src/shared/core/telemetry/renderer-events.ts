@@ -162,6 +162,7 @@ export type RendererTelemetryEvents = {
       | 'cline'
       | 'junie'
       | 'hermes'
+      | 'muse'
       | 'none';
     rehearsal: boolean;
   };

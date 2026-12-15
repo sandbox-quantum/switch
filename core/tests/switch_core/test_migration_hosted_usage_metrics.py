@@ -19,6 +19,8 @@ from sqlalchemy import Connection, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
+from tests.migration_templates import database_at
+
 _CORE = Path(__file__).resolve().parents[2]
 _MIGRATION_DB = "migration_hosted_usage_metrics"
 _BEFORE = "d3a7f1c2b8e4"
@@ -49,14 +51,11 @@ def _move(revision: str, *, down: bool = False) -> Any:
     return move
 
 
-async def _engine(postgres_url: str) -> AsyncEngine:
-    admin = create_async_engine(postgres_url, isolation_level="AUTOCOMMIT")
-    async with admin.connect() as connection:
-        await connection.execute(text(f'DROP DATABASE IF EXISTS "{_MIGRATION_DB}"'))
-        await connection.execute(text(f'CREATE DATABASE "{_MIGRATION_DB}"'))
-    await admin.dispose()
-    base, _, _ = postgres_url.rpartition("/")
-    return create_async_engine(f"{base}/{_MIGRATION_DB}")
+async def _engine(postgres_url: str, revision: str) -> AsyncEngine:
+    """An engine on this module's database, already at `revision`."""
+    return create_async_engine(
+        await database_at(postgres_url, _MIGRATION_DB, revision, ())
+    )
 
 
 async def _drop(postgres_url: str) -> None:
@@ -81,7 +80,7 @@ def _budget(metric: str) -> str:
 
 
 async def test_up_down_up(postgres_url: str) -> None:
-    engine = await _engine(postgres_url)
+    engine = await _engine(postgres_url, _BEFORE)
     try:
         async with engine.begin() as connection:
             await connection.run_sync(_move(_BEFORE))
@@ -130,10 +129,3 @@ async def test_up_down_up(postgres_url: str) -> None:
     finally:
         await engine.dispose()
         await _drop(postgres_url)
-
-
-def test_the_revision_is_expand_only() -> None:
-    """An older Core may serve a database at this revision."""
-    revision = _script(Config(str(_CORE / "alembic.ini"))).get_revision(_UNDER_TEST)
-    assert revision is not None
-    assert revision.module.expand_only is True

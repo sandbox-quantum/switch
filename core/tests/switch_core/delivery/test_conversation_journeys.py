@@ -632,13 +632,6 @@ class TestWhyTheAgentWasGivenIt:
 
         assert (await room.payloads(told))["helper"].follow_up is None
 
-    async def test_a_file_in_the_agents_thread(self, room: Journey) -> None:
-        answer = await room.post("helper", "Which log?", at=0)
-
-        told = await room.send_file("alice", "app.log", at=10, thread=answer)
-
-        assert (await room.payloads(told))["helper"].follow_up == "thread_follow_up"
-
 
 class TestAttachments:
     """A post with files follows the conversation as a text message does
@@ -681,6 +674,7 @@ class TestAttachments:
         assert await room.reached(told) == {"helper"}
         payload = (await room.payloads(told))["helper"]
         assert payload.thread_id == answer
+        assert payload.follow_up == "thread_follow_up"
 
     async def test_a_file_that_mentions_someone_else_follows_nothing(
         self, room: Journey
@@ -913,18 +907,19 @@ class TestAgentsDoNotSetEachOtherOff:
 
 
 class TestReviewFixesThroughTheClients:
-    async def test_no_unavailable_notice_for_a_follow_up(self, room: Journey) -> None:
-        # The agents here have no session. A mention gets the usual notice;
-        # a follow-up is delivered without one.
+    async def test_a_follow_up_gets_the_unavailable_notice_a_mention_gets(
+        self, room: Journey
+    ) -> None:
+        # The agents here have no session. A mention is told so, and so is a
+        # follow-up that reaches the agent.
         await room.say("alice", "@helper what does just up do?", at=0)
-        notices_after_mention = len(await room.auto_replies("helper"))
-        assert notices_after_mention == 1  # the mention did get a notice
+        [after_mention] = await room.auto_replies("helper")
         answer = await room.post("helper", "It starts the stack", at=5)
 
         told = await room.say("alice", "why two database roles?", at=30, thread=answer)
 
         assert await room.reached(told) == {"helper"}
-        assert len(await room.auto_replies("helper")) == notices_after_mention
+        assert await room.auto_replies("helper") == [after_mention, after_mention]
 
     async def test_a_follow_up_with_an_email_address_in_it(self, room: Journey) -> None:
         answer = await room.post("helper", "Who should I send it to?", at=0)

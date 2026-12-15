@@ -54,6 +54,7 @@ const IMAGE: Record<string, { binary: string; arg?: string; pin?: [string, strin
   // In the image ahead of its Switch Cloud login: Pi reads no endpoint from
   // its environment, so the gateway can't front its key yet.
   pi: { binary: 'pi', arg: 'PI_VERSION', pin: ['pi', 'PI_VERSION'] },
+  muse: { binary: 'muse', arg: 'MUSE_VERSION', pin: ['muse', 'MUSE_VERSION'] },
 };
 
 describe('the box image', () => {

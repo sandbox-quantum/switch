@@ -66,6 +66,21 @@ case "$provider" in
     binary=hermes version=1.0.0
     curl -fsSL https://hermesagent.com/install.sh \
       | bash -s -- --non-interactive --no-gateway-service --commit 2e0157dd930767521e3f9ed1a7f61a7b59a0576d ;;
+  muse)
+    # Meta's Muse Code standalone Linux binary, pinned by release version and
+    # SHA-256 (matching deploy/hosted/box/image/Dockerfile and MUSE_VERSION).
+    binary=muse version=1.4.28-R10562.1
+    case "$(uname -m)" in
+      x86_64) muse_file=muse-x86-linux; muse_sha=987080744b3928c3dd9b6ad1165632991b089c044609af7daec1efcd303d4202 ;;
+      aarch64|arm64) muse_file=muse-aarch64-linux; muse_sha=393b3b966506ea0d6576ac3e7dc0327873d1c1fb2845561033061a631b708246 ;;
+      *) echo "No Muse Code Linux build for $(uname -m)." >&2; exit 1 ;;
+    esac
+    tmp="$(mktemp)"
+    curl -fsSL -H "User-Agent: muse-code/launcher-4" -o "$tmp" \
+      "https://lookaside.facebook.com/lookaside/muse/download/?channel=muse&version=${version}&file=${muse_file}"
+    echo "${muse_sha}  ${tmp}" | sha256sum -c -
+    install -m 0755 "$tmp" "$LOCAL_BIN/muse"
+    rm -f "$tmp" ;;
   *)
     echo "No pinned install for provider '$provider'." >&2
     exit 2 ;;

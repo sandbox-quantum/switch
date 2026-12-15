@@ -23,6 +23,7 @@ import {
   modelProviderLabel,
   parseModelKeyLogin,
 } from '../model-key-login';
+import { MUSE_BASE_URL_ENV } from '../muse/muse-adapter';
 import { PI_BASE_URL_ENV } from '../pi/extension';
 import { PI_LOGIN_MODEL } from '../pi/sign-in';
 import { parseVertexLogin, VERTEX_CREDENTIALS_FILE, vertexEnvironment } from '../vertex-login';
@@ -941,6 +942,30 @@ export const MISTRAL_VIBE_SUPPORT: ProviderSupport = {
 };
 
 /**
+ * Meta's Muse Code signs in with a Meta API key (`META_API_KEY`), or with a
+ * Meta account subscription via `muse login` (OAuth device-code flow), which
+ * writes `$XDG_CONFIG_HOME/muse/auth.json`.
+ */
+export const MUSE_SUPPORT: ProviderSupport = {
+  ...NO_SUPPORT,
+  loginKinds: ['api-key', 'auth-json'],
+  loginEnvironment: (root, login): Record<string, string> =>
+    login.kind === 'auth-json'
+      ? { XDG_CONFIG_HOME: join(root, 'provider-config'), META_API_KEY: '' }
+      : { META_API_KEY: login.credential },
+  localSignIn: true,
+  browserSignIn: { account: 'Meta' },
+  box: {
+    login: 'kept',
+    loginModes: { 'api-key': 'gateway' },
+    browserSignIn: true,
+    loginKinds: ['api-key'],
+    signInProxyHost: 'auth.meta.com',
+    modelProviders: [],
+  },
+};
+
+/**
  * Kiro CLI signs in with a Kiro API key (paid Kiro plans only), or through
  * its device flow on a machine nobody sits at, with an AWS Builder ID; the
  * CLI keeps that login on the machine itself. A login stored there wins over
@@ -1046,6 +1071,8 @@ export const GIVEN_LOGIN_VARIABLES: readonly string[] = [
   'JUNIE_OPENAI_API_KEY',
   'JUNIE_OPENROUTER_API_KEY',
   'KIRO_API_KEY',
+  'META_API_KEY',
+  MUSE_BASE_URL_ENV,
   'MISTRAL_API_KEY',
   'OPENAI_API_KEY',
   'OPENAI_BASE_PATH',

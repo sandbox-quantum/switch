@@ -88,7 +88,7 @@ export function ConnectionIcon({
   return (
     <span
       aria-hidden
-      className={`flex shrink-0 items-center justify-center bg-background-2 font-semibold text-foreground-muted ${tile}`}
+      className={`flex shrink-0 items-center justify-center bg-background-2 font-semibold tracking-tight text-foreground/85 ${tile}`}
     >
       {iconUrl ? (
         <img src={iconUrl} alt="" className={mark} />

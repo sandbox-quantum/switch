@@ -2,8 +2,10 @@ import { CONTRACTS } from '@switch-console/shared';
 import { describe, expect, it } from 'vitest';
 import {
   type ConsoleGatewaySide,
+  SKILLS_IMPORT_MIN_GATEWAY_REVISION,
   THIS_CONSOLE,
   gatewayCompatibility,
+  serverSupportsSkillsImport,
 } from './gateway-compatibility';
 
 const app: ConsoleGatewaySide = { version: '0.41.0', range: { speaks: 3, accepts: 2 } };
@@ -72,5 +74,12 @@ describe('gatewayCompatibility', () => {
     expect(
       gatewayCompatibility('Local', declared(core.speaks, core.accepts), THIS_CONSOLE).kind
     ).toBe('compatible');
+  });
+
+  it('gates multi-file skill import on SKILLS_IMPORT_MIN_GATEWAY_REVISION', () => {
+    const rev = SKILLS_IMPORT_MIN_GATEWAY_REVISION;
+    expect(serverSupportsSkillsImport(declared(rev - 1, 1), THIS_CONSOLE)).toBe(false);
+    expect(serverSupportsSkillsImport(declared(rev, 1), THIS_CONSOLE)).toBe(true);
+    expect(serverSupportsSkillsImport(null, THIS_CONSOLE)).toBe(false);
   });
 });

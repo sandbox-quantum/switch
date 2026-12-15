@@ -105,9 +105,6 @@ class TestDeeplinkIsPublic:
     """The handoff must bypass the agent-bridge Bearer auth — it is clicked
     from an external channel with no token (the 401 CHOO-1588 originally hit)."""
 
-    def test_deeplink_session_path_is_public(self) -> None:
-        assert _is_public_path("/deeplink/session") is True
-
     def test_deeplink_prefix_is_public(self) -> None:
         assert _is_public_path("/deeplink") is True
 

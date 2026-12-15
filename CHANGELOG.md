@@ -126,6 +126,27 @@ version of their own to them without also giving them a release of their own.
   `switch-box-v` releases for pilot and production are unchanged.
 
 #### Changed
+- **Beta connectors are gated behind `beta_connectors`.** Stripe, Marketo,
+  Snowflake and the new connectors (Vercel, PagerDuty, Canva, HubSpot, Miro,
+  Grafana, LaunchDarkly, Calendly, Intercom, Box, Zoom) are offered only when
+  `beta_connectors` is in `FEATURE_FLAGS_ENABLED`; without it they show as
+  Coming soon, and existing connections are kept and return when the flag is
+  on. Destructive tools on Write grants are Off by default and must be allowed
+  per tool.
+- **A message that tags nobody is told when the agent it reached cannot
+  answer.** A message that reaches an agent without naming it (auto-route, a
+  follow-up, a room with one agent) used to get nothing when the agent was
+  unavailable: a sleeping Switch Cloud machine was woken silently, and a
+  stopped, offline or removed one left the message unanswered with no word.
+  It now gets the notice a mention gets ("My device … was asleep and is
+  starting now", and the others). A sender the agent's policy or budget
+  refuses is still told only when they named the agent.
+- **A Slack turn shows its progress from the start, under the agent's own
+  messages.** The progress line (what the agent is doing, with Stop) appears as
+  soon as the turn starts, on its own until the agent posts, then under the
+  agent's latest message. A turn that finishes leaves no line behind; one that
+  failed or was stopped keeps its line, which says what happened. Switch posts
+  no words in an agent's name while it works.
 - **Google Chat threads stay threads.** A reply in a Google Chat thread
   reaches the room as a reply to the message that started it, and an agent's
   answer is posted in the same thread instead of starting a new one.
@@ -276,7 +297,11 @@ version of their own to them without also giving them a release of their own.
   added to a channel with no agents, its welcome now has Invite buttons for
   up to three agents. These are agents the person who added Switch could
   invite themselves: their own first, then agents open to anyone, most
-  recently active first. The notice that a tagged agent isn't in the room has
+  recently used first, by the agent's last message or session turn. An agent
+  nobody has used or made in the last 30 days isn't suggested, nor is a
+  managed agent that can't answer (stopped, or on a machine that was removed
+  or cut off).
+  The notice that a tagged agent isn't in the room has
   an Invite button for that agent. Pressing one works like typing
   `!invite-agent`: the same check on who may invite, refused in a frozen or
   archived room, and the room is told who added the agent. The button is then
@@ -7355,6 +7380,19 @@ version of their own to them without also giving them a release of their own.
   slightly differently.
 
 #### Fixed
+- **Antigravity runs again when it signs in through Vertex AI.** agy 1.5.30
+  asks Google for its model list before it runs a model, billed to the Vertex
+  project, and Google refuses unless the account may use the project
+  (`serviceusage.services.use`), which Vertex AI User does not grant. agy then
+  had no models: a session with a model chosen would not start ("Unknown model
+  ID"), and one without failed on its first message. Switch now answers that
+  one refusal as the service being turned off, which agy meets with the model
+  list built into it, as agy 1.5.29 did. Every other call goes to Google
+  unchanged, so an account that may use the project keeps Google's live list.
+  A Vertex AI login given or rechecked lists agy's models to make sure, and
+  says when agy is on its built-in list and what to grant for the live one;
+  a Vertex AI session agy offers no models says why, and what to grant,
+  instead of asking for a model agy does not know.
 - **A refused connection is shown where you are looking.** When the server
   turns down the details in Connect a messaging app, the dialog scrolls to
   its reason. On a long form the reason sat below the last field, so pressing
@@ -10696,6 +10734,15 @@ tags; see RELEASING.md.
   pasted would be. A request for a code GitHub refuses is asked once more.
 
 #### Fixed
+- **Antigravity runs again when it signs in through Vertex AI.** agy 1.5.30
+  asks Google for its model list first, billed to the Vertex project, and
+  Google refuses an account that may not use the project
+  (`serviceusage.services.use`), leaving agy no models. The agent host now
+  answers that one refusal as the service being turned off, so agy uses the
+  model list built into it, as agy 1.5.29 did; every other call goes to Google
+  unchanged. Checking a Vertex AI login lists agy's models and says when agy
+  is on its built-in list, and a Vertex AI session agy offers no models says
+  why.
 - **Each Qwen Code agent keeps its saved memory to itself.** Qwen Code keeps
   the memory it saves once per machine, so every Qwen agent on a machine read
   what the others had saved. Each agent's sessions now keep it in

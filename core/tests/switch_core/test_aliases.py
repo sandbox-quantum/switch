@@ -24,63 +24,77 @@ class TestValidateFormat:
 
 
 class TestCollisions:
-    def test_clash_with_agent_name(self) -> None:
-        with pytest.raises(AliasError, match="real name"):
-            check_alias_collisions(
-                "alice",
-                target_agent_id="a2",
-                agent_names=["alice", "bob"],
-                role_names=[],
-                aliases_by_agent={},
-            )
-
-    def test_clash_with_agent_name_case_insensitive(self) -> None:
-        with pytest.raises(AliasError, match="real name"):
-            check_alias_collisions(
+    @pytest.mark.parametrize(
+        ("alias", "agent_names", "role_names", "aliases_by_agent", "match"),
+        [
+            pytest.param(
+                "alice", ["alice", "bob"], [], {}, "real name", id="agent-name"
+            ),
+            pytest.param(
                 "ALICE",
-                target_agent_id="a2",
-                agent_names=["alice"],
-                role_names=[],
-                aliases_by_agent={},
-            )
-
-    def test_clash_with_role(self) -> None:
-        with pytest.raises(AliasError, match="role"):
-            check_alias_collisions(
-                "manager",
-                target_agent_id="a2",
-                agent_names=["alice"],
-                role_names=["manager"],
-                aliases_by_agent={},
-            )
-
-    def test_clash_with_other_alias(self) -> None:
-        with pytest.raises(AliasError, match="already used"):
-            check_alias_collisions(
+                ["alice"],
+                [],
+                {},
+                "real name",
+                id="agent-name-case-insensitive",
+            ),
+            pytest.param("manager", ["alice"], ["manager"], {}, "role", id="role"),
+            pytest.param(
                 "fixer",
+                ["alice", "bob"],
+                [],
+                {"a1": "fixer"},
+                "already used",
+                id="other-alias",
+            ),
+        ],
+    )
+    def test_a_clash_is_refused(
+        self,
+        alias: str,
+        agent_names: list[str],
+        role_names: list[str],
+        aliases_by_agent: dict[str, str],
+        match: str,
+    ) -> None:
+        with pytest.raises(AliasError, match=match):
+            check_alias_collisions(
+                alias,
                 target_agent_id="a2",
-                agent_names=["alice", "bob"],
-                role_names=[],
-                aliases_by_agent={"a1": "fixer"},
+                agent_names=agent_names,
+                role_names=role_names,
+                aliases_by_agent=aliases_by_agent,
             )
 
-    def test_replacing_own_alias_is_allowed(self) -> None:
-        # Same agent re-aliasing to a value only it currently holds is fine.
+    @pytest.mark.parametrize(
+        ("target_agent_id", "agent_names", "role_names", "aliases_by_agent"),
+        [
+            # Same agent re-aliasing to a value only it currently holds is fine.
+            pytest.param(
+                "a1", ["alice"], [], {"a1": "fixer"}, id="replacing-own-alias"
+            ),
+            pytest.param(
+                "a2",
+                ["alice", "bob"],
+                ["manager"],
+                {"a1": "helper"},
+                id="no-collision",
+            ),
+        ],
+    )
+    def test_no_clash_is_allowed(
+        self,
+        target_agent_id: str,
+        agent_names: list[str],
+        role_names: list[str],
+        aliases_by_agent: dict[str, str],
+    ) -> None:
         check_alias_collisions(
             "fixer",
-            target_agent_id="a1",
-            agent_names=["alice"],
-            role_names=[],
-            aliases_by_agent={"a1": "fixer"},
-        )
-
-    def test_no_collision(self) -> None:
-        check_alias_collisions(
-            "fixer",
-            target_agent_id="a2",
-            agent_names=["alice", "bob"],
-            role_names=["manager"],
-            aliases_by_agent={"a1": "helper"},
+            target_agent_id=target_agent_id,
+            agent_names=agent_names,
+            role_names=role_names,
+            aliases_by_agent=aliases_by_agent,
         )
 
 

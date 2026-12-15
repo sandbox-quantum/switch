@@ -21,7 +21,11 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core import outbound
-from switch_core.connections.adapters import ConnectionSecret, oauth
+from switch_core.connections.adapters import (
+    ConnectionSecret,
+    ServiceAdapterError,
+    oauth,
+)
 from switch_core.connections.broker import (
     KEY_CONSENT,
     Principal,
@@ -42,6 +46,7 @@ from switch_core.db.models import (
 )
 from switch_core.db.stores.custom_connector_store import CustomConnectorStore
 from switch_core.db.stores.workspace_service_store import WorkspaceServiceStore
+from switch_core.gateway.custom_connectors import _tools_refusal
 from switch_core.gateway.custom_connectors import router as custom_router
 from switch_core.gateway.service_connections import (
     router as service_connections_router,
@@ -760,6 +765,10 @@ async def test_inspect_and_test_ask_the_server(world, session_factory):
     )
     assert wrong.status_code == 422
     assert "refused" in wrong.json()["detail"]
+    assert (
+        _tools_refusal("Example", ServiceAdapterError("No tools.")).detail
+        == "No tools. Check that the address is the connector's URL."
+    )
     bad = await world.call(
         "POST", "/custom-connectors/inspect", ada, {"url": "http://example.com"}
     )

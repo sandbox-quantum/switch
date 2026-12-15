@@ -137,6 +137,8 @@ async def _granted(
             chosen_resources={},
             account_id=f"{service}-account",
             created_by=owner.id,
+            destructive_mode="off",
+            allowed_destructive_tools=[],
         )
         await session.commit()
         return grant
@@ -262,14 +264,11 @@ class TestResults:
             "gitlab",
             "google-workspace",
             "linear",
-            "marketo",
             "monday",
             "notion",
             "pendo",
             "sentry",
             "salesforce",
-            "snowflake",
-            "stripe",
             "supabase",
             "trello",
         }
@@ -567,6 +566,9 @@ class TestSwitchingOff:
             ServiceBroker,
             SimpleNamespace(
                 catalog=CATALOG,
+                is_enabled=lambda slug: (
+                    slug in CATALOG and CATALOG[slug].definition.enabled
+                ),
                 queue_revocation=queue_revocation,
                 revoke_withdrawn=revoke_withdrawn,
             ),
@@ -661,6 +663,9 @@ class TestSwitchingOff:
             ServiceBroker,
             SimpleNamespace(
                 catalog=CATALOG,
+                is_enabled=lambda slug: (
+                    slug in CATALOG and CATALOG[slug].definition.enabled
+                ),
                 queue_revocation=queue_revocation,
                 revoke_withdrawn=revoke_withdrawn,
             ),

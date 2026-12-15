@@ -32,6 +32,10 @@ ARG GOOSE_SHA256_ARM64=f80b036eab623a0af7f51a56b73b0b3579844317cbec6fd1593b72794
 ARG JUNIE_BUILD=4289.3
 ARG JUNIE_SHA256_AMD64=018b8d402d7fd63852ca4228133c4929c175f4e577ce9f5c4d52399acc9c9a6b
 ARG JUNIE_SHA256_ARM64=426253c1d47211c4ba35ec63e45a19de62114c0111a33a911250fcf82c438463
+# Meta's Muse Code standalone Linux binary, pinned by release version and SHA-256 from its release manifest.
+ARG MUSE_VERSION=1.4.28-R10562.1
+ARG MUSE_SHA256_AMD64=987080744b3928c3dd9b6ad1165632991b089c044609af7daec1efcd303d4202
+ARG MUSE_SHA256_ARM64=393b3b966506ea0d6576ac3e7dc0327873d1c1fb2845561033061a631b708246
 ARG CONTROLLER_TGZ
 
 # Tools agents expect on a dev box, plus tini as PID 1 to reap the detached
@@ -134,6 +138,24 @@ RUN set -eu; \
     HOME=/tmp/check JUNIE_SKIP_UPDATE_CHECK=1 "$p/bin/junie" --version; \
     rm -rf /tmp/check /tmp/hsperfdata_root /root/.junie
 
+# Meta's Muse Code standalone binary, verified by SHA-256 from its release manifest and installed directly under /opt
+# (without the self-updating shell launcher).
+RUN set -eu; \
+    case "$(dpkg --print-architecture)" in \
+      amd64) muse_file=muse-x86-linux; muse_sha=${MUSE_SHA256_AMD64} ;; \
+      arm64) muse_file=muse-aarch64-linux; muse_sha=${MUSE_SHA256_ARM64} ;; \
+      *) echo "no Muse Code build for $(dpkg --print-architecture)" >&2; exit 1 ;; \
+    esac; \
+    p=/opt/switch/providers; \
+    curl -fsSL -H "User-Agent: muse-code/launcher-4" -o /tmp/muse \
+      "https://lookaside.facebook.com/lookaside/muse/download/?channel=muse&version=${MUSE_VERSION}&file=${muse_file}"; \
+    echo "${muse_sha}  /tmp/muse" | sha256sum -c -; \
+    install -m 0755 /tmp/muse "$p/bin/muse"; \
+    rm -f /tmp/muse; \
+    chmod -R go-w "$p"; \
+    HOME=/tmp/check MUSE_NO_AUTO_UPDATE=1 "$p/bin/muse" --version; \
+    rm -rf /tmp/check
+
 # No setuid or setgid file anywhere in the image: agents run as uid 2000 with privilege escalation off, so nothing
 # needs one, and this keeps that true if a pod setting ever changes. The list is printed before the bits are removed.
 # `find` runs with its errors visible and its exit code checked, so an unreadable tree fails the build rather than
@@ -183,7 +205,8 @@ ENV PATH=/opt/switch/controller/bin:/opt/switch/providers/bin:/usr/local/bin:/us
     QWEN_USAGE_STATISTICS_ENABLED=false \
     PI_SKIP_VERSION_CHECK=1 \
     JUNIE_SKIP_UPDATE_CHECK=1 \
-    GOOSE_DISABLE_KEYRING=1
+    GOOSE_DISABLE_KEYRING=1 \
+    MUSE_NO_AUTO_UPDATE=1
 
 USER 2000:2000
 # Not /data/home: the runtime would create it as root inside the user's
