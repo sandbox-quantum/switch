@@ -19,6 +19,12 @@ import { Button } from '../primitives/button';
 /** How often to ask whether the phone has scanned the code, or sent its confirmation. */
 export const LINK_POLL_INTERVAL_MS = 3000;
 
+/**
+ * How long a linked phone may wait for its connection to start before the
+ * panel says that is taking too long. Starting one takes seconds.
+ */
+export const LINK_SETUP_STALL_MS = 60_000;
+
 /** What linking a device needs from the app showing it: how it reaches the server and reads failures. */
 export type DeviceLinkHost = {
   /** Keeps one workspace's lookups apart from another's. */
@@ -75,6 +81,44 @@ function finished(link: DeviceLink | undefined, target: DeviceLinkTarget): link 
   return link?.status === 'linked' && settled(link, target);
 }
 
+/**
+ * Whether the phone linked and the connection it is for is still being
+ * started (made, or restarted on the account) rather than waiting on a person.
+ */
+function settingUp(link: DeviceLink | undefined, target: DeviceLinkTarget): boolean {
+  if (link?.status !== 'linked') return false;
+  switch (target.kind) {
+    case 'own-daemon':
+      return false;
+    case 'own-connection':
+      return link.bridgeId === null;
+    case 'official':
+      return link.bridgeId === null || link.confirmation === null;
+  }
+}
+
+/** Whether `active` has held for `afterMs`. */
+function useStalled(active: boolean, afterMs: number): boolean {
+  const [stalled, setStalled] = useState(false);
+  useEffect(() => {
+    if (!active) return;
+    const timer = setTimeout(() => setStalled(true), afterMs);
+    return () => {
+      clearTimeout(timer);
+      setStalled(false);
+    };
+  }, [active, afterMs]);
+  return active && stalled;
+}
+
+/** Cancel a code nobody is left to scan, the panel having gone. */
+function cancelLeftBehind(host: DeviceLinkHost, platform: string, id: string): void {
+  void host.cancelLink(platform, id).catch((cause: unknown) => {
+    // Nothing is on screen to say it on; the code stops working at its expiry regardless.
+    console.warn('Could not cancel a device link left on screen', cause);
+  });
+}
+
 /** Re-renders every second while `active`, for a countdown. */
 function useNow(active: boolean): number {
   const [now, setNow] = useState(() => Date.now());
@@ -97,7 +141,10 @@ function useNow(active: boolean): number {
  * again ends once the connection is back on its account.
  *
  * A code still waiting for its scan is cancelled when the panel goes away, so
- * closing the dialog never leaves one usable.
+ * closing the dialog never leaves one usable, even one still being made. A
+ * new code is offered only once the last one stopped working: making one
+ * would cancel a code the phone may be about to scan, and the daemon keeps
+ * waiting on that one for a while regardless.
  */
 export function LinkDevicePanel({
   host,
@@ -157,6 +204,7 @@ export function LinkDevicePanel({
   const secondsLeft =
     started === null ? 0 : secondsUntil(link?.expiresAt ?? started.expiresAt, now);
   const lapsed = waiting && secondsLeft === 0;
+  const stalled = useStalled(settingUp(link, target), LINK_SETUP_STALL_MS);
 
   // The link still waiting for its scan, which leaving cancels. The host and
   // platform are read at unmount, so a re-render never counts as leaving.
@@ -168,19 +216,18 @@ export function LinkDevicePanel({
   useEffect(() => {
     pending.current = waiting && !lapsed ? linkId : null;
   }, [waiting, lapsed, linkId]);
-  useEffect(
-    () => () => {
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
       const id = pending.current;
       if (id === null) return;
       pending.current = null;
       const { host: leftHost, platform: leftPlatform } = latest.current;
-      void leftHost.cancelLink(leftPlatform, id).catch((cause: unknown) => {
-        // Nothing is on screen to say it on; the code stops working at its expiry regardless.
-        console.warn('Could not cancel a device link left on screen', cause);
-      });
-    },
-    []
-  );
+      cancelLeftBehind(leftHost, leftPlatform, id);
+    };
+  }, []);
 
   // Only the server's own app makes a connection; one linked again already was one.
   const bridged = useRef<string | null>(null);
@@ -201,25 +248,14 @@ export function LinkDevicePanel({
   }, [link, target, onLinked]);
 
   const begin = async () => {
-    const previous = pending.current;
     setPhase({ kind: 'starting' });
-    if (previous !== null) {
-      try {
-        await host.cancelLink(platform, previous);
-        pending.current = null;
-      } catch (cause) {
-        setPhase({
-          kind: 'idle',
-          error: host.describeError(
-            cause,
-            'Could not cancel the code on screen, so no new one was made.'
-          ),
-        });
-        return;
-      }
-    }
     try {
       const result = await host.beginLink(platform, target);
+      if (!mounted.current) {
+        // Closed while the code was being made: nobody is left to scan it.
+        if (result.kind === 'started') cancelLeftBehind(host, platform, result.link.id);
+        return;
+      }
       if (result.kind === 'started') {
         pending.current = result.link.id;
         setPhase({ kind: 'showing', started: result.link });
@@ -233,6 +269,7 @@ export function LinkDevicePanel({
         retryAt: retryAfter === null ? null : Date.now() + retryAfter * 1000,
       });
     } catch (cause) {
+      if (!mounted.current) return;
       setPhase({
         kind: 'idle',
         error: host.describeError(cause, `Could not start linking ${label}.`),
@@ -282,6 +319,12 @@ export function LinkDevicePanel({
       {host.describeError(query.error, `Could not check on the link to ${label}; still trying`)}
     </p>
   );
+  const stallNote = stalled && (
+    <p className="text-xs text-foreground-muted" role="status">
+      This is taking longer than it should. If nothing changes in a few minutes, close this and try
+      again.
+    </p>
+  );
   const cancelButton = onCancel !== null && (
     <Button variant="ghost" size="sm" onClick={() => void cancel()}>
       Cancel
@@ -312,12 +355,7 @@ export function LinkDevicePanel({
           Waiting for the phone to scan the code…
         </p>
         {readFailed}
-        <div className="flex gap-2">
-          <Button variant="outline" size="sm" onClick={() => void begin()}>
-            Get a new code
-          </Button>
-          {cancelButton}
-        </div>
+        {cancelButton && <div className="flex gap-2">{cancelButton}</div>}
       </div>
     );
   }
@@ -327,6 +365,10 @@ export function LinkDevicePanel({
       <div className="flex flex-col gap-3">
         <p className="text-sm">
           The code expired before the phone linked. Each code works once, for a short time.
+        </p>
+        <p className="text-xs text-foreground-muted">
+          {label} keeps listening for an expired code for a little while, so a new one can take a
+          moment.
         </p>
         <div className="flex gap-2">
           <Button size="sm" onClick={() => void begin()}>
@@ -364,6 +406,7 @@ export function LinkDevicePanel({
             <Loader2 className="size-4 animate-spin" />
             Linked. Restarting the connection…
           </p>
+          {stallNote}
           {readFailed}
         </div>
       );
@@ -408,6 +451,7 @@ export function LinkDevicePanel({
           <Loader2 className="size-4 animate-spin" />
           Linked. Starting the connection…
         </p>
+        {stallNote}
         {readFailed}
       </div>
     );

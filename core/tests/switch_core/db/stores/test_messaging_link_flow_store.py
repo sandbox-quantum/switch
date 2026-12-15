@@ -1,6 +1,7 @@
 """Link flows: one waiting per workspace, ended by exactly one process, their
-code's address encrypted and cleared as they end, and found across every
-workspace by the sweep.
+code's address and own daemon encrypted and cleared as they end, found across
+every workspace by the sweep, and pruned once long ended unless their account
+may still be on the server's daemon.
 
 Against a real Postgres through the restricted role, since the guarantees are
 the partial unique index, the conditional updates and row-level security.
@@ -303,6 +304,30 @@ class TestEndingALink:
         assert store.link_uri(ended) is None
         await _start(store, rls_harness.restricted, fixture.tenant_a, fixture.user_id)
 
+    async def test_ending_an_own_link_clears_its_daemon(
+        self, rls_harness: RLSHarness
+    ) -> None:
+        fixture = await _two_tenants(rls_harness.owner)
+        store = MessagingLinkFlowStore(TEST_KEYRING)
+        flow = await _start(
+            store,
+            rls_harness.restricted,
+            fixture.tenant_a,
+            fixture.user_id,
+            own_daemon=OwnDaemon(
+                daemon_url="https://signal.example.test", daemon_secret="s3cret"
+            ),
+        )
+        assert flow.encrypted_own_daemon is not None
+
+        async with tenant_session(rls_harness.restricted, fixture.tenant_a) as session:
+            ended = await store.fail(session, flow.id, error="refused")
+            await session.commit()
+
+        assert ended is not None
+        assert ended.encrypted_own_daemon is None
+        assert store.own_daemon(ended) is None
+
     async def test_a_failure_says_why(self, rls_harness: RLSHarness) -> None:
         fixture = await _two_tenants(rls_harness.owner)
         store = MessagingLinkFlowStore(TEST_KEYRING)
@@ -506,14 +531,20 @@ class TestCountsAndTheSweep:
         async with tenant_session(rls_harness.restricted, fixture.tenant_a) as session:
             assert (
                 await store.count_started_since(
-                    session, platform="signal", since=timedelta(hours=1)
+                    session,
+                    platform="signal",
+                    mode="official",
+                    since=timedelta(hours=1),
                 )
                 == 2
             )
         async with tenant_session(rls_harness.restricted, fixture.tenant_b) as session:
             assert (
                 await store.count_started_since(
-                    session, platform="signal", since=timedelta(hours=1)
+                    session,
+                    platform="signal",
+                    mode="official",
+                    since=timedelta(hours=1),
                 )
                 == 0
             )
@@ -604,3 +635,118 @@ class TestCountsAndTheSweep:
                 )
                 is None
             )
+
+
+class TestPruning:
+    async def _ended(
+        self,
+        store: MessagingLinkFlowStore,
+        harness: RLSHarness,
+        fixture: _Fixture,
+        *,
+        aci: str | None,
+        own: bool = False,
+        days: int = 4,
+        tenant_id: str | None = None,
+    ) -> str:
+        tenant = tenant_id or fixture.tenant_a
+        flow = await _start(
+            store,
+            harness.restricted,
+            tenant,
+            fixture.user_id,
+            own_daemon=(
+                OwnDaemon(daemon_url="https://signal.example.test", daemon_secret=None)
+                if own
+                else None
+            ),
+        )
+        async with tenant_session(harness.restricted, tenant) as session:
+            if aci is not None:
+                await store.set_account(
+                    session, flow.id, account_aci=aci, account_number=None
+                )
+            await store.fail(session, flow.id, error="refused")
+            await session.commit()
+        async with harness.owner() as session:
+            await session.execute(
+                update(MessagingLinkFlow)
+                .where(MessagingLinkFlow.id == flow.id)
+                .values(updated_at=text(f"now() - interval '{days} days'"))
+            )
+            await session.commit()
+        return flow.id
+
+    async def test_old_ended_links_go_and_one_whose_account_may_be_on_the_daemon_stays(
+        self, rls_harness: RLSHarness
+    ) -> None:
+        fixture = await _two_tenants(rls_harness.owner)
+        store = MessagingLinkFlowStore(TEST_KEYRING)
+        no_account = await self._ended(store, rls_harness, fixture, aci=None)
+        own = await self._ended(store, rls_harness, fixture, aci="aci-own", own=True)
+        listed = await self._ended(store, rls_harness, fixture, aci="aci-listed")
+        unlisted = await self._ended(store, rls_harness, fixture, aci="aci-unlisted")
+        recent = await self._ended(store, rls_harness, fixture, aci=None, days=1)
+        theirs = await self._ended(
+            store, rls_harness, fixture, aci=None, tenant_id=fixture.tenant_b
+        )
+        waiting = await _start(
+            store, rls_harness.restricted, fixture.tenant_a, fixture.user_id
+        )
+        async with rls_harness.owner() as session:
+            await session.execute(
+                update(MessagingLinkFlow)
+                .where(MessagingLinkFlow.id == waiting.id)
+                .values(updated_at=text("now() - interval '4 days'"))
+            )
+            await session.commit()
+
+        async def left(daemon_accounts: frozenset[str] | None) -> set[str]:
+            async with tenant_session(
+                rls_harness.restricted, fixture.tenant_a
+            ) as session:
+                await store.prune_ended(
+                    session,
+                    platform="signal",
+                    older_than=timedelta(days=3),
+                    daemon_accounts=daemon_accounts,
+                )
+                await session.commit()
+                return {
+                    flow.id for flow in await session.scalars(select(MessagingLinkFlow))
+                }
+
+        # Not knowing the daemon's accounts keeps every official link that
+        # linked one.
+        assert await left(None) == {listed, unlisted, recent, waiting.id}
+        assert no_account and own
+        assert await left(frozenset({"aci-listed"})) == {listed, recent, waiting.id}
+        async with tenant_session(rls_harness.restricted, fixture.tenant_b) as session:
+            assert [f.id for f in await session.scalars(select(MessagingLinkFlow))] == [
+                theirs
+            ]
+
+    async def test_links_that_ended_with_no_account_are_found_across_workspaces(
+        self, rls_harness: RLSHarness
+    ) -> None:
+        fixture = await _two_tenants(rls_harness.owner)
+        store = MessagingLinkFlowStore(TEST_KEYRING)
+        a = await self._ended(store, rls_harness, fixture, aci=None, days=0)
+        b = await self._ended(
+            store, rls_harness, fixture, aci=None, days=0, tenant_id=fixture.tenant_b
+        )
+        await self._ended(store, rls_harness, fixture, aci="aci-1", days=0)
+        await self._ended(store, rls_harness, fixture, aci=None, own=True, days=0)
+        await _start(store, rls_harness.restricted, fixture.tenant_a, fixture.user_id)
+
+        found = await store.ended_without_account_across_workspaces(
+            rls_harness.restricted, platform="signal", since=timedelta(minutes=10)
+        )
+
+        assert {flow.id for flow in found} >= {a, b}
+        mine = {
+            flow.id
+            for flow in found
+            if flow.tenant_id in (fixture.tenant_a, fixture.tenant_b)
+        }
+        assert mine == {a, b}

@@ -102,6 +102,34 @@ async def test_the_holder_renews_and_lets_go(rls_harness: RLSHarness) -> None:
     assert await _take(rls_harness, daemon, "flow-2", "process-b") is True
 
 
+async def test_a_renewal_never_shortens_a_longer_hold(rls_harness: RLSHarness) -> None:
+    """A link holds the daemon until signal-cli gives up on its code; its
+    heartbeat's shorter renewals must not cut that short."""
+    daemon = _daemon()
+    store = MessagingLinkLeaseStore()
+    await _take(rls_harness, daemon, "flow-1", "process-a")
+
+    async with rls_harness.restricted() as session:
+        assert await store.renew(
+            session,
+            daemon=daemon,
+            flow_id="flow-1",
+            holder="process-a",
+            ttl=timedelta(minutes=10),
+        )
+        assert await store.renew(
+            session,
+            daemon=daemon,
+            flow_id="flow-1",
+            holder="process-a",
+            ttl=timedelta(seconds=30),
+        )
+        held = await store.held_for(session, daemon)
+        await session.commit()
+
+    assert held is not None and held > timedelta(minutes=9)
+
+
 async def test_taking_does_not_wait_on_a_taker_not_yet_committed(
     rls_harness: RLSHarness,
 ) -> None:

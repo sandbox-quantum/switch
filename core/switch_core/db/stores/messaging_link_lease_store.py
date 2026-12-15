@@ -2,9 +2,11 @@
 
 signal-cli keeps the links it has started in a map that is not safe to use
 from two requests at once, so a link takes its daemon's lease before asking
-for a code, renews it while it waits on the phone, and lets it go when it
-ends. A lease past its expiry is free to take. Times are the database's, so
-every process agrees on them.
+for a code, holds it until signal-cli stops waiting on that code, and lets it
+go once `finishLink` returns. A lease past its expiry is free to take. The
+server daemon's upkeep takes the same lease while it deletes accounts, so no
+link starts beside it. Times are the database's, so every process agrees on
+them.
 
 The table is deployment-wide (`db/rls_ddl.py`, GLOBAL_TABLES): the session
 needs no workspace bound. Each method leaves the commit to the caller.
@@ -23,6 +25,10 @@ from switch_core.db.models import MessagingLinkLease
 #: The `daemon` of the server's own daemon. A workspace's own daemon is named
 #: by its origin.
 SERVER_DAEMON = "server"
+
+#: The `holder` of the server daemon's lease while its upkeep deletes
+#: accounts. A process holding it for a link names itself instead.
+UPKEEP_HOLDER = "upkeep"
 
 
 class MessagingLinkLeaseStore:
@@ -81,8 +87,9 @@ class MessagingLinkLeaseStore:
         holder: str,
         ttl: timedelta,
     ) -> bool:
-        """Hold the lease `ttl` longer; whether it is still this holder's for
-        this flow. A lease that lapsed and was taken by another is not."""
+        """Hold the lease until at least `ttl` from now, never shortening a
+        longer hold; whether it is still this holder's for this flow. A lease
+        that lapsed and was taken by another is not."""
         renewed = await session.execute(
             update(MessagingLinkLease)
             .where(
@@ -90,7 +97,11 @@ class MessagingLinkLeaseStore:
                 MessagingLinkLease.flow_id == flow_id,
                 MessagingLinkLease.holder == holder,
             )
-            .values(expires_at=func.now() + ttl)
+            .values(
+                expires_at=func.greatest(
+                    MessagingLinkLease.expires_at, func.now() + ttl
+                )
+            )
             .returning(MessagingLinkLease.daemon)
         )
         return renewed.scalar_one_or_none() is not None

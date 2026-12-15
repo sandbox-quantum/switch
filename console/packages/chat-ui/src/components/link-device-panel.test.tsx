@@ -2,7 +2,12 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { DeviceLink, DeviceLinkStart, DeviceLinkTarget } from '../contracts/switch-servers';
-import { type DeviceLinkHost, LINK_POLL_INTERVAL_MS, LinkDevicePanel } from './link-device-panel';
+import {
+  type DeviceLinkHost,
+  LINK_POLL_INTERVAL_MS,
+  LINK_SETUP_STALL_MS,
+  LinkDevicePanel,
+} from './link-device-panel';
 
 afterEach(cleanup);
 
@@ -118,21 +123,36 @@ describe('LinkDevicePanel', () => {
     await waitFor(() => expect(host.readLink).toHaveBeenCalledWith('signal', 'l-1'));
   });
 
-  it('cancels the code on screen before making a new one', async () => {
-    const beginLink = vi
-      .fn<DeviceLinkHost['beginLink']>()
-      .mockResolvedValueOnce(started('l-1'))
-      .mockResolvedValueOnce(started('l-2'));
-    const host = fakeHost({ beginLink });
-    show(host);
+  it('offers no new code while the one on screen still works', async () => {
+    const host = fakeHost();
+    show(host, { onCancel: vi.fn() });
     await start();
     await screen.findByRole('img');
 
-    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Get a new code' })));
+    // A new code would cancel this one as the phone may be scanning it, and
+    // the daemon keeps waiting on it regardless.
+    expect(screen.queryByRole('button', { name: 'Get a new code' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Cancel' })).toBeTruthy();
+  });
 
-    expect(host.cancelLink).toHaveBeenCalledWith('signal', 'l-1');
-    expect(beginLink).toHaveBeenCalledTimes(2);
-    await waitFor(() => expect(host.readLink).toHaveBeenCalledWith('signal', 'l-2'));
+  it('cancels a code made after it went away, and never says it was shown', async () => {
+    let made: (value: DeviceLinkStart) => void = () => {};
+    const host = fakeHost({
+      beginLink: vi.fn(
+        () =>
+          new Promise<DeviceLinkStart>((resolve) => {
+            made = resolve;
+          })
+      ),
+    });
+    const { onShown, unmount } = show(host);
+    await start();
+
+    unmount();
+    await act(async () => made(started('l-late')));
+
+    expect(host.cancelLink).toHaveBeenCalledWith('signal', 'l-late');
+    expect(onShown).not.toHaveBeenCalled();
   });
 
   it('cancels a code still waiting for its scan when it goes away', async () => {
@@ -167,7 +187,30 @@ describe('LinkDevicePanel', () => {
     await start();
 
     expect(await screen.findByText(/The code expired before the phone linked/)).toBeTruthy();
+    expect(screen.getByText(/a new one can take a moment/)).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Get a new code' })).toBeTruthy();
+  });
+
+  it('counts down to when a new code can be made, after an expired one', async () => {
+    const beginLink = vi
+      .fn<DeviceLinkHost['beginLink']>()
+      .mockResolvedValueOnce(started('l-1'))
+      .mockResolvedValueOnce({
+        kind: 'busy',
+        message: 'Signal is still waiting for a phone to scan this workspace’s last code.',
+        retryAfterSeconds: 35,
+      });
+    const host = fakeHost({ beginLink, readLink: vi.fn(async () => link({ status: 'expired' })) });
+    show(host);
+    await start();
+    await screen.findByText(/The code expired before the phone linked/);
+
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Get a new code' })));
+
+    expect(host.cancelLink).not.toHaveBeenCalled();
+    expect(screen.getByText(/still waiting for a phone to scan/)).toBeTruthy();
+    expect(screen.getByText(/You can get a new code in 0:3\d\./)).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Start' })).toHaveProperty('disabled', true);
   });
 
   it('says so when the countdown runs out before the server does', async () => {
@@ -307,6 +350,28 @@ describe('LinkDevicePanel', () => {
     await start();
 
     expect(await screen.findByText(/Linked. Starting the connection/)).toBeTruthy();
+  });
+
+  it.each([
+    [{ kind: 'official' } as const, /Linked. Starting the connection/],
+    [{ kind: 'own-connection', bridgeId: 'b-own' } as const, /Linked. Restarting the connection/],
+  ])('says so when the connection takes too long to start (%o)', async (target, waiting) => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const host = fakeHost({ readLink: vi.fn(async () => link({ status: 'linked' })) });
+      show(host, { target });
+      await start();
+      expect(await screen.findByText(waiting)).toBeTruthy();
+      expect(screen.queryByText(/taking longer than it should/)).toBeNull();
+
+      await act(async () => {
+        vi.advanceTimersByTime(LINK_SETUP_STALL_MS);
+      });
+
+      expect(screen.getByText(/taking longer than it should/)).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('hands back the account of a phone linked to the workspace’s own daemon, with no confirmation step', async () => {

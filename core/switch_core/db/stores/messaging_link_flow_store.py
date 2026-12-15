@@ -5,11 +5,13 @@ A flow is started by an admin's request and ends a minute or two later on
 whichever process is waiting on the phone, so every step that ends it is a
 conditional update from `waiting_for_scan`: of two processes racing to end
 one, exactly one does, and the other is told it lost. The address the code
-shows and an own daemon's address and secret are keyring-encrypted, and the
-address is cleared as the flow ends.
+shows and an own daemon's address and secret are keyring-encrypted, and both
+are cleared as the flow ends. Ended flows are pruned after a few days
+(`prune_ended`), except an official link's whose account may still be on the
+server's daemon: that row is how the upkeep knows Switch made the account.
 
-Every method but `expired_across_workspaces` runs on the caller's session,
-bound to the workspace, and leaves the commit to the caller.
+Every method but the `…_across_workspaces` ones runs on the caller's
+session, bound to the workspace, and leaves the commit to the caller.
 """
 
 from __future__ import annotations
@@ -33,6 +35,11 @@ LINK_LINKED = "linked"
 LINK_FAILED = "failed"
 LINK_EXPIRED = "expired"
 LINK_CANCELLED = "cancelled"
+
+_ENDED_WITHOUT_LINKING = (LINK_FAILED, LINK_EXPIRED, LINK_CANCELLED)
+
+#: How long an ended flow is kept before `prune_ended` may delete it.
+ENDED_FLOW_RETENTION = timedelta(days=3)
 
 LinkMode = Literal["official", "own"]
 
@@ -332,10 +339,10 @@ class MessagingLinkFlowStore:
         return flow
 
     async def until_one_frees(
-        self, session: AsyncSession, *, platform: str, since: timedelta
+        self, session: AsyncSession, *, platform: str, mode: LinkMode, since: timedelta
     ) -> timedelta | None:
-        """How long until the oldest link of `platform` the bound workspace
-        started in the last `since` falls out of that window, by the
+        """How long until the oldest `mode` link of `platform` the bound
+        workspace started in the last `since` falls out of that window, by the
         database's clock; None when it started none."""
         remaining: timedelta | None = await session.scalar(
             select(
@@ -346,16 +353,17 @@ class MessagingLinkFlowStore:
             ).where(
                 MessagingLinkFlow.tenant_id == require_tenant_id(),
                 MessagingLinkFlow.platform == platform,
+                MessagingLinkFlow.mode == mode,
                 MessagingLinkFlow.created_at > func.now() - since,
             )
         )
         return remaining
 
     async def count_started_since(
-        self, session: AsyncSession, *, platform: str, since: timedelta
+        self, session: AsyncSession, *, platform: str, mode: LinkMode, since: timedelta
     ) -> int:
-        """How many links of `platform` the bound workspace started in the
-        last `since`, for its cap."""
+        """How many `mode` links of `platform` the bound workspace started in
+        the last `since`, for its cap."""
         return int(
             await session.scalar(
                 select(func.count())
@@ -363,11 +371,43 @@ class MessagingLinkFlowStore:
                 .where(
                     MessagingLinkFlow.tenant_id == require_tenant_id(),
                     MessagingLinkFlow.platform == platform,
+                    MessagingLinkFlow.mode == mode,
                     MessagingLinkFlow.created_at > func.now() - since,
                 )
             )
             or 0
         )
+
+    async def prune_ended(
+        self,
+        session: AsyncSession,
+        *,
+        platform: str,
+        older_than: timedelta,
+        daemon_accounts: frozenset[str] | None,
+    ) -> int:
+        """Delete the bound workspace's flows of `platform` that ended more
+        than `older_than` ago; how many. An official flow that linked an
+        account is kept while that account may still be on the server's
+        daemon: unless it is missing from `daemon_accounts`, the ACIs the
+        daemon listed, and always where they are not known (None)."""
+        kept_official = (MessagingLinkFlow.mode == "official") & (
+            MessagingLinkFlow.account_aci.is_not(None)
+        )
+        if daemon_accounts is not None:
+            kept_official &= MessagingLinkFlow.account_aci.in_(sorted(daemon_accounts))
+        pruned = await session.scalars(
+            delete(MessagingLinkFlow)
+            .where(
+                MessagingLinkFlow.tenant_id == require_tenant_id(),
+                MessagingLinkFlow.platform == platform,
+                MessagingLinkFlow.status != LINK_WAITING,
+                MessagingLinkFlow.updated_at < func.now() - older_than,
+                ~kept_official,
+            )
+            .returning(MessagingLinkFlow.id)
+        )
+        return len(list(pruned))
 
     async def delete(self, session: AsyncSession, flow_id: str) -> None:
         await session.execute(
@@ -436,10 +476,42 @@ class MessagingLinkFlowStore:
                 )
         return found
 
+    async def ended_without_account_across_workspaces(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        *,
+        platform: str,
+        since: timedelta,
+    ) -> list[MessagingLinkFlow]:
+        """Every official flow of `platform`, in every workspace, started in
+        the last `since`, that ended without recording an account: the links
+        a phone may still have finished after Switch stopped waiting. Read as
+        `expired_across_workspaces` is, each workspace bound in turn; each row
+        comes back detached."""
+        found: list[MessagingLinkFlow] = []
+        for tenant_id in sorted(await all_tenant_ids(session_factory)):
+            async with tenant_session(session_factory, tenant_id) as session:
+                found.extend(
+                    await session.scalars(
+                        select(MessagingLinkFlow)
+                        .where(
+                            MessagingLinkFlow.tenant_id == tenant_id,
+                            MessagingLinkFlow.platform == platform,
+                            MessagingLinkFlow.mode == "official",
+                            MessagingLinkFlow.status.in_(_ENDED_WITHOUT_LINKING),
+                            MessagingLinkFlow.account_aci.is_(None),
+                            MessagingLinkFlow.created_at > func.now() - since,
+                        )
+                        .order_by(MessagingLinkFlow.created_at)
+                    )
+                )
+        return found
+
 
 def _ending(status: str, *, error: str | None) -> Update:
-    """The update that ends a flow still waiting: its status, why, and its
-    code's address cleared, since that links the account to whoever holds it."""
+    """The update that ends a flow still waiting: its status, why, its code's
+    address cleared, since that links the account to whoever holds it, and an
+    own daemon's address and secret, which nothing needs once it ends."""
     return (
         update(MessagingLinkFlow)
         .where(MessagingLinkFlow.status == LINK_WAITING)
@@ -447,6 +519,7 @@ def _ending(status: str, *, error: str | None) -> Update:
             status=status,
             error=error,
             encrypted_link_uri=None,
+            encrypted_own_daemon=None,
             updated_at=func.now(),
         )
     )

@@ -517,6 +517,20 @@ describe('linking Signal from the dialog', () => {
     });
   });
 
+  it('does not count linking a connection the workspace already has as an install', async () => {
+    // Link again on a connection whose account the daemon lost: the server
+    // puts the account back into that connection.
+    listBridges.mockResolvedValue([bridge('b-sig', 'signal')]);
+    readMessagingAppLink.mockResolvedValue(linked(true));
+    const el = await render();
+
+    await act(async () => button(el, 'Connect Signal').click());
+    await until(() => expect(findButton(el, 'Done')).toBeDefined());
+
+    expect(listBridges).toHaveBeenCalled();
+    expect(messagingAppInstalled).not.toHaveBeenCalled();
+  });
+
   it('says another link is under way, in plain words', async () => {
     beginMessagingAppLink.mockResolvedValue({
       kind: 'busy',

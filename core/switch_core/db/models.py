@@ -2818,7 +2818,7 @@ class MessagingLinkFlow(TenantScoped, Base):
     the process that started it. `mode` is `official` for a link against the
     server's own daemon and `own` for one against the workspace's own;
     `encrypted_own_daemon` holds that daemon's address and secret, as one
-    keyring-encrypted JSON object, for an own link only.
+    keyring-encrypted JSON object, for an own link only and until it ends.
 
     `status` moves from `waiting_for_scan` by conditional update only, so of
     two processes racing to end a flow exactly one does, and the partial
