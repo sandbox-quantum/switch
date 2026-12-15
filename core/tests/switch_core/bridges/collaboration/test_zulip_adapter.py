@@ -1187,7 +1187,7 @@ async def test_a_rate_limit_on_the_look_ups_that_place_a_post_is_handed_back(
     "answer",
     [
         lambda: html(502),
-        lambda: error("USER_DEACTIVATED", "Account is deactivated", status=401),
+        lambda: error("UNAUTHORIZED", "Account is deactivated", status=401),
     ],
 )
 async def test_an_outage_or_a_dead_bot_on_a_send_is_raised_as_itself(

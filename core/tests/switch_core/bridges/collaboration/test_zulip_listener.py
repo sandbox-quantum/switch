@@ -766,17 +766,18 @@ async def test_stop_closes_the_client_whatever_the_listener_was_doing(
 async def test_a_deactivated_bot_becomes_an_attention_and_recovers(
     zulip: FakeZulip,
 ) -> None:
+    """Zulip refuses a deactivated bot's poll as it refuses every credential
+    it won't take: UNAUTHORIZED, the reason in its words."""
     adapter, _ = await _listening(zulip, listened_before())
     zulip.fail(
         "GET",
         "/api/v1/events",
-        lambda: error("USER_DEACTIVATED", "Account is deactivated", status=401),
+        lambda: error("UNAUTHORIZED", "Account is deactivated", status=401),
     )
     await until(lambda: adapter._dead is not None)
     attention = await adapter.attention()
-    assert (
-        attention is not None and "deactivated" in attention and "zuliprc" in attention
-    )
+    assert attention is not None
+    assert attention.startswith("The Zulip bot is deactivated")
     await until(lambda: adapter._dead is None)
     await adapter.stop()
 
@@ -862,7 +863,7 @@ async def test_a_quiet_copy_finds_the_bot_working_again_without_being_asked(
     zulip.fail(
         "GET",
         "/api/v1/users/me",
-        lambda: error("USER_DEACTIVATED", "Account is deactivated", status=401),
+        lambda: error("UNAUTHORIZED", "Account is deactivated", status=401),
     )
     adapter, heard = make_adapter(listened_before(), listening=False)
     adapter.quiet_check_seconds = 0.02
@@ -873,7 +874,8 @@ async def test_a_quiet_copy_finds_the_bot_working_again_without_being_asked(
     await until(lambda: adapter._dead is None)
     assert await adapter.attention() is None
     await adapter.stop()
-    assert attention is not None and "deactivated" in attention
+    assert attention is not None
+    assert attention.startswith("The Zulip bot is deactivated")
     assert asked == 0
 
 
@@ -885,13 +887,14 @@ async def test_a_quiet_copy_finds_a_regenerated_key(zulip: FakeZulip) -> None:
     zulip.fail(
         "GET",
         "/api/v1/users/me",
-        lambda: error("INVALID_API_KEY", "Invalid API key", status=401),
+        lambda: error("UNAUTHORIZED", "Invalid API key", status=401),
         times=1000,
     )
     await until(lambda: adapter._dead is not None)
     attention = await adapter.attention()
     await adapter.stop()
-    assert attention is not None and "API key" in attention
+    assert attention is not None
+    assert attention.startswith("Zulip no longer accepts the bot's API key")
 
 
 async def test_a_quiet_copy_finds_its_zulip_upgraded(zulip: FakeZulip) -> None:
