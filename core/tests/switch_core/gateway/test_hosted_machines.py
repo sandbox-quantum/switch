@@ -6,7 +6,6 @@ from __future__ import annotations
 import json
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 from sqlalchemy import select
@@ -17,7 +16,6 @@ from switch_core.db.stores.hosted_machine_store import (
     MACHINE_STOPPED_BY_ADMIN,
 )
 from switch_core.db.tenant_lookup import tenants_of_cloud_machine
-from switch_core.gateway.auth import get_current_user
 from switch_core.gateway.hosted_machines import WORKSPACE_CONNECT_TIMEOUT
 from switch_core.providers.hosted import HostedControllerSettings
 from switch_core.tenant_context import tenant_scope
@@ -240,219 +238,8 @@ async def test_your_cloud_figures_come_from_this_workspace_s_controller(
     assert "ai_calls_today" not in summary
 
 
-async def test_other_owners_machines_read_as_missing(controller_app):  # noqa: F811
-    app = controller_app
-    fastapi_app = app.client._transport.app
-    fastapi_app.dependency_overrides[get_current_user] = lambda: SimpleNamespace(
-        id="someone-else"
-    )
-    assert (await app.client.get("/hosted-machines")).json() == {
-        "available": True,
-        "machines": [],
-        "box_elsewhere": False,
-    }
-    assert (
-        await app.client.get(f"/hosted-machines/{app.machine_id}")
-    ).status_code == 404
-    assert (await _lifecycle(app, "stop", 1)).status_code == 404
-    assert (await machine_of(app.factory, app.machine_id)).desired_state == "running"
-
-
-async def test_stop_then_start(controller_app):  # noqa: F811
-    app = controller_app
-    stopped = await _lifecycle(app, "stop", 1)
-    assert stopped.status_code == 200, stopped.text
-    machine = stopped.json()["machine"]
-    assert (
-        machine["desired_state"],
-        machine["stop_reason"],
-        machine["sleeping"],
-        machine["revision"],
-    ) == ("stopped", "owner", False, 2)
-
-    assert (await _lifecycle(app, "start", 1)).status_code == 409
-    started = await _lifecycle(app, "start", 2)
-    assert started.status_code == 200, started.text
-    machine = started.json()["machine"]
-    assert (machine["desired_state"], machine["stop_reason"], machine["revision"]) == (
-        "running",
-        None,
-        3,
-    )
-
-
-async def test_revision_leniency_only_while_idle_sleeping(controller_app):  # noqa: F811
-    app = controller_app
-    await update_machine(
-        app.factory,
-        app.machine_id,
-        desired_state="stopped",
-        stop_reason="idle",
-        state="stopped",
-        revision=5,
-    )
-    stale = await _lifecycle(app, "start", 3)
-    assert stale.status_code == 409
-    assert stale.json() == {"detail": "revision mismatch"}
-    started = await _lifecycle(app, "start", 4)
-    assert started.status_code == 200, started.text
-    assert started.json()["machine"]["revision"] == 6
-    assert (await _lifecycle(app, "stop", 5)).json() == {"detail": "revision mismatch"}
-
-
-async def test_retry_only_from_error(controller_app):  # noqa: F811
-    app = controller_app
-    assert (await _lifecycle(app, "retry", 1)).status_code == 409
-    await update_machine(
-        app.factory,
-        app.machine_id,
-        state="error",
-        error="The instance could not start.",
-        error_code="instance_failed",
-    )
-    retried = await _lifecycle(app, "retry", 1)
-    assert retried.status_code == 200, retried.text
-    machine = retried.json()["machine"]
-    assert (machine["state"], machine["error"], machine["error_code"]) == (
-        "queued",
-        None,
-        None,
-    )
-    assert machine["revision"] == 2
-
-
-async def test_retry_requeues_the_retire_of_a_machine_in_error(controller_app):  # noqa: F811
-    app = controller_app
-    await update_machine(
-        app.factory,
-        app.machine_id,
-        state="error",
-        desired_state="retained",
-        error="The instance could not stop.",
-        error_code="instance_failed",
-    )
-    for action in ("stop", "start"):
-        assert (await _lifecycle(app, action, 1)).status_code == 409
-    retried = await _lifecycle(app, "retry", 1)
-    assert retried.status_code == 200, retried.text
-    machine = retried.json()["machine"]
-    assert (
-        machine["state"],
-        machine["desired_state"],
-        machine["error"],
-        machine["revision"],
-    ) == ("queued", "retained", None, 2)
-
-
-@pytest.mark.parametrize(
-    "values",
-    [
-        {"desired_state": "retained"},
-        {"state": "retained", "desired_state": "retained"},
-        {"state": "deleting", "desired_state": "deleted"},
-        {"state": "error", "desired_state": "deleted"},
-    ],
-)
-@pytest.mark.parametrize("action", ["stop", "start", "retry"])
-async def test_a_retired_machine_refuses_lifecycle(controller_app, values, action):  # noqa: F811
-    app = controller_app
-    await update_machine(app.factory, app.machine_id, **values)
-    refused = await _lifecycle(app, action, 1)
-    assert refused.status_code == 409
-
-
-async def test_stop_then_start_before_the_stop_lands_waits_for_a_fresh_status_report(
-    controller_app,  # noqa: F811
-):
-    app = controller_app
-    controller_id, _ = await enrolled(app, agents=1)
-    await observe(app.client, app.machine_id, state="running", revision=1)
-    await report_status(app, controller_id, sessions_running=0)
-    assert (await machine_of(app.factory, app.machine_id)).state == "ready"
-
-    stopped = await _lifecycle(app, "stop", 1)
-    assert stopped.status_code == 200, stopped.text
-    started = await _lifecycle(app, "start", 2)
-    assert started.status_code == 200, started.text
-    assert (
-        started.json()["machine"]["state"],
-        started.json()["machine"]["revision"],
-    ) == ("provisioning", 3)
-
-    await report_status(app, controller_id, sessions_running=0)
-    assert (await machine_of(app.factory, app.machine_id)).state == "provisioning"
-    await observe(app.client, app.machine_id, state="running", revision=3)
-    observed = await machine_of(app.factory, app.machine_id)
-    assert (observed.state, observed.running_observed_at is not None) == (
-        "provisioning",
-        True,
-    )
-    await report_status(app, controller_id, sessions_running=0)
-    assert (await machine_of(app.factory, app.machine_id)).state == "ready"
-
-
 async def _ensure(app: ControllerApp):
     return await app.client.post("/hosted-machines/ensure")
-
-
-async def test_ensure_returns_the_owner_s_machine_and_claims_one_when_missing(
-    controller_app,  # noqa: F811
-):
-    app = controller_app
-    reused = await _ensure(app)
-    assert reused.status_code == 200, reused.text
-    assert (reused.json()["machine_id"], reused.json()["state"]) == (
-        app.machine_id,
-        "queued",
-    )
-    await update_machine(
-        app.factory, app.machine_id, state="deleted", desired_state="deleted"
-    )
-    claimed = await _ensure(app)
-    assert claimed.status_code == 200, claimed.text
-    body = claimed.json()
-    # A person keeps one machine id for life: it comes back, as a box.
-    assert (body["machine_id"], body["backend"]) == (app.machine_id, "box")
-    assert (body["state"], body["desired_state"], body["agents"]) == (
-        "queued",
-        "running",
-        [],
-    )
-    async with app.factory() as session:
-        machine = await session.get(CloudMachine, body["machine_id"])
-        assert machine is not None
-    assert (await workspace_of(app.factory, body["machine_id"])).owner_id == (
-        app.owner_id
-    )
-
-
-async def test_ensure_wakes_a_sleeping_machine_but_not_one_its_owner_stopped(
-    controller_app,  # noqa: F811
-):
-    app = controller_app
-    await update_machine(
-        app.factory,
-        app.machine_id,
-        state="stopped",
-        desired_state="stopped",
-        stop_reason="idle",
-        revision=2,
-    )
-    woken = (await _ensure(app)).json()
-    assert (woken["desired_state"], woken["stop_reason"], woken["revision"]) == (
-        "running",
-        None,
-        3,
-    )
-    await update_machine(
-        app.factory, app.machine_id, desired_state="stopped", stop_reason="owner"
-    )
-    left = (await _ensure(app)).json()
-    assert (left["desired_state"], left["stop_reason"], left["revision"]) == (
-        "stopped",
-        "owner",
-        3,
-    )
 
 
 @pytest.mark.parametrize(
@@ -487,34 +274,6 @@ async def test_the_owner_cannot_undo_an_administrator_s_stop(
         ensured.json()["stopped_by_admin"],
         ensured.json()["revision"],
     ) == ("stopped", "owner", True, 1)
-
-
-async def test_an_owner_with_a_stale_view_is_told_of_the_administrator_s_stop(
-    controller_app,  # noqa: F811
-):
-    """The administrator's stop moved the revision past the owner's view."""
-    app = controller_app
-    await update_machine(
-        app.factory,
-        app.machine_id,
-        state="stopped",
-        desired_state="stopped",
-        stop_reason="admin",
-        revision=2,
-    )
-    refused = await _lifecycle(app, "start", 1)
-    assert refused.status_code == 409
-    assert refused.json() == {"detail": MACHINE_STOPPED_BY_ADMIN}
-
-
-async def test_ensure_returns_a_machine_in_error_as_it_is(controller_app):  # noqa: F811
-    app = controller_app
-    await update_machine(
-        app.factory, app.machine_id, state="error", error="The instance failed."
-    )
-    response = await _ensure(app)
-    assert response.status_code == 200, response.text
-    assert (response.json()["state"], response.json()["revision"]) == ("error", 1)
 
 
 @pytest.mark.parametrize(
@@ -809,26 +568,6 @@ async def test_a_workspace_the_machine_does_not_serve_lists_no_machine(
         ).status_code == 404
         assert (await _lifecycle(app, "stop", 1)).status_code == 404
     assert (await machine_of(app.factory, app.machine_id)).desired_state == "running"
-
-
-async def test_stopping_a_ready_machine_reads_as_ready_until_it_stops(
-    controller_app,  # noqa: F811
-):
-    app = controller_app
-    controller_id, _ = await enrolled(app, agents=0)
-    await observe(app.client, app.machine_id, state="running", revision=1)
-    await report_status(app, controller_id, sessions_running=0)
-    stopped = await _lifecycle(app, "stop", 1)
-    assert stopped.status_code == 200, stopped.text
-    machine = stopped.json()["machine"]
-    assert (machine["state"], machine["desired_state"], machine["revision"]) == (
-        "ready",
-        "stopped",
-        2,
-    )
-    await observe(app.client, app.machine_id, state="stopping", revision=2)
-    summary = (await app.client.get(f"/hosted-machines/{app.machine_id}")).json()
-    assert summary["state"] == "stopping"
 
 
 async def test_each_workspace_sees_only_its_own_box(controller_app):  # noqa: F811

@@ -718,3 +718,4 @@ Baseline measured on `main` on 15 December 2026 (with v1 property checkers inclu
 | Phase | Area | Lines before | Lines after | Tests before | Tests after | Seconds before | Seconds after | Notes |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | W2.0 | Tooling & baseline | 503,525 | 503,525 | 24,817 | 24,817 | 3,615 | 3,615 | Done: added `--always-include`, `flaky-kill` triage table, and leaked testcontainer cleanup in `mutation_parity.py`; refreshed baseline and inventory |
+| W2.1 (slice 1) | Hosted (`test_hosted_pool_api.py`, `test_hosted_machines.py`) | 45,047 | 44,585 | 2,723 | 2,692 | 230 | ~224 | −31 tests (−462 lines); parity: 340/354 mutants killed deterministically by remaining tests + hosted machines; 6 tests kept for the 14 surviving mutants |
