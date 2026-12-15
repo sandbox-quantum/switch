@@ -10,6 +10,7 @@ import sys
 import uuid
 from collections.abc import Callable
 from datetime import UTC, datetime
+from types import SimpleNamespace
 
 import boto3
 import pytest
@@ -19,6 +20,9 @@ from pydantic import ValidationError
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from switch_core.bridges.agent.operations.callctx import CallContext, call_context
+from switch_core.bridges.agent.operations.context import init_operations_protocol
+from switch_core.bridges.agent.operations.skills import read_skill
 from switch_core.db.models import (
     Skill,
     SkillBlob,
@@ -634,6 +638,27 @@ async def test_unavailable_missing_corrupt_and_assignment_etag(
                 assert edit_exc.value.status_code == 409
                 assert isinstance(edit_exc.value.detail, dict)
                 assert edit_exc.value.detail["code"] == "skill_files_missing"
+
+            # read_skill reports missing files clearly instead of "not attached",
+            # while still serving healthy skills and reporting genuinely unattached ones.
+            init_operations_protocol(
+                SimpleNamespace(  # type: ignore[arg-type]
+                    session_factory=session_factory,
+                    config=SimpleNamespace(feature_flags={"skills": True}),
+                )
+            )
+            with call_context(
+                CallContext(agent_id=agent_id, session_key=None, session=None)
+            ):
+                ok_res = await read_skill("skill-ok")
+                assert "Works." in ok_res["content"]
+                with pytest.raises(
+                    RuntimeError,
+                    match="unavailable in storage.*switch-skill-storage verify",
+                ):
+                    await read_skill("skill-bad")
+                with pytest.raises(ValueError, match="not attached to this agent"):
+                    await read_skill("never-attached")
 
             # 3) Corrupt object (wrong hash): not delivered, NOT cached, no ETag.
             mem.objects[bad_key] = (b"X" * len(saved_bad_bytes), datetime.now(UTC))

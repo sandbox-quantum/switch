@@ -11,7 +11,10 @@ from switch_core.bridges.agent.operations.context import get_agent_id, get_proto
 from switch_core.bridges.agent.operations.registry import operation
 from switch_core.db.models import AgentDefinition, require_tenant_id
 from switch_core.db.session_scope import tenant_session
-from switch_core.db.stores.skill_blob_store import SkillBlobStorageUnavailableError
+from switch_core.db.stores.skill_blob_store import (
+    SkillBlobStorageUnavailableError,
+    consume_storage_omissions,
+)
 from switch_core.db.stores.skill_store import SKILL_MAIN_PATH, SkillStore
 from switch_core.feature_flags import skills_enabled
 from switch_core.skill_validation import (
@@ -71,16 +74,18 @@ async def read_skill(name: str, path: str | None = None) -> dict[str, Any]:
         )
         # Library skills only when the deployment has skills on; a template's
         # own skills (switch-buddy's) are read either way.
+        has_skills = skills_enabled(protocol.config.feature_flags)
+        sharing_on = await _SKILL_STORE.sharing_on(session) if has_skills else False
         try:
             bundles = (
                 (
                     await _SKILL_STORE.list_bundles_for_agents(
                         session,
                         [agent_id],
-                        sharing_on=await _SKILL_STORE.sharing_on(session),
+                        sharing_on=sharing_on,
                     )
                 ).get(agent_id, [])
-                if skills_enabled(protocol.config.feature_flags)
+                if has_skills
                 else []
             )
         except SkillBlobStorageUnavailableError as exc:
@@ -137,5 +142,15 @@ async def read_skill(name: str, path: str | None = None) -> dict[str, Any]:
                 "path": target_path,
                 "content": extra_files[target_path],
             }
+
+        if has_skills and consume_storage_omissions(session):
+            attached = await _SKILL_STORE.list_agent_skills(
+                session, agent_id, sharing_on=sharing_on
+            )
+            if any(s.slug == slug for s in attached):
+                raise RuntimeError(
+                    f"Some of skill {slug!r}'s files are unavailable in storage. "
+                    "Ask your operator to run switch-skill-storage verify."
+                )
 
     raise ValueError(f"Skill {slug!r} is not attached to this agent")
