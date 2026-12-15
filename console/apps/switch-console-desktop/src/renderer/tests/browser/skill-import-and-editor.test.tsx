@@ -453,4 +453,65 @@ describe('Console SkillImportDialog & SkillFilesEditor (interactive)', () => {
     // Unicode casefold clash triggers the Replace prompt instead of appending a duplicate.
     expect(container.textContent).toContain('Replace STRASSE.md?');
   });
+
+  function dropOnFilesZone(files: File[]) {
+    const dt = new DataTransfer();
+    for (const f of files) dt.items.add(f);
+    const zone = container.querySelector('[aria-label="Drop files to add them"]')!;
+    zone.dispatchEvent(
+      new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt })
+    );
+  }
+
+  it('adds files dropped on the empty More files zone, with the limits shown from the start', async () => {
+    const onChange = vi.fn();
+    await mount(<SkillFilesEditor rows={[]} mainContent="# Hi" onChange={onChange} />);
+    expect(container.textContent).toContain('Up to 20 files, 256 KB in total.');
+
+    await act(async () => {
+      dropOnFilesZone([new File(['# A'], 'a.md'), new File(['echo b'], 'b.sh')]);
+    });
+
+    await vi.waitFor(() => expect(onChange).toHaveBeenCalled());
+    const added = (onChange.mock.calls[0]![0] as { path: string }[]).map((r) => r.path);
+    expect(added).toEqual(['a.md', 'b.sh']);
+  });
+
+  it('asks before replacing a dropped file whose name clashes', async () => {
+    await mount(
+      <SkillFilesEditor
+        rows={rowsFromFilesMap({ 'notes.md': '# Old' })}
+        mainContent="# Hi"
+        onChange={vi.fn()}
+      />
+    );
+    await act(async () => {
+      dropOnFilesZone([new File(['# New'], 'Notes.md')]);
+    });
+
+    await vi.waitFor(() => expect(container.textContent).toContain('Replace Notes.md?'));
+  });
+
+  it('ignores a drop when More files is full', async () => {
+    const onChange = vi.fn();
+    await mount(
+      <SkillFilesEditor
+        rows={rowsFromFilesMap({ 'notes.md': '# Notes' })}
+        mainContent="# Hi"
+        limits={{ ...DEFAULT_SKILL_LIMITS, maxExtraFiles: 1 }}
+        onChange={onChange}
+      />
+    );
+    const zone = container.querySelector('[aria-label="Drop files to add them"]')!;
+    expect(zone.getAttribute('aria-disabled')).toBe('true');
+
+    // A drop that's taken starts reading the file synchronously.
+    const file = new File(['# B'], 'b.md');
+    const read = vi.spyOn(file, 'arrayBuffer');
+    await act(async () => {
+      dropOnFilesZone([file]);
+    });
+    expect(read).not.toHaveBeenCalled();
+    expect(onChange).not.toHaveBeenCalled();
+  });
 });

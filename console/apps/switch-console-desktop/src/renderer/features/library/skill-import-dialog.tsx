@@ -559,7 +559,7 @@ export function SkillImportDialog({
                 {isReimport ? `Re-import "${target.title}"` : 'Import a skill'}
               </DialogTitle>
               <DialogDescription>
-                Switch keeps a copy of the files (up to {formatSkillBytes(limits.uploadMaxBytes)}).
+                Up to {formatSkillBytes(limits.uploadMaxBytes)}.
               </DialogDescription>
             </DialogHeader>
             <div className="flex flex-col gap-4 overflow-y-auto px-6 pb-5">

@@ -687,7 +687,7 @@ export default function ImportSkillDialog({
           <DialogContent>
             <Stack spacing={2} sx={{ pt: 0.5 }}>
               <Typography variant="body2" sx={{ color: "text.secondary" }}>
-                Switch keeps a copy of the files (up to {formatSkillBytes(limits.uploadMaxBytes)}).
+                Up to {formatSkillBytes(limits.uploadMaxBytes)}.
               </Typography>
 
               <Box
