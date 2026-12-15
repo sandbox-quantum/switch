@@ -671,6 +671,21 @@ async def test_a_rate_limit_longer_than_a_send_waits_is_handed_back(
     assert raised.value.retry_after == 30.0
 
 
+async def test_a_rate_limit_on_the_look_ups_that_place_a_post_is_handed_back(
+    zulip: FakeZulip,
+) -> None:
+    ops = zulip.add_stream("ops")
+    adapter, _ = await _quiet(zulip)
+    zulip.fail("GET", "/api/v1/messages", lambda: rate_limited(30.0))
+    try:
+        with pytest.raises(PlatformThrottled) as raised:
+            await adapter.send_message(str(ops), "deployer", "hi", None)
+    finally:
+        await adapter.stop()
+    assert raised.value.retry_after == 30.0
+    assert not zulip.posted()
+
+
 @pytest.mark.parametrize(
     "answer",
     [
@@ -743,6 +758,30 @@ async def test_a_private_channel_the_bot_left_is_confirmed_gone(
         assert await adapter.confirm_gone(str(ops), _zulip("STREAM_DOES_NOT_EXIST"))
     finally:
         await adapter.stop()
+
+
+async def test_a_private_channel_the_bot_lost_unnoticed_refuses_a_post_as_gone(
+    zulip: FakeZulip,
+) -> None:
+    ops = zulip.add_stream("ops", private=True, members=(PERSON,))
+    adapter, _ = await _quiet(zulip)
+    zulip.streams[ops]["subscribers"].discard(BOT_ID)
+    zulip.fail(
+        "GET",
+        f"/api/v1/streams/{ops}",
+        lambda: error("BAD_REQUEST", "Invalid channel ID"),
+        times=2,
+    )
+    try:
+        with pytest.raises(PlatformRefused) as raised:
+            await adapter.send_message(str(ops), "deployer", "hi", None)
+        assert not raised.value.channel_reachable
+        assert ZulipAdapter.refused_as_gone(raised.value)
+        assert ZulipAdapter.classify_refusal(raised.value) == "bounded"
+        assert await adapter.confirm_gone(str(ops), raised.value)
+    finally:
+        await adapter.stop()
+    assert not zulip.posted()
 
 
 async def test_another_refusal_is_told_to_the_room_in_zulips_words(

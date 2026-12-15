@@ -47,6 +47,8 @@ WILDCARD_MENTION_REFUSED = frozenset(
 # What Zulip answers a post to a channel the bot can no longer reach, as
 # Zulip words it: an archived channel, or a private one it was taken out of.
 _NOT_AUTHORIZED_TO_SEND = "Not authorized to send to channel"
+# What Zulip answers a look-up of such a channel by its id.
+_INVALID_CHANNEL_ID = "Invalid channel ID"
 _ALREADY_PRUNED = "has already been pruned"
 
 
@@ -179,7 +181,9 @@ def channel_gone(exc: BaseException) -> bool:
     leave the bot out, so a caller asks again before acting on it."""
     found = zulip_error_in(exc)
     return found is not None and (
-        found.code == "STREAM_DOES_NOT_EXIST" or _NOT_AUTHORIZED_TO_SEND in found.msg
+        found.code == "STREAM_DOES_NOT_EXIST"
+        or _NOT_AUTHORIZED_TO_SEND in found.msg
+        or (found.code == "BAD_REQUEST" and found.msg == _INVALID_CHANNEL_ID)
     )
 
 

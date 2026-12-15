@@ -2148,28 +2148,28 @@ class ZulipAdapter(PlatformAdapter):
 
         A rate limit Zulip asks to be waited out longer than a send waits is
         `PlatformThrottled`, and a refusal Zulip would repeat `PlatformRefused`
-        with its words."""
+        with its words, whether it came with the post or with the look-ups
+        that place it."""
         body = await self._labelled(sender_name, content, room_wide_mention)
-        topic = await self._topic_for(channel_id, thread_root_id, content)
         try:
-            return await self._post_parts(channel_id, topic, body, thread_root_id)
-        except ZulipError as exc:
-            if not (room_wide_mention and exc.code in WILDCARD_MENTION_REFUSED):
-                refusal = self._refusal(exc, f"a post to {channel_id}")
-                if refusal is exc:
+            topic = await self._topic_for(channel_id, thread_root_id, content)
+            try:
+                return await self._post_parts(channel_id, topic, body, thread_root_id)
+            except ZulipError as exc:
+                if not (room_wide_mention and exc.code in WILDCARD_MENTION_REFUSED):
                     raise
-                raise refusal from exc
-            logger.warning(
-                "Zulip channel %s refused the bot's mention of everyone (%s); "
-                "posting without it, with a note saying so",
-                channel_id,
-                exc.msg,
+                logger.warning(
+                    "Zulip channel %s refused the bot's mention of everyone (%s); "
+                    "posting without it, with a note saying so",
+                    channel_id,
+                    exc.msg,
+                )
+            rest = content.removeprefix(self.channel_mention or "").lstrip()
+            unpaged = await self._labelled(
+                sender_name,
+                f"{rest}\n\n{WILDCARD_MENTION_NOTE}",
+                room_wide_mention=False,
             )
-        rest = content.removeprefix(self.channel_mention or "").lstrip()
-        unpaged = await self._labelled(
-            sender_name, f"{rest}\n\n{WILDCARD_MENTION_NOTE}", room_wide_mention=False
-        )
-        try:
             return await self._post_parts(channel_id, topic, unpaged, thread_root_id)
         except ZulipError as exc:
             refusal = self._refusal(exc, f"a post to {channel_id}")
