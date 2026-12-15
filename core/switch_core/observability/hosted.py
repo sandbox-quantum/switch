@@ -1296,6 +1296,7 @@ UPDATE_NOW_REASONS = (
     "rollback_failed",
     "stayed_busy",
     "newer_testing",
+    "move_unconfirmed",
     "none",
 )
 

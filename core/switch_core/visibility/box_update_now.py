@@ -130,10 +130,13 @@ WAIT_AT_MOST = timedelta(hours=2)
 #: How recent the operator's report must be for Core to put a box to sleep
 #: for it: one that has gone quiet would leave the box asleep, unmoved.
 OPERATOR_HEARD_WITHIN = timedelta(seconds=60)
-#: How long the box may take to be seen asleep once Core asked.
-STOP_WITHIN = timedelta(minutes=10)
-#: How long the operator may take to move it once the action is written.
-MOVE_WITHIN = timedelta(minutes=10)
+#: How long the box may take to be seen asleep once Core asked, and how long
+#: the operator may take to move it once the action is written. A message that
+#: wakes the box meanwhile is held for at most `WAKE_HOLD` (2 minutes) and then
+#: goes through, ending the update: a person's message is never delayed longer
+#: for an update. With no message waiting, the move may take up to these.
+STOP_WITHIN = timedelta(minutes=5)
+MOVE_WITHIN = timedelta(minutes=5)
 #: How long a woken box may take to start on the new image before it's
 #: moved back.
 START_WITHIN = timedelta(minutes=10)
@@ -157,7 +160,9 @@ IN_FLIGHT: tuple[State, ...] = ("restarting", "starting")
 #: and was moved back, `rollback_failed` it didn't start on the new version
 #: and couldn't be moved back, `stayed_busy` its agents were still replying
 #: `WAIT_AT_MOST` after the press, `newer_testing` a newer version came out
-#: while it waited and is still on its canaries.
+#: while it waited and is still on its canaries, `move_unconfirmed` an asleep
+#: box the operator never answered for: it wakes on whichever allowed image
+#: it was left on.
 ERRORS = frozenset(
     {
         "not_available",
@@ -167,6 +172,7 @@ ERRORS = frozenset(
         "rollback_failed",
         "stayed_busy",
         "newer_testing",
+        "move_unconfirmed",
     }
 )
 #: What the operator may name as the step an `update` action failed at.
@@ -996,6 +1002,10 @@ async def _step(
             )
             return False
         rollout = await read_rollout(session, now)
+        if rollout.target is not None and _runs(machine, rollout.target):
+            # The rollout's target went back to what the box runs: nothing to do.
+            _finish(session, request, "done", now)
+            return False
         if rollout.target is not None and rollout.target != request.target_image:
             if rollout.open:
                 # A newer version the rollout takes presses for: the same
@@ -1080,12 +1090,22 @@ async def _step(
                 request.action_at is not None and now - request.action_at > MOVE_WITHIN
             )
             if woken or held_too_long or timed_out:
-                # Its result is no longer taken: the box runs where it was.
+                # Its result is no longer taken, and the operator may have
+                # moved the box all the same: nothing is said of where it is
+                # until it is seen running there.
                 request.action_result = "failed"
                 request.action_failed_at = None
-                if not request.was_asleep or request.wake_held_at is not None:
+                if request.was_asleep and request.wake_held_at is None and not woken:
+                    _finish(session, request, "failed", now, "move_unconfirmed")
+                    return False
+                if request.phase == "back":
                     _wake(store, session, machine, now)
-                _finish(session, request, "failed", now, _failed_move(request))
+                    _finish(session, request, "failed", now, "rollback_failed")
+                    return False
+                _wake(store, session, machine, now)
+                request.state = "starting"
+                request.woken_at = now
+                request.updated_at = now
             return False
         if request.action_result == "failed":
             if not request.was_asleep or request.wake_held_at is not None:
@@ -1121,6 +1141,17 @@ async def _step(
             _finish(session, request, "done", now)
         else:
             _finish(session, request, "failed", now, "start_failed")
+        return False
+    if (
+        request.phase == "forward"
+        and request.action_result == "failed"
+        and request.previous_image is not None
+        and _runs(machine, request.previous_image)
+        and reported_since
+        and machine.state == "ready"
+    ):
+        # Its move unanswered, and seen running where it was: nothing changed.
+        _finish(session, request, "failed", now, "update_failed")
         return False
     late = request.woken_at is not None and now - request.woken_at > START_WITHIN
     if request.phase == "back" and (machine.state == "error" or late):

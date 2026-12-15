@@ -916,11 +916,20 @@ async def test_a_wake_held_past_its_limit_goes_through_and_the_update_fails(
         )
         await session.commit()
     await _sweep(app, datetime.now(UTC) + timedelta(minutes=3))
-    request = await _request(app)
-    assert (request.state, request.error) == ("failed", "update_failed")
+    # The message goes through; where the box is is said once it's seen.
+    assert (await _request(app)).state == "starting"
     assert (await _machine(app)).desired_state == "running"
     claimed = await _claim(app)
     assert claimed.status_code == 204  # its action is no longer handed out
+    await _box(
+        app,
+        image=OLD,
+        state="ready",
+        reported_at=datetime.now(UTC) + timedelta(minutes=4),
+    )
+    await _sweep(app, datetime.now(UTC) + timedelta(minutes=4))
+    request = await _request(app)
+    assert (request.state, request.error) == ("failed", "update_failed")
 
 
 # ── failure ─────────────────────────────────────────────────────────────────
@@ -986,14 +995,54 @@ async def test_a_box_that_never_falls_asleep_is_woken_and_failed(app) -> None:  
     assert (await _machine(app)).desired_state == "running"
 
 
-async def test_an_operator_that_never_answers_fails_the_update(app) -> None:  # type: ignore[no-untyped-def]
+async def test_an_operator_that_never_answers_is_seen_where_the_box_runs(app) -> None:  # type: ignore[no-untyped-def]
+    """An unanswered move may have happened all the same: the box is woken
+    and the update says only what it then runs."""
     await _press(app)
     await _sweep(app)
     await _to_action(app)
-    await _sweep(app, datetime.now(UTC) + timedelta(minutes=11))
+    later = datetime.now(UTC) + timedelta(minutes=6)
+    await _sweep(app, later)
+    assert (await _request(app)).state == "starting"
+    assert (await _machine(app)).desired_state == "running"
+    await _box(app, image=OLD, state="ready", reported_at=later + timedelta(seconds=1))
+    await _sweep(app, later + timedelta(seconds=2))
     request = await _request(app)
     assert (request.state, request.error) == ("failed", "update_failed")
-    assert (await _machine(app)).desired_state == "running"
+
+
+async def test_a_move_answered_too_late_but_made_is_done(app) -> None:  # type: ignore[no-untyped-def]
+    await _press(app)
+    await _sweep(app)
+    await _to_action(app)
+    later = datetime.now(UTC) + timedelta(minutes=6)
+    await _sweep(app, later)
+    await _box(app, image=NEW, state="ready", reported_at=later + timedelta(seconds=1))
+    await _sweep(app, later + timedelta(seconds=2))
+    assert (await _request(app)).state == "done"
+
+
+async def test_an_asleep_box_whose_move_goes_unanswered_claims_no_version(app) -> None:  # type: ignore[no-untyped-def]
+    await _box(app, desired_state="stopped", stop_reason="idle", state="stopped")
+    await _press(app)
+    await _sweep(app)
+    await _sweep(app)
+    await _sweep(app, datetime.now(UTC) + timedelta(minutes=6))
+    request = await _request(app)
+    assert (request.state, request.error) == ("failed", "move_unconfirmed")
+    assert (await _machine(app)).desired_state == "stopped"  # never woken for it
+
+
+async def test_a_target_that_goes_back_to_what_the_box_runs_finishes_it(app) -> None:  # type: ignore[no-untyped-def]
+    await _turn(app)
+    await _press(app, "when_idle", True)
+    async with app.factory() as session:
+        report = await box_update_now.operator(session)
+        assert report is not None
+        report.rollout = {**(report.rollout or {}), "image": "b" * 12}
+        await session.commit()
+    await _sweep(app)
+    assert (await _request(app)).state == "done"
 
 
 # ── the operator's side ─────────────────────────────────────────────────────

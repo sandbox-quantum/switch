@@ -1357,7 +1357,7 @@ HOSTED_UPDATE_NOW = _spec(
     "`target_changed`, `in_progress`, `limit`, `daily_limit` and `busy`, then "
     "`done` or `failed`; a `failed` one by `reason` (`not_available`, `stopped`, "
     "`update_failed`, `start_failed`, `rollback_failed`, `stayed_busy`, "
-    "`newer_testing`), any other `none`. Never which box or who.",
+    "`newer_testing`, `move_unconfirmed`), any other `none`. Never which box or who.",
     "result",
     "reason",
 )
