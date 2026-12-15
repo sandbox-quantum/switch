@@ -760,6 +760,7 @@ async def auth_config(
         password_login_enabled=config.gateway_password_login_enabled,
         signup_enabled=config.gateway_signup_joins_tenant_zero,
         web_signup_enabled=config.gateway_signup_open and config.hosted_agents_enabled,
+        account_deletion_enabled=config.gateway_allow_account_deletion,
         test_account_reset_enabled=config.gateway_allow_test_account_reset,
         oidc_enabled=config.gateway_sso_enabled,
         oidc_provider_label=config.gateway_oidc_provider_label,
@@ -994,6 +995,10 @@ async def check_my_account_deletion(
     with instead (404 where resets are off). The reset tears down the
     account's cloud machine and disconnects the messaging apps of the
     workspaces it purges, so neither stops it, as both stop a deletion."""
+    if mode == "delete" and not config.gateway_allow_account_deletion:
+        raise HTTPException(
+            status_code=404, detail="Account deletion is not enabled on this server."
+        )
     if mode == "reset" and not config.gateway_allow_test_account_reset:
         raise HTTPException(
             status_code=404, detail="Test-account reset is not enabled on this server."
@@ -1104,6 +1109,10 @@ async def delete_my_account(
     after the response, once the deletion has committed and nothing here
     holds a connection.
     """
+    if not config.gateway_allow_account_deletion:
+        raise HTTPException(
+            status_code=404, detail="Account deletion is not enabled on this server."
+        )
     user = await _confirmed_user(session, user_store, caller, req)
     deletion = _account_deletion(
         request,

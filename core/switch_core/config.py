@@ -729,6 +729,13 @@ class SwitchConfig(BaseSettings):
     # `one_organization_one_workspace`.
     gateway_one_organization_one_workspace: bool | None = None
 
+    # Self-service account deletion (`DELETE /auth/me` and `GET /auth/me/deletion`
+    # with `mode=delete`). Off by default while Switch Rooms and Switch Trust
+    # share one WorkOS environment: deleting an account with its organizations
+    # can remove the shared WorkOS organization and user without notifying
+    # Switch Trust. Re-enable once cross-product deletion is coordinated.
+    gateway_allow_account_deletion: bool = False
+
     # Test and canary servers only. Lets a person wipe their own account
     # through `POST /auth/me/reset-test-account`: the messaging apps, rooms,
     # agents, machines, workspaces and organization they alone are in, and
