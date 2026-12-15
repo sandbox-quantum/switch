@@ -28,6 +28,7 @@ from switch_core.skill_storage import (
     set_skill_blob_store,
 )
 from switch_core.tenant_context import tenant_scope
+from tests.switch_core.gateway.test_skills_sharing_races import _waiting_for_a_lock
 
 # ── Test 2: Consistency & concurrency ────────────────────────────────────────
 
@@ -197,27 +198,44 @@ async def test_shutdown_drain_timeout_leaves_queued_object_as_orphan(
         await release_delete.wait()
 
     mem = InMemoryObjectClient(on_delete=_slow_delete)
+    # Concurrency 1: 1st delete is in-flight, 2nd stays queued when drain times out.
     store = DefaultSkillBlobStore(
         write_mode="s3",
         object_client=mem,
         key_prefix="t2",
         session_factory=session_factory,
+        delete_concurrency=1,
     )
 
     async with session_factory() as session:
-        digest, _ = await store.put_blob(session, b"stuck-at-shutdown")
+        d1, _ = await store.put_blob(session, b"in-flight-at-shutdown")
+        d2, _ = await store.put_blob(session, b"queued-at-shutdown")
         await session.commit()
-    key = build_skill_object_key("t2", require_tenant_id(), digest)
+    key1 = build_skill_object_key("t2", require_tenant_id(), d1)
+    key2 = build_skill_object_key("t2", require_tenant_id(), d2)
 
     async with session_factory() as session:
-        await store.delete_unreferenced_blobs(session, [digest])
+        await store.delete_unreferenced_blobs(session, [d1])
+        await session.commit()
+    await asyncio.wait_for(delete_started.wait(), timeout=2.0)
+
+    # Enqueue a second delete while the first is still in flight.
+    async with session_factory() as session:
+        await store.delete_unreferenced_blobs(session, [d2])
         await session.commit()
 
-    await asyncio.wait_for(delete_started.wait(), timeout=2.0)
-    # Drain times out while the delete is stuck; worker is cancelled, object remains.
-    await store.drain_deletes(timeout=0.05)
+    # Drain times out: drops only the queued item (key2) and NEVER cancels the
+    # in-flight delete (key1).
+    dropped = await store.drain_deletes(timeout=0.05)
+    assert dropped == 1
+    assert store.dropped_deletes == 1
+    assert len(store._in_flight_deletes) == 1
+
+    # Releasing the in-flight delete lets it finish cleanly while key2 remains an orphan.
     release_delete.set()
-    assert key in mem.objects
+    await asyncio.gather(*list(store._in_flight_deletes))
+    assert key1 not in mem.objects
+    assert key2 in mem.objects
 
 
 async def test_put_blobs_retry_branch_when_deleter_commits_between_insert_and_lock(
@@ -309,8 +327,7 @@ async def test_put_blobs_insert_waits_for_uncommitted_delete_then_succeeds(
             writer_done.set()
 
         writer_task = asyncio.create_task(_writer())
-        await asyncio.sleep(0)
-        await asyncio.sleep(0)
+        await _waiting_for_a_lock(session_factory, sessions=1)
         assert not writer_done.is_set()
 
         await deleter.commit()
@@ -367,9 +384,8 @@ async def test_placeholder_lock_serializes_delete_worker_against_reupload(
         reupload_done.set()
 
     reupload_task = asyncio.create_task(_reupload())
-    # Give the event loop a moment to dispatch the writer's INSERT (which must block on placeholder).
-    await asyncio.sleep(0)
-    await asyncio.sleep(0)
+    # Wait until Postgres confirms the re-upload session is blocked on our placeholder lock.
+    await _waiting_for_a_lock(session_factory, sessions=1)
     assert not reupload_done.is_set()
 
     # Let the delete finish and roll back its placeholder.

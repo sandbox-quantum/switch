@@ -16,11 +16,16 @@
   is deleted only where no account here signs in as it any more and no
   other product in the environment uses it. Without the key, nothing at
   WorkOS changes and the outcome lists what is left there.
+- **Skill storage (S3)** (`skill_storage.py`), when optional S3 skill blob
+  storage is configured. Once the purged workspaces' rows have been deleted
+  and committed, lists and deletes `<prefix>/<tenant_id>/` for every
+  workspace the purge covers (including workspaces already deleted by earlier
+  runs, recovered from `ORGANIZATION_PURGE_STARTED`).
 
-Both run on every run of the purge, the resumed ones included, from what
+All three run on every run of the purge, the resumed ones included, from what
 the plan and the records of earlier runs name: a deletion already done
-answers 404, which counts as done. Each run records what it did in the
-server's audit log.
+answers 404 (or empty listing), which counts as done. Each run records what
+it did in the server's audit log.
 """
 
 from __future__ import annotations
@@ -366,6 +371,14 @@ class PurgeElsewhere:
                 "organization_kept": workos.organization_kept,
                 "failures": len(workos.failures),
             }
+        skill_storage_details = {
+            "configured": outcome.skill_storage.configured,
+            "deleted_by_workspace": outcome.skill_storage.deleted_by_workspace,
+            "failed": [
+                {"workspace_id": ws_id, "error": err}
+                for ws_id, err in outcome.skill_storage.failed
+            ],
+        }
         async with self.session_factory() as session:
             await record_server_audit_event(
                 session,
@@ -376,6 +389,7 @@ class PurgeElsewhere:
                 details={
                     "workos_organization_id": plan.workos_organization_id,
                     **workos_details,
+                    "skill_storage": skill_storage_details,
                     "request": request,
                 },
             )

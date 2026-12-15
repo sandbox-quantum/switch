@@ -27,6 +27,13 @@ from sqlalchemy.orm import Session, SessionTransaction
 
 from switch_core.db.models import SkillBlob, SkillFile, require_tenant_id
 from switch_core.db.session_scope import tenant_session
+from switch_core.observability import metrics
+from switch_core.observability.catalogue import (
+    SKILL_STORAGE_CACHE_HITS,
+    SKILL_STORAGE_DELETE_FAILURES,
+    SKILL_STORAGE_DROPPED_DELETES,
+    SKILL_STORAGE_S3_ERRORS,
+)
 from switch_core.skill_object_client import (
     ObjectClient,
     ObjectCorruptError,
@@ -211,6 +218,7 @@ class DefaultSkillBlobStore:
         )
         self._delete_concurrency = max(1, delete_concurrency)
         self._delete_worker_task: asyncio.Task[None] | None = None
+        self._in_flight_deletes: set[asyncio.Task[None]] = set()
         self.dropped_deletes: int = 0
         self.delete_failures: int = 0
         self.corrupt_or_missing_omissions: int = 0
@@ -223,6 +231,7 @@ class DefaultSkillBlobStore:
                 self._delete_queue.put_nowait(note)
             except asyncio.QueueFull:
                 self.dropped_deletes += 1
+                metrics().increment(SKILL_STORAGE_DROPPED_DELETES, {})
                 logger.warning(
                     "Skill blob S3 delete queue full; dropping delete for tenant=%s sha256=%s "
                     "(orphan will be removed by sweep)",
@@ -244,27 +253,24 @@ class DefaultSkillBlobStore:
 
     async def _delete_worker_loop(self) -> None:
         sem = asyncio.Semaphore(self._delete_concurrency)
-        in_flight: set[asyncio.Task[None]] = set()
 
         async def _run_one(tenant_id: str, digest: str) -> None:
             try:
-                async with sem:
-                    await self._delete_s3_object_with_placeholder(tenant_id, digest)
+                await self._delete_s3_object_with_placeholder(tenant_id, digest)
             finally:
+                sem.release()
                 self._delete_queue.task_done()
 
-        try:
-            while True:
+        while True:
+            await sem.acquire()
+            try:
                 tenant_id, digest = await self._delete_queue.get()
-                task = asyncio.create_task(_run_one(tenant_id, digest))
-                in_flight.add(task)
-                task.add_done_callback(in_flight.discard)
-        except asyncio.CancelledError:
-            for task in list(in_flight):
-                task.cancel()
-            if in_flight:
-                await asyncio.gather(*in_flight, return_exceptions=True)
-            raise
+            except BaseException:
+                sem.release()
+                raise
+            task = asyncio.create_task(_run_one(tenant_id, digest))
+            self._in_flight_deletes.add(task)
+            task.add_done_callback(self._in_flight_deletes.discard)
 
     async def _delete_s3_object_with_placeholder(
         self, tenant_id: str, digest: str
@@ -288,9 +294,21 @@ class DefaultSkillBlobStore:
         try:
             async with tenant_session(self._session_factory, tenant_id) as del_session:
                 try:
-                    inserted = (
-                        await del_session.execute(insert_placeholder)
-                    ).scalar_one_or_none()
+                    try:
+                        inserted = (
+                            await del_session.execute(insert_placeholder)
+                        ).scalar_one_or_none()
+                    except IntegrityError as exc:
+                        # Workspace was deleted before this queued note ran; its
+                        # objects are removed by workspace/org deletion or sweep.
+                        if "tenant_id" in str(exc) or "tenants" in str(exc):
+                            logger.debug(
+                                "Dropping queued S3 delete for deleted workspace %s (%s)",
+                                tenant_id,
+                                digest,
+                            )
+                            return
+                        raise
                     if inserted is None:
                         # A concurrent writer re-added this blob; leave the object intact.
                         return
@@ -301,6 +319,9 @@ class DefaultSkillBlobStore:
                     failed = await self._object_client.delete_many([key], deadline=None)
                     if failed:
                         self.delete_failures += len(failed)
+                        metrics().increment(
+                            SKILL_STORAGE_DELETE_FAILURES, {}, float(len(failed))
+                        )
                         logger.error(
                             "Failed to delete S3 skill object %s (left for sweep)",
                             key,
@@ -310,6 +331,7 @@ class DefaultSkillBlobStore:
                     await del_session.rollback()
         except Exception as exc:
             self.delete_failures += 1
+            metrics().increment(SKILL_STORAGE_DELETE_FAILURES, {})
             logger.error(
                 "Error deleting S3 skill object for tenant=%s sha256=%s (left for sweep): %s",
                 tenant_id,
@@ -320,26 +342,53 @@ class DefaultSkillBlobStore:
     async def drain_deletes(self, timeout: float | None = 5.0) -> int:
         """Wait for queued and in-flight S3 object deletes to finish, up to ``timeout`` seconds.
 
-        Returns the number of queued deletes dropped if the timeout elapsed.
+        On timeout, drops only items still waiting in the queue and never cancels
+        a delete already in flight (cancelling would roll back its placeholder lock
+        while S3 DELETE is still being sent). Returns the number of queued deletes dropped.
         """
         dropped = 0
         if not self._delete_queue.empty():
             self._ensure_delete_worker()
-        if self._delete_worker_task is not None or not self._delete_queue.empty():
+        if (
+            self._delete_worker_task is not None
+            or self._in_flight_deletes
+            or not self._delete_queue.empty()
+        ):
             try:
                 if timeout is not None:
                     await asyncio.wait_for(self._delete_queue.join(), timeout=timeout)
                 else:
                     await self._delete_queue.join()
             except TimeoutError:
-                dropped = self._delete_queue.qsize()
-                self.dropped_deletes += dropped
+                # Stop pulling new items from the queue, then drop only what is still queued.
+                if (
+                    self._delete_worker_task is not None
+                    and not self._delete_worker_task.done()
+                ):
+                    self._delete_worker_task.cancel()
+                    with suppress(asyncio.CancelledError):
+                        await self._delete_worker_task
+                    self._delete_worker_task = None
+                while not self._delete_queue.empty():
+                    try:
+                        self._delete_queue.get_nowait()
+                        self._delete_queue.task_done()
+                        dropped += 1
+                    except asyncio.QueueEmpty:
+                        break
+                if dropped:
+                    self.dropped_deletes += dropped
+                    metrics().increment(
+                        SKILL_STORAGE_DROPPED_DELETES, {}, float(dropped)
+                    )
                 logger.warning(
                     "Skill blob S3 delete queue did not drain within %.1fs; "
-                    "dropping %d pending delete(s) (left for sweep)",
+                    "dropped %d queued delete(s), leaving %d in-flight delete(s) to finish",
                     timeout or 0.0,
                     dropped,
+                    len(self._in_flight_deletes),
                 )
+                return dropped
         if self._delete_worker_task is not None and not self._delete_worker_task.done():
             self._delete_worker_task.cancel()
             with suppress(asyncio.CancelledError):
@@ -452,6 +501,7 @@ class DefaultSkillBlobStore:
                     *(_put_one(digest, raw) for digest, raw in newly_inserted_s3)
                 )
             except ObjectStorageError as exc:
+                metrics().increment(SKILL_STORAGE_S3_ERRORS, {"operation": "put"})
                 raise SkillBlobStorageUnavailableError(str(exc)) from exc
 
         return results
@@ -541,6 +591,7 @@ class DefaultSkillBlobStore:
                     )
                 cached = self._cache.get(tenant_id, digest)
                 if cached is not None:
+                    metrics().increment(SKILL_STORAGE_CACHE_HITS, {})
                     out[digest] = cached
                 else:
                     s3_misses.append((digest, int(size_bytes)))
@@ -574,9 +625,15 @@ class DefaultSkillBlobStore:
                             exc,
                         )
                         self.corrupt_or_missing_omissions += 1
+                        metrics().increment(
+                            SKILL_STORAGE_S3_ERRORS, {"operation": "get"}
+                        )
                         _record_storage_omission(session)
                         return digest, None
                     except ObjectStorageUnavailableError as exc:
+                        metrics().increment(
+                            SKILL_STORAGE_S3_ERRORS, {"operation": "get"}
+                        )
                         raise SkillBlobStorageUnavailableError(str(exc)) from exc
 
                 if len(raw) != expected_size:
@@ -589,6 +646,7 @@ class DefaultSkillBlobStore:
                         len(raw),
                     )
                     self.corrupt_or_missing_omissions += 1
+                    metrics().increment(SKILL_STORAGE_S3_ERRORS, {"operation": "get"})
                     _record_storage_omission(session)
                     return digest, None
 
@@ -601,6 +659,7 @@ class DefaultSkillBlobStore:
                         actual_digest,
                     )
                     self.corrupt_or_missing_omissions += 1
+                    metrics().increment(SKILL_STORAGE_S3_ERRORS, {"operation": "get"})
                     _record_storage_omission(session)
                     return digest, None
 

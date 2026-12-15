@@ -6,14 +6,18 @@ import base64
 import json
 import uuid
 import zipfile
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.accounts.organization_export import OrganizationExport
-from switch_core.db.models import Organization, SkillBlob, Tenant
+from switch_core.db.audit import ServerAuditAction
+from switch_core.db.models import Organization, ServerAuditEvent, SkillBlob, Tenant
 from switch_core.db.stores.skill_blob_store import DefaultSkillBlobStore
+from switch_core.purge_organization import _print_receipt
 from switch_core.skill_object_client import (
     InMemoryObjectClient,
     ObjectStorageUnavailableError,
@@ -52,6 +56,7 @@ async def _seed_org_with_workspace(
 async def test_organization_export_includes_s3_skill_blobs_and_handles_missing_and_unavailable(
     session_factory: async_sessionmaker[AsyncSession],
     tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     fail_gets = False
 
@@ -71,12 +76,14 @@ async def test_organization_export_includes_s3_skill_blobs_and_handles_missing_a
         org_id, ws_id = await _seed_org_with_workspace(session_factory)
         s3_bytes = b"# S3 Skill\nStored in object storage.\n"
         missing_bytes = b"# Missing Skill\nDeleted after snapshot.\n"
+        corrupt_bytes = b"# Corrupt Skill\nTampered in storage.\n"
         db_bytes = b"# DB Skill\nStored inline.\n"
 
         with tenant_scope(ws_id):
             async with session_factory() as session:
                 d_s3, _ = await store.put_blob(session, s3_bytes)
                 d_missing, _ = await store.put_blob(session, missing_bytes)
+                d_corrupt, _ = await store.put_blob(session, corrupt_bytes)
                 # Also seed one db-backed row to verify mixed-mode export preserves base64 data.
                 d_db = "d" * 64
                 session.add(
@@ -90,9 +97,11 @@ async def test_organization_export_includes_s3_skill_blobs_and_handles_missing_a
                 )
                 await session.commit()
 
-        # Remove one object from S3 to simulate deletion after snapshot began.
+        # Remove one object from S3 and tamper with another.
         missing_key = build_skill_object_key("export-prefix", ws_id, d_missing)
         mem.objects.pop(missing_key)
+        corrupt_key = build_skill_object_key("export-prefix", ws_id, d_corrupt)
+        mem.objects[corrupt_key] = (b"X" * len(corrupt_bytes), datetime.now(UTC))
 
         exporter = OrganizationExport(
             session_factory=session_factory, engine=session_factory.kw["bind"]
@@ -107,10 +116,33 @@ async def test_organization_export_includes_s3_skill_blobs_and_handles_missing_a
         assert receipt.skill_blob_files == 1
         assert receipt.skill_blob_bytes == len(s3_bytes)
         assert receipt.missing_skill_blobs == 1
+        assert receipt.corrupt_skill_blobs == 1
+
+        _print_receipt(receipt)
+        printed = capsys.readouterr().out
+        assert "Skill blobs (S3): 1 file(s)" in printed
+        assert "missing: 1, corrupt: 1" in printed
+        assert "WARNING: this export is incomplete" in printed
+
+        async with session_factory() as session:
+            audit_event = (
+                await session.scalars(
+                    select(ServerAuditEvent).where(
+                        ServerAuditEvent.action
+                        == ServerAuditAction.ORGANIZATION_EXPORTED,
+                        ServerAuditEvent.target_id == org_id,
+                    )
+                )
+            ).one()
+            assert audit_event.details is not None
+            assert audit_event.details["skill_blob_files"] == 1
+            assert audit_event.details["missing_skill_blobs"] == 1
+            assert audit_event.details["corrupt_skill_blobs"] == 1
 
         with zipfile.ZipFile(archive_path, "r") as zf:
             expected_entry = f"skill_blobs/{ws_id}/{d_s3}"
             assert zf.read(expected_entry) == s3_bytes
+            assert f"skill_blobs/{ws_id}/{d_corrupt}" not in zf.namelist()
 
             rows = [
                 json.loads(line)
@@ -121,6 +153,8 @@ async def test_organization_export_includes_s3_skill_blobs_and_handles_missing_a
             assert by_sha[d_s3]["file"] == expected_entry
             assert by_sha[d_missing]["file"] is None
             assert by_sha[d_missing]["storage_missing"] is True
+            assert by_sha[d_corrupt]["file"] is None
+            assert by_sha[d_corrupt]["storage_corrupt"] is True
             assert base64.b64decode(by_sha[d_db]["data"]) == db_bytes
             assert "file" not in by_sha[d_db]
 

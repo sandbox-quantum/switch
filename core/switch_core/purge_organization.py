@@ -521,6 +521,23 @@ def _print_receipt(receipt: ExportReceipt) -> None:
         f"\nAttachments: {receipt.attachments} file(s), "
         f"{receipt.attachment_bytes} bytes."
     )
+    if (
+        receipt.skill_blob_files
+        or receipt.missing_skill_blobs
+        or receipt.corrupt_skill_blobs
+    ):
+        print(
+            f"Skill blobs (S3): {receipt.skill_blob_files} file(s), "
+            f"{receipt.skill_blob_bytes} bytes "
+            f"(missing: {receipt.missing_skill_blobs}, "
+            f"corrupt: {receipt.corrupt_skill_blobs})."
+        )
+        if receipt.missing_skill_blobs or receipt.corrupt_skill_blobs:
+            print(
+                "  WARNING: this export is incomplete — one or more S3 skill "
+                "blobs were missing or corrupt in storage. Inspect "
+                "tables/skill_blobs.jsonl before purging."
+            )
     print(
         "\nThe manifest lists what was left out and why, and what Switch does "
         "not hold (Switch Trust, WorkOS, hosted machine disks, messaging "
