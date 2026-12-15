@@ -32,9 +32,9 @@ BOX_SELECTOR = "app=switch-box"
 PAGE = 250
 #: How long one page may take, where the client takes a timeout (the scaler's calls are otherwise capped at 5 s).
 PAGE_TIMEOUT_S = 30.0
-#: The most pages one LIST follows: 100,000 boxes, far past any ceiling, so a server that never stops paging
-#: can't hold a pass for ever.
-MAX_PAGES = 200
+#: The most pages one LIST follows: 400 pages of 250 is 100,000 boxes, twice the highest box ceiling (50,000), so a
+#: server that never stops paging can't hold a pass for ever. More than that falls back to reading box by box.
+MAX_PAGES = 400
 #: How long after a refused LIST (no `list` grant yet) it is asked again.
 RETRY_REFUSED_S = 600.0
 
@@ -42,7 +42,7 @@ LIST_PATH = f"/apis/apps/v1/statefulsets?labelSelector={quote(BOX_SELECTOR)}&lim
 
 
 class BoxLister:
-    """Reads every box's StatefulSet in one paged LIST (`list`), or says it can't (`None`)."""
+    """Reads every box's StatefulSet in one paged LIST (`read`), or says it can't (`None`)."""
 
     def __init__(
         self,
@@ -55,7 +55,7 @@ class BoxLister:
         self._timeout = {} if timeout is None else {"timeout": timeout}
         self._refused_at: float | None = None
 
-    def list(self) -> dict[str, dict[str, Any]] | None:
+    def read(self) -> dict[str, dict[str, Any]] | None:
         """Every box namespace's `box` StatefulSet, by namespace; None when it can't be read in one LIST (not
         granted yet, or a failure), for the caller to read box by box this pass. Objects that aren't a box's (another
         name, or a namespace that isn't a box's) are left out."""

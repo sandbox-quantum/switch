@@ -72,7 +72,7 @@ class BoxImageKubeApi:
     def statefulsets(self) -> dict[str, dict[str, Any]] | None:
         """Every box's StatefulSet by namespace, in one LIST; None while the cluster doesn't grant it (or the LIST
         failed), and the update pass reads box by box."""
-        return self._lister.list()
+        return self._lister.read()
 
     def statefulset(self, namespace: str) -> dict[str, Any] | None:
         """The box's StatefulSet, or None when there's none."""

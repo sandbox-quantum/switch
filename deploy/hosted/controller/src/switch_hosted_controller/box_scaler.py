@@ -716,6 +716,7 @@ def reconcile_once(
                     and action is None
                     and replicas >= 1
                     and codes.stuck(machine_id, namespace, now() - since)
+                    and _still_starting(kube, namespace)
                 ):
                     # Never registered and its code went dead: a fresh one is in its
                     # Secret now, and a box reads it only at boot, so start it again.
@@ -853,6 +854,15 @@ def _listed(kube: Any, namespace: str) -> bool:
     return bool(from_listing is not None and from_listing(namespace))
 
 
+def _still_starting(kube: Any, namespace: str) -> bool:
+    """Before restarting a box stuck with a dead code: read from the round's LIST, it's read again by name, and
+    restarted only if it's still up and still not ready. Read by name already, it's as read."""
+    if not _listed(kube, namespace):
+        return True
+    replicas, ready = kube.scale_now(namespace)
+    return replicas >= 1 and ready < 1
+
+
 @contextmanager
 def full_round(kube: Any) -> Iterator[None]:
     """A full round's reads of every box: one LIST at the start where the client can (`begin_round`), dropped at
@@ -914,7 +924,7 @@ class KubeApi:
         lister = getattr(self, "_lister", None)
         if lister is None:
             lister = self._lister = BoxLister(self._call, timeout=PAGE_TIMEOUT_S)
-        self._listed: dict[str, dict] | None = lister.list()
+        self._listed: dict[str, dict] | None = lister.read()
 
     def end_round(self) -> None:
         """The round is over: `scale` reads each box again (the fast passes look at a few boxes, freshly)."""
