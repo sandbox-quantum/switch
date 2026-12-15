@@ -224,6 +224,11 @@ class _Box:
         return self.pod is not None and self.pod["ready"] and not self.pod["deleting"]
 
 
+class BoxMapNotReady(Exception):
+    """The box map can't be read this pass (never read yet, or its last good read too old): the drain takes no step
+    until it can, since boxes missing from it would look like no boxes to move."""
+
+
 @dataclass
 class DrainWorker:
     kube: Kube
@@ -255,6 +260,11 @@ class DrainWorker:
                 "no longer listed by Core"
             )  # finished, expired, or hidden (node left or uid changed)
         if chosen is None:
+            return
+        try:
+            # Read before any step, claim included: an empty or stale map would move nothing and call it done.
+            self._pass_boxes: Mapping[str, str] = self.boxes()
+        except BoxMapNotReady:
             return
         if self._drain is None:
             self._drain = _Drain(
@@ -627,7 +637,7 @@ class DrainWorker:
         """Every box in the operator's own map, with its pod (read by name) and whether Core wants it running."""
         wanted = self._wanted()
         out = []
-        for machine_id, namespace in sorted(self.boxes().items()):
+        for machine_id, namespace in sorted(self._pass_boxes.items()):
             if not NAMESPACE_RE.fullmatch(namespace):
                 continue
             out.append(

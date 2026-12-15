@@ -1193,3 +1193,61 @@ def test_another_node_is_drained_as_usual_with_own_node_set():
 def test_a_drain_placeholder_holds_room_on_agent_nodes_only():
     with pytest.raises(ValueError):
         da.placeholder_body("drain-room-x", "pause@sha256:" + "a" * 64, "other-pool", "eu-west-3a")
+
+
+# ---------------------------------------------------------------- a box map not read
+
+
+def test_a_restarted_drain_whose_first_read_fails_takes_no_step(tmp_path, caplog):
+    """A drain pod just restarted whose first read of the box map fails: before, it started from an empty map, and
+    claimed, cordoned and finished "moving" with total 0, every box left on the node. Now: no step at all, one
+    alert, and the drain runs once the map reads."""
+    from switch_hosted_controller import drain_main as dm
+
+    clock, cluster, core, _, boxes = setup()
+    readable = {"now": False}
+
+    def load(_path):  # type: ignore[no-untyped-def]
+        if not readable["now"]:
+            raise OSError("not mounted yet")
+        return dict(boxes)
+
+    worker = da.DrainWorker(
+        KubeView(cluster), core, dm.BoxMap(tmp_path, load=load), IMAGE,
+        limits=Limits(target=1, ceiling=3), clock=clock,
+    )  # fmt: skip
+    core.add()
+    with caplog.at_level("ERROR"):
+        run_until(worker, core, cluster)
+    assert core.codes() == [] and cluster.writes == []
+    assert all(p["node"] == N1 for p in cluster.pods.values())
+    assert caplog.text.count("Drain ALERT: the box map can't be read") == 1
+    readable["now"] = True
+    run_until(worker, core, cluster)
+    assert core.finished() and all(p["node"] == N2 for p in cluster.pods.values())
+
+
+def test_a_node_with_only_spare_boxes_drains_with_an_empty_box_map(tmp_path):
+    """A brand-new environment has spare boxes but none claimed, so `box-map` reads empty (spares are in
+    `pool-map`). The drain never moves a spare box, on main or here, so an empty map is no reason to hold: it
+    claims, cordons and is done with nothing to move, and the node can be removed (its spares go with it; the pool
+    makes more). The spare's pod is never touched."""
+    from switch_hosted_controller import drain_main as dm
+
+    clock, cluster, core, _, _ = setup(boxes_on_n1=0)
+    spare = "agents-box-k1-00000000000000aa"
+    cluster.add_pod(spare, N1)
+    worker = da.DrainWorker(
+        KubeView(cluster),
+        core,
+        dm.BoxMap(tmp_path),
+        IMAGE,
+        limits=Limits(target=1, ceiling=3),
+        clock=clock,
+    )
+    core.add()
+    run_until(worker, core, cluster)
+    assert core.finished()
+    assert [s[3] for s in core.steps if s[1] == "moving"][-1] == {"moved": 0, "total": 0}
+    assert not any(w[0] == "evict" for w in cluster.writes)
+    assert cluster.pods[spare]["node"] == N1

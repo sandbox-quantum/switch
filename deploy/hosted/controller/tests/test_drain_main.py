@@ -104,8 +104,16 @@ def test_the_cluster_client_uses_the_pods_own_token_and_core_the_bearer_file(env
     assert read == [str(dm.SA_DIR / "token")]  # `switch-drain`'s projected token, nothing else
 
 
-def test_a_box_map_that_fails_to_read_keeps_the_last_good_one(tmp_path):
-    answers = [{"m": "agents-user-a"}, OSError("gone")]
+def test_a_box_map_kept_through_a_failed_read_only_while_fresh(tmp_path, caplog):
+    from switch_hosted_controller.drain_actions import BoxMapNotReady
+
+    now = {"t": 0.0}
+    answers: list = [
+        {"m": "agents-user-a"},
+        OSError("gone"),
+        OSError("gone"),
+        {"m": "agents-user-a"},
+    ]
 
     def load(_path):
         answer = answers.pop(0)
@@ -113,9 +121,25 @@ def test_a_box_map_that_fails_to_read_keeps_the_last_good_one(tmp_path):
             raise answer
         return answer
 
-    box_map = dm.BoxMap(tmp_path, load=load)
+    box_map = dm.BoxMap(tmp_path, load=load, clock=lambda: now["t"])
     assert box_map() == {"m": "agents-user-a"}
+    now["t"] = 60.0
+    assert box_map() == {"m": "agents-user-a"}  # read a minute ago
+    now["t"] = 60.0 + dm.MAX_STALE_S
+    with pytest.raises(BoxMapNotReady):  # read too long ago
+        box_map()
     assert box_map() == {"m": "agents-user-a"}
+    assert caplog.text.count("Drain ALERT") == 1
+
+
+def test_a_box_map_never_read_is_not_ready(tmp_path):
+    from switch_hosted_controller.drain_actions import BoxMapNotReady
+
+    def load(_path):
+        raise OSError("not mounted yet")
+
+    with pytest.raises(BoxMapNotReady):
+        dm.BoxMap(tmp_path, load=load)()
 
 
 def test_main_refuses_to_start_on_bad_settings(monkeypatch, env, caplog):
@@ -140,3 +164,9 @@ def test_the_worker_is_told_its_own_node(env, monkeypatch):
 
     monkeypatch.setattr(da.ssl, "create_default_context", lambda cafile=None: None)
     assert dm.build(env).own_node == env["SWITCH_DRAIN_OWN_NODE"]
+
+
+def test_a_box_map_that_reads_empty_is_used(tmp_path):
+    """A new environment: spare boxes only, so `box-map` is empty. That's a good read, not a missing Secret (the
+    base mount is required), and the drain may go on."""
+    assert dm.BoxMap(tmp_path)() == {}
