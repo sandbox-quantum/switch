@@ -1,0 +1,37 @@
+properties:
+  - id: auth.rbac-matrix-enforced
+    title: Workspace and organization role permissions hold across operations
+    statement: >
+      Workspace (`admin`, `member`, none) and organization (`org_admin`,
+      `member`, none) role permissions and operator privileges are enforced
+      consistently across both allowed and refused operations.
+    kind: safety
+    formality: semi-formal
+    levels: [code, system]
+    owner: platform
+    status: checked
+    notes: >
+      Checked at the code level by `test_auth_crypto_domain.py` using
+      Hypothesis over the full matrix of workspace roles, organization roles,
+      and operator flags (`administers_tenant`, `effective_tenant_role`,
+      `can_change_workspace_member`, `can_delete_workspace`), asserting exact
+      expected booleans for both positive and negative cases. Checked at the
+      system level by `console/tooling-e2e/src/fast/organization-members.ts`
+      (granting and revoking `org_admin` immediately grants and revokes
+      organization member-list access).
+  - id: auth.workos-sync-idempotent
+    title: WorkOS directory sync converges idempotently and revokes removed members
+    statement: >
+      Applying WorkOS directory membership syncs repeatedly converges to the
+      same organization membership state with no duplicates, and removing a
+      member revokes their organization access.
+    kind: safety
+    formality: semi-formal
+    levels: [code]
+    owner: platform
+    status: checked
+    notes: >
+      Checked at the code level by `test_auth_crypto_domain.py` against
+      Postgres `WorkOSMirror` (`poll_once` and `check_once`): repeated
+      directory sync passes with additions and removals converge idempotently
+      and revoke removed memberships.

@@ -15,6 +15,8 @@ import { WRITABLE, type FastScenario } from './scenario.ts';
  *
  * If this passes and a provider-lane scenario fails, the fault is in the agent
  * session, not in Switch, the bridge, or the harness.
+ *
+ * @property bridge.no-echo-loop
  */
 export const mattermostRoundtrip: FastScenario = {
   header: {
@@ -73,5 +75,16 @@ export const mattermostRoundtrip: FastScenario = {
       `the agent's reply never appeared as bot ${bot.username}; channel said: ` +
         outbound.transcript.map((post) => `${post.user_id}: ${post.message}`).join(' | ')
     ).not.toBeNull();
+
+    // ── no echo loop: the bridged reply must not re-enter the agent stream ──
+    const echo = await switchClient.waitForNotification(
+      agent,
+      (event) => eventText(event).includes(`ack ${marker}`),
+      3_000
+    );
+    expect(
+      echo.match,
+      `outbound bridged reply echoed back to agent stream: ${JSON.stringify(echo.match)}`
+    ).toBeNull();
   },
 };

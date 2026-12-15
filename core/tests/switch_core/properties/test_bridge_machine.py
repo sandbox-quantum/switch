@@ -35,6 +35,7 @@ class _drawing:
 
 
 @pytest.mark.property("bridge.roundtrip-exactly-once")
+@pytest.mark.property("bridge.no-echo-loop")
 def test_a_bridged_message_crosses_once_in_each_direction(
     postgres_schema: str,
     shard: Shard,

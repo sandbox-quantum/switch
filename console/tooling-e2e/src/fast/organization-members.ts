@@ -14,6 +14,8 @@ import type { FastScenario } from './scenario.ts';
  *
  * The colleague's account is left behind, so this runs only on a stack
  * thrown away after the run.
+ *
+ * @property auth.rbac-matrix-enforced
  */
 export const organizationMembers: FastScenario = {
   header: {

@@ -14,6 +14,9 @@ import { WRITABLE, type FastScenario } from './scenario.ts';
 
 const FIRED_DEADLINE_MS = 45_000;
 
+/**
+ * @property rooms.schedule-fires-once
+ */
 export const roomSchedules: FastScenario = {
   header: {
     id: 'room-schedules',
