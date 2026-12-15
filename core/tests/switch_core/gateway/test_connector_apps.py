@@ -512,9 +512,13 @@ class TestOnlyTheOperator:
             GOOGLE,
             AIRTABLE,
             BIGQUERY,
+            "box",
             "gitlab",
+            "hubspot",
+            "pagerduty",
             "salesforce",
             "asana",
+            "zoom",
         }
         assert apps["salesforce"]["needs_public_url"] is True
         assert apps[GOOGLE]["source"] == "none"
@@ -1245,12 +1249,11 @@ class TestPinnedAccount:
             cookies = cookies_for(operator)
             off_listed = await client.get(APPS, cookies=cookies)
             refused = await client.put(
-                f"{APPS}/box", json=_google_body(), cookies=cookies
+                f"{APPS}/{SNOWFLAKE}", json=_google_body(), cookies=cookies
             )
         assert off_listed.status_code == 200, off_listed.text
         off_slugs = {entry["slug"] for entry in off_listed.json()["apps"]}
-        for beta_slug in ("box", "hubspot", "pagerduty", SNOWFLAKE, "zoom"):
-            assert beta_slug not in off_slugs
+        assert SNOWFLAKE not in off_slugs
         assert refused.status_code == 404, refused.text
 
         await world.install(feature_flags={"beta_connectors": True})
@@ -1258,8 +1261,7 @@ class TestPinnedAccount:
             on_listed = await client.get(APPS, cookies=cookies_for(operator))
         assert on_listed.status_code == 200, on_listed.text
         on_slugs = {entry["slug"] for entry in on_listed.json()["apps"]}
-        for beta_slug in ("box", "hubspot", "pagerduty", SNOWFLAKE, "zoom"):
-            assert beta_slug in on_slugs
+        assert SNOWFLAKE in on_slugs
 
     async def test_the_list_asks_for_the_account_snowflake_pins(
         self, world: World, operator

@@ -14,7 +14,7 @@ from switch_core.connections.adapters.oauth import (
     OAuthClientCredentials,
     StaticClient,
 )
-from switch_core.connections.broker import ServiceBroker, ServiceError
+from switch_core.connections.broker import ServiceBroker
 from switch_core.connections.loader import CATALOG
 from switch_core.db.stores.service_connection_store import ServiceConnectionStore
 from switch_core.db.stores.workspace_service_store import WorkspaceServiceStore
@@ -47,22 +47,16 @@ def _broker(flag_on: bool) -> ServiceBroker:
 def test_hubspot_catalog_gating_static_unscoped() -> None:
     defn = CATALOG["hubspot"].definition
     assert defn.enabled is True
-    assert defn.feature_flag == BETA_CONNECTORS
+    assert defn.feature_flag is None
     assert defn.auth.oauth is not None
     assert defn.auth.oauth.registration == "static"
     assert defn.auth.oauth.client_settings == "HUBSPOT"
     assert defn.access is not None and defn.access.unscoped is True
     assert defn.tools is not None and defn.tools.mode == "classified"
 
-    broker_off = _broker(False)
-    assert broker_off.is_enabled("hubspot") is False
-    with pytest.raises(ServiceError) as exc:
-        broker_off._entry("hubspot")
-    assert exc.value.status_code == 404
-
-    broker_on = _broker(True)
-    assert broker_on.is_enabled("hubspot") is True
-    assert broker_on.is_beta("hubspot") is True
+    broker = _broker(False)
+    assert broker.is_enabled("hubspot") is True
+    assert broker.is_beta("hubspot") is False
 
 
 async def test_hubspot_static_oauth_pkce_composite_identity_refresh_and_revocation() -> (
