@@ -789,6 +789,7 @@ async def test_a_long_first_line_names_its_topic_at_a_sentence_or_a_word(
             "Wikipedia: Python is fun",
         ),
         ("See [`config.py`](https://example.com/c) now", "See config.py now"),
+        ("[draft [notes](https://example.com/n)", "[draft notes"),
         ("\x1b[32m✓ 42 tests passed\x1b[0m", "✓ 42 tests passed"),
         ("\x07FAILED\x00 3 tests", "FAILED 3 tests"),
         ("\u200b\ufeff\u2060\nreal start", "real start"),
@@ -804,8 +805,8 @@ def test_a_new_topic_reads_as_the_post_does_where_zulip_shows_it(
 
 @pytest.mark.parametrize(
     "line",
-    ["|" + " " * 100_000 + "x", "|" + "\t" * 100_000 + "|x"],
-    ids=["a table row's spaces", "a table row's tabs"],
+    ["|" + " " * 100_000 + "x", "|" + "\t" * 100_000 + "|x", "[" * 100_000],
+    ids=["a table row's spaces", "a table row's tabs", "brackets"],
 )
 def test_naming_a_topic_takes_no_longer_than_reading_its_line(line: str) -> None:
     """A topic is named on the event loop, and core lets a line this long

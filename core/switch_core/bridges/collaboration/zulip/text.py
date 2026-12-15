@@ -46,7 +46,8 @@ _LEADING_MENTIONS = re.compile(
     rf"^(?:[\s,:;]*@{ZERO_WIDTH_SPACE}?_?(?:\*\*[^*]+\*\*|\*[^*]+\*|[\w.-]+))+[\s,:;]*"
 )
 # A link, whose target may hold one level of parentheses, as Wikipedia's do.
-_LINK = re.compile(r"\[([^\]]*)\]\((?:[^()\s]|\([^()\s]*\))*\)")
+# Its label holds no bracket: a `[` before it is text, as Zulip shows it.
+_LINK = re.compile(r"\[([^\[\]]*)\]\((?:[^()\s]|\([^()\s]*\))*\)")
 _SENTENCE_END = re.compile(r"[.!?](?= )")
 _INLINE_CODE = re.compile(r"(`+)(?:(?!\1).)+?\1")
 # `@**name**` and `@_**name**` (silent), each optionally `|user_id`. A name
