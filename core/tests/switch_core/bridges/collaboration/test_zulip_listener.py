@@ -6,12 +6,14 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from collections.abc import Callable
 
 import httpx
 import pytest
 from sqlalchemy import exc as sa_exc
 
 from switch_core.bridges.collaboration.models import InboundMessage
+from switch_core.bridges.collaboration.zulip import adapter as zulip_adapter
 from switch_core.bridges.collaboration.zulip.adapter import EVENT_TYPES, ZulipAdapter
 
 from .zulip_fakes import (
@@ -55,6 +57,10 @@ async def _listening(
 
 def _content(heard: Heard) -> list[str]:
     return [m.content for m in heard.messages]
+
+
+def _dropped() -> httpx.Response:
+    raise httpx.ConnectError("the connection to Zulip dropped")
 
 
 # ── Registering ──────────────────────────────────────────────────────────────
@@ -179,14 +185,103 @@ async def test_a_general_chat_message_that_arrived_while_away_roots_its_own_thre
     assert heard.messages[0].root_id is None
 
 
-async def test_catch_up_stops_at_seven_days(zulip: FakeZulip) -> None:
+async def test_catch_up_stops_at_seven_days(
+    zulip: FakeZulip, caplog: pytest.LogCaptureFixture
+) -> None:
     ops = zulip.add_stream("ops")
     zulip.post(PERSON, ops, "deploys", "ancient", age_seconds=8 * 86400)
+    zulip.post(PERSON, ops, "deploys", "two days old", age_seconds=2 * 86400)
     zulip.post(PERSON, ops, "deploys", "recent", age_seconds=3600)
-    adapter, heard = await _listening(zulip, listened_before())
+    with caplog.at_level(logging.WARNING):
+        adapter, heard = await _listening(zulip, listened_before())
     await adapter.stop()
-    assert _content(heard) == ["recent"]
+    assert _content(heard) == ["two days old", "recent"]
     assert zulip.unread == set()
+    assert "1 unread Zulip messages older than 7 days" in caplog.text
+
+
+async def test_catch_up_reads_on_page_after_page(
+    zulip: FakeZulip, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(zulip_adapter, "_UNREAD_PAGE", 3)
+    ops = zulip.add_stream("ops")
+    posted = [zulip.post(PERSON, ops, "deploys", f"message {n}") for n in range(8)]
+    # The first page is the oldest unread and the three after it, so the
+    # fourth message is the anchor the second page starts after.
+    poison = posted[3]
+    adapter, heard = make_adapter(listened_before(), listening=True)
+    tries = 0
+
+    async def hear(message: InboundMessage) -> None:
+        nonlocal tries
+        if message.message_ref == str(poison):
+            tries += 1
+            raise ValueError("this message breaks the bridge")
+        heard.messages.append(message)
+
+    await _start_hearing(zulip, hear, heard, adapter)
+    await until(lambda: zulip.unread == set())
+    await asyncio.sleep(0.1)
+    await adapter.stop()
+    assert _content(heard) == [f"message {n}" for n in range(8) if n != 3]
+    assert tries == 3
+    unread_pages = [
+        r
+        for r in zulip.sent("GET", "/api/v1/messages")
+        if "unread" in r.url.params.get("narrow", "")
+    ]
+    # Three pages the first time, then one for each walk that reads the
+    # message again.
+    assert len(unread_pages) == 5
+
+
+async def test_every_call_catch_up_makes_is_paced(
+    zulip: FakeZulip, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ops = zulip.add_stream("ops")
+    for n in range(3):
+        zulip.post(PERSON, ops, f"topic {n}", f"message {n}")
+    adapter, heard = make_adapter(listened_before(), listening=True)
+    paced = 0
+    pace = adapter._pace
+
+    async def counted() -> None:
+        nonlocal paced
+        paced += 1
+        await pace()
+
+    monkeypatch.setattr(adapter, "_pace", counted)
+    await start(adapter, heard)
+    await until(lambda: adapter._queue_id in zulip.queues)
+    await adapter.stop()
+    paths = [r.url.path for r in zulip.requests]
+    registered = paths.index("/api/v1/register")
+    polled = paths.index("/api/v1/events", registered)
+    assert len(heard.messages) == 3
+    assert paced == polled - registered - 1 > 3
+
+
+@pytest.mark.parametrize(
+    ("feature_level", "warned"),
+    [(450, True), (530, False)],
+    ids=["zulip's own queue lifetime", "a queue lifetime asked for"],
+)
+async def test_a_catch_up_that_outlived_its_queue_says_what_was_lost(
+    zulip: FakeZulip,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    feature_level: int,
+    warned: bool,
+) -> None:
+    monkeypatch.setattr(zulip_adapter, "_DEFAULT_QUEUE_TIMEOUT_SECONDS", 0)
+    zulip.feature_level = feature_level
+    ops = zulip.add_stream("ops")
+    zulip.post(PERSON, ops, "deploys", "waiting")
+    with caplog.at_level(logging.WARNING):
+        adapter, heard = await _listening(zulip, listened_before())
+    await adapter.stop()
+    assert _content(heard) == ["waiting"]
+    assert ("longer than Zulip keeps a queue nobody polls" in caplog.text) is warned
 
 
 async def _start_hearing(
@@ -294,6 +389,57 @@ async def test_a_message_that_keeps_failing_is_marked_read_after_three_tries(
     assert f"Zulip message {poison} could not be relayed in 3 tries" in caplog.text
 
 
+async def test_whoever_resumes_the_queue_reads_a_failed_message_again(
+    zulip: FakeZulip,
+) -> None:
+    ops = zulip.add_stream("ops")
+    first, heard = make_adapter(listened_before(), listening=True)
+    first.relay_retry_seconds = 60.0
+
+    async def refuse(message: InboundMessage) -> None:
+        raise ValueError("this message breaks the bridge, here")
+
+    await _start_hearing(zulip, refuse, heard, first)
+    flaky = zulip.post(PERSON, ops, "deploys", "flaky")
+    await until(lambda: first._relay_failures.get(flaky) == 1)
+    await until(lambda: heard.saved[-1]["last_event_id"] == first._last_event_id)
+    stored = dict(heard.saved[-1])
+    await first.stop()
+    second, heard_again = await _listening(zulip, stored)
+    await until(lambda: _content(heard_again) == ["flaky"] and zulip.unread == set())
+    await second.stop()
+    assert len(zulip.registrations) == 1
+
+
+async def test_a_message_that_keeps_failing_runs_out_of_tries_across_holders(
+    zulip: FakeZulip, caplog: pytest.LogCaptureFixture
+) -> None:
+    ops = zulip.add_stream("ops")
+    first, heard = make_adapter(listened_before(), listening=True)
+    first.relay_retry_seconds = 60.0
+    tries = 0
+
+    async def refuse(message: InboundMessage) -> None:
+        nonlocal tries
+        tries += 1
+        raise ValueError("this message breaks the bridge")
+
+    await _start_hearing(zulip, refuse, heard, first)
+    poison = zulip.post(PERSON, ops, "deploys", "poison")
+    await until(lambda: tries == 1)
+    await until(lambda: heard.saved[-1]["last_event_id"] == first._last_event_id)
+    stored = dict(heard.saved[-1])
+    await first.stop()
+    second, heard_again = make_adapter(stored, listening=True)
+    with caplog.at_level(logging.ERROR):
+        await _start_hearing(zulip, refuse, heard_again, second)
+        await until(lambda: zulip.unread == set())
+    await asyncio.sleep(0.1)
+    await second.stop()
+    assert tries == 3
+    assert f"Zulip message {poison} could not be relayed in 3 tries" in caplog.text
+
+
 @pytest.mark.parametrize(
     "failure",
     [
@@ -385,14 +531,25 @@ async def test_a_message_deleted_before_its_read_mark_counts_as_done(
 async def test_a_refused_read_mark_is_retried_one_by_one(zulip: FakeZulip) -> None:
     ops = zulip.add_stream("ops")
     adapter, heard = await _listening(zulip, listened_before())
+    marked_before = len(zulip.sent("POST", "/api/v1/messages/flags"))
+    good = zulip.post(PERSON, ops, "deploys", "one")
+    bad = zulip.post(PERSON, ops, "deploys", "two")
     zulip.fail(
         "POST",
         "/api/v1/messages/flags",
         lambda: error("BAD_REQUEST", "Invalid message flag operation"),
+        times=10,
+        when=lambda r: str(bad) in form(r).get("messages", ""),
     )
-    zulip.post(PERSON, ops, "deploys", "one")
-    await until(lambda: len(heard.messages) == 1 and zulip.unread == set())
+    await until(lambda: len(heard.messages) == 2 and good not in zulip.unread)
+    await asyncio.sleep(0.05)
     await adapter.stop()
+    marks = [
+        json.loads(form(r)["messages"])
+        for r in zulip.sent("POST", "/api/v1/messages/flags")[marked_before:]
+    ]
+    assert marks == [[good, bad], [good], [bad]]
+    assert bad in zulip.unread
 
 
 async def test_a_read_mark_zulip_could_not_take_goes_with_the_next(
@@ -425,6 +582,25 @@ async def test_a_new_holder_resumes_the_stored_queue(zulip: FakeZulip) -> None:
     await until(lambda: _content(heard_again) == ["during the hand-over"])
     await second.stop()
     assert len(zulip.registrations) == 1
+
+
+async def test_a_resume_that_could_not_load_the_bots_channels_is_tried_again(
+    zulip: FakeZulip,
+) -> None:
+    ops = zulip.add_stream("ops")
+    elsewhere = zulip.add_stream("elsewhere", bot_in=False)
+    queue = zulip.open_queue()
+    zulip.fail("GET", "/api/v1/users/me/subscriptions", lambda: html(502))
+    state = {"bot": CLAIM, "queue_id": queue, "last_event_id": -1}
+    adapter, heard = await _listening(zulip, state)
+    zulip.subscribe(PERSON, elsewhere)
+    zulip.subscribe(PERSON, ops)
+    await until(lambda: len(heard.user_joins) == 1)
+    await asyncio.sleep(0.03)
+    await adapter.stop()
+    assert [j.channel_id for j in heard.user_joins] == [str(ops)]
+    assert zulip.registrations == []
+    assert len(zulip.sent("GET", "/api/v1/users/me/subscriptions")) == 2
 
 
 async def test_zulip_is_told_only_of_the_position_saved(zulip: FakeZulip) -> None:
@@ -477,6 +653,26 @@ async def test_a_queue_that_let_go_of_the_stored_position_is_made_again(
     assert adapter._queue_id != queue
 
 
+async def test_a_queue_that_could_not_be_caught_up_on_is_deleted(
+    zulip: FakeZulip,
+) -> None:
+    ops = zulip.add_stream("ops")
+    zulip.post(PERSON, ops, "deploys", "waiting")
+    zulip.fail(
+        "GET",
+        "/api/v1/messages",
+        lambda: error("BAD_REQUEST", "Zulip refused this once"),
+        when=lambda r: "unread" in r.url.params.get("narrow", ""),
+    )
+    adapter, heard = await _listening(zulip, listened_before())
+    await until(lambda: _content(heard) == ["waiting"])
+    await adapter.stop()
+    assert len(zulip.registrations) == 2
+    deleted = [r.url.params["queue_id"] for r in zulip.sent("DELETE", "/api/v1/events")]
+    assert len(deleted) == 1 and deleted[0] != adapter._queue_id
+    assert list(zulip.queues) == [adapter._queue_id]
+
+
 async def test_stopping_saves_the_position_reached(zulip: FakeZulip) -> None:
     adapter, heard = make_adapter(listened_before(), listening=False)
     await start(adapter, heard)
@@ -485,6 +681,20 @@ async def test_stopping_saves_the_position_reached(zulip: FakeZulip) -> None:
     await adapter.stop()
     assert heard.saved[-1]["queue_id"] == "queue-read"
     assert heard.saved[-1]["last_event_id"] == 7
+
+
+async def test_stopping_without_the_hold_says_the_position_was_not_saved(
+    zulip: FakeZulip, caplog: pytest.LogCaptureFixture
+) -> None:
+    adapter, heard = make_adapter(listened_before(), listening=False)
+    await start(adapter, heard)
+    adapter._queue_id = "queue-read"
+    adapter._last_event_id = 7
+    heard.holds = False
+    with caplog.at_level(logging.WARNING):
+        await adapter.stop()
+    assert heard.saved == []
+    assert "position reached was not saved as the bridge stopped" in caplog.text
 
 
 async def test_a_queue_zulip_dropped_is_made_again_and_what_it_missed_caught_up(
@@ -569,6 +779,66 @@ async def test_a_deactivated_bot_becomes_an_attention_and_recovers(
     await adapter.stop()
 
 
+async def test_a_dead_bot_attention_clears_once_a_new_queue_is_registered(
+    zulip: FakeZulip,
+) -> None:
+    ops = zulip.add_stream("ops")
+    adapter, heard = make_adapter(listened_before(), listening=True)
+    catching_up = asyncio.Event()
+    release = asyncio.Event()
+
+    async def hear(message: InboundMessage) -> None:
+        catching_up.set()
+        await release.wait()
+        heard.messages.append(message)
+
+    await _start_hearing(zulip, hear, heard, adapter)
+
+    def deactivated() -> httpx.Response:
+        zulip.expire_queues()
+        zulip.post(PERSON, ops, "deploys", "while it was deactivated")
+        return error(
+            "REALM_DEACTIVATED", "This organization has been deactivated", status=401
+        )
+
+    zulip.fail("GET", "/api/v1/events", deactivated)
+    await until(catching_up.is_set)
+    attention = await adapter.attention()
+    release.set()
+    await until(lambda: _content(heard) == ["while it was deactivated"])
+    await adapter.stop()
+    assert len(zulip.registrations) == 2
+    assert attention is None
+
+
+@pytest.mark.parametrize(
+    ("path", "respond"),
+    [
+        ("/api/v1/users/me", lambda: html(502)),
+        ("/api/v1/users/me", _dropped),
+        ("/api/v1/server_settings", lambda: html(502)),
+    ],
+    ids=[
+        "the bot, a bad gateway",
+        "the bot, no connection",
+        "the server, a bad gateway",
+    ],
+)
+async def test_a_zulip_out_of_reach_as_the_bridge_starts_is_asked_again(
+    zulip: FakeZulip, path: str, respond: Callable[[], httpx.Response]
+) -> None:
+    zulip.fail("GET", path, respond)
+    adapter, heard = make_adapter(listened_before(), listening=True)
+    await start(adapter, heard)
+    attention = await adapter.attention()
+    await until(lambda: adapter._queue_id in zulip.queues)
+    await adapter.stop()
+    assert attention is None
+    assert len(zulip.sent("GET", "/api/v1/server_settings")) == (
+        2 if path == "/api/v1/server_settings" else 1
+    )
+
+
 async def test_a_sign_in_page_instead_of_the_api_is_an_attention(
     zulip: FakeZulip,
 ) -> None:
@@ -578,6 +848,60 @@ async def test_a_sign_in_page_instead_of_the_api_is_an_attention(
     attention = await adapter.attention()
     await adapter.stop()
     assert attention is not None and "web page instead of its API" in attention
+
+
+async def test_a_quiet_copy_finds_the_bot_working_again_without_being_asked(
+    zulip: FakeZulip,
+) -> None:
+    zulip.fail(
+        "GET",
+        "/api/v1/users/me",
+        lambda: error("USER_DEACTIVATED", "Account is deactivated", status=401),
+    )
+    adapter, heard = make_adapter(listened_before(), listening=False)
+    adapter.quiet_check_seconds = 0.02
+    await start(adapter, heard)
+    calls = len(zulip.requests)
+    attention = await adapter.attention()
+    asked = len(zulip.requests) - calls
+    await until(lambda: adapter._dead is None)
+    assert await adapter.attention() is None
+    await adapter.stop()
+    assert attention is not None and "deactivated" in attention
+    assert asked == 0
+
+
+async def test_a_quiet_copy_finds_a_regenerated_key(zulip: FakeZulip) -> None:
+    adapter, heard = make_adapter(listened_before(), listening=False)
+    adapter.quiet_check_seconds = 0.02
+    await start(adapter, heard)
+    assert await adapter.attention() is None
+    zulip.fail(
+        "GET",
+        "/api/v1/users/me",
+        lambda: error("INVALID_API_KEY", "Invalid API key", status=401),
+        times=1000,
+    )
+    await until(lambda: adapter._dead is not None)
+    attention = await adapter.attention()
+    await adapter.stop()
+    assert attention is not None and "API key" in attention
+
+
+async def test_a_quiet_copy_finds_its_zulip_upgraded(zulip: FakeZulip) -> None:
+    zulip.feature_level = 300
+    zulip.version = "10.4"
+    adapter, heard = make_adapter(listened_before(), listening=False)
+    adapter.quiet_check_seconds = 0.02
+    await start(adapter, heard)
+    paused = await adapter.attention()
+    zulip.feature_level = 530
+    zulip.version = "12.0"
+    await until(lambda: adapter._version_pause is None)
+    attention = await adapter.attention()
+    await adapter.stop()
+    assert paused is not None and "10.4" in paused
+    assert attention is None
 
 
 async def test_an_older_zulip_starts_paused_and_resumes_once_upgraded(
@@ -750,6 +1074,32 @@ async def test_the_bots_own_and_notification_bots_messages_are_not_relayed(
     await asyncio.sleep(0.05)
     await adapter.stop()
     assert _content(heard) == ["a person"]
+
+
+async def test_notification_bot_stays_known_to_whoever_resumes_the_queue(
+    zulip: FakeZulip, caplog: pytest.LogCaptureFixture
+) -> None:
+    ops = zulip.add_stream("ops")
+    first, heard = await _listening(zulip, listened_before())
+    await until(lambda: heard.saved[-1].get("queue_id") == first._queue_id)
+    stored = dict(heard.saved[-1])
+    await first.stop()
+    with caplog.at_level(logging.ERROR):
+        second, heard_again = await _listening(zulip, stored)
+        zulip.post(
+            NOTIFICATION_BOT_ID,
+            ops,
+            "deploys",
+            "@_**Test Person|9** has marked this topic as resolved.",
+        )
+        zulip.post(PERSON, ops, "deploys", "a person")
+        await until(lambda: len(heard_again.messages) == 1)
+        await asyncio.sleep(0.05)
+    await second.stop()
+    assert _content(heard_again) == ["a person"]
+    assert len(zulip.registrations) == 1
+    assert not zulip.sent("GET", f"/api/v1/users/{NOTIFICATION_BOT_ID}")
+    assert "could not be relayed" not in caplog.text
 
 
 async def test_another_bots_channel_message_is_relayed_as_an_apps(

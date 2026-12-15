@@ -709,8 +709,10 @@ class FakeZulip:
                     ]
                 )
             case ("GET", ["users", user_id]):
+                # Zulip's own bots live in a realm of their own, which this
+                # endpoint doesn't look in.
                 found = self.users.get(int(user_id))
-                if found is None:
+                if found is None or found.get("is_system_bot"):
                     return error("BAD_REQUEST", "No such user")
                 return ok(user=found)
             case ("GET", ["users", user_id, "subscriptions", stream_id]):
@@ -815,6 +817,8 @@ class FakeZulip:
             "last_event_id": -1,
             "zulip_feature_level": self.feature_level,
         }
+        if self.feature_level >= 481:
+            answer["idle_queue_timeout_secs"] = int(data.get("idle_queue_timeout", 600))
         if "realm" in fetched:
             answer.update(
                 realm_allow_message_editing=self.realm["allow_message_editing"],

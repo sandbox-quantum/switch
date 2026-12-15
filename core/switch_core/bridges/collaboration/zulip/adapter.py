@@ -166,6 +166,8 @@ FETCH_EVENT_TYPES = ("realm", "realm_user", "subscription", "message")
 #: The first feature level that lets a client ask for a longer-lived queue.
 _IDLE_QUEUE_TIMEOUT_LEVEL = 481
 _IDLE_QUEUE_TIMEOUT_SECONDS = 3600
+# How long Zulip keeps a queue nobody polls, where it can't be asked for longer.
+_DEFAULT_QUEUE_TIMEOUT_SECONDS = 600
 # How many unread messages catch-up reads at a time.
 _UNREAD_PAGE = 100
 # Zulip's defaults; the server's own figures replace them once registered.
@@ -198,9 +200,6 @@ _VOTES_REMEMBERED = 200
 # How many times a message that fails to relay is tried before it is marked
 # read and given up on, so one that always fails can't be walked forever.
 _RELAY_TRIES = 3
-# How often a quiet copy, which hears nothing, asks Zulip whether the bot
-# still works, to answer `attention`.
-_QUIET_CHECK_SECONDS = 60.0
 # How many numbered names a new topic tries before a random one.
 _TOPIC_SUFFIXES = 5
 _DM_PREFIX = "dm:"
@@ -220,6 +219,10 @@ GROUP_DM_POINTER = (
 class _HoldLost(Exception):
     """This process may no longer surely hold the bridge: stop handling what
     the queue delivered, and leave it for whoever holds it."""
+
+
+class _StateNotSaved(Exception):
+    """The bridge's stored state could not be saved; its cause says why."""
 
 
 @dataclass(frozen=True)
@@ -259,6 +262,9 @@ class _Recent[K, V]:
 
     def drop(self, key: K) -> None:
         self._items.pop(key, None)
+
+    def items(self) -> list[tuple[K, V]]:
+        return list(self._items.items())
 
     def drop_value(self, value: V) -> None:
         for key in [k for k, v in self._items.items() if v == value]:
@@ -379,7 +385,12 @@ class ZulipAdapter(PlatformAdapter):
     dead_bot_retry_seconds: float = 60.0
     #: Seconds between checks of a Zulip too old to listen to (D6).
     version_recheck_seconds: float = 600.0
-    #: Catch-up's share of Zulip's 200 calls a minute per bot.
+    #: Seconds between a quiet copy's checks that the bot still works and its
+    #: Zulip is one Switch listens to: it hears nothing, and `attention` says
+    #: what it last found.
+    quiet_check_seconds: float = 60.0
+    #: Catch-up's share of Zulip's 200 calls a minute per bot: every call it
+    #: makes, reading pages and relaying what they hold.
     catch_up_calls_per_minute: float = 100.0
     #: How far back catch-up relays; older unread is marked read and counted.
     #: Core keeps a message's receipt for as long, so nothing older can be
@@ -390,7 +401,9 @@ class ZulipAdapter(PlatformAdapter):
     first_catch_up_hours: float = 24.0
     #: Seconds before unread messages whose relay failed are read again.
     relay_retry_seconds: float = 30.0
-    #: Seconds between saves of the queue position while events arrive.
+    #: Seconds between saves of the queue position while each poll brings new
+    #: events. Once one brings none, the position is saved at once: until it
+    #: is, Zulip answers every poll at once with the events already handled.
     position_save_seconds: float = 2.0
     #: Seconds one attached file may take to download.
     download_seconds: float = 60.0
@@ -410,11 +423,11 @@ class ZulipAdapter(PlatformAdapter):
         self.edits_messages = False
         self._started = False
         self._listener: asyncio.Task[None] | None = None
+        self._quiet_check: asyncio.Task[None] | None = None
         self._bot_user_id: int | None = None
         self._bot_name = ""
         self._feature_level = 0
         self._identified = False
-        self._identity_checked_at = 0.0
         self._version_pause: ZulipServerInfo | None = None
         self._dead: str | None = None
         self._message_limit = _DEFAULT_MESSAGE_LIMIT
@@ -431,6 +444,10 @@ class ZulipAdapter(PlatformAdapter):
         self._last_event_id = -1
         self._acked_event_id = -1
         self._resume_stored = True
+        # Whether a queue this process registered, or polled, may have held
+        # events: once it is lost, what it held about channels is lined up
+        # again.
+        self._had_queue = False
         # The queue and position in the stored state.
         self._stored_position: tuple[str, int] | None = None
         self._position_saved_at = 0.0
@@ -439,6 +456,8 @@ class ZulipAdapter(PlatformAdapter):
         # question, whether it is settled, and the votes handled on it.
         self._poll_records: dict[str, dict[str, Any]] = {}
         self._next_catch_up_call = 0.0
+        # The task catching up, whose every call to Zulip is paced.
+        self._catching_up: asyncio.Task[Any] | None = None
         # Messages whose relay failed, by id: how many times.
         self._relay_failures: _Recent[int, int] = _Recent(_REMEMBERED)
         self._rewalk_at: float | None = None
@@ -598,19 +617,11 @@ class ZulipAdapter(PlatformAdapter):
         return not subscribed.get("is_subscribed", False)
 
     async def attention(self) -> str | None:
+        """What is wrong with the bot or its Zulip, as last found: by the
+        listener where this process holds the bridge, else by the quiet
+        check. Asks Zulip nothing itself."""
         if self._version_pause is not None:
             return setup.version_paused(self._version_pause)
-        if (
-            not self._listening
-            and self._started
-            and (not self._identified or self._dead is not None)
-            and time.monotonic() - self._identity_checked_at > _QUIET_CHECK_SECONDS
-        ):
-            try:
-                await self._identify()
-            except Exception as exc:
-                self._noticed(exc)
-                logger.warning("Zulip could not confirm the bot: %s", exc)
         return self._dead
 
     # ── Lifecycle ────────────────────────────────────────────────────────────
@@ -647,36 +658,66 @@ class ZulipAdapter(PlatformAdapter):
         self._started = True
         if self._listening:
             self._start_listener()
+        else:
+            self._start_quiet_check()
 
     def set_listening(self, listening: bool) -> None:
         """Before `start` as the base has it, and after it too: the listener
-        starts or stops with the change."""
+        starts or stops with the change, and the quiet check the other way."""
         super().set_listening(listening)
         if not self._started:
             return
         if listening:
             self._start_listener()
-        elif self._listener is not None:
-            self._listener.cancel()
-            self._listener = None
+        else:
+            self._start_quiet_check()
 
     def _start_listener(self) -> None:
+        if self._quiet_check is not None:
+            self._quiet_check.cancel()
+            self._quiet_check = None
         if self._listener is None or self._listener.done():
             self._listener = asyncio.create_task(self._listen())
+
+    def _start_quiet_check(self) -> None:
+        if self._listener is not None:
+            self._listener.cancel()
+            self._listener = None
+        if self._quiet_check is None or self._quiet_check.done():
+            self._quiet_check = asyncio.create_task(self._check_quietly())
+
+    async def _check_quietly(self) -> None:
+        """Ask Zulip every `quiet_check_seconds` whether the bot still works
+        and its Zulip is one Switch listens to, for `attention`, in a process
+        that does not hold the bridge and so hears nothing that would say."""
+        while True:
+            await asyncio.sleep(self.quiet_check_seconds)
+            try:
+                await self._identify()
+            except Exception as exc:
+                if not self._noticed(exc):
+                    logger.warning("Zulip could not confirm the bot: %s", exc)
 
     async def stop(self) -> None:
         self._started = False
         try:
-            if self._listener is not None:
-                self._listener.cancel()
-                try:
-                    await self._listener
-                except asyncio.CancelledError:
-                    pass
-                self._listener = None
+            for task in (self._listener, self._quiet_check):
+                if task is not None:
+                    task.cancel()
+                    try:
+                        await task
+                    except asyncio.CancelledError:
+                        pass
+            self._listener = self._quiet_check = None
             if self._http is not None and self._unmarked:
                 await self._mark_read([])
             await self._save_position(force=True)
+        except _HoldLost:
+            logger.warning(
+                "The Zulip queue position reached was not saved as the bridge "
+                "stopped: this process no longer holds it, and whoever does "
+                "reads the queue again from the position saved before"
+            )
         except Exception:
             logger.warning("The Zulip listener did not stop cleanly", exc_info=True)
         finally:
@@ -723,9 +764,28 @@ class ZulipAdapter(PlatformAdapter):
                 for poll_id, record in stored_polls.items()
                 if isinstance(record, dict)
             }
+        system_bots = state.get("system_bots")
+        if isinstance(system_bots, dict):
+            for user_id, name in system_bots.items():
+                self._people[int(user_id)] = _Person(
+                    name=str(name), is_bot=True, system=True
+                )
+        failures = state.get("relay_failures")
+        if isinstance(failures, dict):
+            for message_id, tries in failures.items():
+                if isinstance(tries, int):
+                    self._relay_failures.put(int(message_id), tries)
+        rewalk_up_to = state.get("rewalk_up_to")
+        if isinstance(rewalk_up_to, int):
+            self._newest_message_id = rewalk_up_to
+            self._rewalk_at = time.monotonic()
 
     def _snapshot(self) -> dict[str, object]:
-        """The whole state to store, as it is now."""
+        """The whole state to store, as it is now.
+
+        With it go Zulip's own bots, which only a register names, and the
+        messages whose relay failed, so a queue resumed elsewhere still skips
+        the one and reads the others again, counting their tries."""
         state: dict[str, object] = {
             "bot": self._claim,
             "live_turns": self.edits_messages,
@@ -737,7 +797,18 @@ class ZulipAdapter(PlatformAdapter):
                 "topics_policy": self._realm_topics_policy,
             },
             "polls": copy.deepcopy(self._poll_records),
+            "system_bots": {
+                str(user_id): person.name
+                for user_id, person in self._people.items()
+                if person.system
+            },
+            "relay_failures": {
+                str(message_id): tries
+                for message_id, tries in self._relay_failures.items()
+            },
         }
+        if self._rewalk_at is not None:
+            state["rewalk_up_to"] = self._newest_message_id
         position = self._position()
         if position is not None:
             state["queue_id"], state["last_event_id"] = position
@@ -752,7 +823,6 @@ class ZulipAdapter(PlatformAdapter):
 
     async def _identify(self) -> None:
         """Who the bot is, and whether its Zulip is one Switch works with."""
-        self._identity_checked_at = time.monotonic()
         me = await self._call("GET", "/api/v1/users/me")
         settings = await self._call("GET", "/api/v1/server_settings")
         info = setup.info_from_settings(self._config.server_url, settings)
@@ -829,6 +899,7 @@ class ZulipAdapter(PlatformAdapter):
         answer = await self._poll(self._queue_id)
         if answer is None:
             return
+        self._had_queue = True
         self._check_hold()
         events = [
             event
@@ -840,8 +911,7 @@ class ZulipAdapter(PlatformAdapter):
         elif self._last_event_id > self._acked_event_id:
             # Only events already handled came back, as they will until the
             # position past them is saved.
-            if not await self._save_position(force=True):
-                await asyncio.sleep(self.retry_seconds)
+            await self._save_position(force=True)
         self._dead = None
 
     async def _poll(self, queue_id: str) -> dict[str, Any] | None:
@@ -872,7 +942,9 @@ class ZulipAdapter(PlatformAdapter):
 
     async def _walk_unread_again(self) -> None:
         """Read the unread messages again: the queue has moved past those
-        whose relay failed."""
+        whose relay failed. Saved once done, so whoever resumes the queue
+        knows whether any are still to be read again, and how often each
+        has failed."""
         self._rewalk_at = None
         try:
             await self._mark_read([])
@@ -885,6 +957,7 @@ class ZulipAdapter(PlatformAdapter):
             if self._rewalk_at is None:
                 self._rewalk_at = time.monotonic() + self.relay_retry_seconds
             raise
+        await self._save_state()
 
     async def _after_failure(self, exc: BaseException) -> None:
         found = zulip_error_in(exc)
@@ -892,12 +965,20 @@ class ZulipAdapter(PlatformAdapter):
             logger.warning(
                 "Zulip dropped the event queue, or let go of events past the "
                 "position saved (%s); registering a new one and catching up on "
-                "what it missed",
+                "the messages it missed. Edits and deletions it held are lost",
                 found,
             )
             self._queue_id = None
             return
-        if self._noticed(exc):
+        if isinstance(exc, _StateNotSaved) and not _passing(exc):
+            logger.error(
+                "%s; the Zulip queue is read again from the position saved "
+                "before, and what it repeats is dropped as already handled",
+                exc,
+                exc_info=exc.__cause__,
+            )
+            await asyncio.sleep(self.retry_seconds)
+        elif self._noticed(exc):
             await asyncio.sleep(self.dead_bot_retry_seconds)
         elif found is not None and throttled(found):
             logger.warning(
@@ -917,7 +998,7 @@ class ZulipAdapter(PlatformAdapter):
 
     def _check_hold(self) -> None:
         if not self.still_holds():
-            raise _HoldLost()
+            raise _HoldLost("this process may no longer hold the bridge")
 
     async def _open_queue(self) -> None:
         """Resume the stored queue the first time, else register a new one
@@ -925,14 +1006,18 @@ class ZulipAdapter(PlatformAdapter):
 
         Catch-up reaches back `catch_up_days`, or `first_catch_up_hours`
         where no queue was ever stored for this bot: on the bridge's first
-        start, and until its first position is saved."""
+        start, and until its first position is saved. A queue registered but
+        not caught up is deleted, so a failure that repeats doesn't leave one
+        behind on Zulip each time. One that replaces a queue lost while
+        events may have been in it lines channels up again first."""
         stored = self._stored_position
         if self._resume_stored and stored is not None:
-            self._resume_stored = False
-            self._queue_id, self._last_event_id = stored
-            self._acked_event_id = self._last_event_id
             await self._load_people()
             await self._load_subscriptions()
+            self._resume_stored = False
+            self._dead = None
+            self._queue_id, self._last_event_id = stored
+            self._acked_event_id = self._last_event_id
             return
         self._resume_stored = False
         data = {
@@ -943,26 +1028,83 @@ class ZulipAdapter(PlatformAdapter):
         }
         if self._feature_level >= _IDLE_QUEUE_TIMEOUT_LEVEL:
             data["idle_queue_timeout"] = str(_IDLE_QUEUE_TIMEOUT_SECONDS)
+        registered_at = time.monotonic()
         registered = await self._call("POST", "/api/v1/register", data=data)
+        self._dead = None
         queue_id = str(registered["queue_id"])
-        last_event_id = int(registered["last_event_id"])
-        self._learn_registered(registered)
-        first = stored is None
-        self._rewalk_at = None
-        await self._catch_up(
-            int(registered.get("max_message_id", 0)),
-            max_age_seconds=(
-                self.first_catch_up_hours * 3600
-                if first
-                else self.catch_up_days * 86400
-            ),
-            first=first,
+        try:
+            last_event_id = int(registered["last_event_id"])
+            lost = self._subscribed if self._had_queue else None
+            self._had_queue = True
+            if lost is not None:
+                await self._line_up_channels(lost, registered.get("subscriptions", []))
+            self._learn_registered(registered)
+            first = stored is None
+            self._rewalk_at = None
+            await self._catch_up(
+                int(registered.get("max_message_id", 0)),
+                max_age_seconds=(
+                    self.first_catch_up_hours * 3600
+                    if first
+                    else self.catch_up_days * 86400
+                ),
+                first=first,
+            )
+            await self._replay_votes()
+        except Exception:
+            await self._delete_queue(queue_id)
+            raise
+        took = time.monotonic() - registered_at
+        lifetime = int(
+            registered.get("idle_queue_timeout_secs", _DEFAULT_QUEUE_TIMEOUT_SECONDS)
         )
-        await self._replay_votes()
+        if took >= lifetime:
+            logger.warning(
+                "Zulip catch-up took %.0fs, longer than Zulip keeps a queue "
+                "nobody polls (%ds): the queue is likely gone, and with it the "
+                "edits and deletions made meanwhile",
+                took,
+                lifetime,
+            )
         self._queue_id = queue_id
         self._last_event_id = last_event_id
         self._acked_event_id = last_event_id
         await self._save_position(force=True)
+
+    async def _line_up_channels(
+        self, before: set[int], subscriptions: list[dict[str, Any]]
+    ) -> None:
+        """What a lost queue held about channels: those the bot was added to
+        or taken out of meanwhile are told as their events would have been,
+        then the bridged channels' rooms are lined up with their people, as
+        who joined or left went with the queue."""
+        now = {int(sub["stream_id"]): sub for sub in subscriptions}
+        added = [sub for stream_id, sub in now.items() if stream_id not in before]
+        if added:
+            await self._on_subscription({"op": "add", "subscriptions": added})
+        gone = sorted(before - now.keys())
+        if gone:
+            await self._on_subscription(
+                {"op": "remove", "subscriptions": [{"stream_id": s} for s in gone]}
+            )
+        self._resync_members(
+            sorted(
+                channel_id
+                for channel_id in self._bridged_channel_ids()
+                if channel_id.isdigit() and int(channel_id) in now
+            )
+        )
+
+    async def _delete_queue(self, queue_id: str) -> None:
+        try:
+            await self._call("DELETE", "/api/v1/events", params={"queue_id": queue_id})
+        except Exception as exc:
+            logger.warning(
+                "Could not delete Zulip event queue %s, which Zulip lets go of "
+                "once nobody polls it: %s",
+                queue_id,
+                exc,
+            )
 
     def _learn_registered(self, registered: dict[str, Any]) -> None:
         self._message_limit = int(
@@ -1036,7 +1178,8 @@ class ZulipAdapter(PlatformAdapter):
         return self._people[user_id]
 
     async def _pace(self) -> None:
-        """Hold catch-up to its share of the bot's calls."""
+        """Hold catch-up to its share of the bot's calls: each of its calls
+        to Zulip waits here (`_call`)."""
         interval = 60.0 / self.catch_up_calls_per_minute
         now = time.monotonic()
         if self._next_catch_up_call > now:
@@ -1055,6 +1198,15 @@ class ZulipAdapter(PlatformAdapter):
         was there. A failure that may not happen again is waited out and the
         same page or message asked for again, so the walk never starts over;
         one that fails for any other reason is left unread and walked past."""
+        self._catching_up = asyncio.current_task()
+        try:
+            await self._catch_up_paced(up_to, max_age_seconds, first=first)
+        finally:
+            self._catching_up = None
+
+    async def _catch_up_paced(
+        self, up_to: int, max_age_seconds: float, *, first: bool
+    ) -> None:
         anchor: str = "oldest"
         include_anchor = True
         cutoff = time.time() - max_age_seconds
@@ -1106,7 +1258,6 @@ class ZulipAdapter(PlatformAdapter):
             )
 
     async def _unread_page(self, anchor: str, include_anchor: bool) -> dict[str, Any]:
-        await self._pace()
         return await self._call(
             "GET",
             "/api/v1/messages",
@@ -1155,9 +1306,20 @@ class ZulipAdapter(PlatformAdapter):
                 if await self._handle_event(event):
                     relayed.append(int(event["message"]["id"]))
                 self._last_event_id = max(self._last_event_id, int(event["id"]))
-        finally:
+        except BaseException as failure:
             await self._mark_read(relayed)
-            await self._save_position(force=False)
+            if isinstance(failure, Exception) and not isinstance(failure, _HoldLost):
+                try:
+                    await self._save_position(force=False)
+                except Exception as unsaved:
+                    logger.warning(
+                        "Could not save the Zulip queue position reached before "
+                        "an event failed: %s",
+                        unsaved,
+                    )
+            raise
+        await self._mark_read(relayed)
+        await self._save_position(force=False)
 
     async def _handle_event(self, event: dict[str, Any]) -> bool:
         """Deal with one event: True for a message relayed, to be marked read.
@@ -1279,39 +1441,39 @@ class ZulipAdapter(PlatformAdapter):
             data={"messages": json.dumps(message_ids), "op": "add", "flag": "read"},
         )
 
-    async def _save_position(self, *, force: bool) -> bool:
+    async def _save_position(self, *, force: bool) -> None:
         """Save the queue's position, at most every `position_save_seconds`
-        unless `force`; True once it is saved."""
+        unless `force`; raises as `_save_state` does."""
         if self._position() == self._stored_position:
-            return True
+            return
         if (
             not force
             and time.monotonic() - self._position_saved_at < self.position_save_seconds
         ):
-            return False
+            return
         self._position_saved_at = time.monotonic()
-        return await self._save_state()
+        await self._save_state()
 
-    async def _save_state(self) -> bool:
+    async def _save_state(self) -> None:
         """Store the whole state as it is now, while this process holds the
-        bridge; True once it is stored. One save at a time, each taking its
-        snapshot once the one before is done, so the last stored is always
-        the newest. A save that fails is logged: the queue is then read again
-        from further back, and what it repeats is dropped as already seen."""
+        bridge. One save at a time, each taking its snapshot once the one
+        before is done, so the last stored is always the newest.
+
+        Raises `_HoldLost` where this process may no longer hold the bridge,
+        and `_StateNotSaved` where the save failed. Until a position is
+        saved the queue is read again from further back, and what it repeats
+        is dropped as already seen."""
         async with self._save_lock:
-            if not self.still_holds():
-                return False
+            self._check_hold()
             state = self._snapshot()
             position = self._position()
             try:
                 await self.save_adapter_state(state)
-            except Exception:
-                logger.error("Could not save the Zulip bridge's state", exc_info=True)
-                return False
+            except Exception as exc:
+                raise _StateNotSaved("Could not save the Zulip bridge's state") from exc
             self._stored_position = position
             if position is not None and position[0] == self._queue_id:
                 self._acked_event_id = max(self._acked_event_id, position[1])
-            return True
 
     # ── Relaying ─────────────────────────────────────────────────────────────
 
@@ -1827,7 +1989,9 @@ class ZulipAdapter(PlatformAdapter):
         self._poll_records[poll_id] = record
         while len(self._poll_records) > _POLLS_KEPT:
             self._poll_records.pop(next(iter(self._poll_records)))
-        if not await self._save_state():
+        try:
+            await self._save_state()
+        except (_HoldLost, _StateNotSaved) as exc:
             logger.warning(
                 "Zulip poll %s for request %s could not be saved (this process "
                 "may no longer hold the bridge): once another process listens, "
@@ -1835,6 +1999,7 @@ class ZulipAdapter(PlatformAdapter):
                 "still will",
                 poll_id,
                 handle,
+                exc_info=exc.__cause__,
             )
 
     async def _on_submessage(self, event: dict[str, Any]) -> None:
@@ -2017,7 +2182,17 @@ class ZulipAdapter(PlatformAdapter):
         poll = self._poll_records.get(poll_ref)
         if poll is not None:
             poll["settled"] = True
-            await self._save_state()
+            try:
+                await self._save_state()
+            except (_HoldLost, _StateNotSaved) as exc:
+                logger.warning(
+                    "Zulip poll %s is settled, but that could not be saved "
+                    "(this process may no longer hold the bridge): once "
+                    "another process listens, it reads the votes on it again, "
+                    "and Switch refuses them as the card is already answered",
+                    poll_ref,
+                    exc_info=exc.__cause__,
+                )
 
     def _person_name(self, external_user_id: str) -> str | None:
         if not external_user_id.isdigit():
@@ -3192,6 +3367,11 @@ class ZulipAdapter(PlatformAdapter):
     async def _call(self, method: str, path: str, **kwargs: Any) -> dict[str, Any]:
         if self._http is None:
             raise RuntimeError("The Zulip adapter called its API before it started")
+        if (
+            self._catching_up is not None
+            and self._catching_up is asyncio.current_task()
+        ):
+            await self._pace()
         return await call(self._http, method, path, **kwargs)
 
 

@@ -182,6 +182,49 @@ async def test_the_bot_taken_out_unlinks_the_room_and_drops_its_backlog(
     assert (heard.removed[0].channel_id, heard.removed[0].deleted) == (str(ops), False)
 
 
+async def test_a_queue_lost_while_listening_lines_channels_up_again(
+    zulip: FakeZulip,
+) -> None:
+    ops = zulip.add_stream("ops")
+    leaving = zulip.add_stream("leaving")
+    joining = zulip.add_stream("joining", bot_in=False)
+    adapter, heard = make_adapter(listened_before(), listening=True)
+    synced: list[list[str]] = []
+    adapter.set_member_sync_hooks(
+        bridged_channels=lambda: {str(ops), str(leaving), f"dm:{PERSON}"},
+        request_sync=synced.append,
+    )
+    await start(adapter, heard)
+    await until(lambda: adapter._queue_id in zulip.queues)
+    lost = adapter._queue_id
+    zulip.expire_queues()
+    zulip.subscribe(PERSON, ops)
+    zulip.subscribe(BOT_ID, joining)
+    zulip.unsubscribe(BOT_ID, leaving)
+    await until(lambda: adapter._queue_id not in (None, lost))
+    await adapter.stop()
+    assert [j.channel_id for j in heard.app_joins] == [str(joining)]
+    assert [r.channel_id for r in heard.removed] == [str(leaving)]
+    assert synced == [[str(ops)]]
+
+
+async def test_a_stored_queue_found_gone_at_start_lines_nothing_up(
+    zulip: FakeZulip,
+) -> None:
+    ops = zulip.add_stream("ops")
+    adapter, heard = make_adapter(listened_before(), listening=True)
+    synced: list[list[str]] = []
+    adapter.set_member_sync_hooks(
+        bridged_channels=lambda: {str(ops)}, request_sync=synced.append
+    )
+    await start(adapter, heard)
+    await until(lambda: adapter._queue_id in zulip.queues)
+    await adapter.stop()
+    assert len(zulip.registrations) == 1
+    assert synced == []
+    assert heard.app_joins == [] and heard.removed == []
+
+
 async def test_an_archived_channel_unlinks_its_room_and_keeps_its_history(
     zulip: FakeZulip,
 ) -> None:
