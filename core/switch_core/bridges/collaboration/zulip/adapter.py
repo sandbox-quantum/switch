@@ -472,8 +472,10 @@ class ZulipAdapter(PlatformAdapter):
         # events: once it is lost, what it held about channels is lined up
         # again.
         self._had_queue = False
-        # The queue and position in the stored state.
+        # The queue and position in the stored state, and what it says of
+        # messages whose relay failed (`_relay_state`).
         self._stored_position: tuple[str, int] | None = None
+        self._stored_relay: tuple[dict[str, int], int | None] = ({}, None)
         self._position_saved_at = 0.0
         self._save_lock = asyncio.Lock()
         # Polls Switch posted, by message id: where each is, its options and
@@ -485,6 +487,8 @@ class ZulipAdapter(PlatformAdapter):
         # Messages whose relay failed, by id: how many times.
         self._relay_failures: _Recent[int, int] = _Recent(_REMEMBERED)
         self._rewalk_at: float | None = None
+        # Whether unread messages are being read again right now.
+        self._walking = False
         self._newest_message_id = 0
         # Messages relayed but not yet marked read, tried again with the next.
         self._unmarked: list[int] = []
@@ -752,7 +756,10 @@ class ZulipAdapter(PlatformAdapter):
             self._listener = self._quiet_check = None
             if self._http is not None and self._unmarked:
                 await self._mark_read([])
-            await self._save_position(force=True)
+            if self._relay_state() == self._stored_relay:
+                await self._save_position(force=True)
+            else:
+                await self._save_state()
         except (_HoldLost, _StateNotSaved) as exc:
             logger.warning(
                 "The Zulip queue position reached was not saved as the bridge "
@@ -821,6 +828,7 @@ class ZulipAdapter(PlatformAdapter):
         if isinstance(rewalk_up_to, int):
             self._newest_message_id = rewalk_up_to
             self._rewalk_at = time.monotonic()
+        self._stored_relay = self._relay_state()
 
     def _snapshot(self) -> dict[str, object]:
         """The whole state to store, as it is now.
@@ -828,6 +836,7 @@ class ZulipAdapter(PlatformAdapter):
         With it go Zulip's own bots, which only a register names, and the
         messages whose relay failed, so a queue resumed elsewhere still skips
         the one and reads the others again, counting their tries."""
+        failures, rewalk_up_to = self._relay_state()
         state: dict[str, object] = {
             "bot": self._claim,
             "live_turns": self.edits_messages,
@@ -844,17 +853,24 @@ class ZulipAdapter(PlatformAdapter):
                 for user_id, person in self._people.items()
                 if person.system
             },
-            "relay_failures": {
-                str(message_id): tries
-                for message_id, tries in self._relay_failures.items()
-            },
+            "relay_failures": failures,
         }
-        if self._rewalk_at is not None:
-            state["rewalk_up_to"] = self._newest_message_id
+        if rewalk_up_to is not None:
+            state["rewalk_up_to"] = rewalk_up_to
         position = self._position()
         if position is not None:
             state["queue_id"], state["last_event_id"] = position
         return state
+
+    def _relay_state(self) -> tuple[dict[str, int], int | None]:
+        """The messages whose relay failed, with their tries, and the newest
+        message to read unread ones again up to, while that is due or under
+        way: a save made during a walk still says it is to be done."""
+        failures = {
+            str(message_id): tries for message_id, tries in self._relay_failures.items()
+        }
+        pending = self._rewalk_at is not None or self._walking
+        return failures, self._newest_message_id if pending else None
 
     def _position(self) -> tuple[str, int] | None:
         """The queue and event to store: the queue being read once it is
@@ -986,8 +1002,10 @@ class ZulipAdapter(PlatformAdapter):
         """Read the unread messages again: the queue has moved past those
         whose relay failed. Saved once done, so whoever resumes the queue
         knows whether any are still to be read again, and how often each
-        has failed."""
+        has failed. Cut short, even by a stop, they are still to be read
+        again."""
         self._rewalk_at = None
+        self._walking = True
         try:
             await self._mark_read([])
             await self._catch_up(
@@ -995,10 +1013,12 @@ class ZulipAdapter(PlatformAdapter):
                 max_age_seconds=self.catch_up_days * 86400,
                 first=False,
             )
-        except Exception:
+        except BaseException:
             if self._rewalk_at is None:
                 self._rewalk_at = time.monotonic() + self.relay_retry_seconds
             raise
+        finally:
+            self._walking = False
         await self._save_state()
 
     async def _after_failure(self, exc: BaseException) -> None:
@@ -1515,11 +1535,13 @@ class ZulipAdapter(PlatformAdapter):
         async with self._save_lock:
             state = self._snapshot()
             position = self._position()
+            relay = self._relay_state()
             try:
                 await self.save_adapter_state(state)
             except Exception as exc:
                 raise _StateNotSaved("Could not save the Zulip bridge's state") from exc
             self._stored_position = position
+            self._stored_relay = relay
             if position is not None and position[0] == self._queue_id:
                 self._acked_event_id = max(self._acked_event_id, position[1])
 

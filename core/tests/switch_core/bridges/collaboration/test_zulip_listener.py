@@ -442,6 +442,107 @@ async def test_a_message_that_keeps_failing_runs_out_of_tries_across_holders(
     assert f"Zulip message {poison} could not be relayed in 3 tries" in caplog.text
 
 
+def _walking_again(request: httpx.Request) -> bool:
+    return "unread" in request.url.params.get("narrow", "")
+
+
+@pytest.mark.parametrize("graceful", [True, False], ids=["handed over", "lost"])
+async def test_a_save_while_reading_unread_again_still_leaves_them_to_read(
+    zulip: FakeZulip, graceful: bool
+) -> None:
+    ops = zulip.add_stream("ops")
+    first, heard = make_adapter(listened_before(), listening=True)
+
+    async def refuse(message: InboundMessage) -> None:
+        raise ValueError("this message breaks the bridge, here")
+
+    await _start_hearing(zulip, refuse, heard, first)
+    flaky = zulip.post(PERSON, ops, "deploys", "flaky")
+
+    async def save_then_let_go_mid_walk(request: httpx.Request) -> httpx.Response:
+        if (
+            _walking_again(request)
+            and heard.holds
+            and first._relay_failures.get(flaky) == 1
+        ):
+            # Another task saves meanwhile, as one posting a request card does.
+            await asyncio.create_task(first._save_state())
+            heard.holds = False
+            heard.handing_over = graceful
+        return await zulip._route(request)
+
+    zulip.on("GET", "/api/v1/messages", save_then_let_go_mid_walk)
+    await until(lambda: not heard.holds)
+    await first.stop()
+    zulip.overrides.clear()
+    second, heard_again = await _listening(zulip, dict(heard.saved[-1]))
+    await until(lambda: _content(heard_again) == ["flaky"] and zulip.unread == set())
+    await second.stop()
+
+
+async def test_a_stop_while_reading_unread_again_leaves_them_to_read(
+    zulip: FakeZulip,
+) -> None:
+    ops = zulip.add_stream("ops")
+    first, heard = make_adapter(listened_before(), listening=True)
+    first.relay_retry_seconds = 0.0
+
+    async def refuse(message: InboundMessage) -> None:
+        raise ValueError("this message breaks the bridge, here")
+
+    await _start_hearing(zulip, refuse, heard, first)
+    first.position_save_seconds = 3600.0
+    walking = asyncio.Event()
+
+    async def stall_the_walk(request: httpx.Request) -> httpx.Response:
+        if _walking_again(request):
+            walking.set()
+            await asyncio.sleep(3600)
+        return await zulip._route(request)
+
+    zulip.on("GET", "/api/v1/messages", stall_the_walk)
+    zulip.post(PERSON, ops, "deploys", "flaky")
+    await asyncio.wait_for(walking.wait(), 3.0)
+    await first.stop()
+    zulip.overrides.clear()
+    second, heard_again = await _listening(zulip, dict(heard.saved[-1]))
+    await until(lambda: _content(heard_again) == ["flaky"] and zulip.unread == set())
+    await second.stop()
+
+
+async def test_tries_counted_while_reading_unread_again_are_saved_as_it_stops(
+    zulip: FakeZulip, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(zulip_adapter, "_UNREAD_PAGE", 1)
+    ops = zulip.add_stream("ops")
+    first, heard = make_adapter(listened_before(), listening=True)
+    tries = 0
+
+    async def refuse_poison(message: InboundMessage) -> None:
+        nonlocal tries
+        if message.content != "poison":
+            heard.messages.append(message)
+            return
+        tries += 1
+        if tries == 2:
+            # Lost between pages of the walk, after the second try counted.
+            heard.holds = False
+            heard.handing_over = True
+        raise ValueError("this message breaks the bridge")
+
+    await _start_hearing(zulip, refuse_poison, heard, first)
+    zulip.post(PERSON, ops, "deploys", "poison")
+    zulip.post(PERSON, ops, "deploys", "fine")
+    await until(lambda: not heard.holds)
+    await first.stop()
+    second, heard_again = make_adapter(dict(heard.saved[-1]), listening=True)
+    await _start_hearing(zulip, refuse_poison, heard_again, second)
+    await until(lambda: zulip.unread == set())
+    await asyncio.sleep(0.1)
+    await second.stop()
+    assert tries == 3
+
+
 @pytest.mark.parametrize(
     "failure",
     [
