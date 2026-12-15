@@ -18,7 +18,10 @@ import {
   Typography,
 } from "@mui/material";
 import { RepositoryChecklist } from "@switch-console/chat-ui/components/github-repositories";
-import { OnOffGrant as TieredOnOffGrant } from "@switch-console/chat-ui/components/service-grants";
+import {
+  OnOffGrant as TieredOnOffGrant,
+  isReconnectError,
+} from "@switch-console/chat-ui/components/service-grants";
 import type { GrantableService } from "@switch-console/chat-ui/contracts/service-grants";
 import { SHARED_UI_CLASS } from "@switch-console/chat-ui/model/scope";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -113,6 +116,7 @@ export default function ServiceAccessSection({
   const [services, setServices] = useState<ServiceConnection[]>([]);
   const [servicesError, setServicesError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [reconnectErrorSlug, setReconnectErrorSlug] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [editing, setEditing] = useState(false);
   const [fixing, setFixing] = useState<ServiceGrant | null>(null);
@@ -157,16 +161,24 @@ export default function ServiceAccessSection({
 
   if (hidden) return null;
 
-  const act = async (run: () => Promise<{ warning?: string | null } | void>) => {
+  const act = async (
+    run: () => Promise<{ warning?: string | null } | void>,
+    serviceSlug?: string,
+  ) => {
     setBusy(true);
     setError(null);
+    setReconnectErrorSlug(null);
     setNotice(null);
     try {
       const result = await run();
       if (result && result.warning) setNotice(result.warning);
       await load();
     } catch (err) {
-      setError(errorText(err));
+      if (serviceSlug && isReconnectError(err)) {
+        setReconnectErrorSlug(serviceSlug);
+      } else {
+        setError(errorText(err));
+      }
     } finally {
       setBusy(false);
     }
@@ -321,6 +333,8 @@ export default function ServiceAccessSection({
                   service={service}
                   existing={existing}
                   busy={busy || (!canGrant && existing === null)}
+                  reconnectRequired={reconnectErrorSlug === service.slug}
+                  onReconnectNeeded={loadServices}
                   act={act}
                 />
               );
@@ -531,6 +545,8 @@ function TieredGrantRow({
   service,
   existing,
   busy,
+  reconnectRequired,
+  onReconnectNeeded,
   act,
 }: {
   queryClient: QueryClient;
@@ -539,7 +555,12 @@ function TieredGrantRow({
   service: ServiceConnection;
   existing: ServiceGrant | null;
   busy: boolean;
-  act: (run: () => Promise<{ warning?: string | null } | void>) => Promise<void>;
+  reconnectRequired: boolean;
+  onReconnectNeeded: () => void;
+  act: (
+    run: () => Promise<{ warning?: string | null } | void>,
+    serviceSlug?: string,
+  ) => Promise<void>;
 }) {
   const navigate = useNavigate();
   const grantable: GrantableService = {
@@ -557,20 +578,29 @@ function TieredGrantRow({
           agentName={agentName}
           busy={busy}
           onTurnOn={(access) =>
-            void act(() => setServiceGrant(agentId, service.slug, { access, resources: {} }))
+            void act(
+              () => setServiceGrant(agentId, service.slug, { access, resources: {} }),
+              service.slug,
+            )
           }
-          onTurnOff={() => void act(() => removeServiceGrant(agentId, service.slug))}
+          onTurnOff={() =>
+            void act(() => removeServiceGrant(agentId, service.slug), service.slug)
+          }
           onSetDestructive={(mode, allowedTools) =>
-            void act(() =>
-              setServiceGrant(agentId, service.slug, {
-                access: "write",
-                resources: {},
-                destructive_mode: mode,
-                allowed_destructive_tools: allowedTools,
-              }),
+            void act(
+              () =>
+                setServiceGrant(agentId, service.slug, {
+                  access: "write",
+                  resources: {},
+                  destructive_mode: mode,
+                  allowed_destructive_tools: allowedTools,
+                }),
+              service.slug,
             )
           }
           onReconnect={() => navigate(`/connectors/${encodeURIComponent(service.slug)}`)}
+          onReconnectNeeded={onReconnectNeeded}
+          reconnectRequired={reconnectRequired}
           readToolLevels={() => fetchToolLevels(service.slug)}
         />
       </div>

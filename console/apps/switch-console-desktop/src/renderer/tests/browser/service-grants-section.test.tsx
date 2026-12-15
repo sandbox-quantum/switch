@@ -23,6 +23,7 @@ const workspaces = vi.hoisted(() => ({
   updateAddressingPolicy: vi.fn(),
 }));
 
+const navigation = vi.hoisted(() => ({ navigate: vi.fn() }));
 const serverFlags = vi.hoisted(() => ({ service_connections: true }));
 const featureFlags = vi.hoisted(() => ({
   get: vi.fn(async () => ({ success: true, data: { flags: { ...serverFlags } } })),
@@ -31,6 +32,11 @@ const featureFlags = vi.hoisted(() => ({
 vi.mock('@renderer/lib/ipc', () => ({
   events: { on: () => () => {} },
   rpc: { agents, workspaces, featureFlags },
+}));
+
+vi.mock('@renderer/lib/layout/navigation-provider', () => ({
+  useNavigate: () => ({ navigate: navigation.navigate }),
+  useCurrentViewId: () => 'locations',
 }));
 
 import {
@@ -71,7 +77,8 @@ let container: HTMLDivElement | null = null;
 let root: Root | null = null;
 
 beforeEach(() => {
-  for (const mock of [agents.getAgents, ...Object.values(workspaces)]) mock.mockReset();
+  for (const mock of [agents.getAgents, navigation.navigate, ...Object.values(workspaces)])
+    mock.mockReset();
   serverFlags.service_connections = true;
   agents.getAgents.mockResolvedValue([
     {
@@ -505,4 +512,30 @@ it('says a key service is used with the owner’s key, and nothing of tokens exp
   );
   expect(el.textContent).not.toContain('token');
   expect(el.textContent).not.toContain('expires');
+});
+
+it('shows a Reconnect button for an on/off service whose sign-in expired or fails with connector_revoked', async () => {
+  workspaces.getServiceGrants.mockResolvedValue({
+    grants: [],
+    addressing_open: false,
+  });
+  workspaces.getServiceConnections.mockResolvedValue([onOff('connected')]);
+  workspaces.setServiceGrant.mockRejectedValue(
+    Object.assign(new Error('Reconnect Example in Switch Console, under Connectors, first.'), {
+      code: 'connector_revoked',
+    })
+  );
+  const el = await render();
+
+  await vi.waitFor(() => expect(exampleSwitch(el)).not.toBeNull());
+  await act(async () => exampleSwitch(el)!.click());
+  await vi.waitFor(() => expect(button(el, 'Reconnect Example')).toBeDefined());
+  expect(el.textContent).toContain('Your Example sign-in expired.');
+  expect(el.textContent).not.toContain('Could not change its access.');
+  await act(async () => button(el, 'Reconnect Example')!.click());
+  expect(navigation.navigate).toHaveBeenCalledWith('connectors', {
+    serverId: 'server',
+    connector: 'example',
+    back: { label: 'helper', view: 'locations' },
+  });
 });

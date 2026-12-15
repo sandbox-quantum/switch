@@ -11,7 +11,7 @@ import {
   RefreshCw,
   TriangleAlert,
 } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type {
   DestructiveMode,
   GrantGitHub,
@@ -207,6 +207,7 @@ export function OnOffGrant({
   onTurnOff,
   onSetDestructive,
   onReconnect,
+  onReconnectNeeded,
   reconnectRequired = false,
   readToolLevels,
 }: {
@@ -225,6 +226,8 @@ export function OnOffGrant({
   onSetDestructive?: (mode: DestructiveMode, allowedTools: string[]) => void;
   /** Opens this connector's page so the owner can reconnect it. */
   onReconnect?: () => void;
+  /** Called once when a live call reveals the sign-in needs reconnecting (for hosts not backed by React Query). */
+  onReconnectNeeded?: () => void;
   /** True when a grant mutation (e.g. turning the connector on) just failed because the sign-in expired. */
   reconnectRequired?: boolean;
 }) {
@@ -264,10 +267,16 @@ export function OnOffGrant({
     block !== null &&
     (!needsReconnect || service.unavailable_reason !== null || service.workspace_enabled === false);
 
+  const onReconnectNeededRef = useRef(onReconnectNeeded);
+  useEffect(() => {
+    onReconnectNeededRef.current = onReconnectNeeded;
+  });
+
   useEffect(() => {
     if (liveReconnectError && service.status !== 'needs_reauthorization') {
       void queryClient.invalidateQueries({ queryKey: ['service-connections'] });
       void queryClient.invalidateQueries({ queryKey: ['workspace-service-connections'] });
+      onReconnectNeededRef.current?.();
     }
   }, [liveReconnectError, queryClient, service.status]);
 

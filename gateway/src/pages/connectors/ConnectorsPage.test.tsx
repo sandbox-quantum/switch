@@ -755,5 +755,23 @@ describe("the Connectors catalogue", () => {
     fireEvent.click(screen.getByRole("button", { name: "Show stable result" }));
     expect(screen.getByText("Google Workspace")).toBeTruthy();
   });
+
+  it("keeps category pills visible while a category filter is active and search narrows to one other category", async () => {
+    signedIn();
+    answer({ "GET /service-connections": { connections: [google, datadog] } });
+    renderPage();
+
+    expect(await screen.findByText("Google Workspace")).toBeTruthy();
+    const categories = screen.getByRole("group", { name: "Connector categories" });
+    fireEvent.click(within(categories).getByRole("button", { name: /^Docs & Files/ }));
+    expect(screen.queryByText("Datadog")).toBeNull();
+
+    // Searching for Datadog narrows the pool to 1 group (Observability), while Docs & Files is active.
+    fireEvent.change(screen.getByLabelText("Search connectors"), { target: { value: "datadog" } });
+    expect(screen.queryByText("Datadog")).toBeNull();
+    const stillVisible = screen.getByRole("group", { name: "Connector categories" });
+    fireEvent.click(within(stillVisible).getByRole("button", { name: /^Docs & Files/ }));
+    expect(screen.getByText("Datadog")).toBeTruthy();
+  });
 });
 

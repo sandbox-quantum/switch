@@ -32,10 +32,10 @@ from switch_core.outbound import OutboundPolicy, guarded_async_client  # noqa: E
 MAX_METADATA_BYTES = 64 * 1024
 
 
-def _bounded_json(resp: httpx.Response, what: str) -> dict[str, Any]:
-    if len(resp.content) > MAX_METADATA_BYTES:
+def _bounded_json(body: bytes, what: str) -> dict[str, Any]:
+    if len(body) > MAX_METADATA_BYTES:
         raise ValueError(f"{what} exceeded {MAX_METADATA_BYTES} bytes")
-    data = resp.json()
+    data = json.loads(body)
     if not isinstance(data, dict):
         raise ValueError(f"{what} is not a JSON object")
     return data
@@ -69,21 +69,42 @@ def _asm_candidates(issuer_url: str) -> list[str]:
     ]
 
 
+async def _read_bounded_body(resp: httpx.Response, what: str) -> bytes:
+    content_length = resp.headers.get("content-length")
+    if content_length is not None:
+        try:
+            declared = int(content_length.strip())
+        except ValueError:
+            declared = None
+        if declared is not None and declared > MAX_METADATA_BYTES:
+            raise ValueError(f"{what} exceeded {MAX_METADATA_BYTES} bytes")
+    buf = bytearray()
+    async for chunk in resp.aiter_bytes(chunk_size=16_384):
+        buf.extend(chunk)
+        if len(buf) > MAX_METADATA_BYTES:
+            raise ValueError(f"{what} exceeded {MAX_METADATA_BYTES} bytes")
+    return bytes(buf)
+
+
 async def _fetch_first_metadata(
     client: httpx.AsyncClient,
     policy: OutboundPolicy,
     candidates: list[str],
-) -> tuple[str, httpx.Response]:
+    what: str,
+) -> tuple[str, int, bytes]:
     last_url = candidates[0]
-    last_resp: httpx.Response | None = None
+    last_status: int | None = None
+    last_body = b""
     for url in candidates:
         await policy.check_url(url, schemes=("https",))
-        resp = await client.get(url, follow_redirects=False)
-        last_url, last_resp = url, resp
-        if resp.status_code == 200 or resp.status_code not in (404, 405):
-            return url, resp
-    assert last_resp is not None
-    return last_url, last_resp
+        async with client.stream("GET", url, follow_redirects=False) as resp:
+            status = resp.status_code
+            body = await _read_bounded_body(resp, what) if status == 200 else b""
+        last_url, last_status, last_body = url, status, body
+        if status == 200 or status not in (404, 405):
+            return url, status, body
+    assert last_status is not None
+    return last_url, last_status, last_body
 
 
 async def probe_oauth_discovery(
@@ -109,14 +130,14 @@ async def probe_oauth_discovery(
         "errors": [],
     }
     try:
-        prm_url, prm = await _fetch_first_metadata(
-            client, policy, _prm_candidates(mcp_url)
+        prm_url, prm_status, prm_body = await _fetch_first_metadata(
+            client, policy, _prm_candidates(mcp_url), "protected resource metadata"
         )
         result["prm_url"] = prm_url
-        result["prm_status"] = prm.status_code
+        result["prm_status"] = prm_status
         as_issuer = origin
-        if prm.status_code == 200:
-            data = _bounded_json(prm, "protected resource metadata")
+        if prm_status == 200:
+            data = _bounded_json(prm_body, "protected resource metadata")
             servers = data.get("authorization_servers") or []
             if servers and isinstance(servers[0], str):
                 candidate = servers[0].rstrip("/")
@@ -133,15 +154,15 @@ async def probe_oauth_discovery(
                 as_issuer = candidate
                 result["authorization_server"] = as_issuer
         else:
-            result["warnings"].append(f"PRM returned HTTP {prm.status_code}")
+            result["warnings"].append(f"PRM returned HTTP {prm_status}")
 
-        asm_url, asm = await _fetch_first_metadata(
-            client, policy, _asm_candidates(as_issuer)
+        asm_url, asm_status, asm_body = await _fetch_first_metadata(
+            client, policy, _asm_candidates(as_issuer), "authorization server metadata"
         )
         result["asm_url"] = asm_url
-        result["asm_status"] = asm.status_code
-        if asm.status_code == 200:
-            meta = _bounded_json(asm, "authorization server metadata")
+        result["asm_status"] = asm_status
+        if asm_status == 200:
+            meta = _bounded_json(asm_body, "authorization server metadata")
             methods = meta.get("code_challenge_methods_supported") or []
             if "S256" not in methods:
                 result["errors"].append(f"PKCE S256 missing from {methods!r}")
@@ -170,7 +191,7 @@ async def probe_oauth_discovery(
                     )
                     result["status"] = "drift"
         else:
-            result["errors"].append(f"AS metadata returned HTTP {asm.status_code}")
+            result["errors"].append(f"AS metadata returned HTTP {asm_status}")
             result["status"] = "drift"
     except Exception as exc:
         result["status"] = "error"
@@ -180,6 +201,14 @@ async def probe_oauth_discovery(
 
 async def run_probe(slugs: list[str] | None, dry_run: bool) -> int:
     catalog = load_catalog(CATALOG_ROOT)
+    if slugs:
+        unknown = sorted(set(slugs) - set(catalog))
+        if unknown:
+            print(
+                f"Unknown connector slug(s): {', '.join(unknown)}",
+                file=sys.stderr,
+            )
+            return 1
     targets: list[tuple[ConnectionDefinition, str]] = []
     for slug, entry in sorted(catalog.items()):
         if slugs and slug not in slugs:
@@ -187,12 +216,34 @@ async def run_probe(slugs: list[str] | None, dry_run: bool) -> int:
         defn = entry.definition
         if not defn.enabled or defn.adapter != "oauth" or defn.mcp is None:
             continue
+        # Static-endpoint OAuth connectors explicitly configure authorization_url
+        # because their MCP endpoints do not serve RFC 9728/8414 discovery metadata.
+        if (
+            defn.auth.oauth is not None
+            and defn.auth.oauth.authorization_url is not None
+        ):
+            continue
         if not defn.mcp.servers:
             continue
         url = defn.mcp.servers[0].url
         if "{" in url:
             continue
         targets.append((defn, url))
+
+    if slugs and not targets:
+        print(
+            f"No discoverable OAuth MCP connector targets matched: {', '.join(slugs)}",
+            file=sys.stderr,
+        )
+        return 1
+    if slugs:
+        matched = {d.slug for d, _ in targets}
+        skipped = sorted(set(slugs) - matched)
+        if skipped:
+            print(
+                f"Skipping non-discoverable connector(s): {', '.join(skipped)}",
+                file=sys.stderr,
+            )
 
     if dry_run:
         print(

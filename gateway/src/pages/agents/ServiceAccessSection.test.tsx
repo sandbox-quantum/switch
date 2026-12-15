@@ -734,4 +734,74 @@ describe("ServiceAccessSection", () => {
     expect(await screen.findByText(GRANTED.grants[0]!.summary)).toBeTruthy();
     expect(screen.queryByText(READ_ONLY)).toBeNull();
   });
+
+  it("shows the Reconnect card and refreshes services when turning on a tiered connector fails with connector_revoked", async () => {
+    const calls = mockServer(NONE, [
+      onOff("active", { grant_levels: true, levels_from_vendor: true }),
+    ]);
+    answerInstead(
+      "/gateway/agents/a1/service-grants/example",
+      () =>
+        new Response(
+          JSON.stringify({
+            detail: "Reconnect Example in Switch Console, under Connectors, first.",
+            code: "connector_revoked",
+          }),
+          { status: 409 },
+        ),
+    );
+    renderSection(<ServiceAccessSection agent={agent} canGrant onAgentUpdated={vi.fn()} />);
+    const toggle = await screen.findByRole("switch", { name: "Example for helper" });
+    fireEvent.click(toggle);
+
+    expect(await screen.findByRole("button", { name: /Reconnect Example/i })).toBeTruthy();
+    expect(screen.queryByText(/Reconnect Example in Switch Console/)).toBeNull();
+    await waitFor(() =>
+      expect(
+        calls.filter((call) => call.path === "/gateway/service-connections" && call.method === "GET").length,
+      ).toBeGreaterThanOrEqual(2),
+    );
+  });
+
+  it("refreshes services when live tool-level discovery fails with connector_revoked", async () => {
+    const calls = mockServer(
+      {
+        grants: [
+          {
+            service: "example",
+            name: "Example",
+            access: "read",
+            tool_mode: "allow",
+            tools: [],
+            effective_tools: [],
+            account_changed: false,
+            resources: {},
+            reach: null,
+            summary: "helper reads Example as you.",
+          },
+        ],
+        addressing_open: false,
+      },
+      [onOff("active", { grant_levels: true, levels_from_vendor: true })],
+    );
+    answerInstead(
+      "/gateway/service-connections/example/tool-levels",
+      () =>
+        new Response(
+          JSON.stringify({
+            detail: "Example rejected your sign-in. Reconnect Example.",
+            code: "connector_revoked",
+          }),
+          { status: 409 },
+        ),
+    );
+    renderSection(<ServiceAccessSection agent={agent} canGrant onAgentUpdated={vi.fn()} />);
+
+    expect(await screen.findByRole("button", { name: /Reconnect Example/i })).toBeTruthy();
+    await waitFor(() =>
+      expect(
+        calls.filter((call) => call.path === "/gateway/service-connections" && call.method === "GET").length,
+      ).toBeGreaterThanOrEqual(2),
+    );
+  });
 });

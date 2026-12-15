@@ -186,6 +186,7 @@ describe('OnOffGrant, stacked permission ladder (Concept A)', () => {
 
   it('switches to the Reconnect card when reading tools fails with connector_revoked', async () => {
     const onReconnect = vi.fn();
+    const onReconnectNeeded = vi.fn();
     const read = vi.fn(async () => {
       throw Object.assign(new Error('Stripe rejected your sign-in. Reconnect Stripe.'), {
         code: 'connector_revoked',
@@ -204,6 +205,7 @@ describe('OnOffGrant, stacked permission ladder (Concept A)', () => {
           onTurnOff={() => {}}
           onSetDestructive={() => {}}
           onReconnect={onReconnect}
+          onReconnectNeeded={onReconnectNeeded}
           readToolLevels={read}
         />
       </QueryClientProvider>
@@ -213,6 +215,7 @@ describe('OnOffGrant, stacked permission ladder (Concept A)', () => {
     expect(screen.getByText('Reconnect needed')).toBeTruthy();
     expect(screen.queryByText('View and search without making changes.')).toBeNull();
     expect(screen.queryByText(/0 tools/i)).toBeNull();
+    expect(onReconnectNeeded).toHaveBeenCalledTimes(1);
 
     await userEvent.click(btn);
     expect(onReconnect).toHaveBeenCalledTimes(1);

@@ -178,7 +178,9 @@ export function ConnectorsCatalog({
   })).filter((g) => g.count > 0 || g.active);
 
   const distinctGroups = new Set(builtPool.map((view) => groupOf(view)));
-  const showCategoryPills = Boolean(cards && cards.length > 0 && distinctGroups.size >= 2);
+  const showCategoryPills = Boolean(
+    cards && ((cards.length > 0 && distinctGroups.size >= 2) || selectedGroups.size > 0)
+  );
 
   const stableCount = builtPool.filter((view) => !view.beta && matchesGroups(view)).length;
   const betaCount = builtPool.filter((view) => view.beta && matchesGroups(view)).length;
