@@ -83,11 +83,11 @@ warning.
   Zulip hides from other members by default. To have an agent add someone
   to a room or let them talk to it, name the person by their full name
   exactly as Zulip shows it: an email address doesn't find anyone.
-- **Other bots.** Messages from Zulip's own bots (Notification Bot) and
-  direct messages from other bots are ignored. Another bot's channel post,
-  from an integration or another Switch server, say, reaches the room marked
-  as an app's: it can tag an agent, but it can't answer an agent's question
-  or approval.
+- **Other bots.** Messages from Zulip's own bots, such as Notification
+  Bot, and direct messages from other bots are ignored. Another bot's
+  channel post, from an integration or another Switch server, say, reaches
+  the room marked as an app's: it can tag an agent, but it can't answer an
+  agent's question or approval.
 - **Files go both ways.** A file an agent sends is uploaded to Zulip and
   posted as a link; one Zulip refuses (over the organization's upload limit,
   say) is named in the post with Zulip's reason. Files people attach to a
