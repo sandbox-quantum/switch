@@ -2014,6 +2014,8 @@ LOG_LINES: list[dict[str, Any]] = [
     {"service": "switch-egress-lists", "words": "box-owners ALERT", "source": "egress_lists.py", "pages": True},
     {"service": "switch-hosted-reaper", "words": "Reaper ALERT", "source": "reaper.py", "pages": True},
     {"service": "switch-node-gate", "words": "Node gate ALERT", "source": "node_gate_main.py", "pages": True},
+    # The drain holding every step while its box map can't be read (`drain_main.BoxMap`).
+    {"service": "switch-drain", "words": "Drain ALERT", "source": "drain_main.py", "pages": True},
     # A threat-list hit the network reporter beside squid couldn't have Core halt (squid's pod carries the
     # egress proxy's service tag). Core's own security event pages for every hit it records.
     {"service": "switch-egress-proxy", "words": "Egress threat ALERT", "source": "network_report.py", "pages": True},
