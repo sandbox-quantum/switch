@@ -24,7 +24,7 @@ const rpcMock = vi.hoisted(() => ({
   importSkill: vi.fn(),
   reimportSkill: vi.fn(),
   pickSkillFolder: vi.fn(),
-  pickSkillZip: vi.fn(),
+  pickSkillFile: vi.fn(),
 }));
 
 vi.mock('@renderer/lib/ipc', () => ({
@@ -67,7 +67,7 @@ describe('Console SkillImportDialog & SkillFilesEditor (interactive)', () => {
 
   it('previews a picked zip with Runnable pill and confirms import with previewSha256', async () => {
     const onImported = vi.fn();
-    rpcMock.pickSkillZip.mockResolvedValue('/home/user/demo.zip');
+    rpcMock.pickSkillFile.mockResolvedValue('/home/user/demo.zip');
     rpcMock.importSkill
       .mockResolvedValueOnce({
         kind: 'confirmation',
@@ -115,7 +115,7 @@ describe('Console SkillImportDialog & SkillFilesEditor (interactive)', () => {
     expect(document.body.textContent).not.toContain('GitHub');
 
     await act(async () => {
-      findButton(/choose a zip/i).click();
+      findButton(/choose a file/i).click();
     });
     await act(async () => {
       findButton(/^Continue$/i).click();
@@ -137,6 +137,66 @@ describe('Console SkillImportDialog & SkillFilesEditor (interactive)', () => {
       })
     );
     expect(onImported).toHaveBeenCalledTimes(1);
+  });
+
+  it('imports a picked .md, whatever its case, as a one-file skill', async () => {
+    rpcMock.pickSkillFile.mockResolvedValue('/home/user/Notes.MD');
+    rpcMock.importSkill.mockResolvedValueOnce({
+      kind: 'confirmation',
+      confirmation: {
+        requiresConfirmation: true,
+        previewSha256: 'sha-md',
+        slug: 'release-notes',
+        suggestedSlug: 'release-notes',
+        existingSkillId: null,
+        title: 'Release',
+        description: 'Write release notes',
+        sourceKind: 'folder',
+        files: [{ path: 'SKILL.md', sizeBytes: 60, runnable: false }],
+        totalSizeBytes: 60,
+        skippedFiles: [],
+      },
+    });
+
+    await mount(<SkillImportDialog workspaceId="ws-1" onClose={vi.fn()} />);
+    await act(async () => {
+      findButton(/choose a file/i).click();
+    });
+    await act(async () => {
+      findButton(/^Continue$/i).click();
+    });
+
+    expect(rpcMock.importSkill).toHaveBeenCalledWith(
+      expect.objectContaining({ source: { kind: 'md', filePath: '/home/user/Notes.MD' } })
+    );
+    expect(document.body.textContent).toContain('From Notes.MD');
+    expect(findButton(/^Import 1 file$/i)).toBeTruthy();
+  });
+
+  it('refuses a dropped file that is not a .zip or .md', async () => {
+    window.electronAPI.getPathForFile = () => '/home/user/notes.txt';
+    await mount(<SkillImportDialog workspaceId="ws-1" onClose={vi.fn()} />);
+    const dropzone = Array.from(document.querySelectorAll('p')).find((p) =>
+      /Drop a folder, a \.zip or a skill's \.md file here/.test(p.textContent ?? '')
+    )!.parentElement!;
+    const file = new File(['hi'], 'notes.txt');
+    const drop = new Event('drop', { bubbles: true, cancelable: true });
+    Object.defineProperty(drop, 'dataTransfer', {
+      value: {
+        types: ['Files'],
+        files: [file],
+        items: [{ webkitGetAsEntry: () => ({ isFile: true, isDirectory: false }) }],
+      },
+    });
+    await act(async () => {
+      dropzone.dispatchEvent(drop);
+    });
+
+    expect(document.body.textContent).toContain(
+      'Only a folder, a .zip archive, or a .md skill file can be imported.'
+    );
+    expect(document.body.textContent).not.toContain('Selected:');
+    expect(findButton(/^Continue$/i).disabled).toBe(true);
   });
 
   it('handles stale 409 preview_changed on re-import confirm and returns cleanly to Step 1', async () => {

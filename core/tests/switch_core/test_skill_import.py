@@ -340,6 +340,16 @@ async def test_zip_import_aborts_on_decompressed_bomb() -> None:
     assert exc.value.error_code == "archive_too_large"
 
 
+def test_single_skill_file_upload_takes_its_name_from_the_header() -> None:
+    # Console and the web dashboard send a lone .md as one root SKILL.md with
+    # the original file name as folder_name; the header names the skill.
+    bundle = extract_folder_upload(
+        [("SKILL.md", SKILL_MD.encode())], fallback_name="Notes.MD"
+    )
+    assert bundle.slug == "release-checklist"
+    assert bundle.files == {}
+
+
 def test_folder_upload_and_bundle_hash() -> None:
     bundle = extract_folder_upload(
         [

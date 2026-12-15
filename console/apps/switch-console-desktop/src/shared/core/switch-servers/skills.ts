@@ -101,6 +101,8 @@ export type SkillReimportResult = LibrarySkillDetail & {
 
 export type SkillImportSource =
   | { kind: 'zip'; filePath: string }
+  /** A lone skill `.md` file, uploaded as a one-file folder holding SKILL.md. */
+  | { kind: 'md'; filePath: string }
   | { kind: 'folder'; dirPath: string };
 
 export type SkillImportOutcome =

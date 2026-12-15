@@ -3,10 +3,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
-  clearPickedSkillZipPaths,
+  clearPickedSkillFilePaths,
   confineUserSkillPath,
-  isPickedSkillZipPath,
-  recordPickedSkillZipPath,
+  isPickedSkillFilePath,
+  recordPickedSkillFilePath,
 } from './skill-fs-picker';
 
 const tempDirs: string[] = [];
@@ -18,7 +18,7 @@ async function makeTemp(prefix: string): Promise<string> {
 }
 
 afterEach(async () => {
-  clearPickedSkillZipPaths();
+  clearPickedSkillFilePaths();
   while (tempDirs.length > 0) {
     const dir = tempDirs.pop();
     if (dir) await rm(dir, { recursive: true, force: true });
@@ -145,21 +145,21 @@ describe('confineUserSkillPath & picked-zip set', () => {
     );
   });
 
-  it('allows an explicitly picked zip outside homeDir when allowPickedZip is set', async () => {
+  it('allows an explicitly picked zip outside homeDir when allowPickedFile is set', async () => {
     const home = await makeTemp('skill-home-');
     const outside = await makeTemp('skill-external-');
     const zip = path.join(outside, 'picked.zip');
     await writeFile(zip, 'PK');
 
-    expect(isPickedSkillZipPath(zip)).toBe(false);
+    expect(isPickedSkillFilePath(zip)).toBe(false);
     await expect(
-      confineUserSkillPath(zip, { kind: 'zip', homeDir: home, allowPickedZip: true })
+      confineUserSkillPath(zip, { kind: 'zip', homeDir: home, allowPickedFile: true })
     ).rejects.toThrow(/inside your home folder/);
 
-    recordPickedSkillZipPath(zip);
-    expect(isPickedSkillZipPath(zip)).toBe(true);
+    recordPickedSkillFilePath(zip);
+    expect(isPickedSkillFilePath(zip)).toBe(true);
     expect(
-      await confineUserSkillPath(zip, { kind: 'zip', homeDir: home, allowPickedZip: true })
+      await confineUserSkillPath(zip, { kind: 'zip', homeDir: home, allowPickedFile: true })
     ).toBe(await realpath(zip));
   });
 

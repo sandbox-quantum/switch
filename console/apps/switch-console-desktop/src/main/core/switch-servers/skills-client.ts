@@ -4,6 +4,10 @@ import {
   formatSkillBytes,
   type SkillLimits,
 } from '@switch-console/chat-ui/model/skill-files';
+import {
+  hasSkillHeader,
+  SKILL_HEADER_MISSING_MESSAGE,
+} from '@switch-console/chat-ui/model/skill-frontmatter';
 import type {
   LibrarySkillChanges,
   LibrarySkillDetail,
@@ -312,7 +316,7 @@ async function buildImportFormData(
   if (source.kind === 'zip') {
     const confinedZip = await confineUserSkillPath(source.filePath, {
       kind: 'zip',
-      allowPickedZip: true,
+      allowPickedFile: true,
     });
     const tooLargeMessage = `That zip is too big to upload (more than ${formatSkillBytes(limits.uploadMaxBytes)}).`;
     const raw = await readRegularFileNoFollow(confinedZip, {
@@ -321,6 +325,27 @@ async function buildImportFormData(
     });
     const filename = path.basename(confinedZip);
     form.append('file', new Blob([new Uint8Array(raw)], { type: 'application/zip' }), filename);
+    return form;
+  }
+
+  if (source.kind === 'md') {
+    // A lone skill file goes up as a one-file folder holding SKILL.md, so the
+    // server's folder checks and naming apply. Without a header the server
+    // would name it after the file, so refuse it here.
+    const confinedMd = await confineUserSkillPath(source.filePath, {
+      kind: 'md',
+      allowPickedFile: true,
+    });
+    const raw = await readRegularFileNoFollow(confinedMd, {
+      maxBytes: limits.uploadMaxBytes,
+      tooLargeMessage: `That file is too big to upload (more than ${formatSkillBytes(limits.uploadMaxBytes)}).`,
+    });
+    if (!hasSkillHeader(raw.toString('utf8'))) {
+      throw new Error(SKILL_HEADER_MISSING_MESSAGE);
+    }
+    form.append('folder_name', path.basename(confinedMd));
+    form.append('paths', 'SKILL.md');
+    form.append('files', new Blob([new Uint8Array(raw)], { type: 'text/plain' }), 'SKILL.md');
     return form;
   }
 

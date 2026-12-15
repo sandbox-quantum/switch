@@ -1,8 +1,11 @@
 import {
+  classifySkillImportFile,
   DEFAULT_SKILL_LIMITS,
   formatSkillBytes,
   isExecutableSkillFile,
+  UNSUPPORTED_SKILL_FILE_MESSAGE,
 } from '@switch-console/chat-ui/model/skill-files';
+import { SKILL_HEADER_MISSING_MESSAGE } from '@switch-console/chat-ui/model/skill-frontmatter';
 import { Button } from '@switch-console/chat-ui/primitives/button';
 import {
   Dialog,
@@ -30,7 +33,7 @@ import { RpcError } from '@shared/lib/ipc/rpc-error';
 
 function sourceDisplayLabel(source: SkillImportSource | null): string {
   if (!source) return '';
-  const raw = source.kind === 'zip' ? source.filePath : source.dirPath;
+  const raw = source.kind === 'folder' ? source.dirPath : source.filePath;
   const parts = raw.split(/[\\/]/).filter(Boolean);
   return parts[parts.length - 1] ?? raw;
 }
@@ -193,12 +196,20 @@ export function SkillImportDialog({
     }
   };
 
-  const handleChooseZip = async () => {
-    const filePath = await rpc.workspaces.pickSkillZip();
-    if (filePath && !closedRef.current) {
-      setSource({ kind: 'zip', filePath });
-      setError(null);
+  const pickFilePath = (filePath: string) => {
+    const kind = classifySkillImportFile(filePath);
+    if (!kind) {
+      setError(UNSUPPORTED_SKILL_FILE_MESSAGE);
+      setCandidatePaths([]);
+      return;
     }
+    setSource({ kind, filePath });
+    setError(null);
+  };
+
+  const handleChooseFile = async () => {
+    const filePath = await rpc.workspaces.pickSkillFile();
+    if (filePath && !closedRef.current) pickFilePath(filePath);
   };
 
   const handleDrop = (e: React.DragEvent<HTMLDivElement>) => {
@@ -208,12 +219,13 @@ export function SkillImportDialog({
     const paths = getDraggedFilePaths(e.dataTransfer);
     const droppedPath = paths[0];
     if (!droppedPath) return;
-    if (droppedPath.toLowerCase().endsWith('.zip')) {
-      setSource({ kind: 'zip', filePath: droppedPath });
+    const entry = e.dataTransfer.items?.[0]?.webkitGetAsEntry?.() ?? null;
+    if (entry?.isFile || (!entry?.isDirectory && classifySkillImportFile(droppedPath))) {
+      pickFilePath(droppedPath);
     } else {
       setSource({ kind: 'folder', dirPath: droppedPath });
+      setError(null);
     }
-    setError(null);
   };
 
   const handleContinue = async () => {
@@ -222,6 +234,9 @@ export function SkillImportDialog({
     setBusy(true);
     setError(null);
     setCandidatePaths([]);
+    // The main process refuses a lone .md with no header. These catch a header
+    // the server read differently and found no description in.
+    const isMd = effectiveSource.kind === 'md';
     try {
       if (isReimport && target) {
         const outcome = await rpc.workspaces.reimportSkill({
@@ -231,6 +246,10 @@ export function SkillImportDialog({
           confirm: false,
         });
         if (closedRef.current || reqIdRef.current !== reqId) return;
+        if (isMd && outcome.kind === 'confirmation' && outcome.confirmation.descriptionPreserved) {
+          setError(SKILL_HEADER_MISSING_MESSAGE);
+          return;
+        }
         if (outcome.kind === 'confirmation') {
           setReimportPreview(outcome.confirmation);
           setShowAllSkipped(false);
@@ -245,6 +264,10 @@ export function SkillImportDialog({
           preview: true,
         });
         if (closedRef.current || reqIdRef.current !== reqId) return;
+        if (isMd && outcome.kind === 'confirmation' && !outcome.confirmation.description) {
+          setError(SKILL_HEADER_MISSING_MESSAGE);
+          return;
+        }
         if (outcome.kind === 'confirmation') {
           setImportPreview(outcome.confirmation);
           setShowAllSkipped(false);
@@ -404,7 +427,9 @@ export function SkillImportDialog({
                 }`}
               >
                 <Upload className="size-5 text-foreground-muted" />
-                <p className="text-sm font-medium text-foreground">Drop a folder or a .zip here</p>
+                <p className="text-sm font-medium text-foreground">
+                  Drop a folder, a .zip or a skill&apos;s .md file here
+                </p>
                 <div className="flex items-center gap-1.5 text-xs text-foreground-muted">
                   <span>or</span>
                   <button
@@ -418,9 +443,9 @@ export function SkillImportDialog({
                   <button
                     type="button"
                     className="text-primary hover:underline"
-                    onClick={() => void handleChooseZip()}
+                    onClick={() => void handleChooseFile()}
                   >
-                    choose a zip
+                    choose a file
                   </button>
                 </div>
                 {source && (
