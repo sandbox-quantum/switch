@@ -83,6 +83,7 @@ from switch_core.visibility.box_provision import (
 )
 from switch_core.visibility.box_update_now import (
     PressRefused,
+    busy_agents_on,
     press,
     version_view,
 )
@@ -520,6 +521,7 @@ async def warm_after_sign_in(
 async def owned_machines(
     user: Annotated[User, Depends(get_current_user)],
     session: Annotated[AsyncSession, Depends(get_session)],
+    factory: Annotated[async_sessionmaker[AsyncSession], Depends(get_session_factory)],
     config: Annotated[SwitchConfig, Depends(get_config)],
     settings: Annotated[HostedControllerSettings | None, Depends(hosted_settings)],
 ) -> dict:
@@ -548,7 +550,9 @@ async def owned_machines(
         return {"available": available, "machines": [], "box_elsewhere": box_elsewhere}
     return {
         "available": available,
-        "machines": [await _with_version(session, machine, workspace, user.id)],
+        "machines": [
+            await _with_version(session, factory, machine, workspace, user.id)
+        ],
         "box_elsewhere": box_elsewhere,
     }
 
@@ -636,25 +640,29 @@ async def status(
     machine_id: str,
     user: Annotated[User, Depends(get_current_user)],
     session: Annotated[AsyncSession, Depends(get_session)],
+    factory: Annotated[async_sessionmaker[AsyncSession], Depends(get_session_factory)],
 ) -> dict:
     machine, workspace = await _owned(session, machine_id, user.id)
-    return await _with_version(session, machine, workspace, user.id)
+    return await _with_version(session, factory, machine, workspace, user.id)
 
 
 async def _with_version(
     session: AsyncSession,
+    factory: async_sessionmaker[AsyncSession],
     machine: CloudMachine,
     workspace: MachineWorkspace,
     viewer_id: str,
 ) -> dict:
     """`machine_summary`, with the box's `version` (`box_update_now`) on a
-    server with a box cluster. Absent for a v1 machine and without a box
-    cluster, so a client from before reads what it always did."""
+    server with a box cluster, its busy agents counted in every workspace the
+    box serves. Absent for a v1 machine and without a box cluster, so a
+    client from before reads what it always did."""
     summary = await machine_summary(session, machine, workspace)
     if box_cluster_on() and machine.backend == "box":
-        summary["version"] = await version_view(
-            session, machine, workspace, viewer_id, datetime.now(UTC)
-        )
+        now = datetime.now(UTC)
+        version = await version_view(session, machine, workspace, viewer_id, now)
+        version["busy_agents"] = await busy_agents_on(factory, machine.id, now)
+        summary["version"] = version
     return summary
 
 
@@ -684,6 +692,7 @@ async def update_now(
     body: MachineUpdateRequest,
     user: Annotated[User, Depends(get_current_user)],
     session: Annotated[AsyncSession, Depends(get_session)],
+    factory: Annotated[async_sessionmaker[AsyncSession], Depends(get_session_factory)],
 ) -> JSONResponse:
     """Update the cloud device now, or once its agents are idle
     (`box_update_now`): 202 with its `version` and whether `now` was taken
@@ -710,6 +719,7 @@ async def update_now(
             body.seen_busy,
             body.keep_waiting,
             body.target,
+            bool(await busy_agents_on(factory, machine.id, now)),
             process_keyed_id_key(),
             now,
         )
@@ -724,7 +734,10 @@ async def update_now(
     return JSONResponse(
         status_code=202,
         content={
-            "version": await version_view(session, machine, workspace, user.id, now),
+            "version": {
+                **await version_view(session, machine, workspace, user.id, now),
+                "busy_agents": await busy_agents_on(factory, machine.id, now),
+            },
             "downgraded": pressed.downgraded,
         },
     )

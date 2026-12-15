@@ -93,6 +93,7 @@ from switch_core.db.stores.hosted_machine_store import (
     CloudMachineStore,
     _advisory_lock,
     managed_agent_ids,
+    workspaces_on,
 )
 from switch_core.db.stores.hosted_pool_store import operator
 from switch_core.db.stores.session_activity_store import TURN_ITEM_ID
@@ -102,7 +103,7 @@ from switch_core.observability.hosted import (
     record_update_now,
     record_update_now_seconds,
 )
-from switch_core.tenant_context import no_tenant
+from switch_core.tenant_context import no_tenant, tenant_scope
 from switch_core.visibility.alerts import Condition, Verdict, apply_alert
 from switch_core.visibility.box_facts import BOX_KEY
 from switch_core.visibility.box_identity import box_keyed_id
@@ -321,6 +322,23 @@ async def busy_agent_ids(
         .distinct()
     )
     return sorted(rows.all())
+
+
+async def busy_agents_on(
+    session_factory: async_sessionmaker[AsyncSession], machine_id: str, now: datetime
+) -> int:
+    """How many agents have a turn running on the box now, in every workspace
+    it serves (each on a session of its own with that workspace bound). A
+    turn left running for `TURN_STALE` is a dead host's, not running."""
+    count = 0
+    for workspace in await workspaces_on(session_factory, machine_id):
+        with tenant_scope(workspace.tenant_id):
+            async with session_factory() as session:
+                count += len(
+                    await busy_agent_ids(session, workspace.controller_id, now)
+                )
+                await session.commit()
+    return count
 
 
 # ── What the device list shows ──────────────────────────────────────────────
@@ -679,6 +697,7 @@ async def press(
     seen_busy: bool,
     keep_waiting: bool,
     seen_target: str | None,
+    busy: bool,
     key: KeyedIdKey | None,
     now: datetime,
 ) -> Pressed:
@@ -687,7 +706,9 @@ async def press(
     changed. `seen_target` is the release the person's page offered, where
     the app says: another target now is refused (`target_changed`) so the
     page can show it first. Raises `PressRefused`, audited, for one Core
-    won't take. The caller commits either way."""
+    won't take. `busy` is whether an agent on the box has a turn running now
+    (`busy_agents_on`, every workspace it serves). The caller commits either
+    way."""
     if machine.owner_id != user_id:
         raise await _refuse(
             session,
@@ -701,7 +722,6 @@ async def press(
         raise await _refuse(
             session, key, machine, user_id, mode, PressRefused(429, "limit", TOO_MANY)
         )
-    busy = bool(await busy_agent_ids(session, workspace.controller_id, now))
     active = await active_request(session, machine.id)
     if active is not None:
         try:
@@ -1117,7 +1137,7 @@ async def advance(
         await _alert_outcome(session_factory, box, state, error, now)
     if interrupt and tenant_id is not None:
         await interrupt_turns(
-            session_factory, _Interrupt(tenant_id, machine_id), post_as_agent
+            session_factory, _Interrupt(tenant_id, machine_id), post_as_agent, now
         )
     return state
 
@@ -1152,53 +1172,63 @@ async def interrupt_turns(
     session_factory: async_sessionmaker[AsyncSession],
     box: _Interrupt,
     post_as_agent: PostAsAgent,
+    now: datetime,
 ) -> int:
-    """Mark the box's agents' unfinished turns interrupted and tell each
-    room, as the agent, in `UPDATE_NOTICE_TEXT`, under the key the box's own
-    line would use when it comes back, so the room gets one line. How many
-    turns were interrupted. A line that fails is logged: the turn reads
-    interrupted either way."""
-    async with tenant_session(session_factory, box.tenant_id) as db, db.begin():
-        workspace = await db.scalar(
-            select(MachineWorkspace).where(
-                MachineWorkspace.tenant_id == box.tenant_id,
-                MachineWorkspace.machine_id == box.machine_id,
+    """Mark the box's agents' unfinished turns interrupted, in every
+    workspace it serves, and tell each room, as the agent, in
+    `UPDATE_NOTICE_TEXT`, under the key the box's own line would use when it
+    comes back, so the room gets one line. A turn left running for
+    `TURN_STALE` is a dead host's: it gets no mark or line. How many turns
+    were interrupted. A line that fails is logged: the turn reads interrupted
+    either way."""
+    turns: list[
+        tuple[str, str, str, str | None, str | None, str | None, str | None]
+    ] = []
+    for served in await workspaces_on(session_factory, box.machine_id):
+        if served.controller_id is None:
+            continue
+        async with tenant_session(session_factory, served.tenant_id) as db, db.begin():
+            agents = select(AgentDefinition.agent_id).where(
+                AgentDefinition.tenant_id == served.tenant_id,
+                AgentDefinition.controller_id == served.controller_id,
             )
-        )
-        if workspace is None or workspace.controller_id is None:
-            return 0
-        agents = select(AgentDefinition.agent_id).where(
-            AgentDefinition.tenant_id == box.tenant_id,
-            AgentDefinition.controller_id == workspace.controller_id,
-        )
-        result = await db.execute(
-            update(AgentSessionActivityItem)
-            .where(
-                AgentSessionActivityItem.tenant_id == box.tenant_id,
-                AgentSessionActivityItem.item_id == TURN_ITEM_ID,
-                AgentSessionActivityItem.status.in_(("queued", "running")),
-                AgentSessionActivityItem.agent_id.in_(agents),
+            result = await db.execute(
+                update(AgentSessionActivityItem)
+                .where(
+                    AgentSessionActivityItem.tenant_id == served.tenant_id,
+                    AgentSessionActivityItem.item_id == TURN_ITEM_ID,
+                    AgentSessionActivityItem.status.in_(("queued", "running")),
+                    AgentSessionActivityItem.updated_at > now - TURN_STALE,
+                    AgentSessionActivityItem.agent_id.in_(agents),
+                )
+                .values(
+                    status="interrupted",
+                    revision=AgentSessionActivityItem.revision + 1,
+                )
+                .returning(
+                    AgentSessionActivityItem.agent_id,
+                    AgentSessionActivityItem.turn_id,
+                    AgentSessionActivityItem.command_id,
+                    AgentSessionActivityItem.room_id,
+                    AgentSessionActivityItem.thread_id,
+                    AgentSessionActivityItem.message_id,
+                )
             )
-            .values(
-                status="interrupted",
-                revision=AgentSessionActivityItem.revision + 1,
-            )
-            .returning(
-                AgentSessionActivityItem.agent_id,
-                AgentSessionActivityItem.turn_id,
-                AgentSessionActivityItem.command_id,
-                AgentSessionActivityItem.room_id,
-                AgentSessionActivityItem.thread_id,
-                AgentSessionActivityItem.message_id,
-            )
-        )
-        turns = result.all()
-    for agent_id, turn_id, command_id, room_id, thread_id, message_id in turns:
+            turns += [(served.tenant_id, *row) for row in result.all()]
+    for (
+        tenant_id,
+        agent_id,
+        turn_id,
+        command_id,
+        room_id,
+        thread_id,
+        message_id,
+    ) in turns:
         if room_id is None or command_id is None:
             continue
         try:
             event_id = await post_as_agent(
-                box.tenant_id,
+                tenant_id,
                 agent_id,
                 room_id,
                 UPDATE_NOTICE_TEXT,
@@ -1206,10 +1236,10 @@ async def interrupt_turns(
                 client_txn_id=restart_notice_key(command_id),
             )
             if event_id is not None:
-                async with tenant_session(session_factory, box.tenant_id) as db:
+                async with tenant_session(session_factory, tenant_id) as db:
                     await record_audit_event(
                         db,
-                        tenant_id=box.tenant_id,
+                        tenant_id=tenant_id,
                         actor_user_id=None,
                         action=AuditAction.AGENT_RESTART_NOTICE_POSTED,
                         target_type="agent",

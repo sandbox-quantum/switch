@@ -1246,3 +1246,24 @@ async def test_a_box_moved_back_or_stuck_raises_the_teams_alert(app) -> None:  #
     await _sweep(app)
     assert (await _request(app)).state == "done"
     assert await _open_alerts(app) == set()
+
+
+async def test_now_leaves_a_days_old_running_turn_alone(app) -> None:  # type: ignore[no-untyped-def]
+    """A turn left `running` for longer than `TURN_STALE` is a dead host's:
+    it isn't counted busy and gets no interrupted mark or line."""
+    await _turn(app, at=datetime.now(UTC) - timedelta(days=2))
+    assert (await _version(app))["busy_agents"] == 0
+    pressed = await _press(app, "now", True)
+    assert pressed.status_code == 202
+    await _sweep(app)
+    assert (await _request(app)).state == "restarting"
+    async with app.factory() as session:
+        statuses = list(
+            await session.scalars(
+                select(AgentSessionActivityItem.status).where(
+                    AgentSessionActivityItem.agent_id == app.agent_id
+                )
+            )
+        )
+    assert statuses == ["running"]
+    assert app.posts.calls == []
