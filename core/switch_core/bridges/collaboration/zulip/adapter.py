@@ -495,11 +495,13 @@ class ZulipAdapter(PlatformAdapter):
         self._unmarked: list[int] = []
         self._people: dict[int, _Person] = {}
         self._people_loaded = False
-        # People core knows on this bridge, by name (lowercased; None where
+        # People core knows on this bridge, by name (casefolded; None where
         # two share it) and by id: whom an agent's `@name` notifies.
         self._mentionable: dict[str, int | None] = {}
+        # How each of those names is written, by the same key.
+        self._spellings: dict[str, set[str]] = {}
         self._mentionable_ids: set[int] = set()
-        self._mention_pattern: re.Pattern[str] | None = None
+        self._mention_pattern: ztext.PeoplePattern | None = None
         self._subscribed: set[int] | None = None
         self._self_subscribed: set[int] = set()
         # The names (lowercased) of channels `create_channel` is making.
@@ -3880,7 +3882,7 @@ class ZulipAdapter(PlatformAdapter):
         if not self._mentionable:
             return defused
         if self._mention_pattern is None:
-            self._mention_pattern = ztext.people_pattern(self._mentionable)
+            self._mention_pattern = ztext.people_pattern(self._spellings)
         return ztext.mention_people(defused, self._mention_pattern, self._named)
 
     def _defused(self, content: str) -> str:
@@ -3898,20 +3900,22 @@ class ZulipAdapter(PlatformAdapter):
 
     def _named(self, name: str) -> str | None:
         """The notifying mention of the one person Switch knows by `name`."""
-        user_id = self._mentionable.get(name.lower())
+        user_id = self._mentionable.get(name)
         return self._notifying_mention(str(user_id)) if user_id is not None else None
 
     def prime_mention_targets(self, targets: dict[str, str]) -> None:
         """Learn whom an `@Full Name` names: core's people on this bridge, by
         their Zulip name and user id. A name two people share names neither."""
         for name, external_id in targets.items():
-            key = name.strip().lower()
+            spelling = name.strip()
+            key = spelling.casefold()
             if not key or not external_id.isdigit():
                 continue
             user_id = int(external_id)
             self._mentionable_ids.add(user_id)
             known = self._mentionable.get(key, user_id)
             self._mentionable[key] = user_id if known == user_id else None
+            self._spellings.setdefault(key, set()).add(spelling)
             self._mention_pattern = None
 
     def translate_inbound(self, raw_message: str) -> str:

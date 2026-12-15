@@ -1422,10 +1422,26 @@ async def test_an_agent_naming_a_person_switch_knows_notifies_them(
 def test_only_a_known_persons_own_name_outside_code_becomes_a_mention() -> None:
     adapter = ZulipAdapter(config=ZulipConnectionConfig.model_validate(CONFIG))
     adapter.prime_mention_targets(
-        {"Ann Lee": "5", "Alex Kim": "6", "alex kim": "7", "Bot": "bot-id"}
+        {"Ann Lee": "5", "Alex Kim": "6", "alex kim": "7", "Bot": "bot-id", "Ann": "8"}
     )
     assert adapter._render_outbound("@Ann Lee and @Ann Leeds") == (
         "@**|5** and @Ann Leeds"
+    )
+    assert adapter._render_outbound("(@ann), @Ann's and @Ann.") == (
+        "(@**|8**), @**|8**'s and @**|8**."
+    )
+    assert adapter._render_outbound(
+        "@Ann-Marie, @Ann.x, @Ann_2 and @Ann Lee-Smithers"
+    ) == ("@Ann-Marie, @Ann.x, @Ann_2 and @Ann Lee-Smithers")
+    assert adapter._render_outbound(
+        "see https://medium.com/@ann, [docs](https://x.example/@ann/page), "
+        "[docs](@Ann) and /@Ann"
+    ) == (
+        "see https://medium.com/@ann, [docs](https://x.example/@ann/page), "
+        "[docs](@Ann) and /@Ann"
+    )
+    assert adapter._render_outbound("`x`@Ann and [a](b)@Ann") == (
+        "`x`@Ann and [a](b)@Ann"
     )
     assert adapter._render_outbound("@Alex Kim, @Stranger and @Bot") == (
         "@Alex Kim, @Stranger and @Bot"
@@ -1437,6 +1453,14 @@ def test_only_a_known_persons_own_name_outside_code_becomes_a_mention() -> None:
     assert adapter._render_outbound("@**|5** @**|9** @**Ann Lee**") == (
         "@**|5** @​**|9** @​**Ann Lee**"
     )
+
+
+def test_a_name_whose_lowercase_is_longer_is_still_a_mention() -> None:
+    adapter = ZulipAdapter(config=ZulipConnectionConfig.model_validate(CONFIG))
+    adapter.prime_mention_targets({"\u0130pek Y\u0131lmaz": "5"})
+    assert adapter._render_outbound(
+        "@\u0130pek Y\u0131lmaz, @ipek y\u0131lmaz and @IPEK YILMAZ"
+    ) == ("@**|5**, @**|5** and @**|5**")
 
 
 def test_the_apps_own_mention_in_a_notice_still_reads_as_one() -> None:

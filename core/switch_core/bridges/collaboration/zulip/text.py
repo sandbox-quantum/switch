@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from collections.abc import Callable, Collection, Iterator
+from collections.abc import Callable, Collection, Iterator, Mapping
 from dataclasses import dataclass
 
 from switch_core.agent_display_name import ZERO_WIDTH_SPACE
@@ -83,8 +83,20 @@ _NOTIFYING_MENTION = re.compile(
 _MASS_MENTION = re.compile(
     r"@_?\*\*(all|everyone|stream|channel|topic)\*\*", re.IGNORECASE
 )
-# What may stand before the `@` of a mention Zulip reads as one.
-_BEFORE_MENTION = r"(?<![^\s'\"(\{\[/<])"
+# What may stand before the `@` of an `@name` written as a mention: what
+# Zulip allows before its own mentions except a `/`, which puts the `@` in a
+# URL's path.
+_BEFORE_MENTION = r"(?<![^\s'\"(\{\[<])"
+# What a name runs on into, making it part of a longer word: a letter, a
+# digit, `_` or `-`, or a `.` and one of those.
+_RUNS_ON = r"(?:[\w-]|\.\w)"
+# What `mention_people` leaves as written in a line of prose: inline code, a
+# link's target and a URL.
+_NOT_PROSE = re.compile(
+    rf"{_INLINE_CODE.pattern}"
+    r"|\]\((?:[^()\s]|\([^()\s]*\))*\)"
+    r"|[A-Za-z][A-Za-z0-9+.-]*://\S+"
+)
 # A link to a message in a channel, as quote-and-reply writes it: the
 # channel's id (with its name after a dash), the topic, and the message.
 _MESSAGE_LINK = re.compile(
@@ -162,31 +174,61 @@ def defuse_mass_mentions(text: str) -> str:
     return _MASS_MENTION.sub(lambda match: f"@{ZERO_WIDTH_SPACE}{match.group(1)}", text)
 
 
-def people_pattern(names: Collection[str]) -> re.Pattern[str]:
-    """What `mention_people` looks for: `@` and one of `names`, ignoring case,
-    where Zulip would read a mention. The longest name is tried first, since
-    a Zulip name can hold spaces: `@Ann Lee` is Ann Lee, not Ann."""
-    choices = "|".join(
-        re.escape(name) for name in sorted(names, key=len, reverse=True) if name
+@dataclass(frozen=True)
+class PeoplePattern:
+    """What `mention_people` looks for. Each of its groups is one way a name
+    is written, and `names[n - 1]` the name group `n` stands for."""
+
+    pattern: re.Pattern[str]
+    names: tuple[str, ...]
+
+
+def people_pattern(spellings: Mapping[str, Collection[str]]) -> PeoplePattern:
+    """`@` and a name, ignoring case, where Zulip would read a mention, from
+    each name in `spellings` and the ways it is written. A spelling is
+    matched as it is, not as a lowercased key: `İpek`'s lowercase is longer
+    and would match nothing anyone types. The longest is tried first, since
+    a Zulip name can hold spaces: `@Ann Lee` is Ann Lee, not Ann. A name
+    that runs on is no one's: `@Ann-Marie` is not Ann, and `@Ann Lee-Smith`
+    neither Ann Lee nor Ann."""
+    written = sorted(
+        ((spelling, name) for name, ways in spellings.items() for spelling in ways),
+        key=lambda pair: len(pair[0]),
+        reverse=True,
     )
-    return re.compile(rf"{_BEFORE_MENTION}@({choices})(?!\w)", re.IGNORECASE)
+    if not written:
+        return PeoplePattern(pattern=re.compile(r"(?!)"), names=())
+    every = "|".join(re.escape(spelling) for spelling, _ in written)
+    groups = "|".join(f"({re.escape(spelling)})" for spelling, _ in written)
+    return PeoplePattern(
+        pattern=re.compile(
+            rf"{_BEFORE_MENTION}@(?!(?:{every}){_RUNS_ON})(?:{groups})",
+            re.IGNORECASE,
+        ),
+        names=tuple(name for _, name in written),
+    )
 
 
 def mention_people(
-    content: str, pattern: re.Pattern[str], mention: Callable[[str], str | None]
+    content: str, people: PeoplePattern, mention: Callable[[str], str | None]
 ) -> str:
-    """`content` with each `@name` `pattern` finds in the message's own prose,
-    outside inline code, written as `mention(name)`, or as it was where that
-    is None."""
+    """`content` with each `@name` `people` finds in the message's own prose,
+    outside inline code, a link's target or a URL, written as
+    `mention(name)`, or as it was where that is None."""
 
-    def mentioned(match: re.Match[str]) -> str:
-        return mention(match.group(1)) or match.group(0)
+    def in_prose(line: str) -> str:
+        kept = [found.span() for found in _NOT_PROSE.finditer(line)]
+
+        def mentioned(match: re.Match[str]) -> str:
+            if any(start <= match.start() < end for start, end in kept):
+                return match.group(0)
+            assert match.lastindex is not None
+            return mention(people.names[match.lastindex - 1]) or match.group(0)
+
+        return people.pattern.sub(mentioned, line)
 
     return "\n".join(
-        _outside_inline_code(line, lambda text: pattern.sub(mentioned, text))
-        if prose
-        else line
-        for line, prose in _walk(content)
+        in_prose(line) if prose else line for line, prose in _walk(content)
     )
 
 
