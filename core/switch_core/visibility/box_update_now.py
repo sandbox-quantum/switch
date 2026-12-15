@@ -656,7 +656,13 @@ async def _refuse(
     return refused
 
 
-async def _presses_last_minute(
+async def too_many_presses(session: AsyncSession, user_id: str, now: datetime) -> bool:
+    """Whether `user_id` has pressed Update `PRESSES_PER_MINUTE` times in the
+    last minute, refusals included: checked before anything else."""
+    return await presses_last_minute(session, user_id, now) >= PRESSES_PER_MINUTE
+
+
+async def presses_last_minute(
     session: AsyncSession, user_id: str, now: datetime
 ) -> int:
     return int(
@@ -750,10 +756,6 @@ async def press(
         # weren't there, and nothing recorded of a move nobody may make.
         record_update_now("not_owner", "none")
         raise PressRefused(404, "not_found", NOT_FOUND)
-    if await _presses_last_minute(session, user_id, now) >= PRESSES_PER_MINUTE:
-        raise await _refuse(
-            session, key, machine, user_id, mode, PressRefused(429, "limit", TOO_MANY)
-        )
     active = await active_request(session, machine.id)
     if active is not None:
         try:

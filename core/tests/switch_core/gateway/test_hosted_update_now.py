@@ -13,7 +13,7 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from sqlalchemy import select
 
 from switch_core.bridges.agent import refusals
@@ -26,6 +26,7 @@ from switch_core.db.models import (
     CloudMachine,
     Room,
     ServerAuditEvent,
+    Tenant,
     TenantMember,
     User,
     require_tenant_id,
@@ -46,6 +47,7 @@ from switch_core.gateway.dependencies import (
 )
 from switch_core.gateway.hosted_machines import router as machines_router
 from switch_core.gateway.hosted_provisioner import router as provisioner_router
+from switch_core.gateway.origin_check import OriginCheckMiddleware
 from switch_core.providers.hosted import HostedControllerSettings
 from switch_core.visibility import box_update_now
 from switch_core.visibility.alerts import open_alerts as box_update_now_alerts
@@ -158,6 +160,8 @@ async def app(session_factory, monkeypatch):  # type: ignore[no-untyped-def]
             yield opened
 
     async def current_user():  # type: ignore[no-untyped-def]
+        if viewer["user"] is None:
+            raise HTTPException(401, "Not signed in.")
         return viewer["user"]
 
     api.dependency_overrides[get_session] = session_dep
@@ -180,6 +184,7 @@ async def app(session_factory, monkeypatch):  # type: ignore[no-untyped-def]
                 owner=owner,
                 admin=admin,
                 viewer=viewer,
+                api=api,
                 posts=Posts(),
                 notices=Notices(),
             )
@@ -1143,7 +1148,7 @@ async def test_a_v1_machine_shows_no_version_and_cannot_be_updated(app) -> None:
     (machine,) = listed.json()["machines"]
     assert "version" not in machine
     refused = await _press(app)
-    assert refused.json()["code"] == "not_available"
+    assert (refused.status_code, refused.json()["code"]) == (404, "not_found")
 
 
 # ── decisions of 15 Dec ─────────────────────────────────────────────────────
@@ -1500,3 +1505,142 @@ async def test_stopping_replies_runs_as_the_app_role(rls_harness, app) -> None: 
         )
     assert statuses == ["interrupted"]
     assert len(app.posts.calls) == 1
+
+
+async def test_a_box_in_another_workspace_is_not_there(app) -> None:  # type: ignore[no-untyped-def]
+    """Criteria 3 and 5: another workspace's box answers 404 before any lock
+    or audit, and nothing is recorded."""
+    other = str(uuid.uuid4())
+    async with app.factory() as session:
+        session.add(Tenant(id=other, slug=f"other-{other[:8]}", name="Other"))
+        await session.commit()
+    await _box(app, tenant_id=other)
+    refused = await _press(app)
+    assert (refused.status_code, refused.json()["code"]) == (404, "not_found")
+    assert await _requests(app) == []
+    assert await _presses(app) == []
+
+
+async def test_no_session_is_refused(app) -> None:  # type: ignore[no-untyped-def]
+    app.viewer["user"] = None
+    refused = await _press(app)
+    assert refused.status_code == 401
+    assert await _requests(app) == []
+
+
+async def test_presses_past_the_minute_limit_are_refused_before_the_owner_check(
+    app, monkeypatch
+) -> None:  # type: ignore[no-untyped-def]
+    """S3: the per-minute limit comes first, so nobody can spam locks or
+    audit rows; someone else's presses are refused as not there, unrecorded."""
+    monkeypatch.setattr(box_update_now, "PRESSES_PER_MINUTE", 1)
+    await _turn(app)
+    assert (await _press(app, "when_idle", True)).status_code == 202
+    again = await _press(app, "when_idle", True)
+    assert (again.status_code, again.json()["code"]) == (429, "limit")
+    app.viewer["user"] = app.admin
+    for _ in range(3):
+        refused = await _press(app)
+        assert refused.status_code == 404
+    assert [p["actor"] for p in await _presses(app)] == [app.owner.id]
+
+
+async def test_another_persons_device_is_untouched(app) -> None:  # type: ignore[no-untyped-def]
+    """Criterion 15: one owner's update never moves another person's box."""
+    async with app.factory() as session:
+        theirs = await seed_machine(
+            session,
+            owner_id=app.admin.id,
+            state="ready",
+            desired_state="running",
+            stop_reason=None,
+            revision=1,
+            backend="box",
+        )
+        await session.commit()
+        theirs_id = theirs.id
+    await _press(app)
+    await _sweep(app)
+    await _to_action(app)
+    claimed = await _moved(app)
+    assert claimed["machine_id"] == app.machine_id
+    async with app.factory() as session:
+        untouched = await session.get(CloudMachine, theirs_id)
+        assert untouched is not None
+        assert (untouched.desired_state, untouched.state) == ("running", "ready")
+
+
+async def test_a_core_restart_mid_move_carries_on(app) -> None:  # type: ignore[no-untyped-def]
+    """Criterion 20: every step is on the request's row, so a Core that
+    restarts mid-move picks it up where it was: nothing is held in memory."""
+    await _press(app)
+    await _sweep(app)
+    await _to_action(app)
+    claimed = (await _claim(app)).json()
+    # ...Core restarts here: a new process, the same rows...
+    assert (await _report(app, claimed)).status_code == 204
+    await _sweep(app)
+    assert (await _request(app)).state == "starting"
+    await _box(
+        app,
+        image=NEW,
+        state="ready",
+        reported_at=datetime.now(UTC) + timedelta(seconds=1),
+    )
+    await _sweep(app)
+    assert (await _request(app)).state == "done"
+
+
+async def test_the_daily_limit_is_a_rolling_24_hours(app) -> None:  # type: ignore[no-untyped-def]
+    """Criterion 24: a press 24 hours and a second ago no longer counts."""
+    now = datetime.now(UTC)
+    async with app.factory() as session:
+        for index in range(DAILY_LIMIT):
+            started = now - (
+                timedelta(hours=24, seconds=1) if index == 0 else timedelta(hours=index)
+            )
+            session.add(
+                BoxUpdateRequest(
+                    id=str(uuid.uuid4()),
+                    machine_id=app.machine_id,
+                    requested_by=app.owner.id,
+                    mode="when_idle",
+                    may_interrupt=False,
+                    state="failed",
+                    phase="forward",
+                    target_image=f"sha256:{NEW_SHORT}",
+                    started_at=started,
+                    finished_at=started,
+                    updated_at=started,
+                    error="update_failed",
+                )
+            )
+        await session.commit()
+    assert (await _press(app)).status_code == 202
+    sixth = await _press(app)  # the one just made counts: 5 in the window now
+    assert sixth.status_code == 202  # ...but it's the same request, under way
+
+
+async def test_a_cross_site_press_is_refused_by_the_origin_check(app) -> None:  # type: ignore[no-untyped-def]
+    """Criterion 26: the update route sits behind the gateway's Origin check,
+    as the lifecycle route does (the middleware is app-wide)."""
+    app.api.add_middleware(
+        OriginCheckMiddleware, allowed=["https://switch.example.com"]
+    )
+    body = {"mode": "now", "seen_busy": False}
+    path = f"/hosted-machines/{app.machine_id}/update"
+    cookie = {"Cookie": "switch_auth=a-session"}
+    foreign = await app.client.post(
+        path, json=body, headers={**cookie, "Origin": "https://evil.example"}
+    )
+    assert foreign.status_code == 403
+    by_referer = await app.client.post(
+        path, json=body, headers={**cookie, "Referer": "https://evil.example/page"}
+    )
+    assert by_referer.status_code == 403
+    assert await _requests(app) == []
+    # Neither header: today's documented pass (Switch Console's main process
+    # sends neither). When the rule moves to requiring `X-Switch-Client`
+    # (`origin_check.refusal_rule`), this flips to a 403.
+    neither = await app.client.post(path, json=body, headers=cookie)
+    assert neither.status_code == 202

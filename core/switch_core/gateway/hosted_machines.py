@@ -82,9 +82,12 @@ from switch_core.visibility.box_provision import (
     refill_after_claim,
 )
 from switch_core.visibility.box_update_now import (
+    NOT_FOUND,
+    TOO_MANY,
     PressRefused,
     busy_agents_on,
     press,
+    too_many_presses,
     version_view,
 )
 from switch_core.visibility.dependencies import process_keyed_id_key
@@ -697,19 +700,38 @@ async def update_now(
     """Update the cloud device now, or once its agents are idle
     (`box_update_now`): 202 with its `version` and whether `now` was taken
     as `when_idle` (`downgraded`). Only its owner may; refusals answer a
-    plain `detail` and a fixed `code`: 404 `not_found` (someone else's, as
-    the lifecycle route answers), 409 `not_available`,
-    `target_changed` or `in_progress`, 429 `limit`, `daily_limit` or
-    `busy`."""
-    machine = await CloudMachineStore().locked(session, machine_id)
-    if machine is None or (
-        machine.backend == "box" and machine.tenant_id != require_tenant_id()
-    ):
-        raise HTTPException(404, "Cloud machine not found.")
-    workspace = await workspace_on(session, machine.id)
-    if workspace is None:
-        raise HTTPException(404, "Cloud machine not found.")
+    plain `detail` and a fixed `code`: 429 `limit` (too many presses a
+    minute, counted first), 404 `not_found` (not a box in the caller's
+    workspace, or not theirs: as the lifecycle route answers, before any
+    lock or audit), 409 `not_available` or `target_changed`, 429
+    `daily_limit` or `busy`. A press while one is under way answers 202 with
+    it. Its cookie is held to the gateway's Origin check
+    (`origin_check.OriginCheckMiddleware`), as every change is."""
     now = datetime.now(UTC)
+    if await too_many_presses(session, user.id, now):
+        record_route_refusal("update", "limit")
+        return JSONResponse(
+            status_code=429, content={"detail": TOO_MANY, "code": "limit"}
+        )
+    # Read without a lock: someone else's, or no box here, takes none.
+    found = await session.get(CloudMachine, machine_id)
+    if (
+        found is None
+        or found.backend != "box"
+        or found.tenant_id != require_tenant_id()
+        or found.owner_id != user.id
+    ):
+        record_route_refusal("update", "not_found")
+        return JSONResponse(
+            status_code=404, content={"detail": NOT_FOUND, "code": "not_found"}
+        )
+    machine = await CloudMachineStore().locked(session, machine_id)
+    workspace = None if machine is None else await workspace_on(session, machine.id)
+    if machine is None or workspace is None:
+        record_route_refusal("update", "not_found")
+        return JSONResponse(
+            status_code=404, content={"detail": NOT_FOUND, "code": "not_found"}
+        )
     try:
         pressed = await press(
             session,
