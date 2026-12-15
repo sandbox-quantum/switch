@@ -147,10 +147,17 @@ _AFTER_SEVENTEENTH = (
     "e5f9a0b3d406",  # organizations trial lifecycle columns
     "c2e4a8b1d903",  # skills phase 2 PR 1 provenance columns
     "d5f1c3a8e204",  # user_skills.imported_at
+    "d9e4f1a2b3c4",  # service_grants.destructive_mode and allowed_destructive_tools
+)
+# Skills sharing, a branch of its own off `d5f1c3a8e204` beside main's
+# `d9e4f1a2b3c4`; `_SKILLS_SHARING_MERGE` joins the two and is the head.
+_SKILLS_SHARING = (
     "eae2e4bde917",  # skills sharing: read_visibility and kept copies
     "b7c3e9d14a62",  # skills sharing: admin switch and removal notices
 )
-_HEAD = _AFTER_SEVENTEENTH[-1]
+_SKILLS_SHARING_MERGE = "f2a7c4e9b815"
+_SKILLS_SHARING_PARENT = "d5f1c3a8e204"
+_HEAD = _SKILLS_SHARING_MERGE
 _EIGHTH_MAIN_MERGE = "97c1c62e3ca3"
 _MAIN_ARCHIVE_HEAD = "e2c7a94f1b38"
 _SEVENTH_MAIN_MERGE = "0c3b39b59766"
@@ -395,10 +402,20 @@ def _without_main_thirteenth(ran: list[str]) -> list[str]:
     """An upgrade from before the thirteenth merge ends with that merge, and
     runs main's `e223eae63078` once, somewhere after its parent `c18f5ebeef66`
     (when that runs too). Check that, and return the run without the two."""
-    # Ours after the seventeenth merge last, in order, then that merge, and
-    # the support requests revision once, somewhere after its parent.
-    assert ran[-len(_AFTER_SEVENTEENTH) :] == list(_AFTER_SEVENTEENTH)
-    ran = ran[: -len(_AFTER_SEVENTEENTH)]
+    # The skills sharing merge last. Before it, ours after the seventeenth
+    # merge in order, with skills sharing's branch in order somewhere after
+    # its parent; then that merge, and the support requests revision once,
+    # somewhere after its parent.
+    assert ran[-1] == _SKILLS_SHARING_MERGE
+    ran = ran[:-1]
+    ours_last = ran[-(len(_AFTER_SEVENTEENTH) + len(_SKILLS_SHARING)) :]
+    sharing = [r for r in ours_last if r in _SKILLS_SHARING]
+    assert sharing == list(_SKILLS_SHARING)
+    assert ours_last.index(_SKILLS_SHARING[0]) > ours_last.index(_SKILLS_SHARING_PARENT)
+    assert [r for r in ours_last if r not in _SKILLS_SHARING] == list(
+        _AFTER_SEVENTEENTH
+    )
+    ran = ran[: -len(ours_last)]
     assert ran[-1] == _SEVENTEENTH_MERGE
     ran = ran[:-1]
     assert ran.count(_SUPPORT_REQUESTS) == 1
@@ -505,6 +522,19 @@ def test_there_is_exactly_one_head_and_it_is_the_merge() -> None:
             after_seventeenth is not None and after_seventeenth.down_revision == below
         )
         below = revision
+    # Skills sharing, a straight line off `d5f1c3a8e204`, joined with the
+    # last of the line above by the head.
+    below = _SKILLS_SHARING_PARENT
+    for revision in _SKILLS_SHARING:
+        sharing = script.get_revision(revision)
+        assert sharing is not None and sharing.down_revision == below
+        below = revision
+    sharing_merge = script.get_revision(_SKILLS_SHARING_MERGE)
+    assert sharing_merge is not None
+    assert set(sharing_merge._all_down_revisions) == {
+        _AFTER_SEVENTEENTH[-1],
+        _SKILLS_SHARING[-1],
+    }
     seventeenth = script.get_revision(_SEVENTEENTH_MERGE)
     assert seventeenth is not None
     assert set(seventeenth._all_down_revisions) == {

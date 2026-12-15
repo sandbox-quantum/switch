@@ -1287,9 +1287,12 @@ describe("connecting from a connector's page", () => {
     fireEvent.click(screen.getByRole("button", { name: /^Connect / }));
     const dialog = await screen.findByRole("dialog", { name: "Connect Example" });
     const choice = within(dialog).getByTestId("connect-level-choice");
+    expect(within(choice).getByRole("button", { name: "Read only" }).getAttribute("aria-pressed")).toBe("true");
+    expect(within(choice).getByRole("button", { name: "Read and write" }).getAttribute("aria-pressed")).toBe("false");
+    expect(choice.textContent).toContain("View what you can in Example, without changing it.");
+    fireEvent.click(within(choice).getByRole("button", { name: "Read and write" }));
     expect(within(choice).getByRole("button", { name: "Read and write" }).getAttribute("aria-pressed")).toBe("true");
     fireEvent.click(within(choice).getByRole("button", { name: "Read only" }));
-    expect(choice.textContent).toContain("View what you can in Example, without changing it.");
     expect(calls.some((call) => call.method === "POST")).toBe(false);
     fireEvent.click(within(dialog).getByRole("button", { name: /^Continue to / }));
     await waitFor(() => expect(assign).toHaveBeenCalledWith("https://switch.example.test/authorize?state=flow-1"));
@@ -1530,11 +1533,11 @@ describe("connecting from a connector's page", () => {
     renderPage();
 
     fireEvent.click(await screen.findByRole("button", { name: /^Connect / }));
-    const choose = await screen.findByRole("dialog", { name: "Connect Example" });
-    expect((within(choose).getByRole("radio", { name: /Sign in directly/ }) as HTMLInputElement).disabled).toBe(true);
-    fireEvent.click(within(choose).getByRole("button", { name: "Sign in at Example" }));
 
     const step = await screen.findByText("Complete these three steps to connect your account.").then(() => screen.getByRole("dialog"));
+    expect(within(step).queryByRole("radio", { name: /Sign in directly/ })).toBeNull();
+    expect(within(step).getByRole("link", { name: /Connect in Switch Console instead/ })).toBeTruthy();
+    expect(within(step).getByRole("link", { name: "Get Switch Console" })).toBeTruthy();
     expect(within(step).getByRole("link", { name: /Sign in to Example/ }).getAttribute("href")).toBe(
       "https://vendor.example.test/authorize?state=flow-7",
     );
@@ -1556,7 +1559,6 @@ describe("connecting from a connector's page", () => {
     });
     renderPage();
     fireEvent.click(await screen.findByRole("button", { name: /^Connect / }));
-    fireEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Sign in at Example" }));
     await screen.findByText("Complete these three steps to connect your account.").then(() => screen.getByRole("dialog"));
 
     cleanup();
@@ -1582,7 +1584,6 @@ describe("connecting from a connector's page", () => {
     renderPage();
 
     fireEvent.click(await screen.findByRole("button", { name: /^Connect / }));
-    fireEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Sign in at Example" }));
     const step = await screen.findByText("Complete these three steps to connect your account.").then(() => screen.getByRole("dialog"));
     fireEvent.change(within(step).getByLabelText("Paste the address"), { target: { value: "127.0.0.1:39231/x?code=a" } });
     fireEvent.click(within(step).getByRole("button", { name: "Connect" }));

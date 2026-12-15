@@ -1577,9 +1577,9 @@ ROUTES: dict[str, Case] = {
         f"{G}/service-connections/github/agents", SELF
     ),
     "GET /gateway/service-connections/{service}/tool-levels": get(
-        f"{G}/service-connections/stripe/tool-levels",
+        f"{G}/service-connections/airtable/tool-levels",
         anyone(ok=422),
-        why="Your own connection's tools; Stripe is not set up here.",
+        why="Your own connection's tools; Airtable is not set up here.",
     ),
     "GET /gateway/service-connections/{service}/workspace": get(
         f"{G}/service-connections/github/workspace", admins()
@@ -1972,6 +1972,10 @@ UNAUTHENTICATED: dict[str, str] = {
     ),
     "GET /gateway/service-connections/{service}/flows/callback": (
         "A browser handoff, tied to its flow by the state it carries."
+    ),
+    "GET /gateway/service-connections/{service}/client-metadata.json": (
+        "Public OAuth Client ID Metadata Document (MCP CIMD) fetched by "
+        "authorization servers; carries no tenant data or secrets."
     ),
     "GET /gateway/hosted-controller/machines": (
         "The hosted controller's, with its operator token; no session reaches it."

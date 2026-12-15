@@ -2654,6 +2654,102 @@ class TestTheOwnerConfirms:
         assert await grants() == []
 
 
+class TestAnAgentAsksForAServiceOfItsOwn:
+    """`request_own_service`: an agent asks for its owner's connection to a
+    service for itself, and only its owner makes it so."""
+
+    async def test_it_waits_for_the_owner_and_then_grants_it(
+        self, harness: Harness, client: httpx.AsyncClient, desk: OwnersDesk
+    ) -> None:
+        harness.protocol.service_broker = harness.broker
+        owner = await add_member(harness.session_factory, "ada")
+        async with harness.session_factory() as session:
+            await connect_github(session, owner.id, TEST_KEYRING)
+            await session.commit()
+        builder_id, as_builder = await _builder_at_the_desk(
+            harness, client, desk, owner
+        )
+
+        async def grants() -> list[ServiceGrant]:
+            async with harness.session_factory() as session:
+                return list((await session.execute(select(ServiceGrant))).scalars())
+
+        held = await _call(
+            client,
+            builder_id,
+            "request_own_service",
+            as_builder,
+            {
+                "service": "github",
+                "access": "write",
+                "resources": {"repositories": ["acme/widgets"]},
+            },
+        )
+
+        assert held.status_code == 200, held.text
+        assert held.json()["result"]["status"] == "awaiting_confirmation"
+        assert await grants() == []
+        assert "wants to use a service itself" in desk.posted[-1]
+
+        reply = await desk.send(await desk.in_person(owner), "builder confirm")
+
+        assert reply.startswith("Changed `builder`, as builder asked"), reply
+        (grant,) = await grants()
+        assert (grant.agent_id, grant.service, grant.access) == (
+            builder_id,
+            "github",
+            "write",
+        )
+
+    async def test_nobody_but_the_owner_can_approve_it(
+        self, harness: Harness, client: httpx.AsyncClient, desk: OwnersDesk
+    ) -> None:
+        harness.protocol.service_broker = harness.broker
+        owner = await add_member(harness.session_factory, "ada")
+        stranger = await add_member(harness.session_factory, "ben")
+        async with harness.session_factory() as session:
+            await connect_github(session, owner.id, TEST_KEYRING)
+            await session.commit()
+        builder_id, as_builder = await _builder_at_the_desk(
+            harness, client, desk, owner
+        )
+        held = await _call(
+            client,
+            builder_id,
+            "request_own_service",
+            as_builder,
+            {"service": "github", "resources": {"repositories": ["acme/widgets"]}},
+        )
+        assert held.status_code == 200, held.text
+
+        reply = await desk.send(await desk.in_person(stranger), "builder confirm")
+
+        assert "Only the agent's owner" in reply
+        async with harness.session_factory() as session:
+            assert list((await session.execute(select(ServiceGrant))).scalars()) == []
+
+    async def test_a_service_the_owner_has_not_connected_is_refused(
+        self, harness: Harness, client: httpx.AsyncClient, desk: OwnersDesk
+    ) -> None:
+        harness.protocol.service_broker = harness.broker
+        owner = await add_member(harness.session_factory, "ada")
+        builder_id, as_builder = await _builder_at_the_desk(
+            harness, client, desk, owner
+        )
+        posted = len(desk.posted)
+
+        refused = await _call(
+            client,
+            builder_id,
+            "request_own_service",
+            as_builder,
+            {"service": "github", "resources": {"repositories": ["acme/widgets"]}},
+        )
+
+        assert refused.status_code == 400, refused.text
+        assert len(desk.posted) == posted
+
+
 async def _restricted(harness: Harness, agent_id: str) -> None:
     """Give the agent the policy a new agent has: its owner and their agents."""
     async with harness.session_factory() as session:

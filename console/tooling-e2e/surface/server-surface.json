@@ -58,6 +58,7 @@
     "remove_users_from_room",
     "request_agent_deletion",
     "request_agent_rule",
+    "request_own_service",
     "request_own_settings",
     "request_room_settings",
     "run_template",
@@ -1032,6 +1033,11 @@
     {
       "route": "GET /gateway/service-connections/{service}/agents",
       "auth": "session",
+      "flags": []
+    },
+    {
+      "route": "GET /gateway/service-connections/{service}/client-metadata.json",
+      "auth": "none",
       "flags": []
     },
     {

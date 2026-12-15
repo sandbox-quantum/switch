@@ -312,6 +312,8 @@ contracts:
     # Revision 18 adds sharing a Library skill with the workspace: the
     # `share`, `unshare` and `duplicate` routes of a skill, the `scope` of
     # the skills list, and the owner, sharing and kept-copy fields on a skill.
+    # It also adds `destructive_mode` and `allowed_destructive_tools` to
+    # `GrantBody` for 3-tier Read / Write / Destructive connector grants.
     #
     # A strict request body changing is the change most easily missed, so
     # core/tests/switch_core/gateway/test_gateway_api_revision.py fails until
