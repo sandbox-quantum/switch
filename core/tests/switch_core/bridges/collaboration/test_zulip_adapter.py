@@ -28,6 +28,8 @@ from switch_core.bridges.collaboration.session.renderers import RequestReference
 from switch_core.bridges.collaboration.zulip import client
 from switch_core.bridges.collaboration.zulip.adapter import (
     EDIT_CUT_MARKER,
+    KEY_NEEDED,
+    MOVE_REFUSED,
     NEW_CONVERSATION_TOPIC,
     WILDCARD_MENTION_NOTE,
     ZulipAdapter,
@@ -123,44 +125,63 @@ def test_the_claim_is_the_bot_on_its_organization() -> None:
     assert API_KEY not in (claim or "")
 
 
-def test_changing_the_address_or_the_bot_needs_the_key_again() -> None:
+def test_changing_the_bot_needs_the_key_again() -> None:
     current = dict(CONFIG)
-    moved = ZulipAdapter.edit_needs_credentials(
-        current, {"server_url": "https://other.example.com"}
-    )
-    assert moved is not None and "API key" in moved
-    assert ZulipAdapter.edit_needs_credentials(
-        current, {"bot_email": "other@zulip.example.com"}
+    assert (
+        ZulipAdapter.edit_needs_credentials(
+            current, {"bot_email": "other@zulip.example.com"}
+        )
+        == KEY_NEEDED
     )
     assert (
         ZulipAdapter.edit_needs_credentials(
             current,
-            {
-                "server_url": "https://other.example.com",
-                "api_key": "another-placeholder-key",
-            },
+            {"bot_email": "other@zulip.example.com", "api_key": "another-placeholder"},
         )
         is None
     )
     assert (
-        ZulipAdapter.edit_needs_credentials(current, {"server_url": SERVER + "/"})
+        ZulipAdapter.edit_needs_credentials(
+            current, {"bot_email": BOT_EMAIL.upper(), "server_url": SERVER}
+        )
         is None
     )
 
 
-async def test_a_running_bridge_takes_a_move_that_brings_the_same_key(
-    zulip: FakeZulip,
-) -> None:
-    """The organization moved to a new address, the bot and its key stayed:
-    the key was sent with the edit (`edit_needs_credentials`), so it goes
-    only where the person sent it."""
-    adapter, _ = await _quiet(zulip)
-    try:
-        await adapter.check_config_edit(
-            {**CONFIG, "server_url": "https://zulip.example.org"}
-        )
-    finally:
-        await adapter.stop()
+@pytest.mark.parametrize(
+    "server_url",
+    [
+        "https://zulip.example.org",
+        "https://other.zulip.example.com",
+        "https://zulip.example.com:8443",
+        "http://localhost:9991",
+    ],
+)
+def test_another_server_is_refused_even_with_the_key(server_url: str) -> None:
+    """Zulip numbers users and channels per server, so the bridge's links and
+    bindings would name others there: no edit moves a connection to another
+    server, whether or not it brings the key, and it is refused before
+    anything is sent there. Asked of the class, so a stopped bridge's edit
+    is refused too."""
+    current = dict(CONFIG)
+    for changes in (
+        {"server_url": server_url},
+        {"server_url": server_url, "api_key": API_KEY},
+        {"server_url": server_url, "bot_email": "other@x.example", "api_key": "k"},
+    ):
+        assert ZulipAdapter.edit_needs_credentials(current, changes) == MOVE_REFUSED
+
+
+@pytest.mark.parametrize(
+    "server_url", [SERVER + "/", " https://Zulip.Example.com ", "not a url"]
+)
+def test_the_same_server_however_written_is_no_move(server_url: str) -> None:
+    """The same origin written another way is the same server; an address
+    that is no origin at all is the config validation's to refuse."""
+    assert (
+        ZulipAdapter.edit_needs_credentials(dict(CONFIG), {"server_url": server_url})
+        is None
+    )
 
 
 # ── Setup checks ─────────────────────────────────────────────────────────────
