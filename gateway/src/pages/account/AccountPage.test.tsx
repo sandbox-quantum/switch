@@ -205,7 +205,7 @@ describe("Deleting your account", () => {
       "GET /auth/me": me(),
     });
     render(<AccountPage />);
-    const alert = await screen.findByText(/Couldn't load account options from the server/);
+    const alert = await screen.findByText(/Couldn't load account options/);
     expect(alert.textContent).toContain("config unavailable");
     expect(screen.queryByRole("button", { name: "Delete account" })).toBeNull();
   });

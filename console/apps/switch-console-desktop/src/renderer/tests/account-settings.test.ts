@@ -85,7 +85,7 @@ describe('account deletion visibility', () => {
       )
     );
     expect(html.includes('Delete my account')).toBe(visible);
-    expect(html).not.toContain("Couldn&#x27;t load account options");
+    expect(html).not.toContain('Couldn&#x27;t load account options');
   });
 
   it('warns when server account options failed to load', () => {

@@ -2784,9 +2784,7 @@ describe('sign-up support', () => {
   });
 
   it.each([true, false, undefined])('reads account deletion support: %s', async (enabled) => {
-    fetchMock.mockResolvedValueOnce(
-      jsonResponse({ ...config, account_deletion_enabled: enabled })
-    );
+    fetchMock.mockResolvedValueOnce(jsonResponse({ ...config, account_deletion_enabled: enabled }));
     expect((await fetchAuthConfig(SERVER)).accountDeletionEnabled).toBe(enabled === true);
   });
 

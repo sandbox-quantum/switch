@@ -164,8 +164,7 @@ function AccountSections({ me, onRenamed }: { me: Me; onRenamed: (me: Me) => voi
         </AccountCard>
         {configError && (
           <Alert severity="warning">
-            Couldn&apos;t load account options from the server ({configError}); some actions may be
-            hidden.
+            Couldn&apos;t load account options ({configError}); some actions may be hidden.
           </Alert>
         )}
         {accountDeletionEnabled && (
