@@ -337,7 +337,9 @@ export const ChatTimelineView = observer(function ChatTimelineView({
       return turnKey ? [[turnKey, turnEndNotice(message)?.reason ?? null] as const] : [];
     })
   );
+  // A stopped reply carries its device-update notice as its last row.
   const interruptedTails = interruptedReplies(timeline.messages);
+  const carriedNotices = new Set(interruptedTails.values());
   const agentOf = (agentId: string | null) => agents.find((agent) => agent.id === agentId) ?? null;
   const find = (messageId: string) => timeline.byId(messageId);
   const turnAgents = new Map(
@@ -465,9 +467,10 @@ export const ChatTimelineView = observer(function ChatTimelineView({
       {timeline.messages.map((message, index) => {
         const notice = isSessionStartingNotice(message);
         if (notice && !liveNotices.has(message.messageId)) return null;
-        // A device update's notice stays, drawn as the stopped reply's last row.
+        // A device update's notice is drawn on the stopped reply, or as a row of its own without one.
         if (
           (foldedNotices.has(message.messageId) && !isDeviceUpdateNotice(message)) ||
+          carriedNotices.has(message.messageId) ||
           stopRows.has(message.messageId)
         )
           return null;
@@ -632,6 +635,7 @@ export const ChatTimelineView = observer(function ChatTimelineView({
                             {messageText(message)}
                           </ChatMarkdown>
                         )}
+                        {interruptedTails.has(message.messageId) && <InterruptedBar />}
                       </div>
                     )}
                     {message.ui && (
@@ -955,21 +959,24 @@ function isDeviceUpdateNotice(message: ChatMessage): boolean {
 }
 
 /**
- * The replies a device update stopped: for each of its notices, the same
- * agent's message just before it, with nobody else between.
+ * The replies a device update stopped, each to the notice that says so: for
+ * each notice, the same agent's latest message before it, with no person's
+ * message between (other agents' replies may be). A notice with no such
+ * reply (the agent had posted nothing yet) is left out, and shows as a row of
+ * its own.
  */
-export function interruptedReplies(messages: readonly ChatMessage[]): Set<string> {
-  const tails = new Set<string>();
+export function interruptedReplies(messages: readonly ChatMessage[]): Map<string, string> {
+  const tails = new Map<string, string>();
   messages.forEach((message, at) => {
     if (!isDeviceUpdateNotice(message)) return;
-    const before = messages[at - 1];
-    if (
-      before &&
-      before.sender.kind === 'agent' &&
-      before.sender.agentId === message.sender.agentId &&
-      turnEndNotice(before) === null
-    )
-      tails.add(before.messageId);
+    for (let back = at - 1; back >= 0; back -= 1) {
+      const before = messages[back];
+      if (before.sender.kind !== 'agent') return;
+      if (before.sender.agentId !== message.sender.agentId) continue;
+      if (turnEndNotice(before) !== null || tails.has(before.messageId)) return;
+      tails.set(before.messageId, message.messageId);
+      return;
+    }
   });
   return tails;
 }

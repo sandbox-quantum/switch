@@ -297,6 +297,25 @@ describe('a reply stopped by an update to its cloud device', () => {
       said('m4', 'human', 'Please carry on'),
       said('m5', 'agent', '3. three. That is all.'),
     ];
-    expect([...interruptedReplies(messages)]).toEqual(['m2']);
+    expect([...interruptedReplies(messages)]).toEqual([['m2', 'm3']]);
+    // Another agent's reply between them: still that agent's own reply.
+    const interleaved = [
+      said('m1', 'human', 'Summarise my open PRs please'),
+      said('m2', 'agent', 'Here are your open PRs:'),
+      {
+        ...said('m2b', 'agent', 'Release notes:'),
+        sender: { kind: 'agent', agentId: 'a2' },
+      } as ChatMessage,
+      said('m3', 'agent', '_Interrupted: your cloud device restarted for an update._'),
+    ];
+    expect([...interruptedReplies(interleaved)]).toEqual([['m2', 'm3']]);
+    // A person's message between: not that reply.
+    expect(
+      interruptedReplies([
+        said('m2', 'agent', 'Here are your open PRs:'),
+        said('m4', 'human', 'Please carry on'),
+        said('m3', 'agent', '_Interrupted: your cloud device restarted for an update._'),
+      ]).size
+    ).toBe(0);
   });
 });
