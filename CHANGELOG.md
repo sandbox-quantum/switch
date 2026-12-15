@@ -57,8 +57,11 @@ version of their own to them without also giving them a release of their own.
   a member creates. Switch checks the organization's own address, its version
   (Zulip 11.0 or later; an older server waits and resumes by itself after the
   upgrade) and that the bot is a Generic bot, and refuses the same bot twice.
-  It resumes its event queue across restarts and catches up on what is still
-  unread, up to seven days, at half of Zulip's rate budget. A channel's
+  A connection stays with its organization's server: an address on another
+  host is refused, and the other organization is connected as a new
+  messaging app. It resumes its event queue across restarts and catches up
+  on what is still unread, up to seven days (the last day on its first
+  start), at half of Zulip's rate budget. A channel's
   general chat is the room's top level and each topic a thread. A direct
   message with the bot is the person's chat with their switch-buddy, and
   private notices go there. Progress shows by editing Switch's message where
@@ -74,9 +77,11 @@ version of their own to them without also giving them a release of their own.
   messaging apps list failing. Its start is refused once, naming the feature
   flag that would run it.
 - **Commands typed in a direct chat with a messaging app's bot are paced:**
-  six a minute per person are run and answered, and the rest dropped, the
-  first with a warning, so one person can't spend the bot's platform budget
-  for every room.
+  six a minute per person are run and answered. Past that a command is not
+  run, and only the first of those is answered, telling the person to slow
+  down and wait a minute, so one person can't spend the bot's platform
+  budget for every room. A command that stops an agent in a person's own chat with
+  their switch-buddy is never held back.
 - **Switch can create Google Chat spaces and add people, signed in as a
   person.** A Chat app can do neither with its own credentials. A connection
   that holds a person's sign-in (the optional OAuth step, with three more
@@ -7366,6 +7371,12 @@ version of their own to them without also giving them a release of their own.
   or dropped (read in the browser, never stored) or its email and key typed,
   then Check, which shows the bot, its owner and how progress will show.
   Also in the dashboard. Zulip channels open at their https address.
+- **The Switch skill tells agents how to work in Zulip:** answer with the
+  message's `thread_id`, or its `message_id` when it came without one, since
+  a post with neither starts a new topic; name a person by their full name,
+  since Zulip shows the bot no e-mail addresses; and expect a notice in the
+  room when Zulip, or Google Chat, refuses a post. An agent on an older
+  Console starts a new Zulip topic with each answer.
 - **Everything new for the experimental providers shows only where a server
   turns on `additional_agent_providers`:** the key form on This computer and
   Meet switch-buddy, a login given to This computer (its controller is given
@@ -10753,6 +10764,10 @@ tags; see RELEASING.md.
   own, set to keep the token in a file rather than a keychain the machine
   hasn't got, and gives the machine the token it ends with, as a GitHub token
   pasted would be. A request for a code GitHub refuses is asked once more.
+- **The agents the controller runs answer in the Zulip topic they were
+  asked in.** They get the Switch skill's Zulip rules, as in Switch Console,
+  including naming a person by their full name. Agents on an older
+  controller start a new Zulip topic with each answer.
 
 #### Fixed
 - **Antigravity runs again when it signs in through Vertex AI.** agy 1.5.30

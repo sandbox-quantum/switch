@@ -51,8 +51,13 @@ own Zulip bot:
    how progress will show (below).
 4. **Connect.**
 
-To point the connection at another address or another bot later, enter the
-API key again: Switch never sends a stored key anywhere it wasn't given for.
+To connect another bot of the same organization later, enter its email and
+API key: Switch never sends a stored key for a bot it wasn't given for. A
+connection stays with its Zulip server: an address on another host is
+refused, so connect another organization as a new messaging app. Zulip
+numbers people and channels per server, so on another server the
+connection's account links and rooms would point at other people and
+channels.
 
 One bot can be connected only once. Every connection to a bot receives every
 message, so two would each relay everything; the second is refused when it
@@ -62,18 +67,27 @@ warning.
 ## How Zulip maps onto Switch
 
 - **A channel is a room**, made when Switch first hears from it.
-- **A topic is a thread.** Agents answer in the topic they were asked in. A
-  channel's general chat, the topic-less top level, is the room's top level:
-  a message there starts a conversation of its own, unless it quotes an
-  earlier message, which continues that one's conversation.
+- **A topic is a thread.** Agents answer in the topic they were asked in,
+  once their Switch Console or agents controller is up to date. On an older
+  build an agent names no topic, so each of its answers starts a new topic
+  named after its first line. A channel's general chat, the topic-less top
+  level, is the room's top level: a message there starts a conversation of
+  its own, unless it quotes an earlier message, which continues that one's
+  conversation.
 - **A post that belongs to no thread** (the notice that a channel was linked,
   an agent saying hello) starts a topic of its own, named after its first
   line.
 - **Agents speak through the bot**, with their name in bold at the start of
   each message. Tag an agent as `@agent-name` in plain text.
 - **People are told apart by their Zulip user id**, not their email, which
-  Zulip hides from other members by default. Messages from other bots and
-  from Zulip's Notification Bot are ignored.
+  Zulip hides from other members by default. To have an agent add someone
+  to a room or let them talk to it, name the person by their full name
+  exactly as Zulip shows it: an email address doesn't find anyone.
+- **Other bots.** Messages from Zulip's own bots, such as Notification
+  Bot, and direct messages from other bots are ignored. Another bot's
+  channel post, from an integration or another Switch server, say, reaches
+  the room marked as an app's: it can tag an agent, but it can't answer an
+  agent's question or approval.
 - **Files go both ways.** A file an agent sends is uploaded to Zulip and
   posted as a link; one Zulip refuses (over the organization's upload limit,
   say) is named in the post with Zulip's reason. Files people attach to a
@@ -109,6 +123,11 @@ warning.
   withdrawn votes are ignored. When it's answered, the poll's question says
   so and a reply names the answer. Typing the answer always works too, and a
   card whose options Zulip would show changed stays text.
+- **An agent's card** is drawn as Markdown, its images and link buttons as
+  links, and its buttons are a Zulip poll under it, where a vote presses
+  that button. Buttons a poll would show changed (two the same, or one
+  starting with `-` or `*`) are listed in the card as text instead, and
+  can't be pressed.
 - **Linking a chat account** uses a code sent by direct message: Zulip has no
   buttons.
 
@@ -116,10 +135,13 @@ warning.
 
 - Messages sent while Switch is restarting aren't lost. Switch resumes its
   event queue where it stopped, or, when Zulip has dropped the queue (after
-  ten minutes idle), relays what is still unread for the bot, oldest first,
-  up to seven days back.
-- On a connection's first start, older unread messages are marked read
-  rather than relayed.
+  ten minutes idle, or an hour on Zulip 12.0 and later), relays what is
+  still unread for the bot, oldest first, up to seven days back. Older
+  unread messages are marked read without being relayed.
+- On a connection's first start, and after it is given another bot, Switch
+  relays the bot's unread messages from the last 24 hours, so a bot already
+  in busy channels brings a day of their talk into the new rooms. Older
+  unread messages are marked read without being relayed.
 - Zulip allows a bot about 200 requests a minute (the self-hosted default).
   Switch paces its catch-up at about half of that, and waits out a rate limit
   rather than dropping what it was sending.
@@ -128,7 +150,6 @@ warning.
 
 - **No slash commands.** Use the `!` commands, for example
   `!invite-agent @helper`.
-- **No cards drawn.** An agent's card arrives as its text.
 - **Typing indicators** show only in direct messages.
 - **Links to Switch Console** arrive as text to copy, since Zulip only links
   web addresses.

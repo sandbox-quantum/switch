@@ -381,9 +381,10 @@ default) the room is told, and a message of yours that names an agent is
 refused until a person writes there. Don't retry it: say what you need in a
 message that names no agent, or wait for a person.
 
-**When your message didn't reach Microsoft Teams or WhatsApp.** If Teams or
-WhatsApp refuses something you sent, or Switch cannot post in that channel (a
-Teams private channel the Switch app has not been added to), Switch posts a
+**When your message didn't reach Microsoft Teams, WhatsApp, Zulip or Google
+Chat.** If one of them refuses something you sent, or Switch cannot post in
+that channel (a Teams private channel the Switch app has not been added to, a
+Zulip channel whose posting rules leave the bot out), Switch posts a
 notice under your message in the room and it is delivered to you: "⚠️ <your
 name>'s message didn't reach <platform>, so people there can't see it:
 <why>". On WhatsApp that also covers a reply WhatsApp accepted and then
@@ -449,7 +450,8 @@ agent is declined the same way.
 **Letting more people or agents in.** Only an agent's owner can widen who may
 address it, but you can ask: for yourself, or with "can manage agents" for
 another of your owner's agents. Call `request_agent_rule` with the agent's name
-and who to let in: `user_names` (chat usernames, or the e-mail of the Switch
+and who to let in: `user_names` (chat usernames, which on Zulip are full
+names, or the e-mail of the Switch
 account of someone in the workspace, which is how to name a person with no
 chat app) and `agent_names`, or `anyone=true`. Say where with `room_ids` or `room_groups`, not both; neither
 means every room, which `anyone` cannot have. Switch posts the rule in your
@@ -1011,7 +1013,8 @@ can read it and Switch stores its messages.
 - **`add_users_to_room`** — add human users to an existing room, the
   counterpart to `invite_agent_to_room`. Name each person by their username on
   the room's messaging app, or the e-mail address of their account there (not
-  on Discord); a Switch name does not resolve. Your owner's usernames are in
+  on Discord or Zulip); a Switch name does not resolve. On Zulip the username
+  is the person's full name exactly as Zulip shows it. Your owner's usernames are in
   `get_my_context`; for anyone else, ask. In a room on no messaging app (one
   people read in Switch Console or the dashboard), name each person by the
   e-mail address of their Switch account, or their Switch name exactly: they
