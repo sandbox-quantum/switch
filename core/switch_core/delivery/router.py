@@ -70,7 +70,7 @@ from typing import TYPE_CHECKING, Any, Literal, cast, overload
 
 from sqlalchemy import Row, and_, bindparam, delete, func, literal, select, update
 from sqlalchemy.dialects.postgresql import insert
-from sqlalchemy.exc import DBAPIError
+from sqlalchemy.exc import DBAPIError, IntegrityError
 
 from switch_core.attachments import ATTACHMENT_GROUP_KEY, parse_attachment_group
 from switch_core.bridges.agent.protocol.event_buffer import OwnEventToStore
@@ -954,8 +954,21 @@ def _bind(
                 row.event_id,
             )
             return
-        await recipient.actor.connect()
-        await after(row)
+        try:
+            await recipient.actor.connect()
+            await after(row)
+        except IntegrityError:
+            # Taken out of the room, or deleted, after the check above and
+            # before its own write: the agent's rows are gone.
+            if await recipient.still_member():
+                raise
+            logger.info(
+                "Agent %s was taken out of room %s, or deleted, while saying "
+                "what row %s left it to say; it is not said",
+                recipient.agent.name,
+                row.room_id,
+                row.event_id,
+            )
 
     return run
 
@@ -1467,6 +1480,8 @@ class MessageRouter:
         this finds nothing to do.
         """
         tenant_id, client_id, room_id = change
+        controllers = self.services.connections.controllers
+        mark = controllers.room_mark()
         async with tenant_session(self.services.session_factory, tenant_id) as session:
             found = (
                 await session.execute(
@@ -1485,13 +1500,9 @@ class MessageRouter:
             return
         agent_id, member = found
         connections = self.services.connections
-        controllers = connections.controllers
+        controllers.room_read(agent_id, room_id, member=member, mark=mark)
         if member:
-            if room_id not in controllers.rooms(agent_id):
-                controllers.room_joined(agent_id, room_id)
             return
-        if room_id in controllers.rooms(agent_id):
-            controllers.room_left(agent_id, room_id)
         if any(room_id in conn.rooms for conn in connections.held_here(agent_id)):
             await self._release_claims(tenant_id, agent_id, room_id)
 
@@ -1505,6 +1516,7 @@ class MessageRouter:
         """
         connections = self.services.connections
         controllers = connections.controllers
+        mark = controllers.room_mark()
         claimed = connections.claims_held_here()
         kept = controllers.rooms_kept()
         agents = {
@@ -1539,10 +1551,10 @@ class MessageRouter:
             for room_id in sorted(claimed.get(agent_id, set()) - rooms):
                 await self._release_claims(tenant_id, agent_id, room_id)
             if agent_id in kept:
-                for room_id in kept[agent_id] - rooms:
-                    controllers.room_left(agent_id, room_id)
-                for room_id in rooms - controllers.rooms(agent_id):
-                    controllers.room_joined(agent_id, room_id)
+                for room_id in kept[agent_id] | rooms:
+                    controllers.room_read(
+                        agent_id, room_id, member=room_id in rooms, mark=mark
+                    )
 
     def _held_tenant(self, agent_id: str) -> str | None:
         """The tenant of an agent this process holds a connection or a
@@ -2296,6 +2308,109 @@ class MessageRouter:
                 await delivery.after(row)
         if tell_room:
             await self._tell_room(tenant_id, room_id, transport_room_id)
+
+    async def hand_over(
+        self, tenant_id: str, room_id: str, message_id: str, agent_id: str
+    ) -> None:
+        """Decide the room message `message_id` again for the agent
+        `agent_id`, which has joined the room since the message was written,
+        as it would have been decided had the agent been in the room then.
+
+        This is how an agent invited from the notice saying it was not in the
+        room picks up the message that tagged it (`invite_offers`). It gets
+        what a mention gets: its own event when its addressing policy and
+        budget let the sender through, a refusal posted when they do not, and
+        a session started or an offline notice when it has none. A message
+        that does not name the agent, or that it already has, is not handed
+        over again, and owes nothing more.
+
+        Nothing is handed over, and a warning says why, when the room or the
+        message is gone, the agent is not a member, or the room takes no
+        posts (frozen or archived), where no agent is woken.
+        """
+        async with tenant_session(self.services.session_factory, tenant_id) as session:
+            reads = await self._reads_now(session, tenant_id, room_id)
+            message = await session.scalar(
+                select(Message).where(
+                    Message.room_id == room_id,
+                    Message.transport_event_id == message_id,
+                )
+            )
+            member = (
+                next((m for m in reads.members if m.agent.id == agent_id), None)
+                if reads is not None
+                else None
+            )
+            row = (
+                to_inbound(
+                    message,
+                    (await self._messages.attachments_for(session, [message.id])).get(
+                        message.id, []
+                    ),
+                    transport_room_id=reads.transport_room_id,
+                )
+                if reads is not None and message is not None
+                else None
+            )
+            gone: str | None = None
+            if reads is None or message is None:
+                gone = "the room or the message is gone"
+            elif reads.read_only is not None:
+                gone = f"the room is {reads.read_only}"
+            elif member is None:
+                gone = "the agent is not in the room"
+            elif not isinstance(row, InboundMessage):
+                gone = "it is not a message"
+            if gone is not None:
+                logger.warning(
+                    "Hand-over: room=%s message=%s agent=%s not handed over: %s",
+                    room_id,
+                    message_id,
+                    agent_id,
+                    gone,
+                )
+                return
+            assert reads is not None and member is not None
+            assert isinstance(row, InboundMessage)
+            recipient = self._recipient(reads, member)
+            delivery = await recipient.decide_message(session, row)
+            stored = False
+            if delivery.own_event is not None:
+                own = delivery.own_event(row)
+                stored = (
+                    await self.services.event_buffer.store(
+                        session,
+                        tenant_id=tenant_id,
+                        agent_id=agent_id,
+                        client_id=recipient.client_id,
+                        room_id=room_id,
+                        event=own.event,
+                        room_seq=own.room_seq,
+                        message_key=own.message_key,
+                    )
+                    is not None
+                )
+            await session.commit()
+        logger.info(
+            "Hand-over: room=%s message=%s agent=%s outcome=%s",
+            room_id,
+            message_id,
+            agent_id,
+            "delivered"
+            if stored
+            else "refused"
+            if delivery.own_event is None and delivery.after is not None
+            else "not_delivered",
+        )
+        if stored:
+            self.services.event_buffer.ring(agent_id)
+        # A message the agent has already been handed, or one it left the
+        # room before taking, owes nothing more: only a stored event or a
+        # refusal does.
+        owes = stored or delivery.own_event is None
+        if owes and delivery.after is not None:
+            await recipient.actor.connect()
+            await delivery.after(row)
 
     async def _tell_room(
         self, tenant_id: str, room_id: str, transport_room_id: str

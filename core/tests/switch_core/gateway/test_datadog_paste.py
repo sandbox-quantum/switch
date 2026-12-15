@@ -19,6 +19,7 @@ from switch_core.db.models import User
 from tests.switch_core.connections.fake_datadog import SITES
 from tests.switch_core.connections.fake_vendor import FakeVendor
 from tests.switch_core.connections.service_harness import (
+    BEFORE_SPLIT_CATALOG,
     agent_with_key,
     build_service_harness,
 )
@@ -353,7 +354,10 @@ async def _keys_handed_to_an_agent(session_factory) -> tuple[World, User, str]:
     )
     # The whole server, agents' routes included, on the same broker.
     harness, _ = build_service_harness(
-        session_factory, FakeVendor(), workspace_gate=False
+        session_factory,
+        FakeVendor(),
+        workspace_gate=False,
+        catalog=BEFORE_SPLIT_CATALOG,
     )
     harness.app.state.service_broker = datadog.broker
     harness.gateway_app.state.service_broker = datadog.broker

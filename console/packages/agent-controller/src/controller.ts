@@ -5,7 +5,9 @@ import {
   type OpenAgentStream,
   type ProviderReadiness,
 } from '@switch-console/agent-providers';
+import type { ModelProvider } from '@switch-console/agent-providers';
 import type { RestartNotice } from '@switch-console/agent-providers/box';
+import { grokBuildEnabled, setGrokBuildEnabled } from '@switch-console/shared';
 import { AgentHub } from './agent-hub';
 import {
   AccessTokens,
@@ -27,9 +29,10 @@ import { consentNeeds, type DefinitionContext, type DevicePolicySource } from '.
 import { ConfigurationError } from './errors';
 import { HubSocket } from './hub-socket';
 import { errorMessage, type Logger } from './log';
-import { processPendingOperations } from './operations';
+import { boxModelProvidersFor, modelProviderOf } from './model-logins';
+import { type OperationDeps, processPendingOperations } from './operations';
 import type { ProviderRechecks } from './provider-rechecks';
-import { providersFor } from './providers';
+import { additionalProvidersOffered, offeredOnBox, providersFor } from './providers';
 import {
   type CredentialChange,
   definitionProblem,
@@ -44,7 +47,9 @@ import type { AgentRuntime, GatewayRecord } from './runtime';
 import {
   type AgentCursor,
   type Assignment,
+  grokBuildFrom,
   isProvider,
+  type OperationResult,
   type Provider,
   type StatusReport,
   statusReportSchema,
@@ -56,6 +61,7 @@ import { CONTROLLER_CREDENTIAL, type SecretStore } from './secrets';
 import type { SelfUpdater } from './self-update';
 import { SocketCalls } from './socket-calls';
 import {
+  ChosenBoxLoginRefused,
   noSessionMidTurn,
   type ProviderLocator,
   type ProviderSeed,
@@ -143,7 +149,10 @@ export type ControllerDeps = {
     restartNotice?: (agentId: string) => RestartNotice
   ) => AgentRuntime;
   /** Tries a provider's own login with a test prompt; absent where agents run as other users. */
-  verifyLogin?: (provider: Provider, binaryPath: string) => Promise<ProviderReadiness> | null;
+  verifyLogin?: (
+    provider: Provider,
+    binaryPath: string
+  ) => Promise<ProviderReadiness | null> | null;
   locator: ProviderLocator;
   /**
    * Requests to check every provider again now, served while the controller
@@ -342,6 +351,11 @@ function sameRecord(a: GatewayRecord | null, b: GatewayRecord | null): boolean {
   );
 }
 
+/** An operation's failure, in its fixed words. */
+function failedResult(code: string, message: string): OperationResult {
+  return { outcome: 'failed', error: { code, message } };
+}
+
 /** Runs one task at a time, in order; a failed task does not stop the next. */
 class SerialQueue {
   private tail: Promise<void> = Promise.resolve();
@@ -401,6 +415,7 @@ export async function runController(
         run: (task) => queue.run(task),
         failed: (what, error) => failed(what, error),
         stopping: () => stop.signal.aborted,
+        additionalProviders: () => additionalProvidersNow(),
       })
     : null;
   const log = boxed?.log ?? deps.log;
@@ -487,7 +502,7 @@ export async function runController(
     dataDir: deps.dataDir,
     workspaces,
     policy: deps.devicePolicy?.current() ?? null,
-    offered,
+    offered: offered(),
   });
   const runtime = boxed
     ? deps.runtime(boxed.openStream(hub), workspaces, boxed.restartNotice(client))
@@ -617,7 +632,30 @@ export async function runController(
       if (!registered) providers.disableGiven();
     });
   boxed?.setLoginSaver(keys ? { client, keys, controllerId: identity.controllerId } : null);
-  const offered = providersFor(deps.box);
+  const registered = providersFor(deps.box);
+  /**
+   * The providers the server's flags offer, as its last status answer named
+   * them (`offered_providers`); null until it has, or from a server that
+   * predates saying. A box offers a flagged provider only once it is named.
+   */
+  let serverOffers: readonly string[] | null = null;
+  /** The deployment's flags a controller acts on, as the server's last status answer gave them. */
+  let serverFlags: unknown;
+  let answered = false;
+  /**
+   * Whether the server offers its additional providers, and box model logins
+   * with them (`additionalProvidersOffered`). Until its first status answer,
+   * what the one before said (kept in the store): a restarted box signs its
+   * providers in with a box model login from its first check, so its agents
+   * keep their gateway tokens rather than losing them until the server answers.
+   */
+  const heldAdditionalProviders = store.additionalProvidersOffered() ?? false;
+  const additionalProvidersNow = (): boolean =>
+    answered ? additionalProvidersOffered(serverFlags, serverOffers) : heldAdditionalProviders;
+  /** What the providers that can use a box model login were last checked under. */
+  let boxLoginsCheckedUnder = heldAdditionalProviders;
+  const offered = (): readonly string[] =>
+    deps.box ? offeredOnBox(registered, serverOffers) : registered;
   const providers = new ProviderStatuses({
     providers: offered,
     box: deps.box,
@@ -629,7 +667,7 @@ export async function runController(
     now: deps.now,
     log,
     onChange: () => reporter?.request(),
-    ...boxed?.providerDeps(),
+    ...boxed?.providerDeps(sealed),
   });
   providers.seed(deps.providerSeed);
   boxed?.setProviders(providers);
@@ -646,6 +684,7 @@ export async function runController(
     deviceId: deps.deviceId,
     version: deps.version,
     updatedBy: deps.updatedBy,
+    supervised: deps.supervised,
     now: deps.now,
     ...boxed?.collectorDeps(hub),
   });
@@ -653,13 +692,19 @@ export async function runController(
     store,
     runtime,
     context: definitionContext,
-    ensureCredentials: async (agentId, provider) =>
+    ensureCredentials: async (agentId, provider, modelLogin) =>
       ensureRelayCredentials(
         agentId,
-        isProvider(provider) ? await providers.givenLogin(provider) : null,
+        // A refused pick withdraws the login; starting the agent says why.
+        isProvider(provider)
+          ? await providers.givenLogin(provider, modelLogin).catch((error: unknown) => {
+              if (error instanceof ChosenBoxLoginRefused) return null;
+              throw error;
+            })
+          : null,
         { runtime, relay, log, ...(boxed ? { box: { front: boxed.frontLogin() } } : {}) }
       ),
-    givenLogin: (provider) => providers.givenLogin(provider),
+    givenLogin: (provider, modelLogin) => providers.givenLogin(provider, modelLogin),
     forgetAgent: (agentId) => {
       boxed?.forgetAgent(agentId);
       relay.unregister(agentId);
@@ -764,6 +809,119 @@ export async function runController(
     return status;
   };
 
+  /**
+   * Box mode: a box model login (`model:<model provider>`) given, replaced or
+   * removed. Every offered provider that can sign in with it is checked
+   * again, so each moves onto its new revision or off it, and the agents
+   * follow at once (`reconcileLocally`): a removed login's gateway routes go.
+   */
+  const modelLoginOperations = (): OperationDeps['modelLogins'] => {
+    const logins = boxed?.boxModelLogins();
+    if (!boxed || !logins) return undefined;
+    const target = (
+      id: string
+    ): { problem: { code: string; message: string } } | { modelProvider: ModelProvider } => {
+      const modelProvider = modelProviderOf(id);
+      if (!modelProvider)
+        return {
+          problem: {
+            code: 'validation_error',
+            message: `${id} names no model provider a box takes a login for.`,
+          },
+        };
+      if (!logins.enabled())
+        return {
+          problem: {
+            code: 'operation_unsupported',
+            message:
+              "This server doesn't offer box model logins: they need the additional_agent_providers feature flag.",
+          },
+        };
+      return { modelProvider };
+    };
+    const users = (modelProvider: ModelProvider) =>
+      offered().filter((provider) => boxModelProvidersFor(provider).includes(modelProvider));
+    return {
+      takeUp: async (id) => {
+        const named = target(id);
+        if ('problem' in named) return failedResult(named.problem.code, named.problem.message);
+        logins.forget(named.modelProvider);
+        const got = await logins.get(named.modelProvider);
+        if ('problem' in got) return failedResult(got.problem.code, got.problem.message);
+        const statuses = await Promise.all(
+          users(named.modelProvider).map((provider) => providers.check(provider, { verify: true }))
+        );
+        await reporter?.sendNow();
+        void reconcileLocally();
+        const through = statuses.filter((status) => status.box_model_login === named.modelProvider);
+        const usedBy = through
+          .filter((status) => status.auth === 'ok')
+          .map((status) => status.provider);
+        // Refused: expired, or not accepted where it never signed in here.
+        const refused = through.find(
+          (status) =>
+            status.reason === 'provider_login_expired' ||
+            (status.auth !== 'ok' &&
+              providers.loginProblem(status.provider as Provider)?.code === 'login_rejected')
+        );
+        if (usedBy.length === 0 && refused)
+          return failedResult(
+            'login_rejected',
+            refused.auth_problem ?? `The ${id} login was refused.`
+          );
+        log.info('Took up a box model login', { modelProvider: named.modelProvider, usedBy });
+        return { outcome: 'succeeded', output: { model_login: { provider: id, used_by: usedBy } } };
+      },
+      recheck: async (id) => {
+        const named = target(id);
+        if ('problem' in named) return failedResult(named.problem.code, named.problem.message);
+        logins.forget(named.modelProvider);
+        // Removed, no test prompt: the providers move off it at once. Still
+        // there, it is tried for real, as a provider's recheck is.
+        let present: boolean;
+        try {
+          present = !('problem' in (await logins.get(named.modelProvider)));
+        } catch (error) {
+          // Not known to be gone (Switch answers 404 for that): a check now
+          // would keep the login held as fresh. Each provider on it is asked
+          // about again at its next use, and the removal isn't said to be done.
+          for (const provider of users(named.modelProvider)) providers.markStale(provider);
+          log.warn('Could not fetch a box model login to recheck it', {
+            modelProvider: named.modelProvider,
+            error: errorMessage(error),
+          });
+          void providers
+            .refreshStale()
+            .catch((failure: unknown) => failed('Checking providers', failure))
+            .then(() => reconcileLocally());
+          return failedResult(
+            'switch_unreachable',
+            `The box couldn't fetch the ${id} login from Switch to check it again: ${errorMessage(error)}. The providers that use it are checked again when next used.`
+          );
+        }
+        const statuses = await Promise.all(
+          users(named.modelProvider).map((provider) =>
+            providers.check(provider, { verify: present })
+          )
+        );
+        void reconcileLocally();
+        await reporter?.sendNow();
+        const usedBy = statuses
+          .filter(
+            (status) => status.box_model_login === named.modelProvider && status.auth === 'ok'
+          )
+          .map((status) => status.provider);
+        return { outcome: 'succeeded', output: { model_login: { provider: id, used_by: usedBy } } };
+      },
+      check: async (id, sealedLogin) => {
+        // As takeUp and recheck: a box model login only where the server offers them.
+        const named = target(id);
+        if ('problem' in named) return { problem: named.problem };
+        return providers.checkModelCandidate(id, sealedLogin);
+      },
+    };
+  };
+
   let operationsQueued = false;
   const runOperations = (): Promise<void> => {
     if (operationsQueued) return Promise.resolve();
@@ -796,7 +954,9 @@ export async function runController(
           },
           recheckProvider: async (provider) => {
             // Asked for by someone fixing a login, like the Console recheck,
-            // so the login is tried for real.
+            // so the login is tried for real, and PATH is read again first
+            // so a CLI installed since (into a folder new to PATH) is found.
+            await deps.refreshPath();
             const status = await providers.check(provider, { verify: true });
             await reporter?.sendNow();
             // Agents move onto a login given since, or off one withdrawn.
@@ -820,6 +980,8 @@ export async function runController(
               }
             : {}),
           takeUpLogin: (provider) => takeUpLogin(provider, { verify: true }),
+          offered: (provider) => offered().includes(provider),
+          modelLogins: modelLoginOperations(),
           signInWithBrowser: async (operationId, provider) =>
             boxed?.browserSignInRefusal(provider) ??
             signInWithBrowser(operationId, provider, {
@@ -884,7 +1046,18 @@ export async function runController(
       if (assignment === null || answer.assignment_revision > assignment.revision)
         void sync('status says the assignment moved on');
       offeredRelease = answer.controller_release;
+      serverFlags = answer.feature_flags;
       offerRelease();
+      if (setGrokBuildEnabled(grokBuildFrom(answer.feature_flags))) {
+        log.info('The cursor provider follows grok_build, as Switch says', {
+          grokBuild: grokBuildEnabled(),
+        });
+        // What it looks for and how it reads a sign-in changed: check again.
+        void recheckProviders().catch((error: unknown) => failed('Rechecking providers', error));
+      }
+      if (deps.box && answer.offered_providers) takeServerOffers(answer.offered_providers);
+      answered = true;
+      if (deps.box) followBoxModelLogins();
     },
     seq: () => store.nextStatusSeq(deps.now()),
     minGapMs: timing.statusMinGapMs,
@@ -893,7 +1066,51 @@ export async function runController(
     onLocalChange: () => void reconcileLocally(),
   });
 
-  const stopServingRechecks = deps.rechecks.serve(async () => {
+  /**
+   * Takes up the providers the server now says its flags offer: a box checks
+   * and reports a flagged provider newly offered, and runs agents on it;
+   * one no longer offered drops out of its reports, and its agents stop.
+   */
+  const takeServerOffers = (named: readonly string[]) => {
+    const before = offered().join(',');
+    serverOffers = named;
+    if (offered().join(',') === before) return;
+    log.info('The server offers other providers now', { providers: offered().join(', ') });
+    void providers.refreshStale().catch((error: unknown) => failed('Checking providers', error));
+    reporter?.request();
+    void reconcileLocally();
+  };
+
+  /**
+   * Box mode: box model logins became offered or stopped being (the server's
+   * `additional_agent_providers`, as its status answers say). The providers
+   * that can sign in with one were checked without them, or with them, so
+   * each is checked again, as `grok_build` has them all checked: one moves
+   * onto the box's login or off it now, not when its check goes stale.
+   */
+  const followBoxModelLogins = () => {
+    const now = additionalProvidersNow();
+    if (store.additionalProvidersOffered() !== now) store.saveAdditionalProvidersOffered(now);
+    if (now === boxLoginsCheckedUnder) return;
+    boxLoginsCheckedUnder = now;
+    if (!boxed?.boxModelLogins()) return;
+    const users = offered().filter((provider) => boxModelProvidersFor(provider).length > 0);
+    log.info(
+      now
+        ? 'The server offers box model logins now; checking the providers that can use one'
+        : 'The server no longer offers box model logins; checking the providers that used one',
+      { providers: users.join(', ') }
+    );
+    void Promise.all(users.map((provider) => providers.check(provider)))
+      .then(() => {
+        reporter?.request();
+        // Agents move onto the box's login, or off it.
+        void reconcileLocally();
+      })
+      .catch((error: unknown) => failed('Checking providers', error));
+  };
+
+  const recheckProviders = async () => {
     await deps.refreshPath();
     // A recheck is asked for by someone setting up or fixing a login, so
     // each login is tried for real, not only reported as there.
@@ -906,7 +1123,8 @@ export async function runController(
     // Agents waiting on a provider can start now.
     void reconcileLocally();
     boxed?.retryUnchecked();
-  });
+  };
+  const stopServingRechecks = deps.rechecks.serve(recheckProviders);
 
   let localQueued = false;
   /**
@@ -1096,6 +1314,9 @@ export async function runController(
   }, timing.resyncMs);
   let lastPeriodic = deps.now();
   const poll = setInterval(() => {
+    // Checks only what has expired: a CLI not found is looked for again within
+    // about a minute, so one installed meanwhile is reported without a restart.
+    void providers.refreshStale().catch((error: unknown) => failed('Checking providers', error));
     const within = attached?.settled ? attached.reportWithinS : reportWithinS;
     if (deps.now() - lastPeriodic >= within * 1000) {
       lastPeriodic = deps.now();

@@ -1,7 +1,7 @@
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { createServer, type Server } from 'node:net';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { delimiter, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { AgentBridgeEvent } from '@sandboxaq/switch-agent-runtime';
 import { callOperation, SESSION_SELECTOR_HEADERS } from '@sandboxaq/switch-agent-runtime/hosted';
@@ -13,6 +13,8 @@ import {
   sealProviderLogin,
   writeDevicePolicy,
 } from '@switch-console/agent-providers';
+import { writeNodeCli } from '@switch-console/agent-providers/testing';
+import { grokBuildEnabled, setGrokBuildEnabled } from '@switch-console/shared';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   type ControllerDeps,
@@ -29,6 +31,7 @@ import type { LocalRelay } from './relay';
 import type { AgentAssignment, StatusReport } from './schemas';
 import { CONTROLLER_CREDENTIAL, FileSecretStore, MemorySecretStore } from './secrets';
 import { type ReleaseInstaller, SelfUpdater, type UpdateAttempt } from './self-update';
+import { PathProviderLocator } from './status';
 import { ControllerStore } from './store';
 import { buildWatcherTemplate } from './template';
 import { FakeCore } from './testing/fake-core';
@@ -471,6 +474,141 @@ describe('runController', () => {
     expect(codexIn(core.statusReports.at(-1))).toBe(true);
   });
 
+  it('finds a CLI installed while it runs within about a minute, without a recheck', async () => {
+    const locator = new FakeLocator();
+    locator.missing.add('codex');
+    let clock = Date.now();
+    core.setAssignment({ revision: 1, agents: [] });
+    running = runController({ ...deps(), locator, now: () => clock }, stop.signal);
+    const codex = () =>
+      core.statusReports.at(-1)?.providers.find((entry) => entry.provider === 'codex');
+    await waitFor(() => codex()?.installed === false, 'codex reported missing');
+
+    locator.missing.delete('codex');
+    // The status poll sweeps every few seconds; the missing check expires within the minute.
+    clock += 60_000;
+    await waitFor(() => codex()?.installed === true, 'codex reported installed');
+    expect(codex()?.version).toBe('1.2.3');
+  });
+
+  it('reads PATH again when Switch asks for one provider’s recheck, so a CLI in a new folder is found', async () => {
+    const first = join(dir, 'bin-first');
+    const added = join(dir, 'bin-added');
+    mkdirSync(first);
+    mkdirSync(added);
+    let path = first;
+    let pathRefreshes = 0;
+    core.setAssignment({ revision: 1, agents: [] });
+    running = runController(
+      {
+        ...deps(),
+        locator: new PathProviderLocator(() => path, join(dir, 'probe-home')),
+        refreshPath: async () => {
+          pathRefreshes += 1;
+          path = [first, added].join(delimiter);
+        },
+      },
+      stop.signal
+    );
+    const codex = () =>
+      core.statusReports.at(-1)?.providers.find((entry) => entry.provider === 'codex');
+    await waitFor(() => codex()?.installed === false, 'codex reported missing');
+
+    // Installed into a folder the login shell's PATH has only gained since.
+    await writeNodeCli(added, 'codex', 'console.log("codex-cli 0.130.0")');
+    core.addOperation({
+      id: 'op-recheck',
+      kind: 'provider.recheck',
+      agent_id: null,
+      params: { provider: 'codex' },
+      created_at: '2026-01-01T00:00:00Z',
+    });
+    core.push('operation.pending', {
+      operation_id: 'op-recheck',
+      kind: 'provider.recheck',
+      agent_id: null,
+    });
+    await waitFor(() => core.results.has('op-recheck'), 'the recheck answered');
+    expect(pathRefreshes).toBe(1);
+    expect(core.results.get('op-recheck')).toMatchObject({
+      outcome: 'succeeded',
+      output: { provider: { provider: 'codex', installed: true, version: '0.130.0' } },
+    });
+    expect(codex()).toMatchObject({ installed: true, version: '0.130.0' });
+  });
+
+  it('says it can restart only when supervised, and refuses a restart run by hand with why', async () => {
+    core.setAssignment({ revision: 1, agents: [] });
+    running = runController(deps(), stop.signal);
+    await waitFor(() => core.statusReports.length > 0, 'a status report');
+    expect(core.statusReports.at(-1)?.controller.features).not.toContain('controller.restart');
+    expect(core.statusReports.at(-1)?.controller.features).toContain('controller.unsupervised');
+    core.addOperation({
+      id: 'op-restart',
+      kind: 'controller.restart',
+      agent_id: null,
+      params: {},
+      created_at: '2026-01-01T00:00:00Z',
+    });
+    core.push('operation.pending', {
+      operation_id: 'op-restart',
+      kind: 'controller.restart',
+      agent_id: null,
+    });
+    await waitFor(() => core.results.has('op-restart'), 'the restart answered');
+    expect(core.results.get('op-restart')).toMatchObject({
+      outcome: 'failed',
+      error: {
+        code: 'not_supervised',
+        message: expect.stringContaining('Restart it on the machine'),
+      },
+    });
+    stop.abort();
+    expect(await running).toBe('stopped');
+
+    stop = new AbortController();
+    const before = core.statusReports.length;
+    running = runController({ ...deps(), supervised: true }, stop.signal);
+    await waitFor(() => core.statusReports.length > before, 'a status report');
+    expect(core.statusReports.at(-1)?.controller.features).toContain('controller.restart');
+    expect(core.statusReports.at(-1)?.controller.features).not.toContain('controller.unsupervised');
+  });
+
+  it('makes the cursor provider Grok Build as its server says, and checks the providers again', async () => {
+    const rechecks = new ProviderRechecks();
+    let pathRefreshes = 0;
+    core.setAssignment({ revision: 1, agents: [] });
+    core.featureFlags = { grok_build: true };
+    try {
+      running = runController(
+        {
+          ...deps(),
+          rechecks,
+          refreshPath: async () => {
+            pathRefreshes += 1;
+          },
+        },
+        stop.signal
+      );
+      await waitFor(() => grokBuildEnabled(), 'grok_build turned on');
+      await waitFor(() => pathRefreshes === 1, 'the providers checked again');
+
+      // The next answer turns it off: a recheck reports, and the flag's change checks again.
+      core.featureFlags = { grok_build: false };
+      await rechecks.run();
+      await waitFor(() => !grokBuildEnabled(), 'grok_build turned off');
+      await waitFor(() => pathRefreshes === 3, 'the providers checked again');
+
+      // A server that sends no flags leaves it off, and checks nothing more.
+      core.featureFlags = undefined;
+      await rechecks.run();
+      expect(grokBuildEnabled()).toBe(false);
+      expect(pathRefreshes).toBe(4);
+    } finally {
+      setGrokBuildEnabled(false);
+    }
+  });
+
   it('refuses a recheck while the controller is not running', async () => {
     await expect(new ProviderRechecks().run()).rejects.toThrow(/not connected/);
   });
@@ -874,10 +1012,19 @@ describe('the release Switch names', () => {
     };
     core.reportWithinS = 1;
     core.attachedReportWithinS = 5;
+    // Counted only once what attaching sends has gone out: on a loaded
+    // machine a report the attach asked for can land after a fixed wait.
+    const quiet = async () => {
+      let seen = -1;
+      while (seen !== core.statusReports.length) {
+        seen = core.statusReports.length;
+        await delay(300);
+      }
+    };
     core.setAssignment({ revision: 1, agents: [] });
     running = runController({ ...deps(), now: () => clock }, stop.signal);
     await waitFor(() => core.streamCount === 1 && core.statusReports.length >= 1, 'attached');
-    await delay(200);
+    await quiet();
 
     let sent = core.statusReports.length;
     await step(1_100);
@@ -893,7 +1040,7 @@ describe('the release Switch names', () => {
     // A new socket starts over at `report_within_s`.
     core.closeStreams();
     await waitFor(() => core.streamCount === 1, 'attached again');
-    await delay(200);
+    await quiet();
     sent = core.statusReports.length;
     await step(1_100);
     expect(core.statusReports.length).toBe(sent + 1);

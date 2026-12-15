@@ -1,6 +1,6 @@
-import { useObserver } from 'mobx-react-lite';
 import { Fragment, type ComponentType, type ReactNode } from 'react';
 import { views, type ViewDefinition } from '@renderer/app/view-registry';
+import { useObserved } from '@renderer/lib/hooks/use-observed';
 import type { SlotsContextValue } from '@renderer/lib/layout/navigation-provider';
 import { appState } from '@renderer/lib/stores/app-state';
 
@@ -16,7 +16,7 @@ import { appState } from '@renderer/lib/stores/app-state';
  * bindings it reads was still in its temporal dead zone.
  */
 export function useWorkspaceSlots(): SlotsContextValue {
-  return useObserver(() => {
+  return useObserved(() => {
     const viewId = appState.navigation.currentViewId;
     const registry = views as unknown as Record<string, ViewDefinition<Record<string, unknown>>>;
     const viewDef = registry[viewId];

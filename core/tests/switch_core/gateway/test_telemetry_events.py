@@ -176,6 +176,45 @@ async def test_events_from_the_sign_in_page_carry_no_one(
     assert record.identity == {}
 
 
+async def test_a_browser_is_one_visitor_and_joins_the_account_at_sign_in(
+    session_factory: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Signed out, the browser's id alone (hashed, never as sent); signed in,
+    beside the account, so Amplitude joins the two."""
+    sink = RecordingSink()
+    monkeypatch.setattr(telemetry_events, "current_telemetry", lambda: _service(sink))
+    user_id = await _seed_user(session_factory)
+    browser = "6f1c1f9e-1b7a-4c34-9e0f-5b2a9d4c8e11"
+    sign_in = {
+        "name": "onboarding_page",
+        "properties": {"page": "sign_in", "path": "none"},
+    }
+
+    async with _client(_app(session_factory), None) as client:
+        signed_out = await client.post(
+            "/telemetry/events", json={"events": [sign_in], "browser_id": browser}
+        )
+        not_a_uuid = await client.post(
+            "/telemetry/events", json={"events": [sign_in], "browser_id": "a name"}
+        )
+    async with _client(_app(session_factory), user_id) as client:
+        signed_in = await client.post(
+            "/telemetry/events", json={"events": [_PAGE], "browser_id": browser}
+        )
+
+    assert signed_out.status_code == signed_in.status_code == 204
+    assert not_a_uuid.status_code == 422
+    pseudonyms = Pseudonyms(_KEY)
+    device = pseudonyms.browser_device_id(browser)
+    assert device != browser
+    before, after = sink.sent
+    assert before.identity == {"switch_trust.client_id": device}
+    assert after.identity == {
+        "user_id": pseudonyms.of(user_id).user_id,
+        "switch_trust.client_id": device,
+    }
+
+
 async def test_an_undeclared_event_refuses_the_whole_post(
     session_factory: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch
 ) -> None:

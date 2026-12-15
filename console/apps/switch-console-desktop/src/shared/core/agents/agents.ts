@@ -71,17 +71,20 @@ export type CreateAgentParams = {
 
 /**
  * The permission settings a new agent on `providerId` starts with, wherever it
- * runs. A provider with no auto mode to offer (`supportsAutoMode`, Cursor over
- * ACP) starts with bypass on. Every other starts with bypass off, and the
- * provider's auto mode on unless nothing would review an action in it
- * (OpenCode), where the agent asks its owner instead. `newAgentAutoMode` comes
- * from the provider's runtime in `@switch-console/agent-providers`.
+ * runs. Auto mode is on where it is the provider's own review, and off where
+ * nothing would review an action in it (OpenCode, Factory Droid) or the
+ * provider has no auto mode (`supportsAutoMode`): the agent asks its owner
+ * instead. Bypass is off but on Cursor (`newAgentAutoApprove`), which has no
+ * auto mode. All three come from the provider's runtime in
+ * `@switch-console/agent-providers`.
  */
 export function newAgentPermissions(providerId: AgentProviderId): {
   autoApprove: boolean;
   autoMode: boolean;
 } {
   const provider = requireProvider(providerId);
-  if (!provider.supportsAutoMode) return { autoApprove: true, autoMode: false };
-  return { autoApprove: false, autoMode: provider.newAgentAutoMode };
+  return {
+    autoApprove: provider.newAgentAutoApprove,
+    autoMode: provider.supportsAutoMode && provider.newAgentAutoMode,
+  };
 }

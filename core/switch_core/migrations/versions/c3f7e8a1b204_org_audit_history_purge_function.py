@@ -9,7 +9,7 @@ owned by the schema owner that takes no arguments and deletes rows older than
 Expand only: a release from before this revision never calls the function.
 
 Revision ID: c3f7e8a1b204
-Revises: c7d2e9a4f816
+Revises: 82b2eb7cd84f
 Create Date: 2026-12-10 10:00:00.000000
 
 """
@@ -19,7 +19,7 @@ from collections.abc import Sequence
 from alembic import op
 
 revision: str = "c3f7e8a1b204"
-down_revision: str | None = "c7d2e9a4f816"
+down_revision: str | None = "82b2eb7cd84f"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 expand_only: bool = True

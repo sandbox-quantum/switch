@@ -61,6 +61,39 @@ function visitStart(now: number): number {
   return start;
 }
 
+/** How long the browser's id lasts before it is replaced with a new one. */
+export const BROWSER_ID_DAYS = 30;
+const BROWSER_KEY = "switch.telemetry.browser";
+
+/**
+ * This browser's id for usage events, made at random and kept for
+ * `BROWSER_ID_DAYS`, then replaced: sent with its events as `browser_id`,
+ * which the server sends on only as a keyed hash. Someone who has not signed
+ * in is then one visitor rather than part of the server, and once they sign
+ * in their events carry it beside their account, so what they did before
+ * joins it. Null where storage is refused: the events go without one.
+ */
+export function browserId(now: number = Date.now()): string | null {
+  try {
+    const kept: unknown = JSON.parse(localStorage.getItem(BROWSER_KEY) ?? "null");
+    if (
+      kept &&
+      typeof kept === "object" &&
+      "id" in kept &&
+      "made" in kept &&
+      typeof kept.id === "string" &&
+      typeof kept.made === "number" &&
+      now - kept.made < BROWSER_ID_DAYS * 86_400_000
+    )
+      return kept.id;
+    const id = crypto.randomUUID();
+    localStorage.setItem(BROWSER_KEY, JSON.stringify({ id, made: now }));
+    return id;
+  } catch {
+    return null;
+  }
+}
+
 type Wanted = "unknown" | "yes" | "no";
 
 let waiting: Queued[] = [];
@@ -160,9 +193,11 @@ function take(): Queued[][] {
 }
 
 function body(batch: Queued[]): string {
+  const browser = browserId();
   return JSON.stringify({
     events: batch.map(({ name, properties }) => ({ name, properties })),
     session_id: batch[0]!.visit,
+    ...(browser === null ? {} : { browser_id: browser }),
   });
 }
 
@@ -253,6 +288,7 @@ export function queuedForTests(): readonly Pick<Queued, "name" | "properties">[]
 
 export function resetReportingForTests(): void {
   sessionStorage.removeItem(VISIT_KEY);
+  localStorage.removeItem(BROWSER_KEY);
   waiting = [];
   wanted = "unknown";
   started = false;

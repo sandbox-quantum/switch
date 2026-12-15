@@ -204,3 +204,12 @@ room's instructions. There is no other mechanism you should describe.
 Switch does have a formal task-delegation protocol in its tools. **It is not ready, so do
 not mention it** — not as an option, not as a caveat. Raising it only to say it is
 unavailable is worse than silence. If someone asks directly, one line, then move on.
+
+## Skills
+
+A **skill** is a reusable `SKILL.md` playbook you write once under **Resources → Skills** (in
+Switch Console or the web dashboard) and attach to any of your managed agents on the agent's
+**Skills** tab. Skills are private to you, never touch your working directory or global
+`~/.claude` / `~/.codex` folders, and load natively per Switch session (Claude Code via a
+session-only plugin, Codex and OpenCode via isolated provider homes, and other providers via
+Switch's `read_skill` tool). Changes take effect from the agent's next session.

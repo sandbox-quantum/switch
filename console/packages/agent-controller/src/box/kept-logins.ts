@@ -1,6 +1,14 @@
 import { mkdir, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
+import {
+  boxLoginMode,
+  keepsSignInFiles,
+  loginVariables,
+  PROVIDER_RUNTIMES,
+  providerLoginEnvironment,
+} from '@switch-console/agent-providers';
 import { KEPT_LOGIN_FILES, type KeptLoginProvider } from '@switch-console/plugins/browser-sign-in';
+import type { GivenLogin } from '../sealed-logins';
 
 /**
  * Cursor's and Antigravity's logins on a box. Their CLIs read a login only
@@ -17,8 +25,26 @@ import { KEPT_LOGIN_FILES, type KeptLoginProvider } from '@switch-console/plugin
  * data volume, so they outlive a restart.
  */
 
-export function isKeptLoginProvider(provider: string): provider is KeptLoginProvider {
+function hasKeptLoginFiles(provider: string): provider is KeptLoginProvider {
   return Object.hasOwn(KEPT_LOGIN_FILES, provider);
+}
+
+/**
+ * The providers whose browser sign-in a box keeps itself (a runtime's
+ * `box.login` of `kept`, with `box.browserSignIn`). Each needs its login
+ * files in `KEPT_LOGIN_FILES`, where its browser sign-in reads them, or this
+ * build refuses to start.
+ */
+export const KEPT_LOGIN_PROVIDERS: readonly KeptLoginProvider[] = PROVIDER_RUNTIMES.filter(
+  (runtime) => keepsSignInFiles(runtime.box)
+).map(({ id }) => {
+  if (!hasKeptLoginFiles(id))
+    throw new Error(`A box keeps ${id}'s login, but KEPT_LOGIN_FILES names no files for it.`);
+  return id;
+});
+
+export function isKeptLoginProvider(provider: string): provider is KeptLoginProvider {
+  return (KEPT_LOGIN_PROVIDERS as readonly string[]).includes(provider);
 }
 
 /**
@@ -59,4 +85,44 @@ export async function writeKeptLogin(
     await writeFile(next, content, { mode: 0o600, flag: 'wx' });
     await rename(next, target);
   }
+}
+
+/**
+ * A `kept` provider's given key on a box (Copilot's, Droid's, Cline's,
+ * Junie's): the gateway doesn't speak its API, so the key goes in its
+ * agents' environment (`loginEnvironment`), as on a machine of the person's
+ * own, and egress lets its CLI reach only that provider's hosts. The agents
+ * then hold the key, so a prompt-injected agent could read it: the risk
+ * already accepted for Cursor's and Antigravity's kept sign-ins, as a box is
+ * one person's and the key is that person's own. Only the kinds a box takes
+ * for it (`box.loginKinds`) and keeps (`boxLoginMode`): never a subscription
+ * or a sign-in file, and never a model provider's key Cline or Junie runs on
+ * through the gateway, which is fronted, sign-in check and all.
+ */
+export function keptGivenLogin(login: GivenLogin): boolean {
+  const runtime = PROVIDER_RUNTIMES.find((each) => each.id === login.provider);
+  if (!runtime?.box || runtime.loginEnvironment === null) return false;
+  return (
+    runtime.box.loginKinds.includes(login.kind) && boxLoginMode(runtime.box, login.kind) === 'kept'
+  );
+}
+
+/** The agents' environment for a kept given key (`keptGivenLogin`), or null for any other login. */
+export function keptLoginEnvironment(
+  root: string,
+  login: GivenLogin
+): Record<string, string> | null {
+  return keptGivenLogin(login) ? providerLoginEnvironment(root, login) : null;
+}
+
+/**
+ * The variables a kept given key of `provider` travels in: the only
+ * credential-carrying variables a split box lets into its agents container
+ * outside the gateway's tokens (`credentialsCrossing`), and only for an
+ * agent or check on that provider.
+ */
+export function keptLoginVariables(provider: string): readonly string[] {
+  const runtime = PROVIDER_RUNTIMES.find((each) => each.id === provider);
+  if (!runtime?.box || runtime.box.login !== 'kept') return [];
+  return loginVariables(runtime, runtime.box.loginKinds);
 }

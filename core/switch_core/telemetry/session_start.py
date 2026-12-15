@@ -21,7 +21,9 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from switch_core.db.models import Agent
 from switch_core.db.session_scope import tenant_session
 from switch_core.telemetry.agents import describe_agent
-from switch_core.telemetry.attribution import Attribution, current_attribution
+from switch_core.telemetry.attribution import (
+    credited_to,
+)
 from switch_core.telemetry.deployment import (
     SESSION_START_CLAIM_PREFIX,
     claim_milestone,
@@ -150,12 +152,13 @@ async def report_session_started(
         ):
             return False
         # The agent's owner's: a session is their agent doing work for them,
-        # whoever or whatever started it.
+        # on their behalf unless they started it themselves.
         emit_safely_as(
             telemetry,
             "session_started",
-            Attribution(source=current_attribution().source, person=agent.owner_id),
+            credited_to(agent.owner_id),
             {
+                "agent_ref": agent.id,
                 "start_source": start_source,
                 "known_agent_type": known_agent_type,
                 "agent_origin": await _origin(session_factory, agent),

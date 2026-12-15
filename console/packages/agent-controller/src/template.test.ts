@@ -2,6 +2,7 @@ import { controllerConnectionId, sharedConfigSchema } from '@switch-console/agen
 import { sessionLaunchConfig } from '@switch-console/plugins/agents';
 import { SWITCH_SKILL_CONTEXT, SWITCH_SKILL_FILE } from '@switch-console/plugins/switch-skill';
 import { describe, expect, it } from 'vitest';
+import { modelLoginOf } from './reconcile';
 import { PROVIDERS } from './schemas';
 import {
   advancedConfigDefinitionProblem,
@@ -19,6 +20,43 @@ const definition = {
 };
 
 describe('buildWatcherTemplate', () => {
+  it.each(PROVIDERS)(
+    "carries a %s agent's definition for each room where it has settings of its own",
+    (provider) => {
+      const template = buildWatcherTemplate({
+        agentId: 'agent-1',
+        provider,
+        definition: {
+          ...definition,
+          model: 'fable',
+          room_settings: {
+            'room-1': { model: 'opus', instructions: 'Review security changes carefully.' },
+          },
+        },
+        cwd: '/work/scout',
+        credentialsPath: '/data/agents/agent-1/credentials.json',
+        binaryPath: `/usr/bin/${provider}`,
+      });
+      expect(sharedConfigSchema.safeParse(template).success).toBe(true);
+      const room = template.rooms?.['room-1'];
+      expect(room?.model?.id).not.toBe(template.start.input.model?.id);
+      expect(room?.instructions).toContain('Review pull requests.');
+      expect(room?.instructions).toContain('Review security changes carefully.');
+    }
+  );
+
+  it('carries no room definitions for an agent with no settings of its own in any room', () => {
+    const template = buildWatcherTemplate({
+      agentId: 'agent-1',
+      provider: 'claude',
+      definition,
+      cwd: '/work/scout',
+      credentialsPath: '/data/agents/agent-1/credentials.json',
+      binaryPath: '/usr/bin/claude',
+    });
+    expect(template).not.toHaveProperty('rooms');
+  });
+
   it.each([
     ['claude', 'steer'],
     ['codex', 'steer'],
@@ -280,6 +318,23 @@ describe('advancedConfigDefinitionProblem', () => {
         advanced_config: { effort: 'high' },
       })
     ).toMatch(/'effort'/);
+  });
+
+  it('takes the box model login an agent picks, which no session applies', () => {
+    expect(
+      advancedConfigDefinitionProblem('goose', {
+        ...definition,
+        advanced_config: { modelLogin: 'groq' },
+      })
+    ).toBeNull();
+    expect(
+      advancedConfigDefinitionProblem('claude', {
+        ...definition,
+        advanced_config: { modelLogin: 'amazon-bedrock' },
+      })
+    ).toBeNull();
+    expect(modelLoginOf({ advanced_config: { modelLogin: 'groq' } })).toBe('groq');
+    expect(modelLoginOf({ advanced_config: {} })).toBeUndefined();
   });
 
   it('accepts an empty configuration for a provider that applies no settings', () => {

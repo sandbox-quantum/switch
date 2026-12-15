@@ -376,7 +376,7 @@ describe('signInWithBrowser', { timeout: SLOW }, () => {
         '#!/bin/sh\necho "Open a browser and navigate to this link: https://cursor.com/loginDeepControl?uuid=u"\nmkdir -p "$HOME/.config/cursor"\necho "{}" > "$HOME/.config/cursor/auth.json"\n'
       );
       await chmod(path, 0o755);
-      const { asked, proxy } = proxyAnswering(407, 407, 200);
+      const { asked, proxy } = proxyAnswering(407, 403, 200);
       const { deps, reports, takenUp } = harness({
         binaryPath: async () => path,
         box: { env: {}, keepLogin: async () => {}, proxy },
@@ -432,8 +432,39 @@ describe('signInWithBrowser', { timeout: SLOW }, () => {
       expect(takenUp).toEqual([]);
     });
 
-    it('fails at once when the proxy refuses the host, or cannot be reached', async () => {
-      const refused = proxyAnswering(403);
+    it('fails, naming the refusal, when the proxy still refuses the host after the wait', async () => {
+      vi.useFakeTimers();
+      const { asked, proxy } = proxyAnswering(403);
+      const { deps, reports, takenUp } = harness({
+        binaryPath: async () => '/never/started/claude',
+        box: {
+          env: {},
+          keepLogin: async () => {},
+          proxy: {
+            ...proxy,
+            retryEveryMs: SIGN_IN_PROXY_RETRY_MS,
+            waitAtMostMs: SIGN_IN_PROXY_WAIT_MS,
+          },
+        },
+      });
+      const result = signInWithBrowser('op-1', 'claude', deps);
+      await vi.advanceTimersByTimeAsync(SIGN_IN_PROXY_WAIT_MS + SIGN_IN_PROXY_RETRY_MS);
+      expect(await result).toEqual({
+        outcome: 'failed',
+        error: {
+          code: 'internal',
+          message: "Switch Cloud's network proxy refused the way to claude's sign-in (403).",
+        },
+      });
+      expect(asked).toHaveLength(SIGN_IN_PROXY_WAIT_MS / SIGN_IN_PROXY_RETRY_MS + 1);
+      expect(new Set(reports.map((report) => report.message))).toEqual(
+        new Set([PROXY_WAIT_MESSAGE])
+      );
+      expect(takenUp).toEqual([]);
+    });
+
+    it('fails at once on any other refusal, or when the proxy cannot be reached', async () => {
+      const refused = proxyAnswering(503);
       const { deps, reports } = harness({
         binaryPath: async () => '/never/started/claude',
         box: { env: {}, keepLogin: async () => {}, proxy: refused.proxy },
@@ -442,7 +473,7 @@ describe('signInWithBrowser', { timeout: SLOW }, () => {
         outcome: 'failed',
         error: {
           code: 'internal',
-          message: "Switch Cloud's network proxy refused the way to claude's sign-in (403).",
+          message: "Switch Cloud's network proxy refused the way to claude's sign-in (503).",
         },
       });
       expect(refused.asked).toEqual(['claude']);

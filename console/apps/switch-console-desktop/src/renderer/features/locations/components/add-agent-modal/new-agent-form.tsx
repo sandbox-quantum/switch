@@ -8,6 +8,8 @@ import {
   RunLocationLine,
 } from '@switch-console/chat-ui/components/new-agent-form';
 import { newAgentMessage } from '@switch-console/chat-ui/model/ask-buddy-messages';
+import { MODEL_LOGIN_CONFIG_KEY } from '@switch-console/chat-ui/model/box-model-logins';
+import type { ModelProvider } from '@switch-console/chat-ui/model/model-key-login';
 import { Button } from '@switch-console/chat-ui/primitives/button';
 import { DialogContentArea } from '@switch-console/chat-ui/primitives/dialog';
 import { Field, FieldLabel } from '@switch-console/chat-ui/primitives/field';
@@ -18,6 +20,7 @@ import { observer } from 'mobx-react-lite';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { isMachineAsleep } from '@renderer/features/cloud-agents/cloud-machine-state';
 import { useCloudMachines } from '@renderer/features/cloud-agents/use-cloud-agents';
+import { useEverySecond } from '@renderer/features/cloud-agents/use-every-second';
 import { agentsStore } from '@renderer/features/locations/stores/agents-store';
 import { getLocationManagerStore } from '@renderer/features/locations/stores/location-selectors';
 import {
@@ -45,6 +48,7 @@ import { useWorkspaceAgents } from '@renderer/lib/stores/use-workspace-agents';
 import { ConfirmButton } from '@renderer/lib/ui/confirm-button';
 import { ModalLayout } from '@renderer/lib/ui/modal-layout';
 import { log } from '@renderer/utils/logger';
+import { cn } from '@renderer/utils/utils';
 import type { AgentProviderConfig } from '@shared/core/agents/agent-provider-config';
 import {
   describeRemoteDirRefusal,
@@ -56,7 +60,13 @@ import { AgentAdvancedConfig } from './agent-advanced-config';
 import { isAgentNameTaken } from './agent-name-taken';
 import { AgentTypePicker } from './agent-type-picker';
 import { cloudBoxesFull } from './cloud-boxes-full';
-import { cloudFailureLine, cloudWaitLine, ensurePollDelay, offlineCloudLine } from './cloud-wait';
+import {
+  cloudBoxWait,
+  cloudFailureLine,
+  cloudWaitLine,
+  ensurePollDelay,
+  offlineCloudLine,
+} from './cloud-wait';
 import { AgentIdentityFields, AgentSettingsSection } from './configure-agent-panel';
 import { LaunchProfileConfig } from './launch-profile-config';
 import { LocalDirectorySelector } from './local-directory-selector';
@@ -488,6 +498,11 @@ export const NewAgentForm = observer(function NewAgentForm({
               error: machineQuery.error,
               machine,
             }) ?? (managedRun ? `${runLocationLabel} is not a machine on this server yet.` : null));
+  const boxWait =
+    isCloudRun && !cloudFull && !cloudFailure && cloudMachineQuery.data
+      ? cloudBoxWait(cloudMachineQuery.data, Date.now())
+      : null;
+  useEverySecond(boxWait !== null);
   const { value: defaultAgent } = useAppSettingsKey('defaultAgent');
   const machineProviderReady =
     !isMachineRun ||
@@ -499,6 +514,8 @@ export const NewAgentForm = observer(function NewAgentForm({
   // The managed agent's model and advanced configuration, held in a ref for the
   // same reason as the Console agent's attributes above.
   const managedSettingsRef = useRef<ManagedDefinitionSettings>({ model: null, advancedConfig: {} });
+  // Which of a Switch Cloud box's model logins the agent uses, where it was asked among several.
+  const [modelLogin, setModelLogin] = useState<ModelProvider | null>(null);
   const onManagedSettingsChange = useCallback((settings: ManagedDefinitionSettings) => {
     managedSettingsRef.current = settings;
   }, []);
@@ -696,7 +713,10 @@ export const NewAgentForm = observer(function NewAgentForm({
           machineId: serverMachine.id,
           dir: trimmedRemoteDir || null,
           model: managedSettingsRef.current.model,
-          advancedConfig: managedSettingsRef.current.advancedConfig,
+          advancedConfig: {
+            ...managedSettingsRef.current.advancedConfig,
+            ...(isMachineRun && modelLogin ? { [MODEL_LOGIN_CONFIG_KEY]: modelLogin } : {}),
+          },
           // A Switch Cloud machine runs every agent in a process of its own; on a
           // box they all share one OS user and disk.
           isolation: serverMachine.cloud ? 'isolated' : 'shared',
@@ -937,6 +957,7 @@ export const NewAgentForm = observer(function NewAgentForm({
             value={pickState.providerId}
             onChange={pickState.setProviderId}
             defaultAgent={defaultAgent}
+            onModelLoginChange={setModelLogin}
           />
         )}
 
@@ -965,10 +986,23 @@ export const NewAgentForm = observer(function NewAgentForm({
             {cloudFailure}
           </p>
         )}
-        {isCloudRun && machineReason && !cloudFull && !cloudFailure && (
-          <RunLocationLine icon="cloud" status>
-            {machineReason}
+        {boxWait ? (
+          <RunLocationLine icon="cloud" status={false}>
+            {boxWait.line}
+            <br />
+            <span role="status" className={cn(boxWait.attention && 'text-foreground-warning')}>
+              {boxWait.helper}
+            </span>
           </RunLocationLine>
+        ) : (
+          isCloudRun &&
+          machineReason &&
+          !cloudFull &&
+          !cloudFailure && (
+            <RunLocationLine icon="cloud" status>
+              {machineReason}
+            </RunLocationLine>
+          )
         )}
 
         {canConfigureAgent && !!pickState.providerId && managedRun && pickState.serverId && (

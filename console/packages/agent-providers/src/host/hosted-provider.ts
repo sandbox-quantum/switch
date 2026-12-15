@@ -2,8 +2,11 @@ import { createHash } from 'node:crypto';
 import { constants } from 'node:fs';
 import { lstat, open, readdir, readFile, rm, rmdir } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
+import { grokBuildEnabled } from '@switch-console/shared';
 import { AGY_LOGIN, isLegacyAntigravityRuntime } from '../antigravity/runtime';
 import { refreshCodexAuthentication } from '../codex/home';
+import { providerRuntime } from '../providers/registry';
+import { claudeBedrockEnvironment, grokBuildKeyVariable } from '../providers/support';
 import {
   parseVertexLogin,
   signsInThroughVertex,
@@ -34,12 +37,21 @@ export function applyHostedProvider(
     'CLAUDE_CODE_OAUTH_TOKEN',
     'OPENAI_API_KEY',
     'CURSOR_API_KEY',
+    // Grok Build's, where the `cursor` provider is Grok Build.
+    ...(grokBuildEnabled() ? ['XAI_API_KEY'] : []),
   ])
     delete env[key];
   if (credential.status === 'revoked')
     throw new Error(
       'The provider was disconnected. Reconnect it in Console before resuming this session.'
     );
+  // Claude Code's Bedrock mode, inherited from the host or a Bedrock login
+  // before this one, would win over any other login (a `bedrock` login sets it
+  // again below).
+  if (credential.provider === 'claude') {
+    delete env.CLAUDE_CODE_USE_BEDROCK;
+    delete env.AWS_BEARER_TOKEN_BEDROCK;
+  }
   if (signsInThroughVertex(credential.provider))
     for (const key of VERTEX_VARIABLES[credential.provider]) delete env[key];
   if (credential.kind === 'vertex') {
@@ -56,6 +68,21 @@ export function applyHostedProvider(
     return;
   }
   if (credential.kind === 'auth-json') return;
+  // Claude Code on Amazon Bedrock: its Bedrock mode, with the API key and region.
+  if (credential.kind === 'bedrock') {
+    if (credential.provider !== 'claude')
+      throw new Error('Only Claude Code signs in with an Amazon Bedrock login.');
+    Object.assign(env, claudeBedrockEnvironment(credential.credential));
+    return;
+  }
+  // A model provider's key, and maybe its model and endpoint: the variables
+  // the provider's CLI reads them from (its runtime's `loginEnvironment`).
+  if (credential.kind === 'model-key') {
+    const environment = providerRuntime(credential.provider).loginEnvironment;
+    if (!environment) throw new Error(`Switch gives ${credential.provider} no model provider key.`);
+    Object.assign(env, environment(root, credential));
+    return;
+  }
   if (!/^[\x21-\x7e]+$/.test(credential.credential))
     throw new Error('Provider credential format is invalid.');
   // An OpenCode Go key goes in OpenCode's own login file (`materializeHostedProvider`).
@@ -68,10 +95,18 @@ export function applyHostedProvider(
       : credential.provider === 'codex'
         ? 'OPENAI_API_KEY'
         : credential.provider === 'cursor'
-          ? 'CURSOR_API_KEY'
+          ? grokBuildKeyVariable(credential.credential)
           : null;
-  if (!variable) throw new Error('This provider requires its native authentication file.');
-  env[variable] = credential.credential;
+  if (variable) {
+    env[variable] = credential.credential;
+    return;
+  }
+  // Any other provider's key goes where its runtime's `loginEnvironment` says.
+  const runtime = providerRuntime(credential.provider);
+  const environment = runtime.loginEnvironment;
+  if (!environment || credential.kind !== 'api-key' || !runtime.loginKinds.includes('api-key'))
+    throw new Error('This provider requires its native authentication file.');
+  Object.assign(env, environment(root, credential));
 }
 
 async function writeAuthentication(root: string, relative: string, content: string): Promise<void> {

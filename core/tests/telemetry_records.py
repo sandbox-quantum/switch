@@ -2,21 +2,20 @@
 
 from __future__ import annotations
 
-from switch_core.telemetry.attribution import SOURCE_PROPERTY
-from switch_core.telemetry.catalogue import DEPLOYMENT_KIND_PROPERTY, PropertyValue
+from switch_core.telemetry.catalogue import PropertyValue
 from switch_core.telemetry.pseudonyms import Pseudonyms
-from switch_core.telemetry.service import TelemetryService
+from switch_core.telemetry.service import SERVICE_PROPERTIES, TelemetryService
 from switch_core.telemetry.sink import TelemetryRecord
 
 
 def declared(record: TelemetryRecord) -> dict[str, PropertyValue]:
     """The properties the event itself declared, without the ones the service
-    adds to every event (`DEPLOYMENT_KIND_PROPERTY`, `SOURCE_PROPERTY`), so a
-    test can compare an event's properties exactly."""
+    adds to every event (`SERVICE_PROPERTIES`), so a test can compare an
+    event's properties exactly."""
     return {
         name: value
         for name, value in record.properties.items()
-        if name not in (DEPLOYMENT_KIND_PROPERTY, SOURCE_PROPERTY)
+        if name not in SERVICE_PROPERTIES
     }
 
 

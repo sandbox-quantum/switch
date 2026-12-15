@@ -8,6 +8,11 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from switch_core.bridges.agent.registration_bootstrap import (
+    BOOTSTRAP_OWNER_EMAIL,
+    BOOTSTRAP_OWNER_MARKER_META_KEY,
+    BOOTSTRAP_OWNER_NAME,
+)
 from switch_core.db.models import (
     TENANT_ZERO_ID,
     OidcIdentity,
@@ -74,6 +79,42 @@ class TestGetOrCreateOidcUser:
             assert (
                 await store.get_by_email(session, "kept@example.com")
             ).id == existing.id  # type: ignore[union-attr]
+
+    async def test_a_verified_address_never_links_to_the_service_account(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        """It has no password and no identity, so the unconfirmed-account
+        guard does not apply; an identity provider asserting its address as
+        verified would otherwise sign in as the owner of every agent added
+        with the shared token."""
+        store = UserStore()
+        async with session_factory() as session:
+            session.add(
+                User(
+                    name=BOOTSTRAP_OWNER_NAME,
+                    email=BOOTSTRAP_OWNER_EMAIL,
+                    role="user",
+                    metadata_={BOOTSTRAP_OWNER_MARKER_META_KEY: True},
+                )
+            )
+            await session.commit()
+
+        async with session_factory() as session:
+            with pytest.raises(OidcIdentityConflictError, match="nobody signs in as"):
+                await store.get_or_create_oidc_user(
+                    session,
+                    iss=_ISS,
+                    email=BOOTSTRAP_OWNER_EMAIL,
+                    name="Someone",
+                    sub="claims-the-address",
+                    email_verified=True,
+                    join_tenant=True,
+                    link_by_email=True,
+                    create_allowed=True,
+                    match_legacy=True,
+                )
+        async with session_factory() as session:
+            assert (await session.scalars(select(OidcIdentity))).all() == []
 
     async def test_creates_new_user_as_plain_user(
         self, session_factory: async_sessionmaker[AsyncSession]

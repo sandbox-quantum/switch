@@ -2044,10 +2044,10 @@ it('takes the model, approval mode, instructions and advanced configuration from
   saved.start.input.model = { id: 'haiku' };
   saved.start.input.resume = { nativeSessionId: 'native' };
 
-  const refreshed = withDefinitionOf(saved, edited);
+  const refreshed = withDefinitionOf(saved, edited, null);
 
-  expect(definitionChanged(saved, edited)).toBe(true);
-  expect(definitionChanged(refreshed, edited)).toBe(false);
+  expect(definitionChanged(saved, edited, null)).toBe(true);
+  expect(definitionChanged(refreshed, edited, null)).toBe(false);
   expect(refreshed.start.input).toMatchObject({
     sessionId: 'room-session',
     model: { id: 'claude-sonnet-4-6', options: { effort: 'high' } },
@@ -2068,7 +2068,7 @@ it('takes the model, approval mode, instructions and advanced configuration from
   delete edited.start.input.model;
   delete edited.start.input.agentName;
   delete edited.start.input.agentDefinition;
-  const cleared = withDefinitionOf(refreshed, edited);
+  const cleared = withDefinitionOf(refreshed, edited, null);
   expect(cleared.start.input.model).toBeUndefined();
   expect(cleared.start.input).not.toHaveProperty('agentName');
   expect(cleared.start.input).not.toHaveProperty('agentDefinition');
@@ -2086,15 +2086,15 @@ it('gives a session the provider login its agent signs in with now, keeping its 
   };
   saved.start.input.env = { SWITCHDASH_SESSION_ID: 'room-session', CURSOR_API_KEY: 'crsr_old' };
 
-  const refreshed = withDefinitionOf(saved, controller);
+  const refreshed = withDefinitionOf(saved, controller, null);
 
-  expect(definitionChanged(saved, controller)).toBe(true);
+  expect(definitionChanged(saved, controller, null)).toBe(true);
   expect(refreshed.start.input.env).toEqual({
     CURSOR_API_KEY: 'crsr_given',
     SWITCHDASH_SESSION_ID: 'room-session',
   });
   delete controller.start.input.env.CURSOR_API_KEY;
-  expect(withDefinitionOf(refreshed, controller).start.input.env).toEqual({
+  expect(withDefinitionOf(refreshed, controller, null).start.input.env).toEqual({
     SWITCHDASH_SESSION_ID: 'room-session',
   });
 });
@@ -2113,9 +2113,9 @@ it('gives a session the credentials and binary of whoever runs its watcher now',
   saved.execution!.credentialsPath = '/work/agent/.switch/agents/agent.json';
   delete saved.execution!.binaryPath;
 
-  const refreshed = withDefinitionOf(saved, controller);
+  const refreshed = withDefinitionOf(saved, controller, null);
 
-  expect(definitionChanged(saved, controller)).toBe(true);
+  expect(definitionChanged(saved, controller, null)).toBe(true);
   expect(refreshed.execution).toMatchObject({
     credentialsPath: '/data/agents/agent-1/credentials.json',
     binaryPath: '/usr/local/bin/claude',
@@ -2135,7 +2135,7 @@ it('leaves a session that runs as a definition file on disk as the agent it runs
   };
   saved.execution!.agentDefinition = { name: 'helper', path: '.claude/agents/helper.md' };
 
-  const refreshed = withDefinitionOf(saved, edited);
+  const refreshed = withDefinitionOf(saved, edited, null);
 
   expect(refreshed.start.input).not.toHaveProperty('agentName');
   expect(refreshed.start.input).not.toHaveProperty('agentDefinition');

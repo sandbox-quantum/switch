@@ -112,7 +112,7 @@ function workspacesLeft(member: OrganizationMemberEntry, self: boolean): string 
 function WorkspacesCell({ row }: { row: OrganizationMemberEntry }) {
   if (row.workspaces.length === 0) {
     return (
-      <Typography variant="body2" color="text.secondary">
+      <Typography variant="body2" sx={{ color: "text.secondary" }}>
         {row.role === "org_admin" ? "Organization-wide" : "No workspace"}
       </Typography>
     );
@@ -303,7 +303,9 @@ export default function OrganizationUsersSettings({
               ? orgAdminStays
               : row.workspaces.length === 0
                 ? "They're in no workspace."
-                : null,
+                : row.workspaces.every((w) => w.remove_blocked_reason !== null)
+                  ? row.workspaces[0].remove_blocked_reason
+                  : null,
           },
         );
       }
@@ -354,7 +356,7 @@ export default function OrganizationUsersSettings({
                 </Typography>
                 {row.service_account && <Chip label="Service account" size="small" variant="outlined" />}
               </Stack>
-              <Typography variant="caption" color="text.secondary" noWrap>
+              <Typography variant="caption" noWrap sx={{ color: "text.secondary" }}>
                 {row.email}
               </Typography>
             </Stack>
@@ -409,7 +411,7 @@ export default function OrganizationUsersSettings({
         title={<Typography variant="h5">Users</Typography>}
         description={
           <Stack direction="row" spacing={0.5} sx={{ alignItems: "center", mt: 0.5 }}>
-            <Typography variant="body2" color="text.secondary">
+            <Typography variant="body2" sx={{ color: "text.secondary" }}>
               Everyone in {organization.name}. Someone is removed from each workspace before they can
               be removed from the organization.
             </Typography>

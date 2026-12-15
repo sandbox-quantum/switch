@@ -12,7 +12,7 @@ from switch_core.bridges.collaboration.adapter import (
     PlatformThrottled,
 )
 from switch_core.bridges.collaboration.collaboration_core import CollaborationCore
-from switch_core.bridges.collaboration.models import InboundChannelRemoved
+from switch_core.clients.workspace_consumer import RelayFailed
 from switch_core.transport import (
     DownloadResult,
     InboundMedia,
@@ -35,6 +35,7 @@ def _media_event(
     group: dict[str, Any] | None = None,
     mimetype: str = "image/png",
     event_id: str = "$media-event",
+    seq: int = 0,
 ) -> InboundMedia:
     content: dict[str, Any] = {
         "msgtype": msgtype,
@@ -55,6 +56,7 @@ def _media_event(
         event_id=event_id,
         sender=sender,
         timestamp=1700000000000,
+        seq=seq,
         content=content,
         body=body,
         sender_name=sender_name,
@@ -164,6 +166,9 @@ def _fake_bridge(
 
     ns = SimpleNamespace(
         _bridge_type="slack",
+        _bridge_id="bridge-1",
+        _bridge_display_name="Test workspace",
+        _bridge_tenant_id="tenant-1",
         _adapter=adapter,
         _human_user_ids={"@human actor:s"},
         _workspace_consumer_transport_user_id="@bridge:s",
@@ -190,16 +195,33 @@ def _fake_bridge(
         CollaborationCore._cancel_outbound_group_flush.__get__(ns)
     )
     ns._relay_outbound_group = CollaborationCore._relay_outbound_group.__get__(ns)
+    ns._relay_outbound_group_again = (
+        CollaborationCore._relay_outbound_group_again.__get__(ns)
+    )
     ns._relay_outbound_media = CollaborationCore._relay_outbound_media.__get__(ns)
     ns._counted_outbound = CollaborationCore._counted_outbound.__get__(ns)
-    ns._unlinked_if_archived = CollaborationCore._unlinked_if_archived.__get__(ns)
+    ns._count_outbound_error = CollaborationCore._count_outbound_error.__get__(ns)
+    ns._unlinked_if_gone = CollaborationCore._unlinked_if_gone.__get__(ns)
+    ns.log_scope = CollaborationCore.log_scope.__get__(ns)
+    ns._channel_scope = CollaborationCore._channel_scope.__get__(ns)
     ns._flush_incomplete_outbound_group = (
         CollaborationCore._flush_incomplete_outbound_group.__get__(ns)
     )
-    ns._flush_outbound_group = CollaborationCore._flush_outbound_group.__get__(ns)
+    ns._disclose_incomplete_group = (
+        CollaborationCore._disclose_incomplete_group.__get__(ns)
+    )
     ns._partly_posted = CollaborationCore._partly_posted
     ns._relay_got_through = CollaborationCore._relay_got_through.__get__(ns)
+    ns._relay_reached = CollaborationCore._relay_reached.__get__(ns)
     ns._relay_failures_told = frozenset()
+    ns.told = []
+
+    async def _tell_room_relay_failed(
+        channel_id: str, event: InboundMedia, **kwargs: Any
+    ) -> None:
+        ns.told.append({"channel_id": channel_id, "event_id": event.event_id, **kwargs})
+
+    ns._tell_room_relay_failed = _tell_room_relay_failed
 
     async def _download_media(uri: str) -> DownloadResult:
         if isinstance(download, TransportError):
@@ -208,8 +230,20 @@ def _fake_bridge(
 
     released: list[str] = []
     ns.released = released
+    held_back: list[tuple[str, int, Any]] = []
+    ns.held_back = held_back
+
+    async def relay_held_back(room_id: str, seq: int, relay: Any) -> None:
+        """As the workspace consumer does, short of holding: try it once, and
+        keep it for the test to try again if it fails."""
+        try:
+            await relay()
+        except Exception:
+            held_back.append((room_id, seq, relay))
+
     ns.client = SimpleNamespace(
         running=True,
+        relay_held_back=relay_held_back,
         transport=SimpleNamespace(
             download_media=_download_media, held_back_released=released.append
         ),
@@ -400,6 +434,48 @@ async def test_grouped_attachments_relay_as_one_platform_post() -> None:
     assert bridge._outbound_groups == {}
 
 
+async def test_a_group_whose_post_failed_is_posted_whole_when_tried_again() -> None:
+    """The last file posts the group, so its failure names the group's first
+    row for the workspace consumer to hold from, and a retry that posts every
+    file, not the last one alone."""
+    bridge = _fake_bridge()
+    posting = bridge._adapter.send_attachments
+    refusals = [RuntimeError("the platform refused the post")]
+
+    async def refuse_once(*args: Any, **kwargs: Any) -> Any:
+        if refusals:
+            raise refusals.pop()
+        return await posting(*args, **kwargs)
+
+    bridge._adapter.send_attachments = refuse_once
+    names = ["cat.png", "notes.md", "data.csv"]
+    failed: RelayFailed | None = None
+    for index, name in enumerate(names):
+        try:
+            await CollaborationCore.handle_outbound_media(
+                bridge,
+                _room(),
+                _media_event(
+                    body="three files" if index == 0 else name,
+                    filename=name if index == 0 else None,
+                    event_id=f"$part-{index}",
+                    group={"id": "grp-1", "index": index, "total": 3},
+                    seq=10 + index,
+                ),
+                bridge.client,
+            )
+        except RelayFailed as error:
+            failed = error
+
+    assert failed is not None and failed.hold_from == 10
+    assert bridge._adapter.batches == []
+
+    await failed.retry()
+
+    (batch,) = bridge._adapter.batches
+    assert [f.filename for f in batch["files"]] == names
+
+
 async def test_incomplete_group_is_flushed_with_a_disclosed_notice() -> None:
     """A group that never completes must still reach the platform, flagged —
     never silently held forever."""
@@ -435,20 +511,68 @@ async def test_incomplete_group_is_flushed_with_a_disclosed_notice() -> None:
     assert bridge.released == ["!room:s"]
 
 
-class _ChannelArchived(Exception):
+async def test_an_incomplete_group_the_platform_refuses_is_held_and_tried_again() -> (
+    None
+):
+    """The timeout posts from a task of its own, so a refusal there reaches
+    nobody unless the workspace consumer is handed the post to hold, from the
+    group's first row, and try again, once, with one notice."""
+    import switch_core.bridges.collaboration.collaboration_core as bc
+
+    bridge = _fake_bridge()
+    posting = bridge._adapter.send_attachments
+    refusals = [RuntimeError("the platform is unavailable")]
+
+    async def refuse_once(*args: Any, **kwargs: Any) -> Any:
+        if refusals:
+            raise refusals.pop()
+        return await posting(*args, **kwargs)
+
+    bridge._adapter.send_attachments = refuse_once
+    original = bc.OUTBOUND_GROUP_TIMEOUT_SECONDS
+    bc.OUTBOUND_GROUP_TIMEOUT_SECONDS = 0.01
+    try:
+        await CollaborationCore.handle_outbound_media(
+            bridge,
+            _room(),
+            _media_event(
+                msgtype="m.file",
+                body="only.md",
+                mimetype="text/markdown",
+                group={"id": "grp-4", "index": 0, "total": 3},
+                seq=20,
+            ),
+            bridge.client,
+        )
+        await asyncio.sleep(0.1)
+    finally:
+        bc.OUTBOUND_GROUP_TIMEOUT_SECONDS = original
+
+    assert bridge._adapter.batches == []
+    ((room_id, seq, relay),) = bridge.held_back
+    assert (room_id, seq) == ("!room:s", 20)
+
+    await relay()
+
+    (batch,) = bridge._adapter.batches
+    assert [f.filename for f in batch["files"]] == ["only.md"]
+    assert (batch["caption"] or "").count("1 of 3") == 1
+
+
+class _ChannelGone(Exception):
     pass
 
 
-class _ArchivedChannelAdapter(_FakeAdapter):
+class _GoneChannelAdapter(_FakeAdapter):
     @classmethod
-    def refused_as_archived(cls, exc: BaseException) -> bool:
-        return isinstance(exc, _ChannelArchived)
+    def refused_as_gone(cls, exc: BaseException) -> bool:
+        return isinstance(exc, _ChannelGone)
 
     async def send_attachments(self, *args: Any, **kwargs: Any) -> str | None:
-        raise _ChannelArchived("is_archived")
+        raise _ChannelGone("is_archived")
 
 
-async def test_an_incomplete_group_refused_as_archived_unlinks_the_room() -> None:
+async def test_an_incomplete_group_refused_as_gone_unlinks_the_room() -> None:
     """The timer posts the group from its own task, outside the relay that
     armed it, so it unlinks the room itself."""
     import switch_core.bridges.collaboration.collaboration_core as bc
@@ -457,13 +581,14 @@ async def test_an_incomplete_group_refused_as_archived_unlinks_the_room() -> Non
     bc.OUTBOUND_GROUP_TIMEOUT_SECONDS = 0.01
     try:
         bridge = _fake_bridge()
-        bridge._adapter = _ArchivedChannelAdapter()
-        removed: list[InboundChannelRemoved] = []
+        bridge._adapter = _GoneChannelAdapter()
+        unlinked: list[str] = []
 
-        async def _handle_channel_removed(event: InboundChannelRemoved) -> None:
-            removed.append(event)
+        async def _unlink_gone_channel(channel_id: str, exc: BaseException) -> bool:
+            unlinked.append(channel_id)
+            return True
 
-        bridge._handle_channel_removed = _handle_channel_removed
+        bridge._unlink_gone_channel = _unlink_gone_channel
         await CollaborationCore.handle_outbound_media(
             bridge,
             _room(),
@@ -471,7 +596,7 @@ async def test_an_incomplete_group_refused_as_archived_unlinks_the_room() -> Non
                 msgtype="m.file",
                 body="only.md",
                 mimetype="text/markdown",
-                group={"id": "grp-archived", "index": 0, "total": 3},
+                group={"id": "grp-gone", "index": 0, "total": 3},
             ),
             bridge.client,
         )
@@ -480,7 +605,7 @@ async def test_an_incomplete_group_refused_as_archived_unlinks_the_room() -> Non
     finally:
         bc.OUTBOUND_GROUP_TIMEOUT_SECONDS = original
 
-    assert removed == [InboundChannelRemoved(channel_id="chan-1", deleted=False)]
+    assert unlinked == ["chan-1"]
     assert bridge.released == ["!room:s"]
 
 
@@ -633,6 +758,15 @@ async def test_an_attachment_sent_only_in_part_keeps_its_claim() -> None:
             "external_post_id": "ext-first",
         }
     ]
+    [told] = bridge.told
+    assert (told["event_id"], told["about_event_id"], told["what"]) == (
+        "$partly",
+        "$partly",
+        "partial",
+    )
+    assert told["body"].startswith(
+        "⚠️ Only 1 of 2 parts of agent-a's message reached Chat"
+    )
 
 
 async def test_a_throttled_group_keeps_its_files_for_when_the_last_comes_again() -> (

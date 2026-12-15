@@ -153,6 +153,50 @@ describe('executeOperation', () => {
     });
   });
 
+  it('refuses, running nothing, a provider operation naming a provider the controller does not offer now', async () => {
+    // A box with its server's `additional_agent_providers` off offers no
+    // flagged provider: nothing about Copilot runs there, as before it could.
+    const taken: string[] = [];
+    const checked: string[] = [];
+    const box = deps({
+      offered: (provider) => provider !== 'copilot',
+      takeUpLogin: async (provider) => {
+        taken.push(provider);
+        return { status: claudeStatus, problem: null };
+      },
+      checkLogin: async (provider) => {
+        checked.push(provider);
+        return { verdict: 'ok' };
+      },
+      signOut: async () => ({ status: claudeStatus }),
+    });
+    const op = (kind: string, params: Record<string, unknown>) =>
+      operation({ kind, agent_id: null, params: { provider: 'copilot', ...params } });
+    for (const refused of [
+      op('provider.recheck', {}),
+      op('provider.login', { method: 'sealed' }),
+      op('provider.login', { method: 'browser' }),
+      op('provider.check_login', { sealed: {} }),
+      op('provider.sign_out', {}),
+    ])
+      expect(await executeOperation(refused, box.deps)).toMatchObject({
+        outcome: 'failed',
+        error: { code: 'validation_error' },
+      });
+    expect(box.rechecked).toEqual([]);
+    expect(taken).toEqual([]);
+    expect(checked).toEqual([]);
+    // Once offered (the flag on), the same operations run.
+    const on = deps({ offered: () => true });
+    expect(
+      await executeOperation(
+        operation({ kind: 'provider.recheck', agent_id: null, params: { provider: 'copilot' } }),
+        on.deps
+      )
+    ).toMatchObject({ outcome: 'succeeded' });
+    expect(on.rechecked).toEqual(['copilot']);
+  });
+
   it('signs a provider out where the machine keeps its login, and says why it could not', async () => {
     const signOut = (params: Record<string, unknown>) =>
       operation({ kind: 'provider.sign_out', agent_id: null, params });
@@ -239,7 +283,7 @@ describe('executeOperation', () => {
     ).toMatchObject({ error: { code: 'validation_error' } });
   });
 
-  it('signs Claude Code, Codex, Cursor, Antigravity and OpenCode in through a browser, and no other provider', async () => {
+  it('signs Claude Code, Codex, Cursor, Antigravity, OpenCode, Kiro and Copilot in through a browser, and no other provider', async () => {
     const started: string[] = [];
     const { deps: d } = deps({
       signInWithBrowser: async (operationId, provider) => {
@@ -257,12 +301,19 @@ describe('executeOperation', () => {
       outcome: 'succeeded',
       output: { provider: claudeStatus },
     });
-    for (const provider of ['cursor', 'antigravity', 'opencode'])
+    for (const provider of ['cursor', 'antigravity', 'opencode', 'kiro', 'copilot'])
       expect(await executeOperation(login(provider), d)).toMatchObject({ outcome: 'succeeded' });
     expect(await executeOperation(login('pi'), d)).toMatchObject({
-      error: { code: 'operation_unsupported' },
+      error: { code: 'operation_unsupported', message: expect.stringContaining('pi') },
     });
-    expect(started).toEqual(['op-1:claude', 'op-1:cursor', 'op-1:antigravity', 'op-1:opencode']);
+    expect(started).toEqual([
+      'op-1:claude',
+      'op-1:cursor',
+      'op-1:antigravity',
+      'op-1:opencode',
+      'op-1:kiro',
+      'op-1:copilot',
+    ]);
   });
 
   it('answers any other kind with operation_unsupported', async () => {
@@ -395,5 +446,101 @@ describe('controller.restart', () => {
       outcome: 'failed',
       error: { code: 'not_supervised', message: 'runs outside a service' },
     });
+  });
+});
+
+describe('operations naming a box model login', () => {
+  function modelLogins() {
+    const calls: string[] = [];
+    return {
+      calls,
+      logins: {
+        takeUp: async (id: string): Promise<OperationResult> => {
+          calls.push(`takeUp ${id}`);
+          return {
+            outcome: 'succeeded',
+            output: { model_login: { provider: id, used_by: ['goose'] } },
+          };
+        },
+        recheck: async (id: string): Promise<OperationResult> => {
+          calls.push(`recheck ${id}`);
+          return { outcome: 'succeeded', output: { model_login: { provider: id, used_by: [] } } };
+        },
+        check: async (id: string) => {
+          calls.push(`check ${id}`);
+          return { verdict: 'rejected' as const };
+        },
+      },
+    };
+  }
+
+  it('takes up a box model login given or replaced, never as a provider', async () => {
+    const { calls, logins } = modelLogins();
+    const { deps: value, rechecked } = deps({ modelLogins: logins });
+    const result = await executeOperation(
+      operation({
+        kind: 'provider.login',
+        params: { provider: 'model:groq', method: 'sealed', revision: 2 },
+      }),
+      value
+    );
+    expect(result).toEqual({
+      outcome: 'succeeded',
+      output: { model_login: { provider: 'model:groq', used_by: ['goose'] } },
+    });
+    expect(calls).toEqual(['takeUp model:groq']);
+    expect(rechecked).toEqual([]);
+  });
+
+  it('moves providers off a removed one (the recheck Switch queues on removal)', async () => {
+    const { calls, logins } = modelLogins();
+    const { deps: value } = deps({ modelLogins: logins });
+    expect(
+      (
+        await executeOperation(
+          operation({ kind: 'provider.recheck', params: { provider: 'model:anthropic' } }),
+          value
+        )
+      ).outcome
+    ).toBe('succeeded');
+    expect(calls).toEqual(['recheck model:anthropic']);
+  });
+
+  it('checks one sent only to be checked, saying a refusal in fixed words', async () => {
+    const { logins } = modelLogins();
+    const { deps: value } = deps({ modelLogins: logins });
+    expect(
+      await executeOperation(
+        operation({ kind: 'provider.check_login', params: { provider: 'model:xai', sealed: {} } }),
+        value
+      )
+    ).toEqual({
+      outcome: 'failed',
+      error: {
+        code: 'login_rejected',
+        message: "The model provider didn't accept this model:xai login.",
+      },
+    });
+  });
+
+  it('refuses a browser sign-in for one, and every one on a controller that takes none', async () => {
+    const { logins } = modelLogins();
+    expect(
+      (
+        await executeOperation(
+          operation({
+            kind: 'provider.login',
+            params: { provider: 'model:groq', method: 'browser' },
+          }),
+          deps({ modelLogins: logins }).deps
+        )
+      ).outcome
+    ).toBe('failed');
+    expect(
+      await executeOperation(
+        operation({ kind: 'provider.login', params: { provider: 'model:groq', method: 'sealed' } }),
+        deps().deps
+      )
+    ).toMatchObject({ outcome: 'failed', error: { code: 'operation_unsupported' } });
   });
 });

@@ -122,6 +122,10 @@ export class FakeCore {
   readonly sealedLogins = new Map<string, { revision: number; sealed: unknown }>();
   /** What status responses name as `controller_release`; left out while undefined. */
   controllerRelease: unknown = undefined;
+  /** What status responses name as `feature_flags`; left out while undefined. */
+  featureFlags: unknown = undefined;
+  /** What status responses name as `offered_providers`; left out while undefined, as from a server predating it. */
+  offeredProviders: readonly string[] | undefined = undefined;
   /** Answers the next request to a path with this, once. */
   readonly scripted: { method: string; path: string; status: number; body: unknown }[] = [];
   /** What `GET .../media` sends, in these chunks; `waitBetween` holds back all but the first. */
@@ -471,9 +475,11 @@ export class FakeCore {
       new RegExp(`^${base.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/provider-credentials/([^/]+)$`)
     );
     if (method === 'GET' && given) {
-      const login = this.sealedLogins.get(given[1]!);
+      // A box model login's id (`model:<model provider>`) comes encoded.
+      const provider = decodeURIComponent(given[1]!);
+      const login = this.sealedLogins.get(provider);
       if (!login) return this.refuse(res, 404, 'provider_login_missing');
-      return this.json(res, 200, { provider: given[1], ...login });
+      return this.json(res, 200, { provider, ...login });
     }
     if (method === 'GET' && url.pathname === `${base}/assignment`) {
       const etag = `"${this.assignment.revision}"`;
@@ -492,6 +498,10 @@ export class FakeCore {
         ...(this.controllerRelease === undefined
           ? {}
           : { controller_release: this.controllerRelease }),
+        ...(this.featureFlags === undefined ? {} : { feature_flags: this.featureFlags }),
+        ...(this.offeredProviders === undefined
+          ? {}
+          : { offered_providers: this.offeredProviders }),
       });
     }
     if (method === 'GET' && url.pathname === `${base}/operations`) {

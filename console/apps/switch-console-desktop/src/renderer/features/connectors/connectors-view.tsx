@@ -5,10 +5,10 @@ import type { ConnectorsHost, ConnectorsTab } from '@switch-console/chat-ui/cont
 import { Alert, AlertAction, AlertDescription } from '@switch-console/chat-ui/primitives/alert';
 import { Button } from '@switch-console/chat-ui/primitives/button';
 import { Spinner } from '@switch-console/chat-ui/primitives/spinner';
-import { ArrowRight, Plug } from 'lucide-react';
+import { ArrowRight, Plug, Plus } from 'lucide-react';
 import { observer } from 'mobx-react-lite';
 import { useEffect, useState } from 'react';
-import type { GuardResult, ViewDefinition } from '@renderer/app/view-registry';
+import type { GuardResult, ViewDefinition, ViewId } from '@renderer/app/view-registry';
 import { ConnectionIcon } from '@renderer/features/switch-servers/connection-icon';
 import { homeRedirect } from '@renderer/features/switch-servers/home-target';
 import { servesWebGateway } from '@renderer/features/switch-servers/server-gateway';
@@ -23,7 +23,9 @@ import { failureText } from '@renderer/lib/errors/describe-failure';
 import { toast } from '@renderer/lib/hooks/use-toast';
 import { rpc } from '@renderer/lib/ipc';
 import { useNavigate, useParams } from '@renderer/lib/layout/navigation-provider';
+import { useShowModal } from '@renderer/lib/modal/modal-provider';
 import { openExternalUrl } from '@renderer/lib/open-external';
+import { appState } from '@renderer/lib/stores/app-state';
 import { SearchInput } from '@renderer/lib/ui/search-input';
 import type { ConnectionCatalogEntry } from '@shared/core/switch-servers/connection-catalog';
 import { runsOnThisComputer } from '@shared/core/switch-servers/switch-servers';
@@ -109,6 +111,7 @@ const ConnectorsPanel = observer(function ConnectorsPanel() {
       workspaceId={workspaceId}
       person={person}
       servesDashboard={servesDashboard}
+      customConnectors={flags?.flags.custom_connectors === true}
     />
   );
 });
@@ -134,12 +137,15 @@ function Connectors({
   workspaceId,
   person,
   servesDashboard,
+  customConnectors,
 }: {
   serverId: string;
   workspaceId: string;
   person: Person;
   /** The server serves the web dashboard, where its connector apps are set up. */
   servesDashboard: boolean;
+  /** The server's `custom_connectors` flag: whether people may add their own. */
+  customConnectors: boolean;
 }) {
   const catalog = useConnectorCatalog(workspaceId);
   const management = useConnectorAppManagement(workspaceId, servesDashboard);
@@ -162,7 +168,7 @@ function Connectors({
   const [tab, setTab] = useState<ConnectorsTab>('discover');
   const [query, setQuery] = useState('');
   const { navigate } = useNavigate();
-  const open = useParams('connectors').params.connector ?? null;
+  const { connector: open = null, back: backTo = null } = useParams('connectors').params;
   const [justConnected, setJustConnected] = useState<{
     slug: string;
     warning: string | null;
@@ -173,6 +179,19 @@ function Connectors({
   const openProfile = (slug: string) => navigate('connectors', { serverId, connector: slug });
   const connect = useConnectService(serverId, workspaceId);
   const reload = useReloadConnectors(workspaceId);
+  const showAddCustom = useShowModal('addCustomConnectorModal');
+  // A key or no credentials connected it as it was added; a sign-in is next.
+  const addCustom = () =>
+    showAddCustom({
+      workspaceId,
+      admin: viewer.administers,
+      onSuccess: (added) => {
+        openProfile(added.slug);
+        if (added.auth_type === 'oauth' && added.status === 'not_connected')
+          connect(added, 'connect', (warning) => setJustConnected({ slug: added.slug, warning }));
+        else setJustConnected({ slug: added.slug, warning: null });
+      },
+    });
   const [turningOn, setTurningOn] = useState<ReadonlySet<string>>(new Set());
   const turnOn = async (entry: ConnectionCatalogEntry) => {
     setTurningOn((now) => new Set(now).add(entry.slug));
@@ -202,7 +221,8 @@ function Connectors({
     Icon: ConnectionIcon,
     Search: SearchInput,
     open: openProfile,
-    setUp: (slug) => openConnectorAppSetUp(serverId, slug, viewer.appSetUp, navigate),
+    setUp: (slug) =>
+      openConnectorAppSetUp(serverId, entry(slug)?.app?.slug ?? slug, viewer.appSetUp, navigate),
     turnOn: (slug) => {
       const found = entry(slug);
       if (found) void turnOn(found);
@@ -240,11 +260,21 @@ function Connectors({
               serverId={serverId}
               workspaceId={workspaceId}
               connection={opened}
+              replacements={(entries ?? []).filter((entry) =>
+                opened.replaced_by.includes(entry.slug)
+              )}
+              onOpen={openProfile}
               viewer={viewer}
               justConnected={
                 justConnected?.slug === opened.slug ? { warning: justConnected.warning } : null
               }
-              onBack={() => navigate('connectors', { serverId })}
+              back={{
+                label: backTo?.label ?? 'Connectors',
+                onBack: () =>
+                  backTo === null
+                    ? navigate('connectors', { serverId })
+                    : appState.navigation.navigate(backTo.view),
+              }}
             />
           </div>
         </div>
@@ -258,18 +288,26 @@ function Connectors({
       term="connector"
       description={DESCRIPTION}
       action={
-        // Turning a service on or off for everyone is in Settings; only the
-        // way there is here, for whoever may.
-        viewer.administers && (
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={() => navigate('settings', { tab: 'connectors' })}
-          >
-            Manage in Settings
-            <ArrowRight className="size-3.5" />
-          </Button>
-        )
+        <>
+          {customConnectors && (
+            <Button size="sm" onClick={addCustom}>
+              <Plus className="size-3.5" />
+              Add custom connector
+            </Button>
+          )}
+          {/* Turning a service on or off for everyone is in Settings; only the
+              way there is here, for whoever may. */}
+          {viewer.administers && (
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => navigate('settings', { tab: 'connectors' })}
+            >
+              Manage in Settings
+              <ArrowRight className="size-3.5" />
+            </Button>
+          )}
+        </>
       }
     >
       <ConnectorsCatalog
@@ -331,6 +369,9 @@ function CatalogError({ error, onRetry }: { error: unknown; onRetry: () => void 
   );
 }
 
+/** Where a connector's back button goes when another page opened it. */
+export type ConnectorBack = { label: string; view: ViewId };
+
 export const connectorsView = {
   WrapView: ({
     children,
@@ -339,6 +380,8 @@ export const connectorsView = {
     serverId: string;
     /** The connector whose profile is open in front of the catalog. */
     connector?: string;
+    /** The page that opened the profile: its name on the back button, and its view, which back returns to as last shown. */
+    back?: ConnectorBack;
   }) => <>{children}</>,
   TitlebarSlot: ConnectorsTitlebar,
   MainPanel: ConnectorsPanel,
@@ -350,4 +393,4 @@ export const connectorsView = {
     if (typeof serverId !== 'string') return homeRedirect();
     return { ok: true };
   },
-} satisfies ViewDefinition<{ serverId: string; connector?: string }>;
+} satisfies ViewDefinition<{ serverId: string; connector?: string; back?: ConnectorBack }>;

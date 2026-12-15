@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
 import { buildConfigFile } from './config';
-import { prepareOpencodeHome } from './home';
+import { managedSkillsPermissionRules, prepareOpencodeHome } from './home';
 
 it('preserves native JSONC configuration, skills, MCP, paths and credentials', async () => {
   const root = await mkdtemp(join(tmpdir(), 'opencode-home-test-'));
@@ -44,6 +44,18 @@ it('preserves native JSONC configuration, skills, MCP, paths and credentials', a
     expect(await readFile(join(result.skills.paths[0], 'managed/SKILL.md'), 'utf8')).toBe(
       'Managed skill'
     );
+    const skillRoot = join(prepared, 'managed-skills');
+    expect(result.permission.external_directory).toEqual({
+      '*': 'ask',
+      [skillRoot]: 'allow',
+      [`${skillRoot}/*`]: 'allow',
+      [`${skillRoot}/**`]: 'allow',
+    });
+    expect(managedSkillsPermissionRules(prepared)).toEqual([
+      { permission: 'external_directory', pattern: skillRoot, action: 'allow' },
+      { permission: 'external_directory', pattern: `${skillRoot}/*`, action: 'allow' },
+      { permission: 'external_directory', pattern: `${skillRoot}/**`, action: 'allow' },
+    ]);
   } finally {
     if (prepared) await rm(prepared, { recursive: true, force: true });
     await rm(root, { recursive: true, force: true });

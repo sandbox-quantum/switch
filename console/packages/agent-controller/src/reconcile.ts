@@ -3,6 +3,7 @@ import { isAbsolute } from 'node:path';
 import {
   isSafeId,
   machineCap,
+  providerAgentEnvironment,
   providerLoginEnvironment,
   providerUnsupportedReason,
   runtimeModeFor,
@@ -16,10 +17,12 @@ import {
 } from './device-policy';
 import { ReasonedError } from './errors';
 import { errorCode, errorMessage, type Logger } from './log';
+import { MODEL_LOGIN_FIELD } from './model-logins';
 import { expandHome, insideDataDir } from './paths';
 import { type AgentObservation, type AgentRuntime, emptyObservation } from './runtime';
 import {
   type AgentAssignment,
+  type AgentDefinition,
   type Assignment,
   isProvider,
   type Provider,
@@ -32,6 +35,7 @@ import type { AgentRow, ControllerStore } from './store';
 import {
   advancedConfigDefinitionProblem,
   buildWatcherTemplate,
+  definitionInRoom,
   launchPermissionMode,
 } from './template';
 
@@ -123,6 +127,13 @@ export function definitionProblem(
     entry.definition
   );
   if (advancedProblem) return advancedProblem;
+  for (const [roomId, room] of Object.entries(entry.definition.room_settings ?? {})) {
+    const problem = advancedConfigDefinitionProblem(
+      entry.definition.provider,
+      definitionInRoom(entry.definition, room)
+    );
+    if (problem) return `In room ${roomId}: ${problem}`;
+  }
   if (entry.definition.isolation === 'unknown')
     return 'This controller does not know the isolation this agent asks for.';
   if (entry.definition.directory === null && !isSafeId(entry.definition.name))
@@ -421,6 +432,18 @@ function agentHostCap(log: Logger): number | undefined {
   return defaultHostCap.max;
 }
 
+/**
+ * The box model login an agent's definition picks (`modelLogin` in its
+ * advanced configuration: a model provider's id), where more than one fits
+ * its provider; undefined where it picks none.
+ */
+export function modelLoginOf(
+  definition: Pick<AgentDefinition, 'advanced_config'>
+): string | undefined {
+  const value = definition.advanced_config[MODEL_LOGIN_FIELD];
+  return typeof value === 'string' && value ? value : undefined;
+}
+
 export type ReconcileDeps = {
   store: ControllerStore;
   runtime: AgentRuntime;
@@ -440,10 +463,18 @@ export type ReconcileDeps = {
    * no longer to be used, and `'relay'` or true when the endpoint, hub or
    * token changed (a running host is cut off from the relay).
    */
-  ensureCredentials: (agentId: string, provider: string) => Promise<CredentialChange>;
+  ensureCredentials: (
+    agentId: string,
+    provider: string,
+    modelLogin?: string
+  ) => Promise<CredentialChange>;
 
-  /** The login Switch gave the machine for `provider`, when its agents use it rather than the machine's own. */
-  givenLogin: (provider: Provider) => Promise<GivenLogin | null>;
+  /**
+   * The login Switch gave the machine for `provider`, when its agents use it
+   * rather than the machine's own; on a box with no login of its own, the
+   * box's model login, the one the agent picked (`modelLogin`) first.
+   */
+  givenLogin: (provider: Provider, modelLogin?: string) => Promise<GivenLogin | null>;
   /**
    * Box mode, with a provider gateway: the CLI environment for an agent's
    * gateway-backed login (a local base URL and its opaque token), and for
@@ -492,10 +523,13 @@ export async function startAgent(
     const provider = definition.provider;
     if (!isProvider(provider))
       throw new ReasonedError('definition_invalid', `Unknown provider '${provider}'.`);
-    await deps.ensureCredentials(agentId, provider);
-    const login = await deps.givenLogin(provider);
+    const modelLogin = modelLoginOf(definition);
+    await deps.ensureCredentials(agentId, provider, modelLogin);
+    const login = await deps.givenLogin(provider, modelLogin);
     const cwd = await deps.runtime.workingDirectory(agentId, definition.name, definition.directory);
-    if (!deps.runtime.skillsAtLaunch) await syncDefinitionSkills(cwd, definition.skills ?? []);
+    // Skills now travel in `SharedHostConfig.execution.skills` and are delivered
+    // into each provider's session-isolated directory; prune any legacy `.switch/skills`.
+    if (!deps.runtime.skillsAtLaunch) await syncDefinitionSkills(cwd, []);
     const binaryPath = await deps.binaryPath(provider);
     if (!binaryPath)
       throw new ReasonedError(
@@ -511,6 +545,12 @@ export async function startAgent(
       credentialsPath: deps.runtime.credentialsPath(agentId, provider),
       binaryPath,
     });
+    // What the CLI keeps once per machine that must stay this agent's own
+    // (Qwen Code's saved memory): folders under the agent's state root.
+    template.start.input.env = {
+      ...template.start.input.env,
+      ...providerAgentEnvironment(provider, deps.runtime.agentStateRoot(agentId)),
+    };
     // A login Switch gave the machine: its environment goes in the agent's
     // configuration, and its files are written by the agent host, which then
     // runs in a process of its own.
@@ -526,8 +566,11 @@ export async function startAgent(
           };
       if (cli) template.start.input.env = { ...template.start.input.env, ...cli.env };
       // Before the agent's own configuration, so these keys stay at the top level.
-      if (cli?.codexConfig && template.execution)
+      if (cli?.codexConfig && template.execution) {
         template.execution.codexConfig = `${cli.codexConfig}${template.execution.codexConfig}`;
+        for (const room of Object.values(template.rooms ?? {}))
+          room.codexConfig = `${cli.codexConfig}${room.codexConfig}`;
+      }
     }
     const observation = await deps.runtime.observe(agentId);
     const replaceIdentity =
@@ -545,7 +588,7 @@ export async function startAgent(
       replaceIdentity,
       clearTakenOver: action.clearTakenOver,
       ...(action.asked === false ? { asked: false } : {}),
-      ...(deps.runtime.skillsAtLaunch ? { skills: definition.skills ?? [] } : {}),
+      ...(deps.runtime.skillsAtLaunch ? { skills: [] } : {}),
     });
     deps.store.recordApplied(agentId, entry.revision, now);
     // Whatever (re)started its host (a reconcile, a wake, an owner's
@@ -791,7 +834,11 @@ export async function reconcile(
     observations.set(entry.agent_id, await deps.runtime.observe(entry.agent_id));
     if (entry.desired_state !== 'running' || definitionProblem(entry, context)) continue;
     try {
-      const change = await deps.ensureCredentials(entry.agent_id, entry.definition.provider);
+      const change = await deps.ensureCredentials(
+        entry.agent_id,
+        entry.definition.provider,
+        modelLoginOf(entry.definition)
+      );
       if (change) credentialsChanged.add(entry.agent_id);
       if (deps.box) {
         if (change === 'login') loginOnly.add(entry.agent_id);

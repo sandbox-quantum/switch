@@ -406,7 +406,8 @@ except Exception as e:
 PROXY = """
 import json, os, time, ssl, urllib.request as u
 time.sleep(30)
-P={"https": os.environ.get("PROXY_URL") or "http://%s:%s" % (os.environ["PROXY_HOST"], os.environ["PROXY_PORT"])}
+p=os.environ.get("PROXY_URL") or "http://%s:%s" % (os.environ["PROXY_HOST"], os.environ["PROXY_PORT"])
+P={"http": p, "https": p}
 for verdict,label,url,via in json.loads(os.environ["PLAN"]):
     url=url.replace("__NODE_IP__", os.environ["NODE_IP"])
     op=u.build_opener(u.ProxyHandler(P if via else {}), u.HTTPSHandler(context=ssl._create_unverified_context()))

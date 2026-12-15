@@ -32,6 +32,7 @@ import {
   loadRoomsWithArchived,
   unarchiveRoom,
 } from "../../data/api";
+import { platformLabel } from "../../theme/format";
 import { NewRoomDialog } from "../chats/NewRoomDialog";
 import { useWebBridgeIcons, useWebChats } from "../chats/WebChatHost";
 import { WEB_SERVER_ID } from "../chats/webServer";
@@ -104,6 +105,7 @@ function toRoomCard(
       archived: room.archived,
     },
     viewer,
+    platformLabel,
   );
 }
 
@@ -241,7 +243,17 @@ const RoomsPage = observer(function RoomsPage() {
     );
   } else {
     body = (
-      <div className="flex flex-col gap-4">
+      <div
+        className="flex flex-col gap-4"
+        data-testid="room-list-panel"
+        data-scope={scope}
+        data-state={state}
+        data-filtered={
+          filter.query.trim() !== "" || filter.app !== null || filter.groupId !== null
+            ? "true"
+            : "false"
+        }
+      >
         <ListToolbar
           scope={
             <SegmentedControl
@@ -300,7 +312,7 @@ const RoomsPage = observer(function RoomsPage() {
             className="grid grid-cols-[repeat(auto-fill,minmax(280px,1fr))] gap-[14px]"
           >
             {shown.map((card) => (
-              <div role="listitem" key={card.id}>
+              <div role="listitem" key={card.id} data-room-id={card.id}>
                 <RoomCard
                   card={card}
                   icons={bridgeIcons}

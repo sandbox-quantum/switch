@@ -898,10 +898,11 @@ class SwitchConfig(BaseSettings):
     # already this late is not worth finishing.
     telemetry_timeout_seconds: float = 10.0
 
-    # How often the daily usage snapshot is collected and sent. Hours rather
-    # than a fixed clock time so a deployment does not have to care which
-    # timezone it is in; the schedule is anchored to what was last sent, not
-    # to how long this process has been up.
+    # How often the daily telemetry pass runs (the rooms that became active,
+    # `telemetry/reporter.py`). Hours rather than a fixed clock time so a
+    # deployment does not have to care which timezone it is in; the schedule
+    # is anchored to the last pass, not to how long this process has been up.
+    # The name is kept from when the pass sent a usage snapshot.
     telemetry_snapshot_interval_hours: float = 24.0
 
     # Which Amplitude project this deployment's usage lands in, sent as
@@ -1360,6 +1361,11 @@ class SwitchConfig(BaseSettings):
     # sidebar sends two at a time; one from before `GET /gateway/agents/rooms`
     # sends one per agent, which queue.
     gateway_requests_per_caller: int = Field(default=4, ge=1)
+    # While no other caller is waiting, one may run more than its share, up to
+    # this share of the gateway's requests at once (`gateway_requests_at_once`),
+    # so a caller alone on a process isn't slowed for nothing. Well under 1, so
+    # a caller that arrives still finds a turn free: 0.5 of 30 is 15.
+    gateway_caller_burst_share: float = Field(default=0.5, gt=0, le=1)
     # The part of the gateway's share (`gateway_pool_share`) requests with no
     # valid session or cloud controller's bearer may hold at once, however
     # many addresses they come from. Past it they wait their turn and then
@@ -2169,6 +2175,14 @@ class SwitchConfig(BaseSettings):
         """Gateway requests a process runs at once (`gateway_pool_share`)."""
         pool = self.db_pool_size + self.db_max_overflow
         return max(1, int(pool * self.gateway_pool_share))
+
+    @property
+    def gateway_requests_per_caller_burst(self) -> int:
+        """The most one caller may run while nobody else is waiting."""
+        return max(
+            self.gateway_requests_per_caller,
+            int(self.gateway_requests_at_once * self.gateway_caller_burst_share),
+        )
 
     @property
     def gateway_anonymous_requests_at_once(self) -> int:

@@ -1,7 +1,7 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Command } from 'cmdk';
 import { Activity, DoorOpen, Globe, type LucideIcon, MessageSquare, Server } from 'lucide-react';
-import { observer, useObserver } from 'mobx-react-lite';
+import { observer } from 'mobx-react-lite';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { agentChatsFlag } from '@renderer/features/chats/stores/agent-chats-flag';
 import { chatsStore } from '@renderer/features/chats/stores/chats';
@@ -19,6 +19,7 @@ import { switchServersStore } from '@renderer/features/switch-servers/switch-ser
 import { commandRegistry } from '@renderer/lib/commands/registry';
 import { BridgeIcon, hasBridgeIcon } from '@renderer/lib/components/bridge-icon';
 import { failureText } from '@renderer/lib/errors/describe-failure';
+import { useObserved } from '@renderer/lib/hooks/use-observed';
 import { useDebounce } from '@renderer/lib/hooks/useDebounce';
 import { useFeatureFlagsKnown } from '@renderer/lib/hooks/useFeatureFlags';
 import { getEffectiveHotkey } from '@renderer/lib/hooks/useKeyboardShortcuts';
@@ -250,7 +251,7 @@ export function CommandPaletteModal({
       prevQuery?.queryKey[2] === includeLegacy ? prev : undefined,
   });
 
-  const registryActions = useObserver((): PaletteAction[] =>
+  const registryActions = useObserved((): PaletteAction[] =>
     commandRegistry.activeCommands
       .filter((cmd) => cmd.enabled !== false && !cmd.hideFromPalette)
       .map((cmd) => {
@@ -300,10 +301,10 @@ export function CommandPaletteModal({
   const actionResults = actions;
 
   // Rooms and servers come from MobX stores rather than the FTS index, read
-  // through useObserver so a background refresh reaches an open palette. Rooms
+  // through useObserved so a background refresh reaches an open palette. Rooms
   // span every server, not the active one: you search precisely because you do
   // not know where a thing is.
-  const roomResults = useObserver(() =>
+  const roomResults = useObserved(() =>
     matchRooms(
       switchRoomsStore.listedRoomsInAllWorkspaces.filter((room) => {
         const serverId = switchRoomsStore.roomServerId(room.id);
@@ -312,8 +313,8 @@ export function CommandPaletteModal({
       debouncedQuery
     )
   );
-  const serverResults = useObserver(() => matchServers(switchServersStore.servers, debouncedQuery));
-  const chatResults = useObserver(() =>
+  const serverResults = useObserved(() => matchServers(switchServersStore.servers, debouncedQuery));
+  const chatResults = useObserved(() =>
     matchDirectChats([...chatsStore.chats.values()], debouncedQuery)
   );
 

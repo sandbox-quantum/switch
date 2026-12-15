@@ -73,6 +73,23 @@ async def test_a_login_that_changes_state_is_counted_as_the_devices_owners(
     }
 
 
+async def test_a_login_the_device_could_not_confirm_is_counted_as_such(
+    recorded: tuple[Harness, RecordingSink],
+) -> None:
+    harness, sink = recorded
+    owner = await add_member(harness.session_factory, "ada")
+    async with harness.client() as client:
+        controller = await enroll_console(harness, client, owner)
+        await report_status(client, controller, 1, providers=[provider("copilot")])
+        await report_status(
+            client, controller, 2, providers=[provider("copilot", auth="unconfirmed")]
+        )
+
+    assert sink.events("provider_login_changed") == [
+        {"provider": "copilot", "auth": "unconfirmed", "placement": "console"}
+    ]
+
+
 async def test_a_placement_refused_from_the_gateway_is_counted_with_its_reason(
     recorded: tuple[Harness, RecordingSink],
 ) -> None:

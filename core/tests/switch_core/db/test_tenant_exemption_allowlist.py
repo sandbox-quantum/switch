@@ -254,6 +254,12 @@ _ALLOWED_MODULES = {
     # that workspace bound (`tenant_session`). Reached only from the operator's
     # command, run where switch-core runs.
     "switch_core.visibility.hosted_migration",
+    # Every process keeps each workspace's custom connectors in memory, so a
+    # service looked up by slug answers without a read: on boot, reconnect
+    # and each re-check it enumerates the workspaces that have one, then reads
+    # each one's connectors under its own policy, the same shape as the
+    # bindings above.
+    "switch_core.connections.custom",
     # The operator exporting a single user's data across workspaces: enumerates
     # tenants with no tenant bound, then reads each workspace under its own
     # policy (`tenant_session`), the same shape as organization_export.
@@ -352,9 +358,6 @@ _RAW_SESSION_FACTORY_MODULES = {
     # theatre. Same shape, and same reasoning, as reading `users`.
     "switch_core.telemetry.deployment",
     "switch_core.telemetry.reporter",
-    # Its own reads are the per-tenant fan-out above; this is the one global
-    # read beside them, the deployment's user count.
-    "switch_core.telemetry.snapshot",
     # A person's milestones: a claim in `telemetry_milestones`, as above,
     # and how old the person's account is, from `users`, which is global too.
     "switch_core.telemetry.milestones",

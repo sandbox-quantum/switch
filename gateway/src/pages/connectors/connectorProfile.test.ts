@@ -1,6 +1,14 @@
 import { describe, expect, it } from "vitest";
 import { serviceConnection } from "../../test/serviceConnection";
-import { brokenLine, prefilledAccess, replacedAppWarning, signInLabel } from "./connectorProfile";
+import {
+  brokenLine,
+  type CardViewer,
+  connectedAsLine,
+  connectorCardView,
+  prefilledAccess,
+  replacedAppWarning,
+  signInLabel,
+} from "./connectorProfile";
 
 describe("prefilledAccess", () => {
   it("names each permission the form asks for, then how long it lasts", () => {
@@ -64,5 +72,31 @@ describe("a GitHub sign-in through a replaced App", () => {
       "Sign in at Google, through your organization's app",
     );
     expect(signInLabel(google({ sign_in_app: null }))).toBe("Sign in at Google");
+  });
+});
+
+describe("connectedAsLine", () => {
+  it("names no account for a connector that takes no sign-in", () => {
+    const line = connectedAsLine(
+      serviceConnection({ auth_type: "none", status: "active", consent: "write", external_identity: "Deepwiki" }),
+    );
+    expect(line).toBe("Connected · Read and write");
+  });
+});
+
+describe("a connector others replace", () => {
+  const viewer: CardViewer = {
+    administers: false,
+    setsUpApps: false,
+    organizationApps: false,
+    setsUpOrganizationApps: false,
+  };
+  it("says the person's connection keeps working only while they have one", () => {
+    const replaced = serviceConnection({ replaced_by: ["drive"] });
+    const detail = (status: "active" | "needs_reauthorization" | "not_connected") =>
+      connectorCardView({ ...replaced, status }, viewer, "", false).detail;
+    expect(detail("active")).toBe("Now separate connectors. Yours keeps working.");
+    expect(detail("needs_reauthorization")).toBe("Now separate connectors. Yours stopped working; connect them instead.");
+    expect(detail("not_connected")).toBe("Now separate connectors.");
   });
 });

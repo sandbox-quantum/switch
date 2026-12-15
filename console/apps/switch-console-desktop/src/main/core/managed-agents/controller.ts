@@ -1,5 +1,9 @@
 import {
+  bedrockLoginCredential,
+  modelKeyLoginCredential,
+  modelKeyRefusal,
   parseGoogleCredentials,
+  parseModelKeyLogin,
   type ProviderLogin,
   sealProviderLogin,
   signsInThroughVertex,
@@ -10,7 +14,16 @@ import type {
   BrowserSignInState,
   MachineLoginInput,
 } from '@switch-console/chat-ui/contracts/machine-logins';
+import {
+  boxModelLoginSupport,
+  boxModelProviders,
+  type ListedLogin,
+  modelLoginId,
+  modelProviderOfLogin,
+} from '@switch-console/chat-ui/model/box-model-logins';
 import { browserSignInState } from '@switch-console/chat-ui/model/browser-sign-in';
+import { isModelProvider, type ModelProvider } from '@switch-console/chat-ui/model/model-key-login';
+import { modelKeyOn } from '@switch-console/chat-ui/model/provider-catalogue';
 import { agentMigrationService } from '@main/core/agent-migration/agent-migration';
 import { embeddedControllerService } from '@main/core/embedded-controller/embedded-controllers';
 import { hostControllerService } from '@main/core/host-controllers/host-controllers';
@@ -20,6 +33,7 @@ import {
   fetchAdvancedConfigSchema,
   fetchMachineBrowserSignIn,
   fetchMachineGivenLogins,
+  fetchMachineListedLogins,
   fetchManagedAgents,
   fetchMachineOperation,
   fetchManagementControllers,
@@ -54,18 +68,24 @@ import { withReachableServerWorkspaceSession } from '@main/core/workspaces/works
 import { requireWorkspaceForServer } from '@main/core/workspaces/workspaces-store';
 import { log } from '@main/lib/logger';
 import type { MachineEnrollment } from '@shared/core/managed-agents/machine-enrollment';
-import type {
-  AdvancedConfigField,
-  ManagedAgentChanges,
-  ManagedAgentView,
-  MachineDetail,
-  MachineLoginOutcome,
-  MachineSealingKey,
-  ManagedMachine,
-  OwnedMachine,
-  ThisComputerReport,
+import {
+  type AdvancedConfigField,
+  isCloudMachine,
+  type MachineDetail,
+  type MachineLoginOutcome,
+  type MachineSealingKey,
+  type ManagedAgentChanges,
+  type ManagedAgentView,
+  type ManagedMachine,
+  type OwnedMachine,
+  type ThisComputerReport,
 } from '@shared/core/managed-agents/managed-agents';
-import type { AgentProviderId } from '@shared/core/providers/agent-provider-registry';
+import {
+  type AgentProviderId,
+  agentProviders,
+  providerDisplayName,
+  providerSupport,
+} from '@shared/core/providers/agent-provider-registry';
 import { isLoopbackUrl } from '@shared/core/switch-servers/loopback';
 import type { SwitchServer } from '@shared/core/switch-servers/switch-servers';
 import { createRPCController } from '@shared/lib/ipc/rpc';
@@ -88,12 +108,14 @@ import {
 
 /** This Console's own controllers on a server: this computer's, and its SSH hosts'. */
 async function localControllersOn(serverId: string): Promise<LocalControllers> {
-  const [thisComputer, hosts] = await Promise.all([
+  const [thisComputer, hosts, thisComputerKey] = await Promise.all([
     embeddedControllerService.enrolledControllerId(serverId),
     hostControllerService.recordsOn(serverId),
+    embeddedControllerService.sealingPublicKey(serverId).catch(() => null),
   ]);
   return {
     thisComputer,
+    thisComputerKeyed: thisComputerKey !== null,
     sshHosts: hosts.map(({ controllerId, sshHost }) => ({ controllerId, sshHost })),
   };
 }
@@ -106,6 +128,7 @@ const sealingKeyDeps: SealingKeyDeps = {
       ? hostControllerService.sealingPublicKey(record)
       : { kind: 'unknown', reason: `Console no longer has a record of ${sshHost}.` };
   },
+  thisComputerKey: (serverId) => embeddedControllerService.sealingPublicKey(serverId),
   warn: (message, fields) => log.warn(message, fields),
 };
 
@@ -222,6 +245,10 @@ export const managedAgentsController = createRPCController({
             : null,
           desiredState: agent.desiredState,
           revision: agent.revision,
+          ...(agent.canEdit !== undefined ? { canEdit: agent.canEdit } : {}),
+          ...(agent.controllerSupportsSkills !== undefined
+            ? { controllerSupportsSkills: agent.controllerSupportsSkills }
+            : {}),
           ...(agent.template !== undefined ? { template: agent.template } : {}),
           definition: {
             provider: agent.provider,
@@ -328,7 +355,7 @@ export const managedAgentsController = createRPCController({
     withReachableServerWorkspaceSession(params.serverId, async (server) => {
       const { controller, key } = await sealingKeyFor(server, params.machineId);
       const publicKey = keyToSealTo(controller.name, key, params.fingerprint);
-      const login = await loginToGive(params.provider, params.login);
+      const login = await loginToGive(params.provider, params.login, isCloudMachine(controller));
       if (key.state === 'first-use') await sealingKeyPins.set(server.id, controller.id, publicKey);
       const { operationId } = await giveMachineLogin(
         server,
@@ -340,6 +367,52 @@ export const managedAgentsController = createRPCController({
           provider: params.provider,
           login,
         })
+      );
+      return { operationId };
+    }),
+
+  /**
+   * Gives one of the owner's Switch Cloud boxes a model login of its own,
+   * for every provider there that can use that model provider: a
+   * `model-key` login, sealed here to the box's own key as any provider
+   * login is (`giveMachineLogin`), under the model provider's box login id
+   * (`model:<model provider>`). One for a model provider the box already has
+   * a login for replaces it. Answers the operation the box takes it up with.
+   */
+  giveBoxModelLogin: (params: {
+    serverId: string;
+    machineId: string;
+    login: Extract<MachineLoginInput, { source: 'model-key' }>;
+    fingerprint: string;
+  }): Promise<{ operationId: string }> =>
+    withReachableServerWorkspaceSession(params.serverId, async (server) => {
+      if (!isModelProvider(params.login.provider))
+        throw new Error(`'${String(params.login.provider)}' is not a model provider.`);
+      const { controller, key } = await sealingKeyFor(server, params.machineId);
+      if (!isCloudMachine(controller))
+        throw new Error(
+          `${controller.name} is not a Switch Cloud box: only one takes a model login.`
+        );
+      const publicKey = keyToSealTo(controller.name, key, params.fingerprint);
+      const login: ProviderLogin = {
+        kind: 'model-key',
+        credential: modelKeyLoginCredential(params.login),
+      };
+      // As the form takes it: a model provider some provider on a box uses, its
+      // model named, and never an endpoint of the person's own.
+      const refusal = modelKeyRefusal(
+        controller.name,
+        boxModelLoginSupport(boxModelProviders(agentProviders().map((each) => each.support))),
+        parseModelKeyLogin(login.credential)
+      );
+      if (refusal) throw new Error(refusal);
+      const provider = modelLoginId(params.login.provider);
+      if (key.state === 'first-use') await sealingKeyPins.set(server.id, controller.id, publicKey);
+      const { operationId } = await giveMachineLogin(
+        server,
+        controller.id,
+        provider,
+        sealProviderLogin({ publicKey, controllerId: controller.id, provider, login })
       );
       return { operationId };
     }),
@@ -447,6 +520,33 @@ export const managedAgentsController = createRPCController({
     withReachableServerWorkspaceSession(params.serverId, (server) =>
       inSwitchsWords(() => fetchMachineGivenLogins(server, params.machineId))
     ),
+
+  /**
+   * The logins Switch holds for one of the owner's machines, with each one's
+   * revision and when it was last given: each provider's own and, on a
+   * Switch Cloud box, its box model logins.
+   */
+  machineListedLogins: (params: { serverId: string; machineId: string }): Promise<ListedLogin[]> =>
+    withReachableServerWorkspaceSession(params.serverId, (server) =>
+      inSwitchsWords(() => fetchMachineListedLogins(server, params.machineId))
+    ),
+
+  /**
+   * Takes back one of a Switch Cloud box's model logins. Every provider there
+   * that used it, with no login of its own, signs out.
+   */
+  removeBoxModelLogin: (params: {
+    serverId: string;
+    machineId: string;
+    modelProvider: ModelProvider;
+  }): Promise<void> => {
+    const provider = modelLoginId(params.modelProvider);
+    if (modelProviderOfLogin(provider) === null)
+      throw new Error(`'${params.modelProvider}' is not a model provider.`);
+    return withReachableServerWorkspaceSession(params.serverId, (server) =>
+      inSwitchsWords(() => withdrawMachineLogin(server, params.machineId, provider))
+    );
+  },
 
   /**
    * Takes back the login Switch gave one of the owner's machines for a
@@ -573,10 +673,16 @@ function definitionBody(changes: ManagedAgentChanges['definition']): Record<stri
   return body;
 }
 
-/** The login a machine is given, from what was typed or this computer's own sign-in. */
+/**
+ * The login a machine is given, from what was typed or this computer's own
+ * sign-in. A model provider key is held to the model providers the provider
+ * takes there: on a Switch Cloud box (`cloud`), the box's own list, which the
+ * provider gateway fronts (`modelKeyOn`).
+ */
 async function loginToGive(
   provider: AgentProviderId,
-  input: MachineLoginInput
+  input: MachineLoginInput,
+  cloud: boolean
 ): Promise<ProviderLogin> {
   if (input.source === 'vertex') {
     if (!signsInThroughVertex(provider)) throw new Error(VERTEX_PROVIDERS_ONLY);
@@ -593,6 +699,23 @@ async function loginToGive(
     if (credential.length > 16384) throw new Error('The Google credential is too large to give.');
     return { kind: 'vertex', credential };
   }
+  if (input.source === 'model-key') {
+    const credential = modelKeyLoginCredential(input);
+    const refusal = modelKeyRefusal(
+      providerDisplayName(provider) ?? provider,
+      modelKeyOn(providerSupport(provider), cloud),
+      parseModelKeyLogin(credential)
+    );
+    if (refusal) throw new Error(refusal);
+    return { kind: 'model-key', credential };
+  }
+  if (input.source === 'bedrock') {
+    if (!providerSupport(provider).loginKinds.includes('bedrock'))
+      throw new Error(
+        `${providerDisplayName(provider) ?? provider} does not sign in with an Amazon Bedrock API key.`
+      );
+    return { kind: 'bedrock', credential: bedrockLoginCredential(input) };
+  }
   if (input.source === 'typed') {
     const credential = input.credential.trim();
     if (!credential) throw new Error('Enter the key or token to give the machine.');
@@ -600,7 +723,7 @@ async function loginToGive(
       throw new Error('Only Claude takes a setup token.');
     return { kind: input.kind, credential };
   }
-  if (provider !== 'codex' && provider !== 'opencode' && provider !== 'antigravity')
+  if (!providerSupport(provider).localSignIn)
     throw new Error(
       `This computer's ${provider} sign-in cannot be given to another machine; give it an API key or token.`
     );

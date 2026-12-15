@@ -373,7 +373,8 @@ describe('ChatTimelineView kickoffs', () => {
 });
 
 describe('ChatTimelineView first messages on a hand-off', () => {
-  const HIDDEN = /style="opacity:0;transform:translateY\(12px\)"/g;
+  // motion mounts `opacity: 0` as 0.001.
+  const HIDDEN = /style="opacity:0(?:\.001)?;transform:translateY\(12px\)"/g;
 
   function agentMessage(seq: number): ChatMessage {
     return {

@@ -1,5 +1,12 @@
-import { parseVertexLogin } from '@switch-console/agent-providers';
-import type { BrowserSignInProvider } from '@switch-console/plugins/browser-sign-in';
+import {
+  boxLoginMode,
+  type GoogleCredentials,
+  type ModelKeyLogin,
+  PROVIDER_RUNTIMES,
+  parseBedrockLogin,
+  parseModelKeyLogin,
+  parseVertexLogin,
+} from '@switch-console/agent-providers';
 import type { GivenLogin } from '../sealed-logins';
 import { type ChatgptTokenCache, parseChatgptSignIn } from './chatgpt-tokens';
 import { baseUrlWithToken, type GatewayRoute, upstreamFor } from './provider-gateway';
@@ -14,8 +21,21 @@ import { VertexTokens } from './vertex-tokens';
  */
 export type GatewayPlan = {
   route: GatewayRoute;
-  /** The CLI's environment for this login, given the gateway's endpoint and the agent's token. */
-  env: (endpoint: string, token: string) => Record<string, string>;
+  /**
+   * The CLI's environment for this login, given the gateway's endpoint and
+   * the agent's token, and the agent's own state folder (`root`) for a CLI
+   * that keeps a file beside its login there (Junie's home); absent for a
+   * one-off sign-in check.
+   */
+  env: (endpoint: string, token: string, root?: string) => Record<string, string>;
+  /**
+   * What the CLI's environment depends on besides the token, for a login
+   * whose environment varies within its kind (a model provider's key: which
+   * model provider, model and region). Two revisions of one kind with the
+   * same shape are swapped inside the gateway; another shape is a new
+   * environment, so the agent's host starts again on it. Absent: the kind.
+   */
+  shape?: string;
   /**
    * Codex only: the configuration its sessions run with (TOML), which points
    * it at the gateway. Codex takes its base URL from configuration alone; it
@@ -28,28 +48,29 @@ export type GatewayPlan = {
 export type LoginCaches = { vertex: VertexTokenCache; chatgpt: ChatgptTokenCache };
 
 /**
- * The providers a box signs in through a browser. Claude Code's sign-in ends
- * in a setup token, and Codex's in a ChatGPT sign-in, which `gatewayPlanFor`
- * fronts (the gateway renews a ChatGPT sign-in itself). Cursor and
- * Antigravity read their login only from their own files, so theirs is kept
- * on the box where the agents' CLI reads it (`kept-logins.ts`): for those two
- * the agents hold the real login, a risk accepted because a box is one
- * person's. OpenCode is given an OpenCode Go API key instead.
+ * The providers a box signs in through a browser (a runtime's
+ * `box.browserSignIn`). A `gateway` provider's sign-in ends in a login
+ * `gatewayPlanFor` fronts: Claude Code's in a setup token, Codex's in a
+ * ChatGPT sign-in (the gateway renews it itself). A `kept` provider (Cursor,
+ * Antigravity) reads its login only from its own files, so it is kept on the
+ * box where the agents' CLI reads it (`kept-logins.ts`): for those the agents
+ * hold the real login, a risk accepted because a box is one person's.
  */
-export const BOX_BROWSER_SIGN_IN: readonly string[] = ['claude', 'codex', 'cursor', 'antigravity'];
+export const BOX_BROWSER_SIGN_IN: readonly string[] = PROVIDER_RUNTIMES.filter(
+  (runtime) => runtime.box?.browserSignIn === true
+).map((runtime) => runtime.id);
 
 /**
- * A host each browser sign-in reaches, asked of the box's egress proxy before
- * the sign-in starts. Each is on the hosted egress lists (`ai-providers` or
- * `provider-clis`), so the proxy refuses a tunnel to it only for the login.
+ * A host each box provider's browser sign-in reaches (`box.signInProxyHost`),
+ * asked of the box's egress proxy before the sign-in starts. Each is on the
+ * hosted egress lists (`ai-providers` or `provider-clis`), so the proxy
+ * refuses a tunnel to it only for the login.
  */
-export const SIGN_IN_PROXY_HOSTS: Record<BrowserSignInProvider, string> = {
-  claude: 'platform.claude.com',
-  codex: 'auth.openai.com',
-  opencode: 'auth.openai.com',
-  cursor: 'api2.cursor.sh',
-  antigravity: 'oauth2.googleapis.com',
-};
+export const SIGN_IN_PROXY_HOSTS: Readonly<Record<string, string>> = Object.fromEntries(
+  PROVIDER_RUNTIMES.flatMap((runtime) =>
+    runtime.box?.signInProxyHost ? [[runtime.id, runtime.box.signInProxyHost] as const] : []
+  )
+);
 /** How often a sign-in asks the box's proxy again while it refuses the login (407). */
 export const SIGN_IN_PROXY_RETRY_MS = 5_000;
 /** How long a sign-in waits for the box's proxy to take its login. */
@@ -87,7 +108,18 @@ export class VertexTokenCache {
 }
 
 function defaultTokens(login: GivenLogin): VertexTokens {
-  return new VertexTokens(parseVertexLogin(login.credential).credentials);
+  return new VertexTokens(vertexCredentials(login));
+}
+
+/** The Google credentials a Vertex AI login mints its tokens from: Claude's `vertex` login, or a Vertex AI model key's service account. */
+export function vertexCredentials(
+  login: Pick<GivenLogin, 'kind' | 'credential'>
+): GoogleCredentials {
+  if (login.kind !== 'model-key') return parseVertexLogin(login.credential).credentials;
+  const key = parseModelKeyLogin(login.credential);
+  if (key.provider !== 'vertex')
+    throw new Error('This model provider login is not a Vertex AI one.');
+  return key.serviceAccount as GoogleCredentials;
 }
 
 /** The variables a CLI could sign in with, cleared so only the gateway's apply. */
@@ -96,6 +128,8 @@ const CLAUDE_CLEARED = {
   ANTHROPIC_AUTH_TOKEN: '',
   CLAUDE_CODE_OAUTH_TOKEN: '',
   CLAUDE_CODE_USE_VERTEX: '',
+  CLAUDE_CODE_USE_BEDROCK: '',
+  AWS_BEARER_TOKEN_BEDROCK: '',
   GOOGLE_APPLICATION_CREDENTIALS: '',
 };
 
@@ -211,7 +245,176 @@ export function vertexUpstream(project: string, region: string): string | null {
   }
 }
 
+/**
+ * The providers whose CLI reaches Amazon Bedrock only through Bedrock's
+ * Anthropic-shaped Mantle API, having no Bedrock client of its own (Qwen
+ * Code): the gateway calls Mantle in the login's region, which must be one
+ * Mantle runs in.
+ */
+const BEDROCK_THROUGH_MANTLE: readonly string[] = ['qwen'];
+
+/** A model key's credential as each model provider takes it: the header for Anthropic and OpenAI, the bare key where the route says where it goes. */
+async function bareKey(key: string) {
+  return { header: 'authorization', value: key };
+}
+
+/**
+ * The gateway route for a model provider's key: its upstream (the region's
+ * host for Bedrock, Mantle and Vertex AI, bound to that region and Vertex's
+ * project) and the credential the gateway adds. Null for a region or project
+ * the gateway has no host for.
+ */
+function modelKeyRoute(
+  login: GivenLogin,
+  key: ModelKeyLogin,
+  caches: LoginCaches
+): GatewayRoute | null {
+  const upstream = (
+    provider: Parameters<typeof upstreamFor>[0],
+    where?: { project?: string; region: string }
+  ) => {
+    try {
+      return upstreamFor(provider, where);
+    } catch {
+      return null;
+    }
+  };
+  switch (key.provider) {
+    case 'anthropic':
+      return {
+        provider: 'anthropic',
+        upstream: upstreamFor('anthropic'),
+        credential: async () => ({ header: 'x-api-key', value: key.key }),
+      };
+    case 'openai':
+      return {
+        provider: 'openai',
+        upstream: upstreamFor('openai'),
+        credential: async () => ({ header: 'authorization', value: `Bearer ${key.key}` }),
+      };
+    case 'google':
+      return {
+        provider: 'gemini',
+        upstream: upstreamFor('gemini'),
+        credential: () => bareKey(key.key),
+      };
+    case 'xai':
+    case 'openrouter':
+    case 'groq':
+      return {
+        provider: key.provider,
+        upstream: upstreamFor(key.provider),
+        credential: () => bareKey(key.key),
+      };
+    case 'amazon-bedrock': {
+      const region = key.region ?? '';
+      const provider = BEDROCK_THROUGH_MANTLE.includes(login.provider)
+        ? 'bedrock-mantle'
+        : 'bedrock';
+      const host = upstream(provider, { region });
+      return host
+        ? { provider, upstream: host, credential: () => bareKey(key.key), bedrock: { region } }
+        : null;
+    }
+    case 'vertex': {
+      const host = vertexUpstream(key.project, key.region);
+      if (!host) return null;
+      const tokens = caches.vertex.for(login);
+      return {
+        provider: 'vertex',
+        upstream: host,
+        credential: () => tokens.credential(),
+        vertex: { project: key.project, region: key.region },
+      };
+    }
+  }
+}
+
+/**
+ * A model provider's key (`model-key`) for a provider a box fronts it for
+ * through the gateway (its `box.loginKinds` take `model-key` in `gateway`
+ * mode: Goose, Pi, Qwen Code, Cline, Junie): only for a model provider the
+ * box fronts for that provider (`box.modelProviders`, the verified matrix),
+ * and never with an endpoint of the person's own. The gateway calls the model
+ * provider with the key; the CLI is handed the environment its runtime makes
+ * of the gateway as that model provider's endpoint and the agent's token as
+ * the key (`gatewayModelKeyEnvironment`), so it never gets the key.
+ */
+function modelKeyPlan(login: GivenLogin, caches: LoginCaches): GatewayPlan | null {
+  const runtime = PROVIDER_RUNTIMES.find((each) => each.id === login.provider);
+  const box = runtime?.box;
+  const environment = runtime?.gatewayModelKeyEnvironment;
+  if (
+    !box ||
+    !box.loginKinds.includes('model-key') ||
+    boxLoginMode(box, 'model-key') !== 'gateway' ||
+    !environment
+  )
+    return null;
+  const key = parseModelKeyLogin(login.credential);
+  if (key.baseUrl !== undefined || !box.modelProviders.includes(key.provider)) return null;
+  const route = modelKeyRoute(login, key, caches);
+  if (!route) return null;
+  const project = key.provider === 'vertex' ? key.project : undefined;
+  return {
+    route,
+    env: (endpoint, token, root) =>
+      environment({
+        provider: key.provider,
+        endpoint,
+        token,
+        model: key.model,
+        region: key.region,
+        project,
+        root,
+      }),
+    shape: JSON.stringify([
+      'model-key',
+      key.provider,
+      key.model ?? '',
+      key.region ?? '',
+      project ?? '',
+    ]),
+  };
+}
+
+/**
+ * Claude Code on Amazon Bedrock (`bedrock`): the gateway calls the runtime
+ * host of the login's region with its Bedrock API key as a bearer token.
+ * Claude Code runs in its Bedrock mode with AWS auth skipped, so it sends no
+ * credential of its own, and its token travels in the base URL, as for
+ * Vertex AI. Null for a region the gateway has no host for.
+ */
+function claudeBedrockPlan(login: GivenLogin): GatewayPlan | null {
+  const parsed = parseBedrockLogin(login.credential);
+  let upstream: string;
+  try {
+    upstream = upstreamFor('bedrock', { region: parsed.region });
+  } catch {
+    return null;
+  }
+  return {
+    route: {
+      provider: 'bedrock',
+      upstream,
+      credential: () => bareKey(parsed.key),
+      bedrock: { region: parsed.region },
+    },
+    env: (endpoint, token) => ({
+      ...CLAUDE_CLEARED,
+      CLAUDE_CODE_USE_BEDROCK: '1',
+      CLAUDE_CODE_SKIP_BEDROCK_AUTH: '1',
+      AWS_REGION: parsed.region,
+      ANTHROPIC_BEDROCK_BASE_URL: baseUrlWithToken(endpoint, token),
+      ...(parsed.model ? { ANTHROPIC_MODEL: parsed.model } : {}),
+    }),
+    shape: JSON.stringify(['bedrock', parsed.region, parsed.model ?? '']),
+  };
+}
+
 export function gatewayPlanFor(login: GivenLogin, caches: LoginCaches): GatewayPlan | null {
+  if (login.kind === 'model-key') return modelKeyPlan(login, caches);
+  if (login.provider === 'claude' && login.kind === 'bedrock') return claudeBedrockPlan(login);
   if (login.provider === 'claude' && login.kind === 'api-key')
     return {
       route: {
@@ -261,6 +464,7 @@ export function gatewayPlanFor(login: GivenLogin, caches: LoginCaches): GatewayP
         CLOUD_ML_REGION: parsed.region,
         ANTHROPIC_VERTEX_BASE_URL: `${baseUrlWithToken(endpoint, token)}/v1`,
       }),
+      shape: JSON.stringify(['vertex', parsed.project, parsed.region]),
     };
   }
   if (login.provider === 'codex' && login.kind === 'api-key')

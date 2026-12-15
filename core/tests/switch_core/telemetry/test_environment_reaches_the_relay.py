@@ -77,7 +77,7 @@ async def _send_one(
     service, _, http = await telemetry_setup.build_telemetry(
         config, session_factory, "1.0.0", keeps_deployment_state=True
     )
-    service.emit("deployment_started", tenant_count=1)
+    service.emit("deployment_started")
     await service.aclose()
     assert http is not None
     await http.aclose()

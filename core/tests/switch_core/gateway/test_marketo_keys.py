@@ -35,6 +35,7 @@ from tests.switch_core.connections.fake_marketo import (
 )
 from tests.switch_core.connections.fake_vendor import FakeVendor
 from tests.switch_core.connections.service_harness import (
+    BEFORE_SPLIT_CATALOG,
     STORE,
     agent_with_key,
     build_service_harness,
@@ -101,7 +102,10 @@ def _harness(
     allow_non_expiring_keys: bool | frozenset[str],
 ) -> Harness:
     harness, _ = build_service_harness(
-        session_factory, FakeVendor(), workspace_gate=False
+        session_factory,
+        FakeVendor(),
+        workspace_gate=False,
+        catalog=BEFORE_SPLIT_CATALOG,
     )
     _use(
         harness,

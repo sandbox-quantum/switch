@@ -1,4 +1,4 @@
-import { comparer, makeAutoObservable, reaction } from 'mobx';
+import { compareStructural, makeAutoObservable, reaction } from 'mobx';
 import { log } from '@renderer/utils/logger';
 import type { SwitchServer } from '@shared/core/switch-servers/switch-servers';
 import type { Workspace } from '@shared/core/workspaces/workspaces';
@@ -195,7 +195,7 @@ export class OnboardingStore {
         if (point === null) localStorage.removeItem(RESUME_KEY);
         else localStorage.setItem(RESUME_KEY, JSON.stringify(point));
       },
-      { equals: comparer.structural }
+      { equals: compareStructural }
     );
   }
 

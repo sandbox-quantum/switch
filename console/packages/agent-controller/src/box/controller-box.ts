@@ -33,11 +33,12 @@ import {
 } from '../reconcile';
 import type { AgentRuntime } from '../runtime';
 import type { Assignment, OperationResult, Provider } from '../schemas';
-import type { GivenLogin } from '../sealed-logins';
+import type { GivenLogin, SealedLogins } from '../sealed-logins';
 import { noSessionMidTurn, type ProviderStatuses, type StatusCollector } from '../status';
 import { LeftoverWatch } from './agent-removal';
 import { AgentsDisk } from './agents-disk';
 import { readBoxMemory } from './box-memory';
+import { BoxModelLogins } from './box-model-logins';
 import { ChatgptTokenCache, ChatgptTokens, LoginReplaced, type SaveLogin } from './chatgpt-tokens';
 import { valveLimits } from './controller-reserve';
 import { CpuMeter } from './cpu';
@@ -60,7 +61,13 @@ import {
 } from './gateway-logins';
 import { heldGatewayProxy, signInProxyEnv } from './gateway-proxy';
 import { boxHubValve } from './hub-valve';
-import { forgetKeptLogin, isKeptLoginProvider, writeKeptLogin } from './kept-logins';
+import {
+  forgetKeptLogin,
+  isKeptLoginProvider,
+  keptGivenLogin,
+  keptLoginEnvironment,
+  writeKeptLogin,
+} from './kept-logins';
 import type { LauncherLink, LinkState } from './launcher-link';
 import type { LauncherMeasure } from './launcher-measure';
 import type { LauncherRunner } from './launcher-runner';
@@ -179,19 +186,30 @@ export type BoxContext = {
   failed: (what: string, error: unknown) => void;
   /** True once the controller is stopping. */
   stopping: () => boolean;
+  /**
+   * Whether the server offers what `additional_agent_providers` adds: box
+   * model logins and Claude Code's Bedrock login (as its status answer says).
+   */
+  additionalProviders: () => boolean;
 };
 
 /**
- * Whether the provider gateway can front a given login. One it can't even read
- * (a malformed Vertex AI login) counts as frontable here, so the usual sign-in
- * check meets it and says what is wrong, as before.
+ * Whether a box can use a given login: the provider gateway fronts it, or it
+ * is a key the provider's agents hold on the box (`keptGivenLogin`). One the
+ * gateway can't even read (a malformed Vertex AI login) counts as usable
+ * here, so the usual sign-in check meets it and says what is wrong, as before.
  */
 export function frontable(login: GivenLogin, gateway: LoginCaches): boolean {
+  if (keptGivenLogin(login)) return true;
   try {
     return gatewayPlanFor(login, gateway) !== null;
   } catch {
     return true;
   }
+}
+
+function sameGivenLogin(a: GivenLogin, b: GivenLogin): boolean {
+  return a.provider === b.provider && a.kind === b.kind && a.revision === b.revision;
 }
 
 export class BoxController {
@@ -217,6 +235,7 @@ export class BoxController {
   private hubSocket: HubSocket | null = null;
   private runtime: AgentRuntime | null = null;
   private providers: ProviderStatuses | null = null;
+  private modelLogins: BoxModelLogins | null = null;
   /** Split mode only: true while the controller can't listen for the launcher (fail closed). */
   private launcherUnavailable = false;
   /** A restarted agents container not yet looked at afresh: no admits until it has. */
@@ -435,7 +454,12 @@ export class BoxController {
     const split = this.split;
     if (split) {
       const fronting = this.gateway;
-      split.setProbeEnv?.(async (_provider, login) => gatewayProbe(randomUUID(), login, fronting));
+      split.setProbeEnv?.(async (_provider, login) => {
+        // A kept key is checked as its agents hold it: in the check's environment.
+        const kept = keptLoginEnvironment('', login);
+        if (kept) return { env: kept, done: () => {} };
+        return gatewayProbe(randomUUID(), login, fronting);
+      });
     }
   }
 
@@ -541,7 +565,8 @@ export class BoxController {
    * - `proxy`: asks the proxy the CLI will use for a tunnel to the provider's
    *   sign-in host. Squid learns a new box's login only when its password file
    *   is next read, up to a minute after the box starts, and refuses it (407)
-   *   until then, so the sign-in waits for it.
+   *   until then, and the host (403) for a few seconds after, so the sign-in
+   *   waits for both.
    */
   browserSignIn(): {
     env: Record<string, string>;
@@ -555,8 +580,11 @@ export class BoxController {
     return {
       env: signInProxyEnv(heldGatewayProxy()),
       proxy: {
-        answer: (provider) =>
-          tunnelAnswer(new URL(`https://${SIGN_IN_PROXY_HOSTS[provider]}/`), SIGN_IN_PROXY_ASK_MS),
+        answer: (provider) => {
+          const host = SIGN_IN_PROXY_HOSTS[provider];
+          if (!host) throw new Error(`Switch Cloud has no sign-in host for ${provider}.`);
+          return tunnelAnswer(new URL(`https://${host}/`), SIGN_IN_PROXY_ASK_MS);
+        },
         retryEveryMs: SIGN_IN_PROXY_RETRY_MS,
         waitAtMostMs: SIGN_IN_PROXY_WAIT_MS,
       },
@@ -601,16 +629,40 @@ export class BoxController {
 
   // -- Providers, status and reconciling -------------------------------------
 
-  /** What the box adds to the provider statuses: only a login the gateway can front, and the given-login check. */
-  providerDeps(): {
+  /**
+   * What the box adds to the provider statuses: only a login the gateway can
+   * front (and Claude Code's Bedrock login only where the server offers it),
+   * the given-login check, and the box's model logins.
+   */
+  providerDeps(sealed: SealedLogins | null): {
     usable?: (login: GivenLogin) => boolean;
     checkLogin?: LoginCheck;
+    boxModelLogins?: BoxModelLogins;
   } {
     const gateway = this.gateway;
+    const offered = () => this.ctx.additionalProviders();
+    this.modelLogins = sealed
+      ? new BoxModelLogins({
+          fetch: (id) => sealed.fetchModelLogin(id),
+          enabled: offered,
+          now: this.ctx.now,
+        })
+      : null;
     return {
-      ...(gateway ? { usable: (login: GivenLogin) => frontable(login, gateway) } : {}),
+      ...(gateway
+        ? {
+            usable: (login: GivenLogin) =>
+              (login.kind !== 'bedrock' || offered()) && frontable(login, gateway),
+          }
+        : {}),
       ...(this.deps.checkGivenLogin ? { checkLogin: this.deps.checkGivenLogin } : {}),
+      ...(this.modelLogins ? { boxModelLogins: this.modelLogins } : {}),
     };
+  }
+
+  /** The box's model logins, once the provider statuses are made; null where no sealing key is kept. */
+  boxModelLogins(): BoxModelLogins | null {
+    return this.modelLogins;
   }
 
   setProviders(providers: ProviderStatuses): void {
@@ -654,8 +706,22 @@ export class BoxController {
       credentialRestarts: this.credentialRestarts,
       ...(gateway
         ? {
-            gatewayEnv: async (agentId: string, login: GivenLogin) =>
-              gatewayEnvironment(login, (await runtime.readCredentials(agentId))?.gateway, gateway),
+            gatewayEnv: async (agentId: string, login: GivenLogin) => {
+              const credentials = await runtime.readCredentials(agentId);
+              // A kept key goes in the agents' environment, once the agent's
+              // file holds it (`resolveGateway` took it for this agent).
+              const held = credentials?.providerLogin;
+              if (held && sameGivenLogin(held, login)) {
+                const env = keptLoginEnvironment(runtime.agentStateRoot(agentId), login);
+                if (env) return { env, codexConfig: null };
+              }
+              return gatewayEnvironment(
+                login,
+                credentials?.gateway,
+                gateway,
+                runtime.agentStateRoot(agentId)
+              );
+            },
           }
         : {}),
       removal: { layout: this.layout, log: this.log, leftovers: this.leftovers },

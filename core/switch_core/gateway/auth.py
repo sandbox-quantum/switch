@@ -6,7 +6,9 @@ import functools
 import logging
 import math
 import secrets
+import time
 import weakref
+from collections import OrderedDict
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -19,6 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from starlette.requests import HTTPConnection
 
 from switch_core import room_admins, room_policy
+from switch_core.accounts.service_account import sign_in_refusal
 from switch_core.accounts.suspension import (
     ACCOUNT_SUSPENDED_CODE,
     ACCOUNT_SUSPENDED_MESSAGE,
@@ -416,10 +419,10 @@ def set_session_cookie(
     workspace keeps the session's id and never extends it past
     `SESSION_MAX_AGE`.
 
-    A suspended account is refused here, which is every way a session
-    starts (`accounts/suspension.py`).
+    An account nobody may be signed in as is refused here, which is every way
+    a session starts (`refuse_sign_in`).
     """
-    refuse_suspended_account(user)
+    refuse_sign_in(user)
     now = datetime.datetime.now(datetime.UTC)
     expires_at = session_expires_at(now, signed_in.at)
     token = create_jwt(
@@ -444,10 +447,12 @@ def set_session_cookie(
     )
 
 
-def refuse_suspended_account(user: User) -> None:
-    """403 for a suspended account (`accounts/suspension.py`). Suspending one
-    also ends its sessions, so this is what keeps it from starting another,
-    and the check on every request is what stands if that were missed."""
+def refuse_sign_in(user: User) -> None:
+    """403 for an account nobody may be signed in as: a suspended one
+    (`accounts/suspension.py`), or the agent-registration service account
+    (`service_account.sign_in_refusal`). Suspending an account also ends its
+    sessions, so this is what keeps it from starting another, and the check
+    on every request is what stands if that were missed."""
     if user.suspended_at is not None:
         raise HTTPException(
             status_code=403,
@@ -456,6 +461,9 @@ def refuse_suspended_account(user: User) -> None:
                 "message": ACCOUNT_SUSPENDED_MESSAGE,
             },
         )
+    refusal = sign_in_refusal(user)
+    if refusal is not None:
+        raise HTTPException(status_code=403, detail=refusal)
 
 
 def _session_key(token: str, keyring: Keyring) -> bytes | str:
@@ -941,7 +949,7 @@ async def get_authenticated_caller(
         if user is None:
             raise HTTPException(status_code=401, detail="User not found")
         await _check_session(request, system_session, user.session_version, payload)
-        refuse_suspended_account(user)
+        refuse_sign_in(user)
     bind_person(user.id)
     return AuthenticatedCaller(
         id=user.id,
@@ -1928,11 +1936,7 @@ async def _resolve_tenant_id(
         session_factory, user_id, memberships
     ):
         raise _archived_refusal()
-    logger.error(
-        "Cannot resolve a tenant for user %s: %d memberships and no selection",
-        user_id,
-        len(memberships),
-    )
+    _log_unresolved_tenant(user_id, len(memberships))
     raise HTTPException(
         status_code=403,
         detail={
@@ -1942,6 +1946,30 @@ async def _resolve_tenant_id(
                 "ask an administrator to check its membership."
             ),
         },
+    )
+
+
+# Each request repeats it, so a user's unresolved-tenant line is logged once an hour.
+_UNRESOLVED_LOG_QUIET_SECONDS = 3600.0
+_UNRESOLVED_LOG_MAX_USERS = 4096
+_unresolved_logged_at: OrderedDict[str, float] = OrderedDict()
+
+
+def _log_unresolved_tenant(user_id: str, memberships: int) -> None:
+    """No membership: yet to join a workspace. Several: the client chose none."""
+    now = time.monotonic()
+    logged_at = _unresolved_logged_at.get(user_id)
+    if logged_at is not None and now - logged_at < _UNRESOLVED_LOG_QUIET_SECONDS:
+        return
+    _unresolved_logged_at[user_id] = now
+    _unresolved_logged_at.move_to_end(user_id)
+    while len(_unresolved_logged_at) > _UNRESOLVED_LOG_MAX_USERS:
+        _unresolved_logged_at.popitem(last=False)
+    logger.log(
+        logging.INFO if memberships == 0 else logging.WARNING,
+        "Cannot resolve a tenant for user %s: %d memberships and no selection",
+        user_id,
+        memberships,
     )
 
 
@@ -2003,7 +2031,7 @@ async def _bound_user(
             # Deleted between the two reads; rare, and still not a 500.
             raise HTTPException(status_code=401, detail="User not found")
         await _check_session(request, session, user.session_version, payload)
-        refuse_suspended_account(user)
+        refuse_sign_in(user)
         request.state.platform_access = (
             user.role == "admin"
             and not await user_store.administers_by_role(session, tenant_id, user_id)
