@@ -34,6 +34,12 @@ _BLOCK_START = re.compile(
     r"(?: {0,3}(?:#{1,6}(?:[ \t]|$)|[-*+][ \t]|\d{1,9}[.)][ \t]|>|\||`{3}|~{3}))"
     r"| {4}|\t"
 )
+# The mentions a line opens with: `@**name**`, `@_**name**`, `@*group*` and a
+# plain `@name`, defused or not.
+_LEADING_MENTIONS = re.compile(
+    rf"^(?:\s*@{ZERO_WIDTH_SPACE}?_?(?:\*\*[^*]+\*\*|\*[^*]+\*|[\w.-]+))+\s*"
+)
+_LINK = re.compile(r"\[([^\]]*)\]\([^)\s]*\)")
 _INLINE_CODE = re.compile(r"(`+)(?:(?!\1).)+?\1")
 # `@**name**` and `@_**name**` (silent), each optionally `|user_id`.
 _MENTION = re.compile(r"@_?\*\*([^*|]+)(?:\|\d+)?\*\*")
@@ -128,8 +134,10 @@ def quoted_message(content: str, stream_id: int) -> int | None:
 
 
 def new_topic(content: str, limit: int) -> str:
-    """A topic for a post that starts a conversation: its first line, plain."""
+    """A topic for a post that starts a conversation: its first line, plain,
+    without the mentions it opens with and with each link as its label."""
     for line in content.splitlines():
+        line = _LINK.sub(r"\1", _LEADING_MENTIONS.sub("", line))
         words = " ".join(re.sub(r"[*_`#>~|\[\]]", "", line).split())
         if words:
             return cut(words, limit)

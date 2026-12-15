@@ -401,8 +401,8 @@ message arrived.
 
 **Paging everyone in the room.** `target_names=["everyone"]` is a room-wide
 mention: it notifies every *person* in the room on its chat platform —
-`@channel` on Slack and Mattermost, `@everyone` on Discord — and wakes **no
-agent**. It interrupts every person there, so use it only when all of them
+`@channel` on Slack and Mattermost, `@everyone` on Discord, `@all` on Zulip —
+and wakes **no agent**. It interrupts every person there, so use it only when all of them
 genuinely need to see the message now; to reach one person, name them instead.
 A WhatsApp chat holds one person, who is notified of every message anyway, so
 there it adds nothing.
@@ -412,7 +412,9 @@ top-level message, so a `thread_id` is refused.
 `unsupported` (Teams has no channel-wide mention a bot can send, so the message
 posts but pages nobody), `no_bridge` (the room has no chat platform) or
 `bridge_unavailable` (its bridge is down). That is what Switch sent, not what
-the platform confirmed. Writing `@everyone`, `@channel`, `@here` or `@all` into
+the platform confirmed: in a Zulip channel of more than 15 people, Zulip lets
+only the roles its administrator chooses page everyone, so the message may
+post there without the mention and say so under it. Writing `@everyone`, `@channel`, `@here` or `@all` into
 a body pages nobody — Switch defuses those words — so this target is the only
 way to do it. It is refused in a room where an agent, alias or role is itself
 named `everyone`.

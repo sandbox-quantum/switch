@@ -21,12 +21,14 @@ from switch_core.bridges.collaboration.adapter import (
 from switch_core.bridges.collaboration.models import (
     BridgeCredentialError,
     BridgeOperationError,
+    OutboundAttachment,
 )
 from switch_core.bridges.collaboration.session.renderers import RequestReference
 from switch_core.bridges.collaboration.zulip import client
 from switch_core.bridges.collaboration.zulip.adapter import (
     EDIT_CUT_MARKER,
     NEW_CONVERSATION_TOPIC,
+    WILDCARD_MENTION_NOTE,
     ZulipAdapter,
     ZulipConnectionConfig,
     ZulipError,
@@ -676,6 +678,67 @@ async def test_a_mass_mention_notifies_nobody_unless_the_post_is_room_wide(
     assert "@**all**" not in quiet and "@**all**" in loud
 
 
+async def test_a_room_wide_post_pages_the_channel_and_is_named_by_its_words(
+    zulip: FakeZulip,
+) -> None:
+    ops = zulip.add_stream("ops")
+    adapter, _ = await _quiet(zulip)
+    try:
+        body = adapter.render_room_wide_mention("@everyone deploy at noon")
+        await adapter.send_message(
+            str(ops), "deployer", body, None, room_wide_mention=True
+        )
+    finally:
+        await adapter.stop()
+    assert adapter.room_wide_mention_notifies
+    posted = zulip.posted()[-1]
+    assert posted["content"] == "**deployer:** @**all** deploy at noon"
+    assert posted["topic"] == "deploy at noon"
+
+
+async def test_a_room_wide_post_zulip_will_not_page_goes_out_saying_so(
+    zulip: FakeZulip, caplog: pytest.LogCaptureFixture
+) -> None:
+    ops = zulip.add_stream("ops")
+    adapter, _ = await _quiet(zulip)
+    zulip.fail(
+        "POST",
+        "/api/v1/messages",
+        lambda: error(
+            "STREAM_WILDCARD_MENTION_NOT_ALLOWED",
+            "You do not have permission to use channel wildcard mentions in this channel.",
+        ),
+    )
+    try:
+        body = adapter.render_room_wide_mention("@everyone deploy at noon")
+        ref = await adapter.send_message(
+            str(ops), "deployer", body, None, room_wide_mention=True
+        )
+    finally:
+        await adapter.stop()
+    content = zulip.posted()[-1]["content"]
+    assert ref is not None
+    assert content == f"**deployer:** deploy at noon\n\n{WILDCARD_MENTION_NOTE}"
+    assert "refused the bot's mention of everyone" in caplog.text
+
+
+async def test_a_wildcard_refusal_of_an_ordinary_post_is_raised(
+    zulip: FakeZulip,
+) -> None:
+    ops = zulip.add_stream("ops")
+    adapter, _ = await _quiet(zulip)
+    zulip.fail(
+        "POST",
+        "/api/v1/messages",
+        lambda: error("STREAM_WILDCARD_MENTION_NOT_ALLOWED", "not allowed"),
+    )
+    try:
+        with pytest.raises(PlatformRefused):
+            await adapter.send_message(str(ops), "deployer", "hello", None)
+    finally:
+        await adapter.stop()
+
+
 async def test_a_person_or_group_mention_an_agent_wrote_notifies_nobody(
     zulip: FakeZulip,
 ) -> None:
@@ -830,6 +893,51 @@ async def test_a_file_zulip_will_not_take_is_named_with_its_reason(
     finally:
         await adapter.stop()
     assert "which Zulip would not take: File too large" in zulip.posted()[-1]["content"]
+
+
+async def test_several_files_go_out_as_one_post_under_the_caption(
+    zulip: FakeZulip,
+) -> None:
+    ops = zulip.add_stream("ops")
+    adapter, _ = await _quiet(zulip)
+    zulip.fail(
+        "POST",
+        "/api/v1/user_uploads",
+        lambda: error("BAD_REQUEST", "File too large"),
+        when=lambda r: b'filename="big.bin"' in r.content,
+    )
+    files = [
+        OutboundAttachment(filename="log.txt", mimetype="text/plain", data=b"x"),
+        OutboundAttachment(
+            filename="big.bin", mimetype="application/octet-stream", data=b"y"
+        ),
+        OutboundAttachment(filename="dot.png", mimetype="image/png", data=b"z"),
+    ]
+    try:
+        await adapter.send_attachments(str(ops), "deployer", files, "the logs")
+    finally:
+        await adapter.stop()
+    assert len(zulip.posted()) == 1
+    assert zulip.posted()[0]["content"] == (
+        "**deployer:** the logs\n"
+        "[log.txt](/user_uploads/1/ab/log.txt)\n"
+        "_sent big.bin, which Zulip would not take: File too large_\n"
+        "[dot.png](/user_uploads/1/ab/dot.png)"
+    )
+
+
+async def test_a_file_posted_outside_any_thread_names_its_topic_after_the_file(
+    zulip: FakeZulip,
+) -> None:
+    ops = zulip.add_stream("ops")
+    adapter, _ = await _quiet(zulip)
+    try:
+        await adapter.send_attachment(
+            str(ops), "deployer", "log.txt", "text/plain", b"x"
+        )
+    finally:
+        await adapter.stop()
+    assert zulip.posted()[-1]["topic"] == "log.txt"
 
 
 # ── Channels ─────────────────────────────────────────────────────────────────

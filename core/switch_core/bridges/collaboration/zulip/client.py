@@ -39,6 +39,11 @@ DEAD_BOT_CODES = frozenset(
 #: What adding a reaction already there, or removing one that is not,
 #: answers: the mark is as asked either way.
 REACTION_AS_ASKED = frozenset({"REACTION_ALREADY_EXISTS", "REACTION_DOES_NOT_EXIST"})
+#: What a post mentioning everyone answers in a channel, or topic, over 15
+#: people, from a sender the organization does not let notify that many.
+WILDCARD_MENTION_REFUSED = frozenset(
+    {"STREAM_WILDCARD_MENTION_NOT_ALLOWED", "TOPIC_WILDCARD_MENTION_NOT_ALLOWED"}
+)
 # What Zulip answers a post to a channel the bot can no longer reach, as
 # Zulip words it: an archived channel, or a private one it was taken out of.
 _NOT_AUTHORIZED_TO_SEND = "Not authorized to send to channel"

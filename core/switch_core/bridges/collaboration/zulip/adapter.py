@@ -78,6 +78,7 @@ from switch_core.bridges.collaboration.models import (
     InboundMessage,
     InboundUserJoin,
     InboundUserLeave,
+    OutboundAttachment,
     PrivateNoticeDelivery,
     RetireOutcome,
 )
@@ -97,6 +98,7 @@ from switch_core.bridges.collaboration.zulip.client import (
     DEFAULT_RETRY_AFTER,
     POLL_TIMEOUT,
     REACTION_AS_ASKED,
+    WILDCARD_MENTION_REFUSED,
     ZulipError,
     call,
     channel_gone,
@@ -153,6 +155,13 @@ _IDLE_QUEUE_TIMEOUT_SECONDS = 3600
 # How many unread messages catch-up reads at a time.
 _UNREAD_PAGE = 100
 # Zulip's defaults; the server's own figures replace them once registered.
+#: Said under a room-wide post Zulip would not let the bot notify everyone
+#: with, in place of the mention.
+WILDCARD_MENTION_NOTE = (
+    "_Switch couldn't notify everyone here: Zulip lets only the roles an "
+    "administrator chooses mention a whole channel of more than 15 people. "
+    "An administrator can allow the bot under Organization permissions._"
+)
 _DEFAULT_MESSAGE_LIMIT = 10_000
 _DEFAULT_TOPIC_LIMIT = 60
 # Room left in a message for the agent's name at its head, so a card or a
@@ -298,6 +307,7 @@ def _passing(exc: BaseException) -> bool:
 
 class ZulipAdapter(PlatformAdapter):
     display_name: ClassVar[str] = "Zulip"
+    channel_mention: ClassVar[str | None] = "@**all**"
     docs_slug: ClassVar[str | None] = "zulip"
     keeps_quiet_unless_listening: ClassVar[bool] = True
     persists_adapter_state: ClassVar[bool] = True
@@ -2107,16 +2117,41 @@ class ZulipAdapter(PlatformAdapter):
         `PlatformThrottled`, and a refusal Zulip would repeat `PlatformRefused`
         with its words."""
         body = await self._labelled(sender_name, content, room_wide_mention)
-        parts = split_markdown(body, self._message_limit)
         topic = await self._topic_for(channel_id, thread_root_id, content)
+        try:
+            return await self._post_parts(channel_id, topic, body, thread_root_id)
+        except ZulipError as exc:
+            if not (room_wide_mention and exc.code in WILDCARD_MENTION_REFUSED):
+                raise self._refusal(exc, f"a post to {channel_id}") from exc
+            logger.warning(
+                "Zulip channel %s refused the bot's mention of everyone (%s); "
+                "posting without it, with a note saying so",
+                channel_id,
+                exc.msg,
+            )
+        rest = content.removeprefix(self.channel_mention or "").lstrip()
+        unpaged = await self._labelled(
+            sender_name, f"{rest}\n\n{WILDCARD_MENTION_NOTE}", room_wide_mention=False
+        )
+        try:
+            return await self._post_parts(channel_id, topic, unpaged, thread_root_id)
+        except ZulipError as exc:
+            raise self._refusal(exc, f"a post to {channel_id}") from exc
+
+    async def _post_parts(
+        self, channel_id: str, topic: str, body: str, thread_root_id: str | None
+    ) -> str:
+        """Post `body` split at Zulip's limit, returning the first part's id.
+
+        A refusal of the first part is raised as Zulip's own error, nothing
+        having gone out; one part way through is `MessagePartlySent`."""
+        parts = split_markdown(body, self._message_limit)
         first: str | None = None
         for index, part in enumerate(parts):
             try:
                 sent = await self._post_to(channel_id, topic, part)
             except (ZulipError, httpx.HTTPError) as exc:
                 if first is None:
-                    if isinstance(exc, ZulipError):
-                        raise self._refusal(exc, f"a post to {channel_id}") from exc
                     raise
                 logger.error(
                     "Only %d of %d parts of a message reached Zulip channel %s: %s",
@@ -2132,6 +2167,7 @@ class ZulipAdapter(PlatformAdapter):
             if first is None:
                 first = str(sent["id"])
                 self._after_post(channel_id, topic, int(first), thread_root_id)
+        assert first is not None
         return first
 
     def _after_post(
@@ -2240,23 +2276,45 @@ class ZulipAdapter(PlatformAdapter):
     ) -> str | None:
         """Upload the file and post a link to it, as Zulip's own clients do.
         A file Zulip refuses is named in the post with Zulip's reason."""
+        return await self.send_attachments(
+            channel_id,
+            sender_name,
+            [OutboundAttachment(filename=filename, mimetype=mimetype, data=data)],
+            caption,
+            thread_root_id,
+        )
+
+    async def send_attachments(
+        self,
+        channel_id: str,
+        sender_name: str,
+        files: list[OutboundAttachment],
+        caption: str | None = None,
+        thread_root_id: str | None = None,
+    ) -> str | None:
+        """Upload every file and post one message linking them all, under the
+        caption. A file Zulip refuses is named there with Zulip's reason."""
+        lines = [caption] if caption else []
+        for file in files:
+            lines.append(await self._upload_link(file))
+        return await self.send_message(
+            channel_id, sender_name, "\n".join(lines), thread_root_id
+        )
+
+    async def _upload_link(self, file: OutboundAttachment) -> str:
+        """A link to `file` once uploaded, or a line naming it with the reason
+        Zulip would not take it. An outage or a dead bot is raised."""
         try:
             uploaded = await self._call(
                 "POST",
                 "/api/v1/user_uploads",
-                files={"file": (filename, data, mimetype)},
+                files={"file": (file.filename, file.data, file.mimetype)},
             )
         except ZulipError as exc:
             if transient(exc) or dead_bot(exc):
-                raise self._refusal(exc, f"the upload of {filename}") from exc
-            note = f"_sent {filename}, which Zulip would not take: {exc.msg}_"
-            body = f"{caption}\n{note}" if caption else note
-            return await self.send_message(
-                channel_id, sender_name, body, thread_root_id
-            )
-        link = f"[{filename}]({uploaded['url']})"
-        body = f"{caption}\n{link}" if caption else link
-        return await self.send_message(channel_id, sender_name, body, thread_root_id)
+                raise self._refusal(exc, f"the upload of {file.filename}") from exc
+            return f"_sent {file.filename}, which Zulip would not take: {exc.msg}_"
+        return f"[{file.filename}]({uploaded['url']})"
 
     async def mark_activity(
         self,
