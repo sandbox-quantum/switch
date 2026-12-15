@@ -2155,7 +2155,10 @@ class ZulipAdapter(PlatformAdapter):
             return await self._post_parts(channel_id, topic, body, thread_root_id)
         except ZulipError as exc:
             if not (room_wide_mention and exc.code in WILDCARD_MENTION_REFUSED):
-                raise self._refusal(exc, f"a post to {channel_id}") from exc
+                refusal = self._refusal(exc, f"a post to {channel_id}")
+                if refusal is exc:
+                    raise
+                raise refusal from exc
             logger.warning(
                 "Zulip channel %s refused the bot's mention of everyone (%s); "
                 "posting without it, with a note saying so",
@@ -2169,7 +2172,10 @@ class ZulipAdapter(PlatformAdapter):
         try:
             return await self._post_parts(channel_id, topic, unpaged, thread_root_id)
         except ZulipError as exc:
-            raise self._refusal(exc, f"a post to {channel_id}") from exc
+            refusal = self._refusal(exc, f"a post to {channel_id}")
+            if refusal is exc:
+                raise
+            raise refusal from exc
 
     async def _post_parts(
         self, channel_id: str, topic: str, body: str, thread_root_id: str | None
@@ -2345,7 +2351,10 @@ class ZulipAdapter(PlatformAdapter):
             )
         except ZulipError as exc:
             if transient(exc) or dead_bot(exc):
-                raise self._refusal(exc, f"the upload of {file.filename}") from exc
+                refusal = self._refusal(exc, f"the upload of {file.filename}")
+                if refusal is exc:
+                    raise
+                raise refusal from exc
             return f"_sent {file.filename}, which Zulip would not take: {exc.msg}_"
         return f"[{file.filename}]({uploaded['url']})"
 

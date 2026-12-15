@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 
 import httpx
 import pytest
@@ -668,6 +669,33 @@ async def test_a_rate_limit_longer_than_a_send_waits_is_handed_back(
     finally:
         await adapter.stop()
     assert raised.value.retry_after == 30.0
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        lambda: html(502),
+        lambda: error("USER_DEACTIVATED", "Account is deactivated", status=401),
+    ],
+)
+async def test_an_outage_or_a_dead_bot_on_a_send_is_raised_as_itself(
+    zulip: FakeZulip, answer: Callable[[], httpx.Response]
+) -> None:
+    ops = zulip.add_stream("ops")
+    adapter, _ = await _quiet(zulip)
+    try:
+        zulip.fail("POST", "/api/v1/messages", answer)
+        with pytest.raises(ZulipError) as posted:
+            await adapter.send_message(str(ops), "deployer", "hi", None)
+        zulip.fail("POST", "/api/v1/user_uploads", answer)
+        with pytest.raises(ZulipError) as uploaded:
+            await adapter.send_attachment(
+                str(ops), "deployer", "log.txt", "text/plain", b"x"
+            )
+    finally:
+        await adapter.stop()
+    assert posted.value.__cause__ is not posted.value
+    assert uploaded.value.__cause__ is not uploaded.value
 
 
 async def test_a_short_rate_limit_is_sat_out_once(zulip: FakeZulip) -> None:
