@@ -8,6 +8,7 @@ import {
   SESSION_START_WAIT_MS,
   SESSION_STARTING_MESSAGE,
   TURN_FAILED_PHRASE,
+  USAGE_LIMIT_STOP_PHRASE,
   turnEndNotice,
   UNPOSTED_REPLY_MESSAGE,
 } from '@switch-console/chat-ui/contracts/chats';
@@ -231,6 +232,22 @@ describe('turn-end notices', () => {
     });
   });
 
+  it('reads a stop at the usage limit as a failed turn, its notice the reason', () => {
+    expect(
+      turnEndNotice(
+        message(
+          '$n',
+          'helper',
+          "I stopped before finishing: Claude's usage limit for this account is used up.\n\nClaude said: You've hit your limit"
+        )
+      )
+    ).toEqual({
+      outcome: 'failed',
+      reason:
+        "Claude's usage limit for this account is used up.\n\nClaude said: You've hit your limit",
+    });
+  });
+
   it('leaves other messages alone', () => {
     expect(
       turnEndNotice(
@@ -250,7 +267,13 @@ describe('turn-end notices', () => {
     );
     // The host posts only a failed turn now; the others are still read, for
     // the notices older hosts left in a chat's history.
-    expect(source).toContain(`\`${UNPOSTED_REPLY_MESSAGE} ${TURN_FAILED_PHRASE}\${reason}\``);
-    expect(source).toContain("? `: ${hint}${cap(detail.trim(), 1000)}` : '.'");
+    expect(source).toContain(`'${UNPOSTED_REPLY_MESSAGE} ${TURN_FAILED_PHRASE}.'`);
+    expect(source).toContain(
+      `\`${UNPOSTED_REPLY_MESSAGE} ${TURN_FAILED_PHRASE}:\\n\${rawError(detail.trim(), 1000)}\``
+    );
+    expect(source).toContain(
+      `\`${UNPOSTED_REPLY_MESSAGE} ${TURN_FAILED_PHRASE}: \${failure.headline}\``
+    );
+    expect(source).toContain(`\`${USAGE_LIMIT_STOP_PHRASE} \${failure.headline}\``);
   });
 });

@@ -253,21 +253,18 @@ class AddressingResolver:
         through, so an agent answering into a channel that takes nothing
         cannot set off a run of them.
         """
-        about = relay_failure_about(message.content)
-        if about is not None:
-            return about == agent.id
-        if ADMIN_MARKER in message.content:
-            return False
         if self.mentions_name(
             agent=agent, agent_user_id=agent_user_id, message=message
         ):
-            return True
+            return None if ADMIN_MARKER in message.content else True
         if channel_type == "direct":
             if agent_count is None:
                 return None
             if agent_count == 1:
-                return True
+                return None if ADMIN_MARKER in message.content else True
         if "@" not in message.addressable_body:
+            if relay_failure_about(message.content) == agent.id:
+                return None
             return False
         return None
 
@@ -304,6 +301,19 @@ class AddressingResolver:
         )
         if decided is not None:
             return decided
+        if ADMIN_MARKER in message.content:
+            principal = await self.resolve_sender(
+                session, message.sender, message.content
+            )
+            if principal is not None and principal.kind == "platform":
+                return (
+                    principal.on_behalf_of is None
+                    and relay_failure_about(message.content) == agent.id
+                )
+            if self.mentions_name(
+                agent=agent, agent_user_id=agent_user_id, message=message
+            ):
+                return True
         if await self.auto_addressed_room(
             session, room_id=room_id, channel_type=channel_type
         ):

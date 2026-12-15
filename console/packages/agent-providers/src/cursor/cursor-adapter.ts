@@ -339,6 +339,7 @@ export function cursorConversationMissing(error: JsonRpcError): boolean {
  * questions, plans, todos and subagent tasks.
  */
 export const cursorAcp: AcpProviderHooks = {
+  failedReply: cursorFailedReply,
   provider: 'cursor',
   get label() {
     return grokBuildEnabled() ? 'Grok Build' : 'Cursor CLI';
@@ -463,4 +464,28 @@ export const cursorAcp: AcpProviderHooks = {
 
 export function createCursorAdapter(options: AcpAdapterOptions = {}): AcpAdapter {
   return createAcpAdapter(cursorAcp, options);
+}
+
+/**
+ * What Cursor's CLI writes into its reply in place of failing the prompt: a
+ * set phrase for an error the person must act on, or `Error: <class>:
+ * <message>` for any other, as the reply's last paragraph.
+ */
+const CURSOR_ACTION_REPLIES = new Set([
+  'Upgrade your plan to continue',
+  'Add a payment method to continue',
+  'Please sign in to continue',
+  'Check your settings to continue',
+]);
+
+export function cursorFailedReply(reply: string): string | undefined {
+  const last =
+    reply
+      .trim()
+      .split(/\n\s*\n/)
+      .pop()
+      ?.trim() ?? '';
+  if (CURSOR_ACTION_REPLIES.has(last)) return last;
+  const error = /^Error: [A-Z]\w*Error: ([\s\S]+)$/.exec(last);
+  return error ? error[1]!.trim() : undefined;
 }

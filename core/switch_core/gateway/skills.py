@@ -720,6 +720,7 @@ async def _parse_import_request(
         _raise_import_error(exc)
 
     handed_off = False
+    form: Any = None
     try:
         try:
             form = await request.form()
@@ -774,6 +775,7 @@ async def _parse_import_request(
         zip_item = form.get("file")
         if isinstance(zip_item, UploadFile):
             spool: tempfile.SpooledTemporaryFile[bytes] | None = None
+            spool_handed_off = False
             try:
                 spool = await _read_upload_to_spool(
                     zip_item,
@@ -782,13 +784,18 @@ async def _parse_import_request(
                 )
                 fname = (zip_item.filename or "imported-skill").rsplit(".", 1)[0]
                 handed_off = True
+                spool_handed_off = True
                 bundle = await import_from_zip_stream(
-                    spool, fallback_name=fname, slot_held=True, caller_id=caller_id
+                    spool,
+                    fallback_name=fname,
+                    slot_held=True,
+                    caller_id=caller_id,
+                    close_stream=True,
                 )
             except SkillImportError as exc:
                 _raise_import_error(exc)
             finally:
-                if spool is not None:
+                if spool is not None and not spool_handed_off:
                     spool.close()
             return bundle, opts
 
@@ -833,8 +840,12 @@ async def _parse_import_request(
             detail="Upload a .zip file or a folder.",
         )
     finally:
-        if not handed_off:
-            release_import_slot(caller_id=caller_id)
+        try:
+            if not handed_off:
+                release_import_slot(caller_id=caller_id)
+        finally:
+            if form is not None:
+                await form.close()
 
 
 async def _find_available_slug(

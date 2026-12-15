@@ -600,6 +600,7 @@ function ConnectorProfile({ connectorId }: { connectorId: string }) {
         name={connection.name}
         iconUrl={state.iconUrl}
         badge={state.badge}
+        tags={state.tags}
         description={state.description}
         back={{ label: back.label, onBack: () => navigate(back.to) }}
         actions={

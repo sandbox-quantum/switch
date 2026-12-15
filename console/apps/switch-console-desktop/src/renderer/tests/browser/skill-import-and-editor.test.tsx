@@ -222,4 +222,98 @@ describe('Console SkillImportDialog & SkillFilesEditor (interactive)', () => {
     );
     expect(container.textContent).toContain('Companion files can be up to 1 KB.');
   });
+
+  it('does not pass renderer limits over IPC and disables Replace mine instead during confirm', async () => {
+    let resolveConfirm!: (v: unknown) => void;
+    const confirmPromise = new Promise((r) => {
+      resolveConfirm = r;
+    });
+    rpcMock.pickSkillFolder.mockResolvedValue('/home/user/demo-folder');
+    rpcMock.importSkill
+      .mockResolvedValueOnce({
+        kind: 'confirmation',
+        confirmation: {
+          requiresConfirmation: true,
+          previewSha256: 'sha-dup',
+          slug: 'demo',
+          suggestedSlug: 'demo-2',
+          existingSkillId: 'sk-existing',
+          title: 'Demo',
+          description: '',
+          sourceKind: 'folder',
+          files: [{ path: 'SKILL.md', sizeBytes: 20, runnable: false }],
+          totalSizeBytes: 20,
+          skippedFiles: [],
+        },
+      })
+      .mockReturnValueOnce(confirmPromise);
+
+    const onImported = vi.fn();
+    await mount(<SkillImportDialog workspaceId="ws-1" onClose={vi.fn()} onImported={onImported} />);
+
+    await act(async () => {
+      findButton(/choose a folder/i).click();
+    });
+    await act(async () => {
+      findButton(/^Continue$/i).click();
+    });
+
+    // Finding #5: renderer must never send `limits` over IPC.
+    const firstCallArg = rpcMock.importSkill.mock.calls[0]?.[0] as Record<string, unknown>;
+    expect('limits' in firstCallArg).toBe(false);
+
+    // Start confirm (in-flight): "Replace mine instead…" must be disabled so it cannot lock dialog.
+    act(() => {
+      findButton(/^Import 1 file$/i).click();
+    });
+    const replaceInsteadBtn = findButton(/Replace mine instead/i);
+    expect(replaceInsteadBtn.disabled).toBe(true);
+
+    await act(async () => {
+      resolveConfirm({
+        kind: 'created',
+        skill: { id: 'sk-2', slug: 'demo-2', title: 'Demo' },
+      });
+    });
+    expect(onImported).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects oversized and dot-files before reading and uses pathCollisionKey for clashes', async () => {
+    const existingRows = rowsFromFilesMap({ 'straße.md': 'hello' });
+    const lowered = { ...DEFAULT_SKILL_LIMITS, maxFileBytes: 10, maxTotalBytes: 20 };
+    const onChange = vi.fn();
+
+    await mount(
+      <SkillFilesEditor
+        rows={existingRows}
+        mainContent="# Hi"
+        limits={lowered}
+        onChange={onChange}
+      />
+    );
+
+    const input = container.querySelector('input[type="file"]') as HTMLInputElement;
+    const hugeFile = new File(['x'.repeat(50)], 'huge.md', { type: 'text/markdown' });
+    const arrayBufferSpy = vi.spyOn(hugeFile, 'arrayBuffer');
+    const dotFile = new File(['hi'], '.hidden.md', { type: 'text/markdown' });
+    const clashFile = new File(['ok'], 'STRASSE.md', { type: 'text/markdown' });
+
+    const dt = new DataTransfer();
+    dt.items.add(hugeFile);
+    dt.items.add(dotFile);
+    dt.items.add(clashFile);
+
+    await act(async () => {
+      input.files = dt.files;
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+      await new Promise((r) => setTimeout(r, 30));
+    });
+
+    // Oversized file must be rejected before arrayBuffer() is called.
+    expect(arrayBufferSpy).not.toHaveBeenCalled();
+    expect(container.textContent).toContain('huge.md');
+    expect(container.textContent).toContain('.hidden.md');
+    // Unicode casefold clash triggers the Replace prompt instead of appending a duplicate.
+    expect(container.textContent).toContain('Replace STRASSE.md?');
+  });
 });

@@ -352,7 +352,11 @@ ROUTES: dict[str, Case] = {
         SELF,
         why="Your own: that you have seen the Free Beta dialog.",
     ),
-    "GET /gateway/auth/me/deletion": get(f"{G}/auth/me/deletion", SELF),
+    "GET /gateway/auth/me/deletion": Case(
+        Ask("GET", f"{G}/auth/me/deletion"),
+        anyone(ok=404),
+        why="Your own: gated off by default while account deletion is disabled.",
+    ),
     "DELETE /gateway/auth/me": Case(
         Ask("DELETE", f"{G}/auth/me"),
         anyone(ok=422),

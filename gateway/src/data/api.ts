@@ -1977,6 +1977,8 @@ export interface AuthConfig {
   password_login_enabled: boolean;
   /** Whether this page offers sign-up; absent from older servers. */
   web_signup_enabled?: boolean;
+  /** Whether this server allows self-service account deletion; absent from older servers. */
+  account_deletion_enabled?: boolean;
   /** Whether this is a test server, which offers test tools; absent from older servers. */
   test_account_reset_enabled?: boolean;
   oidc_enabled: boolean;

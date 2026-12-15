@@ -3,6 +3,7 @@ import {
   formatSkillBytes,
   isAllowedSkillFileName,
   isExecutableSkillFile,
+  pathCollisionKey,
   type SkillLimits,
   utf8ByteLength,
   validateCompanionFilePath,
@@ -205,6 +206,18 @@ export function SkillFilesEditor({
         });
         continue;
       }
+      const pathErr = validateCompanionFilePath(name, []);
+      if (pathErr) {
+        refused.push({ name, reason: pathErr });
+        continue;
+      }
+      if (file.size > limits.maxFileBytes) {
+        refused.push({
+          name,
+          reason: `${formatSkillBytes(file.size)} is over the ${fileCapLabel} per-file limit.`,
+        });
+        continue;
+      }
       const buf = await file.arrayBuffer();
       let text: string;
       try {
@@ -218,23 +231,31 @@ export function SkillFilesEditor({
         continue;
       }
 
-      const existing = nextRows.find(
-        (r) => !r.removed && r.path.toLowerCase() === name.toLowerCase()
-      );
-      if (existing) {
-        clashes.push({ name, content: text, existingId: existing.id });
-        continue;
-      }
-      if (currentCount >= limits.maxExtraFiles) {
-        refused.push({ name, reason: `the skill already has ${limits.maxExtraFiles} files.` });
-        continue;
-      }
       const byteLen = utf8ByteLength(text);
       if (byteLen > limits.maxFileBytes) {
         refused.push({
           name,
           reason: `${formatSkillBytes(byteLen)} is over the ${fileCapLabel} per-file limit.`,
         });
+        continue;
+      }
+
+      const key = pathCollisionKey(name);
+      const existing = nextRows.find((r) => !r.removed && pathCollisionKey(r.path.trim()) === key);
+      if (existing) {
+        const replacedTotal = currentBytes - utf8ByteLength(existing.content) + byteLen;
+        if (replacedTotal > limits.maxTotalBytes) {
+          refused.push({
+            name,
+            reason: `${formatSkillBytes(byteLen)} would take the skill over ${totalCapLabel}.`,
+          });
+          continue;
+        }
+        clashes.push({ name, content: text, existingId: existing.id });
+        continue;
+      }
+      if (currentCount >= limits.maxExtraFiles) {
+        refused.push({ name, reason: `the skill already has ${limits.maxExtraFiles} files.` });
         continue;
       }
       if (currentBytes + byteLen > limits.maxTotalBytes) {
@@ -341,6 +362,37 @@ export function SkillFilesEditor({
               variant="outline"
               onClick={() => {
                 const current = pendingReplaces[0];
+                const targetRow = rows.find((r) => r.id === current.existingId);
+                if (targetRow) {
+                  const newBytes = utf8ByteLength(current.content);
+                  const nextTotal = totalBytes - utf8ByteLength(targetRow.content) + newBytes;
+                  if (newBytes > limits.maxFileBytes) {
+                    setAddBanner({
+                      added: 0,
+                      refused: [
+                        {
+                          name: current.name,
+                          reason: `${formatSkillBytes(newBytes)} is over the ${fileCapLabel} per-file limit.`,
+                        },
+                      ],
+                    });
+                    setPendingReplaces((prev) => prev.slice(1));
+                    return;
+                  }
+                  if (nextTotal > limits.maxTotalBytes) {
+                    setAddBanner({
+                      added: 0,
+                      refused: [
+                        {
+                          name: current.name,
+                          reason: `${formatSkillBytes(newBytes)} would take the skill over ${totalCapLabel}.`,
+                        },
+                      ],
+                    });
+                    setPendingReplaces((prev) => prev.slice(1));
+                    return;
+                  }
+                }
                 onChange(
                   rows.map((r) =>
                     r.id === current.existingId ? { ...r, content: current.content } : r

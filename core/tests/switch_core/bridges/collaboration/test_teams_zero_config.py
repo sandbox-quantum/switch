@@ -663,6 +663,7 @@ async def test_concurrent_registration_cannot_take_the_same_port_twice(
 
     client = MagicMock()
     client.id = "client-id"
+    client.tenant_id = _STUB_TENANT
 
     async def _create_client(**_: Any) -> Any:
         await asyncio.sleep(0)

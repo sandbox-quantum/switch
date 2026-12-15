@@ -13,6 +13,7 @@ import {
   type SignInCheckInput,
 } from '../readiness';
 import { JsonRpcError, noopLogger, StdioJsonRpcClient } from '../transport/stdio-json-rpc';
+import { CLINE_GATEWAY_SETTINGS, writeClineGatewaySettings } from './gateway-settings';
 
 const CLINE_LOGIN = 'cline auth';
 
@@ -308,16 +309,25 @@ export async function clineLaunch({
 }: AcpLaunchInput): Promise<AcpLaunch> {
   const dir = await mkdtemp(join(tmpdir(), 'switch-cline-'));
   const settings = join(dir, 'cline_mcp_settings.json');
+  let providerSettings: Record<string, string>;
   try {
     await writeFile(settings, JSON.stringify(clineMcpSettings(mcpServers, env)), { mode: 0o600 });
+    // A model provider login a Switch Cloud box's gateway fronts: its endpoint.
+    providerSettings = await writeClineGatewaySettings(dir, env);
   } catch (error) {
     await rm(dir, { recursive: true, force: true });
     throw error;
   }
+  const { [CLINE_GATEWAY_SETTINGS]: _gateway, ...rest } = env;
   return {
     command: binaryPath,
     args: ['--acp'],
-    env: { ...env, CLINE_MCP_SETTINGS_PATH: settings, CLINE_SESSION_BACKEND_MODE: 'local' },
+    env: {
+      ...rest,
+      ...providerSettings,
+      CLINE_MCP_SETTINGS_PATH: settings,
+      CLINE_SESSION_BACKEND_MODE: 'local',
+    },
     cleanup: async () => {
       await rm(dir, { recursive: true, force: true });
     },

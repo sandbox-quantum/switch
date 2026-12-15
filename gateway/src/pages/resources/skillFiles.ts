@@ -24,6 +24,7 @@ export {
   isAllowedSkillFileName,
   isExecutableSkillFile,
   MAX_FOLDER_WALK_ENTRIES,
+  pathCollisionKey,
   SCRIPT_SKILL_FILE_EXTENSIONS,
   utf8ByteLength,
   validateCompanionFilePath,

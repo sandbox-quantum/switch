@@ -248,6 +248,18 @@ def test_a_definition_holds_its_settings_to_its_provider() -> None:
     assert "opencode has no setting 'effort'" in str(raised.value)
 
 
+def test_a_definition_names_the_box_model_login_its_agent_uses() -> None:
+    validate_advanced_config("goose", {"modelLogin": "anthropic"})
+    validate_advanced_config("qwen", {"modelLogin": "openai"})
+
+    with pytest.raises(ValueError, match="'modelLogin' must be one of"):
+        validate_advanced_config("goose", {"modelLogin": "mistral"})
+    with pytest.raises(ValueError, match="'modelLogin' must be one of"):
+        validate_advanced_config("goose", {"modelLogin": ["anthropic"]})
+    with pytest.raises(ValueError, match="kiro uses no box model login"):
+        validate_advanced_config("kiro", {"modelLogin": "anthropic"})
+
+
 def test_a_definition_refuses_model_options() -> None:
     with pytest.raises(ValidationError, match="model_options"):
         DefinitionV1.model_validate(

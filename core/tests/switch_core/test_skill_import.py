@@ -515,3 +515,339 @@ async def test_crafted_zip_cd_mismatch_offset_past_eof_and_corrupt_lzma_return_4
         await import_from_zip(bytes(raw))
     assert exc_lzma.value.status_code == 422
     assert exc_lzma.value.error_code == "invalid_archive"
+
+
+def _build_zip64_without_sentinels(
+    claimed_entries: int, *, comment_len: int = 0
+) -> bytes:
+    """Build a synthetic ZIP whose classic EOCD has (0, 0, 0) (no 0xFFFF /
+    0xFFFFFFFF sentinels) immediately preceded by a valid Zip64 EOCD + locator
+    claiming `claimed_entries` entries — which CPython's zipfile._EndRecData64
+    unconditionally honours."""
+    z64_eocd_offset = 0
+    z64_eocd = (
+        b"PK\x06\x06"
+        + struct.pack("<Q", 44)  # size of remaining z64 EOCD record
+        + struct.pack("<HH", 45, 45)  # version made by / needed
+        + struct.pack("<II", 0, 0)  # disk numbers
+        + struct.pack("<QQ", claimed_entries, claimed_entries)
+        + struct.pack("<QQ", 0, 0)  # cd_size, cd_offset
+    )
+    z64_locator = (
+        b"PK\x06\x07"
+        + struct.pack("<I", 0)
+        + struct.pack("<Q", z64_eocd_offset)
+        + struct.pack("<I", 1)
+    )
+    comment = b"c" * comment_len
+    classic_eocd = (
+        b"PK\x05\x06" + struct.pack("<HHHHIIH", 0, 0, 0, 0, 0, 0, comment_len) + comment
+    )
+    return z64_eocd + z64_locator + classic_eocd
+
+
+def test_zip64_locator_without_classic_sentinels_cannot_bypass_member_count() -> None:
+    """Finding #1: Zip64 EOCD locator must be inspected even when classic EOCD
+    fields are (0, 0, 0) and even when a near-65535-byte comment pushes the
+    locator before the 65,557-byte tail window."""
+    import io
+
+    from switch_core.skill_import import _check_zip_member_count
+
+    for comment_len in (0, 65_535):
+        raw = _build_zip64_without_sentinels(10_000, comment_len=comment_len)
+        with pytest.raises(SkillImportError) as exc_info:
+            _check_zip_member_count(io.BytesIO(raw), max_members=100)
+        assert exc_info.value.status_code == 400
+        assert exc_info.value.error_code == "archive_too_large"
+
+
+async def test_import_from_zip_stream_close_stream_on_mid_unpack_cancel() -> None:
+    """Findings #2 and #3: cancelling mid-unpack must not release the slot or
+    close the stream while the worker thread is still reading it, and must
+    close the stream and release the slot once the worker finishes."""
+    import asyncio
+    import io
+    import threading
+
+    from switch_core import skill_import as si
+
+    entered = threading.Event()
+    proceed = threading.Event()
+    worker_done = threading.Event()
+    closed_while_running = False
+
+    class _TrackedBytesIO(io.BytesIO):
+        def close(self) -> None:
+            nonlocal closed_while_running
+            if entered.is_set() and not worker_done.is_set():
+                closed_while_running = True
+            super().close()
+
+    raw = _make_zip([("SKILL.md", "---\nname: cancel-safe\n---\n# Hi\n")])
+    stream = _TrackedBytesIO(raw)
+    orig_unpack = si._unpack_zip_stream_sync
+
+    def _slow_unpack(s: io.BytesIO, *, fallback_name: str = "imported-skill"):
+        entered.set()
+        proceed.wait(timeout=5)
+        try:
+            return orig_unpack(s, fallback_name=fallback_name)
+        finally:
+            worker_done.set()
+
+    si._unpack_zip_stream_sync = _slow_unpack  # type: ignore[assignment]
+    caller_id = "cancel-race-caller"
+    try:
+        si.acquire_import_slot(caller_id=caller_id)
+        task = asyncio.create_task(
+            si.import_from_zip_stream(
+                stream,
+                fallback_name="cancel-safe",
+                slot_held=True,
+                caller_id=caller_id,
+                close_stream=True,
+            )
+        )
+        await asyncio.to_thread(entered.wait, 5)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        # Worker is still running: stream must NOT be closed and caller slot must still be active.
+        assert not stream.closed
+        assert not closed_while_running
+        assert caller_id in si._ACTIVE_CALLERS
+        proceed.set()
+        await asyncio.to_thread(worker_done.wait, 5)
+        # Wait briefly for worker's finally to close stream and release slot.
+        for _ in range(50):
+            if stream.closed and caller_id not in si._ACTIVE_CALLERS:
+                break
+            await asyncio.sleep(0.01)
+        assert stream.closed
+        assert not closed_while_running
+        assert caller_id not in si._ACTIVE_CALLERS
+    finally:
+        si._unpack_zip_stream_sync = orig_unpack  # type: ignore[assignment]
+
+
+def test_render_skill_markdown_cache_keys_do_not_retain_raw_content() -> None:
+    """Finding #4: render cache must be keyed by (slug, description, sha256)
+    only, never retaining raw SKILL.md content in the key."""
+    from switch_core import skill_validation as sv
+
+    marker = "UNIQUE_RAW_CONTENT_MARKER_FOR_KEY_CHECK"
+    raw = f"---\nname: cache-key-check\ndescription: Desc\n---\n# Body\n{marker}\n"
+    rendered = sv.render_skill_markdown_cached("cache-key-check", "Desc", raw)
+    assert marker in rendered
+    with sv._RENDER_CACHE_LOCK:
+        keys = list(sv._RENDER_CACHE.keys())
+    assert keys
+    for key in keys:
+        assert len(key) == 3
+        assert all(marker not in part for part in key)
+
+
+async def test_run_in_held_import_slot_no_toctou_release_while_running(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Finding #2: cancelling right before `_run_and_release` enters must never
+    release the slot while `fn()` is running. With the atomic lock transition
+    in `_on_done`, once `_on_done` exits `state_lock` either `released` is
+    already True (so `_run_and_release` aborts before `fn()`) or `started` was
+    True (so `_on_done` does not release)."""
+    import asyncio
+    import threading
+    from typing import Any
+
+    from switch_core import skill_import as si
+
+    captured_worker: list[Any] = []
+    captured_fut: list[asyncio.Future[Any]] = []
+    loop = asyncio.get_running_loop()
+
+    def _fake_run_in_executor(_executor: Any, fn: Any) -> asyncio.Future[Any]:
+        fut: asyncio.Future[Any] = loop.create_future()
+        captured_worker.append(fn)
+        captured_fut.append(fut)
+        return fut
+
+    monkeypatch.setattr(loop, "run_in_executor", _fake_run_in_executor)
+
+    fn_entered = threading.Event()
+    fn_proceed = threading.Event()
+    slot_was_active_during_fn: list[bool] = []
+    worker_thread: list[threading.Thread] = []
+    real_lock_cls = threading.Lock
+
+    class _RaceTriggerLock:
+        """Spawns `_run_and_release` immediately when `_on_done` releases
+        `state_lock`, deterministically hitting the old TOCTOU window between
+        reading `started` and calling `_release_once()`."""
+
+        def __init__(self) -> None:
+            self._lock = real_lock_cls()
+            self._exits = 0
+
+        def __enter__(self) -> None:
+            self._lock.acquire()
+
+        def __exit__(self, *args: Any) -> None:
+            self._exits += 1
+            exit_num = self._exits
+            self._lock.release()
+            if exit_num == 1 and captured_worker:
+                # Restore threading.Lock before creating a Thread (whose Event()
+                # calls threading.Lock()).
+                monkeypatch.setattr(si.threading, "Lock", real_lock_cls)
+                t = threading.Thread(target=self._run_worker)
+                worker_thread.append(t)
+                t.start()
+                # Wait briefly so if `released` wasn't set before releasing the
+                # lock, the worker enters `fn()` right inside the TOCTOU window.
+                fn_entered.wait(timeout=0.05)
+
+        @staticmethod
+        def _run_worker() -> None:
+            try:
+                captured_worker[0]()
+            except asyncio.CancelledError:
+                pass
+
+    monkeypatch.setattr(si.threading, "Lock", _RaceTriggerLock)
+
+    caller_id = "toctou-race-caller"
+    si.acquire_import_slot(caller_id=caller_id)
+
+    def _work() -> str:
+        fn_entered.set()
+        fn_proceed.wait(timeout=2)
+        slot_was_active_during_fn.append(caller_id in si._ACTIVE_CALLERS)
+        return "ok"
+
+    task = asyncio.create_task(si.run_in_held_import_slot(_work, caller_id=caller_id))
+    await asyncio.sleep(0)
+    assert captured_fut
+    # Cancel before the worker starts -> triggers `_on_done`, whose first lock
+    # exit launches `_run_and_release` concurrently.
+    captured_fut[0].cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    fn_proceed.set()
+    for t in worker_thread:
+        t.join(timeout=2)
+
+    # With the atomic transition, `_run_and_release` observed `released == True`
+    # and never ran `fn()`, and if `fn()` ever ran, the slot must still have been held.
+    assert not fn_entered.is_set()
+    assert all(slot_was_active_during_fn)
+    assert caller_id not in si._ACTIVE_CALLERS
+
+
+def test_zip_eocd_cd_offset_containing_signature_cannot_bypass_precheck() -> None:
+    """Finding 1a: setting EOCD cd_offset = 0x06054B50 embeds PK\\x05\\x06 inside
+    the EOCD record; pre-check must try the last 22 bytes first instead of
+    landing inside the record and returning early."""
+    import io
+
+    from switch_core.skill_import import _check_zip_member_count
+
+    # Classic EOCD with total_entries=10_000 and cd_offset=0x06054B50.
+    eocd = b"PK\x05\x06" + struct.pack(
+        "<HHHHIIH", 0, 0, 10_000, 10_000, 0, 0x06054B50, 0
+    )
+    with pytest.raises(SkillImportError) as exc_info:
+        _check_zip_member_count(io.BytesIO(eocd), max_members=100)
+    assert exc_info.value.status_code == 400
+    assert exc_info.value.error_code == "archive_too_large"
+
+
+def test_zip_decoy_central_directory_cannot_bypass_precheck() -> None:
+    """Finding 1b: a same-size decoy central directory at an earlier cd_offset
+    (with the real central directory immediately before the EOCD) must be
+    refused because cd_offset + cd_size != eocd_abs."""
+    import io
+
+    from switch_core.skill_import import _check_zip_member_count
+
+    # One valid 47-byte central-directory header (1-byte filename "a").
+    decoy_cd = (
+        b"PK\x01\x02"
+        + struct.pack(
+            "<HHHHHHIIIHHHHHII", 20, 20, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0
+        )
+        + b"a"
+    )
+    padding_or_real_cd = b"X" * len(decoy_cd)
+    eocd = b"PK\x05\x06" + struct.pack("<HHHHIIH", 0, 0, 1, 1, len(decoy_cd), 0, 0)
+    crafted = decoy_cd + padding_or_real_cd + eocd
+    with pytest.raises(SkillImportError) as exc_info:
+        _check_zip_member_count(io.BytesIO(crafted), max_members=100)
+    assert exc_info.value.status_code == 422
+    assert exc_info.value.error_code == "invalid_archive"
+
+
+def test_zip_two_end_records_cannot_step_back_to_decoy_eocd() -> None:
+    """Two-record bypass: an earlier decoy EOCD whose comment_len happens to
+    reach EOF followed by a real EOCD + 1 trailing byte must be refused (422)
+    instead of stepping back from the last EOCD signature to the decoy."""
+    import io
+
+    from switch_core.skill_import import _check_zip_member_count
+
+    # One valid 47-byte decoy central-directory header placed at offset 0.
+    decoy_cd = (
+        b"PK\x01\x02"
+        + struct.pack(
+            "<HHHHHHIIIHHHHHII", 20, 20, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0
+        )
+        + b"a"
+    )
+    # Real EOCD (22 bytes) + 1 trailing byte = 23 bytes that decoy_eocd claims as its comment.
+    real_eocd = b"PK\x05\x06" + struct.pack("<HHHHIIH", 0, 0, 10_000, 10_000, 0, 0, 0)
+    trailing = b"\n"
+    decoy_comment_len = len(real_eocd) + len(trailing)
+    decoy_eocd = b"PK\x05\x06" + struct.pack(
+        "<HHHHIIH", 0, 0, 1, 1, len(decoy_cd), 0, decoy_comment_len
+    )
+    crafted = decoy_cd + decoy_eocd + real_eocd + trailing
+    with pytest.raises(SkillImportError) as exc_info:
+        _check_zip_member_count(io.BytesIO(crafted), max_members=100)
+    assert exc_info.value.status_code == 422
+    assert exc_info.value.error_code == "invalid_archive"
+
+
+async def test_parse_import_request_releases_slot_when_form_close_raises() -> None:
+    """Finding 2 (gateway/skills.py): if `await form.close()` raises or is
+    cancelled in `_parse_import_request`'s finally block, the held import slot
+    must still be released so the caller is not stuck with 429."""
+    from types import SimpleNamespace
+
+    from switch_core import skill_import as si
+    from switch_core.gateway.skills import _parse_import_request
+
+    class _FailingCloseForm:
+        def get(self, _key: str) -> None:
+            return None
+
+        def getlist(self, _key: str) -> list[object]:
+            return []
+
+        async def close(self) -> None:
+            raise RuntimeError("simulated form.close failure")
+
+    async def _form() -> _FailingCloseForm:
+        return _FailingCloseForm()
+
+    fake_request = SimpleNamespace(
+        headers={"content-type": "multipart/form-data; boundary=abc"},
+        form=_form,
+    )
+    caller_id = "form-close-fail-caller"
+    try:
+        with pytest.raises(RuntimeError, match="simulated form.close failure"):
+            await _parse_import_request(fake_request, caller_id=caller_id)  # type: ignore[arg-type]
+        assert caller_id not in si._ACTIVE_CALLERS
+    finally:
+        if caller_id in si._ACTIVE_CALLERS:
+            si.release_import_slot(caller_id=caller_id)

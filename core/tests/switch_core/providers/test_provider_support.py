@@ -136,14 +136,17 @@ def test_each_providers_support_agrees_with_itself(provider: Any) -> None:
         assert provider.cloud.egress_hosts
         # A box signs it in through a browser, or with a login it is given.
         assert provider.cloud.browser_sign_in or provider.cloud.login_kinds
-        # A model key on a box names the model providers whose key it takes.
+        # A model key on a box names the model providers whose key it takes,
+        # which the gateway may front beyond what the CLI takes on a machine
+        # of the person's own; a provider with none may still sign in with
+        # the box's model logins (Claude Code).
         takes_model_key = "model-key" in provider.cloud.login_kinds
-        assert takes_model_key == bool(provider.cloud.model_providers)
         if takes_model_key:
             assert provider.model_key is not None
-            assert set(provider.cloud.model_providers) <= set(
-                provider.model_key.providers
-            )
+            assert provider.cloud.model_providers
+        # A kind held other than as `login` says is one a box takes.
+        for kind, _mode in provider.cloud.login_modes:
+            assert kind in provider.cloud.login_kinds
 
 
 def test_hosted_metrics_count_every_cloud_provider_by_name() -> None:
@@ -193,3 +196,110 @@ def test_deepseek_harness_takes_its_own_key_or_a_model_key_and_stays_flagged_off
     assert dsh.browser_sign_in is None
     assert dsh.cloud is None
     assert dsh.flag is not None
+
+
+def test_claude_codes_bedrock_login_and_box_model_logins_are_offered_only_with_the_flag() -> (
+    None
+):
+    from switch_core.feature_flags import ADDITIONAL_AGENT_PROVIDERS
+    from switch_core.providers.schema import providers_schema
+
+    def claude(on: bool) -> dict[str, Any]:
+        served = providers_schema({ADDITIONAL_AGENT_PROVIDERS: on})["providers"]
+        return next(p for p in served if p["id"] == "claude")
+
+    off = claude(False)
+    assert off["login_kinds"] == ["setup-token", "api-key", "vertex"]
+    assert off["cloud"]["login_kinds"] == ["setup-token", "api-key", "vertex"]
+    assert off["cloud"]["model_providers"] == []
+    on = claude(True)
+    assert "bedrock" in on["login_kinds"]
+    assert "bedrock" in on["cloud"]["login_kinds"]
+    assert on["cloud"]["model_providers"] == ["anthropic", "vertex", "amazon-bedrock"]
+    # With the flag off no flagged provider is served at all, so none of the
+    # new model providers is either.
+    ids = {
+        p["id"]
+        for p in providers_schema({ADDITIONAL_AGENT_PROVIDERS: False})["providers"]
+    }
+    assert not ids & {"goose", "pi", "qwen", "cline", "junie"}
+
+
+@pytest.mark.parametrize(
+    ("provider", "model_providers"),
+    [
+        (
+            "goose",
+            (
+                "anthropic",
+                "openai",
+                "google",
+                "amazon-bedrock",
+                "xai",
+                "openrouter",
+                "groq",
+            ),
+        ),
+        (
+            "qwen",
+            (
+                "anthropic",
+                "openai",
+                "google",
+                "amazon-bedrock",
+                "xai",
+                "openrouter",
+                "groq",
+            ),
+        ),
+        (
+            "cline",
+            (
+                "anthropic",
+                "openai",
+                "google",
+                "amazon-bedrock",
+                "xai",
+                "openrouter",
+                "groq",
+            ),
+        ),
+        (
+            "pi",
+            (
+                "anthropic",
+                "openai",
+                "google",
+                "vertex",
+                "amazon-bedrock",
+                "xai",
+                "openrouter",
+                "groq",
+            ),
+        ),
+        (
+            "junie",
+            (
+                "anthropic",
+                "openai",
+                "google",
+                "vertex",
+                "amazon-bedrock",
+                "xai",
+                "openrouter",
+                "groq",
+            ),
+        ),
+    ],
+)
+def test_each_cli_takes_on_cloud_the_model_providers_the_matrix_verified(
+    provider: str, model_providers: tuple[str, ...]
+) -> None:
+    cloud = agent_provider(provider).cloud
+    assert cloud is not None
+    assert cloud.model_providers == model_providers
+    assert "model-key" in cloud.login_kinds
+    if provider in ("cline", "junie"):
+        # Their vendor's own key stays kept; the model key goes through the gateway.
+        assert cloud.login == "kept"
+        assert dict(cloud.login_modes) == {"model-key": "gateway"}
