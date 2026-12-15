@@ -1310,3 +1310,32 @@ def test_a_restarted_drain_whose_first_read_fails_takes_no_step(tmp_path, caplog
     readable["now"] = True
     run_until(worker, core, cluster)
     assert core.finished() and all(p["node"] == N2 for p in cluster.pods.values())
+
+
+def test_f5_a_drain_whose_map_holds_an_id_in_two_shards_takes_no_step(tmp_path, caplog):
+    """An id in two box-map shards with different namespaces is in no box's map, yet its box may be on the node:
+    draining past it would finish the node with that box still on it. Not ready instead, with one alert."""
+    from switch_hosted_controller import drain_main as dm
+    from switch_hosted_controller import list_shards
+
+    clock, cluster, core, _, boxes = setup()
+    folder = _mounted_base(tmp_path, boxes)
+    for index in range(1, list_shards.MAX_SHARDS):
+        (tmp_path / f"box-map-{index}").mkdir()
+    first = next(iter(boxes))
+    (tmp_path / "box-map-1" / first).write_text("agents-user-elsewhere")
+    (tmp_path / "box-map-1" / first).chmod(0o400)
+    worker = da.DrainWorker(
+        KubeView(cluster),
+        core,
+        dm.BoxMap(folder),
+        IMAGE,
+        limits=Limits(target=1, ceiling=3),
+        clock=clock,
+    )
+    core.add()
+    with caplog.at_level("ERROR"):
+        run_until(worker, core, cluster)
+    assert core.codes() == [] and cluster.writes == []
+    assert all(p["node"] == N1 for p in cluster.pods.values())
+    assert caplog.text.count("Drain ALERT") == 1

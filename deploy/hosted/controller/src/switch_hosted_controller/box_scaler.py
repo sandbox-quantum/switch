@@ -112,11 +112,12 @@ def load_boxes(path: Path) -> dict[str, str]:
     return boxes
 
 
-def load_box_map(path: Path) -> dict[str, str]:
+def load_box_map(path: Path) -> BoxMapRead:
     """`load_boxes` for the mounted box map and every shard mounted beside it (`<path>-1`, `<path>-2`, …), read in
     order until the first not there (`list_shards.read_mounted`). A machine id in two shards with different
-    namespaces is left out; a namespace listed twice refuses the map, as within one shard."""
-    boxes = dict(list_shards.read_mounted("box-map", path, load_boxes).entries)
+    namespaces is left out and named `unsure`; a namespace listed twice refuses the map, as within one shard."""
+    read = list_shards.read_mounted("box-map", path, load_boxes)
+    boxes = BoxMapRead(read.entries, frozenset(read.conflicts))
     if len(set(boxes.values())) != len(boxes):
         raise ScalerConfigError("a namespace is listed more than once")
     return boxes
