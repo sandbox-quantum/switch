@@ -2161,12 +2161,15 @@ class ZulipAdapter(PlatformAdapter):
         """A vote on one of the poll's own options, pressed as that option
         (Signal's token-less shape: the card is found by the poll's id).
 
-        Each vote is handled once, whatever order votes arrive in: the votes
-        handled on a poll are kept with it, as Switch would answer a vote
-        handed over again as a second answer. A vote whose failure Zulip or
-        Switch's database may not repeat is raised, to be handled again; one
-        that fails for any other reason is logged and counted as handled, so
-        it can't fail again on every queue Switch registers."""
+        Each vote is pressed at most once, whatever order votes arrive in and
+        whoever holds the bridge: the votes handled on a poll are kept with
+        it, and a vote is stored as handled before it is pressed, as Switch
+        would answer a vote pressed again as a second answer. A stop that
+        cuts a press off leaves it pressed once or not at all, and says so.
+        A vote whose failure Zulip or Switch's database may not repeat is
+        taken back and raised, to be handled again; one that fails for any
+        other reason, reading it included, is logged and counted as handled,
+        so it can't fail again on every queue Switch registers."""
         submessage_id = int(submessage.get("submessage_id", submessage.get("id", 0)))
         poll = self._poll_records.get(str(message_id))
         if poll is None or submessage_id in poll["seen"]:
@@ -2174,15 +2177,34 @@ class ZulipAdapter(PlatformAdapter):
         sender_id = int(submessage["sender_id"])
         if sender_id == self._bot_user_id:
             return
-        vote = polls.vote_in(
-            {**submessage, "submessage_id": submessage_id}, int(poll["options"])
-        )
-        if vote is None:
-            return
         try:
-            voter = await self._person(sender_id)
-            if voter.is_bot or self._on_interaction is None:
+            vote = polls.vote_in(
+                {**submessage, "submessage_id": submessage_id}, int(poll["options"])
+            )
+            if vote is None:
                 return
+            voter = await self._person(sender_id)
+        except Exception as exc:
+            if _passing(exc) or isinstance(exc, _HoldLost):
+                raise
+            logger.exception(
+                "Could not read vote %d on Zulip poll %d; it is not read again",
+                submessage_id,
+                message_id,
+            )
+            poll["seen"] = [*poll["seen"], submessage_id][-_VOTES_REMEMBERED:]
+            await self._save_state()
+            return
+        if voter.is_bot or self._on_interaction is None:
+            return
+        handled = poll["seen"]
+        poll["seen"] = [*handled, submessage_id][-_VOTES_REMEMBERED:]
+        try:
+            await self._save_state()
+        except BaseException:
+            poll["seen"] = handled
+            raise
+        try:
             card_ref = poll.get("card_ref")
             await self._on_interaction(
                 InboundInteraction(
@@ -2202,16 +2224,36 @@ class ZulipAdapter(PlatformAdapter):
                     interaction_id=str(submessage_id),
                 )
             )
-        except Exception as exc:
-            if _passing(exc) or isinstance(exc, _HoldLost):
-                raise
-            logger.exception(
-                "Could not answer vote %d on Zulip poll %d; it is not tried again",
+        except asyncio.CancelledError:
+            logger.warning(
+                "Zulip stopped listening while vote %d on poll %d was being "
+                "answered: it counts as answered, so if Switch had not taken it "
+                "yet it answers nothing, though typing the answer still does",
                 submessage_id,
                 message_id,
             )
-        poll["seen"] = [*poll["seen"], submessage_id][-_VOTES_REMEMBERED:]
-        await self._save_state()
+            raise
+        except Exception as exc:
+            if not (_passing(exc) or isinstance(exc, _HoldLost)):
+                logger.exception(
+                    "Could not answer vote %d on Zulip poll %d; it is not tried again",
+                    submessage_id,
+                    message_id,
+                )
+                return
+            poll["seen"] = handled
+            try:
+                await self._save_state()
+            except (_HoldLost, _StateNotSaved) as unsaved:
+                logger.warning(
+                    "Vote %d on Zulip poll %d is to be answered again, but that "
+                    "could not be saved: once another process listens it reads "
+                    "as answered, and only typing the answer still answers it",
+                    submessage_id,
+                    message_id,
+                    exc_info=unsaved.__cause__,
+                )
+            raise
 
     async def _replay_votes(self) -> None:
         """Votes cast on open polls while no queue was open: they are no

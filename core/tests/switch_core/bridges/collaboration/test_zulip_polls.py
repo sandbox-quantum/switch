@@ -563,6 +563,76 @@ async def test_a_vote_that_fails_to_answer_is_not_tried_on_every_new_queue(
     assert f"Could not answer vote {vote} on Zulip poll {ref}" in caplog.text
 
 
+async def test_a_vote_that_cannot_be_read_does_not_hold_up_the_next_queue(
+    zulip: FakeZulip,
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    adapter, heard = await _listening(zulip, listened_before())
+    _, _, ref = await _card(zulip, adapter, open_request())
+
+    def unreadable(submessage: dict[str, object], options: int) -> polls.Vote | None:
+        raise ValueError("Exceeds the limit for integer string conversion")
+
+    monkeypatch.setattr(polls, "vote_in", unreadable)
+    zulip.expire_queues()
+    vote = zulip.vote(PERSON, int(ref), 0)
+    await until(lambda: len(zulip.registrations) == 2)
+    await until(lambda: adapter._queue_id in zulip.queues)
+    await adapter.stop()
+    assert heard.interactions == []
+    assert vote in heard.saved[-1]["polls"][ref]["seen"]  # type: ignore[index]
+    assert f"Could not read vote {vote} on Zulip poll {ref}" in caplog.text
+
+
+async def test_a_vote_is_pressed_only_once_it_is_stored_as_handled(
+    zulip: FakeZulip, caplog: pytest.LogCaptureFixture
+) -> None:
+    adapter, heard = await _listening(zulip, listened_before())
+    _, _, ref = await _card(zulip, adapter, open_request())
+    refusing = True
+
+    async def persist(state: dict[str, object]) -> None:
+        if refusing:
+            raise RuntimeError("this process no longer holds the bridge")
+        heard.saved.append(state)
+
+    adapter.set_adapter_state_persister(persist)
+    zulip.vote(PERSON, int(ref), 0)
+    await until(lambda: "Could not handle a Zulip submessage event" in caplog.text)
+    assert heard.interactions == []
+    refusing = False
+    zulip.expire_queues()
+    await until(lambda: len(heard.interactions) == 1)
+    await adapter.stop()
+    assert [i.picked for i in heard.interactions] == [["1"]]
+
+
+async def test_a_vote_whose_press_a_stop_cuts_off_is_not_pressed_again(
+    zulip: FakeZulip, caplog: pytest.LogCaptureFixture
+) -> None:
+    adapter, heard = await _listening(zulip, listened_before())
+    _, _, ref = await _card(zulip, adapter, open_request())
+    pressed: list[InboundInteraction] = []
+
+    async def press_until_stopped(interaction: InboundInteraction) -> None:
+        pressed.append(interaction)
+        await asyncio.Event().wait()
+
+    adapter.set_interaction_handler(press_until_stopped)
+    vote = zulip.vote(PERSON, int(ref), 0)
+    await until(lambda: len(pressed) == 1)
+    with caplog.at_level(logging.WARNING):
+        await adapter.stop()
+    again, heard_again = await _listening(zulip, heard.saved[-1])
+    zulip.vote(OTHER, int(ref), 1)
+    await until(lambda: len(heard_again.interactions) == 1)
+    await again.stop()
+    assert len(zulip.registrations) == 1
+    assert [i.sender_id for i in heard_again.interactions] == [str(OTHER)]
+    assert f"while vote {vote} on poll {ref} was being answered" in caplog.text
+
+
 def _reads_votes(request: httpx.Request) -> bool:
     """A read of what was voted on a poll, by its id or with others."""
     return request.method == "GET" and (
