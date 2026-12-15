@@ -1,5 +1,5 @@
-import { ArrowDown, X } from "lucide-react";
-import type { WorkflowHandoffSpec } from "../model/workflow-types";
+import { ArrowDown, X } from 'lucide-react';
+import type { WorkflowHandoffSpec } from '../model/workflow-types';
 
 export interface HandoffPillProps {
   handoff: WorkflowHandoffSpec;
@@ -15,10 +15,10 @@ export function HandoffPill({ handoff, active = false, onClick, onRemove }: Hand
   return (
     <div
       style={{
-        display: "flex",
-        flexDirection: "column",
-        alignItems: "center",
-        padding: "4px 0",
+        display: 'flex',
+        flexDirection: 'column',
+        alignItems: 'center',
+        padding: '4px 0',
       }}
     >
       <div
@@ -26,42 +26,42 @@ export function HandoffPill({ handoff, active = false, onClick, onRemove }: Hand
         style={{
           width: 1,
           height: 12,
-          background: "var(--sw-border, rgba(27,24,23,0.16))",
+          background: 'var(--sw-border, rgba(27,24,23,0.16))',
         }}
       />
       <div
         style={{
-          display: "inline-flex",
-          alignItems: "center",
+          display: 'inline-flex',
+          alignItems: 'center',
           gap: 4,
-          maxWidth: "100%",
-          padding: onRemove ? "4px 6px 4px 12px" : "5px 12px",
+          maxWidth: '100%',
+          padding: onRemove ? '4px 6px 4px 12px' : '5px 12px',
           borderRadius: 999,
           border: active
-            ? "1px solid var(--sw-primary, #0e90bf)"
-            : "1px solid var(--sw-border, rgba(27,24,23,0.14))",
-          background: "var(--sw-card, #ffffff)",
+            ? '1px solid var(--sw-primary, #0e90bf)'
+            : '1px solid var(--sw-border, rgba(27,24,23,0.14))',
+          background: 'var(--sw-card, #ffffff)',
           fontSize: 12,
           fontWeight: 500,
-          color: "var(--sw-foreground, #1b1817)",
+          color: 'var(--sw-foreground, #1b1817)',
         }}
       >
         <button
           type="button"
           onClick={onClick}
           style={{
-            display: "inline-flex",
-            alignItems: "center",
+            display: 'inline-flex',
+            alignItems: 'center',
             gap: 6,
-            border: "none",
-            background: "transparent",
+            border: 'none',
+            background: 'transparent',
             padding: 0,
-            font: "inherit",
-            color: "inherit",
-            cursor: onClick ? "pointer" : "default",
-            textAlign: "left",
+            font: 'inherit',
+            color: 'inherit',
+            cursor: onClick ? 'pointer' : 'default',
+            textAlign: 'left',
             minWidth: 0,
-            overflowWrap: "anywhere",
+            overflowWrap: 'anywhere',
           }}
         >
           {active && (
@@ -71,7 +71,7 @@ export function HandoffPill({ handoff, active = false, onClick, onRemove }: Hand
                 width: 7,
                 height: 7,
                 borderRadius: 999,
-                background: "var(--sw-success, #15803d)",
+                background: 'var(--sw-success, #15803d)',
               }}
             />
           )}
@@ -88,17 +88,17 @@ export function HandoffPill({ handoff, active = false, onClick, onRemove }: Hand
               onRemove();
             }}
             style={{
-              display: "inline-flex",
-              alignItems: "center",
-              justifyContent: "center",
+              display: 'inline-flex',
+              alignItems: 'center',
+              justifyContent: 'center',
               width: 18,
               height: 18,
               borderRadius: 999,
-              border: "none",
-              background: "transparent",
-              color: "inherit",
+              border: 'none',
+              background: 'transparent',
+              color: 'inherit',
               opacity: 0.52,
-              cursor: "pointer",
+              cursor: 'pointer',
               padding: 0,
             }}
           >
@@ -111,7 +111,7 @@ export function HandoffPill({ handoff, active = false, onClick, onRemove }: Hand
         style={{
           width: 1,
           height: 12,
-          background: "var(--sw-border, rgba(27,24,23,0.16))",
+          background: 'var(--sw-border, rgba(27,24,23,0.16))',
         }}
       />
     </div>

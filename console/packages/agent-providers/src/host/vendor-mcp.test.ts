@@ -1267,11 +1267,7 @@ describe('VendorServer Sandbox Sample Data / Dry-Run proxy mode', () => {
     });
 
     // Pass NO token answers — proving sandbox_dry_run_mode='all' never asks for credentials.
-    const startedServers = await started(
-      [sandboxGrant],
-      [],
-      routedTo(upstream.server.url, seen)
-    );
+    const startedServers = await started([sandboxGrant], [], routedTo(upstream.server.url, seen));
     servers.push(startedServers);
     const mcpClient = await client(startedServers.specs.pagerduty!);
 

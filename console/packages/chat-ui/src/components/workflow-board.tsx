@@ -1,5 +1,5 @@
-import { ChevronDown, ChevronRight, FileText, Lock, Pencil, Plus, Trash2, X } from "lucide-react";
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import { ChevronDown, ChevronRight, FileText, Lock, Pencil, Plus, Trash2, X } from 'lucide-react';
+import { type ReactNode, useEffect, useRef, useState } from 'react';
 import type {
   ConnectorStatusView,
   ConnectorTier,
@@ -8,18 +8,18 @@ import type {
   WorkflowRoomSpec,
   WorkflowSpec,
   WorkflowTriggerSpec,
-} from "../model/workflow-types";
-import { ConnectorLogoOrb } from "./connector-logo-orb";
-import { HandoffPill } from "./handoff-pill";
+} from '../model/workflow-types';
+import { ConnectorLogoOrb } from './connector-logo-orb';
+import { HandoffPill } from './handoff-pill';
 
-const PROVIDERS = ["claude", "codex", "antigravity", "gemini"] as const;
+const PROVIDERS = ['claude', 'codex', 'antigravity', 'gemini'] as const;
 const DEFAULT_CONNECTOR_OPTIONS: readonly { service: string; label: string }[] = [
-  { service: "github", label: "GitHub" },
-  { service: "linear", label: "Linear" },
-  { service: "notion", label: "Notion" },
-  { service: "pagerduty", label: "PagerDuty" },
-  { service: "datadog", label: "Datadog" },
-  { service: "sentry", label: "Sentry" },
+  { service: 'github', label: 'GitHub' },
+  { service: 'linear', label: 'Linear' },
+  { service: 'notion', label: 'Notion' },
+  { service: 'pagerduty', label: 'PagerDuty' },
+  { service: 'datadog', label: 'Datadog' },
+  { service: 'sentry', label: 'Sentry' },
 ];
 
 export interface WorkflowBoardProps {
@@ -29,7 +29,12 @@ export interface WorkflowBoardProps {
   isSandbox?: boolean;
   activeHandoffKey?: string | null;
   renderConnectorLogo?: (service: string, size: number) => ReactNode;
-  onSetConnectorTier?: (roomKey: string, service: string, tier: ConnectorTier, scope?: string) => void;
+  onSetConnectorTier?: (
+    roomKey: string,
+    service: string,
+    tier: ConnectorTier,
+    scope?: string
+  ) => void;
   onRemoveConnector?: (roomKey: string, service: string) => void;
   onConnectService?: (service: string) => void;
   onManageRoomAgents?: (roomKey: string) => void;
@@ -43,27 +48,27 @@ export interface WorkflowBoardProps {
 
 function triggerLabel(trigger: WorkflowTriggerSpec): string {
   if (trigger.label) return trigger.label;
-  if (trigger.kind === "url_pattern" && trigger.pattern) {
-    return `URL · ${trigger.pattern.replaceAll("_", " ")}`;
+  if (trigger.kind === 'url_pattern' && trigger.pattern) {
+    return `URL · ${trigger.pattern.replaceAll('_', ' ')}`;
   }
-  if (trigger.kind === "reaction" && trigger.emojis?.length) {
-    return `Reaction · ${trigger.emojis.join(" ")}`;
+  if (trigger.kind === 'reaction' && trigger.emojis?.length) {
+    return `Reaction · ${trigger.emojis.join(' ')}`;
   }
-  if (trigger.kind === "schedule" && trigger.cron) {
+  if (trigger.kind === 'schedule' && trigger.cron) {
     return `Schedule · ${trigger.cron}`;
   }
   return trigger.kind;
 }
 
 function providerLabel(provider: string): string {
-  if (provider === "claude") return "Claude";
-  if (provider === "codex") return "Codex";
-  if (provider === "antigravity") return "Antigravity";
-  if (provider === "gemini") return "Gemini";
+  if (provider === 'claude') return 'Claude';
+  if (provider === 'codex') return 'Codex';
+  if (provider === 'antigravity') return 'Antigravity';
+  if (provider === 'gemini') return 'Gemini';
   return provider;
 }
 
-const UPPERCASE_WORDS = new Set(["ui", "ci", "pr", "id", "url", "api", "loc", "sev"]);
+const UPPERCASE_WORDS = new Set(['ui', 'ci', 'pr', 'id', 'url', 'api', 'loc', 'sev']);
 
 function humanizeRuleKey(key: string): string {
   return key
@@ -75,41 +80,39 @@ function humanizeRuleKey(key: string): string {
       if (idx === 0) return lower[0].toUpperCase() + lower.slice(1);
       return lower;
     })
-    .join(" ");
+    .join(' ');
 }
 
 function renderSkillOverrideValue(value: unknown): ReactNode {
-  if (typeof value === "boolean") {
+  if (typeof value === 'boolean') {
     return (
       <span
         style={{
-          display: "inline-flex",
-          alignItems: "center",
-          padding: "1px 8px",
+          display: 'inline-flex',
+          alignItems: 'center',
+          padding: '1px 8px',
           borderRadius: 999,
           fontSize: 11,
           fontWeight: 600,
           background: value
-            ? "var(--sw-success-muted, rgba(21,128,61,0.12))"
-            : "var(--sw-muted, #f6f4f0)",
-          color: value
-            ? "var(--sw-success, #15803d)"
-            : "var(--sw-foreground, #1b1817)",
+            ? 'var(--sw-success-muted, rgba(21,128,61,0.12))'
+            : 'var(--sw-muted, #f6f4f0)',
+          color: value ? 'var(--sw-success, #15803d)' : 'var(--sw-foreground, #1b1817)',
           opacity: value ? 1 : 0.72,
         }}
       >
-        {value ? "On" : "Off"}
+        {value ? 'On' : 'Off'}
       </span>
     );
   }
-  if (typeof value === "number" || typeof value === "string") {
+  if (typeof value === 'number' || typeof value === 'string') {
     return (
       <span
         style={{
           fontSize: 12,
           fontWeight: 500,
-          overflowWrap: "anywhere",
-          wordBreak: "break-word",
+          overflowWrap: 'anywhere',
+          wordBreak: 'break-word',
         }}
       >
         {String(value)}
@@ -121,24 +124,24 @@ function renderSkillOverrideValue(value: unknown): ReactNode {
       return <span style={{ fontSize: 11.5, opacity: 0.55 }}>None</span>;
     }
     return (
-      <div style={{ display: "flex", flexWrap: "wrap", gap: 4, marginTop: 4 }}>
+      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginTop: 4 }}>
         {value.map((item, i) => (
           <code
             key={`${String(item)}-${i}`}
             style={{
               fontSize: 11,
               lineHeight: 1.35,
-              padding: "2px 7px",
+              padding: '2px 7px',
               borderRadius: 6,
-              background: "var(--sw-muted, #f6f4f0)",
-              border: "1px solid var(--sw-border, rgba(27,24,23,0.08))",
-              fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
-              maxWidth: "100%",
-              overflowWrap: "anywhere",
-              wordBreak: "break-word",
+              background: 'var(--sw-muted, #f6f4f0)',
+              border: '1px solid var(--sw-border, rgba(27,24,23,0.08))',
+              fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+              maxWidth: '100%',
+              overflowWrap: 'anywhere',
+              wordBreak: 'break-word',
             }}
           >
-            {typeof item === "string" || typeof item === "number" || typeof item === "boolean"
+            {typeof item === 'string' || typeof item === 'number' || typeof item === 'boolean'
               ? String(item)
               : JSON.stringify(item)}
           </code>
@@ -152,17 +155,17 @@ function renderSkillOverrideValue(value: unknown): ReactNode {
   return (
     <pre
       style={{
-        margin: "4px 0 0",
-        padding: "6px 8px",
+        margin: '4px 0 0',
+        padding: '6px 8px',
         borderRadius: 8,
-        background: "var(--sw-muted, #f6f4f0)",
+        background: 'var(--sw-muted, #f6f4f0)',
         fontSize: 11,
         lineHeight: 1.45,
-        whiteSpace: "pre-wrap",
-        overflowWrap: "anywhere",
-        wordBreak: "break-word",
+        whiteSpace: 'pre-wrap',
+        overflowWrap: 'anywhere',
+        wordBreak: 'break-word',
         maxHeight: 140,
-        overflowY: "auto",
+        overflowY: 'auto',
       }}
     >
       {JSON.stringify(value, null, 2)}
@@ -197,7 +200,7 @@ export function WorkflowBoard({
   onAddRoom,
 }: WorkflowBoardProps) {
   const [expandedKey, setExpandedKey] = useState<string>(() =>
-    spec.rooms.length === 1 ? (spec.rooms[0]?.key ?? "") : "",
+    spec.rooms.length === 1 ? (spec.rooms[0]?.key ?? '') : ''
   );
   const [editingAgent, setEditingAgent] = useState<{
     roomKey: string;
@@ -208,20 +211,20 @@ export function WorkflowBoard({
     index: number;
   } | null>(null);
   const [editingSkillJson, setEditingSkillJson] = useState(false);
-  const [skillJsonDraft, setSkillJsonDraft] = useState("");
+  const [skillJsonDraft, setSkillJsonDraft] = useState('');
   const [skillJsonError, setSkillJsonError] = useState<string | null>(null);
   const [editingBehaviorRoom, setEditingBehaviorRoom] = useState<string | null>(null);
-  const [behaviorDraft, setBehaviorDraft] = useState("");
+  const [behaviorDraft, setBehaviorDraft] = useState('');
   const [previewDoc, setPreviewDoc] = useState<{
     roomKey: string;
     index: number;
   } | null>(null);
   const [addingSkillRoom, setAddingSkillRoom] = useState<string | null>(null);
-  const [newSkillId, setNewSkillId] = useState("");
+  const [newSkillId, setNewSkillId] = useState('');
   const [openConnector, setOpenConnector] = useState<{
     roomKey: string;
     service: string;
-    anchor: "orb" | "pill";
+    anchor: 'orb' | 'pill';
   } | null>(null);
   const [addingConnectorRoom, setAddingConnectorRoom] = useState<string | null>(null);
   const boardRef = useRef<HTMLDivElement>(null);
@@ -239,7 +242,7 @@ export function WorkflowBoard({
       setAddingConnectorRoom(null);
     };
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
+      if (event.key === 'Escape') {
         setEditingAgent(null);
         setEditingSkill(null);
         setEditingSkillJson(false);
@@ -248,11 +251,11 @@ export function WorkflowBoard({
         setAddingConnectorRoom(null);
       }
     };
-    document.addEventListener("mousedown", onDown);
-    document.addEventListener("keydown", onKey);
+    document.addEventListener('mousedown', onDown);
+    document.addEventListener('keydown', onKey);
     return () => {
-      document.removeEventListener("mousedown", onDown);
-      document.removeEventListener("keydown", onKey);
+      document.removeEventListener('mousedown', onDown);
+      document.removeEventListener('keydown', onKey);
     };
   }, [editingAgent, editingSkill, previewDoc, addingConnectorRoom]);
 
@@ -278,9 +281,9 @@ export function WorkflowBoard({
         ...room.agents,
         {
           name: `${room.key}-agent-${nextIdx}`,
-          provider: "claude",
+          provider: 'claude',
           auto_approve: false,
-          addressing: "room",
+          addressing: 'room',
         },
       ],
     });
@@ -309,19 +312,19 @@ export function WorkflowBoard({
   const saveSkillOverrides = (room: WorkflowRoomSpec, idx: number) => {
     if (!onUpdateRoom) return;
     try {
-      const parsed = JSON.parse(skillJsonDraft || "{}");
-      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-        setSkillJsonError("Rules must be a JSON object.");
+      const parsed = JSON.parse(skillJsonDraft || '{}');
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        setSkillJsonError('Rules must be a JSON object.');
         return;
       }
       const nextSkills = room.skills.map((s, i) =>
-        i === idx ? { ...s, overrides: parsed as Record<string, unknown> } : s,
+        i === idx ? { ...s, overrides: parsed as Record<string, unknown> } : s
       );
       onUpdateRoom(room.key, { ...room, skills: nextSkills });
       setEditingSkillJson(false);
       setSkillJsonError(null);
     } catch {
-      setSkillJsonError("Invalid JSON — please check syntax.");
+      setSkillJsonError('Invalid JSON — please check syntax.');
     }
   };
 
@@ -342,7 +345,7 @@ export function WorkflowBoard({
         skills: [...room.skills, { id: trimmed, overrides: {} }],
       });
     }
-    setNewSkillId("");
+    setNewSkillId('');
     setAddingSkillRoom(null);
   };
 
@@ -350,38 +353,36 @@ export function WorkflowBoard({
   const anyRoomExpanded = hasMultipleRooms && spec.rooms.some((r) => expandedKey === r.key);
 
   return (
-    <div ref={boardRef} style={{ display: "flex", flexDirection: "column", gap: 0 }}>
+    <div ref={boardRef} style={{ display: 'flex', flexDirection: 'column', gap: 0 }}>
       {hasMultipleRooms && (
         <div
           style={{
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "space-between",
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
             gap: 8,
-            padding: "0 2px 8px",
+            padding: '0 2px 8px',
             fontSize: 12,
             opacity: 0.72,
           }}
         >
           <span>
-            <strong>{spec.rooms.length} rooms</strong> ·{" "}
-            {anyRoomExpanded ? "Click header to collapse" : "Click any room to inspect or edit"}
+            <strong>{spec.rooms.length} rooms</strong> ·{' '}
+            {anyRoomExpanded ? 'Click header to collapse' : 'Click any room to inspect or edit'}
           </span>
           <button
             type="button"
-            onClick={() =>
-              setExpandedKey(anyRoomExpanded ? "" : (spec.rooms[0]?.key ?? ""))
-            }
-            style={{ ...addPillStyle, padding: "2px 9px", fontSize: 11.5 }}
+            onClick={() => setExpandedKey(anyRoomExpanded ? '' : (spec.rooms[0]?.key ?? ''))}
+            style={{ ...addPillStyle, padding: '2px 9px', fontSize: 11.5 }}
           >
-            {anyRoomExpanded ? "Collapse all" : "Expand first"}
+            {anyRoomExpanded ? 'Collapse all' : 'Expand first'}
           </button>
         </div>
       )}
       {spec.rooms.map((room, roomIndex) => {
         const isExpanded = spec.rooms.length === 1 || expandedKey === room.key;
         const outboundHandoff = spec.handoffs.find(
-          (h) => h.from_room === room.key && h.to_room === spec.rooms[roomIndex + 1]?.key,
+          (h) => h.from_room === room.key && h.to_room === spec.rooms[roomIndex + 1]?.key
         );
         const showWhenRow = room.triggers.length > 0;
         const showSkillsRow = room.skills.length > 0 || addingSkillRoom === room.key;
@@ -396,34 +397,35 @@ export function WorkflowBoard({
               aria-label={`Room ${room.name}`}
               style={{
                 borderRadius: 14,
-                border: isExpanded && hasMultipleRooms
-                  ? "1px solid var(--sw-primary, rgba(14,144,191,0.45))"
-                  : "1px solid var(--sw-border, rgba(27,24,23,0.1))",
-                background: "var(--sw-card, #ffffff)",
+                border:
+                  isExpanded && hasMultipleRooms
+                    ? '1px solid var(--sw-primary, rgba(14,144,191,0.45))'
+                    : '1px solid var(--sw-border, rgba(27,24,23,0.1))',
+                background: 'var(--sw-card, #ffffff)',
                 boxShadow: isExpanded
-                  ? "0 6px 20px rgba(27, 24, 23, 0.055)"
-                  : "0 2px 8px rgba(27, 24, 23, 0.025)",
-                overflow: "visible",
+                  ? '0 6px 20px rgba(27, 24, 23, 0.055)'
+                  : '0 2px 8px rgba(27, 24, 23, 0.025)',
+                overflow: 'visible',
               }}
             >
               {/* Room Card Header */}
               <div
                 onClick={() => {
                   if (spec.rooms.length > 1) {
-                    setExpandedKey(isExpanded ? "" : room.key);
+                    setExpandedKey(isExpanded ? '' : room.key);
                   }
                 }}
                 style={{
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "space-between",
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
                   gap: 12,
-                  padding: isExpanded ? "11px 15px" : "10px 14px",
-                  cursor: spec.rooms.length > 1 ? "pointer" : "default",
+                  padding: isExpanded ? '11px 15px' : '10px 14px',
+                  cursor: spec.rooms.length > 1 ? 'pointer' : 'default',
                 }}
               >
                 <div style={{ minWidth: 0, flex: 1 }}>
-                  <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                     {spec.rooms.length > 1 &&
                       (isExpanded ? (
                         <ChevronDown size={14} style={{ opacity: 0.6, flexShrink: 0 }} />
@@ -444,11 +446,11 @@ export function WorkflowBoard({
                           key={agent.name}
                           style={{
                             fontSize: 11,
-                            padding: "1px 7px",
+                            padding: '1px 7px',
                             borderRadius: 999,
-                            background: "var(--sw-muted, #f6f4f0)",
+                            background: 'var(--sw-muted, #f6f4f0)',
                             opacity: 0.85,
-                            whiteSpace: "nowrap",
+                            whiteSpace: 'nowrap',
                           }}
                         >
                           @{agent.name}
@@ -461,11 +463,11 @@ export function WorkflowBoard({
                       <span
                         style={{
                           fontSize: 11,
-                          padding: "1px 7px",
+                          padding: '1px 7px',
                           borderRadius: 999,
-                          background: "var(--sw-muted, #f6f4f0)",
+                          background: 'var(--sw-muted, #f6f4f0)',
                           opacity: 0.72,
-                          whiteSpace: "nowrap",
+                          whiteSpace: 'nowrap',
                         }}
                       >
                         {triggerLabel(firstTrigger)}
@@ -479,9 +481,9 @@ export function WorkflowBoard({
                         opacity: 0.68,
                         marginTop: 3,
                         paddingLeft: spec.rooms.length > 1 ? 20 : 0,
-                        overflow: "hidden",
-                        textOverflow: "ellipsis",
-                        whiteSpace: "nowrap",
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis',
+                        whiteSpace: 'nowrap',
                       }}
                     >
                       {room.role}
@@ -490,57 +492,57 @@ export function WorkflowBoard({
                 </div>
 
                 {/* Silent Connector Logo Orbs */}
-                <div style={{ display: "flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
                   {room.connectors.map((conn) => {
                     const roomAgentAction = getRoomAgentAction?.(room.key) ?? null;
                     return (
-                    <ConnectorLogoOrb
-                      key={conn.service}
-                      service={conn.service}
-                      tier={conn.tier}
-                      scope={conn.scope}
-                      status={statusByService.get(conn.service)}
-                      isSandbox={isSandbox}
-                      open={
-                        openConnector?.roomKey === room.key &&
-                        openConnector?.service === conn.service &&
-                        openConnector?.anchor === "orb"
-                      }
-                      onOpenChange={(nextOpen) => {
-                        setOpenConnector(
-                          nextOpen
-                            ? { roomKey: room.key, service: conn.service, anchor: "orb" }
-                            : null,
-                        );
-                      }}
-                      renderLogo={renderConnectorLogo}
-                      onChangeTier={
-                        onSetConnectorTier
-                          ? (tier) => onSetConnectorTier(room.key, conn.service, tier)
-                          : undefined
-                      }
-                      onChangeScope={
-                        onSetConnectorTier
-                          ? (nextScope) =>
-                              onSetConnectorTier(room.key, conn.service, conn.tier, nextScope)
-                          : undefined
-                      }
-                      onRemoveConnector={
-                        onRemoveConnector
-                          ? () => onRemoveConnector(room.key, conn.service)
-                          : undefined
-                      }
-                      onConnectService={onConnectService}
-                      onManageAgent={
-                        roomAgentAction
-                          ? roomAgentAction.onClick
-                          : onManageRoomAgents
-                            ? () => onManageRoomAgents(room.key)
+                      <ConnectorLogoOrb
+                        key={conn.service}
+                        service={conn.service}
+                        tier={conn.tier}
+                        scope={conn.scope}
+                        status={statusByService.get(conn.service)}
+                        isSandbox={isSandbox}
+                        open={
+                          openConnector?.roomKey === room.key &&
+                          openConnector?.service === conn.service &&
+                          openConnector?.anchor === 'orb'
+                        }
+                        onOpenChange={(nextOpen) => {
+                          setOpenConnector(
+                            nextOpen
+                              ? { roomKey: room.key, service: conn.service, anchor: 'orb' }
+                              : null
+                          );
+                        }}
+                        renderLogo={renderConnectorLogo}
+                        onChangeTier={
+                          onSetConnectorTier
+                            ? (tier) => onSetConnectorTier(room.key, conn.service, tier)
                             : undefined
-                      }
-                      manageAgentLabel={roomAgentAction?.label}
-                      loadResources={loadConnectorResources}
-                    />
+                        }
+                        onChangeScope={
+                          onSetConnectorTier
+                            ? (nextScope) =>
+                                onSetConnectorTier(room.key, conn.service, conn.tier, nextScope)
+                            : undefined
+                        }
+                        onRemoveConnector={
+                          onRemoveConnector
+                            ? () => onRemoveConnector(room.key, conn.service)
+                            : undefined
+                        }
+                        onConnectService={onConnectService}
+                        onManageAgent={
+                          roomAgentAction
+                            ? roomAgentAction.onClick
+                            : onManageRoomAgents
+                              ? () => onManageRoomAgents(room.key)
+                              : undefined
+                        }
+                        manageAgentLabel={roomAgentAction?.label}
+                        loadResources={loadConnectorResources}
+                      />
                     );
                   })}
                 </div>
@@ -550,8 +552,8 @@ export function WorkflowBoard({
               {isExpanded && (
                 <div
                   style={{
-                    borderTop: "1px solid var(--sw-border, rgba(27,24,23,0.08))",
-                    padding: "4px 16px 12px",
+                    borderTop: '1px solid var(--sw-border, rgba(27,24,23,0.08))',
+                    padding: '4px 16px 12px',
                   }}
                 >
                   {/* Row 1: Agents */}
@@ -562,12 +564,12 @@ export function WorkflowBoard({
                         const isPopOpen =
                           editingAgent?.roomKey === room.key && editingAgent.index === idx;
                         return (
-                          <div key={`${agent.name}-${idx}`} style={{ position: "relative" }}>
+                          <div key={`${agent.name}-${idx}`} style={{ position: 'relative' }}>
                             <button
                               type="button"
                               onClick={() =>
                                 setEditingAgent(
-                                  isPopOpen ? null : { roomKey: room.key, index: idx },
+                                  isPopOpen ? null : { roomKey: room.key, index: idx }
                                 )
                               }
                               style={pillStyle}
@@ -583,7 +585,9 @@ export function WorkflowBoard({
                                 <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 8 }}>
                                   Agent settings
                                 </div>
-                                <label style={{ display: "block", fontSize: 11.5, marginBottom: 6 }}>
+                                <label
+                                  style={{ display: 'block', fontSize: 11.5, marginBottom: 6 }}
+                                >
                                   Name
                                   <input
                                     type="text"
@@ -597,8 +601,8 @@ export function WorkflowBoard({
                                 <div style={{ fontSize: 11.5, marginBottom: 5 }}>Provider</div>
                                 <div
                                   style={{
-                                    display: "grid",
-                                    gridTemplateColumns: "repeat(2, minmax(0, 1fr))",
+                                    display: 'grid',
+                                    gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
                                     gap: 6,
                                     marginBottom: 10,
                                   }}
@@ -612,17 +616,17 @@ export function WorkflowBoard({
                                         onClick={() => updateAgent(room, idx, { provider: p })}
                                         style={{
                                           ...pillStyle,
-                                          justifyContent: "center",
-                                          whiteSpace: "nowrap",
-                                          padding: "5px 10px",
+                                          justifyContent: 'center',
+                                          whiteSpace: 'nowrap',
+                                          padding: '5px 10px',
                                           borderRadius: 9,
                                           fontWeight: active ? 600 : 400,
                                           borderColor: active
-                                            ? "var(--sw-primary, #0e90bf)"
+                                            ? 'var(--sw-primary, #0e90bf)'
                                             : undefined,
                                           background: active
-                                            ? "var(--sw-muted, #f6f4f0)"
-                                            : "transparent",
+                                            ? 'var(--sw-muted, #f6f4f0)'
+                                            : 'transparent',
                                         }}
                                       >
                                         {providerLabel(p)}
@@ -632,12 +636,12 @@ export function WorkflowBoard({
                                 </div>
                                 <label
                                   style={{
-                                    display: "flex",
-                                    alignItems: "center",
+                                    display: 'flex',
+                                    alignItems: 'center',
                                     gap: 6,
                                     fontSize: 11.5,
                                     marginBottom: 8,
-                                    cursor: "pointer",
+                                    cursor: 'pointer',
                                   }}
                                 >
                                   <input
@@ -651,13 +655,13 @@ export function WorkflowBoard({
                                   />
                                   Ask before running commands (Safe)
                                 </label>
-                                <div style={{ display: "flex", justifyContent: "space-between" }}>
+                                <div style={{ display: 'flex', justifyContent: 'space-between' }}>
                                   <button
                                     type="button"
                                     onClick={() => removeAgent(room, idx)}
                                     style={{
                                       ...quietActionStyle,
-                                      color: "var(--sw-destructive, #dc2626)",
+                                      color: 'var(--sw-destructive, #dc2626)',
                                     }}
                                   >
                                     Remove
@@ -676,11 +680,7 @@ export function WorkflowBoard({
                         );
                       })}
                       {onUpdateRoom && (
-                        <button
-                          type="button"
-                          onClick={() => addAgent(room)}
-                          style={addPillStyle}
-                        >
+                        <button type="button" onClick={() => addAgent(room)} style={addPillStyle}>
                           <Plus size={12} aria-hidden /> Agent
                         </button>
                       )}
@@ -695,7 +695,7 @@ export function WorkflowBoard({
                         {room.triggers.map((trigger, idx) => (
                           <span
                             key={`${trigger.kind}-${idx}`}
-                            style={{ ...pillStyle, cursor: "default" }}
+                            style={{ ...pillStyle, cursor: 'default' }}
                           >
                             {triggerLabel(trigger)}
                             {onUpdateRoom && (
@@ -705,15 +705,15 @@ export function WorkflowBoard({
                                 title="Remove trigger"
                                 onClick={() => removeTrigger(room, idx)}
                                 style={{
-                                  border: "none",
-                                  background: "transparent",
+                                  border: 'none',
+                                  background: 'transparent',
                                   padding: 0,
                                   marginLeft: 2,
-                                  display: "inline-flex",
-                                  alignItems: "center",
-                                  cursor: "pointer",
+                                  display: 'inline-flex',
+                                  alignItems: 'center',
+                                  cursor: 'pointer',
                                   opacity: 0.55,
-                                  color: "inherit",
+                                  color: 'inherit',
                                 }}
                               >
                                 <X size={11} aria-hidden />
@@ -727,290 +727,312 @@ export function WorkflowBoard({
 
                   {/* Row 3: Skills (shown when skills exist or adding one) */}
                   {showSkillsRow && (
-                  <div style={rowStyle}>
-                    <span style={rowLabelStyle}>Skills</span>
-                    <div style={rowValueStyle}>
-                      {room.skills.map((skill, idx) => {
-                        const isPopOpen =
-                          editingSkill?.roomKey === room.key && editingSkill.index === idx;
-                        const overrideEntries = Object.entries(skill.overrides ?? {});
-                        return (
-                          <div key={skill.id} style={{ position: "relative" }}>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setEditingSkillJson(false);
-                                setSkillJsonError(null);
-                                setEditingSkill(
-                                  isPopOpen ? null : { roomKey: room.key, index: idx },
-                                );
-                              }}
-                              style={pillStyle}
-                            >
-                              <span>{skill.id}</span>
-                              {overrideEntries.length > 0 && (
-                                <span
-                                  style={{
-                                    fontSize: 10.5,
-                                    opacity: 0.6,
-                                    padding: "0 4px",
-                                    borderRadius: 999,
-                                    background: "var(--sw-muted, #f6f4f0)",
-                                  }}
-                                >
-                                  {overrideEntries.length}
-                                </span>
-                              )}
-                            </button>
-                            {isPopOpen && (
-                              <div
-                                role="dialog"
-                                aria-label={`Skill ${skill.id}`}
-                                onClick={(e) => e.stopPropagation()}
-                                style={widePopoverStyle}
+                    <div style={rowStyle}>
+                      <span style={rowLabelStyle}>Skills</span>
+                      <div style={rowValueStyle}>
+                        {room.skills.map((skill, idx) => {
+                          const isPopOpen =
+                            editingSkill?.roomKey === room.key && editingSkill.index === idx;
+                          const overrideEntries = Object.entries(skill.overrides ?? {});
+                          return (
+                            <div key={skill.id} style={{ position: 'relative' }}>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setEditingSkillJson(false);
+                                  setSkillJsonError(null);
+                                  setEditingSkill(
+                                    isPopOpen ? null : { roomKey: room.key, index: idx }
+                                  );
+                                }}
+                                style={pillStyle}
                               >
+                                <span>{skill.id}</span>
+                                {overrideEntries.length > 0 && (
+                                  <span
+                                    style={{
+                                      fontSize: 10.5,
+                                      opacity: 0.6,
+                                      padding: '0 4px',
+                                      borderRadius: 999,
+                                      background: 'var(--sw-muted, #f6f4f0)',
+                                    }}
+                                  >
+                                    {overrideEntries.length}
+                                  </span>
+                                )}
+                              </button>
+                              {isPopOpen && (
                                 <div
-                                  style={{
-                                    display: "flex",
-                                    alignItems: "center",
-                                    justifyContent: "space-between",
-                                    gap: 8,
-                                    paddingBottom: 8,
-                                    marginBottom: 8,
-                                    borderBottom: "1px solid var(--sw-border, rgba(27,24,23,0.08))",
-                                  }}
+                                  role="dialog"
+                                  aria-label={`Skill ${skill.id}`}
+                                  onClick={(e) => e.stopPropagation()}
+                                  style={widePopoverStyle}
                                 >
-                                  <div style={{ display: "flex", alignItems: "center", gap: 6, minWidth: 0 }}>
-                                    <span
-                                      style={{
-                                        fontSize: 13,
-                                        fontWeight: 600,
-                                        overflow: "hidden",
-                                        textOverflow: "ellipsis",
-                                        whiteSpace: "nowrap",
-                                      }}
-                                    >
-                                      {skill.id}
-                                    </span>
-                                    {overrideEntries.length > 0 && (
-                                      <span
-                                        style={{
-                                          fontSize: 10.5,
-                                          opacity: 0.65,
-                                          padding: "1px 6px",
-                                          borderRadius: 999,
-                                          background: "var(--sw-muted, #f6f4f0)",
-                                          flexShrink: 0,
-                                        }}
-                                      >
-                                        {overrideEntries.length}{" "}
-                                        {overrideEntries.length === 1 ? "rule" : "rules"}
-                                      </span>
-                                    )}
-                                  </div>
-                                  {onUpdateRoom && (
-                                    <button
-                                      type="button"
-                                      onClick={() => {
-                                        if (editingSkillJson) {
-                                          setEditingSkillJson(false);
-                                          setSkillJsonError(null);
-                                        } else {
-                                          setSkillJsonDraft(
-                                            JSON.stringify(skill.overrides ?? {}, null, 2),
-                                          );
-                                          setSkillJsonError(null);
-                                          setEditingSkillJson(true);
-                                        }
-                                      }}
-                                      style={{ ...quietActionStyle, fontSize: 11.5, opacity: 0.72 }}
-                                    >
-                                      {editingSkillJson ? "View rules" : "Edit JSON"}
-                                    </button>
-                                  )}
-                                </div>
-
-                                {editingSkillJson ? (
-                                  <div>
-                                    <textarea
-                                      aria-label={`JSON rules for ${skill.id}`}
-                                      rows={8}
-                                      value={skillJsonDraft}
-                                      onChange={(e) => setSkillJsonDraft(e.target.value)}
-                                      style={{
-                                        ...inputStyle,
-                                        marginTop: 0,
-                                        fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
-                                        fontSize: 11.5,
-                                        lineHeight: 1.45,
-                                        resize: "vertical",
-                                      }}
-                                    />
-                                    {skillJsonError && (
-                                      <div
-                                        style={{
-                                          marginTop: 4,
-                                          fontSize: 11,
-                                          color: "var(--sw-destructive, #dc2626)",
-                                        }}
-                                      >
-                                        {skillJsonError}
-                                      </div>
-                                    )}
-                                  </div>
-                                ) : overrideEntries.length === 0 ? (
-                                  <div style={{ fontSize: 12, opacity: 0.68, padding: "4px 0 6px" }}>
-                                    Using default skill rules.
-                                  </div>
-                                ) : (
                                   <div
                                     style={{
-                                      maxHeight: 260,
-                                      overflowY: "auto",
-                                      overscrollBehavior: "contain",
-                                      scrollbarGutter: "stable",
-                                      display: "flex",
-                                      flexDirection: "column",
+                                      display: 'flex',
+                                      alignItems: 'center',
+                                      justifyContent: 'space-between',
                                       gap: 8,
-                                      paddingRight: 12,
+                                      paddingBottom: 8,
+                                      marginBottom: 8,
+                                      borderBottom:
+                                        '1px solid var(--sw-border, rgba(27,24,23,0.08))',
                                     }}
                                   >
-                                    {overrideEntries.map(([key, val]) => {
-                                      const isBlock =
-                                        Array.isArray(val) ||
-                                        (val !== null && typeof val === "object");
-                                      return (
-                                        <div
-                                          key={key}
+                                    <div
+                                      style={{
+                                        display: 'flex',
+                                        alignItems: 'center',
+                                        gap: 6,
+                                        minWidth: 0,
+                                      }}
+                                    >
+                                      <span
+                                        style={{
+                                          fontSize: 13,
+                                          fontWeight: 600,
+                                          overflow: 'hidden',
+                                          textOverflow: 'ellipsis',
+                                          whiteSpace: 'nowrap',
+                                        }}
+                                      >
+                                        {skill.id}
+                                      </span>
+                                      {overrideEntries.length > 0 && (
+                                        <span
                                           style={{
-                                            display: "flex",
-                                            flexDirection: isBlock ? "column" : "row",
-                                            alignItems: isBlock ? "stretch" : "center",
-                                            justifyContent: "space-between",
-                                            gap: isBlock ? 2 : 12,
-                                            paddingBottom: 6,
+                                            fontSize: 10.5,
+                                            opacity: 0.65,
+                                            padding: '1px 6px',
+                                            borderRadius: 999,
+                                            background: 'var(--sw-muted, #f6f4f0)',
                                             flexShrink: 0,
-                                            borderBottom:
-                                              "1px solid var(--sw-border, rgba(27,24,23,0.06))",
                                           }}
                                         >
-                                          <span
-                                            style={{
-                                              fontSize: 11.5,
-                                              fontWeight: 500,
-                                              opacity: 0.68,
-                                              flexShrink: 0,
-                                            }}
-                                          >
-                                            {humanizeRuleKey(key)}
-                                          </span>
-                                          <div style={{ minWidth: 0 }}>
-                                            {renderSkillOverrideValue(val)}
-                                          </div>
-                                        </div>
-                                      );
-                                    })}
-                                  </div>
-                                )}
-
-                                <div
-                                  style={{
-                                    display: "flex",
-                                    justifyContent: "space-between",
-                                    alignItems: "center",
-                                    marginTop: 10,
-                                    paddingTop: 8,
-                                    borderTop: "1px solid var(--sw-border, rgba(27,24,23,0.08))",
-                                  }}
-                                >
-                                  <button
-                                    type="button"
-                                    onClick={() => removeSkill(room, idx)}
-                                    style={{
-                                      ...quietActionStyle,
-                                      color: "var(--sw-destructive, #dc2626)",
-                                    }}
-                                  >
-                                    Remove
-                                  </button>
-                                  <div style={{ display: "inline-flex", gap: 6 }}>
-                                    {editingSkillJson && onUpdateRoom && (
+                                          {overrideEntries.length}{' '}
+                                          {overrideEntries.length === 1 ? 'rule' : 'rules'}
+                                        </span>
+                                      )}
+                                    </div>
+                                    {onUpdateRoom && (
                                       <button
                                         type="button"
-                                        onClick={() => saveSkillOverrides(room, idx)}
-                                        style={{ ...quietActionStyle, fontWeight: 600 }}
+                                        onClick={() => {
+                                          if (editingSkillJson) {
+                                            setEditingSkillJson(false);
+                                            setSkillJsonError(null);
+                                          } else {
+                                            setSkillJsonDraft(
+                                              JSON.stringify(skill.overrides ?? {}, null, 2)
+                                            );
+                                            setSkillJsonError(null);
+                                            setEditingSkillJson(true);
+                                          }
+                                        }}
+                                        style={{
+                                          ...quietActionStyle,
+                                          fontSize: 11.5,
+                                          opacity: 0.72,
+                                        }}
                                       >
-                                        Save rules
+                                        {editingSkillJson ? 'View rules' : 'Edit JSON'}
                                       </button>
                                     )}
+                                  </div>
+
+                                  {editingSkillJson ? (
+                                    <div>
+                                      <textarea
+                                        aria-label={`JSON rules for ${skill.id}`}
+                                        rows={8}
+                                        value={skillJsonDraft}
+                                        onChange={(e) => setSkillJsonDraft(e.target.value)}
+                                        style={{
+                                          ...inputStyle,
+                                          marginTop: 0,
+                                          fontFamily:
+                                            'ui-monospace, SFMono-Regular, Menlo, monospace',
+                                          fontSize: 11.5,
+                                          lineHeight: 1.45,
+                                          resize: 'vertical',
+                                        }}
+                                      />
+                                      {skillJsonError && (
+                                        <div
+                                          style={{
+                                            marginTop: 4,
+                                            fontSize: 11,
+                                            color: 'var(--sw-destructive, #dc2626)',
+                                          }}
+                                        >
+                                          {skillJsonError}
+                                        </div>
+                                      )}
+                                    </div>
+                                  ) : overrideEntries.length === 0 ? (
+                                    <div
+                                      style={{ fontSize: 12, opacity: 0.68, padding: '4px 0 6px' }}
+                                    >
+                                      Using default skill rules.
+                                    </div>
+                                  ) : (
+                                    <div
+                                      style={{
+                                        maxHeight: 260,
+                                        overflowY: 'auto',
+                                        overscrollBehavior: 'contain',
+                                        scrollbarGutter: 'stable',
+                                        display: 'flex',
+                                        flexDirection: 'column',
+                                        gap: 8,
+                                        paddingRight: 12,
+                                      }}
+                                    >
+                                      {overrideEntries.map(([key, val]) => {
+                                        const isBlock =
+                                          Array.isArray(val) ||
+                                          (val !== null && typeof val === 'object');
+                                        return (
+                                          <div
+                                            key={key}
+                                            style={{
+                                              display: 'flex',
+                                              flexDirection: isBlock ? 'column' : 'row',
+                                              alignItems: isBlock ? 'stretch' : 'center',
+                                              justifyContent: 'space-between',
+                                              gap: isBlock ? 2 : 12,
+                                              paddingBottom: 6,
+                                              flexShrink: 0,
+                                              borderBottom:
+                                                '1px solid var(--sw-border, rgba(27,24,23,0.06))',
+                                            }}
+                                          >
+                                            <span
+                                              style={{
+                                                fontSize: 11.5,
+                                                fontWeight: 500,
+                                                opacity: 0.68,
+                                                flexShrink: 0,
+                                              }}
+                                            >
+                                              {humanizeRuleKey(key)}
+                                            </span>
+                                            <div style={{ minWidth: 0 }}>
+                                              {renderSkillOverrideValue(val)}
+                                            </div>
+                                          </div>
+                                        );
+                                      })}
+                                    </div>
+                                  )}
+
+                                  <div
+                                    style={{
+                                      display: 'flex',
+                                      justifyContent: 'space-between',
+                                      alignItems: 'center',
+                                      marginTop: 10,
+                                      paddingTop: 8,
+                                      borderTop: '1px solid var(--sw-border, rgba(27,24,23,0.08))',
+                                    }}
+                                  >
                                     <button
                                       type="button"
-                                      onClick={() => {
-                                        setEditingSkill(null);
-                                        setEditingSkillJson(false);
-                                        setSkillJsonError(null);
+                                      onClick={() => removeSkill(room, idx)}
+                                      style={{
+                                        ...quietActionStyle,
+                                        color: 'var(--sw-destructive, #dc2626)',
                                       }}
-                                      style={quietActionStyle}
                                     >
-                                      Close
+                                      Remove
                                     </button>
+                                    <div style={{ display: 'inline-flex', gap: 6 }}>
+                                      {editingSkillJson && onUpdateRoom && (
+                                        <button
+                                          type="button"
+                                          onClick={() => saveSkillOverrides(room, idx)}
+                                          style={{ ...quietActionStyle, fontWeight: 600 }}
+                                        >
+                                          Save rules
+                                        </button>
+                                      )}
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setEditingSkill(null);
+                                          setEditingSkillJson(false);
+                                          setSkillJsonError(null);
+                                        }}
+                                        style={quietActionStyle}
+                                      >
+                                        Close
+                                      </button>
+                                    </div>
                                   </div>
                                 </div>
-                              </div>
-                            )}
+                              )}
+                            </div>
+                          );
+                        })}
+                        {addingSkillRoom === room.key ? (
+                          <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                            <input
+                              type="text"
+                              placeholder="skill-id"
+                              value={newSkillId}
+                              onChange={(e) => setNewSkillId(e.target.value)}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter') commitNewSkill(room);
+                                if (e.key === 'Escape') setAddingSkillRoom(null);
+                              }}
+                              style={{ ...inputStyle, width: 130, marginTop: 0 }}
+                            />
+                            <button
+                              type="button"
+                              onClick={() => commitNewSkill(room)}
+                              style={quietActionStyle}
+                            >
+                              Add
+                            </button>
+                            <button
+                              type="button"
+                              aria-label="Cancel adding skill"
+                              onClick={() => setAddingSkillRoom(null)}
+                              style={quietActionStyle}
+                            >
+                              <X size={12} />
+                            </button>
                           </div>
-                        );
-                      })}
-                      {addingSkillRoom === room.key ? (
-                        <div style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
-                          <input
-                            type="text"
-                            placeholder="skill-id"
-                            value={newSkillId}
-                            onChange={(e) => setNewSkillId(e.target.value)}
-                            onKeyDown={(e) => {
-                              if (e.key === "Enter") commitNewSkill(room);
-                              if (e.key === "Escape") setAddingSkillRoom(null);
-                            }}
-                            style={{ ...inputStyle, width: 130, marginTop: 0 }}
-                          />
-                          <button
-                            type="button"
-                            onClick={() => commitNewSkill(room)}
-                            style={quietActionStyle}
-                          >
-                            Add
-                          </button>
-                          <button
-                            type="button"
-                            aria-label="Cancel adding skill"
-                            onClick={() => setAddingSkillRoom(null)}
-                            style={quietActionStyle}
-                          >
-                            <X size={12} />
-                          </button>
-                        </div>
-                      ) : (
-                        onUpdateRoom && (
-                          <button
-                            type="button"
-                            onClick={() => setAddingSkillRoom(room.key)}
-                            style={addPillStyle}
-                          >
-                            <Plus size={12} aria-hidden /> Skill
-                          </button>
-                        )
-                      )}
+                        ) : (
+                          onUpdateRoom && (
+                            <button
+                              type="button"
+                              onClick={() => setAddingSkillRoom(room.key)}
+                              style={addPillStyle}
+                            >
+                              <Plus size={12} aria-hidden /> Skill
+                            </button>
+                          )
+                        )}
+                      </div>
                     </div>
-                  </div>
                   )}
 
                   {/* Row 4: Behavior */}
                   <div style={rowStyle}>
                     <span style={rowLabelStyle}>Behavior</span>
-                    <div style={{ ...rowValueStyle, justifyContent: "space-between", flex: 1 }}>
+                    <div style={{ ...rowValueStyle, justifyContent: 'space-between', flex: 1 }}>
                       {editingBehaviorRoom === room.key && onUpdateRoom ? (
-                        <div style={{ display: "flex", flexDirection: "column", gap: 6, width: "100%" }}>
+                        <div
+                          style={{
+                            display: 'flex',
+                            flexDirection: 'column',
+                            gap: 6,
+                            width: '100%',
+                          }}
+                        >
                           <textarea
                             aria-label={`Instructions for ${room.name}`}
                             rows={3}
@@ -1019,12 +1041,12 @@ export function WorkflowBoard({
                             style={{
                               ...inputStyle,
                               marginTop: 0,
-                              resize: "vertical",
-                              fontFamily: "inherit",
+                              resize: 'vertical',
+                              fontFamily: 'inherit',
                               lineHeight: 1.45,
                             }}
                           />
-                          <div style={{ display: "flex", justifyContent: "flex-end", gap: 6 }}>
+                          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 6 }}>
                             <button
                               type="button"
                               onClick={() => setEditingBehaviorRoom(null)}
@@ -1048,25 +1070,32 @@ export function WorkflowBoard({
                           </div>
                         </div>
                       ) : (
-                        <div style={{ display: "flex", flexDirection: "column", gap: 6, width: "100%" }}>
+                        <div
+                          style={{
+                            display: 'flex',
+                            flexDirection: 'column',
+                            gap: 6,
+                            width: '100%',
+                          }}
+                        >
                           <div
                             style={{
                               fontSize: 12.5,
                               lineHeight: 1.5,
-                              overflowWrap: "anywhere",
-                              wordBreak: "break-word",
+                              overflowWrap: 'anywhere',
+                              wordBreak: 'break-word',
                             }}
                           >
-                            {room.role || "No instructions set yet."}
+                            {room.role || 'No instructions set yet.'}
                           </div>
                           {onUpdateRoom && (
                             <div
                               style={{
-                                display: "flex",
-                                alignItems: "center",
-                                justifyContent: "space-between",
+                                display: 'flex',
+                                alignItems: 'center',
+                                justifyContent: 'space-between',
                                 gap: 10,
-                                flexWrap: "wrap",
+                                flexWrap: 'wrap',
                               }}
                             >
                               <button
@@ -1074,20 +1103,20 @@ export function WorkflowBoard({
                                 aria-label={`Edit behavior for ${room.name}`}
                                 title="Edit room instructions"
                                 onClick={() => {
-                                  setBehaviorDraft(room.role ?? "");
+                                  setBehaviorDraft(room.role ?? '');
                                   setEditingBehaviorRoom(room.key);
                                 }}
                                 style={{
-                                  border: "none",
-                                  background: "transparent",
-                                  cursor: "pointer",
+                                  border: 'none',
+                                  background: 'transparent',
+                                  cursor: 'pointer',
                                   opacity: 0.62,
                                   padding: 0,
-                                  color: "inherit",
+                                  color: 'inherit',
                                   fontSize: 11.5,
                                   fontWeight: 500,
-                                  display: "inline-flex",
-                                  alignItems: "center",
+                                  display: 'inline-flex',
+                                  alignItems: 'center',
                                   gap: 4,
                                 }}
                               >
@@ -1095,12 +1124,12 @@ export function WorkflowBoard({
                               </button>
                               <label
                                 style={{
-                                  display: "inline-flex",
-                                  alignItems: "center",
+                                  display: 'inline-flex',
+                                  alignItems: 'center',
                                   gap: 5,
                                   fontSize: 11.5,
                                   opacity: 0.78,
-                                  cursor: "pointer",
+                                  cursor: 'pointer',
                                 }}
                               >
                                 <input
@@ -1124,169 +1153,181 @@ export function WorkflowBoard({
 
                   {/* Row 5: Access (shown when connectors exist or adding one) */}
                   {showAccessRow && (
-                  <div style={rowStyle}>
-                    <span style={rowLabelStyle}>Access</span>
-                    <div style={rowValueStyle}>
-                      {room.connectors.length === 0 && !onSetConnectorTier ? (
-                        <span style={{ fontSize: 12.5, opacity: 0.6 }}>No connectors attached</span>
-                      ) : (
-                        <>
-                          {room.connectors.map((conn) => {
-                            const st = statusByService.get(conn.service);
-                            const roomAgentAction = getRoomAgentAction?.(room.key) ?? null;
-                            const pillText = `${conn.service}: ${conn.tier}${
-                              conn.scope ? ` · ${conn.scope}` : ""
-                            }${st?.dry_run && conn.tier !== "off" ? " · Sample data" : ""}`;
-                            return (
-                              <ConnectorLogoOrb
-                                key={conn.service}
-                                trigger="pill"
-                                align="left"
-                                pillLabel={pillText}
-                                service={conn.service}
-                                tier={conn.tier}
-                                scope={conn.scope}
-                                status={st}
-                                isSandbox={isSandbox}
-                                open={
-                                  openConnector?.roomKey === room.key &&
-                                  openConnector?.service === conn.service &&
-                                  openConnector?.anchor === "pill"
-                                }
-                                onOpenChange={(nextOpen) => {
-                                  setOpenConnector(
-                                    nextOpen
-                                      ? { roomKey: room.key, service: conn.service, anchor: "pill" }
-                                      : null,
-                                  );
-                                }}
-                                renderLogo={renderConnectorLogo}
-                                onChangeTier={
-                                  onSetConnectorTier
-                                    ? (tier) => onSetConnectorTier(room.key, conn.service, tier)
-                                    : undefined
-                                }
-                                onChangeScope={
-                                  onSetConnectorTier
-                                    ? (nextScope) =>
-                                        onSetConnectorTier(
-                                          room.key,
-                                          conn.service,
-                                          conn.tier,
-                                          nextScope,
-                                        )
-                                    : undefined
-                                }
-                                onRemoveConnector={
-                                  onRemoveConnector
-                                    ? () => onRemoveConnector(room.key, conn.service)
-                                    : undefined
-                                }
-                                onConnectService={onConnectService}
-                                onManageAgent={
-                                  roomAgentAction
-                                    ? roomAgentAction.onClick
-                                    : onManageRoomAgents
-                                      ? () => onManageRoomAgents(room.key)
-                                      : undefined
-                                }
-                                manageAgentLabel={roomAgentAction?.label}
-                                loadResources={loadConnectorResources}
-                              />
-                            );
-                          })}
-                          {onSetConnectorTier && (
-                            <div style={{ position: "relative" }}>
-                              <button
-                                type="button"
-                                onMouseDown={(e) => e.stopPropagation()}
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  setAddingConnectorRoom((prev) =>
-                                    prev === room.key ? null : room.key,
-                                  );
-                                }}
-                                style={addPillStyle}
-                              >
-                                <Plus size={11} aria-hidden /> Connector
-                              </button>
-                              {addingConnectorRoom === room.key && (
-                                <div
-                                  role="dialog"
-                                  aria-label="Add connector to room"
-                                  onMouseDown={(e) => e.stopPropagation()}
-                                  onClick={(e) => e.stopPropagation()}
-                                  style={{
-                                    position: "absolute",
-                                    top: 32,
-                                    left: 0,
-                                    zIndex: 45,
-                                    minWidth: 190,
-                                    padding: 6,
-                                    borderRadius: 12,
-                                    border: "1px solid var(--sw-border, rgba(27,24,23,0.14))",
-                                    background: "var(--sw-popover, #ffffff)",
-                                    color: "var(--sw-popover-foreground, #1b1817)",
-                                    boxShadow: "0 14px 36px rgba(27, 24, 23, 0.16)",
-                                    display: "flex",
-                                    flexDirection: "column",
-                                    gap: 2,
-                                  }}
-                                >
-                                  {connectorChoices
-                                    .filter(
-                                      (opt) =>
-                                        !room.connectors.some((c) => c.service === opt.service),
-                                    )
-                                    .map((opt) => (
-                                      <button
-                                        key={opt.service}
-                                        type="button"
-                                        onClick={() => {
-                                          setAddingConnectorRoom(null);
-                                          onSetConnectorTier(room.key, opt.service, "read");
-                                          setOpenConnector({
+                    <div style={rowStyle}>
+                      <span style={rowLabelStyle}>Access</span>
+                      <div style={rowValueStyle}>
+                        {room.connectors.length === 0 && !onSetConnectorTier ? (
+                          <span style={{ fontSize: 12.5, opacity: 0.6 }}>
+                            No connectors attached
+                          </span>
+                        ) : (
+                          <>
+                            {room.connectors.map((conn) => {
+                              const st = statusByService.get(conn.service);
+                              const roomAgentAction = getRoomAgentAction?.(room.key) ?? null;
+                              const pillText = `${conn.service}: ${conn.tier}${
+                                conn.scope ? ` · ${conn.scope}` : ''
+                              }${st?.dry_run && conn.tier !== 'off' ? ' · Sample data' : ''}`;
+                              return (
+                                <ConnectorLogoOrb
+                                  key={conn.service}
+                                  trigger="pill"
+                                  align="left"
+                                  pillLabel={pillText}
+                                  service={conn.service}
+                                  tier={conn.tier}
+                                  scope={conn.scope}
+                                  status={st}
+                                  isSandbox={isSandbox}
+                                  open={
+                                    openConnector?.roomKey === room.key &&
+                                    openConnector?.service === conn.service &&
+                                    openConnector?.anchor === 'pill'
+                                  }
+                                  onOpenChange={(nextOpen) => {
+                                    setOpenConnector(
+                                      nextOpen
+                                        ? {
                                             roomKey: room.key,
-                                            service: opt.service,
-                                            anchor: "pill",
-                                          });
-                                        }}
+                                            service: conn.service,
+                                            anchor: 'pill',
+                                          }
+                                        : null
+                                    );
+                                  }}
+                                  renderLogo={renderConnectorLogo}
+                                  onChangeTier={
+                                    onSetConnectorTier
+                                      ? (tier) => onSetConnectorTier(room.key, conn.service, tier)
+                                      : undefined
+                                  }
+                                  onChangeScope={
+                                    onSetConnectorTier
+                                      ? (nextScope) =>
+                                          onSetConnectorTier(
+                                            room.key,
+                                            conn.service,
+                                            conn.tier,
+                                            nextScope
+                                          )
+                                      : undefined
+                                  }
+                                  onRemoveConnector={
+                                    onRemoveConnector
+                                      ? () => onRemoveConnector(room.key, conn.service)
+                                      : undefined
+                                  }
+                                  onConnectService={onConnectService}
+                                  onManageAgent={
+                                    roomAgentAction
+                                      ? roomAgentAction.onClick
+                                      : onManageRoomAgents
+                                        ? () => onManageRoomAgents(room.key)
+                                        : undefined
+                                  }
+                                  manageAgentLabel={roomAgentAction?.label}
+                                  loadResources={loadConnectorResources}
+                                />
+                              );
+                            })}
+                            {onSetConnectorTier && (
+                              <div style={{ position: 'relative' }}>
+                                <button
+                                  type="button"
+                                  onMouseDown={(e) => e.stopPropagation()}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setAddingConnectorRoom((prev) =>
+                                      prev === room.key ? null : room.key
+                                    );
+                                  }}
+                                  style={addPillStyle}
+                                >
+                                  <Plus size={11} aria-hidden /> Connector
+                                </button>
+                                {addingConnectorRoom === room.key && (
+                                  <div
+                                    role="dialog"
+                                    aria-label="Add connector to room"
+                                    onMouseDown={(e) => e.stopPropagation()}
+                                    onClick={(e) => e.stopPropagation()}
+                                    style={{
+                                      position: 'absolute',
+                                      top: 32,
+                                      left: 0,
+                                      zIndex: 45,
+                                      minWidth: 190,
+                                      padding: 6,
+                                      borderRadius: 12,
+                                      border: '1px solid var(--sw-border, rgba(27,24,23,0.14))',
+                                      background: 'var(--sw-popover, #ffffff)',
+                                      color: 'var(--sw-popover-foreground, #1b1817)',
+                                      boxShadow: '0 14px 36px rgba(27, 24, 23, 0.16)',
+                                      display: 'flex',
+                                      flexDirection: 'column',
+                                      gap: 2,
+                                    }}
+                                  >
+                                    {connectorChoices
+                                      .filter(
+                                        (opt) =>
+                                          !room.connectors.some((c) => c.service === opt.service)
+                                      )
+                                      .map((opt) => (
+                                        <button
+                                          key={opt.service}
+                                          type="button"
+                                          onClick={() => {
+                                            setAddingConnectorRoom(null);
+                                            onSetConnectorTier(room.key, opt.service, 'read');
+                                            setOpenConnector({
+                                              roomKey: room.key,
+                                              service: opt.service,
+                                              anchor: 'pill',
+                                            });
+                                          }}
+                                          style={{
+                                            display: 'flex',
+                                            alignItems: 'center',
+                                            gap: 8,
+                                            width: '100%',
+                                            padding: '6px 8px',
+                                            border: 'none',
+                                            borderRadius: 8,
+                                            background: 'transparent',
+                                            color: 'inherit',
+                                            fontSize: 12.5,
+                                            textAlign: 'left',
+                                            cursor: 'pointer',
+                                          }}
+                                        >
+                                          {renderConnectorLogo
+                                            ? renderConnectorLogo(opt.service, 16)
+                                            : null}
+                                          <span>{opt.label ?? opt.service}</span>
+                                        </button>
+                                      ))}
+                                    {connectorChoices.every((opt) =>
+                                      room.connectors.some((c) => c.service === opt.service)
+                                    ) && (
+                                      <div
                                         style={{
-                                          display: "flex",
-                                          alignItems: "center",
-                                          gap: 8,
-                                          width: "100%",
-                                          padding: "6px 8px",
-                                          border: "none",
-                                          borderRadius: 8,
-                                          background: "transparent",
-                                          color: "inherit",
-                                          fontSize: 12.5,
-                                          textAlign: "left",
-                                          cursor: "pointer",
+                                          padding: '6px 8px',
+                                          fontSize: 11.5,
+                                          opacity: 0.65,
                                         }}
                                       >
-                                        {renderConnectorLogo
-                                          ? renderConnectorLogo(opt.service, 16)
-                                          : null}
-                                        <span>{opt.label ?? opt.service}</span>
-                                      </button>
-                                    ))}
-                                  {connectorChoices.every((opt) =>
-                                    room.connectors.some((c) => c.service === opt.service),
-                                  ) && (
-                                    <div style={{ padding: "6px 8px", fontSize: 11.5, opacity: 0.65 }}>
-                                      All listed connectors attached.
-                                    </div>
-                                  )}
-                                </div>
-                              )}
-                            </div>
-                          )}
-                        </>
-                      )}
+                                        All listed connectors attached.
+                                      </div>
+                                    )}
+                                  </div>
+                                )}
+                              </div>
+                            )}
+                          </>
+                        )}
+                      </div>
                     </div>
-                  </div>
                   )}
 
                   {/* Optional Row 6: Docs (shown only when present) */}
@@ -1298,12 +1339,12 @@ export function WorkflowBoard({
                           const isDocOpen =
                             previewDoc?.roomKey === room.key && previewDoc.index === idx;
                           return (
-                            <div key={doc.name} style={{ position: "relative" }}>
+                            <div key={doc.name} style={{ position: 'relative' }}>
                               <button
                                 type="button"
                                 onClick={() =>
                                   setPreviewDoc(
-                                    isDocOpen ? null : { roomKey: room.key, index: idx },
+                                    isDocOpen ? null : { roomKey: room.key, index: idx }
                                   )
                                 }
                                 style={pillStyle}
@@ -1326,19 +1367,19 @@ export function WorkflowBoard({
                                       margin: 0,
                                       padding: 10,
                                       borderRadius: 8,
-                                      background: "var(--sw-muted, #f6f4f0)",
+                                      background: 'var(--sw-muted, #f6f4f0)',
                                       fontSize: 11.5,
                                       lineHeight: 1.45,
-                                      whiteSpace: "pre-wrap",
-                                      overflowWrap: "anywhere",
-                                      wordBreak: "break-word",
+                                      whiteSpace: 'pre-wrap',
+                                      overflowWrap: 'anywhere',
+                                      wordBreak: 'break-word',
                                       maxHeight: 240,
-                                      overflow: "auto",
+                                      overflow: 'auto',
                                     }}
                                   >
-                                    {doc.template || doc.description || "Empty document template."}
+                                    {doc.template || doc.description || 'Empty document template.'}
                                   </pre>
-                                  <div style={{ marginTop: 8, textAlign: "right" }}>
+                                  <div style={{ marginTop: 8, textAlign: 'right' }}>
                                     <button
                                       type="button"
                                       onClick={() => setPreviewDoc(null)}
@@ -1361,15 +1402,17 @@ export function WorkflowBoard({
                     (onRemoveRoom && spec.rooms.length > 1)) && (
                     <div
                       style={{
-                        display: "flex",
-                        alignItems: "center",
-                        justifyContent: "space-between",
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
                         gap: 8,
-                        flexWrap: "wrap",
+                        flexWrap: 'wrap',
                         paddingTop: 8,
                       }}
                     >
-                      <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                      <div
+                        style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}
+                      >
                         {!showSkillsRow && onUpdateRoom && (
                           <button
                             type="button"
@@ -1399,9 +1442,9 @@ export function WorkflowBoard({
                           onClick={() => onRemoveRoom(room.key)}
                           style={{
                             ...quietActionStyle,
-                            color: "var(--sw-destructive, #dc2626)",
-                            display: "inline-flex",
-                            alignItems: "center",
+                            color: 'var(--sw-destructive, #dc2626)',
+                            display: 'inline-flex',
+                            alignItems: 'center',
                             gap: 4,
                             fontSize: 11.5,
                           }}
@@ -1418,7 +1461,9 @@ export function WorkflowBoard({
             {outboundHandoff && (
               <HandoffPill
                 handoff={outboundHandoff}
-                active={activeHandoffKey === `${outboundHandoff.from_room}->${outboundHandoff.to_room}`}
+                active={
+                  activeHandoffKey === `${outboundHandoff.from_room}->${outboundHandoff.to_room}`
+                }
                 onRemove={
                   onRemoveHandoff
                     ? () => onRemoveHandoff(outboundHandoff.from_room, outboundHandoff.to_room)
@@ -1431,7 +1476,7 @@ export function WorkflowBoard({
       })}
 
       {onAddRoom && (
-        <div style={{ marginTop: 12, display: "flex", justifyContent: "center" }}>
+        <div style={{ marginTop: 12, display: 'flex', justifyContent: 'center' }}>
           <button type="button" onClick={onAddRoom} style={addPillStyle}>
             <Plus size={13} aria-hidden /> Add room
           </button>
@@ -1442,11 +1487,11 @@ export function WorkflowBoard({
 }
 
 const rowStyle: React.CSSProperties = {
-  display: "flex",
-  alignItems: "flex-start",
+  display: 'flex',
+  alignItems: 'flex-start',
   gap: 12,
-  padding: "9px 0",
-  borderBottom: "1px solid var(--sw-border, rgba(27,24,23,0.06))",
+  padding: '9px 0',
+  borderBottom: '1px solid var(--sw-border, rgba(27,24,23,0.06))',
 };
 
 const rowLabelStyle: React.CSSProperties = {
@@ -1459,78 +1504,78 @@ const rowLabelStyle: React.CSSProperties = {
 };
 
 const rowValueStyle: React.CSSProperties = {
-  display: "flex",
-  flexWrap: "wrap",
-  alignItems: "center",
+  display: 'flex',
+  flexWrap: 'wrap',
+  alignItems: 'center',
   gap: 6,
   minWidth: 0,
 };
 
 const pillStyle: React.CSSProperties = {
-  display: "inline-flex",
-  alignItems: "center",
+  display: 'inline-flex',
+  alignItems: 'center',
   gap: 5,
-  padding: "4px 10px",
+  padding: '4px 10px',
   borderRadius: 999,
-  border: "1px solid var(--sw-border, rgba(27,24,23,0.12))",
-  background: "var(--sw-card, #ffffff)",
+  border: '1px solid var(--sw-border, rgba(27,24,23,0.12))',
+  background: 'var(--sw-card, #ffffff)',
   fontSize: 12,
-  cursor: "pointer",
-  maxWidth: "100%",
-  overflowWrap: "anywhere",
+  cursor: 'pointer',
+  maxWidth: '100%',
+  overflowWrap: 'anywhere',
 };
 
 const addPillStyle: React.CSSProperties = {
-  display: "inline-flex",
-  alignItems: "center",
+  display: 'inline-flex',
+  alignItems: 'center',
   gap: 4,
-  padding: "4px 10px",
+  padding: '4px 10px',
   borderRadius: 999,
-  border: "1px dashed var(--sw-border, rgba(27,24,23,0.2))",
-  background: "transparent",
+  border: '1px dashed var(--sw-border, rgba(27,24,23,0.2))',
+  background: 'transparent',
   fontSize: 12,
-  cursor: "pointer",
+  cursor: 'pointer',
   opacity: 0.82,
 };
 
 const inlinePopoverStyle: React.CSSProperties = {
-  position: "absolute",
+  position: 'absolute',
   top: 34,
   left: 0,
   zIndex: 45,
   width: 280,
-  maxWidth: "calc(100vw - 48px)",
+  maxWidth: 'calc(100vw - 48px)',
   padding: 13,
   borderRadius: 14,
-  border: "1px solid var(--sw-border, rgba(27,24,23,0.14))",
-  background: "var(--sw-popover, #ffffff)",
-  color: "var(--sw-popover-foreground, #1b1817)",
-  boxShadow: "0 16px 40px rgba(27, 24, 23, 0.16)",
-  overflow: "hidden",
+  border: '1px solid var(--sw-border, rgba(27,24,23,0.14))',
+  background: 'var(--sw-popover, #ffffff)',
+  color: 'var(--sw-popover-foreground, #1b1817)',
+  boxShadow: '0 16px 40px rgba(27, 24, 23, 0.16)',
+  overflow: 'hidden',
 };
 
 const widePopoverStyle: React.CSSProperties = {
   ...inlinePopoverStyle,
   width: 390,
-  maxWidth: "min(390px, calc(100vw - 48px))",
+  maxWidth: 'min(390px, calc(100vw - 48px))',
   padding: 14,
 };
 
 const inputStyle: React.CSSProperties = {
-  width: "100%",
+  width: '100%',
   marginTop: 4,
-  padding: "5px 8px",
+  padding: '5px 8px',
   borderRadius: 8,
-  border: "1px solid var(--sw-border, rgba(27,24,23,0.18))",
-  background: "var(--sw-card, #ffffff)",
+  border: '1px solid var(--sw-border, rgba(27,24,23,0.18))',
+  background: 'var(--sw-card, #ffffff)',
   fontSize: 12,
 };
 
 const quietActionStyle: React.CSSProperties = {
-  border: "none",
-  background: "transparent",
+  border: 'none',
+  background: 'transparent',
   fontSize: 12,
   fontWeight: 500,
-  cursor: "pointer",
-  padding: "3px 6px",
+  cursor: 'pointer',
+  padding: '3px 6px',
 };

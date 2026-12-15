@@ -58,12 +58,22 @@ def get_optional_service_broker(request: Request) -> ServiceBroker | None:
     return broker if isinstance(broker, ServiceBroker) else None
 
 
+_workflow_management: Any = None
+
+
+def set_workflow_management(service: Any) -> None:
+    """Register the management service for workflow routes without importing management from core."""
+    global _workflow_management
+    _workflow_management = service
+
+
 def get_optional_management(request: Request) -> Any | None:
-    return getattr(request.app.state, "management", None)
+    mgmt = getattr(request.app.state, "management", None)
+    return mgmt if mgmt is not None else _workflow_management
 
 
 def get_required_management(request: Request) -> Any:
-    mgmt = getattr(request.app.state, "management", None)
+    mgmt = get_optional_management(request)
     if mgmt is None:
         raise HTTPException(
             status_code=503,

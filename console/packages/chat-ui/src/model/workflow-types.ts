@@ -1,9 +1,9 @@
 /** Shared TypeScript contracts for Switch Workflows (Spotlight Canvas). */
 
-export type WorkflowLifecycle = "draft" | "live" | "sandbox_fork" | "archived";
-export type ConnectorTier = "off" | "read" | "write" | "destructive";
-export type AgentAddressing = "room" | "owner" | "owner-agents" | "anyone";
-export type TriggerKind = "url_pattern" | "reaction" | "schedule";
+export type WorkflowLifecycle = 'draft' | 'live' | 'sandbox_fork' | 'archived';
+export type ConnectorTier = 'off' | 'read' | 'write' | 'destructive';
+export type AgentAddressing = 'room' | 'owner' | 'owner-agents' | 'anyone';
+export type TriggerKind = 'url_pattern' | 'reaction' | 'schedule';
 
 export interface WorkflowParamSpec {
   type?: string;
@@ -111,7 +111,7 @@ export interface ConnectorStatusView {
   service: string;
   connected: boolean;
   status?: string | null;
-  ceiling?: "read" | "write" | null;
+  ceiling?: 'read' | 'write' | null;
   external_identity?: string | null;
   dry_run: boolean;
 }
@@ -166,7 +166,7 @@ export interface WorkflowDetailView extends WorkflowSummaryView {
 }
 
 export interface TriggerMatchView {
-  kind: "url_pattern" | "reaction";
+  kind: 'url_pattern' | 'reaction';
   pattern?: string | null;
   url?: string | null;
   reaction?: string | null;
@@ -201,7 +201,7 @@ export interface SandboxSweepResult {
 
 export interface RoomChannelBinding {
   bridge_id: string;
-  channel_type: "channel_public" | "channel_private";
+  channel_type: 'channel_public' | 'channel_private';
   external_channel_id?: string | null;
 }
 
@@ -224,7 +224,7 @@ export interface WorkflowStarterView {
   title: string;
   subtitle: string;
   logos: string[];
-  source?: "builtin" | "template";
+  source?: 'builtin' | 'template';
   template_id?: string | null;
   sample_event: WorkflowStarterSampleEvent;
   spec: WorkflowSpec;
@@ -238,7 +238,7 @@ export interface WorkflowProvisionedAgentView {
   agent_name: string;
   provider: string;
   controller_name?: string | null;
-  status: "created" | "already_in_room";
+  status: 'created' | 'already_in_room';
 }
 
 export interface SandboxAgentsProvisionResult {

@@ -1,17 +1,17 @@
-import { ChevronDown, ChevronUp, ExternalLink, Lock, Plug, Trash2, X } from "lucide-react";
-import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { ChevronDown, ChevronUp, ExternalLink, Lock, Plug, Trash2, X } from 'lucide-react';
+import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   ConnectorStatusView,
   ConnectorTier,
   WorkflowConnectorResourceItem,
   WorkflowConnectorResourcesView,
-} from "../model/workflow-types";
+} from '../model/workflow-types';
 
 const TIERS: { id: ConnectorTier; label: string }[] = [
-  { id: "off", label: "Off" },
-  { id: "read", label: "Read" },
-  { id: "write", label: "Write" },
-  { id: "destructive", label: "Destructive" },
+  { id: 'off', label: 'Off' },
+  { id: 'read', label: 'Read' },
+  { id: 'write', label: 'Write' },
+  { id: 'destructive', label: 'Destructive' },
 ];
 
 export interface ConnectorLogoOrbProps {
@@ -22,9 +22,9 @@ export interface ConnectorLogoOrbProps {
   status?: ConnectorStatusView;
   isSandbox?: boolean;
   disabled?: boolean;
-  trigger?: "orb" | "pill";
+  trigger?: 'orb' | 'pill';
   pillLabel?: string;
-  align?: "left" | "right";
+  align?: 'left' | 'right';
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
   /** Optional renderer for the real vendor logo mark (e.g. Gateway's BrandTile). */
@@ -41,42 +41,42 @@ export interface ConnectorLogoOrbProps {
 function parseScopeList(scope?: string | null): string[] {
   if (!scope) return [];
   return scope
-    .split(",")
+    .split(',')
     .map((s) => s.trim())
-    .filter((s) => s.length > 0 && !s.startsWith("<"));
+    .filter((s) => s.length > 0 && !s.startsWith('<'));
 }
 
 function humanizeResourceKind(kind?: string | null): string {
-  const cleaned = (kind ?? "").trim();
-  if (!cleaned || cleaned.toLowerCase() === "account") return "Resources";
+  const cleaned = (kind ?? '').trim();
+  if (!cleaned || cleaned.toLowerCase() === 'account') return 'Resources';
   return cleaned
-    .replaceAll("_", " ")
-    .replaceAll("-", " ")
+    .replaceAll('_', ' ')
+    .replaceAll('-', ' ')
     .replace(/\b\w/g, (ch) => ch.toUpperCase());
 }
 
 function defaultMonogram(slug: string): string {
   return slug
-    .split("-")
-    .map((part) => part[0]?.toUpperCase() ?? "")
-    .join("")
+    .split('-')
+    .map((part) => part[0]?.toUpperCase() ?? '')
+    .join('')
     .slice(0, 2);
 }
 
 function prettyName(slug: string): string {
   const known: Record<string, string> = {
-    github: "GitHub",
-    pagerduty: "PagerDuty",
-    datadog: "Datadog",
-    notion: "Notion",
-    linear: "Linear",
-    sentry: "Sentry",
+    github: 'GitHub',
+    pagerduty: 'PagerDuty',
+    datadog: 'Datadog',
+    notion: 'Notion',
+    linear: 'Linear',
+    sentry: 'Sentry',
   };
   if (known[slug]) return known[slug];
   return slug
-    .split("-")
-    .map((part) => (part ? part[0].toUpperCase() + part.slice(1) : ""))
-    .join(" ");
+    .split('-')
+    .map((part) => (part ? part[0].toUpperCase() + part.slice(1) : ''))
+    .join(' ');
 }
 
 /**
@@ -93,9 +93,9 @@ export function ConnectorLogoOrb({
   status,
   isSandbox = true,
   disabled = false,
-  trigger = "orb",
+  trigger = 'orb',
   pillLabel,
-  align = "right",
+  align = 'right',
   open: controlledOpen,
   onOpenChange,
   renderLogo,
@@ -110,24 +110,24 @@ export function ConnectorLogoOrb({
   const [uncontrolledOpen, setUncontrolledOpen] = useState(false);
   const open = controlledOpen ?? uncontrolledOpen;
   const setOpen = (next: boolean | ((prev: boolean) => boolean)) => {
-    const resolved = typeof next === "function" ? next(open) : next;
+    const resolved = typeof next === 'function' ? next(open) : next;
     if (controlledOpen === undefined) {
       setUncontrolledOpen(resolved);
     }
     onOpenChange?.(resolved);
   };
   const [scopeExpanded, setScopeExpanded] = useState(false);
-  const [scopeSearch, setScopeSearch] = useState("");
+  const [scopeSearch, setScopeSearch] = useState('');
   const [selectedItems, setSelectedItems] = useState<string[]>(() => parseScopeList(scope));
   const [resourcesMeta, setResourcesMeta] = useState<WorkflowConnectorResourcesView | null>(null);
   const [resourcesLoading, setResourcesLoading] = useState(false);
   const [resourcesLoaded, setResourcesLoaded] = useState(false);
   const [openUpward, setOpenUpward] = useState(false);
-  const [resolvedAlign, setResolvedAlign] = useState<"left" | "right">(align);
+  const [resolvedAlign, setResolvedAlign] = useState<'left' | 'right'>(align);
   const rootRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    if (!open || !rootRef.current || typeof window === "undefined") {
+    if (!open || !rootRef.current || typeof window === 'undefined') {
       setOpenUpward(false);
       setResolvedAlign(align);
       return;
@@ -136,10 +136,10 @@ export function ConnectorLogoOrb({
     const spaceBelow = window.innerHeight - rect.bottom;
     const spaceAbove = rect.top;
     setOpenUpward(spaceBelow < 360 && spaceAbove > spaceBelow);
-    if (align === "left" && rect.left + 312 > window.innerWidth - 12) {
-      setResolvedAlign("right");
-    } else if (align === "right" && rect.right - 312 < 12) {
-      setResolvedAlign("left");
+    if (align === 'left' && rect.left + 312 > window.innerWidth - 12) {
+      setResolvedAlign('right');
+    } else if (align === 'right' && rect.right - 312 < 12) {
+      setResolvedAlign('left');
     } else {
       setResolvedAlign(align);
     }
@@ -147,8 +147,9 @@ export function ConnectorLogoOrb({
   const displayName = label ?? prettyName(service);
   const connected = status?.connected === true;
   const ceiling = status?.ceiling ?? null;
-  const readOnlyCeiling = connected && ceiling === "read";
-  const dryRun = status?.dry_run ?? (isSandbox && (!connected || tier === "write" || tier === "destructive"));
+  const readOnlyCeiling = connected && ceiling === 'read';
+  const dryRun =
+    status?.dry_run ?? (isSandbox && (!connected || tier === 'write' || tier === 'destructive'));
 
   useEffect(() => {
     setSelectedItems(parseScopeList(scope));
@@ -157,7 +158,7 @@ export function ConnectorLogoOrb({
   useEffect(() => {
     if (!open) {
       setScopeExpanded(false);
-      setScopeSearch("");
+      setScopeSearch('');
     }
   }, [open]);
 
@@ -192,10 +193,14 @@ export function ConnectorLogoOrb({
     const groups = new Map<string, WorkflowConnectorResourceItem[]>();
     const q = scopeSearch.trim().toLowerCase();
     for (const item of resources) {
-      if (q && !item.label.toLowerCase().includes(q) && !(item.group ?? "").toLowerCase().includes(q)) {
+      if (
+        q &&
+        !item.label.toLowerCase().includes(q) &&
+        !(item.group ?? '').toLowerCase().includes(q)
+      ) {
         continue;
       }
-      const gName = item.group?.trim() || "Available";
+      const gName = item.group?.trim() || 'Available';
       const bucket = groups.get(gName);
       if (bucket) bucket.push(item);
       else groups.set(gName, [item]);
@@ -210,8 +215,8 @@ export function ConnectorLogoOrb({
     return match?.group?.trim() || null;
   }, [singleGroupOnly, selectedItems, resources]);
 
-  const committedScope = parseScopeList(scope).join(", ");
-  const draftScope = selectedItems.join(", ");
+  const committedScope = parseScopeList(scope).join(', ');
+  const draftScope = selectedItems.join(', ');
   const scopeDirty = draftScope !== committedScope;
   const hasResourcePicker = connected && (resources.length > 0 || resourcesLoading);
 
@@ -223,26 +228,26 @@ export function ConnectorLogoOrb({
       }
     };
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setOpen(false);
+      if (event.key === 'Escape') setOpen(false);
     };
-    document.addEventListener("mousedown", onPointerDown);
-    document.addEventListener("keydown", onKeyDown);
+    document.addEventListener('mousedown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
     return () => {
-      document.removeEventListener("mousedown", onPointerDown);
-      document.removeEventListener("keydown", onKeyDown);
+      document.removeEventListener('mousedown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
     };
   }, [open]);
 
-  const isOff = tier === "off";
+  const isOff = tier === 'off';
   const ringStyle = isOff
-    ? "1px solid var(--sw-border, rgba(27,24,23,0.12))"
+    ? '1px solid var(--sw-border, rgba(27,24,23,0.12))'
     : connected
-      ? "1px solid var(--sw-border, rgba(27,24,23,0.18))"
-      : "1.5px dashed var(--sw-border, rgba(27,24,23,0.28))";
+      ? '1px solid var(--sw-border, rgba(27,24,23,0.18))'
+      : '1.5px dashed var(--sw-border, rgba(27,24,23,0.28))';
 
   return (
-    <div ref={rootRef} style={{ position: "relative", display: "inline-flex" }}>
-      {trigger === "pill" ? (
+    <div ref={rootRef} style={{ position: 'relative', display: 'inline-flex' }}>
+      {trigger === 'pill' ? (
         <button
           type="button"
           aria-expanded={open}
@@ -253,19 +258,19 @@ export function ConnectorLogoOrb({
             setOpen((prev) => !prev);
           }}
           style={{
-            display: "inline-flex",
-            alignItems: "center",
+            display: 'inline-flex',
+            alignItems: 'center',
             gap: 5,
-            padding: "4px 10px",
+            padding: '4px 10px',
             borderRadius: 999,
             border: open
-              ? "1px solid var(--sw-primary, #0e90bf)"
-              : "1px solid var(--sw-border, rgba(27,24,23,0.12))",
-            background: "var(--sw-card, #ffffff)",
-            color: "var(--sw-foreground, #1b1817)",
+              ? '1px solid var(--sw-primary, #0e90bf)'
+              : '1px solid var(--sw-border, rgba(27,24,23,0.12))',
+            background: 'var(--sw-card, #ffffff)',
+            color: 'var(--sw-foreground, #1b1817)',
             fontSize: 12,
-            cursor: disabled ? "default" : "pointer",
-            maxWidth: "100%",
+            cursor: disabled ? 'default' : 'pointer',
+            maxWidth: '100%',
           }}
           title={`Configure ${displayName} permissions and scope`}
         >
@@ -275,7 +280,7 @@ export function ConnectorLogoOrb({
       ) : (
         <button
           type="button"
-          aria-label={`${displayName} connector (${tier}${connected ? ", connected" : ", sample data"})`}
+          aria-label={`${displayName} connector (${tier}${connected ? ', connected' : ', sample data'})`}
           aria-expanded={open}
           disabled={disabled}
           onClick={(e) => {
@@ -283,20 +288,20 @@ export function ConnectorLogoOrb({
             setOpen((prev) => !prev);
           }}
           style={{
-            position: "relative",
+            position: 'relative',
             width: 34,
             height: 34,
             borderRadius: 999,
             border: ringStyle,
-            background: "var(--sw-card, #ffffff)",
-            display: "inline-flex",
-            alignItems: "center",
-            justifyContent: "center",
-            cursor: disabled ? "default" : "pointer",
+            background: 'var(--sw-card, #ffffff)',
+            display: 'inline-flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            cursor: disabled ? 'default' : 'pointer',
             opacity: isOff ? 0.45 : 1,
             padding: 0,
           }}
-          title={`${displayName} · ${tier}${dryRun ? " (Sample data · Dry-run)" : ""}`}
+          title={`${displayName} · ${tier}${dryRun ? ' (Sample data · Dry-run)' : ''}`}
         >
           {renderLogo ? (
             renderLogo(service, 20)
@@ -307,16 +312,14 @@ export function ConnectorLogoOrb({
             <span
               aria-hidden
               style={{
-                position: "absolute",
+                position: 'absolute',
                 right: -1,
                 bottom: -1,
                 width: 9,
                 height: 9,
                 borderRadius: 999,
-                border: "1.5px solid var(--sw-card, #ffffff)",
-                background: connected
-                  ? "var(--sw-success, #15803d)"
-                  : "var(--sw-warning, #b45309)",
+                border: '1.5px solid var(--sw-card, #ffffff)',
+                background: connected ? 'var(--sw-success, #15803d)' : 'var(--sw-warning, #b45309)',
               }}
             />
           )}
@@ -329,27 +332,34 @@ export function ConnectorLogoOrb({
           aria-label={`${displayName} access settings`}
           onClick={(e) => e.stopPropagation()}
           style={{
-            position: "absolute",
+            position: 'absolute',
             ...(openUpward
-              ? { bottom: trigger === "pill" ? 34 : 40 }
-              : { top: trigger === "pill" ? 34 : 40 }),
-            ...(resolvedAlign === "left" ? { left: 0 } : { right: 0 }),
+              ? { bottom: trigger === 'pill' ? 34 : 40 }
+              : { top: trigger === 'pill' ? 34 : 40 }),
+            ...(resolvedAlign === 'left' ? { left: 0 } : { right: 0 }),
             zIndex: 50,
             width: 304,
-            maxWidth: "calc(100vw - 32px)",
-            maxHeight: "min(440px, calc(100vh - 110px))",
-            overflowY: "auto",
-            overscrollBehavior: "contain",
+            maxWidth: 'calc(100vw - 32px)',
+            maxHeight: 'min(440px, calc(100vh - 110px))',
+            overflowY: 'auto',
+            overscrollBehavior: 'contain',
             padding: 14,
             borderRadius: 14,
-            border: "1px solid var(--sw-border, rgba(27,24,23,0.14))",
-            background: "var(--sw-popover, #ffffff)",
-            color: "var(--sw-popover-foreground, #1b1817)",
-            boxShadow: "0 16px 40px rgba(27, 24, 23, 0.16)",
+            border: '1px solid var(--sw-border, rgba(27,24,23,0.14))',
+            background: 'var(--sw-popover, #ffffff)',
+            color: 'var(--sw-popover-foreground, #1b1817)',
+            boxShadow: '0 16px 40px rgba(27, 24, 23, 0.16)',
           }}
         >
-          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-            <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 8,
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
               {renderLogo ? renderLogo(service, 22) : <strong>{defaultMonogram(service)}</strong>}
               <div style={{ minWidth: 0 }}>
                 <div style={{ fontSize: 13.5, fontWeight: 600 }}>{displayName}</div>
@@ -357,14 +367,14 @@ export function ConnectorLogoOrb({
                   style={{
                     fontSize: 11,
                     opacity: 0.72,
-                    overflow: "hidden",
-                    textOverflow: "ellipsis",
-                    whiteSpace: "nowrap",
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                    whiteSpace: 'nowrap',
                   }}
                 >
                   {connected
-                    ? `${status?.external_identity || "Connected"} · ${ceiling === "read" ? "Read-only limit" : "Read & Write limit"}`
-                    : "Not connected · Sample data"}
+                    ? `${status?.external_identity || 'Connected'} · ${ceiling === 'read' ? 'Read-only limit' : 'Read & Write limit'}`
+                    : 'Not connected · Sample data'}
                 </div>
               </div>
             </div>
@@ -373,16 +383,16 @@ export function ConnectorLogoOrb({
               aria-label={`Close ${displayName} access settings`}
               onClick={() => setOpen(false)}
               style={{
-                border: "none",
-                background: "transparent",
-                color: "var(--sw-foreground, #1b1817)",
+                border: 'none',
+                background: 'transparent',
+                color: 'var(--sw-foreground, #1b1817)',
                 opacity: 0.55,
-                cursor: "pointer",
+                cursor: 'pointer',
                 padding: 3,
                 borderRadius: 6,
-                display: "inline-flex",
-                alignItems: "center",
-                justifyContent: "center",
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
                 flexShrink: 0,
               }}
             >
@@ -395,17 +405,17 @@ export function ConnectorLogoOrb({
             aria-label={`${displayName} permission tier`}
             style={{
               marginTop: 10,
-              display: "grid",
-              gridTemplateColumns: "repeat(4, minmax(0, 1fr))",
+              display: 'grid',
+              gridTemplateColumns: 'repeat(4, minmax(0, 1fr))',
               gap: 4,
               padding: 3,
               borderRadius: 10,
-              background: "var(--sw-muted, #f6f4f0)",
+              background: 'var(--sw-muted, #f6f4f0)',
             }}
           >
             {TIERS.map((option) => {
               const lockedByCeiling =
-                readOnlyCeiling && (option.id === "write" || option.id === "destructive");
+                readOnlyCeiling && (option.id === 'write' || option.id === 'destructive');
               const active = tier === option.id;
               return (
                 <button
@@ -419,17 +429,17 @@ export function ConnectorLogoOrb({
                     }
                   }}
                   style={{
-                    border: "none",
+                    border: 'none',
                     borderRadius: 8,
-                    padding: "6px 4px",
+                    padding: '6px 4px',
                     fontSize: 11.5,
                     fontWeight: active ? 600 : 500,
-                    cursor: lockedByCeiling ? "not-allowed" : "pointer",
-                    background: active ? "var(--sw-card, #ffffff)" : "transparent",
+                    cursor: lockedByCeiling ? 'not-allowed' : 'pointer',
+                    background: active ? 'var(--sw-card, #ffffff)' : 'transparent',
                     opacity: lockedByCeiling ? 0.45 : 1,
-                    display: "inline-flex",
-                    alignItems: "center",
-                    justifyContent: "center",
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
                     gap: 3,
                   }}
                 >
@@ -446,12 +456,13 @@ export function ConnectorLogoOrb({
                 marginTop: 8,
                 fontSize: 11.5,
                 lineHeight: 1.4,
-                padding: "6px 8px",
+                padding: '6px 8px',
                 borderRadius: 8,
-                background: "var(--sw-warning-muted, rgba(180,83,9,0.1))",
+                background: 'var(--sw-warning-muted, rgba(180,83,9,0.1))',
               }}
             >
-              Write and Destructive are locked by your Read-only account access. Reconnect {displayName} with Write access to unlock.
+              Write and Destructive are locked by your Read-only account access. Reconnect{' '}
+              {displayName} with Write access to unlock.
             </div>
           )}
 
@@ -461,37 +472,37 @@ export function ConnectorLogoOrb({
                 marginTop: 8,
                 fontSize: 11.5,
                 lineHeight: 1.4,
-                padding: "6px 8px",
+                padding: '6px 8px',
                 borderRadius: 8,
-                background: "var(--sw-muted, #f6f4f0)",
+                background: 'var(--sw-muted, #f6f4f0)',
               }}
             >
               {connected
-                ? "Sandbox safety: Write and Destructive actions run in dry-run mode until you go live."
-                : "Running on Sample data in Sandbox. Connect before going live."}
+                ? 'Sandbox safety: Write and Destructive actions run in dry-run mode until you go live.'
+                : 'Running on Sample data in Sandbox. Connect before going live.'}
             </div>
           )}
 
           {onChangeScope && hasResourcePicker && (
-            <div style={{ marginTop: 10, display: "flex", flexDirection: "column", gap: 8 }}>
+            <div style={{ marginTop: 10, display: 'flex', flexDirection: 'column', gap: 8 }}>
               <button
                 type="button"
                 aria-expanded={scopeExpanded}
                 onClick={() => setScopeExpanded((prev) => !prev)}
                 style={{
-                  width: "100%",
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "space-between",
+                  width: '100%',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
                   gap: 8,
-                  padding: "7px 10px",
+                  padding: '7px 10px',
                   borderRadius: 10,
-                  border: "1px solid var(--sw-border, rgba(27,24,23,0.12))",
-                  background: "var(--sw-muted, #f6f4f0)",
-                  color: "var(--sw-foreground, #1b1817)",
+                  border: '1px solid var(--sw-border, rgba(27,24,23,0.12))',
+                  background: 'var(--sw-muted, #f6f4f0)',
+                  color: 'var(--sw-foreground, #1b1817)',
                   fontSize: 12,
-                  cursor: "pointer",
-                  textAlign: "left",
+                  cursor: 'pointer',
+                  textAlign: 'left',
                 }}
               >
                 <div style={{ minWidth: 0 }}>
@@ -502,19 +513,19 @@ export function ConnectorLogoOrb({
                     style={{
                       fontSize: 11,
                       opacity: 0.68,
-                      whiteSpace: "nowrap",
-                      overflow: "hidden",
-                      textOverflow: "ellipsis",
+                      whiteSpace: 'nowrap',
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis',
                       maxWidth: 224,
                     }}
                   >
                     {resourcesLoading
-                      ? "Loading..."
+                      ? 'Loading...'
                       : selectedItems.length === 0
                         ? `Select ${resourceLabel.toLowerCase()}...`
                         : selectedItems.length <= 2
-                          ? selectedItems.join(", ")
-                          : `${selectedItems.slice(0, 2).join(", ")} +${selectedItems.length - 2} more`}
+                          ? selectedItems.join(', ')
+                          : `${selectedItems.slice(0, 2).join(', ')} +${selectedItems.length - 2} more`}
                   </div>
                 </div>
                 {scopeExpanded ? (
@@ -525,8 +536,8 @@ export function ConnectorLogoOrb({
               </button>
 
               {scopeExpanded && !resourcesLoading && (
-                <div style={{ display: "flex", flexDirection: "column", gap: 7 }}>
-                  <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 7 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                     <input
                       type="text"
                       aria-label={`Filter ${resourceLabel.toLowerCase()}`}
@@ -536,11 +547,11 @@ export function ConnectorLogoOrb({
                       style={{
                         flex: 1,
                         minWidth: 0,
-                        padding: "5px 8px",
+                        padding: '5px 8px',
                         borderRadius: 8,
-                        border: "1px solid var(--sw-border, rgba(27,24,23,0.16))",
-                        background: "var(--sw-card, #ffffff)",
-                        color: "var(--sw-foreground, #1b1817)",
+                        border: '1px solid var(--sw-border, rgba(27,24,23,0.16))',
+                        background: 'var(--sw-card, #ffffff)',
+                        color: 'var(--sw-foreground, #1b1817)',
                         fontSize: 12,
                       }}
                     />
@@ -549,15 +560,15 @@ export function ConnectorLogoOrb({
                         type="button"
                         onClick={() => {
                           setSelectedItems([]);
-                          onChangeScope?.("");
+                          onChangeScope?.('');
                         }}
                         style={{
-                          border: "none",
-                          background: "transparent",
-                          color: "var(--sw-primary, #0e90bf)",
+                          border: 'none',
+                          background: 'transparent',
+                          color: 'var(--sw-primary, #0e90bf)',
                           fontSize: 11,
-                          cursor: "pointer",
-                          padding: "0 2px",
+                          cursor: 'pointer',
+                          padding: '0 2px',
                           flexShrink: 0,
                         }}
                       >
@@ -568,12 +579,12 @@ export function ConnectorLogoOrb({
 
                   <div
                     style={{
-                      display: "flex",
-                      flexDirection: "column",
+                      display: 'flex',
+                      flexDirection: 'column',
                       gap: 6,
                       maxHeight: 165,
-                      overflowY: "auto",
-                      overscrollBehavior: "contain",
+                      overflowY: 'auto',
+                      overscrollBehavior: 'contain',
                       paddingRight: 2,
                     }}
                   >
@@ -586,7 +597,7 @@ export function ConnectorLogoOrb({
                         <div
                           key={groupLabel}
                           style={{
-                            border: "1px solid var(--sw-border, rgba(27,24,23,0.1))",
+                            border: '1px solid var(--sw-border, rgba(27,24,23,0.1))',
                             borderRadius: 9,
                             flexShrink: 0,
                           }}
@@ -594,17 +605,23 @@ export function ConnectorLogoOrb({
                           {groupedResources.length > 1 && (
                             <div
                               style={{
-                                padding: "5px 8px",
+                                padding: '5px 8px',
                                 fontSize: 10.5,
                                 fontWeight: 600,
                                 opacity: 0.72,
-                                background: "var(--sw-muted, #f6f4f0)",
-                                display: "flex",
-                                justifyContent: "space-between",
+                                background: 'var(--sw-muted, #f6f4f0)',
+                                display: 'flex',
+                                justifyContent: 'space-between',
                                 gap: 6,
                               }}
                             >
-                              <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                              <span
+                                style={{
+                                  overflow: 'hidden',
+                                  textOverflow: 'ellipsis',
+                                  whiteSpace: 'nowrap',
+                                }}
+                              >
                                 {groupLabel}
                               </span>
                               {otherGroupLocked && (
@@ -620,13 +637,13 @@ export function ConnectorLogoOrb({
                               <label
                                 key={item.id}
                                 style={{
-                                  display: "flex",
-                                  alignItems: "center",
+                                  display: 'flex',
+                                  alignItems: 'center',
                                   gap: 8,
-                                  padding: "6px 8px",
+                                  padding: '6px 8px',
                                   fontSize: 12,
-                                  borderTop: "1px solid var(--sw-border, rgba(27,24,23,0.06))",
-                                  cursor: otherGroupLocked ? "not-allowed" : "pointer",
+                                  borderTop: '1px solid var(--sw-border, rgba(27,24,23,0.06))',
+                                  cursor: otherGroupLocked ? 'not-allowed' : 'pointer',
                                   opacity: otherGroupLocked ? 0.45 : 1,
                                 }}
                               >
@@ -641,10 +658,16 @@ export function ConnectorLogoOrb({
                                         : [...selectedItems, item.label]
                                       : selectedItems.filter((v) => v !== item.label);
                                     setSelectedItems(next);
-                                    onChangeScope?.(next.join(", "));
+                                    onChangeScope?.(next.join(', '));
                                   }}
                                 />
-                                <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                                <span
+                                  style={{
+                                    overflow: 'hidden',
+                                    textOverflow: 'ellipsis',
+                                    whiteSpace: 'nowrap',
+                                  }}
+                                >
                                   {item.label}
                                 </span>
                               </label>
@@ -654,7 +677,7 @@ export function ConnectorLogoOrb({
                       );
                     })}
                     {groupedResources.length === 0 && (
-                      <div style={{ fontSize: 11.5, opacity: 0.6, padding: "6px 4px" }}>
+                      <div style={{ fontSize: 11.5, opacity: 0.6, padding: '6px 4px' }}>
                         No matches for "{scopeSearch}".
                       </div>
                     )}
@@ -670,15 +693,15 @@ export function ConnectorLogoOrb({
                     setScopeExpanded(false);
                   }}
                   style={{
-                    width: "100%",
+                    width: '100%',
                     height: 30,
                     borderRadius: 999,
-                    border: "none",
-                    background: "var(--sw-primary, #1b1817)",
-                    color: "var(--sw-primary-foreground, #fefdfc)",
+                    border: 'none',
+                    background: 'var(--sw-primary, #1b1817)',
+                    color: 'var(--sw-primary-foreground, #fefdfc)',
                     fontSize: 12,
                     fontWeight: 600,
-                    cursor: "pointer",
+                    cursor: 'pointer',
                   }}
                 >
                   Save &amp; sync
@@ -692,9 +715,9 @@ export function ConnectorLogoOrb({
               style={{
                 marginTop: 10,
                 paddingTop: 8,
-                borderTop: "1px solid var(--sw-border, rgba(27,24,23,0.08))",
-                display: "flex",
-                flexDirection: "column",
+                borderTop: '1px solid var(--sw-border, rgba(27,24,23,0.08))',
+                display: 'flex',
+                flexDirection: 'column',
                 gap: 6,
               }}
             >
@@ -706,18 +729,18 @@ export function ConnectorLogoOrb({
                     onConnectService(service);
                   }}
                   style={{
-                    width: "100%",
+                    width: '100%',
                     height: 32,
                     borderRadius: 999,
-                    border: "none",
-                    background: "var(--sw-primary, #1b1817)",
-                    color: "var(--sw-primary-foreground, #fefdfc)",
+                    border: 'none',
+                    background: 'var(--sw-primary, #1b1817)',
+                    color: 'var(--sw-primary-foreground, #fefdfc)',
                     fontSize: 12,
                     fontWeight: 600,
-                    cursor: "pointer",
-                    display: "inline-flex",
-                    alignItems: "center",
-                    justifyContent: "center",
+                    cursor: 'pointer',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
                     gap: 6,
                   }}
                 >
@@ -732,17 +755,17 @@ export function ConnectorLogoOrb({
                     onConnectService(service);
                   }}
                   style={{
-                    width: "100%",
-                    border: "none",
-                    background: "transparent",
-                    color: "var(--sw-foreground, #1b1817)",
+                    width: '100%',
+                    border: 'none',
+                    background: 'transparent',
+                    color: 'var(--sw-foreground, #1b1817)',
                     fontSize: 11.5,
                     fontWeight: 500,
-                    cursor: "pointer",
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "space-between",
-                    padding: "2px 0",
+                    cursor: 'pointer',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    padding: '2px 0',
                     opacity: 0.85,
                   }}
                 >
@@ -758,20 +781,20 @@ export function ConnectorLogoOrb({
                     onManageAgent();
                   }}
                   style={{
-                    width: "100%",
-                    border: "none",
-                    background: "transparent",
-                    color: "var(--sw-foreground, #1b1817)",
+                    width: '100%',
+                    border: 'none',
+                    background: 'transparent',
+                    color: 'var(--sw-foreground, #1b1817)',
                     fontSize: 11.5,
-                    cursor: "pointer",
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "space-between",
-                    padding: "2px 0",
+                    cursor: 'pointer',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    padding: '2px 0',
                     opacity: 0.65,
                   }}
                 >
-                  <span>{manageAgentLabel ?? "Advanced per-agent permissions"}</span>
+                  <span>{manageAgentLabel ?? 'Advanced per-agent permissions'}</span>
                   <ExternalLink size={11} aria-hidden />
                 </button>
               )}
@@ -783,9 +806,9 @@ export function ConnectorLogoOrb({
               style={{
                 marginTop: 8,
                 paddingTop: 8,
-                borderTop: "1px solid var(--sw-border, rgba(27,24,23,0.08))",
-                display: "flex",
-                justifyContent: "flex-end",
+                borderTop: '1px solid var(--sw-border, rgba(27,24,23,0.08))',
+                display: 'flex',
+                justifyContent: 'flex-end',
               }}
             >
               <button
@@ -795,16 +818,16 @@ export function ConnectorLogoOrb({
                   onRemoveConnector();
                 }}
                 style={{
-                  border: "none",
-                  background: "transparent",
-                  color: "var(--sw-destructive, #dc2626)",
+                  border: 'none',
+                  background: 'transparent',
+                  color: 'var(--sw-destructive, #dc2626)',
                   fontSize: 11.5,
                   fontWeight: 500,
-                  cursor: "pointer",
-                  display: "inline-flex",
-                  alignItems: "center",
+                  cursor: 'pointer',
+                  display: 'inline-flex',
+                  alignItems: 'center',
                   gap: 4,
-                  padding: "2px 4px",
+                  padding: '2px 4px',
                 }}
               >
                 <Trash2 size={11} aria-hidden /> Remove from room

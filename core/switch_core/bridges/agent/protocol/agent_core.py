@@ -531,6 +531,8 @@ class AgentCore:
     # it is off (`operations.agent_management.management_port`). Set by the
     # process wiring when management is installed; None means it never was.
     management_port: Callable[[], AgentManagementPort | None] | None = None
+    # Management service reference wired by Management.install for workflow operations.
+    management_service: Any = None
     # The messaging apps this server registered as its own, set by the process
     # wiring; None when it registered none, the ordinary case.
     install_service: MessagingInstallService | None = None

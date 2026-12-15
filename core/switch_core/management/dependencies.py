@@ -17,6 +17,7 @@ from starlette.requests import HTTPConnection
 from switch_core.bridges.agent.auth import ControllerPrincipal
 from switch_core.db.models import User, require_tenant_id
 from switch_core.gateway.auth import get_current_user
+from switch_core.gateway.workflows import set_workflow_management
 from switch_core.management import reason_codes
 from switch_core.management.auth import ManagementAuthenticator, workspace_not_enabled
 from switch_core.management.errors import ManagementError
@@ -34,6 +35,7 @@ def init_management_dependencies(
     _state["service"] = service
     _state["authenticator"] = authenticator
     _state["session_factory"] = session_factory
+    set_workflow_management(service)
 
 
 def get_management() -> ManagementService:

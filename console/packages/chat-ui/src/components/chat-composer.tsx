@@ -395,7 +395,9 @@ export const ChatComposer = observer(function ChatComposer({
       : [];
   const suggesting = query !== null && query.start !== dismissedAt && suggestions.length > 0;
   const activeIndex = Math.min(mentionIndex, suggestions.length - 1);
-  const listId = threadRootId ? `mentions-${timeline.roomId}-${threadRootId}` : `mentions-${timeline.roomId}`;
+  const listId = threadRootId
+    ? `mentions-${timeline.roomId}-${threadRootId}`
+    : `mentions-${timeline.roomId}`;
   useEffect(() => {
     if (threadRootId) {
       requestAnimationFrame(() => input.current?.focus());
@@ -608,7 +610,9 @@ export const ChatComposer = observer(function ChatComposer({
   const resetTargets = contextStep?.command === 'reset' ? contextStep.targets : null;
 
   return (
-    <div className={compact ? 'mt-2 w-full max-w-[680px]' : 'mx-auto w-full max-w-[860px] px-5 pb-1.5'}>
+    <div
+      className={compact ? 'mt-2 w-full max-w-[680px]' : 'mx-auto w-full max-w-[860px] px-5 pb-1.5'}
+    >
       {!compact &&
         activities.map((activity) => (
           <ControlStatus
@@ -861,134 +865,134 @@ export const ChatComposer = observer(function ChatComposer({
         {!threadRootId && (
           <div className="mt-1.5 flex min-h-7 items-center justify-end gap-1 px-2">
             {activities.length > 0 && (
-            <Popover
-              open={contextOpen}
-              onOpenChange={(open) => {
-                setContextOpen(open);
-                setContextStep(null);
-              }}
-            >
-              <PopoverTrigger
-                render={<Button variant="ghost" size="sm" />}
-                className="h-7 gap-1.5 rounded-md px-2 text-xs font-normal text-foreground-muted"
-                aria-label="Context actions"
+              <Popover
+                open={contextOpen}
+                onOpenChange={(open) => {
+                  setContextOpen(open);
+                  setContextStep(null);
+                }}
               >
-                Context
-                <ChevronDown className="size-3" />
-              </PopoverTrigger>
-              <PopoverContent
-                side="top"
-                align="end"
-                className="w-80 max-w-[calc(100vw-2rem)] gap-2 p-3"
-              >
-                <PopoverTitle>
-                  {resetTargets
-                    ? group
-                      ? `Start a fresh conversation for ${resetTargets.length === 1 ? labelOf(resetTargets[0]!) : 'all agents'}?`
-                      : 'Start a fresh conversation?'
-                    : contextStep
-                      ? `${contextStep.command === 'reset' ? 'Reset' : 'Compact'} which agent?`
-                      : 'Conversation context'}
-                </PopoverTitle>
-                {resetTargets ? (
-                  <>
-                    <p className="text-xs text-foreground-muted">
-                      {resetTargets.length === 1 ? 'The agent starts' : 'Each agent starts'} with a
-                      fresh context. Earlier messages stay in the transcript as history.
-                    </p>
-                    <div className="flex justify-end gap-2 pt-2">
-                      <Button size="sm" variant="ghost" onClick={() => setContextStep(null)}>
-                        Cancel
+                <PopoverTrigger
+                  render={<Button variant="ghost" size="sm" />}
+                  className="h-7 gap-1.5 rounded-md px-2 text-xs font-normal text-foreground-muted"
+                  aria-label="Context actions"
+                >
+                  Context
+                  <ChevronDown className="size-3" />
+                </PopoverTrigger>
+                <PopoverContent
+                  side="top"
+                  align="end"
+                  className="w-80 max-w-[calc(100vw-2rem)] gap-2 p-3"
+                >
+                  <PopoverTitle>
+                    {resetTargets
+                      ? group
+                        ? `Start a fresh conversation for ${resetTargets.length === 1 ? labelOf(resetTargets[0]!) : 'all agents'}?`
+                        : 'Start a fresh conversation?'
+                      : contextStep
+                        ? `${contextStep.command === 'reset' ? 'Reset' : 'Compact'} which agent?`
+                        : 'Conversation context'}
+                  </PopoverTitle>
+                  {resetTargets ? (
+                    <>
+                      <p className="text-xs text-foreground-muted">
+                        {resetTargets.length === 1 ? 'The agent starts' : 'Each agent starts'} with
+                        a fresh context. Earlier messages stay in the transcript as history.
+                      </p>
+                      <div className="flex justify-end gap-2 pt-2">
+                        <Button size="sm" variant="ghost" onClick={() => setContextStep(null)}>
+                          Cancel
+                        </Button>
+                        <Button
+                          size="sm"
+                          disabled={blocked(resetTargets) !== null}
+                          onClick={() => void runContext('reset', resetTargets)}
+                        >
+                          Start fresh
+                        </Button>
+                      </div>
+                    </>
+                  ) : contextStep ? (
+                    <>
+                      <Button
+                        variant="ghost"
+                        disabled={blocked(activities) !== null}
+                        className="justify-start px-2"
+                        onClick={() => choose(activities)}
+                      >
+                        All agents
+                      </Button>
+                      {activities.map((activity) => {
+                        const owner = agents.find((each) => each.id === activity.agentId);
+                        return (
+                          <Button
+                            key={activity.agentId}
+                            variant="ghost"
+                            disabled={blocked([activity]) !== null}
+                            className="justify-start gap-2 px-2"
+                            onClick={() => choose([activity])}
+                          >
+                            {owner && (
+                              <AgentAvatar
+                                agentId={owner.id}
+                                name={owner.name}
+                                iconUrl={owner.iconUrl}
+                                serverId={serverId}
+                                size={20}
+                              />
+                            )}
+                            <span className="truncate">{labelOf(activity)}</span>
+                          </Button>
+                        );
+                      })}
+                      {blocked(activities) && (
+                        <p className="text-xs text-foreground-muted">{blocked(activities)}</p>
+                      )}
+                    </>
+                  ) : (
+                    <>
+                      <Button
+                        variant="ghost"
+                        disabled={contextBlocked !== null}
+                        className="h-auto justify-start gap-3 px-2 py-2 text-left"
+                        onClick={() => pickContext('compact')}
+                      >
+                        <Minimize2 className="size-4 shrink-0" />
+                        <span>
+                          <span className="block">Compact context{group ? '...' : ''}</span>
+                          <span className="block text-xs font-normal text-foreground-muted">
+                            Free up space in this conversation
+                          </span>
+                        </span>
                       </Button>
                       <Button
-                        size="sm"
-                        disabled={blocked(resetTargets) !== null}
-                        onClick={() => void runContext('reset', resetTargets)}
+                        variant="ghost"
+                        disabled={contextBlocked !== null}
+                        className="h-auto justify-start gap-3 px-2 py-2 text-left"
+                        onClick={() => pickContext('reset')}
                       >
-                        Start fresh
+                        <RotateCcw className="size-4 shrink-0" />
+                        <span>
+                          <span className="block">Reset context...</span>
+                          <span className="block text-xs font-normal text-foreground-muted">
+                            Start fresh and keep transcript history
+                          </span>
+                        </span>
                       </Button>
-                    </div>
-                  </>
-                ) : contextStep ? (
-                  <>
-                    <Button
-                      variant="ghost"
-                      disabled={blocked(activities) !== null}
-                      className="justify-start px-2"
-                      onClick={() => choose(activities)}
-                    >
-                      All agents
-                    </Button>
-                    {activities.map((activity) => {
-                      const owner = agents.find((each) => each.id === activity.agentId);
-                      return (
-                        <Button
-                          key={activity.agentId}
-                          variant="ghost"
-                          disabled={blocked([activity]) !== null}
-                          className="justify-start gap-2 px-2"
-                          onClick={() => choose([activity])}
-                        >
-                          {owner && (
-                            <AgentAvatar
-                              agentId={owner.id}
-                              name={owner.name}
-                              iconUrl={owner.iconUrl}
-                              serverId={serverId}
-                              size={20}
-                            />
-                          )}
-                          <span className="truncate">{labelOf(activity)}</span>
-                        </Button>
-                      );
-                    })}
-                    {blocked(activities) && (
-                      <p className="text-xs text-foreground-muted">{blocked(activities)}</p>
-                    )}
-                  </>
-                ) : (
-                  <>
-                    <Button
-                      variant="ghost"
-                      disabled={contextBlocked !== null}
-                      className="h-auto justify-start gap-3 px-2 py-2 text-left"
-                      onClick={() => pickContext('compact')}
-                    >
-                      <Minimize2 className="size-4 shrink-0" />
-                      <span>
-                        <span className="block">Compact context{group ? '...' : ''}</span>
-                        <span className="block text-xs font-normal text-foreground-muted">
-                          Free up space in this conversation
-                        </span>
-                      </span>
-                    </Button>
-                    <Button
-                      variant="ghost"
-                      disabled={contextBlocked !== null}
-                      className="h-auto justify-start gap-3 px-2 py-2 text-left"
-                      onClick={() => pickContext('reset')}
-                    >
-                      <RotateCcw className="size-4 shrink-0" />
-                      <span>
-                        <span className="block">Reset context...</span>
-                        <span className="block text-xs font-normal text-foreground-muted">
-                          Start fresh and keep transcript history
-                        </span>
-                      </span>
-                    </Button>
-                    {contextBlocked && (
-                      <p className="text-xs text-foreground-muted">{contextBlocked}</p>
-                    )}
-                    <p className="border-t border-border pt-2 text-xs text-foreground-muted">
-                      Skills and MCP load from the execution host. Restart the host while idle after
-                      changing their configuration.
-                    </p>
-                  </>
-                )}
-              </PopoverContent>
-            </Popover>
-          )}
-        </div>
+                      {contextBlocked && (
+                        <p className="text-xs text-foreground-muted">{contextBlocked}</p>
+                      )}
+                      <p className="border-t border-border pt-2 text-xs text-foreground-muted">
+                        Skills and MCP load from the execution host. Restart the host while idle
+                        after changing their configuration.
+                      </p>
+                    </>
+                  )}
+                </PopoverContent>
+              </Popover>
+            )}
+          </div>
         )}
       </div>
     </div>

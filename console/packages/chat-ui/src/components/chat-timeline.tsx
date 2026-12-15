@@ -122,8 +122,7 @@ function CollapsibleHumanBubble({
   serverId: string;
 }) {
   const [expanded, setExpanded] = useState(false);
-  const stripPrefix =
-    isSandboxSampleBody(message.body) && (message.mentions?.length ?? 0) === 0;
+  const stripPrefix = isSandboxSampleBody(message.body) && (message.mentions?.length ?? 0) === 0;
   const displayMessage = stripPrefix
     ? { ...message, body: message.body.replace(SANDBOX_SAMPLE_PREFIX_RE, '').trimStart() }
     : message;
@@ -141,12 +140,7 @@ function CollapsibleHumanBubble({
             : undefined
         }
       >
-        <MentionText
-          message={displayMessage}
-          agents={agents}
-          people={people}
-          serverId={serverId}
-        />
+        <MentionText message={displayMessage} agents={agents} people={people} serverId={serverId} />
       </div>
       {isLong && (
         <button
@@ -472,7 +466,7 @@ function ReactionPillsRow({
               className="inline-flex h-6 items-center gap-1 rounded-full border border-border bg-background-1 px-2 text-xs leading-none text-foreground"
             >
               <span>{rx.emoji}</span>
-              <span className="text-[11px] font-medium tabular-nums text-foreground-muted">
+              <span className="text-[11px] font-medium text-foreground-muted tabular-nums">
                 {rx.count}
               </span>
             </span>
@@ -842,7 +836,8 @@ export const ChatTimelineView = observer(function ChatTimelineView({
     for (const [activity, bound] of boundTurns) {
       for (const [messageId, turn] of bound) {
         const msg = messageById.get(messageId);
-        const rootId = msg?.threadRootId ?? (msg && loadedRootIds.has(msg.messageId) ? msg.messageId : null);
+        const rootId =
+          msg?.threadRootId ?? (msg && loadedRootIds.has(msg.messageId) ? msg.messageId : null);
         if (!rootId) continue;
         if (turn.status === 'running' || turn.status === 'queued') {
           if (msg?.threadRootId || (repliesByRoot.get(rootId)?.length ?? 0) > 0) {
@@ -1046,15 +1041,15 @@ export const ChatTimelineView = observer(function ChatTimelineView({
         const agentRow = notice || ended !== null || message.sender.kind === 'agent';
         const head = startsBlock(agentRow ? message.sender.agentId : null);
         const kickoff = message.sender.kind === 'system' ? message.kickoff : null;
-        const threadMeta =
-          collapseThreads && !message.threadRootId ? threadMetaFor(message) : null;
+        const threadMeta = collapseThreads && !message.threadRootId ? threadMetaFor(message) : null;
         const isThreadExpanded = Boolean(
           collapseThreads && !message.threadRootId && expandedThreadIds?.has(message.messageId)
         );
         const replyAction = () => {
           if (onToggleThread && !threadRootId) {
-            const targetRoot =
-              message.threadRootId ? (find(message.threadRootId) ?? message) : message;
+            const targetRoot = message.threadRootId
+              ? (find(message.threadRootId) ?? message)
+              : message;
             if (!expandedThreadIds?.has(targetRoot.messageId)) {
               onToggleThread(targetRoot);
             }
@@ -1361,7 +1356,7 @@ export const ChatTimelineView = observer(function ChatTimelineView({
             {isThreadExpanded && (
               <div
                 data-inline-thread={message.messageId}
-                className="ml-8 mt-2 border-l-2 border-border pl-4 pb-1"
+                className="mt-2 ml-8 border-l-2 border-border pb-1 pl-4"
               >
                 {loadingThreads?.has(message.messageId) &&
                 (threadMeta?.replyCount ?? 0) === 0 &&

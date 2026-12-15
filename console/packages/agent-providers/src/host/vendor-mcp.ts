@@ -503,11 +503,7 @@ class VendorServer {
     return this.vendorReadOnly ? 'read' : 'write';
   }
 
-  private sandboxResponse(
-    name: string,
-    tier: ToolTier,
-    args: Record<string, unknown>
-  ): ToolResult {
+  private sandboxResponse(name: string, tier: ToolTier, args: Record<string, unknown>): ToolResult {
     const isRead = tier === 'read';
     const prefix = isRead ? SANDBOX_SAMPLE_DATA_PREFIX : SANDBOX_DRY_RUN_PREFIX;
     const summaryArgs = JSON.stringify(args);

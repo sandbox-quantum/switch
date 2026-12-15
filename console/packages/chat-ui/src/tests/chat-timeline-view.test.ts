@@ -790,7 +790,13 @@ describe('ChatTimelineView inline expandable threads', () => {
     timeline.apply({ ...message(1, 'me', 'Alice'), body: 'PR #412 root' });
     const olderReply = {
       ...message(2, 'agent-user', 'pr-reviewer'),
-      sender: { clientId: 'a1', name: 'pr-reviewer', kind: 'agent' as const, agentId: 'a1', userId: null },
+      sender: {
+        clientId: 'a1',
+        name: 'pr-reviewer',
+        kind: 'agent' as const,
+        agentId: 'a1',
+        userId: null,
+      },
       threadRootId: 'm1',
       body: 'Hydrated thread reply',
     };

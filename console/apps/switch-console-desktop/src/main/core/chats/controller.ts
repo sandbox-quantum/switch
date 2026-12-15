@@ -358,7 +358,12 @@ export const chatsController = createRPCController({
     emoji: string;
   }): Promise<ChatReaction[]> =>
     onServer(params.serverId, async (server) => {
-      const res = await toggleMessageReaction(server, params.roomId, params.messageId, params.emoji);
+      const res = await toggleMessageReaction(
+        server,
+        params.roomId,
+        params.messageId,
+        params.emoji
+      );
       return res.reactions;
     }),
   threadMessages: (params: {
