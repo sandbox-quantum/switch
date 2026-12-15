@@ -1,6 +1,7 @@
-import type { ModelChoice, SessionContext } from '@switch-console/shared/session-v1';
+import type { ModelChoice } from '@switch-console/shared/session-v1';
 import type {
   ApprovalDecision,
+  ContextFill,
   ProviderKind,
   ProviderRuntimeEvent,
   UserInputAnswers,
@@ -243,7 +244,7 @@ export interface ProviderAdapter {
    * How full the conversation's context window is now, as the provider
    * measures it; null when it has not said. Absent means it never reports one.
    */
-  contextUsage?(sessionId: string): Promise<Omit<SessionContext, 'updatedAt'> | null>;
+  contextUsage?(sessionId: string): Promise<ContextFill | null>;
   /**
    * Adds a developer message to the conversation, read by the model before
    * the next turn with a developer message's weight. Absent means the provider

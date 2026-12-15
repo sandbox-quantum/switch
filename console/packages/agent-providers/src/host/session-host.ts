@@ -29,7 +29,14 @@ import type {
   ProviderTurnStartResult,
   TurnAttachment,
 } from '../adapter';
-import type { TokenUsage, TurnOutcome, UsageLimit, UserInputAnswers } from '../events';
+import type {
+  Compaction,
+  ContextFill,
+  TokenUsage,
+  TurnOutcome,
+  UsageLimit,
+  UserInputAnswers,
+} from '../events';
 import type { ProviderRuntimeEvent } from '../events';
 import { ChatProjector, ITEM_PART_CHARACTERS, itemParts } from '../session-v1/chat-projector';
 import { ATTACHMENT_MIME_TYPES } from './attachments';
@@ -75,6 +82,24 @@ export const hostInboxRecordSchema = z.discriminatedUnion('type', [
         })
       )
       .optional(),
+    // How full the context was as the turn ended; absent when the provider
+    // never says, or from a host that predates it.
+    context: z
+      .object({
+        usedTokens: z.number().int().nonnegative(),
+        windowTokens: z.number().int().positive().nullable(),
+      })
+      .optional(),
+    // The compactions the provider made during the turn; absent when none.
+    compactions: z
+      .array(
+        z.object({
+          trigger: z.enum(['auto', 'manual']),
+          tokensBefore: z.number().int().nonnegative().nullable(),
+          tokensAfter: z.number().int().nonnegative().nullable(),
+        })
+      )
+      .optional(),
   }),
   z.object({ type: z.literal('native'), nativeSessionId: z.string() }),
   z.object({ type: z.literal('stopped') }),
@@ -103,6 +128,17 @@ export const hostInboxRecordSchema = z.discriminatedUnion('type', [
 const HISTORY_SETTLED = new Set(['HISTORY_IMPORTED', 'HISTORY_UNAVAILABLE']);
 /** The title of a message sent into a running turn with an outcome nobody knows. */
 const UNKNOWN_DELIVERY = 'Sent to the running turn; the agent may not have received it';
+
+/** How long a turn's end waits for the provider to say how full its context is. */
+const CONTEXT_READ_MS = 3000;
+
+/** What a turn's end tells Switch beyond its status. */
+export type TurnEnd = {
+  usage: TokenUsage[];
+  errorKind: TurnErrorKind | null;
+  context: ContextFill | null;
+  compactions: Compaction[];
+};
 type RecordEntry = z.infer<typeof hostInboxRecordSchema>;
 /**
  * What a box's session host does beyond Console's (`box/session-host-box`):
@@ -224,6 +260,10 @@ export class HostedSession {
   private readonly usage = new Map<string, TokenUsage[]>();
   /** Why each failed turn failed, as `turnErrorKind` reads it. */
   private readonly errorKinds = new Map<string, TurnErrorKind>();
+  /** How full the context was as each turn ended. */
+  private readonly contexts = new Map<string, ContextFill>();
+  /** The compactions each turn made, while it runs and once it has ended. */
+  private readonly compactions = new Map<string, Compaction[]>();
   private readonly resumeOperations = new Set<string>();
   private readonly queue: Command[] = [];
   private readonly questions = new Map<string, PendingQuestion>();
@@ -300,6 +340,8 @@ export class HostedSession {
         this.finished.add(record.commandId);
         if (record.usage) this.usage.set(record.commandId, record.usage);
         if (record.errorKind) this.errorKinds.set(record.commandId, record.errorKind);
+        if (record.context) this.contexts.set(record.commandId, record.context);
+        if (record.compactions) this.compactions.set(record.commandId, record.compactions);
       }
       if (record.type === 'native') this.nativeId = record.nativeSessionId;
       if (record.type === 'stopped') this.stopped = true;
@@ -725,24 +767,56 @@ export class HostedSession {
   }
 
   /** Reads how full the context window is and publishes it; unknown when the read fails. */
-  private async refreshContext(): Promise<void> {
-    if (!this.adapter.contextUsage) return;
-    const { sessionId, epoch } = this.config.session;
-    let usage: Awaited<ReturnType<NonNullable<ProviderAdapter['contextUsage']>>> = null;
+  private async refreshContext(): Promise<ContextFill | null> {
+    const { epoch } = this.config.session;
+    const context = await this.measureContext();
+    if (epoch === this.config.session.epoch) await this.publishContext(context);
+    return context;
+  }
+
+  /**
+   * How full the context window is now, as the provider measures it: null when
+   * it has not said, when it cannot, or when it took longer than
+   * `CONTEXT_READ_MS` to answer.
+   */
+  private async measureContext(): Promise<ContextFill | null> {
+    if (!this.adapter.contextUsage) return null;
+    const { sessionId } = this.config.session;
+    let timeout: ReturnType<typeof setTimeout> | undefined;
     try {
-      usage = await this.adapter.contextUsage(sessionId);
+      const usage = await Promise.race([
+        this.adapter.contextUsage(sessionId),
+        new Promise<never>((_, reject) => {
+          timeout = setTimeout(
+            () => reject(new Error(`no answer within ${CONTEXT_READ_MS} ms`)),
+            CONTEXT_READ_MS
+          );
+        }),
+      ]);
+      if (!usage) return null;
+      return {
+        usedTokens: Math.max(0, Math.round(usage.usedTokens)),
+        windowTokens:
+          usage.windowTokens && usage.windowTokens > 0 ? Math.round(usage.windowTokens) : null,
+      };
     } catch (error) {
       console.warn(`Could not read context usage for session ${sessionId}: ${String(error)}`);
+      return null;
+    } finally {
+      clearTimeout(timeout);
     }
-    if (this.shuttingDown || this.resetting || epoch !== this.config.session.epoch) return;
-    this.config.session.context = usage
-      ? {
-          usedTokens: Math.max(0, Math.round(usage.usedTokens)),
-          windowTokens:
-            usage.windowTokens && usage.windowTokens > 0 ? Math.round(usage.windowTokens) : null,
-          updatedAt: new Date().toISOString(),
-        }
+  }
+
+  private noteContext(context: ContextFill | null): void {
+    if (!this.adapter.contextUsage) return;
+    this.config.session.context = context
+      ? { ...context, updatedAt: new Date().toISOString() }
       : null;
+  }
+
+  private async publishContext(context: ContextFill | null): Promise<void> {
+    if (!this.adapter.contextUsage || this.shuttingDown || this.resetting) return;
+    this.noteContext(context);
     await this.publish({ type: 'session.upsert', session: structuredClone(this.config.session) });
   }
 
@@ -926,6 +1000,16 @@ export class HostedSession {
   /** Why `turnId` failed, or null for a turn that did not. */
   errorKindOf(turnId: string): TurnErrorKind | null {
     return this.errorKinds.get(turnId) ?? null;
+  }
+
+  /** What Switch is told about `turnId` once it has ended. */
+  endOf(turnId: string): TurnEnd {
+    return {
+      usage: this.usageOf(turnId),
+      errorKind: this.errorKindOf(turnId),
+      context: this.contexts.get(turnId) ?? null,
+      compactions: this.compactions.get(turnId) ?? [],
+    };
   }
 
   /**
@@ -1244,6 +1328,7 @@ export class HostedSession {
           code: 'COMPACTION_STARTED',
           message: 'Compacting provider context…',
         });
+        const before = await this.measureContext();
         let timeout: ReturnType<typeof setTimeout>;
         try {
           await Promise.race([
@@ -1256,18 +1341,19 @@ export class HostedSession {
             }),
           ]);
           await this.eventSerial;
+          const after = await this.measureContext();
           await this.publish({
             type: 'notice',
             level: 'info',
             code: 'COMPACTION_COMPLETED',
-            message: 'Provider context compaction completed. The transcript remains available.',
+            message: `Provider context compaction completed${compactedSize(before, after)}. The transcript remains available.`,
           });
           this.config.session.status = 'ready';
+          this.noteContext(after);
           await this.publish({
             type: 'session.upsert',
             session: structuredClone(this.config.session),
           });
-          void this.refreshContext().catch((error: unknown) => this.fail(error));
         } catch (error) {
           await this.fail(error);
           throw error;
@@ -1894,6 +1980,11 @@ export class HostedSession {
       event.item.type === 'user_message'
     )
       return;
+    if (event.type === 'item.completed' && event.item.compaction)
+      this.compactions.set(event.turnId, [
+        ...(this.compactions.get(event.turnId) ?? []),
+        event.item.compaction,
+      ]);
     // A turn is finished, with what it spent, before anyone can read that it
     // ended: its report to Switch is the one chance to count the spend.
     if (event.type === 'turn.completed') {
@@ -1901,14 +1992,19 @@ export class HostedSession {
         event.outcome === 'error'
           ? (event.errorKind ?? turnErrorKind(event.message ?? null, event.usageLimit ?? null))
           : null;
+      const context = await this.measureContext();
+      const compactions = this.compactions.get(event.turnId) ?? [];
       await this.inbox.append({
         type: 'finished',
         commandId: event.turnId,
         ...(errorKind !== null ? { errorKind } : {}),
         ...(event.usage.length > 0 ? { usage: event.usage } : {}),
+        ...(context ? { context } : {}),
+        ...(compactions.length > 0 ? { compactions } : {}),
       });
       this.finished.add(event.turnId);
       if (event.usage.length > 0) this.usage.set(event.turnId, event.usage);
+      if (context) this.contexts.set(event.turnId, context);
       if (errorKind !== null) this.noteErrorKind(event.turnId, errorKind);
     }
     await this.publishAll(this.projector.ingest(event, Date.now()));
@@ -1941,7 +2037,7 @@ export class HostedSession {
       );
       this.activeTurn = null;
       void this.runNext().catch((error: unknown) => this.fail(error));
-      void this.refreshContext().catch((error: unknown) => this.fail(error));
+      await this.publishContext(this.contexts.get(event.turnId) ?? null);
     }
   }
 
@@ -2124,6 +2220,19 @@ const HISTORY_BATCH_BYTES = 64 * 1024;
  * The most recent turns that together hold no more than `limit` items, oldest
  * first. A latest turn larger than that on its own keeps its last `limit`.
  */
+/** The context's size before and after a compaction, for its notice; empty when unknown. */
+export function compactedSize(before: ContextFill | null, after: ContextFill | null): string {
+  if (!before || !after) return '';
+  return `: ${tokenCount(before.usedTokens)} → ${tokenCount(after.usedTokens)} tokens`;
+}
+
+/** A token count as a reader skims it: 950, 12k, 1.2M. */
+export function tokenCount(tokens: number): string {
+  if (tokens < 1000) return String(tokens);
+  if (tokens < 1_000_000) return `${Math.round(tokens / 1000)}k`;
+  return `${(tokens / 1_000_000).toFixed(1).replace(/\.0$/, '')}M`;
+}
+
 export function recentTurns(
   turns: ConversationHistoryTurn[],
   limit: number

@@ -141,11 +141,16 @@ export function mapCodexItem(raw: CodexThreadItem, lifecycle: ItemLifecycle): Pr
         title: item.query ?? 'Web search',
       };
     case 'contextCompaction':
+      // Inside a turn, a compaction is always Codex's own: the one Console asks
+      // for runs outside any turn.
       return {
         id: item.id,
         type: 'context_compaction',
         status: lifecycleStatus,
         title: 'Context compaction',
+        ...(lifecycleStatus === 'completed'
+          ? { compaction: { trigger: 'auto', tokensBefore: null, tokensAfter: null } }
+          : {}),
       };
     default: {
       const unknown = item as CodexUnknownItem;
