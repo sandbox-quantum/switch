@@ -209,6 +209,8 @@ _ACTIVITY_EMOJI: dict[ActivityMark, str] = {"working": "eyes", "queued": "hourgl
 # messages are, and the polls Switch posted.
 _REMEMBERED = 2000
 _POLLS_KEPT = 200
+# How many settled polls are known as polls once their records are let go.
+_SETTLED_POLLS_KEPT = 1000
 # How many of a poll's votes are remembered as handled, so a vote Zulip
 # hands over again is not answered twice.
 _VOTES_REMEMBERED = 200
@@ -479,6 +481,9 @@ class ZulipAdapter(PlatformAdapter):
         # Polls Switch posted, by message id: where each is, its options and
         # question, whether it is settled, and the votes handled on it.
         self._poll_records: dict[str, dict[str, Any]] = {}
+        # Settled polls whose records were let go, by message id: each has
+        # said its outcome, and Zulip refuses to edit a poll.
+        self._settled_polls: _Recent[str, bool] = _Recent(_SETTLED_POLLS_KEPT)
         self._next_catch_up_call = 0.0
         # The task catching up, whose every call to Zulip is paced.
         self._catching_up: asyncio.Task[Any] | None = None
@@ -806,6 +811,10 @@ class ZulipAdapter(PlatformAdapter):
                 for poll_id, record in stored_polls.items()
                 if isinstance(record, dict)
             }
+        settled_polls = state.get("settled_polls")
+        if isinstance(settled_polls, list):
+            for poll_id in settled_polls:
+                self._settled_polls.put(str(poll_id), True)
         system_bots = state.get("system_bots")
         if isinstance(system_bots, dict):
             for user_id, name in system_bots.items():
@@ -839,6 +848,7 @@ class ZulipAdapter(PlatformAdapter):
                 "topics_policy": self._realm_topics_policy,
             },
             "polls": copy.deepcopy(self._poll_records),
+            "settled_polls": [poll_id for poll_id, _ in self._settled_polls.items()],
             "system_bots": {
                 str(user_id): person.name
                 for user_id, person in self._people.items()
@@ -2132,7 +2142,9 @@ class ZulipAdapter(PlatformAdapter):
                 ),
                 next(iter(self._poll_records)),
             )
-            if not self._poll_records[oldest].get("settled"):
+            if self._poll_records[oldest].get("settled"):
+                self._settled_polls.put(oldest, True)
+            else:
                 logger.warning(
                     "Switch keeps at most %d open Zulip polls, so it forgets poll "
                     "%s, the oldest: votes on it no longer answer its card, though "
@@ -3106,7 +3118,10 @@ class ZulipAdapter(PlatformAdapter):
         """Redraw a card or a turn with the agent's name at its head again.
 
         A poll can't be edited: once its card is settled it is retitled with
-        the outcome and the outcome said under it, once."""
+        the outcome and the outcome said under it, once, and it is left as
+        it is from then on, its record kept or not."""
+        if self._settled_polls.get(message_ref):
+            return
         if isinstance(content, RequestCard) and message_ref in self._poll_records:
             if content.request.state in (
                 "resolved",
@@ -3153,18 +3168,18 @@ class ZulipAdapter(PlatformAdapter):
         is marked settled, and that stored, before anything is sent, so that
         neither a restart nor a hand-over says it again. The mark is taken
         back where nothing reached Zulip, for the reply to be sent again. A
-        poll already settled has said its outcome, so it is not said again
-        and the poll's own reference is returned.
+        poll already settled, its record kept or not, has said its outcome,
+        so it is not said again and the poll's own reference is returned.
 
         The retitle only changes how the poll reads: one Zulip refuses or
         never answers is logged and the reply sent all the same, but a rate
         limit is waited out with the reply."""
         poll = self._poll_records.get(card_ref)
-        if poll is None:
+        if poll is None and not self._settled_polls.get(card_ref):
             return await super().post_request_outcome(
                 channel_id, agent_name, card, card_ref, thread_root_id
             )
-        if poll.get("settled"):
+        if poll is None or poll.get("settled"):
             logger.info(
                 "The outcome of request %s was said under Zulip poll %s already",
                 card.reference.handle,

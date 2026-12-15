@@ -541,6 +541,33 @@ async def test_an_open_poll_outlasts_settled_ones_past_the_number_kept(
     assert "so it forgets poll 1, the oldest" in caplog.text
 
 
+async def test_a_settled_poll_whose_record_is_let_go_is_still_never_edited(
+    zulip: FakeZulip,
+) -> None:
+    adapter, heard = await _listening(zulip, listened_before())
+    ops, root, ref = await _card(zulip, adapter, open_request())
+    settled = RequestCard(_closed(open_request()), REFERENCE)
+    await adapter.update_rich(str(ops), "deployer", ref, settled, str(root))
+    for n in range(1, 201):
+        await adapter._remember_poll(
+            str(10_000 + n),
+            {"channel": str(ops), "options": 2, "settled": False, "seen": []},
+            f"card {n}",
+        )
+    assert ref not in adapter._poll_records
+    await adapter.update_rich(str(ops), "deployer", ref, settled, str(root))
+    stored = {**heard.saved[-1], "queue_id": "queue-gone"}
+    await adapter.stop()
+    again, _ = await _listening(zulip, stored)
+    await again.update_rich(str(ops), "deployer", ref, settled, str(root))
+    zulip.set_realm(message_content_edit_limit_seconds=600)
+    await until(lambda: not again.edits_messages)
+    await again.post_request_outcome(str(ops), "deployer", settled, ref, str(root))
+    await again.stop()
+    assert not zulip.sent("PATCH", f"/api/v1/messages/{ref}")
+    assert len(_outcomes(zulip)) == 1
+
+
 async def test_a_vote_while_no_queue_was_open_is_replayed_once(
     zulip: FakeZulip,
 ) -> None:
