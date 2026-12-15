@@ -29,6 +29,7 @@ from switch_core.keys import Keyring
 from switch_core.management import tokens
 from switch_core.management.auth import ManagementAuthenticator
 from switch_core.skill_limits import DEFAULT_SKILL_LIMITS
+from switch_core.skill_storage import SkillStorageSettings
 from switch_core.tenant_context import current_tenant_id
 from switch_core.trust.client import NullTrustClient
 from tests.db_buffer import QuietRooms
@@ -285,6 +286,7 @@ class TestWithoutManagementInstalled:
             request_max_bytes = 4 * 1024 * 1024
             upload_max_bytes = 64 * 1024 * 1024
             skill_limits = DEFAULT_SKILL_LIMITS
+            skill_storage_settings = SkillStorageSettings()
             keyring = Keyring.parse("test:" + "x" * 40, legacy_secret=None)
             oauth_issuer_url = None
             oauth_audience = None

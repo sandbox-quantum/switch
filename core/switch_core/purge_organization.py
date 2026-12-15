@@ -587,7 +587,11 @@ async def _run(config: SwitchConfig, arguments: argparse.Namespace) -> int:
         # tenant-isolation policies alone, so on a connection they don't
         # bind it would revoke every workspace's. `operator_database` also
         # configures optional S3 skill storage for both export and purge.
-        async with operator_database(config, restricted=True) as session_factory:
+        async with operator_database(
+            config,
+            restricted=True,
+            application_name=connection_name(process_id, "pool"),
+        ) as session_factory:
             if arguments.export:
                 return await export(
                     session_factory, session_factory.kw["bind"], arguments

@@ -62,13 +62,22 @@ def print_refusal(refused: CommandRefused) -> None:
 
 @asynccontextmanager
 async def database(
-    config: SwitchConfig, *, restricted: bool
+    config: SwitchConfig,
+    *,
+    restricted: bool,
+    application_name: str | None = None,
 ) -> AsyncIterator[async_sessionmaker[AsyncSession]]:
     """Sessions on the server's database. With `restricted`, refuses a
     connection the tenant policies don't bind (`RuntimeRoleError`), as a
-    command must whose work relies on them to keep to one workspace."""
+    command must whose work relies on them to keep to one workspace.
+
+    For command processes only: replaces and resets the process-global skill
+    blob store.
+    """
     engine = create_engine_from_config(
-        config, connection_name(f"operator-command-{uuid.uuid4().hex[:8]}", "pool")
+        config,
+        application_name
+        or connection_name(f"operator-command-{uuid.uuid4().hex[:8]}", "pool"),
     )
     try:
         if restricted:
