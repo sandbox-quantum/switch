@@ -85,6 +85,7 @@ from .box_scaler import (
     KUBE_CALL_TIMEOUT_S,
     NAMESPACE_RE,
     START_LIMIT_S,
+    BoxMapRead,
     CoreApi,
     KubeApi,
     RoomSignal,
@@ -209,10 +210,13 @@ class InClusterKubeApi(KubeApi):
             decode,
         )
 
-    def box_map(self) -> dict[str, str]:
-        """`box-map`, every shard read by name. A machine id in two shards with different namespaces is left out,
-        so it's served by nobody; a namespace listed twice refuses the map, as within one shard."""
-        boxes = dict(self._list(BOX_MAP_SECRET, boxes_from_secret).entries)
+    def box_map(self) -> BoxMapRead:
+        """`box-map`, every shard read by name, and only whole (`list_shards.require_complete`): past its base's
+        seal, a map whose shards this account may not read isn't used. A machine id in two shards with different
+        namespaces is left out, so it's served by nobody, and named `unsure`, so it's never reported missing; a
+        namespace listed twice refuses the map, as within one shard."""
+        read = list_shards.require_complete(self._list(BOX_MAP_SECRET, boxes_from_secret))
+        boxes = BoxMapRead(read.entries, frozenset(read.conflicts))
         if len(set(boxes.values())) != len(boxes):
             raise ScalerConfigError("a namespace is listed more than once")
         return boxes
@@ -221,11 +225,12 @@ class InClusterKubeApi(KubeApi):
         """`box-removals`, every shard read by name: the retired namespaces, one in two shards (whatever their
         machine ids) included. A list not made yet is empty."""
         try:
-            return self._list(REMOVALS_SECRET, removals_from_secret).keys_anywhere()
+            read = self._list(REMOVALS_SECRET, removals_from_secret)
         except HTTPError as error:
             if error.code == 404:
                 return set()
             raise
+        return list_shards.require_complete(read).keys_anywhere()
 
     def write_egress_held(self, namespaces: set[str]) -> bool:
         """`egress-held`, by name: its keys become exactly `namespaces` (box namespaces, empty values). Read first, so
@@ -647,7 +652,13 @@ class Workers:
                     fresh["map"] = None
                 if fresh["map"] is not None:
                     self._replace(self.boxes, fresh["map"])
-            return fresh["map"] is not None and machine_id not in fresh["map"]
+            found = fresh["map"]
+            # An id the map can't say for (held in two shards) is never missing: its box may well be there.
+            return (
+                found is not None
+                and machine_id not in found
+                and machine_id not in getattr(found, "unsure", ())
+            )
 
         return still_unmapped
 
