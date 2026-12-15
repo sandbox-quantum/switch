@@ -122,11 +122,23 @@ async def test_sharing_off_leaves_each_person_their_own_skills_and_on_restores_t
             403,
             {"detail": "Workspace admin access required"},
         )
+        impact = {"impact": "true"}
+        setting = "/gateway/skills/sharing-setting"
+        # How many agents it would affect is the admin's to know.
+        assert (await client.get(setting, params=impact)).json() == {
+            "members_can_share_skills": True,
+            "agents_affected": None,
+        }
         who[0] = admin
+        assert (await client.get(setting, params=impact)).json() == {
+            "members_can_share_skills": True,
+            "agents_affected": 1,
+        }
         turned = await _set_sharing(client, False)
         assert turned.json() == {"members_can_share_skills": False}
-        assert (await client.get("/gateway/skills/sharing-setting")).json() == {
-            "members_can_share_skills": False
+        assert (await client.get(setting)).json() == {
+            "members_can_share_skills": False,
+            "agents_affected": None,
         }
 
         # Grace has her own skill, and nothing of Ada's: not the shared one,

@@ -29,6 +29,7 @@ from switch_core.gateway.skills import (
     attach_skill_to_agent,
     create_skill,
     put_skill_sharing_setting,
+    remove_skill_from_workspace,
     share_skill,
     unshare_skill,
     update_skill,
@@ -60,7 +61,7 @@ async def _assignment(
     assert got.status_code == 200, got.text
     body: dict[str, Any] = got.json()
     [entry] = body["agents"]
-    skills = {s["name"]: s["content"] for s in entry["definition"]["skills"]}
+    skills = {s["name"]: s["content"] for s in entry["definition"].get("skills", [])}
     return body["revision"], entry["revision"], skills
 
 
@@ -218,7 +219,7 @@ async def _assignments(
     return body["revision"], {
         entry["agent_id"]: (
             entry["revision"],
-            {s["name"]: s["content"] for s in entry["definition"]["skills"]},
+            {s["name"]: s["content"] for s in entry["definition"].get("skills", [])},
         )
         for entry in body["agents"]
     }
@@ -308,3 +309,35 @@ async def test_sharing_off_takes_only_other_peoples_skills_off_and_on_puts_them_
         assert on[1][agent_id][0] > off[1][agent_id][0]
         assert on[1][agent_id][1] == before[1][agent_id][1]
         assert on[1][other_id] == before[1][other_id]
+
+
+async def test_an_admins_removal_takes_the_skill_off_another_persons_device(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    harness = build_harness(session_factory, skills=True)
+    ada = await add_member(harness.session_factory, "ada")
+    grace = await add_member(harness.session_factory, "grace")
+    async with harness.client() as client:
+        controller, agent_id = await _device_with_an_agent(harness, client, grace)
+        async with harness.session_factory() as session:
+            postmortem = await create_skill(
+                SkillCreateRequest(slug="postmortem", content="# Postmortem\n"),
+                ada,
+                session,
+                _STORE,
+            )
+            await share_skill(postmortem.id, ada, session, _STORE)
+            await attach_skill_to_agent(
+                agent_id, postmortem.id, grace, session, AgentStore(), _STORE
+            )
+        before = await _assignment(client, controller)
+        assert set(before[2]) == {"postmortem"}
+
+        async with harness.session_factory() as session:
+            await remove_skill_from_workspace(postmortem.id, ada, session, _STORE)
+        controller_revision, agent_revision, skills = await _assignment(
+            client, controller
+        )
+        assert controller_revision > before[0]
+        assert agent_revision > before[1]
+        assert skills == {}

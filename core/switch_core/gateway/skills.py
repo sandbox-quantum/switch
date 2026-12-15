@@ -971,15 +971,33 @@ class SkillSharingSetting(BaseModel):
     members_can_share_skills: bool
 
 
-@router.get("/skills/sharing-setting", response_model=SkillSharingSetting)
+class SkillSharingSettingState(BaseModel):
+    members_can_share_skills: bool
+    # For a workspace admin: how many agents have a skill that sharing off
+    # hides (someone else's, or a kept copy), for the question asked before
+    # turning it off. Null for everyone else.
+    agents_affected: int | None = None
+
+
+@router.get("/skills/sharing-setting", response_model=SkillSharingSettingState)
 async def get_skill_sharing_setting(
-    _user: Annotated[User, Depends(get_current_user)],
+    user: Annotated[User, Depends(get_current_user)],
     session: Annotated[AsyncSession, Depends(get_session)],
     store: Annotated[SkillStore, Depends(get_skill_store)],
-) -> SkillSharingSetting:
+    impact: Annotated[bool, Query()] = False,
+) -> SkillSharingSettingState:
     """Whether members of this workspace can share skills. Any member may ask:
-    both clients grey out Share when it is off."""
-    return SkillSharingSetting(members_can_share_skills=await store.sharing_on(session))
+    both clients grey out Share when it is off. With ``impact``, a workspace
+    admin is also told how many agents turning it off would affect."""
+    on = await store.sharing_on(session)
+    affected = (
+        len(await store.agents_with_hidden_skills(session))
+        if impact and await _user_store.administers(session, user)
+        else None
+    )
+    return SkillSharingSettingState(
+        members_can_share_skills=on, agents_affected=affected
+    )
 
 
 @router.put("/skills/sharing-setting", response_model=SkillSharingSetting)
@@ -1031,6 +1049,69 @@ async def put_skill_sharing_setting(
         raise
     _nudge_after_commit(revisions)
     return SkillSharingSetting(members_can_share_skills=on)
+
+
+class SkillRemovalPreview(BaseModel):
+    """What "Remove from workspace" would take away: counts only."""
+
+    title: str
+    agents_count: int
+    people_count: int
+
+
+class SkillRemovalResult(BaseModel):
+    agents_count: int
+    people_count: int
+    # False when its owner made it private a moment before: only the copies
+    # other people kept went, and the owner still has the skill.
+    source_deleted: bool
+
+
+class SkillRemovalNoticeResponse(BaseModel):
+    id: str
+    skill_id: str
+    skill_title: str
+    skill_slug: str
+    was_owner: bool
+    # The caller's agents it came off: `[{"id", "name"}]`.
+    agents: list[dict[str, str]]
+    removed_at: str
+
+
+@router.get("/skills/removal-notices", response_model=list[SkillRemovalNoticeResponse])
+async def list_skill_removal_notices(
+    user: Annotated[User, Depends(get_current_user)],
+    session: Annotated[AsyncSession, Depends(get_session)],
+    store: Annotated[SkillStore, Depends(get_skill_store)],
+) -> list[SkillRemovalNoticeResponse]:
+    """The skills a workspace admin removed that the caller owned or had on an
+    agent, from the last 30 days, newest first."""
+    return [
+        SkillRemovalNoticeResponse(
+            id=notice.id,
+            skill_id=notice.skill_id,
+            skill_title=notice.skill_title,
+            skill_slug=notice.skill_slug,
+            was_owner=notice.was_owner,
+            agents=list(notice.agents),
+            removed_at=str(notice.removed_at),
+        )
+        for notice in await store.removal_notices(session, user.id)
+    ]
+
+
+@router.delete("/skills/removal-notices/{notice_id}", status_code=204)
+async def dismiss_skill_removal_notice(
+    notice_id: str,
+    user: Annotated[User, Depends(get_current_user)],
+    session: Annotated[AsyncSession, Depends(get_session)],
+    store: Annotated[SkillStore, Depends(get_skill_store)],
+) -> Response:
+    """Dismiss one of the caller's removal notices."""
+    if not await store.dismiss_removal_notice(session, user.id, notice_id):
+        raise HTTPException(status_code=404, detail="Notice not found")
+    await session.commit()
+    return Response(status_code=204)
 
 
 @router.post("/skills/import")
@@ -1644,6 +1725,91 @@ async def duplicate_skill(
             ) from exc
         raise
     return await _detail_for(session, store, created, user)
+
+
+@router.get("/skills/{skill_id}/removal-preview", response_model=SkillRemovalPreview)
+async def preview_skill_removal(
+    skill_id: str,
+    _user: Annotated[User, Depends(require_tenant_admin)],
+    session: Annotated[AsyncSession, Depends(get_session)],
+    store: Annotated[SkillStore, Depends(get_skill_store)],
+) -> SkillRemovalPreview:
+    """How many agents of how many people "Remove from workspace" would take
+    the skill off, kept copies included. Workspace admins only, whether
+    sharing is on or off."""
+    targets = await store.removal_targets(session, skill_id)
+    if targets is None:
+        raise _skill_not_found()
+    named = targets.source or targets.kept_copies[0]
+    return SkillRemovalPreview(
+        title=named.title,
+        agents_count=targets.agents_count,
+        people_count=targets.people_count,
+    )
+
+
+@router.post(
+    "/skills/{skill_id}/remove-from-workspace", response_model=SkillRemovalResult
+)
+async def remove_skill_from_workspace(
+    skill_id: str,
+    user: Annotated[User, Depends(require_tenant_admin)],
+    session: Annotated[AsyncSession, Depends(get_session)],
+    store: Annotated[SkillStore, Depends(get_skill_store)],
+) -> SkillRemovalResult:
+    """Delete a shared skill for its owner and everyone: every copy kept of
+    it goes too, and it comes off every agent. Workspace admins only, whether
+    sharing is on or off.
+
+    The owner and everyone it came off are left a notice, and the workspace
+    audit log records who removed what: the skill's name, owner, files and
+    their hashes, never the content.
+    """
+    tenant_id = require_tenant_id()
+    try:
+        removed = await store.remove_from_workspace(session, skill_id)
+        if removed is None:
+            raise _skill_not_found()
+        targets = removed.targets
+        agent_ids = sorted({agent_id for agent_id, _, _ in targets.agents})
+        revisions = await _notify_agent_skills_changed(session, agent_ids)
+        await record_audit_event(
+            session,
+            tenant_id=tenant_id,
+            actor_user_id=user.id,
+            action=AuditAction.SKILL_REMOVED_BY_ADMIN,
+            target_type="skill",
+            target_id=skill_id,
+            details={
+                "slug": removed.slug,
+                "title": removed.title,
+                "owner_user_id": removed.owner_id,
+                "files": removed.files,
+                "content_sha256": removed.content_sha256,
+                "source_deleted": targets.source_deleted,
+                "kept_copies_deleted": len(targets.kept_copies),
+                "agents_detached": targets.agents_count,
+                "people_affected": targets.people_count,
+            },
+        )
+        await session.commit()
+    except HTTPException:
+        await session.rollback()
+        raise
+    except DBAPIError as exc:
+        await session.rollback()
+        if _is_concurrent_write_error(exc):
+            raise HTTPException(
+                status_code=409,
+                detail="This skill is being updated by another request. Try again.",
+            ) from exc
+        raise
+    _nudge_after_commit(revisions)
+    return SkillRemovalResult(
+        agents_count=targets.agents_count,
+        people_count=targets.people_count,
+        source_deleted=targets.source_deleted,
+    )
 
 
 @router.patch("/skills/{skill_id}", response_model=SkillDetail)

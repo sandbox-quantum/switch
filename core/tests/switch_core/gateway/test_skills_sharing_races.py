@@ -29,7 +29,12 @@ from switch_core.db.models import (
     require_tenant_id,
 )
 from switch_core.db.stores.agent_store import AgentStore
-from switch_core.db.stores.skill_store import KeptCopies, KeptReason, SkillStore
+from switch_core.db.stores.skill_store import (
+    KeptCopies,
+    KeptReason,
+    Removed,
+    SkillStore,
+)
 from switch_core.gateway.skills import (
     SkillCreateRequest,
     SkillDetail,
@@ -38,6 +43,7 @@ from switch_core.gateway.skills import (
     attach_skill_to_agent,
     create_skill,
     put_skill_sharing_setting,
+    remove_skill_from_workspace,
     share_skill,
     unshare_skill,
 )
@@ -69,6 +75,13 @@ class _HeldStore(SkillStore):
     ) -> bool:
         await self._hold("attach")
         return await super().attach_to_agent(session, agent_id, skill_id)
+
+    async def _leave_removal_notices(
+        self, session: AsyncSession, skill_id: str, removed: Removed
+    ) -> None:
+        # A removal reaches this with the skill and its kept copies locked.
+        await self._hold("remove")
+        await super()._leave_removal_notices(session, skill_id, removed)
 
     async def keep_copies_for_others(
         self, session: AsyncSession, skill: Skill, reason: KeptReason
@@ -313,3 +326,64 @@ async def test_switching_sharing_off_waits_for_an_attach_in_flight_and_resyncs_i
             )
         ).all()
     assert details == {"agents_resynced": 1}
+
+
+def _remove(
+    skill_id: str, admin: User, store: SkillStore = _STORE
+) -> Callable[[AsyncSession], Awaitable[object]]:
+    return lambda session: remove_skill_from_workspace(skill_id, admin, session, store)
+
+
+async def test_a_removal_that_runs_into_an_unshare_takes_only_the_kept_copies(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """The owner made it private a moment before: their skill stays theirs,
+    and what other people's agents had of it still goes."""
+    ada, grace, grace_bot, skill_id = await _setup(session_factory)
+    async with session_factory() as session:
+        admin = await _member(session, "admin")
+        await session.commit()
+        await _attach(grace_bot.id, skill_id, grace)(session)
+    held = _HeldStore("unshared")
+    unshare = _request(session_factory, _unshare(skill_id, ada, held))
+    await asyncio.wait_for(held.reached.wait(), 10)
+    remove = _request(session_factory, _remove(skill_id, admin))
+    await _waiting_for_a_lock(session_factory)
+    held.go.set()
+    _, removed = await asyncio.wait_for(asyncio.gather(unshare, remove), 10)
+
+    assert removed.model_dump() == {  # type: ignore[attr-defined]
+        "agents_count": 1,
+        "people_count": 1,
+        "source_deleted": False,
+    }
+    assert await _on_agent(session_factory, grace_bot) == []
+    async with session_factory() as session:
+        source = await session.get_one(Skill, skill_id)
+        assert (source.owner_id, source.read_visibility) == (ada.id, "private")
+        kept = await session.scalars(
+            select(Skill).where(Skill.kept_from_skill_id == skill_id)
+        )
+        assert kept.all() == []
+
+
+async def test_an_attach_that_runs_into_a_removal_finds_the_skill_gone(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    ada, grace, grace_bot, skill_id = await _setup(session_factory)
+    async with session_factory() as session:
+        admin = await _member(session, "admin")
+        await session.commit()
+    held = _HeldStore("remove")
+    remove = _request(session_factory, _remove(skill_id, admin, held))
+    await asyncio.wait_for(held.reached.wait(), 10)
+    attach = _request(session_factory, _attach(grace_bot.id, skill_id, grace))
+    await _waiting_for_a_lock(session_factory)
+    held.go.set()
+    _, refused = await asyncio.wait_for(
+        asyncio.gather(remove, attach, return_exceptions=True), 10
+    )
+
+    assert isinstance(refused, HTTPException), refused
+    assert (refused.status_code, refused.detail) == (404, "Skill not found")
+    assert await _on_agent(session_factory, grace_bot) == []

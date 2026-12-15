@@ -329,6 +329,13 @@
       "flags": []
     },
     {
+      "route": "DELETE /gateway/skills/removal-notices/{notice_id}",
+      "auth": "session",
+      "flags": [
+        "skills"
+      ]
+    },
+    {
       "route": "DELETE /gateway/skills/{skill_id}",
       "auth": "session",
       "flags": [
@@ -1086,6 +1093,13 @@
       ]
     },
     {
+      "route": "GET /gateway/skills/removal-notices",
+      "auth": "session",
+      "flags": [
+        "skills"
+      ]
+    },
+    {
       "route": "GET /gateway/skills/sharing-setting",
       "auth": "session",
       "flags": [
@@ -1094,6 +1108,13 @@
     },
     {
       "route": "GET /gateway/skills/{skill_id}",
+      "auth": "session",
+      "flags": [
+        "skills"
+      ]
+    },
+    {
+      "route": "GET /gateway/skills/{skill_id}/removal-preview",
       "auth": "session",
       "flags": [
         "skills"
@@ -2103,6 +2124,13 @@
     },
     {
       "route": "POST /gateway/skills/{skill_id}/reimport",
+      "auth": "session",
+      "flags": [
+        "skills"
+      ]
+    },
+    {
+      "route": "POST /gateway/skills/{skill_id}/remove-from-workspace",
       "auth": "session",
       "flags": [
         "skills"

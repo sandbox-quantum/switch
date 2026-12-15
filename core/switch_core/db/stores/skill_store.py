@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import mimetypes
+import uuid
 from collections.abc import Collection
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
-from typing import Literal
+from datetime import UTC, datetime, timedelta
+from typing import Any, Literal
 
 from sqlalchemy import (
     ColumnElement,
@@ -27,6 +29,7 @@ from switch_core.db.models import (
     Agent,
     Skill,
     SkillFile,
+    SkillRemovalNotice,
     Tenant,
     require_tenant_id,
 )
@@ -109,6 +112,61 @@ class KeptCopies:
 
     copies: list[Skill] = field(default_factory=list)
     restart_agent_ids: list[str] = field(default_factory=list)
+
+
+# How long a person is told that a workspace admin removed a skill they had.
+REMOVAL_NOTICE_DAYS = 30
+
+
+@dataclass(slots=True)
+class RemovalTargets:
+    """What "Remove from workspace" takes away for one skill id: the skill
+    itself while it is shared, and every copy kept of it."""
+
+    source: Skill | None
+    kept_copies: list[Skill]
+    # The agents that have any of them, with each one's owner (None for an
+    # agent nobody owns) and name.
+    agents: list[tuple[str, str | None, str]]
+
+    @property
+    def source_deleted(self) -> bool:
+        return self.source is not None
+
+    @property
+    def skills(self) -> list[Skill]:
+        return ([self.source] if self.source is not None else []) + self.kept_copies
+
+    @property
+    def agents_count(self) -> int:
+        return len({agent_id for agent_id, _, _ in self.agents})
+
+    @property
+    def people_count(self) -> int:
+        return len({owner for _, owner, _ in self.agents if owner is not None})
+
+
+@dataclass(slots=True)
+class Removed:
+    """What a removal deleted, for the audit event and the answer."""
+
+    targets: RemovalTargets
+    owner_id: str | None
+    slug: str
+    title: str
+    files: list[dict[str, Any]]
+    content_sha256: str
+
+
+def _manifest_sha256(manifest: list[SkillFile]) -> str:
+    """`skill_validation.compute_skill_bundle_sha256` from the stored hashes,
+    so the content need not be read (or be valid text) to name it."""
+    hasher = hashlib.sha256()
+    by_path = {entry.path: entry.content_sha256 for entry in manifest}
+    hasher.update(f"{SKILL_MAIN_PATH}\0{by_path.pop(SKILL_MAIN_PATH, '')}\n".encode())
+    for path, digest in sorted(by_path.items()):
+        hasher.update(f"{path}\0{digest}\n".encode())
+    return hasher.hexdigest()
 
 
 def _guess_content_type(path: str) -> str:
@@ -1116,6 +1174,212 @@ class SkillStore:
             session, [skill.id for skill in dropped if skill.is_kept_copy]
         )
         return [skill.id for skill in dropped]
+
+    async def removal_targets(
+        self, session: AsyncSession, skill_id: str, *, lock: bool = False
+    ) -> RemovalTargets | None:
+        """What removing ``skill_id`` from the workspace would take away, or
+        None when there is nothing an admin may remove under that id.
+
+        The skill itself while it is shared, and every copy kept of it,
+        whenever made. A skill its owner made private (or deleted) a moment
+        ago leaves only its kept copies; the private skill stays its owner's.
+        A private skill with no kept copies, and a kept copy's own id, are
+        None, so the answer says nothing about private skills. Sharing off
+        changes none of this.
+
+        ``lock`` takes the skill's row, then its kept copies' in id order,
+        before deciding: the order unshare, delete and edit take them in.
+        """
+        tenant_id = require_tenant_id()
+        source = await self.get(session, skill_id, for_update=lock)
+        copies_stmt = (
+            select(Skill)
+            .where(Skill.tenant_id == tenant_id, Skill.kept_from_skill_id == skill_id)
+            .order_by(Skill.id.asc())
+        )
+        if lock:
+            copies_stmt = copies_stmt.with_for_update()
+        copies = list(
+            (
+                await session.execute(
+                    copies_stmt.execution_options(populate_existing=True)
+                )
+            )
+            .scalars()
+            .all()
+        )
+        shared = (
+            source is not None
+            and source.read_visibility == "public"
+            and not source.is_kept_copy
+        )
+        if not shared and not copies:
+            return None
+        ids = ([skill_id] if shared else []) + [copy.id for copy in copies]
+        rows = await session.execute(
+            select(Agent.id, Agent.owner_id, Agent.display_name, Agent.name)
+            .join(agent_skills, agent_skills.c.agent_id == Agent.id)
+            .where(
+                agent_skills.c.tenant_id == tenant_id,
+                agent_skills.c.skill_id.in_(ids),
+                Agent.tenant_id == tenant_id,
+            )
+            .distinct()
+            .order_by(Agent.id.asc())
+        )
+        return RemovalTargets(
+            source=source if shared else None,
+            kept_copies=copies,
+            agents=[
+                (agent_id, owner_id, display_name or name)
+                for agent_id, owner_id, display_name, name in rows.all()
+            ],
+        )
+
+    async def remove_from_workspace(
+        self, session: AsyncSession, skill_id: str
+    ) -> Removed | None:
+        """Delete ``skill_id`` and every copy kept of it, take them off every
+        agent, and leave each person they came off a notice. None when there
+        is nothing to remove (`removal_targets`).
+
+        Unlike `delete`, no copy is kept for anyone: this is a workspace
+        admin taking the content out of the workspace. No agent row is
+        locked. The caller re-syncs the agents and records the audit event.
+        """
+        targets = await self.removal_targets(session, skill_id, lock=True)
+        if targets is None:
+            return None
+        tenant_id = require_tenant_id()
+        # Named by what was there when the locks were taken: the skill, or
+        # its lowest-id kept copy when only copies are left.
+        named = targets.source or targets.kept_copies[0]
+        owner_id = (
+            targets.source.owner_id
+            if targets.source is not None
+            else named.kept_from_owner_id
+        )
+        manifest = await self._manifest(session, named.id)
+        removed = Removed(
+            targets=targets,
+            owner_id=owner_id,
+            slug=named.slug,
+            title=named.title,
+            files=[
+                {
+                    "path": entry.path,
+                    "sha256": entry.content_sha256,
+                    "size_bytes": entry.size_bytes,
+                }
+                for entry in manifest
+            ],
+            content_sha256=_manifest_sha256(manifest),
+        )
+        await self._leave_removal_notices(session, skill_id, removed)
+
+        ids = [skill.id for skill in targets.skills]
+        blob_rows = await session.execute(
+            select(SkillFile.content_sha256).where(
+                SkillFile.skill_id.in_(ids), SkillFile.tenant_id == tenant_id
+            )
+        )
+        old_hashes = [row[0] for row in blob_rows.all()]
+        await session.execute(
+            delete(agent_skills).where(
+                agent_skills.c.tenant_id == tenant_id,
+                agent_skills.c.skill_id.in_(ids),
+            )
+        )
+        await session.execute(
+            delete(SkillFile).where(
+                SkillFile.skill_id.in_(ids), SkillFile.tenant_id == tenant_id
+            )
+        )
+        await session.execute(
+            delete(Skill).where(Skill.id.in_(ids), Skill.tenant_id == tenant_id)
+        )
+        await session.flush()
+        await self._blobs.delete_unreferenced_blobs(session, old_hashes)
+        return removed
+
+    async def _leave_removal_notices(
+        self, session: AsyncSession, skill_id: str, removed: Removed
+    ) -> None:
+        """One notice for the owner when their skill went, and one for each
+        person it came off an agent of, naming their agents. Notices older
+        than `REMOVAL_NOTICE_DAYS` in the workspace go at the same time."""
+        tenant_id = require_tenant_id()
+        now = datetime.now(UTC)
+        agents_by_person: dict[str, list[dict[str, str]]] = {}
+        for agent_id, owner, name in removed.targets.agents:
+            if owner is not None:
+                agents_by_person.setdefault(owner, []).append(
+                    {"id": agent_id, "name": name}
+                )
+        people = dict(agents_by_person)
+        owner_id = removed.owner_id
+        if removed.targets.source_deleted and owner_id is not None:
+            people.setdefault(owner_id, [])
+        for user_id, agents in people.items():
+            was_owner = removed.targets.source_deleted and user_id == owner_id
+            values = {
+                "skill_title": removed.title,
+                "skill_slug": removed.slug,
+                "was_owner": was_owner,
+                "agents": agents,
+                "removed_at": now,
+            }
+            await session.execute(
+                pg_insert(SkillRemovalNotice)
+                .values(
+                    id=str(uuid.uuid4()),
+                    tenant_id=tenant_id,
+                    user_id=user_id,
+                    skill_id=skill_id,
+                    **values,
+                )
+                .on_conflict_do_update(
+                    constraint="uq_skill_removal_notices_tenant_user_skill",
+                    set_=values,
+                )
+            )
+        await session.execute(
+            delete(SkillRemovalNotice).where(
+                SkillRemovalNotice.tenant_id == tenant_id,
+                SkillRemovalNotice.removed_at
+                < now - timedelta(days=REMOVAL_NOTICE_DAYS),
+            )
+        )
+
+    async def removal_notices(
+        self, session: AsyncSession, user_id: str
+    ) -> list[SkillRemovalNotice]:
+        """``user_id``'s notices from the last `REMOVAL_NOTICE_DAYS`, newest first."""
+        since = datetime.now(UTC) - timedelta(days=REMOVAL_NOTICE_DAYS)
+        result = await session.execute(
+            select(SkillRemovalNotice)
+            .where(
+                SkillRemovalNotice.tenant_id == require_tenant_id(),
+                SkillRemovalNotice.user_id == user_id,
+                SkillRemovalNotice.removed_at >= since,
+            )
+            .order_by(SkillRemovalNotice.removed_at.desc(), SkillRemovalNotice.id.asc())
+        )
+        return list(result.scalars().all())
+
+    async def dismiss_removal_notice(
+        self, session: AsyncSession, user_id: str, notice_id: str
+    ) -> bool:
+        """Delete one of ``user_id``'s notices. False when it isn't theirs."""
+        result: CursorResult[object] = await session.execute(  # type: ignore[assignment]
+            delete(SkillRemovalNotice).where(
+                SkillRemovalNotice.tenant_id == require_tenant_id(),
+                SkillRemovalNotice.user_id == user_id,
+                SkillRemovalNotice.id == notice_id,
+            )
+        )
+        return (result.rowcount or 0) > 0
 
     async def list_agent_skills(
         self, session: AsyncSession, agent_id: str, *, sharing_on: bool
