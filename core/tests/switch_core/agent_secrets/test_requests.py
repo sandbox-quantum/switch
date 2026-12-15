@@ -382,9 +382,10 @@ class TestOwnerAnswers:
         }
         assert await world.requests(world.owner) == []
         told = world.notices[-1]
-        assert told.body == (
+        assert told.body.startswith(
             f"Your secret request {request_id} was granted; call list_my_secrets."
         )
+        assert "$SWITCH_SECRETS_DIR/<NAME>" in told.body
         assert notice_addressed_to(told.content) == world.agent_id
         assert told.extra[SECRET_REQUEST_STATE_KEY] == {
             "request_id": request_id,

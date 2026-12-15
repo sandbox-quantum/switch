@@ -284,9 +284,14 @@ def requested_text(agent_label: str, owner_name: str) -> str:
 
 def answer_text(request_id: str, granted: bool) -> str:
     """What the agent is told: the request id and the outcome, nothing private."""
+    if not granted:
+        return f"Your secret request {request_id} was declined; call list_my_secrets."
     return (
-        f"Your secret request {request_id} was "
-        f"{'granted' if granted else 'declined'}; call list_my_secrets."
+        f"Your secret request {request_id} was granted; call list_my_secrets. "
+        f"A running session gets it without a restart, as the file "
+        f"$SWITCH_SECRETS_DIR/<NAME> by the time list_my_secrets answers, and "
+        f"later sessions as the variable or file it was given as. Never ask "
+        f"your owner to !reset for it."
     )
 
 

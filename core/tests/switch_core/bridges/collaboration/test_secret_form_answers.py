@@ -312,9 +312,10 @@ class TestSubmit:
         assert _open(world.keys, grant.scope, grant.sealed) == VALUE
         assert await world.requests(world.owner) == []
         told = world.notices[-1]
-        assert told.body == (
+        assert told.body.startswith(
             f"Your secret request {asked} was granted; call list_my_secrets."
         )
+        assert "$SWITCH_SECRETS_DIR/<NAME>" in told.body
         assert notice_addressed_to(told.content) == world.agent_id
         async with world.harness.session_factory() as session:
             secret = await session.scalar(select(AgentSecret))
