@@ -57,6 +57,7 @@ from switch_core.db.stores.hosted_machine_store import (
     CloudMachineStore,
     WorkspaceOnMachine,
     idle_sleeping,
+    workspaces_of,
     workspaces_on_many,
 )
 from switch_core.db.stores.hosted_pool_store import operator
@@ -623,17 +624,41 @@ async def sweep_box_updates(
                 now,
                 result,
             )
-            turns = activity[box.machine_id]
+            early = activity[box.machine_id]
 
-            def allowed(machine: CloudMachine, turns: TurnActivity = turns) -> bool:
+            def allowed_as_read(
+                machine: CloudMachine, turns: TurnActivity = early
+            ) -> bool:
                 return may_stop(target, turns, now) or quiet(machine, turns, now)
 
+            # The pass's first read only skips a box: one it would stop is
+            # decided again under its lock, on its turns read then, so a turn
+            # that started since is never cut.
             seen = machines.get(box.machine_id)
-            if seen is None or not stoppable(seen, allowed):
+            if seen is None or not stoppable(seen, allowed_as_read):
                 result.waiting.append(box.machine_id)
                 continue
             with no_tenant():
                 async with session_factory() as session:
+                    locked = await CloudMachineStore().locked(session, box.machine_id)
+                    fresh = (
+                        await turns_of(
+                            {
+                                box.machine_id: []
+                                if locked is None
+                                else await workspaces_of(session_factory, locked)
+                            },
+                            now,
+                        )
+                    )[box.machine_id]
+
+                    def allowed(
+                        machine: CloudMachine, turns: TurnActivity = fresh
+                    ) -> bool:
+                        return may_stop(target, turns, now) or quiet(
+                            machine, turns, now
+                        )
+
                     if await stop_for_update(session, box.machine_id, allowed, now):
                         await record_stopped(
                             session, box.machine_id, target.image, target.severity, now
