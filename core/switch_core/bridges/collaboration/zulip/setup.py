@@ -220,6 +220,16 @@ def _first_error(exc: ValueError) -> str:
     return str(exc)
 
 
+_WRONG_KEY_CODES = frozenset(
+    {"INVALID_API_KEY", "UNAUTHORIZED", "UNAUTHENTICATED_USER"}
+)
+
+WRONG_KEY = (
+    "Zulip doesn't accept that bot email and API key together. Copy both "
+    "again from the bot's zuliprc, under Personal settings, Bots."
+)
+
+
 async def _asked(server_url: str, request: Any, *, bot: bool) -> dict[str, Any]:
     """Await one call, with what went wrong as a sentence for the person."""
     try:
@@ -239,6 +249,13 @@ async def _asked(server_url: str, request: Any, *, bot: bool) -> dict[str, Any]:
                 f"{server_url} doesn't answer as a Zulip server does. Check the "
                 "address: it's the site in the bot's zuliprc."
             ) from exc
+        if not bot:
+            raise BridgeCredentialError(
+                f"Zulip at {server_url} answered: {exc.msg}. Check the address: "
+                "it's the site in the bot's zuliprc."
+            ) from exc
+        if exc.code in _WRONG_KEY_CODES:
+            raise BridgeCredentialError(WRONG_KEY) from exc
         if dead is not None:
             raise BridgeCredentialError(dead) from exc
         raise BridgeCredentialError(f"Zulip refused the bot: {exc.msg}") from exc

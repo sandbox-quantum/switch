@@ -34,7 +34,7 @@ from switch_core.bridges.collaboration.zulip.adapter import (
     ZulipSetupCheck,
 )
 from switch_core.bridges.collaboration.zulip.client import zulip_error_in
-from switch_core.bridges.collaboration.zulip.setup import CLIENT_CAPABILITIES
+from switch_core.bridges.collaboration.zulip.setup import CLIENT_CAPABILITIES, WRONG_KEY
 from switch_core.outbound import GuardedAsyncClient, OutboundPolicy, OutboundURLRefused
 
 from .session_fixtures import open_request
@@ -204,6 +204,22 @@ async def test_a_site_that_is_not_zulip_is_refused(zulip: FakeZulip) -> None:
         await ZulipAdapter.server_info(SERVER, outbound_policy=OutboundPolicy.parse(""))
 
 
+async def test_an_address_zulip_refuses_names_the_address_not_the_bot(
+    zulip: FakeZulip,
+) -> None:
+    zulip.on(
+        "GET",
+        "/api/v1/server_settings",
+        lambda r: error("BAD_REQUEST", "Invalid subdomain", status=400),
+    )
+    with pytest.raises(BridgeCredentialError) as refused:
+        await ZulipAdapter.server_info(SERVER, outbound_policy=OutboundPolicy.parse(""))
+    assert str(refused.value) == (
+        f"Zulip at {SERVER} answered: Invalid subdomain. Check the address: "
+        "it's the site in the bot's zuliprc."
+    )
+
+
 async def test_check_setup_names_the_bot_its_owner_and_the_turn_mode(
     zulip: FakeZulip,
 ) -> None:
@@ -271,10 +287,19 @@ async def test_a_wrong_key_is_refused_with_what_to_do(zulip: FakeZulip) -> None:
         "/api/v1/users/me",
         lambda: error("INVALID_API_KEY", "Invalid API key", status=401),
     )
-    with pytest.raises(BridgeCredentialError, match="zuliprc"):
+    with pytest.raises(BridgeCredentialError) as refused:
         await ZulipAdapter.verify_credentials(
             CONFIG, outbound_policy=OutboundPolicy.parse("")
         )
+    assert str(refused.value) == WRONG_KEY
+
+
+async def test_an_empty_key_is_refused_before_asking_zulip(zulip: FakeZulip) -> None:
+    with pytest.raises(BridgeCredentialError, match="API key is missing"):
+        await ZulipAdapter.check_setup(
+            {**CONFIG, "api_key": "  "}, outbound_policy=OutboundPolicy.parse("")
+        )
+    assert zulip.requests == []
 
 
 async def test_verification_refuses_a_server_the_policy_does_not_allow() -> None:

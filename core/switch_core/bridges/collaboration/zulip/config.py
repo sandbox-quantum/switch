@@ -68,6 +68,16 @@ class ZulipConnectionConfig(BridgeConnectionConfig):
     def _an_https_origin(cls, value: str) -> str:
         return canonical_origin(value)
 
+    @field_validator("api_key")
+    @classmethod
+    def _a_key(cls, value: str) -> str:
+        key = value.strip()
+        if not key:
+            raise ValueError(
+                "The bot's API key is missing: it's the key in the bot's zuliprc."
+            )
+        return key
+
     @field_validator("bot_email")
     @classmethod
     def _an_email(cls, value: str) -> str:
