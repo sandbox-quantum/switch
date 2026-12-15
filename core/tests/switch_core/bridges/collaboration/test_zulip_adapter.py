@@ -500,21 +500,28 @@ def test_refusals_are_sorted_so_retries_make_sense(
     ("status", "passing", "dead"),
     [
         (302, False, True),
+        (400, False, True),
         (401, False, True),
         (403, False, True),
         (404, False, True),
         (405, False, True),
+        (407, False, True),
         (408, True, False),
         (413, False, False),
+        (414, False, False),
+        (421, False, True),
+        (451, False, True),
         (502, True, False),
     ],
 )
 def test_a_page_in_front_of_zulip_is_sorted_by_its_status(
     status: int, passing: bool, dead: bool
 ) -> None:
-    """Only what such a page answers every request with leaves the bot
+    """Only what such a page answers every request with (a sign-in, a client
+    certificate asked for, an address that is not Zulip's) leaves the bot
     unable to act; a timeout or an outage is tried again, and a refusal of
-    one request (a proxy's 413 for a large upload) is that request's."""
+    one request (a proxy's 413 for a large upload, 414 for a long address)
+    is that request's."""
     page = _zulip("NOT_JSON", f"Zulip answered {status} without JSON", status=status)
     assert client.transient(page) is passing
     assert client.dead_bot(page) is dead

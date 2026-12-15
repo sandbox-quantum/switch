@@ -841,15 +841,19 @@ async def test_a_zulip_out_of_reach_as_the_bridge_starts_is_asked_again(
     )
 
 
-async def test_a_sign_in_page_instead_of_the_api_is_an_attention(
-    zulip: FakeZulip,
+@pytest.mark.parametrize("status", [302, 400, 421])
+async def test_a_page_instead_of_the_api_is_an_attention(
+    zulip: FakeZulip, status: int
 ) -> None:
-    zulip.fail("GET", "/api/v1/users/me", lambda: html(302))
+    """A sign-in page, a proxy asking for a client certificate (nginx's 400),
+    or another site's: the bridge starts, and says what it found."""
+    zulip.fail("GET", "/api/v1/users/me", lambda: html(status))
     adapter, heard = make_adapter(listened_before(), listening=False)
     await start(adapter, heard)
     attention = await adapter.attention()
     await adapter.stop()
     assert attention is not None and "web page instead of its API" in attention
+    assert f"(HTTP {status})" in attention
 
 
 async def test_a_quiet_copy_finds_the_bot_working_again_without_being_asked(
