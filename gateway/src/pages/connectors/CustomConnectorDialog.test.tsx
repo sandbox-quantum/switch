@@ -50,9 +50,11 @@ describe("adding a custom connector", () => {
     });
     const onAdded = vi.fn();
     render(<CustomConnectorDialog admin={false} workspaceName="Acme" onClose={() => {}} onAdded={onAdded} />);
+    expect(screen.queryByLabelText("Name")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Test connector" })).toBeNull();
 
     fireEvent.change(screen.getByLabelText("Connector URL"), { target: { value: "https://mcp.acme.example/mcp" } });
-    fireEvent.click(screen.getByRole("button", { name: "Check MCP server" }));
+    fireEvent.click(screen.getByRole("button", { name: "Check connector" }));
     expect(await screen.findByText(/likely takes an API key/)).toBeTruthy();
     expect((screen.getByLabelText("Name") as HTMLInputElement).value).toBe("Acme CRM");
     expect(screen.getByText("Only workspace admins can share a connector with everyone.")).toBeTruthy();
@@ -86,5 +88,24 @@ describe("adding a custom connector", () => {
       icon_data_url: "data:image/png;base64,AAAA",
       audience: "personal",
     });
+  });
+
+  it("shows only the error when the check fails", async () => {
+    const detail = "No connector answers at this address (HTTP 404). Check the address.";
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) =>
+        String(input).endsWith("/custom-connectors/inspect")
+          ? new Response(JSON.stringify({ detail }), { status: 422 })
+          : new Response(JSON.stringify({ icon_data_url: null }), { status: 200 }),
+      ),
+    );
+    render(<CustomConnectorDialog admin={false} workspaceName="Acme" onClose={() => {}} onAdded={() => {}} />);
+
+    fireEvent.change(screen.getByLabelText("Connector URL"), { target: { value: "https://example.com/nothing" } });
+    fireEvent.click(screen.getByRole("button", { name: "Check connector" }));
+    expect(await screen.findByText(detail)).toBeTruthy();
+    expect(screen.queryByLabelText("Name")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Test connector" })).toBeNull();
   });
 });

@@ -814,9 +814,17 @@ def named(case: Case, member: Member, text: str) -> bool:
     return bool(member.role and member.role_live and mentions(text, member.role))
 
 
+def _is_platform_admin_message(case: Case) -> bool:
+    """Whether `case` carries `ADMIN_MARKER` from a platform principal."""
+    if not case.admin_marker or case.sender != "platform":
+        return False
+    person = (case.platform_marker or {}).get("on_behalf_of")
+    return not (person is not None and person.get("agent_id") in AGENTS)
+
+
 def expected(case: Case) -> set[str]:
     """The agents the message is for, by name."""
-    if case.admin_marker:
+    if _is_platform_admin_message(case):
         return set()
     text = addressable(case)
     return {

@@ -267,7 +267,7 @@ export default function ImportSkillDialog({
   const limits = useSkillLimits(open);
   const effectiveSource: WebSkillImportSource | null = source;
 
-  const handleZipPicked = (fileList: FileList | null) => {
+  const handleZipPicked = (fileList: FileList | File[] | null) => {
     const file = fileList?.[0];
     if (!file) return;
     if (file.size > limits.uploadMaxBytes) {
@@ -282,7 +282,7 @@ export default function ImportSkillDialog({
     setCandidatePaths([]);
   };
 
-  const handleFolderPicked = (fileList: FileList | null) => {
+  const handleFolderPicked = (fileList: FileList | File[] | null) => {
     if (!fileList || fileList.length === 0) return;
     try {
       const filtered = filterWebFolderFiles(Array.from(fileList), undefined, limits);
@@ -303,6 +303,9 @@ export default function ImportSkillDialog({
   const handleDrop = async (e: React.DragEvent<HTMLDivElement>) => {
     e.preventDefault();
     setDragOver(false);
+    // Snapshot synchronously before any `await`: browsers clear
+    // `DataTransfer.files` as soon as the synchronous drop handler returns.
+    const droppedFiles = Array.from(e.dataTransfer.files);
     try {
       if (e.dataTransfer.items && e.dataTransfer.items.length > 0) {
         const walked = await readDroppedWebFolder(e.dataTransfer.items, limits);
@@ -315,18 +318,19 @@ export default function ImportSkillDialog({
             skippedFiles: walked.skippedFiles,
           });
           setError(null);
+          setCandidatePaths([]);
           return;
         }
       }
-      const dropped = e.dataTransfer.files;
-      if (dropped.length === 1 && dropped[0].name.toLowerCase().endsWith(".zip")) {
-        handleZipPicked(dropped);
-      } else if (dropped.length > 0) {
-        handleFolderPicked(dropped);
+      if (droppedFiles.length === 1 && droppedFiles[0].name.toLowerCase().endsWith(".zip")) {
+        handleZipPicked(droppedFiles);
+      } else if (droppedFiles.length > 0) {
+        handleFolderPicked(droppedFiles);
       }
     } catch (err) {
       if (!closedRef.current) {
         setError(formatSkillApiError(err, "Could not read dropped folder."));
+        setCandidatePaths([]);
       }
     }
   };
@@ -553,7 +557,10 @@ export default function ImportSkillDialog({
                   type="file"
                   accept=".zip"
                   style={{ display: "none" }}
-                  onChange={(e) => handleZipPicked(e.target.files)}
+                  onChange={(e) => {
+                    handleZipPicked(e.target.files);
+                    e.target.value = "";
+                  }}
                 />
                 <input
                   ref={folderInputRef}
@@ -561,7 +568,10 @@ export default function ImportSkillDialog({
                   multiple
                   webkitdirectory=""
                   style={{ display: "none" }}
-                  onChange={(e) => handleFolderPicked(e.target.files)}
+                  onChange={(e) => {
+                    handleFolderPicked(e.target.files);
+                    e.target.value = "";
+                  }}
                 />
               </Box>
 
@@ -743,6 +753,7 @@ export default function ImportSkillDialog({
               disabled={busy}
               onClick={() => {
                 setReimportPreview(null);
+                setTarget(reimportTarget ?? null);
                 setError(null);
               }}
             >

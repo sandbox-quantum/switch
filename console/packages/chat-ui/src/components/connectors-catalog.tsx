@@ -282,7 +282,14 @@ function ConnectorCard({ card, host }: { card: ConnectorCardView; host: Connecto
       </span>
       <span className="mt-2 flex flex-wrap items-center gap-2 text-xs text-foreground-muted">
         {card.meta}
-        {card.badge && <Badge variant={TONE_BADGE[card.badge.tone]}>{card.badge.label}</Badge>}
+        {[card.badge, ...card.tags].map(
+          (tag) =>
+            tag && (
+              <Badge key={tag.label} variant={TONE_BADGE[tag.tone]}>
+                {tag.label}
+              </Badge>
+            )
+        )}
       </span>
       {card.detail && (
         <span className="mt-1 block text-xs text-foreground-muted">{card.detail}</span>

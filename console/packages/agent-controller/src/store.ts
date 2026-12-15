@@ -147,7 +147,7 @@ export class ControllerStore {
       if (this.meta('controller_id') !== identity.controllerId)
         this.db
           .prepare(
-            "DELETE FROM meta WHERE key IN ('workspace_id', 'workspace_name', 'agents_by_workspace')"
+            "DELETE FROM meta WHERE key IN ('workspace_id', 'workspace_name', 'agents_by_workspace', 'additional_providers')"
           )
           .run();
       this.setMeta('controller_id', identity.controllerId);
@@ -370,6 +370,21 @@ export class ControllerStore {
 
   releaseAgentUser(agentId: string): void {
     this.db.prepare('DELETE FROM agent_users WHERE agent_id = ?').run(agentId);
+  }
+
+  /**
+   * Whether the server offered its additional providers (and with them box
+   * model logins) in its last status answer, as `additionalProvidersOffered`
+   * read it; null where no answer said yet. A restarted controller goes by it
+   * until its server answers.
+   */
+  additionalProvidersOffered(): boolean | null {
+    const value = this.meta('additional_providers');
+    return value === null ? null : value === '1';
+  }
+
+  saveAdditionalProvidersOffered(offered: boolean): void {
+    this.setMeta('additional_providers', offered ? '1' : '0');
   }
 
   /** The loopback port the relay last listened on, which running watchers were given. */

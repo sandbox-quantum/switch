@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
-import functools
 import hashlib
 import logging
 import posixpath
 import re
+import threading
 import unicodedata
+from collections import OrderedDict
 from typing import Any
 
 import yaml
@@ -715,18 +716,39 @@ def render_skill_markdown(
     )
 
 
-@functools.lru_cache(maxsize=2048)
+_RENDER_CACHE_MAXSIZE = 512
+_RENDER_CACHE_LOCK = threading.Lock()
+_RENDER_CACHE: OrderedDict[tuple[str, str, str], tuple[str | None, str | None]] = (
+    OrderedDict()
+)
+
+
 def _render_skill_markdown_result_cached(
     slug: str, description: str, content_sha256: str, content: str
 ) -> tuple[str | None, str | None]:
-    """Cache both successful renders and failure reasons so bad legacy rows are
-    not re-parsed on every list, detail, assignment, or read_skill call."""
-    del content_sha256  # cache key only
+    """Cache both successful renders and failure reasons keyed strictly by
+    ``(slug, description, content_sha256)`` so raw ``content`` is never
+    retained in the cache key."""
+    key = (slug, description, content_sha256)
+    with _RENDER_CACHE_LOCK:
+        hit = _RENDER_CACHE.get(key)
+        if hit is not None:
+            _RENDER_CACHE.move_to_end(key)
+            return hit
     try:
-        return render_skill_markdown(slug, description, content), None
+        result: tuple[str | None, str | None] = (
+            render_skill_markdown(slug, description, content),
+            None,
+        )
     except Exception as exc:
         reason = str(exc).strip() or type(exc).__name__
-        return None, reason
+        result = (None, reason)
+    with _RENDER_CACHE_LOCK:
+        _RENDER_CACHE[key] = result
+        _RENDER_CACHE.move_to_end(key)
+        while len(_RENDER_CACHE) > _RENDER_CACHE_MAXSIZE:
+            _RENDER_CACHE.popitem(last=False)
+    return result
 
 
 def render_skill_markdown_cached(

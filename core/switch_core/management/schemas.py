@@ -82,6 +82,8 @@ _FEATURE_RE = re.compile(CONTROLLER_FEATURE_PATTERN)
 # It runs a `provider.login` with `method: "browser"`.
 BROWSER_SIGN_IN_FEATURE = "provider.login.browser"
 ISOLATED_SKILLS_FEATURE = "skills.isolated"
+# It takes box model logins (`providers/box_model_logins.py`).
+MODEL_LOGINS_FEATURE = "provider.model_logins"
 # It runs a `controller.restart`: something restarts it once it ends (Switch
 # Console, or a service), which a controller run by hand lacks.
 RESTART_FEATURE = "controller.restart"
@@ -462,6 +464,9 @@ class ProviderStatus(_StatusBody):
     auth_source: str | None
     checked_at: str
     reason: str | None = None
+    # The model provider whose box model login the provider signs in with,
+    # where that is its login (`auth_source` "sealed"); absent otherwise.
+    box_model_login: str | None = Field(default=None, max_length=64)
 
 
 class ToolStatus(_StatusBody):
@@ -1023,6 +1028,7 @@ def controller_view(
         "version": controller.version,
         "release": release_view(controller, release),
         "browser_sign_in": can_sign_in_through_a_browser(controller),
+        "model_logins": takes_model_logins(controller),
         "can_restart": can_restart(controller),
         "state": state,
         "last_seen_at": wire_time_or_none(controller.last_seen_at),
@@ -1041,6 +1047,12 @@ def can_sign_in_through_a_browser(controller: AgentController) -> bool:
     status. Which providers it signs in that way is the client's list, as
     before."""
     return BROWSER_SIGN_IN_FEATURE in (controller.features or [])
+
+
+def takes_model_logins(controller: AgentController) -> bool:
+    """Whether the controller takes box model logins: one that says so in its
+    status."""
+    return MODEL_LOGINS_FEATURE in (controller.features or [])
 
 
 def can_restart(controller: AgentController) -> bool | None:

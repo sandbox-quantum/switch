@@ -73,7 +73,10 @@ from tests.switch_core.hosted_machine_helpers import seed_machine
 
 
 def _app(
-    session_factory: async_sessionmaker[AsyncSession], *, enabled: bool
+    session_factory: async_sessionmaker[AsyncSession],
+    *,
+    enabled: bool,
+    allow_account_deletion: bool = True,
 ) -> tuple[FastAPI, _Installer, _Signals]:
     deletion, _, rooms = _deletion(session_factory)
     purge, installer, signals = _purge(session_factory)
@@ -109,6 +112,7 @@ def _app(
         gateway_cookie_secure=False,
         gateway_admin_email=ADMIN_EMAIL,
         gateway_tenant_choice_enabled=False,
+        gateway_allow_account_deletion=allow_account_deletion,
         gateway_allow_test_account_reset=enabled,
         dashboard_base_url="https://switch.example.test",
     )

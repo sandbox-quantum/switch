@@ -183,17 +183,56 @@ function mapReimportConfirmation(r: ReimportConfirmationJson): SkillReimportConf
   };
 }
 
+// Hard ceilings so even a misconfigured or malicious server cannot force
+// the main process to read unbounded files into memory.
+const HARD_MAX_UPLOAD_BYTES = 100 * 1024 * 1024;
+const HARD_MAX_FILE_BYTES = 10 * 1024 * 1024;
+const HARD_MAX_TOTAL_BYTES = 50 * 1024 * 1024;
+const HARD_MAX_EXTRA_FILES = 200;
+const HARD_MAX_SKILLS_PER_AGENT = 200;
+
+function clampPositiveInt(value: unknown, fallback: number, ceiling: number): number {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 1) {
+    return fallback;
+  }
+  return Math.min(Math.floor(value), ceiling);
+}
+
 export async function fetchSkillLimits(server: SwitchServer): Promise<SkillLimits> {
   try {
     const res = await gatewayFetch(server, '/skills/limits', { authenticated: true });
     const r = (await res.json()) as SkillLimitsJson;
     return {
-      uploadMaxBytes: r.upload_max_bytes,
-      maxSkillBytes: r.max_skill_bytes,
-      maxFileBytes: r.max_file_bytes,
-      maxTotalBytes: r.max_total_bytes,
-      maxExtraFiles: r.max_extra_files,
-      maxSkillsPerAgent: r.max_skills_per_agent,
+      uploadMaxBytes: clampPositiveInt(
+        r.upload_max_bytes,
+        DEFAULT_SKILL_LIMITS.uploadMaxBytes,
+        HARD_MAX_UPLOAD_BYTES
+      ),
+      maxSkillBytes: clampPositiveInt(
+        r.max_skill_bytes,
+        DEFAULT_SKILL_LIMITS.maxSkillBytes,
+        HARD_MAX_FILE_BYTES
+      ),
+      maxFileBytes: clampPositiveInt(
+        r.max_file_bytes,
+        DEFAULT_SKILL_LIMITS.maxFileBytes,
+        HARD_MAX_FILE_BYTES
+      ),
+      maxTotalBytes: clampPositiveInt(
+        r.max_total_bytes,
+        DEFAULT_SKILL_LIMITS.maxTotalBytes,
+        HARD_MAX_TOTAL_BYTES
+      ),
+      maxExtraFiles: clampPositiveInt(
+        r.max_extra_files,
+        DEFAULT_SKILL_LIMITS.maxExtraFiles,
+        HARD_MAX_EXTRA_FILES
+      ),
+      maxSkillsPerAgent: clampPositiveInt(
+        r.max_skills_per_agent,
+        DEFAULT_SKILL_LIMITS.maxSkillsPerAgent,
+        HARD_MAX_SKILLS_PER_AGENT
+      ),
     };
   } catch {
     return DEFAULT_SKILL_LIMITS;
@@ -309,10 +348,9 @@ export async function importSkill(
     confirm?: boolean;
     confirmSkipped?: boolean;
     previewSha256?: string;
-    limits?: SkillLimits;
   }
 ): Promise<SkillImportOutcome> {
-  const limits = params.limits ?? (await fetchSkillLimits(server));
+  const limits = await fetchSkillLimits(server);
   const form = await buildImportFormData(
     params.source,
     {
@@ -343,10 +381,9 @@ export async function reimportSkill(
     source: SkillImportSource;
     confirm?: boolean;
     previewSha256?: string;
-    limits?: SkillLimits;
   }
 ): Promise<SkillReimportOutcome> {
-  const limits = params.limits ?? (await fetchSkillLimits(server));
+  const limits = await fetchSkillLimits(server);
   const endpoint = `/skills/${encodeURIComponent(skillId)}/reimport`;
   const form = await buildImportFormData(
     params.source,

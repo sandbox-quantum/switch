@@ -1,6 +1,6 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { useState } from "react";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import SkillFilesEditor, {
   type EditableCompanionFile,
   makeWebCompanionRow,
@@ -12,6 +12,10 @@ function Harness({ initial }: { initial: EditableCompanionFile[] }) {
 }
 
 describe("SkillFilesEditor", () => {
+  afterEach(() => {
+    cleanup();
+  });
+
   it("opens inline rename from the overflow menu without losing focus and restores focus on Escape", async () => {
     render(<Harness initial={[makeWebCompanionRow("notes.md", "# Notes")]} />);
 
@@ -40,5 +44,19 @@ describe("SkillFilesEditor", () => {
 
     render(<Harness initial={[makeWebCompanionRow("SKILL.md/x.md", "bad")]} />);
     expect(screen.getByText(/can't also be a folder/i)).toBeTruthy();
+  });
+
+  it("detects Unicode casefold clashes with pathCollisionKey and refuses dot-files", async () => {
+    render(<Harness initial={[makeWebCompanionRow("straße.md", "# Old")]} />);
+    const input = document.querySelector('input[type="file"]') as HTMLInputElement;
+    const clashFile = new File(["# New"], "STRASSE.md", { type: "text/markdown" });
+    const dotFile = new File(["# Dot"], ".hidden.md", { type: "text/markdown" });
+
+    fireEvent.change(input, { target: { files: [clashFile, dotFile] } });
+
+    await waitFor(() => {
+      expect(screen.getByText(/Replace STRASSE\.md\?/i)).toBeTruthy();
+      expect(screen.getByText(/\.hidden\.md/)).toBeTruthy();
+    });
   });
 });

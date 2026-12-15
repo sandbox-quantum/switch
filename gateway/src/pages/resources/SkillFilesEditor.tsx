@@ -19,6 +19,7 @@ import {
   formatSkillBytes,
   isAllowedSkillFileName,
   isExecutableSkillFile,
+  pathCollisionKey,
   type SkillLimits,
   utf8ByteLength,
   validateCompanionFilePath,
@@ -221,6 +222,18 @@ export default function SkillFilesEditor({
         });
         continue;
       }
+      const pathErr = validateCompanionFilePath(name, []);
+      if (pathErr) {
+        refused.push({ name, reason: pathErr });
+        continue;
+      }
+      if (file.size > limits.maxFileBytes) {
+        refused.push({
+          name,
+          reason: `${formatSkillBytes(file.size)} is over the ${fileCapLabel} per-file limit.`,
+        });
+        continue;
+      }
       const buf = await file.arrayBuffer();
       let text: string;
       try {
@@ -233,23 +246,32 @@ export default function SkillFilesEditor({
         refused.push({ name, reason: "it isn't plain text." });
         continue;
       }
-      const existing = nextRows.find(
-        (r) => !r.removed && r.path.toLowerCase() === name.toLowerCase(),
-      );
-      if (existing) {
-        clashes.push({ name, content: text, existingId: existing.id });
-        continue;
-      }
-      if (currentCount >= limits.maxExtraFiles) {
-        refused.push({ name, reason: `the skill already has ${limits.maxExtraFiles} files.` });
-        continue;
-      }
       const byteLen = utf8ByteLength(text);
       if (byteLen > limits.maxFileBytes) {
         refused.push({
           name,
           reason: `${formatSkillBytes(byteLen)} is over the ${fileCapLabel} per-file limit.`,
         });
+        continue;
+      }
+      const key = pathCollisionKey(name);
+      const existing = nextRows.find(
+        (r) => !r.removed && pathCollisionKey(r.path.trim()) === key,
+      );
+      if (existing) {
+        const replacedTotal = currentBytes - utf8ByteLength(existing.content) + byteLen;
+        if (replacedTotal > limits.maxTotalBytes) {
+          refused.push({
+            name,
+            reason: `${formatSkillBytes(byteLen)} would take the skill over ${totalCapLabel}.`,
+          });
+          continue;
+        }
+        clashes.push({ name, content: text, existingId: existing.id });
+        continue;
+      }
+      if (currentCount >= limits.maxExtraFiles) {
+        refused.push({ name, reason: `the skill already has ${limits.maxExtraFiles} files.` });
         continue;
       }
       if (currentBytes + byteLen > limits.maxTotalBytes) {

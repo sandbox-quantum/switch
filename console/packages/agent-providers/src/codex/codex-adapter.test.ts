@@ -33,7 +33,8 @@ vi.mock('node:child_process', () => ({
   },
 }));
 
-const { CODEX_SIGN_IN_REQUIRED, createCodexAdapter } = await import('./codex-adapter');
+const { CODEX_PLAN_WITHOUT_CODEX, CODEX_SIGN_IN_REQUIRED, createCodexAdapter } =
+  await import('./codex-adapter');
 
 const THREAD = 'thread-1';
 
@@ -133,6 +134,7 @@ describe('CodexAdapter', () => {
       { type: 'chatgpt', email: null, planType: null },
     ]) {
       account = recognized;
+      offered = [{ model: 'gpt-6-astra', isDefault: true }];
       const { adapter, session } = await start();
       expect(session.nativeSessionId).toBe(THREAD);
       await adapter.stopAll();
@@ -301,6 +303,51 @@ describe('CodexAdapter', () => {
       server.received.find((message) => message.method === 'turn/start')?.params
     ).toMatchObject({ model: 'gpt-6-astra' });
     await adapter.stopAll();
+  });
+
+  // With no model named, Codex ran its built-in default, which a Free plan's
+  // catalog leaves out, and every turn failed on it.
+  it('runs the sign-in’s default when no model is named at all, quietly', async () => {
+    const adapter = createCodexAdapter();
+    const events: ProviderRuntimeEvent[] = [];
+    adapter.subscribe((event) => events.push(event));
+    const pending = adapter.startSession({
+      sessionId: 'unnamed',
+      cwd: '/work',
+      runtimeMode: 'full-access',
+      env: { PATH: '/usr/bin' },
+      mcpServers: {},
+      connectorMcpServers: [],
+    });
+    const server = servers.at(-1)!;
+    offered = [
+      { model: 'gpt-6-sol', isDefault: false },
+      { model: 'gpt-6-astra', isDefault: true },
+    ];
+    await pending;
+    expect(
+      server.received.find((message) => message.method === 'thread/start')?.params
+    ).toMatchObject({ model: 'gpt-6-astra' });
+    expect(eventsOf(events, 'runtime.warning')).toEqual([]);
+    await adapter.stopAll();
+  });
+
+  it('refuses a ChatGPT sign-in whose plan offers no Codex model, saying so', async () => {
+    account = { type: 'chatgpt', email: 'someone@example.com', planType: 'free' };
+    const adapter = createCodexAdapter();
+    await expect(
+      adapter.startSession({
+        sessionId: 'no-codex',
+        cwd: '/work',
+        runtimeMode: 'full-access',
+        env: { PATH: '/usr/bin' },
+        mcpServers: {},
+        connectorMcpServers: [],
+      })
+    ).rejects.toThrow(CODEX_PLAN_WITHOUT_CODEX);
+    expect(servers.at(-1)!.received.some((message) => message.method === 'thread/start')).toBe(
+      false
+    );
   });
 
   it('fails resume without silently opening a fresh thread', async () => {
@@ -1265,4 +1312,29 @@ it('keeps child completion on its original turn when a later turn waits for it',
     eventsOf(events, 'item.completed').find((event) => event.item.nativeChildId === 'child')
   ).toMatchObject({ turnId: 'first', item: { status: 'completed' } });
   await adapter.stopAll();
+});
+
+it('names the failure from Codex’s own error info, not its words', async () => {
+  const { codexErrorKind, codexUsageLimit } = await import('./codex-adapter');
+  expect(codexErrorKind('contextWindowExceeded')).toBe('too_large');
+  expect(codexErrorKind('serverOverloaded')).toBe('overloaded');
+  expect(codexErrorKind('unauthorized')).toBe('auth');
+  expect(codexErrorKind({ responseTooManyFailedAttempts: { httpStatusCode: 429 } })).toBe(
+    'rate_limited'
+  );
+  expect(codexErrorKind({ httpConnectionFailed: { httpStatusCode: 502 } })).toBe('overloaded');
+  expect(codexErrorKind({ httpConnectionFailed: { httpStatusCode: null } })).toBe('network');
+  expect(codexErrorKind('other')).toBeNull();
+  const failed = (message: string) => ({
+    id: 't',
+    status: 'failed' as const,
+    error: { message, codexErrorInfo: 'usageLimitExceeded' },
+  });
+  expect(codexUsageLimit(failed('You’ve hit your usage limit. Try again at 4:14 PM.'))).toEqual({
+    resetsAt: null,
+  });
+  // Codex files quota and plan errors under the same info, in words of their own.
+  expect(
+    codexUsageLimit(failed('Quota exceeded. Check your plan and billing details.'))
+  ).toBeNull();
 });

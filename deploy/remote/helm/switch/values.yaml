@@ -534,6 +534,9 @@ switchCore:
   signupEnabled: false
   # Most users created per rolling hour, counting every way a user is created.
   signupMaxPerHour: 20
+  # Self-service account deletion (DELETE /auth/me). Off by default while
+  # Switch Rooms and Switch Trust share a WorkOS environment.
+  allowAccountDeletion: false
   # Test and canary servers only: lets a person wipe their own account and
   # everything they alone own (Account → Reset test account), and start
   # onboarding over. Irreversible; leave off anywhere people keep real data.

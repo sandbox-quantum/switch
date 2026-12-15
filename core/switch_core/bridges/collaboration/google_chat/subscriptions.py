@@ -5,8 +5,12 @@ import logging
 import time
 from dataclasses import dataclass
 from datetime import datetime
+from typing import cast
 
-from switch_core.bridges.collaboration.google_chat.client import GoogleChatClient
+from switch_core.bridges.collaboration.google_chat.client import (
+    WORKSPACE_EVENT_TYPES,
+    GoogleChatClient,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -37,12 +41,95 @@ class WorkspaceEventsManager:
         self._pubsub_topic = pubsub_topic
         self._has_user_oauth = has_user_oauth
         self._subscriptions: dict[str, WorkspaceEventsSubscription] = {}
+        # Spaces whose subscription Google refused, or that another
+        # subscription this connection cannot use already reads, and why. A
+        # space here hears only what Chat hands the app itself: mentions of
+        # it, commands and card presses.
+        self._failures: dict[str, str] = {}
         self._renewal_task: asyncio.Task[None] | None = None
         self._running = False
 
     @property
     def active_subscriptions(self) -> dict[str, WorkspaceEventsSubscription]:
         return dict(self._subscriptions)
+
+    @property
+    def enabled(self) -> bool:
+        """Whether this connection is set up to read whole spaces at all."""
+        return bool(self._has_user_oauth and self._pubsub_topic)
+
+    @property
+    def failures(self) -> dict[str, str]:
+        return dict(self._failures)
+
+    def reads_whole_space(self, space_name: str) -> bool:
+        """Whether every message in `space_name` reaches Switch, not only the
+        ones Chat hands the app."""
+        return self.enabled and space_name not in self._failures
+
+    def forget_space(self, space_name: str) -> None:
+        """Stop renewing a space's subscription: the space is gone, and
+        Google drops the subscription with it."""
+        self._subscriptions.pop(space_name, None)
+        self._failures.pop(space_name, None)
+
+    def _unusable(self, sub: dict[str, object]) -> str | None:
+        """Why an existing subscription cannot stand in for this connection's
+        own, or None when it can: it delivers to this connection's topic and
+        Google has it active."""
+        endpoint = sub.get("notificationEndpoint")
+        topic = endpoint.get("pubsubTopic") if isinstance(endpoint, dict) else None
+        name = sub.get("name")
+        if topic != self._pubsub_topic:
+            return (
+                f"Workspace Events subscription {name} delivers to Pub/Sub "
+                f"topic {topic}, not this connection's {self._pubsub_topic}."
+            )
+        state = sub.get("state")
+        if state != "ACTIVE":
+            reason = sub.get("suspensionReason")
+            return (
+                f"Workspace Events subscription {name} is {state or 'in no known state'}"
+                + (f" ({reason})" if reason else "")
+                + ", so it delivers nothing."
+            )
+        return None
+
+    async def _adopt(self, space_name: str, sub: dict[str, object]) -> float:
+        """Take over this connection's own subscription for `space_name`,
+        and return when it expires. The caller has checked it with
+        `_unusable`.
+
+        One made when the bridge asked for fewer kinds of event is asked for
+        the rest. If Google declines, the subscription is still used: it
+        delivers the messages it always did.
+        """
+        sub_name = str(sub.get("name") or "")
+        expires_at = self._parse_expire_time(cast("str | None", sub.get("expireTime")))
+        self._subscriptions[space_name] = WorkspaceEventsSubscription(
+            space_name=space_name,
+            subscription_name=sub_name,
+            expires_at=expires_at,
+        )
+        self._failures.pop(space_name, None)
+        asked_for = sub.get("eventTypes")
+        if isinstance(asked_for, list) and not set(WORKSPACE_EVENT_TYPES) <= set(
+            asked_for
+        ):
+            try:
+                await self._client.patch_workspace_events_subscription_event_types(
+                    sub_name
+                )
+            except Exception as exc:
+                logger.warning(
+                    "Workspace Events subscription %s for %s does not deliver "
+                    "edits, deletions and people leaving, and Google would not "
+                    "change it: %s",
+                    sub_name,
+                    space_name,
+                    exc,
+                )
+        return expires_at
 
     def start(self) -> None:
         """Start the proactive renewal loop on the lease-holding pod."""
@@ -109,6 +196,7 @@ class WorkspaceEventsManager:
                 subscription_name=sub_name,
                 expires_at=expires_at,
             )
+            self._failures.pop(space_name, None)
             logger.info(
                 "Created Workspace Events subscription for %s: %s (expires in %ds)",
                 space_name,
@@ -128,27 +216,28 @@ class WorkspaceEventsManager:
                     subs = await self._client.list_workspace_events_subscriptions(
                         target_resource=target_res
                     )
+                    for sub in subs:
+                        if self._unusable(sub) is None:
+                            await self._adopt(space_name, sub)
+                            return
                     if subs:
-                        sub = subs[0]
-                        sub_name = sub.get("name", "")
-                        expire_time_str = sub.get("expireTime")
-                        expires_at = self._parse_expire_time(expire_time_str)
-                        self._subscriptions[space_name] = WorkspaceEventsSubscription(
-                            space_name=space_name,
-                            subscription_name=sub_name,
-                            expires_at=expires_at,
+                        err_str = (
+                            "A subscription for this space already exists and "
+                            "this connection cannot use it. "
+                            f"{self._unusable(subs[0])}"
                         )
-                        return
                 except Exception as adopt_exc:
-                    logger.debug(
+                    logger.warning(
                         "Failed to adopt existing subscription for %s: %s",
                         space_name,
                         adopt_exc,
                     )
+            self._failures[space_name] = err_str
             logger.warning(
-                "Failed to create Workspace Events subscription for %s: %s",
+                "Failed to create Workspace Events subscription for %s, so only "
+                "messages that mention the app arrive from it: %s",
                 space_name,
-                exc,
+                err_str,
             )
 
     async def reconcile_subscriptions(self) -> None:
@@ -168,16 +257,18 @@ class WorkspaceEventsManager:
             for sub in existing_subs:
                 sub_name = sub.get("name", "")
                 target_resource = sub.get("targetResource", "")
-                expire_time_str = sub.get("expireTime")
-                expires_at = self._parse_expire_time(expire_time_str)
+                expires_at = self._parse_expire_time(sub.get("expireTime"))
                 if target_resource and "spaces/" in target_resource:
                     space_name = "spaces/" + target_resource.split("spaces/")[-1]
-                    if expires_at > now:
-                        self._subscriptions[space_name] = WorkspaceEventsSubscription(
-                            space_name=space_name,
-                            subscription_name=sub_name,
-                            expires_at=expires_at,
+                    unusable = self._unusable(sub)
+                    if unusable is not None:
+                        logger.warning(
+                            "Not adopting a subscription for %s: %s",
+                            space_name,
+                            unusable,
                         )
+                    elif expires_at > now:
+                        await self._adopt(space_name, sub)
                         logger.info(
                             "Adopted existing Workspace Events subscription for %s: %s (expires in %ds)",
                             space_name,
@@ -185,8 +276,9 @@ class WorkspaceEventsManager:
                             int(expires_at - now),
                         )
         except Exception as exc:
-            logger.debug(
-                "Could not list existing Workspace Events subscriptions: %s",
+            logger.warning(
+                "Could not list existing Workspace Events subscriptions, so "
+                "none is adopted and each space is subscribed afresh: %s",
                 exc,
             )
 

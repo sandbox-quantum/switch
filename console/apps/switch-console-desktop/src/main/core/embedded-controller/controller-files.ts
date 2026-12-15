@@ -36,7 +36,10 @@ const WORKSPACE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,199}$/;
  * `serverWorkspacesDir` names it.
  */
 export function serverWorkspacesDir(home: string, server: string): string {
-  return join(home, '.switch', 'agents', new URL(server).host.replace(/[^A-Za-z0-9._-]+/g, '-'));
+  const segment = new URL(server).host.replace(/[^A-Za-z0-9._-]+/g, '-');
+  if (!SAFE_ID.test(segment) || segment.includes('..'))
+    throw new Error(`The server address '${server}' cannot name a folder.`);
+  return join(home, '.switch', 'agents', segment);
 }
 
 /**
