@@ -66,6 +66,7 @@ from switch_core.bridges.collaboration.models import (
     Attachment,
     AttachmentFailure,
     BridgeCredentialError,
+    BridgeErrorKind,
     BridgeOperationError,
     ChannelMembers,
     ChannelRetirement,
@@ -83,6 +84,7 @@ from switch_core.bridges.collaboration.models import (
     OutboundAttachment,
     PrivateNoticeDelivery,
     RetireOutcome,
+    error_kind_for_status,
 )
 from switch_core.bridges.collaboration.session.renderers import (
     PICKS_ACTION,
@@ -521,6 +523,23 @@ class ZulipAdapter(PlatformAdapter):
         if isinstance(exc, httpx.TransportError):
             return "network"
         return None
+
+    @classmethod
+    def classify_error(cls, exc: BaseException) -> BridgeErrorKind | None:
+        """Zulip's own refusals: a bot it no longer takes (`dead_bot`) is
+        `auth`, a rate limit `rate_limited`, a channel out of the bot's reach
+        `forbidden`; any other by its HTTP status. A refusal the adapter
+        raised in Switch's terms (`PlatformThrottled`, `PlatformRefused`)
+        carries Zulip's as its cause, which is read in its turn."""
+        if not isinstance(exc, ZulipError):
+            return None
+        if throttled(exc):
+            return "rate_limited"
+        if dead_bot(exc):
+            return "auth"
+        if channel_gone(exc):
+            return "forbidden"
+        return error_kind_for_status(exc.status)
 
     @classmethod
     def classify_refusal(cls, exc: BaseException) -> RefusalKind:

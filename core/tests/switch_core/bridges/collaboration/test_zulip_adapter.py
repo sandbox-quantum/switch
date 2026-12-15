@@ -20,6 +20,7 @@ from switch_core.bridges.collaboration.adapter import (
     RichContentThrottled,
     TurnActivity,
 )
+from switch_core.bridges.collaboration.error_kind import classify_bridge_error
 from switch_core.bridges.collaboration.models import (
     BridgeCredentialError,
     BridgeOperationError,
@@ -584,6 +585,33 @@ def test_failures_are_classified_from_their_types() -> None:
     assert ZulipAdapter.classify_failure(_zulip("BAD_REQUEST")) == "platform_error"
     assert ZulipAdapter.classify_failure(httpx.ConnectError("down")) == "network"
     assert ZulipAdapter.classify_failure(ValueError()) is None
+
+
+@pytest.mark.parametrize(
+    ("exc", "kind"),
+    [
+        (_zulip("RATE_LIMIT_HIT", status=429, retry_after=1.0), "rate_limited"),
+        (_zulip("UNAUTHORIZED", "Invalid API key", status=401), "auth"),
+        (_zulip("NOT_JSON", status=302), "auth"),
+        (_zulip("BAD_REQUEST", "Not authorized to send to channel 'ops'"), "forbidden"),
+        (_zulip("STREAM_DOES_NOT_EXIST"), "forbidden"),
+        (_zulip("NOT_JSON", status=502), "platform_error"),
+        (_zulip("BAD_REQUEST", "Message too long"), "other"),
+    ],
+)
+def test_zulips_refusals_are_counted_by_what_they_ask_for(
+    exc: ZulipError, kind: str
+) -> None:
+    assert classify_bridge_error(exc, ZulipAdapter) == kind
+
+
+def test_a_refusal_in_switchs_terms_is_counted_by_zulips_answer() -> None:
+    limited = PlatformThrottled("rate-limited", retry_after=30.0)
+    limited.__cause__ = _zulip("RATE_LIMIT_HIT", status=429, retry_after=30.0)
+    gone = PlatformRefused("refused", reason="gone", channel_reachable=False)
+    gone.__cause__ = _zulip("BAD_REQUEST", "Not authorized to send to channel 'ops'")
+    assert classify_bridge_error(limited, ZulipAdapter) == "rate_limited"
+    assert classify_bridge_error(gone, ZulipAdapter) == "forbidden"
 
 
 def test_a_rate_limit_carries_zulips_wait() -> None:
