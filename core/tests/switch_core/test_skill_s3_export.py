@@ -1,0 +1,139 @@
+"""Tests for organization export with S3-backed skill blobs (Step 4: Test 6 export part)."""
+
+from __future__ import annotations
+
+import base64
+import json
+import uuid
+import zipfile
+from pathlib import Path
+
+import pytest
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from switch_core.accounts.organization_export import OrganizationExport
+from switch_core.db.models import Organization, SkillBlob, Tenant
+from switch_core.db.stores.skill_blob_store import DefaultSkillBlobStore
+from switch_core.skill_object_client import (
+    InMemoryObjectClient,
+    ObjectStorageUnavailableError,
+    build_skill_object_key,
+)
+from switch_core.skill_storage import reset_skill_blob_store, set_skill_blob_store
+from switch_core.tenant_context import tenant_scope
+
+
+async def _seed_org_with_workspace(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> tuple[str, str]:
+    org_id = str(uuid.uuid4())
+    ws_id = str(uuid.uuid4())
+    async with session_factory() as session:
+        session.add(
+            Organization(
+                id=org_id,
+                name="Export Org",
+                slug=f"export-org-{org_id[:8]}",
+            )
+        )
+        await session.flush()
+        session.add(
+            Tenant(
+                id=ws_id,
+                name="Export WS",
+                slug=f"export-ws-{ws_id[:8]}",
+                organization_id=org_id,
+            )
+        )
+        await session.commit()
+    return org_id, ws_id
+
+
+async def test_organization_export_includes_s3_skill_blobs_and_handles_missing_and_unavailable(
+    session_factory: async_sessionmaker[AsyncSession],
+    tmp_path: Path,
+) -> None:
+    fail_gets = False
+
+    def _on_get(_key: str) -> None:
+        if fail_gets:
+            raise ObjectStorageUnavailableError("S3 unavailable during export")
+
+    mem = InMemoryObjectClient(on_get=_on_get)
+    store = DefaultSkillBlobStore(
+        write_mode="s3",
+        object_client=mem,
+        key_prefix="export-prefix",
+        session_factory=session_factory,
+    )
+    set_skill_blob_store(store)
+    try:
+        org_id, ws_id = await _seed_org_with_workspace(session_factory)
+        s3_bytes = b"# S3 Skill\nStored in object storage.\n"
+        missing_bytes = b"# Missing Skill\nDeleted after snapshot.\n"
+        db_bytes = b"# DB Skill\nStored inline.\n"
+
+        with tenant_scope(ws_id):
+            async with session_factory() as session:
+                d_s3, _ = await store.put_blob(session, s3_bytes)
+                d_missing, _ = await store.put_blob(session, missing_bytes)
+                # Also seed one db-backed row to verify mixed-mode export preserves base64 data.
+                d_db = "d" * 64
+                session.add(
+                    SkillBlob(
+                        tenant_id=ws_id,
+                        content_sha256=d_db,
+                        storage="db",
+                        data=db_bytes,
+                        size_bytes=len(db_bytes),
+                    )
+                )
+                await session.commit()
+
+        # Remove one object from S3 to simulate deletion after snapshot began.
+        missing_key = build_skill_object_key("export-prefix", ws_id, d_missing)
+        mem.objects.pop(missing_key)
+
+        exporter = OrganizationExport(
+            session_factory=session_factory, engine=session_factory.kw["bind"]
+        )
+        archive_path = tmp_path / "org-export.zip"
+        receipt = await exporter.run(
+            org_id,
+            archive_path,
+            request="test-export-s3",
+            include_default_workspace=False,
+        )
+        assert receipt.skill_blob_files == 1
+        assert receipt.skill_blob_bytes == len(s3_bytes)
+        assert receipt.missing_skill_blobs == 1
+
+        with zipfile.ZipFile(archive_path, "r") as zf:
+            expected_entry = f"skill_blobs/{ws_id}/{d_s3}"
+            assert zf.read(expected_entry) == s3_bytes
+
+            rows = [
+                json.loads(line)
+                for line in zf.read("tables/skill_blobs.jsonl").decode().splitlines()
+                if line.strip()
+            ]
+            by_sha = {r["content_sha256"]: r for r in rows}
+            assert by_sha[d_s3]["file"] == expected_entry
+            assert by_sha[d_missing]["file"] is None
+            assert by_sha[d_missing]["storage_missing"] is True
+            assert base64.b64decode(by_sha[d_db]["data"]) == db_bytes
+            assert "file" not in by_sha[d_db]
+
+        # When S3 is unavailable, the export fails loudly and leaves no archive.
+        fail_gets = True
+        bad_path = tmp_path / "org-export-failed.zip"
+        with pytest.raises(ObjectStorageUnavailableError):
+            await exporter.run(
+                org_id,
+                bad_path,
+                request="test-export-fail",
+                include_default_workspace=False,
+            )
+        assert not bad_path.exists()
+    finally:
+        reset_skill_blob_store()

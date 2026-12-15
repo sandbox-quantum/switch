@@ -39,10 +39,14 @@ a workspace came or went at that moment, and the export refuses rather than
 guess which were in the snapshot.
 
 **Files.** Attachments are stored in Postgres, in `media_blobs.data`
-(`transport/postgres.py` writes them through `MediaStore`): there is no
-other store. Their bytes are read in the same snapshot, a few rows at a
-time, and written under `attachments/`, each row of `media_blobs.jsonl`
-naming its file.
+(`transport/postgres.py` writes them through `MediaStore`). Their bytes are
+read in the same snapshot, a few rows at a time, and written under
+`attachments/`, each row of `media_blobs.jsonl` naming its file. Skill file
+blobs (`skill_blobs`) live inline in Postgres (`storage='db'`) by default, or
+in S3 (`storage='s3'`) when optional S3 skill storage is enabled; `db` rows
+keep their base64 `data` in `skill_blobs.jsonl`, while `s3` rows are fetched
+from S3 and written under `skill_blobs/<workspace>/<sha256>`, with each row
+naming its `file` (or noting that the object was missing from storage).
 
 **The archive.** A zip, created exclusively (an existing path is refused)
 and readable by its owner alone:
@@ -63,6 +67,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import logging
 import os
 import re
 import shutil
@@ -97,10 +102,19 @@ from switch_core.db.rls_ddl import (
     organization_scoped_tables,
     scoped_tables,
 )
+from switch_core.db.stores.skill_blob_store import (
+    DefaultSkillBlobStore,
+    SkillBlobStorageUnavailableError,
+)
 from switch_core.db.tenant_lookup import (
     only_organization_id,
     tenants_of_organization,
 )
+from switch_core.skill_object_client import (
+    ObjectNotFoundError,
+    build_skill_object_key,
+)
+from switch_core.skill_storage import get_skill_blob_store
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import (
@@ -467,6 +481,9 @@ class ExportReceipt:
     rows: dict[str, int]
     attachments: int
     attachment_bytes: int
+    skill_blob_files: int = 0
+    skill_blob_bytes: int = 0
+    missing_skill_blobs: int = 0
 
 
 @dataclass
@@ -477,6 +494,9 @@ class _Snapshot:
     rows: dict[str, int] = field(default_factory=dict)
     attachments: int = 0
     attachment_bytes: int = 0
+    skill_blob_files: int = 0
+    skill_blob_bytes: int = 0
+    missing_skill_blobs: int = 0
 
 
 def inventory_problems() -> list[str]:
@@ -767,6 +787,9 @@ class OrganizationExport:
             rows=snapshot.rows,
             attachments=snapshot.attachments,
             attachment_bytes=snapshot.attachment_bytes,
+            skill_blob_files=snapshot.skill_blob_files,
+            skill_blob_bytes=snapshot.skill_blob_bytes,
+            missing_skill_blobs=snapshot.missing_skill_blobs,
         )
 
     async def _table(
@@ -802,6 +825,8 @@ class OrganizationExport:
                         values["file"] = self._attachment(
                             zipped, snapshot, values, row._mapping[ATTACHMENT_COLUMN]
                         )
+                    elif table.name == "skill_blobs" and values.get("storage") == "s3":
+                        await self._skill_blob_s3(zipped, snapshot, values)
                     lines.write(_line(values))
                     count += 1
             lines.seek(0)
@@ -827,6 +852,43 @@ class OrganizationExport:
         snapshot.attachments += 1
         snapshot.attachment_bytes += len(data)
         return name
+
+    async def _skill_blob_s3(
+        self,
+        zipped: zipfile.ZipFile,
+        snapshot: _Snapshot,
+        values: dict[str, Any],
+    ) -> None:
+        store = get_skill_blob_store()
+        if not isinstance(store, DefaultSkillBlobStore) or store.object_client is None:
+            raise SkillBlobStorageUnavailableError(
+                "Skill storage is unavailable: cannot export S3-backed skill blobs "
+                "without a configured S3 bucket."
+            )
+        tenant_id = str(values["tenant_id"])
+        digest = str(values["content_sha256"])
+        size_bytes = int(values["size_bytes"])
+        key = build_skill_object_key(store.key_prefix, tenant_id, digest)
+        try:
+            raw = await store.object_client.get(
+                key, max_bytes=size_bytes + 1, deadline=None
+            )
+        except ObjectNotFoundError:
+            logging.getLogger(__name__).warning(
+                "S3 skill blob missing during organization export: tenant=%s sha256=%s",
+                tenant_id,
+                digest,
+            )
+            values["file"] = None
+            values["storage_missing"] = True
+            snapshot.missing_skill_blobs += 1
+            return
+        name = f"skill_blobs/{tenant_id}/{digest}"
+        with zipped.open(name, "w", force_zip64=True) as out:
+            out.write(raw)
+        values["file"] = name
+        snapshot.skill_blob_files += 1
+        snapshot.skill_blob_bytes += len(raw)
 
     async def _record(self, receipt: ExportReceipt, request: str) -> None:
         async with self.session_factory() as session:
@@ -922,6 +984,23 @@ def _manifest(
                 "names; message_attachments rows refer to them by uri."
             ),
         },
+        **(
+            {
+                "skill_blobs": {
+                    "folder": "skill_blobs/",
+                    "files": snapshot.skill_blob_files,
+                    "bytes": snapshot.skill_blob_bytes,
+                    "missing": snapshot.missing_skill_blobs,
+                    "note": (
+                        "One file per S3-backed skill_blobs row, at the path its "
+                        "'file' field names; database-backed rows carry base64 "
+                        "'data' inline in tables/skill_blobs.jsonl."
+                    ),
+                }
+            }
+            if snapshot.skill_blob_files or snapshot.missing_skill_blobs
+            else {}
+        ),
         "excluded": {
             "tables": EXCLUDED_TABLES,
             "columns": EXCLUDED_COLUMNS,
