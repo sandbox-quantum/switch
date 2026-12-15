@@ -105,6 +105,9 @@ export function ZulipOwnAppGuide({
   const [zuliprc, setZuliprc] = useState<ZuliprcOutcome | null>(null);
   const [dragging, setDragging] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
+  // Counts changes of address: a zuliprc file whose reading outlasts one is
+  // for the organization the address named before, and is dropped.
+  const addressEdits = useRef(0);
 
   // A check stands until what it checked changes or the person asks again,
   // rather than running again, and flickering, whenever the window regains focus.
@@ -157,6 +160,7 @@ export function ZulipOwnAppGuide({
   };
 
   const editAddress = (next: string) => {
+    addressEdits.current += 1;
     setAddress(next);
     setSubmitted(null);
     setAddressProblem(null);
@@ -191,13 +195,16 @@ export function ZulipOwnAppGuide({
       setZuliprc({ kind: 'refused', reason: 'That file is too big to be a zuliprc.' });
       return;
     }
+    const startedAt = addressEdits.current;
     let text: string;
     try {
       text = await file.text();
     } catch {
+      if (addressEdits.current !== startedAt) return;
       setZuliprc({ kind: 'refused', reason: 'Could not read that file. Paste its text instead.' });
       return;
     }
+    if (addressEdits.current !== startedAt) return;
     takeZuliprc(text);
   };
 
