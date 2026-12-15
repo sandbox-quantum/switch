@@ -20,6 +20,7 @@ from switch_core.db.stores.skill_blob_store import DefaultSkillBlobStore
 from switch_core.purge_organization import _print_receipt
 from switch_core.skill_object_client import (
     InMemoryObjectClient,
+    ObjectCorruptError,
     ObjectStorageUnavailableError,
     build_skill_object_key,
 )
@@ -59,10 +60,13 @@ async def test_organization_export_includes_s3_skill_blobs_and_handles_missing_a
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     fail_gets = False
+    archived_key: str | None = None
 
-    def _on_get(_key: str) -> None:
+    def _on_get(key: str) -> None:
         if fail_gets:
             raise ObjectStorageUnavailableError("S3 unavailable during export")
+        if archived_key is not None and key == archived_key:
+            raise ObjectCorruptError("InvalidObjectState (archived)")
 
     mem = InMemoryObjectClient(on_get=_on_get)
     store = DefaultSkillBlobStore(
@@ -97,11 +101,16 @@ async def test_organization_export_includes_s3_skill_blobs_and_handles_missing_a
                 )
                 await session.commit()
 
-        # Remove one object from S3 and tamper with another.
+        # Remove one object from S3, tamper with another, and simulate an archived object (ObjectCorruptError).
         missing_key = build_skill_object_key("export-prefix", ws_id, d_missing)
         mem.objects.pop(missing_key)
         corrupt_key = build_skill_object_key("export-prefix", ws_id, d_corrupt)
         mem.objects[corrupt_key] = (b"X" * len(corrupt_bytes), datetime.now(UTC))
+        with tenant_scope(ws_id):
+            async with session_factory() as session:
+                d_archived, _ = await store.put_blob(session, b"# Archived\nGlacier.\n")
+                await session.commit()
+        archived_key = build_skill_object_key("export-prefix", ws_id, d_archived)
 
         exporter = OrganizationExport(
             session_factory=session_factory, engine=session_factory.kw["bind"]
@@ -116,12 +125,12 @@ async def test_organization_export_includes_s3_skill_blobs_and_handles_missing_a
         assert receipt.skill_blob_files == 1
         assert receipt.skill_blob_bytes == len(s3_bytes)
         assert receipt.missing_skill_blobs == 1
-        assert receipt.corrupt_skill_blobs == 1
+        assert receipt.corrupt_skill_blobs == 2
 
         _print_receipt(receipt)
         printed = capsys.readouterr().out
         assert "Skill blobs (S3): 1 file(s)" in printed
-        assert "missing: 1, corrupt: 1" in printed
+        assert "missing: 1, corrupt: 2" in printed
         assert "WARNING: this export is incomplete" in printed
 
         async with session_factory() as session:
@@ -137,7 +146,7 @@ async def test_organization_export_includes_s3_skill_blobs_and_handles_missing_a
             assert audit_event.details is not None
             assert audit_event.details["skill_blob_files"] == 1
             assert audit_event.details["missing_skill_blobs"] == 1
-            assert audit_event.details["corrupt_skill_blobs"] == 1
+            assert audit_event.details["corrupt_skill_blobs"] == 2
 
         with zipfile.ZipFile(archive_path, "r") as zf:
             expected_entry = f"skill_blobs/{ws_id}/{d_s3}"

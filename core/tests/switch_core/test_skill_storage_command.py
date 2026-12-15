@@ -2,15 +2,18 @@
 
 from __future__ import annotations
 
+import asyncio
+import hashlib
 import uuid
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.db.audit import ServerAuditAction
-from switch_core.db.models import ServerAuditEvent, SkillBlob, require_tenant_id
+from switch_core.db.models import ServerAuditEvent, SkillBlob, Tenant, require_tenant_id
+from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.agent_store import AgentStore
 from switch_core.db.stores.skill_blob_store import DefaultSkillBlobStore
 from switch_core.gateway.skills import (
@@ -22,6 +25,8 @@ from switch_core.gateway.skills import (
 from switch_core.operator_commands import CommandRefused
 from switch_core.skill_object_client import (
     InMemoryObjectClient,
+    ObjectCorruptError,
+    ObjectInfo,
     ObjectStorageUnavailableError,
     build_probe_key,
     build_skill_object_key,
@@ -33,7 +38,9 @@ from switch_core.skill_storage_admin import (
     sweep_objects,
     verify_blobs,
 )
+from switch_core.tenant_context import no_tenant
 from tests.switch_core.gateway.agent_route_harness import add_agent, add_user
+from tests.switch_core.gateway.test_skills_sharing_races import _waiting_for_a_lock
 
 # ── Test 5: Migration, resumability, rollback, verify, audit ─────────────────
 
@@ -129,6 +136,22 @@ async def test_migrate_resumable_rollback_and_verify(
         st_mid = await status_report(session_factory, workspace_id=tid)
         assert st_mid[0].s3_files == 1 and st_mid[0].db_files == 2
 
+        # Even a failed --execute run records an audit event with the error and
+        # partial progress.
+        async with session_factory() as session:
+            mid_events = (
+                await session.scalars(
+                    select(ServerAuditEvent).where(
+                        ServerAuditEvent.action
+                        == ServerAuditAction.SKILL_STORAGE_MIGRATED
+                    )
+                )
+            ).all()
+            assert len(mid_events) == 1
+            assert mid_events[0].details is not None
+            assert mid_events[0].details["moved"] == 1
+            assert "injected mid-migration failure" in mid_events[0].details["error"]
+
         # Content is readable mid-migration (mixed db + s3 rows).
         async with session_factory() as session:
             b1 = await get_skill_store().get_bundle(session, s1.id)
@@ -174,6 +197,28 @@ async def test_migrate_resumable_rollback_and_verify(
         assert v_corrupt.faults[0].skills == [
             {"skill_id": s1.id, "slug": "skill-one", "attached_agents": 1}
         ]
+
+        # ObjectCorruptError (e.g. archived/KMS error) on deep verify is reported
+        # as a fault rather than crashing the command.
+        class _CorruptAlphaClient(InMemoryObjectClient):
+            async def get(
+                self,
+                key: str,
+                *,
+                max_bytes: int | None = None,
+                deadline: float | None = None,
+            ) -> bytes:
+                if key == alpha_key:
+                    raise ObjectCorruptError("InvalidObjectState: archived")
+                return await super().get(key, max_bytes=max_bytes, deadline=deadline)
+
+        corrupt_client = _CorruptAlphaClient()
+        corrupt_client.objects = dict(mem.objects)
+        v_obj_corrupt = await verify_blobs(
+            session_factory, corrupt_client, "mig", deep=True, workspace_id=tid
+        )
+        assert len(v_obj_corrupt.faults) == 1
+        assert v_obj_corrupt.faults[0].reason.startswith("corrupt (")
 
         # Delete the object -> shallow verify catches missing + names skill & agent count.
         mem.objects.pop(alpha_key)
@@ -314,3 +359,172 @@ async def test_sweep_guards_probes_orphans_and_unknown_workspaces(
             assert len(events) == 1
     finally:
         reset_skill_blob_store()
+
+
+async def test_sweep_keeps_uncommitted_save_in_newly_created_workspace(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """Guard A: a workspace created after sweep's tenant snapshot with an uncommitted
+    save must serialize on the placeholder and keep its object when the save commits."""
+    new_tid = str(uuid.uuid4())
+    payload = b"brand-new-workspace-skill"
+    digest = hashlib.sha256(payload).hexdigest()
+    new_key = build_skill_object_key("swp", new_tid, digest)
+    uncommitted_session: AsyncSession | None = None
+
+    class _RaceListClient(InMemoryObjectClient):
+        async def list(
+            self, prefix: str, *, deadline: float | None = None
+        ) -> list[ObjectInfo]:
+            nonlocal uncommitted_session
+            # Create and commit the new Tenant AFTER sweep computed `known`.
+            with no_tenant():
+                async with session_factory() as setup_s:
+                    setup_s.add(
+                        Tenant(
+                            id=new_tid,
+                            slug=f"new-{new_tid[:8]}",
+                            name="New Workspace",
+                        )
+                    )
+                    await setup_s.commit()
+            # Upload object and hold an uncommitted SkillBlob INSERT.
+            self.objects[new_key] = (payload, datetime.now(UTC))
+            uncommitted_session = session_factory()
+            await uncommitted_session.__aenter__()
+            await uncommitted_session.execute(
+                text("SELECT set_config('app.current_tenant_id', :tid, true)"),
+                {"tid": new_tid},
+            )
+            uncommitted_session.add(
+                SkillBlob(
+                    tenant_id=new_tid,
+                    content_sha256=digest,
+                    storage="s3",
+                    data=None,
+                    size_bytes=len(payload),
+                )
+            )
+            await uncommitted_session.flush()
+            return await super().list(prefix, deadline=deadline)
+
+    client = _RaceListClient()
+    sweep_task = asyncio.create_task(
+        sweep_objects(session_factory, client, "swp", bucket="b", execute=True)
+    )
+    try:
+        # Wait deterministically until sweep's placeholder INSERT blocks on
+        # uncommitted_session's PK lock.
+        await _waiting_for_a_lock(session_factory, sessions=1)
+        assert not sweep_task.done()
+        assert uncommitted_session is not None
+        await uncommitted_session.commit()
+        report = await sweep_task
+        assert new_key in client.objects
+        assert report.deleted_orphans == []
+        assert report.deleted_unknown_workspace_objects == []
+    finally:
+        if not sweep_task.done():
+            sweep_task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await sweep_task
+        if uncommitted_session is not None:
+            await uncommitted_session.__aexit__(None, None, None)
+
+
+async def test_sweep_keeps_live_workspace_uncommitted_save(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """Guard B: an uncommitted save in a known workspace blocks sweep's placeholder
+    and keeps its object once committed."""
+    tid = require_tenant_id()
+    payload = b"known-workspace-in-flight-skill"
+    digest = hashlib.sha256(payload).hexdigest()
+    key = build_skill_object_key("swp", tid, digest)
+
+    client = InMemoryObjectClient()
+    client.objects[key] = (payload, datetime.now(UTC))
+
+    async with tenant_session(session_factory, tid) as save_session:
+        save_session.add(
+            SkillBlob(
+                tenant_id=tid,
+                content_sha256=digest,
+                storage="s3",
+                data=None,
+                size_bytes=len(payload),
+            )
+        )
+        await save_session.flush()
+
+        sweep_task = asyncio.create_task(
+            sweep_objects(session_factory, client, "swp", bucket="b", execute=True)
+        )
+        try:
+            await _waiting_for_a_lock(session_factory, sessions=1)
+            assert not sweep_task.done()
+            await save_session.commit()
+            report = await sweep_task
+            assert key in client.objects
+            assert report.deleted_orphans == []
+        finally:
+            if not sweep_task.done():
+                sweep_task.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await sweep_task
+
+
+async def test_sweep_keeps_object_when_db_row_flips_to_s3_before_for_update(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """Guard C: when migrate --to s3 flips a db row to s3 while sweep is checking
+    it, sweep's FOR UPDATE lock waits, re-reads storage='s3', and keeps the object."""
+    tid = require_tenant_id()
+    payload = b"migrating-db-to-s3-blob"
+    digest = hashlib.sha256(payload).hexdigest()
+    key = build_skill_object_key("swp", tid, digest)
+
+    async with tenant_session(session_factory, tid) as setup_s:
+        setup_s.add(
+            SkillBlob(
+                tenant_id=tid,
+                content_sha256=digest,
+                storage="db",
+                data=payload,
+                size_bytes=len(payload),
+            )
+        )
+        await setup_s.commit()
+
+    client = InMemoryObjectClient()
+    client.objects[key] = (payload, datetime.now(UTC))
+
+    # Open a concurrent migrate transaction that flips storage='db' -> 's3'
+    # without committing yet. Sweep's plain SELECT sees committed 'db', then
+    # its FOR UPDATE blocks until mig_session commits.
+    async with tenant_session(session_factory, tid) as mig_session:
+        await mig_session.execute(
+            update(SkillBlob)
+            .where(
+                SkillBlob.tenant_id == tid,
+                SkillBlob.content_sha256 == digest,
+            )
+            .values(storage="s3", data=None)
+        )
+        await mig_session.flush()
+
+        sweep_task = asyncio.create_task(
+            sweep_objects(session_factory, client, "swp", bucket="b", execute=True)
+        )
+        try:
+            await _waiting_for_a_lock(session_factory, sessions=1)
+            assert not sweep_task.done()
+            await mig_session.commit()
+            report = await sweep_task
+            assert key in client.objects
+            assert report.deleted_db_leftovers == []
+        finally:
+            if not sweep_task.done():
+                sweep_task.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await sweep_task

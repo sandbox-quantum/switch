@@ -27,6 +27,7 @@ from typing import Any, Literal
 
 from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.config import SwitchConfig
@@ -47,7 +48,9 @@ from switch_core.db.tenant_lookup import all_tenant_ids
 from switch_core.operator_commands import CommandRefused, database, run
 from switch_core.skill_object_client import (
     ObjectClient,
+    ObjectCorruptError,
     ObjectNotFoundError,
+    ObjectStorageError,
     build_skill_object_key,
     build_tenant_prefix,
     normalize_skill_s3_prefix,
@@ -105,7 +108,6 @@ class SweepReport:
     deleted_unknown_workspace_objects: list[str] = field(default_factory=list)
     deleted_stale_probes: list[str] = field(default_factory=list)
     kept_fresh_probes: list[str] = field(default_factory=list)
-    skipped_unknown_workspaces_with_rows: dict[str, int] = field(default_factory=dict)
     unrecognized_keys: list[str] = field(default_factory=list)
 
 
@@ -195,6 +197,8 @@ async def migrate_blobs(
                                 SkillBlob.tenant_id == tid,
                                 SkillBlob.content_sha256 == digest,
                             )
+                            # SQLAlchemy compiles `key_share=True` (without `read=True`)
+                            # to PostgreSQL `FOR NO KEY UPDATE`.
                             .with_for_update(key_share=True)
                         )
                     ).scalar_one_or_none()
@@ -244,55 +248,69 @@ async def migrate_blobs(
                 stop_flag = True
                 raise
 
-    for tid in tenants:
-        async with tenant_session(session_factory, tid) as session:
-            digests = list(
-                (
-                    await session.scalars(
-                        select(SkillBlob.content_sha256)
-                        .where(
-                            SkillBlob.tenant_id == tid,
-                            SkillBlob.storage == source_storage,
+    error_msg: str | None = None
+    try:
+        for tid in tenants:
+            async with tenant_session(session_factory, tid) as session:
+                digests = list(
+                    (
+                        await session.scalars(
+                            select(SkillBlob.content_sha256)
+                            .where(
+                                SkillBlob.tenant_id == tid,
+                                SkillBlob.storage == source_storage,
+                            )
+                            .order_by(SkillBlob.content_sha256.asc())
                         )
-                        .order_by(SkillBlob.content_sha256.asc())
-                    )
-                ).all()
-            )
-        if not execute:
-            if digests:
-                report.by_workspace[tid] = len(digests)
-                report.moved += len(digests)
-            continue
-
-        if not digests:
-            continue
-        results = await asyncio.gather(*(_migrate_one(tid, d) for d in digests))
-        moved_here = sum(1 for moved in results if moved)
-        skipped_here = len(results) - moved_here
-        if moved_here:
-            report.by_workspace[tid] = moved_here
-        report.moved += moved_here
-        report.skipped += skipped_here
-
-    if execute:
-        with no_tenant():
-            async with session_factory() as session:
-                await record_server_audit_event(
-                    session,
-                    actor_user_id=None,
-                    action=ServerAuditAction.SKILL_STORAGE_MIGRATED,
-                    target_type="skill_storage",
-                    target_id=target,
-                    details={
-                        "target": target,
-                        "workspace": workspace_id,
-                        "moved": report.moved,
-                        "skipped": report.skipped,
-                        "by_workspace": report.by_workspace,
-                        PLATFORM_OPERATOR_COMMAND: True,
-                    },
+                    ).all()
                 )
-                await session.commit()
+            if not execute:
+                if digests:
+                    report.by_workspace[tid] = len(digests)
+                    report.moved += len(digests)
+                continue
+
+            if not digests:
+                continue
+            results = await asyncio.gather(
+                *(_migrate_one(tid, d) for d in digests),
+                return_exceptions=True,
+            )
+            moved_here = sum(1 for r in results if r is True)
+            skipped_here = sum(1 for r in results if r is False)
+            if moved_here:
+                report.by_workspace[tid] = moved_here
+            report.moved += moved_here
+            report.skipped += skipped_here
+            first_error = next(
+                (r for r in results if isinstance(r, BaseException)), None
+            )
+            if first_error is not None:
+                raise first_error
+    except BaseException as exc:
+        error_msg = str(exc)
+        raise
+    finally:
+        if execute:
+            with no_tenant():
+                async with session_factory() as session:
+                    await record_server_audit_event(
+                        session,
+                        actor_user_id=None,
+                        action=ServerAuditAction.SKILL_STORAGE_MIGRATED,
+                        target_type="skill_storage",
+                        target_id=target,
+                        details={
+                            "target": target,
+                            "workspace": workspace_id,
+                            "moved": report.moved,
+                            "skipped": report.skipped,
+                            "by_workspace": report.by_workspace,
+                            **({"error": error_msg} if error_msg is not None else {}),
+                            PLATFORM_OPERATOR_COMMAND: True,
+                        },
+                    )
+                    await session.commit()
     return report
 
 
@@ -375,6 +393,8 @@ async def verify_blobs(
                         )
                     except ObjectNotFoundError:
                         fault_reason = "missing"
+                    except ObjectCorruptError as exc:
+                        fault_reason = f"corrupt ({exc})"
                     else:
                         if len(raw) != int(expected_size):
                             fault_reason = f"size_mismatch (expected={expected_size}, got={len(raw)})"
@@ -443,136 +463,132 @@ async def sweep_objects(
     objects = await client.list(list_prefix, deadline=None)
     current_time = now or datetime.now(UTC)
 
-    unknown_by_tenant: dict[str, list[str]] = {}
-    live_blobs_by_tenant: dict[str, list[tuple[str, str]]] = {}
+    blobs_by_tenant: dict[str, list[tuple[str, str]]] = {}
 
-    for obj in objects:
-        kind, tid, digest = _parse_key(obj.key, clean_prefix)
-        if kind == "probe":
-            if (
-                obj.last_modified is not None
-                and current_time - obj.last_modified > _PROBE_MAX_AGE
-            ):
-                if execute:
-                    await client.delete_many([obj.key], deadline=None)
-                report.deleted_stale_probes.append(obj.key)
+    error_msg: str | None = None
+    try:
+        for obj in objects:
+            kind, tid, digest = _parse_key(obj.key, clean_prefix)
+            if kind == "probe":
+                if (
+                    obj.last_modified is not None
+                    and current_time - obj.last_modified > _PROBE_MAX_AGE
+                ):
+                    if execute:
+                        await client.delete_many([obj.key], deadline=None)
+                    report.deleted_stale_probes.append(obj.key)
+                else:
+                    report.kept_fresh_probes.append(obj.key)
+            elif kind == "blob" and tid is not None and digest is not None:
+                blobs_by_tenant.setdefault(tid, []).append((obj.key, digest))
             else:
-                report.kept_fresh_probes.append(obj.key)
-        elif kind == "blob" and tid is not None and digest is not None:
-            if tid in known:
-                live_blobs_by_tenant.setdefault(tid, []).append((obj.key, digest))
-            else:
-                unknown_by_tenant.setdefault(tid, []).append(obj.key)
-        else:
-            report.unrecognized_keys.append(obj.key)
+                report.unrecognized_keys.append(obj.key)
 
-    # 1) Known workspaces: check each object under tenant_session and lock appropriately.
-    for tid, items in sorted(live_blobs_by_tenant.items()):
-        for key, digest in items:
-            async with tenant_session(session_factory, tid) as session:
-                row = (
-                    await session.execute(
-                        select(SkillBlob.storage).where(
-                            SkillBlob.tenant_id == tid,
-                            SkillBlob.content_sha256 == digest,
-                        )
-                    )
-                ).scalar_one_or_none()
-                if row == "s3":
-                    continue
-                if row is None:
-                    if not execute:
-                        report.deleted_orphans.append(key)
-                        continue
-                    # Orphan under a live workspace: insert placeholder lock, delete, rollback.
-                    insert_placeholder = (
-                        pg_insert(SkillBlob)
-                        .values(
-                            tenant_id=tid,
-                            content_sha256=digest,
-                            storage="s3",
-                            data=None,
-                            size_bytes=0,
-                        )
-                        .on_conflict_do_nothing(
-                            index_elements=["tenant_id", "content_sha256"],
-                        )
-                        .returning(SkillBlob.content_sha256)
-                    )
-                    try:
-                        inserted = (
-                            await session.execute(insert_placeholder)
-                        ).scalar_one_or_none()
-                        if inserted is not None:
-                            await client.delete_many([key], deadline=None)
-                            report.deleted_orphans.append(key)
-                    finally:
-                        await session.rollback()
-                elif row == "db":
-                    if not execute:
-                        report.deleted_db_leftovers.append(key)
-                        continue
-                    # DB leftover: lock row FOR UPDATE so migrate cannot flip it to s3 meanwhile.
-                    try:
-                        locked_storage = (
-                            await session.execute(
-                                select(SkillBlob.storage)
-                                .where(
-                                    SkillBlob.tenant_id == tid,
-                                    SkillBlob.content_sha256 == digest,
-                                )
-                                .with_for_update()
+        # Unified placeholder-locked path for EVERY workspace ID (known or newly
+        # created during the run): if the workspace exists, the placeholder
+        # serializes against any concurrent/uncommitted save; if the workspace is
+        # truly gone, the foreign key to `tenants` rejects the placeholder,
+        # proving nothing can be saved there.
+        for tid, items in sorted(blobs_by_tenant.items()):
+            for key, digest in items:
+                async with tenant_session(session_factory, tid) as session:
+                    row = (
+                        await session.execute(
+                            select(SkillBlob.storage).where(
+                                SkillBlob.tenant_id == tid,
+                                SkillBlob.content_sha256 == digest,
                             )
-                        ).scalar_one_or_none()
-                        if locked_storage == "db":
-                            await client.delete_many([key], deadline=None)
+                        )
+                    ).scalar_one_or_none()
+                    if row == "s3":
+                        continue
+                    if row is None:
+                        if not execute:
+                            if tid in known:
+                                report.deleted_orphans.append(key)
+                            else:
+                                report.deleted_unknown_workspace_objects.append(key)
+                            continue
+                        insert_placeholder = (
+                            pg_insert(SkillBlob)
+                            .values(
+                                tenant_id=tid,
+                                content_sha256=digest,
+                                storage="s3",
+                                data=None,
+                                size_bytes=0,
+                            )
+                            .on_conflict_do_nothing(
+                                index_elements=["tenant_id", "content_sha256"],
+                            )
+                            .returning(SkillBlob.content_sha256)
+                        )
+                        try:
+                            try:
+                                inserted = (
+                                    await session.execute(insert_placeholder)
+                                ).scalar_one_or_none()
+                            except IntegrityError as exc:
+                                if "tenant_id" in str(exc) or "tenants" in str(exc):
+                                    await session.rollback()
+                                    await client.delete_many([key], deadline=None)
+                                    report.deleted_unknown_workspace_objects.append(key)
+                                    continue
+                                raise
+                            if inserted is not None:
+                                await client.delete_many([key], deadline=None)
+                                report.deleted_orphans.append(key)
+                        finally:
+                            await session.rollback()
+                    elif row == "db":
+                        if not execute:
                             report.deleted_db_leftovers.append(key)
-                    finally:
-                        await session.rollback()
-
-    # 2) Unknown workspace IDs: verify under tenant_session that no skill_blobs rows exist.
-    for tid, keys in sorted(unknown_by_tenant.items()):
-        async with tenant_session(session_factory, tid) as session:
-            row_count = int(
-                (
-                    await session.execute(
-                        select(func.count())
-                        .select_from(SkillBlob)
-                        .where(SkillBlob.tenant_id == tid)
-                    )
-                ).scalar_one()
-            )
-        if row_count > 0:
-            report.skipped_unknown_workspaces_with_rows[tid] = row_count
-            continue
+                            continue
+                        # DB leftover: lock row FOR UPDATE so migrate cannot flip it to s3 meanwhile.
+                        try:
+                            locked_storage = (
+                                await session.execute(
+                                    select(SkillBlob.storage)
+                                    .where(
+                                        SkillBlob.tenant_id == tid,
+                                        SkillBlob.content_sha256 == digest,
+                                    )
+                                    .with_for_update()
+                                )
+                            ).scalar_one_or_none()
+                            if locked_storage == "db":
+                                await client.delete_many([key], deadline=None)
+                                report.deleted_db_leftovers.append(key)
+                        finally:
+                            await session.rollback()
+    except BaseException as exc:
+        error_msg = str(exc)
+        raise
+    finally:
         if execute:
-            await client.delete_many(keys, deadline=None)
-        report.deleted_unknown_workspace_objects.extend(keys)
-
-    if execute:
-        with no_tenant():
-            async with session_factory() as session:
-                await record_server_audit_event(
-                    session,
-                    actor_user_id=None,
-                    action=ServerAuditAction.SKILL_STORAGE_SWEPT,
-                    target_type="skill_storage",
-                    target_id=clean_prefix or "*",
-                    details={
-                        "bucket": bucket,
-                        "prefix": clean_prefix,
-                        "deleted_orphans": len(report.deleted_orphans),
-                        "deleted_db_leftovers": len(report.deleted_db_leftovers),
-                        "deleted_unknown_workspace_objects": len(
-                            report.deleted_unknown_workspace_objects
-                        ),
-                        "deleted_stale_probes": len(report.deleted_stale_probes),
-                        "skipped_unknown_workspaces_with_rows": report.skipped_unknown_workspaces_with_rows,
-                        "unrecognized_keys": len(report.unrecognized_keys),
-                        PLATFORM_OPERATOR_COMMAND: True,
-                    },
-                )
-                await session.commit()
+            with no_tenant():
+                async with session_factory() as session:
+                    await record_server_audit_event(
+                        session,
+                        actor_user_id=None,
+                        action=ServerAuditAction.SKILL_STORAGE_SWEPT,
+                        target_type="skill_storage",
+                        target_id=clean_prefix or "*",
+                        details={
+                            "bucket": bucket,
+                            "prefix": clean_prefix,
+                            "deleted_orphans": len(report.deleted_orphans),
+                            "deleted_db_leftovers": len(report.deleted_db_leftovers),
+                            "deleted_unknown_workspace_objects": len(
+                                report.deleted_unknown_workspace_objects
+                            ),
+                            "deleted_stale_probes": len(report.deleted_stale_probes),
+                            "unrecognized_keys": len(report.unrecognized_keys),
+                            **({"error": error_msg} if error_msg is not None else {}),
+                            PLATFORM_OPERATOR_COMMAND: True,
+                        },
+                    )
+                    await session.commit()
 
     return report
 
@@ -643,136 +659,145 @@ def _parser() -> argparse.ArgumentParser:
 
 
 async def _run_command(config: SwitchConfig, args: argparse.Namespace) -> int:
-    async with database(config, restricted=True) as session_factory:
-        if args.subcommand == "check":
-            client, prefix = _require_object_client()
-            await probe_object_client(client, prefix=prefix)
-            print(
-                json.dumps(
-                    {
-                        "status": "ok",
-                        "storage": config.skill_storage,
-                        "bucket": config.skill_s3_bucket,
-                        "prefix": prefix,
-                    },
-                    indent=2,
+    try:
+        async with database(config, restricted=True) as session_factory:
+            if args.subcommand == "check":
+                client, prefix = _require_object_client()
+                await probe_object_client(client, prefix=prefix)
+                print(
+                    json.dumps(
+                        {
+                            "status": "ok",
+                            "storage": config.skill_storage,
+                            "bucket": config.skill_s3_bucket,
+                            "prefix": prefix,
+                        },
+                        indent=2,
+                    )
                 )
-            )
-            return 0
+                return 0
 
-        if args.subcommand == "status":
-            rows = await status_report(session_factory, workspace_id=args.workspace)
-            payload = {
-                "workspaces": [
-                    {
-                        "tenant_id": w.tenant_id,
-                        "db_files": w.db_files,
-                        "db_bytes": w.db_bytes,
-                        "s3_files": w.s3_files,
-                        "s3_bytes": w.s3_bytes,
-                    }
-                    for w in rows
-                ],
-                "totals": {
-                    "db_files": sum(w.db_files for w in rows),
-                    "db_bytes": sum(w.db_bytes for w in rows),
-                    "s3_files": sum(w.s3_files for w in rows),
-                    "s3_bytes": sum(w.s3_bytes for w in rows),
-                },
-            }
-            print(json.dumps(payload, indent=2))
-            return 0
-
-        if args.subcommand == "migrate":
-            client, prefix = _require_object_client()
-            mig_report = await migrate_blobs(
-                session_factory,
-                client,
-                prefix,
-                target=args.target,
-                workspace_id=args.workspace,
-                concurrency=args.concurrency,
-                execute=args.execute,
-            )
-            print(
-                json.dumps(
-                    {
-                        "target": mig_report.target,
-                        "executed": mig_report.executed,
-                        "moved": mig_report.moved,
-                        "skipped": mig_report.skipped,
-                        "by_workspace": mig_report.by_workspace,
+            if args.subcommand == "status":
+                rows = await status_report(session_factory, workspace_id=args.workspace)
+                payload = {
+                    "workspaces": [
+                        {
+                            "tenant_id": w.tenant_id,
+                            "db_files": w.db_files,
+                            "db_bytes": w.db_bytes,
+                            "s3_files": w.s3_files,
+                            "s3_bytes": w.s3_bytes,
+                        }
+                        for w in rows
+                    ],
+                    "totals": {
+                        "db_files": sum(w.db_files for w in rows),
+                        "db_bytes": sum(w.db_bytes for w in rows),
+                        "s3_files": sum(w.s3_files for w in rows),
+                        "s3_bytes": sum(w.s3_bytes for w in rows),
                     },
-                    indent=2,
-                )
-            )
-            return 0
+                }
+                print(json.dumps(payload, indent=2))
+                return 0
 
-        if args.subcommand == "verify":
-            client, prefix = _require_object_client()
-            ver_report = await verify_blobs(
-                session_factory,
-                client,
-                prefix,
-                deep=args.deep,
-                workspace_id=args.workspace,
-            )
-            print(
-                json.dumps(
-                    {
-                        "checked": ver_report.checked,
-                        "faults": [
-                            {
-                                "tenant_id": f.tenant_id,
-                                "content_sha256": f.content_sha256,
-                                "reason": f.reason,
-                                "skills": f.skills,
-                            }
-                            for f in ver_report.faults
-                        ],
-                    },
-                    indent=2,
+            if args.subcommand == "migrate":
+                client, prefix = _require_object_client()
+                if args.target == "database" and config.skill_storage == "s3":
+                    print(
+                        "Warning: SKILL_STORAGE is currently 's3'; new saves will "
+                        "keep writing to S3 so this migration cannot finish until "
+                        "SKILL_STORAGE=database is rolled out.",
+                        file=sys.stderr,
+                    )
+                mig_report = await migrate_blobs(
+                    session_factory,
+                    client,
+                    prefix,
+                    target=args.target,
+                    workspace_id=args.workspace,
+                    concurrency=args.concurrency,
+                    execute=args.execute,
                 )
-            )
-            return 1 if ver_report.faults else 0
+                print(
+                    json.dumps(
+                        {
+                            "target": mig_report.target,
+                            "executed": mig_report.executed,
+                            "moved": mig_report.moved,
+                            "skipped": mig_report.skipped,
+                            "by_workspace": mig_report.by_workspace,
+                        },
+                        indent=2,
+                    )
+                )
+                return 0
 
-        if args.subcommand == "sweep":
-            client, prefix = _require_object_client()
-            known = await all_tenant_ids(session_factory)
-            print(
-                f"Sweeping bucket={config.skill_s3_bucket!r} prefix={prefix!r} "
-                f"known_workspaces={len(known)} execute={args.execute}",
-                file=sys.stderr,
-            )
-            sw_report = await sweep_objects(
-                session_factory,
-                client,
-                prefix,
-                bucket=config.skill_s3_bucket or "",
-                execute=args.execute,
-                whole_bucket=args.whole_bucket,
-            )
-            print(
-                json.dumps(
-                    {
-                        "bucket": sw_report.bucket,
-                        "prefix": sw_report.prefix,
-                        "known_workspaces": sw_report.known_workspaces,
-                        "executed": sw_report.executed,
-                        "deleted_orphans": len(sw_report.deleted_orphans),
-                        "deleted_db_leftovers": len(sw_report.deleted_db_leftovers),
-                        "deleted_unknown_workspace_objects": len(
-                            sw_report.deleted_unknown_workspace_objects
-                        ),
-                        "deleted_stale_probes": len(sw_report.deleted_stale_probes),
-                        "kept_fresh_probes": len(sw_report.kept_fresh_probes),
-                        "skipped_unknown_workspaces_with_rows": sw_report.skipped_unknown_workspaces_with_rows,
-                        "unrecognized_keys": sw_report.unrecognized_keys,
-                    },
-                    indent=2,
+            if args.subcommand == "verify":
+                client, prefix = _require_object_client()
+                ver_report = await verify_blobs(
+                    session_factory,
+                    client,
+                    prefix,
+                    deep=args.deep,
+                    workspace_id=args.workspace,
                 )
-            )
-            return 0
+                print(
+                    json.dumps(
+                        {
+                            "checked": ver_report.checked,
+                            "faults": [
+                                {
+                                    "tenant_id": f.tenant_id,
+                                    "content_sha256": f.content_sha256,
+                                    "reason": f.reason,
+                                    "skills": f.skills,
+                                }
+                                for f in ver_report.faults
+                            ],
+                        },
+                        indent=2,
+                    )
+                )
+                return 1 if ver_report.faults else 0
+
+            if args.subcommand == "sweep":
+                client, prefix = _require_object_client()
+                known = await all_tenant_ids(session_factory)
+                print(
+                    f"Sweeping bucket={config.skill_s3_bucket!r} prefix={prefix!r} "
+                    f"known_workspaces={len(known)} execute={args.execute}",
+                    file=sys.stderr,
+                )
+                sw_report = await sweep_objects(
+                    session_factory,
+                    client,
+                    prefix,
+                    bucket=config.skill_s3_bucket or "",
+                    execute=args.execute,
+                    whole_bucket=args.whole_bucket,
+                )
+                print(
+                    json.dumps(
+                        {
+                            "bucket": sw_report.bucket,
+                            "prefix": sw_report.prefix,
+                            "known_workspaces": sw_report.known_workspaces,
+                            "executed": sw_report.executed,
+                            "deleted_orphans": len(sw_report.deleted_orphans),
+                            "deleted_db_leftovers": len(sw_report.deleted_db_leftovers),
+                            "deleted_unknown_workspace_objects": len(
+                                sw_report.deleted_unknown_workspace_objects
+                            ),
+                            "deleted_stale_probes": len(sw_report.deleted_stale_probes),
+                            "kept_fresh_probes": len(sw_report.kept_fresh_probes),
+                            "unrecognized_keys": sw_report.unrecognized_keys,
+                        },
+                        indent=2,
+                    )
+                )
+                return 0
+    except ObjectStorageError as exc:
+        raise CommandRefused(str(exc)) from None
 
     raise CommandRefused(f"Unknown subcommand: {args.subcommand}")
 

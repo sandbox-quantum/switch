@@ -284,6 +284,20 @@ async def test_s3_object_client_against_moto(
                 "botocore.exceptions", fromlist=["ClientError"]
             ).ClientError(
                 {
+                    "Error": {"Code": "KMS.ThrottlingException"},
+                    "ResponseMetadata": {"HTTPStatusCode": 429},
+                },
+                "GetObject",
+            ),
+            ObjectStorageUnavailableError,
+            ObjectCorruptError,
+        ),
+        (
+            "get",
+            lambda: __import__(
+                "botocore.exceptions", fromlist=["ClientError"]
+            ).ClientError(
+                {
                     "Error": {"Code": "AccessDenied"},
                     "ResponseMetadata": {"HTTPStatusCode": 403},
                 },

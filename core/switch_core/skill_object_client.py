@@ -405,10 +405,10 @@ def _classify_botocore_error(exc: Exception, *, operation: str) -> ObjectStorage
 
         # Per-object unreadable/corrupt states on get (archived object or broken KMS key):
         # skip only that skill rather than stalling the whole controller.
+        # Throttling stays transient unavailability.
         if operation == "get" and (
             code == "InvalidObjectState"
-            or code.startswith("KMS.")
-            or code.startswith("KMS")
+            or (code.startswith("KMS") and "Throttling" not in code)
         ):
             return ObjectCorruptError(
                 f"Skill storage S3 get failed due to unreadable object state ({code})."
