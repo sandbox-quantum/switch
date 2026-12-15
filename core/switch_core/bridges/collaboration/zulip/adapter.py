@@ -573,24 +573,28 @@ class ZulipAdapter(PlatformAdapter):
             return False
         try:
             stream = await self._fetch_stream(int(channel_id))
-        except ZulipError as found:
-            if transient(found) or dead_bot(found):
-                logger.warning(
-                    "Could not ask Zulip whether channel %s is gone: %s",
-                    channel_id,
-                    found,
-                )
+            if stream.archived:
+                return True
+            if not stream.private:
                 return False
-            return True
-        if stream.archived:
-            return True
-        if stream.private:
             subscribed = await self._call(
                 "GET",
                 f"/api/v1/users/{self._bot_user_id}/subscriptions/{channel_id}",
             )
-            return not subscribed.get("is_subscribed", False)
-        return False
+        except (ZulipError, httpx.HTTPError, OutboundURLRefused) as found:
+            if isinstance(found, ZulipError) and not (
+                transient(found) or dead_bot(found)
+            ):
+                # What Zulip answers a bot for a channel it can't see, as for
+                # one that isn't there: "Invalid channel ID".
+                return True
+            logger.warning(
+                "Could not ask Zulip whether channel %s is gone: %s",
+                channel_id,
+                found,
+            )
+            return False
+        return not subscribed.get("is_subscribed", False)
 
     async def attention(self) -> str | None:
         if self._version_pause is not None:

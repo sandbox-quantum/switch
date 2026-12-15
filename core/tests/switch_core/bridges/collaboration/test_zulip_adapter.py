@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from itertools import islice
 
 import httpx
@@ -964,10 +965,57 @@ async def test_a_public_channel_still_there_is_not_confirmed_gone(
 async def test_a_private_channel_the_bot_left_is_confirmed_gone(
     zulip: FakeZulip,
 ) -> None:
+    """Zulip answers a bot asking after a private channel it is not in as it
+    answers one that isn't there: "Invalid channel ID"."""
     ops = zulip.add_stream("ops", private=True, bot_in=False)
     adapter, _ = await _quiet(zulip)
     try:
         assert await adapter.confirm_gone(str(ops), _zulip("STREAM_DOES_NOT_EXIST"))
+        assert await adapter.confirm_gone("404", _zulip("STREAM_DOES_NOT_EXIST"))
+    finally:
+        await adapter.stop()
+
+
+async def test_a_private_channel_an_admin_bot_left_is_confirmed_gone(
+    zulip: FakeZulip,
+) -> None:
+    """An admin bot still sees the channel, so whether it is in it is asked."""
+    zulip.bot_is_admin = True
+    ops = zulip.add_stream("ops", private=True, bot_in=False)
+    adapter, _ = await _quiet(zulip)
+    try:
+        assert await adapter.confirm_gone(str(ops), _zulip("STREAM_DOES_NOT_EXIST"))
+    finally:
+        await adapter.stop()
+    assert zulip.sent("GET", f"/api/v1/users/{BOT_ID}/subscriptions/{ops}")
+
+
+def _dropped() -> httpx.Response:
+    raise httpx.ConnectError("the connection to Zulip dropped")
+
+
+@pytest.mark.parametrize(
+    ("asked", "answer"),
+    [
+        ("/api/v1/streams/", lambda: html(502)),
+        (
+            "/api/v1/streams/",
+            lambda: error("UNAUTHORIZED", "Invalid API key", status=401),
+        ),
+        ("/api/v1/streams/", _dropped),
+        (f"/api/v1/users/{BOT_ID}/subscriptions/", lambda: html(502)),
+        (f"/api/v1/users/{BOT_ID}/subscriptions/", _dropped),
+    ],
+)
+async def test_a_channel_zulip_could_not_answer_for_is_not_confirmed_gone(
+    zulip: FakeZulip, asked: str, answer: Callable[[], httpx.Response]
+) -> None:
+    zulip.bot_is_admin = True
+    ops = zulip.add_stream("ops", private=True, bot_in=False)
+    adapter, _ = await _quiet(zulip)
+    zulip.fail("GET", asked, answer)
+    try:
+        assert not await adapter.confirm_gone(str(ops), _zulip("STREAM_DOES_NOT_EXIST"))
     finally:
         await adapter.stop()
 

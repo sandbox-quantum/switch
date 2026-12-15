@@ -153,6 +153,9 @@ class FakeZulip:
         self.failures: list[Failure] = []
         self.uploads: dict[str, tuple[bytes, str]] = {}
         self.typing: list[dict[str, str]] = []
+        # An organization admin sees every channel, private ones it is not in
+        # too; any other bot sees a private channel only while it is in it.
+        self.bot_is_admin = False
         self.poll_wait = 0.01
         # Called once, after the next page of unread messages is read: for
         # something to happen while the bridge catches up.
@@ -571,6 +574,16 @@ class FakeZulip:
         shown["flags"] = flags
         return shown
 
+    def _bot_sees(self, stream: dict[str, Any]) -> bool:
+        """Whether Zulip shows the bot this channel at all
+        (`check_basic_stream_access`): it answers one it doesn't as it
+        answers one that isn't there."""
+        return (
+            not stream["invite_only"]
+            or BOT_ID in stream["subscribers"]
+            or self.bot_is_admin
+        )
+
     def _subscription(self, stream_id: int) -> dict[str, Any]:
         stream = self.streams[stream_id]
         return {
@@ -686,10 +699,9 @@ class FakeZulip:
                 return ok(user=found)
             case ("GET", ["users", user_id, "subscriptions", stream_id]):
                 checked = self.streams.get(int(stream_id))
-                return ok(
-                    is_subscribed=checked is not None
-                    and int(user_id) in checked["subscribers"]
-                )
+                if checked is None or not self._bot_sees(checked):
+                    return error("BAD_REQUEST", "Invalid channel ID")
+                return ok(is_subscribed=int(user_id) in checked["subscribers"])
             case ("POST", ["register"]):
                 return self._register(data)
             case ("GET", ["events"]):
@@ -748,7 +760,7 @@ class FakeZulip:
                 )
             case ("GET", ["streams", stream_id]):
                 shown = self.streams.get(int(stream_id))
-                if shown is None:
+                if shown is None or not self._bot_sees(shown):
                     return error("BAD_REQUEST", "Invalid channel ID")
                 return ok(stream={k: v for k, v in shown.items() if k != "subscribers"})
             case ("GET", ["streams", stream_id, "members"]):
