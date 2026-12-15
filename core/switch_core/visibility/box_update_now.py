@@ -339,8 +339,9 @@ async def active_request(
 async def _shown_request(
     session: AsyncSession, machine: CloudMachine, now: datetime
 ) -> BoxUpdateRequest | None:
-    """The request the device list shows: one under way; one done lately;
-    one failed lately while the box is still where it was."""
+    """The request the device list shows: one under way; one done lately, or
+    done on an asleep box that hasn't woken on its new version yet; one
+    failed lately while the box is still where it was."""
     latest: BoxUpdateRequest | None = await session.scalar(
         select(BoxUpdateRequest)
         .where(BoxUpdateRequest.machine_id == machine.id)
@@ -352,10 +353,23 @@ async def _shown_request(
         return latest
     finished = latest.finished_at or latest.updated_at
     if latest.state == "done":
+        if _ready_on_wake(machine, latest):
+            return latest
         return latest if now - finished <= DONE_SHOWN_FOR else None
     if now - finished > FAILED_SHOWN_FOR or _runs(machine, latest.target_image):
         return None
     return latest
+
+
+def _ready_on_wake(machine: CloudMachine, request: BoxUpdateRequest) -> bool:
+    """Moved while asleep and not woken since: it starts on its new version
+    next time."""
+    return (
+        request.state == "done"
+        and request.was_asleep
+        and _asleep(machine)
+        and not _runs(machine, request.target_image)
+    )
 
 
 def request_view(request: BoxUpdateRequest) -> dict[str, Any]:
@@ -369,6 +383,7 @@ def request_view(request: BoxUpdateRequest) -> dict[str, Any]:
         else None,
         "error": request.error,
         "downgraded": request.downgraded and waits,
+        "was_asleep": request.was_asleep,
     }
 
 
@@ -392,8 +407,22 @@ async def version_view(
         and current is not None
         and not current.startswith(rollout.target)
     )
-    available = behind and rollout.open
     request = await _shown_request(session, machine, now)
+    if request is not None and _ready_on_wake(machine, request):
+        # Moved already: what it wakes on, and nothing more to press.
+        return {
+            "current": None
+            if current is None
+            else named_release(rollout.names, current),
+            "target": named_release(rollout.names, request.target_image),
+            "up_to_date": False,
+            "on_hold": False,
+            "update_available": False,
+            "can_update": False,
+            "busy_agents": 0,
+            "update": request_view(request),
+        }
+    available = behind and rollout.open
     return {
         "current": None if current is None else named_release(rollout.names, current),
         "target": named_release(rollout.names, rollout.target)

@@ -753,6 +753,7 @@ async def test_a_waiting_update_fails_plainly_once_the_rollout_pauses(app) -> No
         "wait_until": None,
         "error": "not_available",
         "downgraded": False,
+        "was_asleep": False,
     }
 
 
@@ -793,6 +794,17 @@ async def test_an_asleep_box_moves_without_waking(app) -> None:  # type: ignore[
     assert (await _request(app)).state == "done"
     machine = await _machine(app)
     assert (machine.desired_state, machine.stop_reason) == ("stopped", "idle")
+    # Until it wakes: ready, it wakes on the new version, nothing to press.
+    version = await _version(app)
+    assert (version["target"], version["update_available"], version["can_update"]) == (
+        "0.3.0",
+        False,
+        False,
+    )
+    assert (version["update"]["state"], version["update"]["was_asleep"]) == (
+        "done",
+        True,
+    )
 
 
 async def test_a_message_mid_move_is_held_then_the_box_wakes_on_the_new_image(
