@@ -468,7 +468,9 @@ it("lists the ones that can't be used here in a separate section below the usabl
     .filter((text) => /^(Atlassian|GitHub|Example)/.test(text))
     .map((text) => text.match(/^(Atlassian|GitHub|Example)/)![1]);
   expect(readyNames).toEqual(['Example']);
-  const setupGrid = page.querySelector<HTMLElement>('[role="group"][aria-label="Connectors needing setup"]');
+  const setupGrid = page.querySelector<HTMLElement>(
+    '[role="group"][aria-label="Connectors needing setup"]'
+  );
   expect(setupGrid).not.toBeNull();
   const blockedNames = [...setupGrid!.querySelectorAll('button')]
     .map((b) => b.textContent ?? '')

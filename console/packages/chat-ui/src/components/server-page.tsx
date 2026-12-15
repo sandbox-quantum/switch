@@ -42,7 +42,9 @@ export function ServerPage({
               </h2>
               <p className="mt-1 text-sm text-foreground-muted">{description}</p>
             </div>
-            {action && <div className="flex flex-wrap items-center gap-2 sm:shrink-0">{action}</div>}
+            {action && (
+              <div className="flex flex-wrap items-center gap-2 sm:shrink-0">{action}</div>
+            )}
           </header>
           {children}
         </div>

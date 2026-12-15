@@ -1,4 +1,13 @@
-import { Check, ChevronDown, ChevronRight, Compass, MessageSquarePlus, Plus, Users, X } from 'lucide-react';
+import {
+  Check,
+  ChevronDown,
+  ChevronRight,
+  Compass,
+  MessageSquarePlus,
+  Plus,
+  Users,
+  X,
+} from 'lucide-react';
 import { type ReactNode, useEffect, useState } from 'react';
 import {
   type ConnectorCardView,
@@ -523,18 +532,19 @@ function ConnectorGrid({
     />
   );
 
-  const browseDiscoverTile = comingSoon.length === 0 && more && (
-    // Inside the grid, where the eye already is: the tabs alone did not
-    // tell people that Yours is not the whole catalog.
-    <button
-      type="button"
-      onClick={onBrowse}
-      className="focus-visible:ring-ring flex cursor-pointer items-center gap-3 rounded-xl border border-dashed border-border p-4 text-left text-sm font-medium text-foreground transition-colors hover:bg-background-tertiary-2 focus-visible:ring-2 focus-visible:outline-none"
-    >
-      <Compass className="size-5 shrink-0 text-foreground-muted" />
-      {toDiscoverText(query)}
-    </button>
-  );
+  const browseDiscoverTile = comingSoon.length === 0 &&
+    more && (
+      // Inside the grid, where the eye already is: the tabs alone did not
+      // tell people that Yours is not the whole catalog.
+      <button
+        type="button"
+        onClick={onBrowse}
+        className="focus-visible:ring-ring flex cursor-pointer items-center gap-3 rounded-xl border border-dashed border-border p-4 text-left text-sm font-medium text-foreground transition-colors hover:bg-background-tertiary-2 focus-visible:ring-2 focus-visible:outline-none"
+      >
+        <Compass className="size-5 shrink-0 text-foreground-muted" />
+        {toDiscoverText(query)}
+      </button>
+    );
 
   return (
     <div className="flex flex-col gap-6">

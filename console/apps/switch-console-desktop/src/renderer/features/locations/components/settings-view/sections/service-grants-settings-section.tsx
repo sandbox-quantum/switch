@@ -1,5 +1,5 @@
-import type { DestructiveMode } from '@switch-console/chat-ui/contracts/service-grants';
 import { GrantCard, OnOffGrant } from '@switch-console/chat-ui/components/service-grants';
+import type { DestructiveMode } from '@switch-console/chat-ui/contracts/service-grants';
 import {
   ownerOnlyRequest,
   ownerOnlyWarningText,
