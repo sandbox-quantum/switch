@@ -417,6 +417,11 @@ async def test_suggest_agent_rule_requires_permission_and_ownership(
         with pytest.raises(PermissionError, match="not allowed to manage agents"):
             await suggest_agent_rule(agent_name="stranger_agent", user_names=["sam"])
 
+        with pytest.raises(ValueError, match="No agent is called cross_tenant_agent"):
+            await suggest_agent_rule(
+                agent_name="cross_tenant_agent", user_names=["sam"]
+            )
+
         caller.can_manage_agents = True
 
         sibling_out = await suggest_agent_rule(
@@ -432,9 +437,7 @@ async def test_suggest_agent_rule_requires_permission_and_ownership(
         ):
             await suggest_agent_rule(agent_name="stranger_agent", user_names=["sam"])
 
-        with pytest.raises(
-            ValueError, match="Your owner has no agent named 'cross_tenant_agent'"
-        ):
+        with pytest.raises(ValueError, match="No agent is called cross_tenant_agent"):
             await suggest_agent_rule(
                 agent_name="cross_tenant_agent", user_names=["sam"]
             )

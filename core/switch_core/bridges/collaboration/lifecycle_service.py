@@ -62,7 +62,12 @@ from switch_core.clients.workspace_consumer import (
 )
 from switch_core.config import SwitchConfig
 from switch_core.db.audit import AuditAction
-from switch_core.db.models import AuditEvent, CollaborationBridge, MessagingInstall
+from switch_core.db.models import (
+    AuditEvent,
+    CollaborationBridge,
+    MessagingInstall,
+    require_tenant_id,
+)
 from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.agent_store import AgentStore
 from switch_core.db.stores.bridge_message_map_store import BridgeMessageMapStore
@@ -1170,9 +1175,12 @@ class CollaborationBridgeLifecycleService:
             display_name=f"bridge-{bridge_type}-{display_name}",
             localpart=_workspace_consumer_localpart(bridge_type, display_name),
         )
-        tenant_id = getattr(workspace_consumer_record, "tenant_id", None)
-        if not isinstance(tenant_id, str) or not tenant_id:
-            tenant_id = current_tenant_id()
+        raw_tenant_id = getattr(workspace_consumer_record, "tenant_id", None)
+        tenant_id = (
+            raw_tenant_id
+            if isinstance(raw_tenant_id, str) and raw_tenant_id
+            else require_tenant_id()
+        )
 
         bridge = CollaborationBridge(
             tenant_id=tenant_id,
@@ -1184,10 +1192,7 @@ class CollaborationBridgeLifecycleService:
             channel_creation_enabled=channel_creation_enabled,
             preconfigured=preconfigured,
         )
-        async with tenant_session(
-            self._session_factory,
-            tenant_id,  # type: ignore[arg-type]
-        ) as session:
+        async with tenant_session(self._session_factory, tenant_id) as session:
             await self._bridge_store.create(session, bridge)
             await session.commit()
 

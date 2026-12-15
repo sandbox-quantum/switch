@@ -1,15 +1,17 @@
 import json
 import os
+import stat
 import subprocess
 import sys
 from pathlib import Path
 from time import time
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
 
-from switch_hosted_controller import cli
-from switch_hosted_controller.health import check_health
+from switch_hosted_controller import cli, health
+from switch_hosted_controller.health import check_health, default_health_path, is_safe_health_dir
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
@@ -119,3 +121,32 @@ def test_reconcile_once_and_health_use_controller_directory(tmp_path: Path):
         assert cli.main(["--config", str(config_path), "reconcile-once"]) == 0
     assert (tmp_path / "health").is_file()
     assert cli.main(["--config", str(config_path), "health", "--max-age", "900"]) == 0
+
+
+def test_default_health_path_accepts_root_owned_fsgroup_state_dir(tmp_path: Path, monkeypatch):
+    state_dir = tmp_path / "switch-hosted"
+    state_dir.mkdir(mode=0o775)
+    monkeypatch.setattr(health, "_STATE_DIR", state_dir)
+    monkeypatch.setattr(os, "geteuid", lambda: 10001)
+    monkeypatch.setattr(
+        Path,
+        "lstat",
+        lambda self: SimpleNamespace(st_mode=stat.S_IFDIR | 0o2775, st_uid=0),
+    )
+    monkeypatch.setattr(os, "access", lambda _p, _m: True)
+
+    assert default_health_path() == state_dir / "health"
+
+
+def test_is_safe_health_dir_rejects_world_writable_root_dir(tmp_path: Path, monkeypatch):
+    shared_tmp = tmp_path / "shared-tmp"
+    shared_tmp.mkdir()
+    monkeypatch.setattr(os, "geteuid", lambda: 10001)
+    monkeypatch.setattr(
+        Path,
+        "lstat",
+        lambda self: SimpleNamespace(st_mode=stat.S_IFDIR | 0o1777, st_uid=0),
+    )
+    monkeypatch.setattr(os, "access", lambda _p, _m: True)
+
+    assert is_safe_health_dir(shared_tmp) is False

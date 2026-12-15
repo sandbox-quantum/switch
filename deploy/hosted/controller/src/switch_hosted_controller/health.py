@@ -10,17 +10,21 @@ from time import time
 _STATE_DIR = Path("/var/lib/switch-hosted")
 
 
-def default_health_path() -> Path:
+def is_safe_health_dir(path: Path) -> bool:
     try:
-        info = _STATE_DIR.lstat()
+        info = path.lstat()
     except OSError:
-        info = None
-    if (
-        info is not None
-        and stat.S_ISDIR(info.st_mode)
-        and info.st_uid == os.geteuid()
-        and os.access(_STATE_DIR, os.W_OK | os.X_OK)
-    ):
+        return False
+    if not stat.S_ISDIR(info.st_mode):
+        return False
+    euid = os.geteuid()
+    if info.st_uid != euid and not (info.st_uid == 0 and not (info.st_mode & stat.S_IWOTH)):
+        return False
+    return os.access(path, os.W_OK | os.X_OK)
+
+
+def default_health_path() -> Path:
+    if is_safe_health_dir(_STATE_DIR):
         return _STATE_DIR / "health"
     runtime_dir = os.environ.get("XDG_RUNTIME_DIR", "").strip()
     if runtime_dir:

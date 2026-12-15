@@ -21,7 +21,7 @@ from .cloud import Ec2Cloud
 from .config import ConfigError, ControllerConfig
 from .error_report import ErrorReport
 from .gateway import Gateway, GatewayConfig
-from .health import check_health, default_health_path
+from .health import check_health, default_health_path, is_safe_health_dir
 from .lock import ControllerAlreadyRunning, ControllerLock
 from .model import DesiredState, Machine
 from .reconciler import Reconciler
@@ -228,24 +228,24 @@ def _reconcile_command(config: ControllerConfig, command: str, gateway_path: Pat
             store.close()
 
 
-_DEFAULT_HEALTH_PATH = default_health_path()
-_HEALTH_PATH = _DEFAULT_HEALTH_PATH
+_HEALTH_PATH: Path | None = None
 
 
 def _health_path(config: ControllerConfig | None = None) -> Path:
-    if _HEALTH_PATH != _DEFAULT_HEALTH_PATH or config is None:
+    if _HEALTH_PATH is not None:
         return _HEALTH_PATH
-    return config.lock_path.parent / "health"
+    if config is not None:
+        return config.lock_path.parent / "health"
+    return default_health_path()
 
 
 def _touch_health(path: Path | None = None) -> None:
-    target = path if path is not None else _HEALTH_PATH
+    target = path if path is not None else _health_path()
     try:
         parent = target.parent
         parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        parent_info = parent.lstat()
-        if not stat.S_ISDIR(parent_info.st_mode) or parent_info.st_uid not in (os.geteuid(), 0):
-            logging.warning("Health directory %s is not a valid user-owned directory", parent)
+        if not is_safe_health_dir(parent):
+            logging.warning("Health directory %s is not a valid writable directory", parent)
             return
         try:
             existing = target.lstat()

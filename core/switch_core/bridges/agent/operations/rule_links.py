@@ -32,7 +32,13 @@ from switch_core.bridges.agent.operations.context import (
 )
 from switch_core.bridges.agent.operations.registry import operation
 from switch_core.bridges.agent.registration_bootstrap import is_bootstrap_owner
-from switch_core.db.models import Agent, ExternalUser, TenantMember, User
+from switch_core.db.models import (
+    Agent,
+    ExternalUser,
+    TenantMember,
+    User,
+    require_tenant_id,
+)
 from switch_core.db.stores.room_group_store import group_path, resolve_group_reference
 from switch_core.deeplinks import ConsoleLink, agent_rule_link
 from switch_core.tenant_context import current_tenant_id, tenant_scope
@@ -82,9 +88,8 @@ def _unique(values: list[str] | None) -> list[str]:
     return list(dict.fromkeys(values or []))
 
 
-def _in_tenant(row: Any, tenant_id: str | None) -> bool:
-    row_tenant = getattr(row, "tenant_id", None)
-    return tenant_id is None or row_tenant is None or row_tenant == tenant_id
+def _in_tenant(row: Any, tenant_id: str) -> bool:
+    return getattr(row, "tenant_id", None) == tenant_id
 
 
 async def _resolve(
@@ -100,8 +105,10 @@ async def _resolve(
         tenant_id = current_tenant_id()
         if tenant_id is None:
             caller = await protocol.agent_store.get(session, get_agent_id())
-            if caller is not None:
+            if caller is not None and caller.tenant_id is not None:
                 tenant_id = caller.tenant_id
+        if tenant_id is None:
+            tenant_id = require_tenant_id()
         matched_agents = await protocol.agent_store.get_by_names(
             session, _unique([agent_name, *allowed])
         )
@@ -110,11 +117,6 @@ async def _resolve(
             for agent in matched_agents
             if _in_tenant(agent, tenant_id)
         }
-        if agent_name not in found:
-            for agent in matched_agents:
-                if agent.name == agent_name:
-                    found[agent.name] = agent.id
-                    break
         rooms = {
             room_id: (
                 room
@@ -195,8 +197,10 @@ async def _rule_target(
         agent = await protocol.agent_store.get(session, agent_id)
         if tenant_id is None:
             caller = await protocol.agent_store.get(session, caller_id)
-            if caller is not None:
+            if caller is not None and caller.tenant_id is not None:
                 tenant_id = caller.tenant_id
+        if tenant_id is None:
+            tenant_id = require_tenant_id()
     if agent is None or agent.owner_id != owner.id or not _in_tenant(agent, tenant_id):
         raise ValueError(f"Your owner has no agent named {agent_name!r}.")
     return owner, agent
