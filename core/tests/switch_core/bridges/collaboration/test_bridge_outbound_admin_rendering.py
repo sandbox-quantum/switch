@@ -22,6 +22,7 @@ from typing import Any
 import pytest
 
 from switch_core.agent_secrets.forms import answer_card
+from switch_core.agent_secrets.requests import requested_text, with_answer_button
 from switch_core.bridges.agent.agent_change_requests import again_card, notice_card
 from switch_core.bridges.collaboration.collaboration_core import (
     ADMIN_MARKER,
@@ -442,16 +443,21 @@ async def test_a_secret_request_gets_an_answer_button_only_where_a_form_opens(
 ) -> None:
     adapter = _RecordingAdapter()
     adapter.opens_forms = opens_forms
-    event = _event(admin=True)
+    text = requested_text("helper", "Ada")
+    event = replace(_event(admin=True), body=text)
     event.content[SECRET_REQUEST_KEY] = "req-1"
 
     await _bridge(adapter).handle_outbound_message(RoomRef("!r:switch.local"), event)
 
     if opens_forms:
         assert adapter.card_calls == [
-            (BODY, parse_ui_spec(answer_card("req-1")), BODY, None)
+            (with_answer_button(text), parse_ui_spec(answer_card("req-1")), text, None)
         ]
+        assert adapter.card_calls[0][0].endswith(
+            "Only Ada can answer: press Answer to give it here, or use Switch Console."
+        )
         assert adapter.admin_calls == []
     else:
         assert adapter.card_calls == []
-        assert adapter.admin_calls == [BODY]
+        assert adapter.admin_calls == [text]
+        assert text.endswith("Only Ada can answer, in Switch Console.")

@@ -274,12 +274,23 @@ async def take_request_for(
     return request
 
 
+ANSWER_IN_CONSOLE = "answer, in Switch Console."
+ANSWER_HERE = "answer: press Answer to give it here, or use Switch Console."
+
+
 def requested_text(agent_label: str, owner_name: str) -> str:
     """What the room is told: who asked and who can answer, nothing private."""
     return (
         f"{agent_label} asked its owner for a secret. Only {owner_name} can "
-        "answer, in Switch Console."
+        f"{ANSWER_IN_CONSOLE}"
     )
+
+
+def with_answer_button(body: str) -> str:
+    """`requested_text`'s `body` as told where the notice has an Answer button."""
+    if not body.endswith(ANSWER_IN_CONSOLE):
+        return body
+    return body.removesuffix(ANSWER_IN_CONSOLE) + ANSWER_HERE
 
 
 def answer_text(request_id: str, granted: bool) -> str:

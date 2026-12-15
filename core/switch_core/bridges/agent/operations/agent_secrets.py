@@ -189,9 +189,10 @@ async def request_secret(name: str, purpose: str) -> dict[str, Any]:
 
 # What the agent says, so its owner answers in the form and pastes nothing.
 TELL_OWNER = (
-    "Your owner answers in a form in this chat: under the request notice in "
-    "Switch Console, or from its Answer button on Slack and Discord. Ask them "
-    "to fill in that form, and not to paste the key into the chat."
+    "Ask your owner to fill in the request's form: press Answer under the "
+    "notice in this chat where it has that button, or answer it in Switch "
+    "Console. Ask them not to paste the key into the chat. You get it "
+    "without a restart."
 )
 
 

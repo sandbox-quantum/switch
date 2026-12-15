@@ -241,7 +241,7 @@ class TestRequestSecret:
         assert response.status_code == 200, response.text
         result = response.json()["result"]
         assert result["status"] == "pending" and result["request_id"]
-        assert "fill in that form" in result["tell_owner"]
+        assert "fill in the request's form" in result["tell_owner"]
         assert "not to paste" in result["tell_owner"]
         [notice] = world.notices
         state = notice.extra[SECRET_REQUEST_STATE_KEY]

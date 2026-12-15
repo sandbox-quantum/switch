@@ -45,6 +45,7 @@ from switch_core.agent_secrets.forms import (
     waiting_request,
     warning,
 )
+from switch_core.agent_secrets.requests import with_answer_button
 from switch_core.attachments import parse_attachment_group
 from switch_core.box_cluster import box_cluster_on
 from switch_core.bridges.agent.agent_change_requests import (
@@ -6888,7 +6889,7 @@ class CollaborationCore:
             ):
                 return await self._adapter.admin_card(
                     channel_id,
-                    body,
+                    with_answer_button(body),
                     parse_ui_spec(answer_card(asking)),
                     thread_root_ref,
                     fallback=body,
