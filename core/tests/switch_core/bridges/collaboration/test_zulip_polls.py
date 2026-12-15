@@ -172,7 +172,9 @@ async def test_votes_taken_back_on_added_options_or_by_bots_are_ignored(
     assert [i.picked for i in heard.interactions] == [["1"]]
 
 
-@pytest.mark.parametrize("key", ["canned,\u00b2", "canned,01", "canned,\u0661"])
+@pytest.mark.parametrize(
+    "key", ["canned,\u00b2", "canned,01", "canned,\u0661", "canned," + "1" * 4301]
+)
 def test_a_vote_key_naming_no_option_anyone_sees_is_no_vote(key: str) -> None:
     def vote(key: str) -> dict[str, object]:
         content = json.dumps({"type": "vote", "key": key, "vote": 1})

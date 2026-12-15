@@ -140,8 +140,14 @@ def vote_in(submessage: dict[str, Any], options: int) -> Vote | None:
         return None
     index = key.removeprefix("canned,")
     # Zulip matches a vote to its option by the exact key, so `canned,01` or a
-    # digit outside ASCII names no option anyone can see.
-    if not (index.isascii() and index.isdecimal()) or index != str(int(index)):
+    # digit outside ASCII names no option anyone can see. Nor does a key with
+    # more digits than the count of options, which is not read as a number:
+    # Python refuses to read one of thousands of digits.
+    if (
+        not (index.isascii() and index.isdecimal())
+        or len(index) > len(str(options))
+        or index != str(int(index))
+    ):
         return None
     if int(index) >= options:
         return None
