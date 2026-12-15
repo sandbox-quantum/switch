@@ -2275,8 +2275,9 @@ class ZulipAdapter(PlatformAdapter):
         Every open poll is read in one call, held to catch-up's share of the
         bot's calls, and a failure Zulip may not repeat is waited out there,
         so a rate limit can't throw the new queue away and start over. A poll
-        Zulip no longer gives back, deleted or out of the bot's reach, is
-        forgotten."""
+        Zulip no longer gives back, deleted or older than the history the
+        organization's plan shows, is forgotten. Leaving its channel is no
+        reason: Zulip gives the bot its own messages there still."""
         open_polls = [
             poll_id
             for poll_id, poll in self._poll_records.items()
@@ -2298,8 +2299,8 @@ class ZulipAdapter(PlatformAdapter):
         gone = [poll_id for poll_id in open_polls if poll_id not in found]
         if gone:
             logger.warning(
-                "Zulip no longer gives back polls %s (deleted, or out of the bot's "
-                "reach), so Switch forgets them",
+                "Zulip no longer gives back polls %s (deleted, or older than the "
+                "history the organization's plan shows), so Switch forgets them",
                 ", ".join(gone),
             )
             for poll_id in gone:

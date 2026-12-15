@@ -990,14 +990,17 @@ class FakeZulip:
 
     def _messages(self, params: dict[str, str]) -> httpx.Response:
         if "message_ids" in params:
-            # Those asked for that the bot can read, with their votes; one it
-            # can't, or that is gone, is left out.
+            # Those asked for that the bot has a copy of, with their votes.
+            # Zulip keeps the sender's copy, so the bot's own messages are
+            # given back even in a private channel it has since left; one
+            # that is gone is left out.
             wanted = set(json.loads(params["message_ids"]))
             return ok(
                 messages=[
                     {**self._shown(m), "submessages": m["submessages"]}
-                    for m in self._visible([])
+                    for m in sorted(self.messages.values(), key=lambda m: m["id"])
                     if m["id"] in wanted
+                    and (m["sender_id"] == BOT_ID or self._readable(m))
                 ],
                 found_anchor=False,
                 found_oldest=False,

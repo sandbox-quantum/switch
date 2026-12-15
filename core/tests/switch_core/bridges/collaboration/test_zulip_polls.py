@@ -747,6 +747,24 @@ async def test_a_poll_zulip_no_longer_has_is_forgotten_and_the_rest_replayed(
     assert set(heard.saved[-1]["polls"]) == {kept}  # type: ignore[call-overload]
 
 
+async def test_a_poll_in_a_private_channel_the_bot_left_is_not_forgotten(
+    zulip: FakeZulip, caplog: pytest.LogCaptureFixture
+) -> None:
+    adapter, _ = await _listening(zulip, listened_before())
+    secret = zulip.add_stream("secret", private=True, members=(PERSON,))
+    root = zulip.post(PERSON, secret, "deploys", "please run the tests")
+    ref = await adapter.post_rich(
+        str(secret), "deployer", RequestCard(open_request(), REFERENCE), str(root)
+    )
+    zulip.unsubscribe(BOT_ID, secret)
+    zulip.expire_queues()
+    await until(lambda: len(zulip.registrations) == 2)
+    await until(lambda: adapter._queue_id in zulip.queues)
+    await adapter.stop()
+    assert ref in adapter._poll_records
+    assert "no longer gives back" not in caplog.text
+
+
 # ── An agent's card with buttons ─────────────────────────────────────────────
 
 
