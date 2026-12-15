@@ -261,7 +261,9 @@ def test_stale_tokens_are_found_past_the_first_page() -> None:
     assert sorted(admin.revoked) == sorted(f"old-tok-{n}" for n in range(250))
 
 
-def test_admin_bot_keeps_only_its_new_token_and_leaves_other_deployments_alone() -> None:
+def test_admin_bot_keeps_only_its_new_token_and_leaves_other_deployments_alone() -> (
+    None
+):
     stale = [
         {"id": "old-admin-tok", "description": _ADMIN_TOKEN_DESC},
         {
