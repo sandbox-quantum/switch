@@ -341,6 +341,39 @@ async def box_health(
     return BoxHealth(healthy, sorted(set(machines) - set(healthy)))
 
 
+async def wake_canaries(
+    session: AsyncSession,
+    key: KeyedIdKey,
+    short: str,
+    namespaces: frozenset[str],
+    now: datetime,
+) -> list[str]:
+    """Wake the canary boxes the operator moved that sit asleep on its
+    target (short digest `short`), so one can prove the image: a canary
+    nobody wakes would hold the rollout's gate for ever. Only a box asleep
+    as idle is woken, read again under its lock, never one held by another
+    stop (a pause, a suspension, an administrator's, a turn-off, a move).
+    The namespaces woken. The caller commits."""
+    store = CloudMachineStore()
+    woken = []
+    for namespace, found in sorted(
+        (await box_namespaces(session, key, namespaces)).items()
+    ):
+        machine = await store.locked(session, found.id)
+        if machine is None or machine.state == "deleted" or not idle_sleeping(machine):
+            continue
+        running = ((machine.heartbeat or {}).get(BOX_KEY) or {}).get("image")
+        if not isinstance(running, str) or not running.startswith(f"sha256:{short}"):
+            continue
+        try:
+            store.start(machine, now)
+        except CloudMachineConflict:
+            continue
+        record_machine_event(session, "woken", "update", machine.backend)
+        woken.append(namespace)
+    return woken
+
+
 # ── The sweep ────────────────────────────────────────────────────────────────
 
 

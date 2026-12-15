@@ -878,3 +878,64 @@ def test_a_new_resume_word_lifts_the_stop_once(caplog):  # type: ignore[no-untyp
     assert state.stopped == ns(4)
     state = rollout_pass(kube, kube.sts, resumed, state, 900)
     assert state.stopped == ns(4)
+
+
+# --- The canary gate: a canary asleep on the target is woken, a long wait pages, missing canaries are said. ---
+
+
+def test_a_canary_moved_and_left_asleep_is_named_for_core_to_wake():
+    kube = Kube({ns(i): OLD for i in range(1, 4)})
+    s = settings(soak_s=0)
+    state = rollout_pass(kube, kube.sts, s, Rollout(), 0)
+    state = rollout_pass(kube, kube.sts, s, state, 30)
+    assert state.wake == {ns(1)}  # moved, asleep on the target
+    kube.wake(ns(1), ready=False)
+    state = rollout_pass(kube, kube.sts, s, state, 60)
+    assert state.wake == frozenset()  # awake: being checked
+    kube.wake(ns(1))
+    state = rollout_pass(kube, kube.sts, s, state, 120)
+    assert state.canary_passed and state.wake == frozenset()
+
+
+def test_a_gate_held_over_half_an_hour_pages_once(caplog):  # type: ignore[no-untyped-def]
+    kube = Kube({ns(i): OLD for i in range(1, 4)})
+    s = settings()
+    caplog.set_level("ERROR")
+    state = Rollout()
+    for now in range(0, 3 * 1800, 60):
+        state = rollout_pass(kube, kube.sts, s, state, now)
+    alerts = [r.message for r in caplog.records if "the canary gate has held" in r.message]
+    assert alerts == [
+        "Box operator ALERT: the canary gate has held the box image rollout for 31 minutes: canaries asleep on"
+        " the target=1, being checked=0, still to move=0"
+    ]
+    assert not any("stalled" in r.message for r in caplog.records)
+    kube.wake(ns(1))
+    state = rollout_pass(kube, kube.sts, s, state, 9000)
+    assert state.gate_since is None and not state.gate_alerted
+
+
+def test_configured_canaries_that_aren_t_live_are_said_and_none_live_pages(caplog):  # type: ignore[no-untyped-def]
+    kube = Kube({ns(i): OLD for i in range(2, 5)})
+    caplog.set_level("WARNING")
+    state = rollout_pass(kube, kube.sts, settings(canary=frozenset({ns(1), ns(2)})), Rollout(), 0)
+    assert "1 of 2 configured canary box(es) aren't live" in caplog.text
+    kube = Kube({ns(i): OLD for i in range(2, 5)})
+    caplog.clear()
+    state = rollout_pass(kube, kube.sts, settings(), Rollout(), 0)
+    state = rollout_pass(kube, kube.sts, settings(), state, 60)
+    alerts = [r for r in caplog.records if "no configured canary box is live" in r.message]
+    assert len(alerts) == 1 and alerts[0].levelname == "ERROR"
+
+
+def test_boxes_on_a_dropped_image_all_awake_never_stall_the_gate(caplog):  # type: ignore[no-untyped-def]
+    """The canary is moved and waiting; boxes on a dropped image are busy. They hold no one up, so no stall alert
+    (the gate's own alert covers the wait)."""
+    kube = Kube({ns(1): OLD, ns(2): OLD, ns(8): DROPPED, ns(9): DROPPED}, awake={ns(8), ns(9)})
+    s = settings(ready_within_s=60)
+    caplog.set_level("ERROR")
+    state = Rollout()
+    for now in (0, 60, 121, 200, 300):
+        state = rollout_pass(kube, kube.sts, s, state, now)
+    assert not any("stalled" in r.message for r in caplog.records)
+    assert state.movable == {ns(8), ns(9)}

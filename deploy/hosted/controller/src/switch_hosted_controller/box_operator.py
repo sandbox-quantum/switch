@@ -714,6 +714,8 @@ def progress_to_json(state: Rollout, now: float, wall: float) -> str:
             "proven": sorted(state.proven)[:MAX_PROGRESS_PROVEN],
             "stop_reason": state.stop_reason,
             "resumed": state.resumed,
+            "gate_age_s": age(state.gate_since),
+            "gate_alerted": state.gate_alerted,
             "checks": {
                 ns: {
                     "awake_age_s": age(c.awake_since),
@@ -780,6 +782,10 @@ def progress_from_json(text: str, state: Rollout, now: float, wall: float) -> No
     resumed = raw.get("resumed")
     if resumed is not None and not (isinstance(resumed, str) and RESUME_RE.fullmatch(resumed)):
         raise ValueError("the resume word is off")
+    gate_since = at(raw.get("gate_age_s"))
+    gate_alerted = raw.get("gate_alerted", False)
+    if not isinstance(gate_alerted, bool):
+        raise ValueError("gate_alerted isn't true or false")
     failed = raw.get("failed", [])
     proven = raw.get("proven", [])
     checks_raw = raw.get("checks", {})
@@ -820,6 +826,8 @@ def progress_from_json(text: str, state: Rollout, now: float, wall: float) -> No
     state.canary_passed = canary_passed
     state.stop_reason = stop_reason if state.stopped is not None else None
     state.resumed = resumed
+    state.gate_since = gate_since
+    state.gate_alerted = gate_alerted
     state.checks = checks
     for ns, (woke_at, came_ready) in woke.items():
         moved = state.moved.get(ns)
@@ -2405,14 +2413,20 @@ class BoxOperator:
         self._save_rollout(now)
 
     def _ask_core(self, now: float) -> None:
-        """Asks Core about the boxes whose wake the pass is checking (`Rollout.ask`), for the next pass. Never raises:
-        without an answer the pass goes on readiness and the soak alone."""
+        """Asks Core about the boxes whose wake the pass is checking (`Rollout.ask`), for the next pass, and to wake
+        the canaries asleep on the target while the gate holds (`Rollout.wake`): Core wakes only a box it put to
+        sleep as idle, never one held (paused, suspended). Never raises: without an answer the pass goes on readiness
+        and the soak alone, and a canary waits for a message to wake it."""
         short = short_digest(self._config.image)
         ask = sorted(self._rollout.ask)[:MAX_HEALTH_ASKED]
-        if short is None or not ask or now < self._health_refused_until:
+        wake = sorted(self._rollout.wake)[:MAX_CANARY_BOXES]
+        if short is None or not (ask or wake) or now < self._health_refused_until:
             return
+        report: dict[str, Any] = {"image": short, "check": ask}
+        if wake:
+            report["wake"] = wake
         try:
-            answer = self._core.rollout_health({"image": short, "check": ask})
+            answer = self._core.rollout_health(report)
         except HTTPError as error:
             if error.code in (404, 405):
                 self._health_refused_until = now + INVENTORY_RETRY_S
@@ -2434,6 +2448,12 @@ class BoxOperator:
         ):
             logger.warning("Box health from Core not understood; not used.")
             return
+        woken = answer.get("woken")
+        if wake and isinstance(woken, list) and woken:
+            logger.info(
+                "Core woke %d canary box(es) asleep on the target image so they can prove it.",
+                len(woken),
+            )
         self._health_for = self._config.image
         self._health = Health(
             asked=asked,
@@ -2516,6 +2536,8 @@ class BoxOperator:
                 state.stop_reason,
                 state.resumed,
                 state.canary_passed,
+                state.gate_since is None,
+                state.gate_alerted,
                 state.checked,
                 state.failures,
                 sorted(state.failed),

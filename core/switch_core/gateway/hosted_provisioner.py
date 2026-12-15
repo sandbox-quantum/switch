@@ -65,7 +65,7 @@ from switch_core.visibility.box_removal import (
     removal_verdict,
     unjustified_entries,
 )
-from switch_core.visibility.box_updates import box_health
+from switch_core.visibility.box_updates import box_health, wake_canaries
 from switch_core.visibility.dependencies import process_keyed_id_key
 
 logger = logging.getLogger(__name__)
@@ -227,6 +227,11 @@ class RolloutHealthRequest(BaseModel):
     check: list[Annotated[str, Field(pattern=_NAMESPACE_RE)]] = Field(
         default_factory=list, max_length=20_000
     )
+    # Canaries it moved that sit asleep on its target while its gate holds:
+    # Core wakes those it put to sleep as idle (`box_updates.wake_canaries`).
+    wake: list[Annotated[str, Field(pattern=_NAMESPACE_RE)]] = Field(
+        default_factory=list, max_length=50
+    )
 
 
 class RolloutHealthAnswer(BaseModel):
@@ -236,6 +241,8 @@ class RolloutHealthAnswer(BaseModel):
     healthy: list[str]
     # Boxes Core knows that aren't. One in neither list Core can't say for.
     not_healthy: list[str]
+    # The canaries asked for that Core woke.
+    woken: list[str] = []
 
 
 class StepReport(BaseModel):
@@ -316,18 +323,26 @@ async def rollout_health(
     body: RolloutHealthRequest,
 ) -> RolloutHealthAnswer:
     """How the boxes the operator's update pass is checking are doing on its
-    target (`box_updates.box_health`). Without the keyed-id key Core can't
+    target (`box_updates.box_health`), and the canaries it asks for woken
+    (`box_updates.wake_canaries`). Without the keyed-id key Core can't
     name a box's namespace, and says nothing of any (the operator then goes
     on the boxes' readiness alone, as with a Core from before)."""
     key = process_keyed_id_key()
     if key is None:
         return RolloutHealthAnswer(image=body.image, healthy=[], not_healthy=[])
-    health = await box_health(
-        session, key, body.image, frozenset(body.check), datetime.now(UTC)
+    now = datetime.now(UTC)
+    health = await box_health(session, key, body.image, frozenset(body.check), now)
+    woken = (
+        await wake_canaries(session, key, body.image, frozenset(body.wake), now)
+        if body.wake
+        else []
     )
     await session.commit()
     return RolloutHealthAnswer(
-        image=body.image, healthy=health.healthy, not_healthy=health.not_healthy
+        image=body.image,
+        healthy=health.healthy,
+        not_healthy=health.not_healthy,
+        woken=woken,
     )
 
 

@@ -442,14 +442,15 @@ def test_a_core_from_before_isn_t_asked_again_for_an_hour_and_readiness_decides(
     kube.boxes = {"m-a": BOX_A, "m-b": BOX_B}
     rollout_kube = RolloutKube([BOX_A, BOX_B])
     clock = Clock()
-    op = operator(kube, rollout_kube, clock, rollout={"canary": [BOX_A], "soak_s": 60})
-    op.run_once()
-    _awake_ready(rollout_kube, BOX_A)
     caplog.set_level("INFO")
+    op = operator(kube, rollout_kube, clock, rollout={"canary": [BOX_A], "soak_s": 60})
+    op.run_once()  # asked to wake the canary, moved asleep
+    assert op._core.health_asked == [{"image": "a" * 12, "check": [], "wake": [BOX_A]}]
+    assert "Core doesn't say how boxes are doing" in caplog.text
+    _awake_ready(rollout_kube, BOX_A)
     clock.now += ROLLOUT_RECHECK_S
     op.run_once()
     assert len(op._core.health_asked) == 1
-    assert "Core doesn't say how boxes are doing" in caplog.text
     clock.now += ROLLOUT_RECHECK_S
     op.run_once()
     assert len(op._core.health_asked) == 1
