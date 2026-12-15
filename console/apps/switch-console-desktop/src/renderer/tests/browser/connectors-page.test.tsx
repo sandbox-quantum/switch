@@ -1523,6 +1523,7 @@ it('lists custom connectors first among the supported ones', async () => {
   await vi.waitFor(() => expect(grid(page)).not.toBeNull());
   const first = grid(page)!.querySelector('button')?.textContent ?? '';
   expect(first).toMatch(/^Acme/);
+  expect(first).toContain('CustomOnly you');
 });
 
 it('offers no Add custom connector on a server with custom_connectors off', async () => {
@@ -1544,6 +1545,13 @@ it('offers no Add custom connector on a server with custom_connectors off', asyn
 it('adds a custom connector that takes no sign-in, then opens its page with its tools', async () => {
   workspaces.getServiceConnections.mockResolvedValue(CATALOG);
   workspaces.fetchCustomConnectorIcon.mockResolvedValue(null);
+  workspaces.inspectCustomConnector.mockResolvedValue({
+    url: 'https://mcp.acme.example/mcp',
+    suggested_name: 'Acme',
+    auth_type: 'none',
+    suggested_description: null,
+    icon_data_url: null,
+  });
   workspaces.testCustomConnector.mockResolvedValue({
     tools: [{ name: 'read_wiki', description: '', changes_data: false }],
     sign_in_ready: null,
@@ -1566,7 +1574,13 @@ it('adds a custom connector that takes no sign-in, then opens its page with its 
       .find((each) => each.textContent === label)!
       .closest('[data-slot="field"]')!
       .querySelector('input')!;
+  const checkConnector = async () => {
+    await act(async () => button(/^Check connector$/, dialog()!)!.click());
+    await vi.waitFor(() => expect(button(/^Test connector$/, dialog()!)).toBeDefined());
+  };
   await userEvent.fill(field('Connector URL'), 'https://mcp.acme.example/mcp');
+  expect(button(/^Test connector$/, dialog()!)).toBeUndefined();
+  await checkConnector();
   await act(async () => dialog()!.querySelector<HTMLElement>('button[aria-label="None"]')!.click());
   await userEvent.fill(field('Name'), 'Acme');
   expect(button(/^Add connector$/, dialog()!)).toBeUndefined();
@@ -1574,9 +1588,10 @@ it('adds a custom connector that takes no sign-in, then opens its page with its 
   await vi.waitFor(() => expect(dialog()?.textContent).toContain('Connector works. 1 tools.'));
   expect(button(/^Test connector$/, dialog()!)).toBeUndefined();
   await userEvent.fill(field('Connector URL'), 'https://mcp.acme.example/mcp/x');
-  expect(button(/^Test connector$/, dialog()!)).toBeDefined();
+  expect(button(/^Test connector$/, dialog()!)).toBeUndefined();
   expect(button(/^Add connector$/, dialog()!)).toBeUndefined();
   await userEvent.fill(field('Connector URL'), 'https://mcp.acme.example/mcp');
+  await checkConnector();
   await act(async () => button(/^Test connector$/, dialog()!)!.click());
   await vi.waitFor(() => expect(button(/^Add connector$/, dialog()!)).toBeDefined());
   await act(async () => button(/^Add connector$/, dialog()!)!.click());

@@ -60,7 +60,7 @@ import { Spinner } from '../primitives/spinner';
 const SIGN_IN_HELP: Record<CustomSignIn, string> = {
   oauth: 'You sign in after adding it. Switch keeps the token encrypted.',
   api_key: 'Switch sends the key with every request, keeps it encrypted, and never shows it back.',
-  none: 'Switch connects without credentials. Use this only for a public MCP server.',
+  none: 'Switch connects without credentials. Use this only for a public connector.',
 };
 
 /** What checking the server found out about how it signs in. */
@@ -303,7 +303,7 @@ function IconControls({
     try {
       const found = await siteIcon();
       if (found) onIcon(found);
-      else setError('Switch found no icon on that server. Upload one instead.');
+      else setError('Switch found no icon for that connector. Upload one instead.');
     } catch (err) {
       setError(errorText(err));
     } finally {
@@ -463,7 +463,9 @@ function useReportBusy(busy: boolean, onBusyChange: (busy: boolean) => void) {
 
 /**
  * Adding a custom connector: a remote MCP server the catalogue does not
- * list, by its address. The name follows the address until it is edited, and
+ * list, by its address. Only the address shows until checking it succeeds;
+ * the rest of the form, filled from what the check found, shows until the
+ * address changes. The name follows the address until it is edited, and
  * the icon is the server's own, as Switch fetches it, until one is chosen.
  * Checking the server picks how it signs in; testing it lists its tools, or
  * for a sign-in finds where it starts, and only a server that passed for the
@@ -516,6 +518,8 @@ export function AddCustomConnectorForm({
   const [links, setLinks] = useState(NO_LINKS);
 
   const address = url.trim();
+  const latestAddress = useRef(address);
+  latestAddress.current = address;
   const host = serverHost(url);
   const busy = checking || testing || adding;
   useReportBusy(busy, onBusyChange);
@@ -574,8 +578,10 @@ export function AddCustomConnectorForm({
   const check = async () => {
     setChecking(true);
     setError(null);
+    const asked = address;
     try {
-      const found = await checks.inspect(address);
+      const found = await checks.inspect(asked);
+      if (latestAddress.current !== asked) return;
       setChecked(found);
       setSignIn(found.auth_type ?? 'api_key');
       setTested(null);
@@ -584,6 +590,8 @@ export function AddCustomConnectorForm({
         setDescription(found.suggested_description);
       if (!iconChosen && found.icon_data_url) setIcon(found.icon_data_url);
     } catch (err) {
+      if (latestAddress.current !== asked) return;
+      setChecked(null);
       setError(errorText(err));
     } finally {
       setChecking(false);
@@ -635,8 +643,8 @@ export function AddCustomConnectorForm({
       <DialogContentArea className="pt-0">
         <div className="flex flex-col gap-5">
           <p className="text-sm text-foreground-muted">
-            Connect a remote MCP server that the catalogue does not list. Only the agents you choose
-            can use it.
+            Add a connector that the catalogue doesn&apos;t list. Only the agents you choose can use
+            it.
           </p>
           <div className="flex items-end gap-2">
             <LabelledField label="Connector URL" className="flex-1">
@@ -653,150 +661,165 @@ export function AddCustomConnectorForm({
                 />
               )}
             </LabelledField>
-            <Button variant="outline" disabled={host === null || busy} onClick={() => void check()}>
+            <Button
+              variant={checked ? 'outline' : 'default'}
+              disabled={host === null || busy}
+              onClick={() => void check()}
+            >
               {checking && <Spinner />}
-              Check MCP server
+              Check connector
             </Button>
           </div>
           {urlError && <p className="-mt-3 text-xs text-destructive">Use an https:// address.</p>}
-          <NameAndIcon
-            Icon={Icon}
-            slug="custom-preview"
-            name={name}
-            onName={(next) => {
-              setName(next);
-              setNameEdited(true);
-            }}
-            icon={icon}
-            siteIcon={host === null ? null : () => checks.icon(address)}
-            onIcon={(next) => {
-              setIcon(next);
-              setIconChosen(true);
-            }}
-          />
-          <section aria-label="Sign-in" className="flex flex-col gap-2">
-            <SectionTitle>Sign-in</SectionTitle>
-            <SegmentedControl
-              className="w-fit"
-              ariaLabel="How to sign in"
-              value={signIn}
-              onChange={(next) => {
-                setSignIn(next);
-                untested();
-              }}
-              options={(['oauth', 'api_key', 'none'] as const).map((way) => ({
-                value: way,
-                label: SIGN_IN_LABEL[way],
-              }))}
-            />
-            <p className="text-xs text-foreground-muted">
-              {checked && host && checkedLine(host, checked.auth_type)}
-              {SIGN_IN_HELP[signIn]}
-            </p>
-            {signIn === 'api_key' && (
-              <div className="flex flex-col gap-2 pt-1">
-                <div className="flex gap-3">
-                  <LabelledField label="Header" className="w-40 shrink-0">
-                    {(id) => <Input id={id} value={headerName} onChange={keyed(setHeaderName)} />}
-                  </LabelledField>
-                  <LabelledField label="Prefix" className="w-24 shrink-0">
-                    {(id) => <Input id={id} value={prefix} onChange={keyed(setPrefix)} />}
-                  </LabelledField>
-                  <LabelledField label="API key" className="flex-1">
-                    {(id) => (
-                      <div className="relative">
-                        <Input
-                          id={id}
-                          className="pr-8"
-                          type={showKey ? 'text' : 'password'}
-                          autoComplete="off"
-                          value={key}
-                          onChange={keyed(setKey)}
-                        />
-                        <Button
-                          size="icon-xs"
-                          variant="ghost"
-                          className="absolute top-1 right-1"
-                          aria-label={showKey ? 'Hide key' : 'Show key'}
-                          onClick={() => setShowKey(!showKey)}
-                        >
-                          {showKey ? <EyeOff /> : <Eye />}
-                        </Button>
-                      </div>
-                    )}
-                  </LabelledField>
-                </div>
+          {!checked && error && (
+            <Alert variant="destructive">
+              <AlertDescription>{error}</AlertDescription>
+            </Alert>
+          )}
+          {checked && (
+            <>
+              <NameAndIcon
+                Icon={Icon}
+                slug="custom-preview"
+                name={name}
+                onName={(next) => {
+                  setName(next);
+                  setNameEdited(true);
+                }}
+                icon={icon}
+                siteIcon={host === null ? null : () => checks.icon(address)}
+                onIcon={(next) => {
+                  setIcon(next);
+                  setIconChosen(true);
+                }}
+              />
+              <section aria-label="Sign-in" className="flex flex-col gap-2">
+                <SectionTitle>Sign-in</SectionTitle>
+                <SegmentedControl
+                  className="w-fit"
+                  ariaLabel="How to sign in"
+                  value={signIn}
+                  onChange={(next) => {
+                    setSignIn(next);
+                    untested();
+                  }}
+                  options={(['oauth', 'api_key', 'none'] as const).map((way) => ({
+                    value: way,
+                    label: SIGN_IN_LABEL[way],
+                  }))}
+                />
                 <p className="text-xs text-foreground-muted">
-                  Never expires; only {name.trim() || 'the MCP server'} can revoke it. Switch keeps
-                  it until you remove the connector.
+                  {checked && host && checkedLine(host, checked.auth_type)}
+                  {SIGN_IN_HELP[signIn]}
                 </p>
-              </div>
-            )}
-          </section>
+                {signIn === 'api_key' && (
+                  <div className="flex flex-col gap-2 pt-1">
+                    <div className="flex gap-3">
+                      <LabelledField label="Header" className="w-40 shrink-0">
+                        {(id) => (
+                          <Input id={id} value={headerName} onChange={keyed(setHeaderName)} />
+                        )}
+                      </LabelledField>
+                      <LabelledField label="Prefix" className="w-24 shrink-0">
+                        {(id) => <Input id={id} value={prefix} onChange={keyed(setPrefix)} />}
+                      </LabelledField>
+                      <LabelledField label="API key" className="flex-1">
+                        {(id) => (
+                          <div className="relative">
+                            <Input
+                              id={id}
+                              className="pr-8"
+                              type={showKey ? 'text' : 'password'}
+                              autoComplete="off"
+                              value={key}
+                              onChange={keyed(setKey)}
+                            />
+                            <Button
+                              size="icon-xs"
+                              variant="ghost"
+                              className="absolute top-1 right-1"
+                              aria-label={showKey ? 'Hide key' : 'Show key'}
+                              onClick={() => setShowKey(!showKey)}
+                            >
+                              {showKey ? <EyeOff /> : <Eye />}
+                            </Button>
+                          </div>
+                        )}
+                      </LabelledField>
+                    </div>
+                    <p className="text-xs text-foreground-muted">
+                      Never expires; only {name.trim() || 'the connector'} can revoke it. Switch
+                      keeps it until you remove the connector.
+                    </p>
+                  </div>
+                )}
+              </section>
 
-          <AudienceChoice
-            admin={admin}
-            workspaceName={workspaceName}
-            value={audience}
-            onChange={setAudience}
-          />
+              <AudienceChoice
+                admin={admin}
+                workspaceName={workspaceName}
+                value={audience}
+                onChange={setAudience}
+              />
 
-          <section aria-label="Test connector" className="flex flex-col gap-2.5">
-            {tested?.tools && (
-              <>
-                <Alert variant="success">
-                  <AlertDescription>
-                    Connector works. {tested.tools.length} tools.
-                    {writes && ` ${writes}`}
-                  </AlertDescription>
-                </Alert>
-                <ToolChips tools={tested.tools} />
-              </>
-            )}
-            {signIn === 'oauth' && tested?.sign_in_ready === true && (
-              <Alert variant="success">
-                <AlertDescription>
-                  Sign-in is ready. You sign in to {host} once it is added.
-                </AlertDescription>
-              </Alert>
-            )}
-            {signIn === 'oauth' && tested?.sign_in_ready === false && (
-              <Alert variant="destructive">
-                <AlertDescription>
-                  {host} doesn&apos;t offer a sign-in Switch can use.
-                </AlertDescription>
-              </Alert>
-            )}
-            {tested?.error && (
-              <Alert variant="destructive">
-                <AlertDescription>{tested.error}</AlertDescription>
-              </Alert>
-            )}
-            {error && (
-              <Alert variant="destructive">
-                <AlertDescription>{error}</AlertDescription>
-              </Alert>
-            )}
-          </section>
+              <section aria-label="Test connector" className="flex flex-col gap-2.5">
+                {tested?.tools && (
+                  <>
+                    <Alert variant="success">
+                      <AlertDescription>
+                        Connector works. {tested.tools.length} tools.
+                        {writes && ` ${writes}`}
+                      </AlertDescription>
+                    </Alert>
+                    <ToolChips tools={tested.tools} />
+                  </>
+                )}
+                {signIn === 'oauth' && tested?.sign_in_ready === true && (
+                  <Alert variant="success">
+                    <AlertDescription>
+                      Sign-in is ready. You sign in to {host} once it is added.
+                    </AlertDescription>
+                  </Alert>
+                )}
+                {signIn === 'oauth' && tested?.sign_in_ready === false && (
+                  <Alert variant="destructive">
+                    <AlertDescription>
+                      {host} doesn&apos;t offer a sign-in Switch can use.
+                    </AlertDescription>
+                  </Alert>
+                )}
+                {tested?.error && (
+                  <Alert variant="destructive">
+                    <AlertDescription>{tested.error}</AlertDescription>
+                  </Alert>
+                )}
+                {error && (
+                  <Alert variant="destructive">
+                    <AlertDescription>{error}</AlertDescription>
+                  </Alert>
+                )}
+              </section>
 
-          <MoreInfo
-            description={description}
-            onDescription={(next) => {
-              setDescription(next);
-              setDescriptionEdited(true);
-            }}
-            category={category}
-            onCategory={setCategory}
-            links={links}
-            onLinks={setLinks}
-          />
+              <MoreInfo
+                description={description}
+                onDescription={(next) => {
+                  setDescription(next);
+                  setDescriptionEdited(true);
+                }}
+                category={category}
+                onCategory={setCategory}
+                links={links}
+                onLinks={setLinks}
+              />
+            </>
+          )}
         </div>
       </DialogContentArea>
       <DialogFooter>
         <Button variant="outline" onClick={onClose} disabled={busy}>
           Cancel
         </Button>
-        {passed ? (
+        {!checked ? null : passed ? (
           <Button disabled={!complete || busy} onClick={() => void add()}>
             {adding && <Spinner />}
             Add connector

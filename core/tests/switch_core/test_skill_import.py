@@ -646,3 +646,99 @@ def test_render_skill_markdown_cache_keys_do_not_retain_raw_content() -> None:
     for key in keys:
         assert len(key) == 3
         assert all(marker not in part for part in key)
+
+
+async def test_run_in_held_import_slot_no_toctou_release_while_running(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Finding #2: cancelling right before `_run_and_release` enters must never
+    release the slot while `fn()` is running. With the atomic lock transition
+    in `_on_done`, once `_on_done` exits `state_lock` either `released` is
+    already True (so `_run_and_release` aborts before `fn()`) or `started` was
+    True (so `_on_done` does not release)."""
+    import asyncio
+    import threading
+    from typing import Any
+
+    from switch_core import skill_import as si
+
+    captured_worker: list[Any] = []
+    captured_fut: list[asyncio.Future[Any]] = []
+    loop = asyncio.get_running_loop()
+
+    def _fake_run_in_executor(_executor: Any, fn: Any) -> asyncio.Future[Any]:
+        fut: asyncio.Future[Any] = loop.create_future()
+        captured_worker.append(fn)
+        captured_fut.append(fut)
+        return fut
+
+    monkeypatch.setattr(loop, "run_in_executor", _fake_run_in_executor)
+
+    fn_entered = threading.Event()
+    fn_proceed = threading.Event()
+    slot_was_active_during_fn: list[bool] = []
+    worker_thread: list[threading.Thread] = []
+    real_lock_cls = threading.Lock
+
+    class _RaceTriggerLock:
+        """Spawns `_run_and_release` immediately when `_on_done` releases
+        `state_lock`, deterministically hitting the old TOCTOU window between
+        reading `started` and calling `_release_once()`."""
+
+        def __init__(self) -> None:
+            self._lock = real_lock_cls()
+            self._exits = 0
+
+        def __enter__(self) -> None:
+            self._lock.acquire()
+
+        def __exit__(self, *args: Any) -> None:
+            self._exits += 1
+            exit_num = self._exits
+            self._lock.release()
+            if exit_num == 1 and captured_worker:
+                # Restore threading.Lock before creating a Thread (whose Event()
+                # calls threading.Lock()).
+                monkeypatch.setattr(si.threading, "Lock", real_lock_cls)
+                t = threading.Thread(target=self._run_worker)
+                worker_thread.append(t)
+                t.start()
+                # Wait briefly so if `released` wasn't set before releasing the
+                # lock, the worker enters `fn()` right inside the TOCTOU window.
+                fn_entered.wait(timeout=0.05)
+
+        @staticmethod
+        def _run_worker() -> None:
+            try:
+                captured_worker[0]()
+            except asyncio.CancelledError:
+                pass
+
+    monkeypatch.setattr(si.threading, "Lock", _RaceTriggerLock)
+
+    caller_id = "toctou-race-caller"
+    si.acquire_import_slot(caller_id=caller_id)
+
+    def _work() -> str:
+        fn_entered.set()
+        fn_proceed.wait(timeout=2)
+        slot_was_active_during_fn.append(caller_id in si._ACTIVE_CALLERS)
+        return "ok"
+
+    task = asyncio.create_task(si.run_in_held_import_slot(_work, caller_id=caller_id))
+    await asyncio.sleep(0)
+    assert captured_fut
+    # Cancel before the worker starts -> triggers `_on_done`, whose first lock
+    # exit launches `_run_and_release` concurrently.
+    captured_fut[0].cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    fn_proceed.set()
+    for t in worker_thread:
+        t.join(timeout=2)
+
+    # With the atomic transition, `_run_and_release` observed `released == True`
+    # and never ran `fn()`, and if `fn()` ever ran, the slot must still have been held.
+    assert not fn_entered.is_set()
+    assert all(slot_was_active_during_fn)
+    assert caller_id not in si._ACTIVE_CALLERS

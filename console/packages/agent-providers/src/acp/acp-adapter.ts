@@ -331,12 +331,22 @@ export class AcpAdapter implements ProviderAdapter {
       runtimeMode: input.runtimeMode,
       mcpServers: input.mcpServers,
     });
-    const client = new StdioJsonRpcClient({
-      ...launch,
-      cwd,
-      logger: this.logger,
-      onExit: (reason) => this.exited(input.sessionId, reason),
-    });
+    let client: StdioJsonRpcClient;
+    try {
+      client = new StdioJsonRpcClient({
+        ...launch,
+        cwd,
+        logger: this.logger,
+        onExit: (reason) => this.exited(input.sessionId, reason),
+      });
+    } catch (cause) {
+      try {
+        await cleanup?.();
+      } catch {
+        // The failed start is the answer; a failed removal must not replace it.
+      }
+      throw cause;
+    }
     const state: State = {
       id: input.sessionId,
       cwd,
@@ -375,21 +385,21 @@ export class AcpAdapter implements ProviderAdapter {
       cleanup,
       tidied: undefined,
     };
-    this.sessions.set(state.id, state);
-    const context = this.context(state);
-    client.onNotification('session/update', (params) => {
-      const payload = params as { sessionId: string; update: AcpSessionUpdate };
-      if (payload.sessionId === state.nativeId) this.update(state, payload.update);
-    });
-    client.onServerRequest('session/request_permission', (params) =>
-      this.permission(state, context, params as AcpPermissionRequest)
-    );
-    hooks.extensions?.(context, {
-      request: (method, handler) => client.onServerRequest(method, async (p) => handler(p)),
-      notification: (method, handler) => client.onNotification(method, handler),
-    });
-    this.emit(state, { type: 'session.state.changed', status: 'starting' });
     try {
+      this.sessions.set(state.id, state);
+      const context = this.context(state);
+      client.onNotification('session/update', (params) => {
+        const payload = params as { sessionId: string; update: AcpSessionUpdate };
+        if (payload.sessionId === state.nativeId) this.update(state, payload.update);
+      });
+      client.onServerRequest('session/request_permission', (params) =>
+        this.permission(state, context, params as AcpPermissionRequest)
+      );
+      hooks.extensions?.(context, {
+        request: (method, handler) => client.onServerRequest(method, async (p) => handler(p)),
+        notification: (method, handler) => client.onNotification(method, handler),
+      });
+      this.emit(state, { type: 'session.state.changed', status: 'starting' });
       const initialized = await acpInitialize(client, hooks);
       const agent = initialized.agentCapabilities ?? {};
       if (!hooks.mcpServersAtLaunch)
@@ -467,6 +477,10 @@ export class AcpAdapter implements ProviderAdapter {
       const configured = hooks.sessionConfigOptions?.(input.runtimeMode, state.configOptions) ?? {};
       for (const [configId, value] of Object.entries(configured))
         await this.setConfigOption(state, configId, value);
+      if (input.model && !state.models.length && hooks.listsItsModels?.(binaryPath, input.env))
+        throw new Error(
+          `${hooks.label} offered no models for this session, so it cannot run ${input.model.id}.`
+        );
       if (input.model) await this.setModel(state.id, input.model);
       const nativeSessionId = `${prefix?.prefix ?? ''}${state.nativeId}`;
       this.emit(state, { type: 'session.started', nativeSessionId });
@@ -713,12 +727,20 @@ export class AcpAdapter implements ProviderAdapter {
         this.complete(state, 'interrupted', 'Interrupted.');
         return;
       }
-      const said = String(answer.error);
+      const said = promptErrorText(answer.error);
       const explained = this.hooks.explainFailure?.(said);
       this.complete(state, 'error', explained ? `${said}\n${explained}` : said);
       return;
     }
     const { reason } = answer;
+    const failed =
+      reason === 'end_turn' && !state.interrupted && state.messageText
+        ? this.hooks.failedReply?.(state.messageText)
+        : undefined;
+    if (failed) {
+      this.complete(state, 'error', failed);
+      return;
+    }
     // `cancelled` answers our own `session/cancel`, or follows a request
     // someone cancelled or declined; an agent that cancels unasked (Junie,
     // when every model refuses it) has failed.
@@ -1536,4 +1558,22 @@ export class AcpAdapter implements ProviderAdapter {
 
 export function createAcpAdapter(hooks: AcpProviderHooks, options: AcpAdapterOptions): AcpAdapter {
   return new AcpAdapter(hooks, options);
+}
+
+/**
+ * What a failed prompt said, for the room: the agent's own words, without the
+ * class name `String()` puts in front. ACP agents built on the SDK answer an
+ * error thrown in their handler with "Internal error" and the real message in
+ * `data.details`, which is then all that is worth saying.
+ */
+export function promptErrorText(error: unknown): string {
+  if (!(error instanceof JsonRpcError))
+    return error instanceof Error ? error.message : String(error);
+  const data = error.data;
+  const details =
+    typeof data === 'object' && data !== null && 'details' in data && data.details != null
+      ? String(data.details).trim()
+      : '';
+  if (!details) return error.message;
+  return error.message === 'Internal error' ? details : `${error.message}: ${details}`;
 }

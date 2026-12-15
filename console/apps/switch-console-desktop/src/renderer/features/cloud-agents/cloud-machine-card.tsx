@@ -4,17 +4,17 @@ import { useQueryClient } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
 import { failureText } from '@renderer/lib/errors/describe-failure';
 import { rpc } from '@renderer/lib/ipc';
+import { cn } from '@renderer/utils/utils';
 import type { CloudMachine } from '@shared/core/cloud-agents/cloud-agents';
 import {
+  boxWait,
   firstSeenStarts,
   gettingReadyNotice,
   type MachineAction,
   machinePresentation,
 } from './cloud-machine-state';
 import { CLOUD_MACHINES_KEY } from './use-cloud-agents';
-
-/** How long a box usually takes to come back, for the card's helper line. */
-const GETTING_READY_SECONDS = 30;
+import { useEverySecond } from './use-every-second';
 
 function gigabytes(bytes: number): string {
   return `${(bytes / 1024 ** 3).toFixed(1)} GB`;
@@ -28,23 +28,18 @@ export function CloudMachineCard({
   machine: CloudMachine;
   serverId: string;
 }) {
-  // Drawn again every few seconds while the box gets ready, so the wait moves on.
-  const [, setTick] = useState(0);
   const now = Date.now();
   const shown = machinePresentation(machine, now);
   // From the box's own start time, so leaving the card and coming back keeps the wait.
   const notice = gettingReadyNotice(machine, now, firstSeenStarts);
+  const wait = notice && boxWait(notice);
+  useEverySecond(Boolean(wait));
   const [pending, setPending] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   useEffect(() => setActionError(null), [machine.revision, machine.state]);
   const [confirmStop, setConfirmStop] = useState(false);
   // The revision a Try again started the box over at, while it is still on it.
   const [startedOver, setStartedOver] = useState<number | null>(null);
-  useEffect(() => {
-    if (!shown.gettingReady) return;
-    const timer = setInterval(() => setTick((tick) => tick + 1), 5000);
-    return () => clearInterval(timer);
-  }, [shown.gettingReady]);
   const queryClient = useQueryClient();
   const run = async (action: MachineAction) => {
     setPending(true);
@@ -71,20 +66,23 @@ export function CloudMachineCard({
     <div className="mb-[14px] rounded-[11px] bg-[var(--surface-2)] p-[14px]">
       <div className="text-sm font-medium">Cloud machine</div>
       <div className="text-xs text-foreground-muted">
-        {shown.label}
+        {wait ? wait.line : shown.label}
         {machine.instance_type && ` · ${machine.instance_type}`} · {agentCount}{' '}
         {agentCount === 1 ? 'agent' : 'agents'}
       </div>
       {notice && (
-        <div role="status" className="mt-2 text-xs">
-          {notice.kind === 'waiting_for_room' ? (
+        <div
+          role="status"
+          className={cn('mt-2 text-xs', wait?.attention && 'text-foreground-warning')}
+        >
+          {!wait ? (
             <p>
               Waiting for room in Switch Cloud. Your box starts as soon as there is room. You can
               carry on where you left off.
             </p>
           ) : notice.kind === 'slow' ? (
             <>
-              <p>Still getting ready. This is taking longer than usual.</p>
+              <p>{wait.helper}</p>
               {notice.retry && (
                 <Button
                   variant="outline"
@@ -100,7 +98,7 @@ export function CloudMachineCard({
           ) : (
             <p>
               {startedOver === machine.revision && 'Started your cloud box again. '}
-              This takes about {GETTING_READY_SECONDS} seconds. You can carry on where you left off.
+              {wait.helper}
             </p>
           )}
         </div>

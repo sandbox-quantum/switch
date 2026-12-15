@@ -208,6 +208,29 @@ describe('ControllerStore', () => {
     reopened.close();
   });
 
+  it('keeps whether the server offered its additional providers across a reopen, until another identity', () => {
+    const identity = {
+      controllerId: 'controller-1',
+      server: 'https://switch.example.org',
+      name: 'laptop',
+      enrolledAt: '2026-01-01T00:00:00Z',
+    };
+    const store = ControllerStore.open(path);
+    store.saveIdentity(identity);
+    expect(store.additionalProvidersOffered()).toBeNull();
+    store.saveAdditionalProvidersOffered(true);
+    store.close();
+    const reopened = ControllerStore.open(path);
+    expect(reopened.additionalProvidersOffered()).toBe(true);
+    reopened.saveAdditionalProvidersOffered(false);
+    expect(reopened.additionalProvidersOffered()).toBe(false);
+    reopened.saveAdditionalProvidersOffered(true);
+    // Enrolled again as another controller: what the old one's server said is not this one's.
+    reopened.saveIdentity({ ...identity, controllerId: 'controller-2' });
+    expect(reopened.additionalProvidersOffered()).toBeNull();
+    reopened.close();
+  });
+
   it('migrates a v1 store: drops the key bookkeeping and keeps what was applied', () => {
     const { DatabaseSync } = process.getBuiltinModule('node:sqlite') as typeof Sqlite;
     const v1 = new DatabaseSync(path);

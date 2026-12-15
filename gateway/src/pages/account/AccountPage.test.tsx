@@ -37,6 +37,10 @@ interface Call {
 
 /** Each `METHOD /path` answers its body with 200, or `[status, body]`. */
 function answer(routes: Record<string, unknown>): Call[] {
+  const allRoutes: Record<string, unknown> = {
+    "GET /auth/config": { password_login_enabled: true, account_deletion_enabled: true },
+    ...routes,
+  };
   const calls: Call[] = [];
   vi.stubGlobal(
     "fetch",
@@ -50,9 +54,9 @@ function answer(routes: Record<string, unknown>): Call[] {
         body: init?.body ? JSON.parse(String(init.body)) : undefined,
       });
       const key = `${method} ${path}`;
-      if (!(key in routes))
+      if (!(key in allRoutes))
         return new Response(JSON.stringify({ detail: `unmocked ${key}` }), { status: 404 });
-      const found = routes[key];
+      const found = allRoutes[key];
       // A function answers each call afresh: a deletion that waits, then finishes.
       const route = typeof found === "function" ? (found as () => unknown)() : found;
       const [status, body] = Array.isArray(route) ? route : [200, route];
@@ -176,6 +180,36 @@ describe("Your account", () => {
 });
 
 describe("Deleting your account", () => {
+  it("hides the delete account card when the server disables account deletion", async () => {
+    signedIn();
+    const calls = answer({
+      "GET /auth/config": { password_login_enabled: true, account_deletion_enabled: false },
+      "GET /auth/me": me(),
+    });
+    render(<AccountPage />);
+    await screen.findByRole("region", { name: "Sign out" });
+    await waitFor(() =>
+      expect(calls.some((call) => call.method === "GET" && call.path === "/auth/config")).toBe(
+        true,
+      ),
+    );
+    // Let the resolved auth config promise flush before asserting absence.
+    await act(async () => {});
+    expect(screen.queryByRole("button", { name: "Delete account" })).toBeNull();
+  });
+
+  it("warns when account options cannot be loaded from the server", async () => {
+    signedIn();
+    answer({
+      "GET /auth/config": [500, { detail: "config unavailable" }],
+      "GET /auth/me": me(),
+    });
+    render(<AccountPage />);
+    const alert = await screen.findByText(/Couldn't load account options/);
+    expect(alert.textContent).toContain("config unavailable");
+    expect(screen.queryByRole("button", { name: "Delete account" })).toBeNull();
+  });
+
     it("finishes signing out where the deletion says, ending the WorkOS sign-in too", async () => {
     signedIn();
     answer({

@@ -5,6 +5,7 @@ import {
   keptOnCloudDevice,
   machineProviderOptions,
   providerLoginKinds,
+  supportWithFlag,
 } from './provider-catalogue';
 import { REGISTERED_SUPPORT, registeredSupport } from './registered-provider-support.testing';
 
@@ -26,7 +27,8 @@ const NAMES: Record<string, string> = {
 };
 
 const kinds = (provider: string, thisComputer: boolean, cloud: boolean) =>
-  providerLoginKinds(registeredSupport(provider), thisComputer, cloud).map(
+  // As a server without `additional_agent_providers` offers them: as before.
+  providerLoginKinds(supportWithFlag(registeredSupport(provider), false), thisComputer, cloud).map(
     (kind) => `${kind.value}: ${kind.label}`
   );
 
