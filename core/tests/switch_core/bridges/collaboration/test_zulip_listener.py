@@ -475,6 +475,20 @@ async def test_stopping_saves_the_position_reached(zulip: FakeZulip) -> None:
     assert heard.saved[-1]["last_event_id"] == 7
 
 
+async def test_stopping_without_the_hold_says_the_position_was_not_saved(
+    zulip: FakeZulip, caplog: pytest.LogCaptureFixture
+) -> None:
+    adapter, heard = make_adapter(listened_before(), listening=False)
+    await start(adapter, heard)
+    adapter._queue_id = "queue-read"
+    adapter._last_event_id = 7
+    heard.holds = False
+    with caplog.at_level(logging.WARNING):
+        await adapter.stop()
+    assert heard.saved == []
+    assert "position reached was not saved as the bridge stopped" in caplog.text
+
+
 async def test_a_queue_zulip_dropped_is_made_again_and_what_it_missed_caught_up(
     zulip: FakeZulip,
 ) -> None:

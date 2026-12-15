@@ -219,6 +219,10 @@ class _HoldLost(Exception):
     the queue delivered, and leave it for whoever holds it."""
 
 
+class _StateNotSaved(Exception):
+    """The bridge's stored state could not be saved; its cause says why."""
+
+
 @dataclass(frozen=True)
 class _Person:
     name: str
@@ -636,6 +640,12 @@ class ZulipAdapter(PlatformAdapter):
             if self._http is not None and self._unmarked:
                 await self._mark_read([])
             await self._save_position(force=True)
+        except _HoldLost:
+            logger.warning(
+                "The Zulip queue position reached was not saved as the bridge "
+                "stopped: this process no longer holds it, and whoever does "
+                "reads the queue again from the position saved before"
+            )
         except Exception:
             logger.warning("The Zulip listener did not stop cleanly", exc_info=True)
         finally:
@@ -799,8 +809,7 @@ class ZulipAdapter(PlatformAdapter):
         elif self._last_event_id > self._acked_event_id:
             # Only events already handled came back, as they will until the
             # position past them is saved.
-            if not await self._save_position(force=True):
-                await asyncio.sleep(self.retry_seconds)
+            await self._save_position(force=True)
         self._dead = None
 
     async def _poll(self, queue_id: str) -> dict[str, Any] | None:
@@ -856,7 +865,15 @@ class ZulipAdapter(PlatformAdapter):
             )
             self._queue_id = None
             return
-        if self._noticed(exc):
+        if isinstance(exc, _StateNotSaved) and not _passing(exc):
+            logger.error(
+                "%s; the Zulip queue is read again from the position saved "
+                "before, and what it repeats is dropped as already handled",
+                exc,
+                exc_info=exc.__cause__,
+            )
+            await asyncio.sleep(self.retry_seconds)
+        elif self._noticed(exc):
             await asyncio.sleep(self.dead_bot_retry_seconds)
         elif found is not None and throttled(found):
             logger.warning(
@@ -876,7 +893,7 @@ class ZulipAdapter(PlatformAdapter):
 
     def _check_hold(self) -> None:
         if not self.still_holds():
-            raise _HoldLost()
+            raise _HoldLost("this process may no longer hold the bridge")
 
     async def _open_queue(self) -> None:
         """Resume the stored queue the first time, else register a new one
@@ -1114,9 +1131,20 @@ class ZulipAdapter(PlatformAdapter):
                 if await self._handle_event(event):
                     relayed.append(int(event["message"]["id"]))
                 self._last_event_id = max(self._last_event_id, int(event["id"]))
-        finally:
+        except BaseException as failure:
             await self._mark_read(relayed)
-            await self._save_position(force=False)
+            if isinstance(failure, Exception) and not isinstance(failure, _HoldLost):
+                try:
+                    await self._save_position(force=False)
+                except Exception as unsaved:
+                    logger.warning(
+                        "Could not save the Zulip queue position reached before "
+                        "an event failed: %s",
+                        unsaved,
+                    )
+            raise
+        await self._mark_read(relayed)
+        await self._save_position(force=False)
 
     async def _handle_event(self, event: dict[str, Any]) -> bool:
         """Deal with one event: True for a message relayed, to be marked read.
@@ -1238,39 +1266,39 @@ class ZulipAdapter(PlatformAdapter):
             data={"messages": json.dumps(message_ids), "op": "add", "flag": "read"},
         )
 
-    async def _save_position(self, *, force: bool) -> bool:
+    async def _save_position(self, *, force: bool) -> None:
         """Save the queue's position, at most every `position_save_seconds`
-        unless `force`; True once it is saved."""
+        unless `force`; raises as `_save_state` does."""
         if self._position() == self._stored_position:
-            return True
+            return
         if (
             not force
             and time.monotonic() - self._position_saved_at < self.position_save_seconds
         ):
-            return False
+            return
         self._position_saved_at = time.monotonic()
-        return await self._save_state()
+        await self._save_state()
 
-    async def _save_state(self) -> bool:
+    async def _save_state(self) -> None:
         """Store the whole state as it is now, while this process holds the
-        bridge; True once it is stored. One save at a time, each taking its
-        snapshot once the one before is done, so the last stored is always
-        the newest. A save that fails is logged: the queue is then read again
-        from further back, and what it repeats is dropped as already seen."""
+        bridge. One save at a time, each taking its snapshot once the one
+        before is done, so the last stored is always the newest.
+
+        Raises `_HoldLost` where this process may no longer hold the bridge,
+        and `_StateNotSaved` where the save failed. Until a position is
+        saved the queue is read again from further back, and what it repeats
+        is dropped as already seen."""
         async with self._save_lock:
-            if not self.still_holds():
-                return False
+            self._check_hold()
             state = self._snapshot()
             position = self._position()
             try:
                 await self.save_adapter_state(state)
-            except Exception:
-                logger.error("Could not save the Zulip bridge's state", exc_info=True)
-                return False
+            except Exception as exc:
+                raise _StateNotSaved("Could not save the Zulip bridge's state") from exc
             self._stored_position = position
             if position is not None and position[0] == self._queue_id:
                 self._acked_event_id = max(self._acked_event_id, position[1])
-            return True
 
     # ── Relaying ─────────────────────────────────────────────────────────────
 
@@ -1786,7 +1814,9 @@ class ZulipAdapter(PlatformAdapter):
         self._poll_records[poll_id] = record
         while len(self._poll_records) > _POLLS_KEPT:
             self._poll_records.pop(next(iter(self._poll_records)))
-        if not await self._save_state():
+        try:
+            await self._save_state()
+        except (_HoldLost, _StateNotSaved) as exc:
             logger.warning(
                 "Zulip poll %s for request %s could not be saved (this process "
                 "may no longer hold the bridge): once another process listens, "
@@ -1794,6 +1824,7 @@ class ZulipAdapter(PlatformAdapter):
                 "still will",
                 poll_id,
                 handle,
+                exc_info=exc.__cause__,
             )
 
     async def _on_submessage(self, event: dict[str, Any]) -> None:
@@ -1976,7 +2007,17 @@ class ZulipAdapter(PlatformAdapter):
         poll = self._poll_records.get(poll_ref)
         if poll is not None:
             poll["settled"] = True
-            await self._save_state()
+            try:
+                await self._save_state()
+            except (_HoldLost, _StateNotSaved) as exc:
+                logger.warning(
+                    "Zulip poll %s is settled, but that could not be saved "
+                    "(this process may no longer hold the bridge): once "
+                    "another process listens, it reads the votes on it again, "
+                    "and Switch refuses them as the card is already answered",
+                    poll_ref,
+                    exc_info=exc.__cause__,
+                )
 
     def _person_name(self, external_user_id: str) -> str | None:
         if not external_user_id.isdigit():
