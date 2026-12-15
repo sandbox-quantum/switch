@@ -405,9 +405,13 @@ def _ready_on_wake(machine: CloudMachine, request: BoxUpdateRequest) -> bool:
     )
 
 
-def request_view(request: BoxUpdateRequest) -> dict[str, Any]:
+def request_view(request: BoxUpdateRequest, names: Mapping[str, str]) -> dict[str, Any]:
+    """The update as the device list shows it, `target` the release it moves
+    the box to (None where the operator gave it no name): the device's own
+    `target` goes once the box runs it, mid-start."""
     waits = request.state in ("waiting", "still_busy")
     return {
+        "target": named_release(names, request.target_image),
         "mode": request.mode,
         "state": request.state,
         "started_at": request.started_at.isoformat(),
@@ -546,7 +550,7 @@ def _owner_version(
             "update_available": False,
             "can_update": False,
             "busy_agents": 0,
-            "update": request_view(request),
+            "update": request_view(request, rollout.names),
         }
     available = behind and rollout.open
     return {
@@ -563,7 +567,7 @@ def _owner_version(
         and viewer_id == machine.owner_id
         and not _held_by(machine, facts.migrating),
         "busy_agents": facts.busy,
-        "update": None if request is None else request_view(request),
+        "update": None if request is None else request_view(request, rollout.names),
     }
 
 

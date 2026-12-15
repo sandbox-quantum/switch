@@ -549,6 +549,11 @@ async def test_an_idle_box_sleeps_moves_wakes_and_is_done(app) -> None:  # type:
     request = await _request(app)
     assert request.state == "starting"
 
+    # Running the new version before it's seen ready: the update still names
+    # where it's going, though the device's own target has gone.
+    await _box(app, image=NEW, state="provisioning")
+    mid = await _version(app)
+    assert (mid["target"], mid["update"]["target"]) == (None, "0.3.0")
     await _box(
         app,
         image=NEW,
@@ -816,6 +821,7 @@ async def test_a_waiting_update_fails_plainly_once_the_rollout_pauses(app) -> No
     request = await _request(app)
     assert (request.state, request.error) == ("failed", "not_available")
     assert (await _version(app))["update"] == {
+        "target": "0.3.0",
         "mode": "when_idle",
         "state": "failed",
         "started_at": request.started_at.isoformat(),
