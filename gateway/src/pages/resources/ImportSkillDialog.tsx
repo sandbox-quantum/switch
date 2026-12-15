@@ -278,11 +278,13 @@ export default function ImportSkillDialog({
     if (!file) return;
     const kind = classifySkillImportFile(file.name);
     if (!kind) {
+      setSource(null);
       setError(UNSUPPORTED_SKILL_FILE_MESSAGE);
       setCandidatePaths([]);
       return;
     }
     if (file.size > limits.uploadMaxBytes) {
+      setSource(null);
       setError(
         `That file is too big to upload (more than ${formatSkillBytes(limits.uploadMaxBytes)}).`,
       );

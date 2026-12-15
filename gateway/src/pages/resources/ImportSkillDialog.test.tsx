@@ -289,8 +289,10 @@ describe("ImportSkillDialog", () => {
     expect(screen.queryByRole("button", { name: /^Import 1 file$/i })).toBeNull();
   });
 
-  it("refuses a dropped single file that is not a .zip or .md", async () => {
+  it("refuses a dropped single file that is not a .zip or .md, dropping the earlier pick", async () => {
     render(<ImportSkillDialog open onClose={vi.fn()} />);
+    pickFile(new File([SKILL_MD], "release.md", { type: "text/markdown" }));
+    expect(screen.getByText(/Selected: release\.md/i)).toBeTruthy();
     const dropzone = screen.getByText(/Drop a folder, a \.zip/i).closest("div")!;
     const txt = new File(["hello"], "notes.txt", { type: "text/plain" });
     fireEvent.drop(dropzone, {

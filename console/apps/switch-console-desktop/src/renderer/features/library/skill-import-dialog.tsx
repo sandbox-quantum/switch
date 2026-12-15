@@ -199,6 +199,7 @@ export function SkillImportDialog({
   const pickFilePath = (filePath: string) => {
     const kind = classifySkillImportFile(filePath);
     if (!kind) {
+      setSource(null);
       setError(UNSUPPORTED_SKILL_FILE_MESSAGE);
       setCandidatePaths([]);
       return;
