@@ -56,6 +56,8 @@ class Event:
     type: str
     created_at: datetime
     routed_reason: str | None = None
+    message_id: str | None = None
+    message_sent_at: datetime | None = None
 
 
 @dataclass(frozen=True)
@@ -107,9 +109,12 @@ async def load(connection: asyncpg.Connection, tag: str | None) -> History:
             for row in await connection.fetch(
                 "SELECT e.agent_id, e.seq, e.room_id, e.room_seq, e.message_key, "
                 "e.type, e.created_at, "
-                "e.payload->'payload'->>'routed_reason' AS routed_reason "
+                "e.payload->'payload'->>'routed_reason' AS routed_reason, "
+                "e.payload->'payload'->>'message_id' AS message_id, "
+                "m.sent_at AS message_sent_at "
                 "FROM agent_events e "
                 "JOIN agents a ON a.id = e.agent_id "
+                "LEFT JOIN messages m ON m.room_id = e.room_id AND m.seq = e.room_seq "
                 "WHERE $1::text IS NULL OR starts_with(a.name, $1) "
                 "ORDER BY e.agent_id, e.seq",
                 tag,
@@ -252,17 +257,24 @@ def addressed_exactly_once(history: History) -> list[str]:
 
 @checks("delivery.decided-at-write")
 def decided_at_write(history: History) -> list[str]:
-    """Own events decided at write time (non-command events not settled later
-    by the decision service via `pending_decisions`, which carry
-    `routed_reason`) are stored in the same transaction as their room row under
-    the room's advisory lock, so within each `(agent, room)` their `room_seq`
-    never goes backwards as `agent_events.seq` advances, every `room_seq` is a
-    live positive row, and no event predates the agent's current membership in
-    the room."""
+    """Own events decided at write time are stored in the same transaction as
+    their room row under the room's advisory lock, so within each
+    `(agent, room)` their `room_seq` never goes backwards as `agent_events.seq`
+    advances, every `room_seq` is a live positive row, and no event predates
+    the agent's current membership in the room.
+
+    Three non-command paths legitimately store an own event *after* the room
+    row's transaction, so they are excluded from the `room_seq` monotonicity
+    check (while still checked for `room_seq > 0` and `created_at >= joined`):
+    - decision-service settlements (`routed_reason` is set),
+    - multi-file posts given up on by the attachment-group sweep (`message_key`
+      is the attachment group id, distinct from the anchored `message_id`),
+    - post-join `hand_over` of a message written before the agent joined
+      (`message_sent_at < joined`)."""
     found = []
     by_agent_room: dict[tuple[str, str], list[Event]] = defaultdict(list)
     for event in history.events:
-        if event.type == "command" or event.routed_reason is not None:
+        if event.type == "command":
             continue
         by_agent_room[(event.agent_id, event.room_id)].append(event)
     for (agent, room), events in sorted(by_agent_room.items()):
@@ -274,16 +286,31 @@ def decided_at_write(history: History) -> list[str]:
                     f"agent {agent}: event {event.seq} is for non-live room "
                     f"{room} row {event.room_seq}"
                 )
+            if joined is not None and event.created_at < joined:
+                found.append(
+                    f"agent {agent}: event {event.seq} in room {room} was "
+                    f"stored before the agent joined"
+                )
+            is_deferred = (
+                event.routed_reason is not None
+                or (
+                    event.message_key is not None
+                    and event.message_id is not None
+                    and event.message_key != event.message_id
+                )
+                or (
+                    joined is not None
+                    and event.message_sent_at is not None
+                    and event.message_sent_at < joined
+                )
+            )
+            if is_deferred:
+                continue
             if previous is not None and event.room_seq < previous.room_seq:
                 found.append(
                     f"agent {agent}: event {event.seq} is for room {room} "
                     f"row {event.room_seq}, earlier than event {previous.seq}'s "
                     f"row {previous.room_seq}"
-                )
-            if joined is not None and event.created_at < joined:
-                found.append(
-                    f"agent {agent}: event {event.seq} in room {room} was "
-                    f"stored before the agent joined"
                 )
             previous = event
     return found

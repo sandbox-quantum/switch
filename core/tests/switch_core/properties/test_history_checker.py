@@ -180,6 +180,64 @@ def test_decided_at_write_allows_async_decision_service_settlement(
     )
 
 
+def test_decided_at_write_allows_attachment_group_sweep(run: Delivery) -> None:
+    """A multi-file post given up on by `_decide_due` is stored at its deadline
+    with `message_key = group_id` (distinct from `payload.message_id`) and may
+    land after a later room row's write-time event."""
+    mutation = (
+        "WITH pair AS (SELECT agent_id, room_id, min(room_seq) AS first_room_seq "
+        "FROM agent_events WHERE type <> 'command' "
+        "GROUP BY agent_id, room_id HAVING count(DISTINCT room_seq) >= 2 "
+        "ORDER BY agent_id, room_id LIMIT 1), "
+        "moved AS (UPDATE agent_event_heads h SET last_seq = h.last_seq + 1 "
+        "FROM pair p WHERE h.agent_id = p.agent_id RETURNING h.agent_id, h.last_seq) "
+        "INSERT INTO agent_events (tenant_id, agent_id, seq, room_id, room_seq, "
+        "message_key, type, payload, notifiable) "
+        "SELECT e.tenant_id, e.agent_id, m.last_seq, e.room_id, e.room_seq, "
+        "'grp-sweep-deadline', e.type, e.payload, e.notifiable "
+        "FROM agent_events e JOIN pair p "
+        "ON p.agent_id = e.agent_id AND p.room_id = e.room_id "
+        "AND e.room_seq = p.first_room_seq "
+        "JOIN moved m ON m.agent_id = e.agent_id "
+        "ORDER BY e.seq LIMIT 1"
+    )
+    found = _found(run, mutation)
+    assert not any(line.startswith("delivery.decided-at-write: ") for line in found), (
+        found
+    )
+
+
+def test_decided_at_write_allows_post_join_hand_over(run: Delivery) -> None:
+    """`hand_over` stores an event after the agent joins for a room row written
+    before `client_rooms.joined_at`, so its `room_seq` may legitimately follow
+    a newer write-time event."""
+    mutation = (
+        "WITH pair AS (SELECT agent_id, room_id, min(room_seq) AS first_room_seq "
+        "FROM agent_events WHERE type <> 'command' "
+        "GROUP BY agent_id, room_id HAVING count(DISTINCT room_seq) >= 2 "
+        "ORDER BY agent_id, room_id LIMIT 1), "
+        "pre_join AS (UPDATE messages msg SET sent_at = cr.joined_at - INTERVAL '5 minutes' "
+        "FROM pair p JOIN agents a ON a.id = p.agent_id "
+        "JOIN client_rooms cr ON cr.client_id = a.client_id AND cr.room_id = p.room_id "
+        "WHERE msg.room_id = p.room_id AND msg.seq = p.first_room_seq), "
+        "moved AS (UPDATE agent_event_heads h SET last_seq = h.last_seq + 1 "
+        "FROM pair p WHERE h.agent_id = p.agent_id RETURNING h.agent_id, h.last_seq) "
+        "INSERT INTO agent_events (tenant_id, agent_id, seq, room_id, room_seq, "
+        "message_key, type, payload, notifiable) "
+        "SELECT e.tenant_id, e.agent_id, m.last_seq, e.room_id, e.room_seq, "
+        "NULL, e.type, e.payload, e.notifiable "
+        "FROM agent_events e JOIN pair p "
+        "ON p.agent_id = e.agent_id AND p.room_id = e.room_id "
+        "AND e.room_seq = p.first_room_seq "
+        "JOIN moved m ON m.agent_id = e.agent_id "
+        "ORDER BY e.seq LIMIT 1"
+    )
+    found = _found(run, mutation)
+    assert not any(line.startswith("delivery.decided-at-write: ") for line in found), (
+        found
+    )
+
+
 def test_a_tag_reads_only_the_agents_and_rooms_named_so(run: Delivery) -> None:
     async def go() -> tuple[int, int, int]:
         connection = await asyncpg.connect(
