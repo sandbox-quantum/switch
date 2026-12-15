@@ -350,6 +350,24 @@ def test_single_skill_file_upload_takes_its_name_from_the_header() -> None:
     assert bundle.files == {}
 
 
+@pytest.mark.parametrize(
+    "header",
+    [
+        "name: broken\ndescription: has: a stray colon",
+        "name: broken\nname: twice\ndescription: Twice",
+    ],
+    ids=["invalid-yaml", "duplicate-key"],
+)
+def test_bad_skill_header_refusal_names_the_frontmatter(header: str) -> None:
+    # Console and the web dashboard turn this refusal of a lone .md into their
+    # "no skill header" message by its code and the word "frontmatter".
+    content = f"---\n{header}\n---\n\n# Broken\n"
+    with pytest.raises(SkillImportError) as exc:
+        extract_folder_upload([("SKILL.md", content.encode())], fallback_name="x.md")
+    assert exc.value.error_code == "invalid_skill_md"
+    assert "frontmatter" in str(exc.value).lower()
+
+
 def test_folder_upload_and_bundle_hash() -> None:
     bundle = extract_folder_upload(
         [

@@ -57,6 +57,45 @@ describe('Console SkillImportDialog & SkillFilesEditor (interactive)', () => {
     });
   }
 
+  function hasButton(label: RegExp): boolean {
+    return Array.from(document.querySelectorAll('button')).some((b) =>
+      label.test(b.textContent ?? '')
+    );
+  }
+
+  function dropFile(file: File) {
+    const dropzone = document.querySelector('[aria-busy]')!;
+    const drop = new Event('drop', { bubbles: true, cancelable: true });
+    Object.defineProperty(drop, 'dataTransfer', {
+      value: {
+        types: ['Files'],
+        files: [file],
+        items: [{ webkitGetAsEntry: () => ({ isFile: true, isDirectory: false }) }],
+      },
+    });
+    dropzone.dispatchEvent(drop);
+  }
+
+  const HEADER_MESSAGE =
+    "This file doesn't have a skill header (name and description at the top). Are you sure it's a skill?";
+
+  const mdConfirmation = {
+    kind: 'confirmation',
+    confirmation: {
+      requiresConfirmation: true,
+      previewSha256: 'sha-md',
+      slug: 'release-notes',
+      suggestedSlug: 'release-notes',
+      existingSkillId: null,
+      title: 'Release',
+      description: 'Write release notes',
+      sourceKind: 'folder',
+      files: [{ path: 'SKILL.md', sizeBytes: 60, runnable: false }],
+      totalSizeBytes: 60,
+      skippedFiles: [],
+    },
+  };
+
   function findButton(label: RegExp): HTMLButtonElement {
     const btn = Array.from(document.querySelectorAll('button')).find((b) =>
       label.test(b.textContent ?? '')
@@ -113,12 +152,10 @@ describe('Console SkillImportDialog & SkillFilesEditor (interactive)', () => {
     await mount(<SkillImportDialog workspaceId="ws-1" onClose={vi.fn()} onImported={onImported} />);
 
     expect(document.body.textContent).not.toContain('GitHub');
+    expect(hasButton(/^Continue$/i)).toBe(false);
 
     await act(async () => {
       findButton(/choose a file/i).click();
-    });
-    await act(async () => {
-      findButton(/^Continue$/i).click();
     });
 
     expect(document.body.textContent).toContain('scripts/run.sh');
@@ -139,31 +176,13 @@ describe('Console SkillImportDialog & SkillFilesEditor (interactive)', () => {
     expect(onImported).toHaveBeenCalledTimes(1);
   });
 
-  it('imports a picked .md, whatever its case, as a one-file skill', async () => {
+  it('goes straight to the preview when a .md is picked, whatever its case', async () => {
     rpcMock.pickSkillFile.mockResolvedValue('/home/user/Notes.MD');
-    rpcMock.importSkill.mockResolvedValueOnce({
-      kind: 'confirmation',
-      confirmation: {
-        requiresConfirmation: true,
-        previewSha256: 'sha-md',
-        slug: 'release-notes',
-        suggestedSlug: 'release-notes',
-        existingSkillId: null,
-        title: 'Release',
-        description: 'Write release notes',
-        sourceKind: 'folder',
-        files: [{ path: 'SKILL.md', sizeBytes: 60, runnable: false }],
-        totalSizeBytes: 60,
-        skippedFiles: [],
-      },
-    });
+    rpcMock.importSkill.mockResolvedValueOnce(mdConfirmation);
 
     await mount(<SkillImportDialog workspaceId="ws-1" onClose={vi.fn()} />);
     await act(async () => {
       findButton(/choose a file/i).click();
-    });
-    await act(async () => {
-      findButton(/^Continue$/i).click();
     });
 
     expect(rpcMock.importSkill).toHaveBeenCalledWith(
@@ -171,37 +190,49 @@ describe('Console SkillImportDialog & SkillFilesEditor (interactive)', () => {
     );
     expect(document.body.textContent).toContain('From Notes.MD');
     expect(findButton(/^Import 1 file$/i)).toBeTruthy();
+
+    // Back returns to an empty step 1.
+    await act(async () => {
+      findButton(/Back/).click();
+    });
+    expect(document.body.textContent).toContain("Drop a folder, a .zip or a skill's .md file here");
+    expect(document.body.textContent).not.toContain('Notes.MD');
   });
 
-  it('refuses a dropped file that is not a .zip or .md, dropping the earlier pick', async () => {
-    window.electronAPI.getPathForFile = () => '/home/user/notes.txt';
-    rpcMock.pickSkillFile.mockResolvedValue('/home/user/release.md');
+  it('shows a spinner while the check runs', async () => {
+    rpcMock.pickSkillFile.mockResolvedValue('/home/user/demo.zip');
+    rpcMock.importSkill.mockReturnValueOnce(new Promise(() => {}));
+
     await mount(<SkillImportDialog workspaceId="ws-1" onClose={vi.fn()} />);
     await act(async () => {
       findButton(/choose a file/i).click();
     });
-    expect(document.body.textContent).toContain('Selected: release.md');
-    const dropzone = Array.from(document.querySelectorAll('p')).find((p) =>
-      /Drop a folder, a \.zip or a skill's \.md file here/.test(p.textContent ?? '')
-    )!.parentElement!;
-    const file = new File(['hi'], 'notes.txt');
-    const drop = new Event('drop', { bubbles: true, cancelable: true });
-    Object.defineProperty(drop, 'dataTransfer', {
-      value: {
-        types: ['Files'],
-        files: [file],
-        items: [{ webkitGetAsEntry: () => ({ isFile: true, isDirectory: false }) }],
-      },
-    });
+
+    expect(document.body.textContent).toContain('Reading files…');
+    expect(document.querySelector('[aria-busy]')?.getAttribute('aria-busy')).toBe('true');
+    expect(hasButton(/choose a file/i)).toBe(false);
+  });
+
+  it('refuses a dropped .txt, then checks the next pick straight away', async () => {
+    window.electronAPI.getPathForFile = () => '/home/user/notes.txt';
+    rpcMock.pickSkillFile.mockResolvedValue('/home/user/release.md');
+    rpcMock.importSkill.mockResolvedValueOnce(mdConfirmation);
+    await mount(<SkillImportDialog workspaceId="ws-1" onClose={vi.fn()} />);
     await act(async () => {
-      dropzone.dispatchEvent(drop);
+      dropFile(new File(['hi'], 'notes.txt'));
     });
 
     expect(document.body.textContent).toContain(
       'Only a folder, a .zip archive, or a .md skill file can be imported.'
     );
-    expect(document.body.textContent).not.toContain('Selected:');
-    expect(findButton(/^Continue$/i).disabled).toBe(true);
+    expect(document.body.textContent).toContain('notes.txt');
+    expect(document.body.textContent).toContain('Drop another item, or');
+    expect(rpcMock.importSkill).not.toHaveBeenCalled();
+
+    await act(async () => {
+      findButton(/choose a file/i).click();
+    });
+    expect(findButton(/^Import 1 file$/i)).toBeTruthy();
   });
 
   it.each([
@@ -234,15 +265,19 @@ describe('Console SkillImportDialog & SkillFilesEditor (interactive)', () => {
       await act(async () => {
         findButton(/choose a file/i).click();
       });
-      await act(async () => {
-        findButton(/^Continue$/i).click();
-      });
 
-      expect(document.body.textContent).toContain(
-        "This file doesn't have a skill header (name and description at the top). Are you sure it's a skill?"
-      );
+      expect(document.body.textContent).toContain(HEADER_MESSAGE);
       expect(document.body.textContent).not.toContain('HTTP 422');
-      expect(findButton(/^Continue$/i)).toBeTruthy();
+      expect(document.body.textContent).toContain('notes.md');
+
+      // × clears the refused pick back to an empty step 1.
+      await act(async () => {
+        (document.querySelector('[aria-label="Clear selection"]') as HTMLButtonElement).click();
+      });
+      expect(document.body.textContent).not.toContain(HEADER_MESSAGE);
+      expect(document.body.textContent).toContain(
+        "Drop a folder, a .zip or a skill's .md file here"
+      );
     }
   );
 
@@ -296,15 +331,13 @@ describe('Console SkillImportDialog & SkillFilesEditor (interactive)', () => {
       findButton(/choose a folder/i).click();
     });
     await act(async () => {
-      findButton(/^Continue$/i).click();
-    });
-    await act(async () => {
       findButton(/^Replace skill$/i).click();
     });
 
     expect(document.body.textContent).toContain('This skill changed since you opened the preview.');
     expect(document.body.textContent).not.toContain('Switch gateway returned');
-    expect(findButton(/^Continue$/i)).toBeTruthy();
+    expect(document.body.textContent).toContain('demo-folder');
+    expect(hasButton(/choose a file/i)).toBe(true);
   });
 
   it('enforces lowered per-file limits on new files while exempting unchanged existing files', async () => {
@@ -360,9 +393,6 @@ describe('Console SkillImportDialog & SkillFilesEditor (interactive)', () => {
 
     await act(async () => {
       findButton(/choose a folder/i).click();
-    });
-    await act(async () => {
-      findButton(/^Continue$/i).click();
     });
 
     // Finding #5: renderer must never send `limits` over IPC.

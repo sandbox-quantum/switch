@@ -17,8 +17,19 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@switch-console/chat-ui/primitives/dialog';
+import { Spinner } from '@switch-console/chat-ui/primitives/spinner';
 import { useQuery } from '@tanstack/react-query';
-import { AlertTriangle, Check, Minus, Upload } from 'lucide-react';
+import {
+  AlertTriangle,
+  Check,
+  File as FileIcon,
+  FileArchive,
+  FileText,
+  Folder,
+  Minus,
+  Upload,
+  X,
+} from 'lucide-react';
 import { useRef, useState } from 'react';
 import { getDraggedFilePaths, hasDraggedFiles } from '@renderer/lib/drag-files';
 import { failureText } from '@renderer/lib/errors/describe-failure';
@@ -34,7 +45,9 @@ import type {
 } from '@shared/core/switch-servers/skills';
 import { RpcError } from '@shared/lib/ipc/rpc-error';
 
-function sourceDisplayLabel(source: SkillImportSource | null): string {
+function sourceDisplayLabel(
+  source: SkillImportSource | { kind: 'file'; filePath: string } | null
+): string {
   if (!source) return '';
   const raw = source.kind === 'folder' ? source.dirPath : source.filePath;
   const parts = raw.split(/[\\/]/).filter(Boolean);
@@ -141,6 +154,97 @@ function PreviewFileList({
   );
 }
 
+type FailedPick = { kind: 'md' | 'zip' | 'folder' | 'file'; name: string; meta: string };
+
+const FAILED_PICK_META = {
+  md: 'Markdown file',
+  zip: 'Zip archive',
+  folder: 'Folder',
+  file: 'File',
+};
+const FAILED_PICK_ICON = { md: FileText, zip: FileArchive, folder: Folder, file: FileIcon };
+
+/** What a refused pick shows in the drop zone. Console knows a file's size
+ * only when it was dropped; a pick from the dialog shows its kind instead. */
+function describePick(
+  source: SkillImportSource | { kind: 'file'; filePath: string },
+  sizeBytes?: number
+): FailedPick {
+  const kind = source.kind;
+  return {
+    kind,
+    name: sourceDisplayLabel(source),
+    meta:
+      sizeBytes !== undefined && kind !== 'folder'
+        ? formatSkillBytes(sizeBytes)
+        : FAILED_PICK_META[kind],
+  };
+}
+
+function ChooseLinks({
+  onChooseFolder,
+  onChooseFile,
+}: {
+  onChooseFolder: () => void;
+  onChooseFile: () => void;
+}) {
+  return (
+    <>
+      <button type="button" className="text-primary hover:underline" onClick={onChooseFolder}>
+        choose a folder
+      </button>
+      <span>·</span>
+      <button type="button" className="text-primary hover:underline" onClick={onChooseFile}>
+        choose a file
+      </button>
+    </>
+  );
+}
+
+/** The drop zone after a pick was refused: what was picked, a × to clear it,
+ * and the same ways to pick again. */
+function FailedPickCard({
+  failed,
+  onClear,
+  onChooseFolder,
+  onChooseFile,
+}: {
+  failed: FailedPick;
+  onClear: () => void;
+  onChooseFolder: () => void;
+  onChooseFile: () => void;
+}) {
+  const Icon = FAILED_PICK_ICON[failed.kind];
+  return (
+    <div className="flex w-full flex-col gap-2.5 text-left">
+      <div className="flex items-center gap-3">
+        <span className="bg-primary/10 text-primary flex size-9 shrink-0 items-center justify-center rounded-md">
+          <Icon className="size-[18px]" />
+        </span>
+        <span className="flex min-w-0 flex-1 flex-col">
+          <span className="truncate font-mono text-sm font-medium text-foreground">
+            {failed.name}
+          </span>
+          <span className="text-xs text-foreground-muted">{failed.meta}</span>
+        </span>
+        <button
+          type="button"
+          aria-label="Clear selection"
+          title="Clear selection"
+          className="hover:bg-muted rounded p-1 text-foreground-muted hover:text-foreground"
+          onClick={onClear}
+        >
+          <X className="size-4" />
+        </button>
+      </div>
+      <div className="flex items-center gap-1.5 border-t border-border/60 pt-2 text-xs text-foreground-muted">
+        <span>Drop another item, or</span>
+        <ChooseLinks onChooseFolder={onChooseFolder} onChooseFile={onChooseFile} />
+      </div>
+    </div>
+  );
+}
+
 export function SkillImportDialog({
   workspaceId,
   reimportTarget,
@@ -176,6 +280,8 @@ export function SkillImportDialog({
   const [importPreview, setImportPreview] = useState<SkillImportConfirmation | null>(null);
   const [reimportPreview, setReimportPreview] = useState<SkillReimportConfirmation | null>(null);
   const [showAllSkipped, setShowAllSkipped] = useState(false);
+  // What was picked when it was refused, shown in the drop zone above the error.
+  const [failed, setFailed] = useState<FailedPick | null>(null);
 
   // Track dialog dismissal & active request generation so Cancel aborts in-flight
   // completions and never navigates after the dialog has closed.
@@ -196,70 +302,54 @@ export function SkillImportDialog({
   };
 
   const effectiveSource: SkillImportSource | null = source;
+  const shownFailure = error ? failed : null;
 
-  const handleChooseFolder = async () => {
-    const dirPath = await rpc.workspaces.pickSkillFolder();
-    if (dirPath && !closedRef.current) {
-      setSource({ kind: 'folder', dirPath });
-      setError(null);
-    }
+  /** Refuse what was picked: step 1 shows the error and the picked item, and
+   * the drop zone takes another pick straight away. */
+  const refuse = (message: string, what: FailedPick | null, paths: string[] = []) => {
+    setSource(null);
+    setError(message);
+    setFailed(what);
+    setCandidatePaths(paths);
   };
 
-  const pickFilePath = (filePath: string) => {
-    const kind = classifySkillImportFile(filePath);
-    if (!kind) {
-      setSource(null);
-      setError(UNSUPPORTED_SKILL_FILE_MESSAGE);
-      setCandidatePaths([]);
-      return;
-    }
-    setSource({ kind, filePath });
+  /** Back from a preview: an empty step 1. */
+  const backToStart = () => {
+    setSource(null);
     setError(null);
-  };
-
-  const handleChooseFile = async () => {
-    const filePath = await rpc.workspaces.pickSkillFile();
-    if (filePath && !closedRef.current) pickFilePath(filePath);
-  };
-
-  const handleDrop = (e: React.DragEvent<HTMLDivElement>) => {
-    e.preventDefault();
-    setDragOver(false);
-    if (!hasDraggedFiles(e.dataTransfer)) return;
-    const paths = getDraggedFilePaths(e.dataTransfer);
-    const droppedPath = paths[0];
-    if (!droppedPath) return;
-    const entry = e.dataTransfer.items?.[0]?.webkitGetAsEntry?.() ?? null;
-    if (entry?.isFile || (!entry?.isDirectory && classifySkillImportFile(droppedPath))) {
-      pickFilePath(droppedPath);
-    } else {
-      setSource({ kind: 'folder', dirPath: droppedPath });
-      setError(null);
-    }
-  };
-
-  const handleContinue = async () => {
-    if (!effectiveSource) return;
-    const reqId = ++reqIdRef.current;
-    setBusy(true);
-    setError(null);
+    setFailed(null);
     setCandidatePaths([]);
-    // The main process refuses a lone .md with no header. These catch a header
-    // the server read differently and found no description in.
-    const isMd = effectiveSource.kind === 'md';
+  };
+
+  /** Check a picked source straight away through the server's preview (the
+   * main process refuses a lone .md with no header first). Success opens the
+   * preview; anything else stays on step 1. */
+  const checkSource = async (picked: SkillImportSource, sizeBytes?: number) => {
+    const reqId = ++reqIdRef.current;
+    const what = describePick(picked, sizeBytes);
+    setBusy(true);
+    setSource(null);
+    setError(null);
+    setFailed(null);
+    setCandidatePaths([]);
+    const stale = () => closedRef.current || reqIdRef.current !== reqId;
+    // These catch a header the server read differently and found no
+    // description in.
+    const isMd = picked.kind === 'md';
     try {
       if (isReimport && target) {
         const outcome = await rpc.workspaces.reimportSkill({
           workspaceId,
           skillId: target.id,
-          source: effectiveSource,
+          source: picked,
           confirm: false,
         });
-        if (closedRef.current || reqIdRef.current !== reqId) return;
+        if (stale()) return;
         if (isMd && outcome.kind === 'confirmation' && outcome.confirmation.descriptionPreserved) {
-          setError(SKILL_HEADER_MISSING_MESSAGE);
+          refuse(SKILL_HEADER_MISSING_MESSAGE, what);
           return;
         }
+        setSource(picked);
         if (outcome.kind === 'confirmation') {
           setReimportPreview(outcome.confirmation);
           setShowAllSkipped(false);
@@ -270,14 +360,15 @@ export function SkillImportDialog({
       } else {
         const outcome = await rpc.workspaces.importSkill({
           workspaceId,
-          source: effectiveSource,
+          source: picked,
           preview: true,
         });
-        if (closedRef.current || reqIdRef.current !== reqId) return;
+        if (stale()) return;
         if (isMd && outcome.kind === 'confirmation' && !outcome.confirmation.description) {
-          setError(SKILL_HEADER_MISSING_MESSAGE);
+          refuse(SKILL_HEADER_MISSING_MESSAGE, what);
           return;
         }
+        setSource(picked);
         if (outcome.kind === 'confirmation') {
           setImportPreview(outcome.confirmation);
           setShowAllSkipped(false);
@@ -287,17 +378,52 @@ export function SkillImportDialog({
         }
       }
     } catch (err) {
-      if (closedRef.current || reqIdRef.current !== reqId) return;
+      if (stale()) return;
       if (isMd && isHeaderRejection(err)) {
-        setError(SKILL_HEADER_MISSING_MESSAGE);
+        refuse(SKILL_HEADER_MISSING_MESSAGE, what);
         return;
       }
-      setError(failureText(err, 'Could not read that skill.'));
-      setCandidatePaths(extractCandidatePaths(err));
+      refuse(failureText(err, 'Could not read that skill.'), what, extractCandidatePaths(err));
     } finally {
       if (!closedRef.current && reqIdRef.current === reqId) {
         setBusy(false);
       }
+    }
+  };
+
+  const pickFilePath = (filePath: string, sizeBytes?: number) => {
+    const kind = classifySkillImportFile(filePath);
+    if (!kind) {
+      refuse(UNSUPPORTED_SKILL_FILE_MESSAGE, describePick({ kind: 'file', filePath }, sizeBytes));
+      return;
+    }
+    void checkSource({ kind, filePath }, sizeBytes);
+  };
+
+  const handleChooseFolder = async () => {
+    if (busy) return;
+    const dirPath = await rpc.workspaces.pickSkillFolder();
+    if (dirPath && !closedRef.current) void checkSource({ kind: 'folder', dirPath });
+  };
+
+  const handleChooseFile = async () => {
+    if (busy) return;
+    const filePath = await rpc.workspaces.pickSkillFile();
+    if (filePath && !closedRef.current) pickFilePath(filePath);
+  };
+
+  const handleDrop = (e: React.DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    setDragOver(false);
+    if (busy || !hasDraggedFiles(e.dataTransfer)) return;
+    const paths = getDraggedFilePaths(e.dataTransfer);
+    const droppedPath = paths[0];
+    if (!droppedPath) return;
+    const entry = e.dataTransfer.items?.[0]?.webkitGetAsEntry?.() ?? null;
+    if (entry?.isFile || (!entry?.isDirectory && classifySkillImportFile(droppedPath))) {
+      pickFilePath(droppedPath, e.dataTransfer.files[0]?.size);
+    } else {
+      void checkSource({ kind: 'folder', dirPath: droppedPath });
     }
   };
 
@@ -362,8 +488,13 @@ export function SkillImportDialog({
       if (closedRef.current || reqIdRef.current !== reqId) return;
       if (isPreviewChangedError(err)) {
         setImportPreview(null);
+        refuse(
+          failureText(err, 'Could not import skill.'),
+          effectiveSource ? describePick(effectiveSource) : null
+        );
+      } else {
+        setError(failureText(err, 'Could not import skill.'));
       }
-      setError(failureText(err, 'Could not import skill.'));
     } finally {
       if (!closedRef.current && reqIdRef.current === reqId) {
         setBusy(false);
@@ -395,8 +526,13 @@ export function SkillImportDialog({
       if (closedRef.current || reqIdRef.current !== reqId) return;
       if (isPreviewChangedError(err)) {
         setReimportPreview(null);
+        refuse(
+          failureText(err, 'Could not replace skill.'),
+          effectiveSource ? describePick(effectiveSource) : null
+        );
+      } else {
+        setError(failureText(err, 'Could not replace skill.'));
       }
-      setError(failureText(err, 'Could not replace skill.'));
     } finally {
       if (!closedRef.current && reqIdRef.current === reqId) {
         setBusy(false);
@@ -428,44 +564,51 @@ export function SkillImportDialog({
             </DialogHeader>
             <div className="flex flex-col gap-4 overflow-y-auto px-6 pb-5">
               <div
+                aria-busy={busy}
                 onDragOver={(e) => {
                   if (hasDraggedFiles(e.dataTransfer)) {
                     e.preventDefault();
-                    setDragOver(true);
+                    if (!busy) setDragOver(true);
                   }
                 }}
                 onDragLeave={() => setDragOver(false)}
                 onDrop={handleDrop}
-                className={`flex flex-col items-center gap-2 rounded-lg border border-dashed px-4 py-6 text-center transition-colors ${
-                  dragOver ? 'border-primary bg-primary/5' : 'bg-muted/20 border-border'
+                className={`flex flex-col items-center gap-2 rounded-lg border text-center transition-colors ${
+                  shownFailure ? 'px-3 py-3' : 'px-4 py-6'
+                } ${
+                  dragOver
+                    ? 'bg-primary/10 border-primary border-dashed'
+                    : shownFailure
+                      ? 'border-primary/60 bg-primary/5 border-solid'
+                      : 'bg-muted/20 border-dashed border-border'
                 }`}
               >
-                <Upload className="size-5 text-foreground-muted" />
-                <p className="text-sm font-medium text-foreground">
-                  Drop a folder, a .zip or a skill&apos;s .md file here
-                </p>
-                <div className="flex items-center gap-1.5 text-xs text-foreground-muted">
-                  <span>or</span>
-                  <button
-                    type="button"
-                    className="text-primary hover:underline"
-                    onClick={() => void handleChooseFolder()}
-                  >
-                    choose a folder
-                  </button>
-                  <span>·</span>
-                  <button
-                    type="button"
-                    className="text-primary hover:underline"
-                    onClick={() => void handleChooseFile()}
-                  >
-                    choose a file
-                  </button>
-                </div>
-                {source && (
-                  <p className="bg-muted mt-1 rounded px-2 py-0.5 font-mono text-xs text-foreground">
-                    Selected: {sourceDisplayLabel(source)}
-                  </p>
+                {busy ? (
+                  <>
+                    <Spinner className="text-foreground-muted" aria-label="Reading files" />
+                    <p className="text-sm font-medium text-foreground">Reading files…</p>
+                  </>
+                ) : shownFailure ? (
+                  <FailedPickCard
+                    failed={shownFailure}
+                    onClear={backToStart}
+                    onChooseFolder={() => void handleChooseFolder()}
+                    onChooseFile={() => void handleChooseFile()}
+                  />
+                ) : (
+                  <>
+                    <Upload className="size-5 text-foreground-muted" />
+                    <p className="text-sm font-medium text-foreground">
+                      Drop a folder, a .zip or a skill&apos;s .md file here
+                    </p>
+                    <div className="flex items-center gap-1.5 text-xs text-foreground-muted">
+                      <span>or</span>
+                      <ChooseLinks
+                        onChooseFolder={() => void handleChooseFolder()}
+                        onChooseFile={() => void handleChooseFile()}
+                      />
+                    </div>
+                  </>
                 )}
               </div>
 
@@ -474,14 +617,6 @@ export function SkillImportDialog({
               <div className="flex justify-end gap-2 pt-1">
                 <Button type="button" variant="outline" size="sm" onClick={handleClose}>
                   Cancel
-                </Button>
-                <Button
-                  type="button"
-                  size="sm"
-                  disabled={busy || !effectiveSource}
-                  onClick={() => void handleContinue()}
-                >
-                  {busy ? 'Reading files…' : 'Continue'}
                 </Button>
               </div>
             </div>
@@ -555,7 +690,7 @@ export function SkillImportDialog({
                   disabled={busy}
                   onClick={() => {
                     setImportPreview(null);
-                    setError(null);
+                    backToStart();
                   }}
                 >
                   ← Back
@@ -662,7 +797,7 @@ export function SkillImportDialog({
                   onClick={() => {
                     setReimportPreview(null);
                     setTarget(reimportTarget ?? null);
-                    setError(null);
+                    backToStart();
                   }}
                 >
                   ← Back
