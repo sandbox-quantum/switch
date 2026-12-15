@@ -1086,6 +1086,13 @@
       ]
     },
     {
+      "route": "GET /gateway/skills/sharing-setting",
+      "auth": "session",
+      "flags": [
+        "skills"
+      ]
+    },
+    {
       "route": "GET /gateway/skills/{skill_id}",
       "auth": "session",
       "flags": [
@@ -2371,6 +2378,13 @@
       "route": "PUT /gateway/service-connections/{service}/paste",
       "auth": "session",
       "flags": []
+    },
+    {
+      "route": "PUT /gateway/skills/sharing-setting",
+      "auth": "session",
+      "flags": [
+        "skills"
+      ]
     },
     {
       "route": "PUT /gateway/tenants/{tenant_id}/budgets/{budget_id}",

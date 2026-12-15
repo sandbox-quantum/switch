@@ -117,6 +117,7 @@ def test_the_skills_routes_are_mounted_only_with_the_skills_flag() -> None:
     skill_paths = {
         "/skills",
         "/skills/limits",
+        "/skills/sharing-setting",
         "/skills/import",
         "/skills/{skill_id}/reimport",
         "/skills/{skill_id}/share",

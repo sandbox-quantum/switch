@@ -71,9 +71,13 @@ async def read_skill(name: str, path: str | None = None) -> dict[str, Any]:
         # Library skills only when the deployment has skills on; a template's
         # own skills (switch-buddy's) are read either way.
         bundles = (
-            (await _SKILL_STORE.list_bundles_for_agents(session, [agent_id])).get(
-                agent_id, []
-            )
+            (
+                await _SKILL_STORE.list_bundles_for_agents(
+                    session,
+                    [agent_id],
+                    sharing_on=await _SKILL_STORE.sharing_on(session),
+                )
+            ).get(agent_id, [])
             if skills_enabled(protocol.config.feature_flags)
             else []
         )

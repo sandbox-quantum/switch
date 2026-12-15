@@ -288,7 +288,10 @@ async def test_a_transferred_agent_keeps_shared_skills_and_drops_the_rest(
         await store.keep_copies_for_others(session, withdrawn, "unshared")
         await store.set_read_visibility(session, withdrawn, "private")
         await session.commit()
-        attached = {s.id for s in await store.list_agent_skills(session, agent.id)}
+        attached = {
+            s.id
+            for s in await store.list_agent_skills(session, agent.id, sharing_on=True)
+        }
         [kept_id] = attached - {private.id, own_shared.id, others_shared.id}
 
         await _transfer(
@@ -300,7 +303,10 @@ async def test_a_transferred_agent_keeps_shared_skills_and_drops_the_rest(
         )
         await session.commit()
 
-        assert {s.id for s in await store.list_agent_skills(session, agent.id)} == {
+        assert {
+            s.id
+            for s in await store.list_agent_skills(session, agent.id, sharing_on=True)
+        } == {
             own_shared.id,
             others_shared.id,
         }

@@ -20,6 +20,7 @@ from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.datastructures import UploadFile
 
+from switch_core.db.audit import AuditAction, record_audit_event
 from switch_core.db.models import (
     Agent,
     AgentController,
@@ -38,9 +39,9 @@ from switch_core.db.stores.skill_store import (
     is_duplicate_slug_error,
 )
 from switch_core.db.stores.user_store import UserStore
-from switch_core.gateway.auth import get_current_user
+from switch_core.gateway.auth import get_current_user, require_tenant_admin
 from switch_core.gateway.dependencies import get_agent_store, get_session
-from switch_core.skill_access import can_edit_skill, can_read_skill
+from switch_core.skill_access import can_edit_skill, can_read_skill, can_view_skill
 from switch_core.skill_delivery import notify_agent_skills_changed, nudge_controllers
 from switch_core.skill_import import (
     ImportedSkillBundle,
@@ -138,6 +139,9 @@ class SkillSummary(BaseModel):
     others_agents_count: int | None = None
     others_people_count: int | None = None
     kept: SkillKept | None = None
+    # Shown only because the viewer is a workspace admin and sharing is off:
+    # view-only, to remove it. It can't be attached, duplicated or delivered.
+    hidden_by_sharing_off: bool = False
     file_count: int = 1
     source_kind: str | None = None
     imported_at: str | None = None
@@ -364,6 +368,7 @@ def _summary_fields(
     file_count: int,
     has_scripts: bool,
     delivery_warning: str | None,
+    hidden: bool = False,
 ) -> dict[str, Any]:
     # How widely a skill is used is the owner's to know, and only as numbers.
     is_owner = skill.owner_id == viewer.id
@@ -376,7 +381,8 @@ def _summary_fields(
         "owner_name": shown.owner_name,
         "owner_in_workspace": shown.owner_in_workspace,
         "read_visibility": skill.read_visibility,
-        "can_edit": can_edit_skill(skill, viewer.id),
+        "can_edit": can_edit_skill(skill, viewer.id) and not hidden,
+        "hidden_by_sharing_off": hidden,
         "has_scripts": has_scripts,
         "attached_agents_count": shown.usage.own_agents,
         "others_agents_count": shown.usage.others_agents if is_owner else None,
@@ -394,9 +400,15 @@ def _summary_fields(
 
 
 async def _summaries_for(
-    session: AsyncSession, store: SkillStore, skills: Sequence[Skill], viewer: User
+    session: AsyncSession,
+    store: SkillStore,
+    skills: Sequence[Skill],
+    viewer: User,
+    *,
+    hidden: bool = False,
 ) -> list[SkillSummary]:
-    """``skills`` as ``viewer`` is shown them in a list."""
+    """``skills`` as ``viewer`` is shown them in a list. ``hidden`` marks a
+    list an admin sees only because sharing is off."""
     if not skills:
         return []
     ids = [s.id for s in skills]
@@ -416,6 +428,7 @@ async def _summaries_for(
                 file_count=file_counts.get(s.id, 1),
                 has_scripts=s.id in with_scripts,
                 delivery_warning=w,
+                hidden=hidden,
             )
         )
         for s, w in zip(skills, warnings, strict=True)
@@ -506,9 +519,15 @@ async def _own_attached_agents(
 
 
 async def _detail_for(
-    session: AsyncSession, store: SkillStore, bundle: SkillBundle, viewer: User
+    session: AsyncSession,
+    store: SkillStore,
+    bundle: SkillBundle,
+    viewer: User,
+    *,
+    hidden: bool = False,
 ) -> SkillDetail:
-    """``bundle`` as ``viewer`` is shown it on the skill's page."""
+    """``bundle`` as ``viewer`` is shown it on the skill's page. ``hidden``:
+    an admin sees it only because sharing is off."""
     skill = bundle.skill
     shown = (await _describe_skills(session, store, [skill], viewer))[skill.id]
     return SkillDetail(
@@ -519,6 +538,7 @@ async def _detail_for(
             file_count=bundle.file_count,
             has_scripts=any(is_executable_skill_file(path) for path in bundle.files),
             delivery_warning=await _delivery_warning_for(skill, bundle.content),
+            hidden=hidden,
         ),
         content=bundle.content,
         files=dict(bundle.files),
@@ -539,14 +559,45 @@ async def _require_readable_bundle(
     skill_id: str,
     user: User,
     *,
+    sharing_on: bool,
     for_update: bool = False,
 ) -> SkillBundle:
+    """A skill the caller may use (`can_read_skill`), with its files."""
     # The files are loaded only for someone who may read them, so a skill the
     # caller can't see answers as fast as one that doesn't exist.
     skill = await store.get(session, skill_id, for_update=for_update)
-    if skill is None or not can_read_skill(skill, user.id):
+    if skill is None or not can_read_skill(skill, user.id, sharing_on=sharing_on):
         raise _skill_not_found()
     return await store.load_bundle(session, skill)
+
+
+_ADMIN_REQUIRED = "Workspace admin access required"
+
+
+async def _require_viewable_bundle(
+    session: AsyncSession, store: SkillStore, skill_id: str, user: User
+) -> tuple[SkillBundle, bool]:
+    """A skill the caller may look at (`can_view_skill`), with its files, and
+    whether they see it only as an admin while sharing is off.
+
+    Whether the caller administers the workspace is read only for a skill
+    they couldn't otherwise see while sharing is off, so the usual path pays
+    nothing for it.
+    """
+    sharing_on = await store.sharing_on(session)
+    skill = await store.get(session, skill_id)
+    if skill is None:
+        raise _skill_not_found()
+    if can_read_skill(skill, user.id, sharing_on=sharing_on):
+        return await store.load_bundle(session, skill), False
+    if sharing_on or not can_view_skill(
+        skill,
+        user.id,
+        sharing_on=False,
+        is_admin=await _user_store.administers(session, user),
+    ):
+        raise _skill_not_found()
+    return await store.load_bundle(session, skill), True
 
 
 async def _require_owned_skill(
@@ -907,6 +958,79 @@ async def get_skills_limits(
 ) -> SkillLimitsResponse:
     """Return the active server-configured skill size and count limits."""
     return SkillLimitsResponse(**get_skill_limits().as_dict())
+
+
+SHARING_OFF_DETAIL = "Your workspace admin has turned off skill sharing."
+
+
+class SkillSharingSetting(BaseModel):
+    """The workspace's "Members can share skills" setting."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    members_can_share_skills: bool
+
+
+@router.get("/skills/sharing-setting", response_model=SkillSharingSetting)
+async def get_skill_sharing_setting(
+    _user: Annotated[User, Depends(get_current_user)],
+    session: Annotated[AsyncSession, Depends(get_session)],
+    store: Annotated[SkillStore, Depends(get_skill_store)],
+) -> SkillSharingSetting:
+    """Whether members of this workspace can share skills. Any member may ask:
+    both clients grey out Share when it is off."""
+    return SkillSharingSetting(members_can_share_skills=await store.sharing_on(session))
+
+
+@router.put("/skills/sharing-setting", response_model=SkillSharingSetting)
+async def put_skill_sharing_setting(
+    body: SkillSharingSetting,
+    user: Annotated[User, Depends(require_tenant_admin)],
+    session: Annotated[AsyncSession, Depends(get_session)],
+    store: Annotated[SkillStore, Depends(get_skill_store)],
+) -> SkillSharingSetting:
+    """Turn skill sharing on or off for this workspace. Workspace admins only.
+
+    Off hides every skill that came from someone else, kept copies included,
+    wherever skills are read, listed, attached or delivered. Nothing is
+    deleted, so turning it back on restores them. Either way, the agents with
+    a skill the switch hides or shows again are told to fetch their skills
+    again; machines that are off catch up when they reconnect.
+    """
+    tenant_id = require_tenant_id()
+    on = body.members_can_share_skills
+    revisions: dict[str, int] = {}
+    try:
+        # Takes the workspace row before choosing agents, so every attach that
+        # got in ahead of the switch is among them (`sharing_on(lock=True)`).
+        changed = await store.set_sharing_on(session, on)
+        if changed:
+            agent_ids = await store.agents_with_hidden_skills(session)
+            revisions = await _notify_agent_skills_changed(session, agent_ids)
+            await record_audit_event(
+                session,
+                tenant_id=tenant_id,
+                actor_user_id=user.id,
+                action=(
+                    AuditAction.SKILL_SHARING_ENABLED
+                    if on
+                    else AuditAction.SKILL_SHARING_DISABLED
+                ),
+                target_type="tenant",
+                target_id=tenant_id,
+                details={"agents_resynced": len(agent_ids)},
+            )
+        await session.commit()
+    except DBAPIError as exc:
+        await session.rollback()
+        if _is_concurrent_write_error(exc):
+            raise HTTPException(
+                status_code=409,
+                detail="Skills are being changed by another request. Try again.",
+            ) from exc
+        raise
+    _nudge_after_commit(revisions)
+    return SkillSharingSetting(members_can_share_skills=on)
 
 
 @router.post("/skills/import")
@@ -1273,11 +1397,27 @@ async def list_skills(
     user: Annotated[User, Depends(get_current_user)],
     session: Annotated[AsyncSession, Depends(get_session)],
     store: Annotated[SkillStore, Depends(get_skill_store)],
-    scope: Annotated[Literal["mine", "all"], Query()] = "mine",
+    scope: Annotated[Literal["mine", "all", "hidden"], Query()] = "mine",
 ) -> list[SkillSummary]:
     """The caller's skills, and with ``scope=all`` the ones other people in the
-    workspace share. Kept copies are not listed: they show on the agent."""
-    skills = await store.list_readable(session, user.id, include_shared=scope == "all")
+    workspace share. Kept copies are not listed: they show on the agent.
+
+    With sharing off, ``all`` is the caller's own. ``scope=hidden`` is for a
+    workspace admin while sharing is off: the skills other people share that
+    the switch hides, to look at and remove. Empty while sharing is on; 403
+    for anyone but an admin.
+    """
+    if scope == "hidden":
+        if not await _user_store.administers(session, user):
+            raise HTTPException(status_code=403, detail=_ADMIN_REQUIRED)
+        if await store.sharing_on(session):
+            return []
+        hidden = await store.list_hidden_shared(session, user.id)
+        return await _summaries_for(session, store, hidden, user, hidden=True)
+    sharing_on = await store.sharing_on(session)
+    skills = await store.list_readable(
+        session, user.id, include_shared=scope == "all" and sharing_on
+    )
     return await _summaries_for(session, store, skills, user)
 
 
@@ -1353,8 +1493,8 @@ async def get_skill(
     session: Annotated[AsyncSession, Depends(get_session)],
     store: Annotated[SkillStore, Depends(get_skill_store)],
 ) -> SkillDetail:
-    bundle = await _require_readable_bundle(session, store, skill_id, user)
-    return await _detail_for(session, store, bundle, user)
+    bundle, hidden = await _require_viewable_bundle(session, store, skill_id, user)
+    return await _detail_for(session, store, bundle, user, hidden=hidden)
 
 
 @router.post("/skills/{skill_id}/share", response_model=SkillDetail)
@@ -1365,8 +1505,12 @@ async def share_skill(
     store: Annotated[SkillStore, Depends(get_skill_store)],
 ) -> SkillDetail:
     """Let everyone in the workspace see the skill and attach it to their
-    agents. Only its owner can, and only its owner goes on changing it."""
+    agents. Only its owner can, and only its owner goes on changing it.
+    Refused while the workspace has sharing off."""
     try:
+        # Before the skill's lock, as every path that takes both does.
+        if not await store.sharing_on(session, lock=True):
+            raise HTTPException(status_code=403, detail=SHARING_OFF_DETAIL)
         bundle = await _require_owned_bundle(
             session, store, skill_id, user, for_update=True
         )
@@ -1454,8 +1598,15 @@ async def duplicate_skill(
         # Read under the row lock, so the files and the title are from one
         # save, and so an owner who stops sharing it has either finished
         # (not found) or waits.
+        # Not for an admin looking at a skill sharing off hides: a duplicate
+        # is a skill of their own, which they could then attach.
         source = await _require_readable_bundle(
-            session, store, skill_id, user, for_update=True
+            session,
+            store,
+            skill_id,
+            user,
+            sharing_on=await store.sharing_on(session),
+            for_update=True,
         )
         slug, _taken_by = await _find_available_slug(
             session, store, user.id, source.skill.slug
@@ -1617,7 +1768,10 @@ async def update_skill(
                 # The caller's own skills were checked above. An agent can also
                 # have a skill someone else shares, which delivery would drop
                 # one of if both went by the same name.
-                others = await store.list_agent_skills(session, attached_agent.id)
+                # Hidden by sharing off or not: it comes back when sharing does.
+                others = await store.list_agent_skills(
+                    session, attached_agent.id, sharing_on=True
+                )
                 if any(s.id != skill.id and s.slug == next_slug for s in others):
                     raise HTTPException(
                         status_code=409,
@@ -1731,7 +1885,9 @@ async def list_agent_skills(
     store: Annotated[SkillStore, Depends(get_skill_store)],
 ) -> list[SkillSummary]:
     await _require_owned_agent(session, agent_store, agent_id, user)
-    skills = await store.list_agent_skills(session, agent_id)
+    skills = await store.list_agent_skills(
+        session, agent_id, sharing_on=await store.sharing_on(session)
+    )
     return await _summaries_for(session, store, skills, user)
 
 
@@ -1750,6 +1906,9 @@ async def attach_skill_to_agent(
 ) -> SkillSummary:
     tenant_id = require_tenant_id()
     try:
+        # The workspace's sharing switch first (FOR SHARE): one being flipped
+        # at the same moment either waits for this attach or is seen by it.
+        sharing_on = await store.sharing_on(session, lock=True)
         # Lock the Agent row first to serialize concurrent attaches against
         # max_skills_per_agent, then lock the Skill row to serialize against delete.
         locked_agent = (
@@ -1769,10 +1928,14 @@ async def attach_skill_to_agent(
         # an owner who stops sharing it takes the same lock, so this attach
         # either lands first and is given a kept copy, or finds it private.
         locked_skill = await store.get(session, skill_id, for_update=True)
-        if locked_skill is None or not can_read_skill(locked_skill, user.id):
+        if locked_skill is None or not can_read_skill(
+            locked_skill, user.id, sharing_on=sharing_on
+        ):
             raise _skill_not_found()
         skill = locked_skill
-        existing = await store.list_agent_skills(session, agent_id)
+        # Everything attached, hidden by sharing off or not: the limit and the
+        # short names have to hold when sharing is turned back on.
+        existing = await store.list_agent_skills(session, agent_id, sharing_on=True)
         already = any(s.id == skill.id for s in existing)
         if not already:
             if skill.is_kept_copy:

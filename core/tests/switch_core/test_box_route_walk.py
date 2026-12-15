@@ -139,6 +139,8 @@ NOT_BOX_ROUTES = {
     ("gateway", "GET", "/skills"),
     ("gateway", "POST", "/skills"),
     ("gateway", "GET", "/skills/limits"),
+    ("gateway", "GET", "/skills/sharing-setting"),
+    ("gateway", "PUT", "/skills/sharing-setting"),
     ("gateway", "POST", "/skills/import"),
     ("gateway", "GET", "/skills/{skill_id}"),
     ("gateway", "PATCH", "/skills/{skill_id}"),

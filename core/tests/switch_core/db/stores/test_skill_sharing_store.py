@@ -67,7 +67,9 @@ async def _unshare(session: AsyncSession, skill_id: str) -> list[str]:
 
 
 async def _delivered(session: AsyncSession, agent: Agent) -> list[SkillBundle]:
-    return (await _STORE.list_bundles_for_agents(session, [agent.id])).get(agent.id, [])
+    return (
+        await _STORE.list_bundles_for_agents(session, [agent.id], sharing_on=True)
+    ).get(agent.id, [])
 
 
 async def _stored_blobs(session: AsyncSession) -> set[str]:

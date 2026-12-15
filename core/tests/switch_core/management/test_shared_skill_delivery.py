@@ -9,19 +9,26 @@ restarted if that copy had to take another short name.
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from typing import Any
 
 import httpx
+import pytest
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from switch_core.bridges.agent.operations.callctx import CallContext, call_context
+from switch_core.bridges.agent.operations.context import init_operations_protocol
+from switch_core.bridges.agent.operations.skills import read_skill
 from switch_core.db.models import User
 from switch_core.db.stores.agent_store import AgentStore
 from switch_core.db.stores.skill_store import SkillStore
 from switch_core.gateway.skills import (
     SkillCreateRequest,
+    SkillSharingSetting,
     SkillUpdateRequest,
     attach_skill_to_agent,
     create_skill,
+    put_skill_sharing_setting,
     share_skill,
     unshare_skill,
     update_skill,
@@ -196,3 +203,108 @@ async def test_stopping_sharing_restarts_only_an_agent_whose_copy_takes_another_
                     _STORE,
                 )
         assert await _assignment(client, controller) == kept
+
+
+async def _assignments(
+    client: httpx.AsyncClient, controller: EnrolledController
+) -> tuple[int, dict[str, tuple[int, dict[str, str]]]]:
+    """The controller's revision, and each agent's revision and skills."""
+    got = await client.get(
+        f"/v1/management/controllers/{controller.controller_id}/assignment",
+        headers=controller.headers,
+    )
+    assert got.status_code == 200, got.text
+    body: dict[str, Any] = got.json()
+    return body["revision"], {
+        entry["agent_id"]: (
+            entry["revision"],
+            {s["name"]: s["content"] for s in entry["definition"]["skills"]},
+        )
+        for entry in body["agents"]
+    }
+
+
+async def test_sharing_off_takes_only_other_peoples_skills_off_and_on_puts_them_back(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    harness = build_harness(session_factory, skills=True)
+    ada = await add_member(harness.session_factory, "ada")
+    grace = await add_member(harness.session_factory, "grace")
+    async with harness.client() as client:
+        controller, agent_id = await _device_with_an_agent(harness, client, grace)
+        own_only = await create_managed_agent(
+            client,
+            grace,
+            name="grace-own-only",
+            controller_id=controller.controller_id,
+            definition_body=definition(),
+        )
+        assert own_only.status_code == 201, own_only.text
+        other_id = own_only.json()["agent_id"]
+
+        async with harness.session_factory() as session:
+            runbook = await create_skill(
+                SkillCreateRequest(slug="runbook", content="# Runbook\n"),
+                grace,
+                session,
+                _STORE,
+            )
+            for agent in (agent_id, other_id):
+                await attach_skill_to_agent(
+                    agent, runbook.id, grace, session, AgentStore(), _STORE
+                )
+            for slug in ("postmortem", "checklist"):
+                skill = await create_skill(
+                    SkillCreateRequest(slug=slug, content=f"# {slug}\n"),
+                    ada,
+                    session,
+                    _STORE,
+                )
+                await share_skill(skill.id, ada, session, _STORE)
+                await attach_skill_to_agent(
+                    agent_id, skill.id, grace, session, AgentStore(), _STORE
+                )
+            # Grace keeps a copy of "checklist", someone else's content too.
+            await unshare_skill(skill.id, ada, session, _STORE)
+        before = await _assignments(client, controller)
+        assert set(before[1][agent_id][1]) == {"runbook", "postmortem", "checklist"}
+
+        async with harness.session_factory() as session:
+            await put_skill_sharing_setting(
+                SkillSharingSetting(members_can_share_skills=False),
+                ada,
+                session,
+                _STORE,
+            )
+        off = await _assignments(client, controller)
+        assert off[0] > before[0]
+        # Her agent with Ada's skills restarts with her own alone; the agent
+        # that had nothing of anyone else's is not touched.
+        assert off[1][agent_id][0] > before[1][agent_id][0]
+        assert off[1][agent_id][1] == {"runbook": before[1][agent_id][1]["runbook"]}
+        assert off[1][other_id] == before[1][other_id]
+
+        # The agent's own read of its skills says the same.
+        init_operations_protocol(
+            SimpleNamespace(  # type: ignore[arg-type]
+                session_factory=harness.session_factory,
+                config=SimpleNamespace(feature_flags={"skills": True}),
+            )
+        )
+        with call_context(
+            CallContext(agent_id=agent_id, session_key=None, session=None)
+        ):
+            assert "# Runbook" in (await read_skill("runbook"))["content"]
+            for gone in ("postmortem", "checklist"):
+                with pytest.raises(ValueError, match="not attached"):
+                    await read_skill(gone)
+
+        # Nothing was deleted: on, the agent is sent exactly what it had.
+        async with harness.session_factory() as session:
+            await put_skill_sharing_setting(
+                SkillSharingSetting(members_can_share_skills=True), ada, session, _STORE
+            )
+        on = await _assignments(client, controller)
+        assert on[1][agent_id][0] > off[1][agent_id][0]
+        assert on[1][agent_id][1] == before[1][agent_id][1]
+        assert on[1][other_id] == before[1][other_id]

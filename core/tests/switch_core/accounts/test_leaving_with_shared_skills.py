@@ -69,7 +69,7 @@ async def _on_agent(session: AsyncSession, agent: Agent, user: User) -> SkillSum
 
 
 async def _delivered(session: AsyncSession, agent: Agent) -> dict[str, str]:
-    bundles = await _STORE.list_bundles_for_agents(session, [agent.id])
+    bundles = await _STORE.list_bundles_for_agents(session, [agent.id], sharing_on=True)
     return {b.skill.slug: b.content for b in bundles.get(agent.id, [])}
 
 

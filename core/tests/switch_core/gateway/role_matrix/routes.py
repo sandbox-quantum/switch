@@ -235,6 +235,19 @@ ROUTES: dict[str, Case] = {
         owner(),
         "Only its owner changes or deletes a skill, shared or not; others are told 404.",
     ),
+    "GET /gateway/skills/sharing-setting": get(
+        f"{G}/skills/sharing-setting",
+        anyone(),
+        why="Every member reads whether the workspace lets members share skills, to grey out Share.",
+    ),
+    "PUT /gateway/skills/sharing-setting": put(
+        f"{G}/skills/sharing-setting",
+        admins(),
+        # On, as it already is: the check is who may, without switching the
+        # world's sharing off under the other cases.
+        json={"members_can_share_skills": True},
+        why="Turning skill sharing on or off is the workspace admins'.",
+    ),
     "GET /gateway/skills/limits": get(
         f"{G}/skills/limits",
         anyone(),

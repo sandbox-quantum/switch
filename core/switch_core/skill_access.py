@@ -14,10 +14,47 @@ from __future__ import annotations
 from switch_core.db.models import Skill
 
 
-def can_read_skill(skill: Skill, user_id: str) -> bool:
-    """Its owner, or anyone in the workspace once it is shared. A kept copy is
-    private to the person who holds it, so only they read it."""
-    return skill.owner_id == user_id or skill.read_visibility == "public"
+def can_read_skill(skill: Skill, user_id: str, *, sharing_on: bool) -> bool:
+    """Whether `user_id` may use the skill: read it, attach it, have it
+    delivered to an agent of theirs (the agent's owner is the user).
+
+    Its owner, or anyone in the workspace once it is shared. A kept copy is
+    private to the person who holds it, so only they read it.
+
+    With the workspace's "Members can share skills" off (`sharing_on` False)
+    only a person's own skills are left: not someone else's shared skill, and
+    not a kept copy, which is someone else's content, frozen. Nothing is
+    changed by it, so turning sharing back on restores both. Required, so no
+    caller can leave it out by accident.
+    """
+    if skill.owner_id != user_id:
+        return sharing_on and skill.read_visibility == "public"
+    return sharing_on or not skill.is_kept_copy
+
+
+def can_view_skill(
+    skill: Skill, user_id: str, *, sharing_on: bool, is_admin: bool
+) -> bool:
+    """Whether `user_id` may look at the skill, on its page or in a list.
+
+    Everyone who may use it (`can_read_skill`), and while sharing is off a
+    workspace admin, who may still look at the shared skills the switch hides
+    in order to remove them. Looking is all: attaching, duplicating and
+    delivery go by `can_read_skill` alone, for admins too.
+    """
+    if can_read_skill(skill, user_id, sharing_on=sharing_on):
+        return True
+    return (
+        is_admin
+        and not sharing_on
+        and skill.read_visibility == "public"
+        and not skill.is_kept_copy
+    )
+
+
+def hidden_by_sharing_off(skill: Skill, user_id: str, *, sharing_on: bool) -> bool:
+    """A skill the viewer sees only as an admin, because sharing is off."""
+    return not can_read_skill(skill, user_id, sharing_on=sharing_on)
 
 
 def can_edit_skill(skill: Skill, user_id: str) -> bool:

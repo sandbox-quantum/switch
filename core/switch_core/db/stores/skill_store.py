@@ -9,7 +9,16 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Literal
 
-from sqlalchemy import CursorResult, delete, func, or_, select, update
+from sqlalchemy import (
+    ColumnElement,
+    CursorResult,
+    and_,
+    delete,
+    func,
+    or_,
+    select,
+    update,
+)
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -18,6 +27,7 @@ from switch_core.db.models import (
     Agent,
     Skill,
     SkillFile,
+    Tenant,
     require_tenant_id,
 )
 from switch_core.db.models import (
@@ -147,6 +157,16 @@ def _decode_bundle(
     )
 
 
+def _usable_with_sharing_off() -> ColumnElement[bool]:
+    """For a query joining ``agent_skills`` to ``Skill`` and ``Agent``: the
+    attachments an agent keeps with sharing off, its owner's own skills and
+    no kept copy. The SQL twin of `skill_access.can_read_skill`."""
+    return and_(
+        Skill.owner_id == Agent.owner_id,
+        Skill.kept_from_skill_id.is_(None),
+    )
+
+
 class SkillStore:
     def __init__(self, blob_store: SkillBlobStore | None = None) -> None:
         self._blobs: SkillBlobStore = blob_store or PostgresSkillBlobStore()
@@ -255,6 +275,87 @@ class SkillStore:
             select(Skill)
             .where(Skill.tenant_id == tenant_id, Skill.owner_id == user_id)
             .order_by(Skill.slug.asc())
+        )
+        return list(result.scalars().all())
+
+    async def sharing_on(self, session: AsyncSession, *, lock: bool = False) -> bool:
+        """Whether the bound workspace's "Members can share skills" is on.
+
+        ``lock`` reads it ``FOR SHARE``: a path that attaches or shares takes
+        it before any agent or skill lock, so a switch made at the same moment
+        either waits for it or is seen by it (the switch updates the row
+        first, then picks the agents to re-sync).
+        """
+        stmt = select(Tenant.members_can_share_skills).where(
+            Tenant.id == require_tenant_id()
+        )
+        if lock:
+            stmt = stmt.with_for_update(read=True)
+        value = (await session.execute(stmt)).scalar_one_or_none()
+        if value is None:
+            raise ValueError("The bound workspace does not exist")
+        return bool(value)
+
+    async def set_sharing_on(self, session: AsyncSession, on: bool) -> bool:
+        """Set the switch. Returns whether the value changed.
+
+        Takes the workspace row ``FOR UPDATE`` first, which waits for every
+        attach, share and transfer holding it ``FOR SHARE`` and keeps new ones
+        out until commit. The caller picks the agents to re-sync only after
+        this, so it sees every attachment that got in ahead of it.
+        """
+        tenant_id = require_tenant_id()
+        before = (
+            await session.execute(
+                select(Tenant.members_can_share_skills)
+                .where(Tenant.id == tenant_id)
+                .with_for_update()
+            )
+        ).scalar_one()
+        if bool(before) == on:
+            return False
+        await session.execute(
+            update(Tenant)
+            .where(Tenant.id == tenant_id)
+            .values(members_can_share_skills=on)
+        )
+        return True
+
+    async def agents_with_hidden_skills(self, session: AsyncSession) -> list[str]:
+        """The agents with at least one attachment that sharing off hides:
+        a skill their owner doesn't own, or a kept copy."""
+        tenant_id = require_tenant_id()
+        rows = await session.execute(
+            select(agent_skills.c.agent_id)
+            .join(Skill, Skill.id == agent_skills.c.skill_id)
+            .join(Agent, Agent.id == agent_skills.c.agent_id)
+            .where(
+                agent_skills.c.tenant_id == tenant_id,
+                Skill.tenant_id == tenant_id,
+                Agent.tenant_id == tenant_id,
+                ~_usable_with_sharing_off(),
+            )
+            .distinct()
+            .order_by(agent_skills.c.agent_id.asc())
+        )
+        return [row[0] for row in rows.all()]
+
+    async def list_hidden_shared(
+        self, session: AsyncSession, user_id: str
+    ) -> list[Skill]:
+        """The skills other people share that sharing off hides from
+        ``user_id``, for a workspace admin to look at and remove. Never a
+        private skill or a kept copy. The caller checks the switch is off and
+        the viewer is an admin."""
+        result = await session.execute(
+            select(Skill)
+            .where(
+                Skill.tenant_id == require_tenant_id(),
+                Skill.kept_from_skill_id.is_(None),
+                Skill.read_visibility == "public",
+                Skill.owner_id != user_id,
+            )
+            .order_by(Skill.slug.asc(), Skill.id.asc())
         )
         return list(result.scalars().all())
 
@@ -994,7 +1095,13 @@ class SkillStore:
             if locked.issuperset(skill.id for skill in attached):
                 break
             locked.update(skill.id for skill in attached)
-        dropped = [skill for skill in attached if not can_read_skill(skill, owner_id)]
+        # By what the new owner may use with sharing on, whatever the switch
+        # says now: sharing off hides, it doesn't take anything away.
+        dropped = [
+            skill
+            for skill in attached
+            if not can_read_skill(skill, owner_id, sharing_on=True)
+        ]
         if not dropped:
             return []
         await session.execute(
@@ -1011,11 +1118,17 @@ class SkillStore:
         return [skill.id for skill in dropped]
 
     async def list_agent_skills(
-        self, session: AsyncSession, agent_id: str
+        self, session: AsyncSession, agent_id: str, *, sharing_on: bool
     ) -> list[Skill]:
-        """Return Library skills attached to an agent (metadata only), ordered by slug."""
+        """Return Library skills attached to an agent (metadata only), ordered by slug.
+
+        With ``sharing_on`` False, only the ones its owner may use with
+        sharing off (`skill_access.can_read_skill`). A caller that checks
+        limits or short names, or acts on the rows, passes True: what sharing
+        off hides is still attached.
+        """
         tenant_id = require_tenant_id()
-        result = await session.execute(
+        stmt = (
             select(Skill)
             .join(agent_skills, agent_skills.c.skill_id == Skill.id)
             .where(
@@ -1025,6 +1138,11 @@ class SkillStore:
             )
             .order_by(Skill.slug.asc())
         )
+        if not sharing_on:
+            stmt = stmt.join(Agent, Agent.id == agent_skills.c.agent_id).where(
+                Agent.tenant_id == tenant_id, _usable_with_sharing_off()
+            )
+        result = await session.execute(stmt)
         return list(result.scalars().all())
 
     async def list_bundles_for_agents(
@@ -1032,9 +1150,13 @@ class SkillStore:
         session: AsyncSession,
         agent_ids: list[str],
         *,
+        sharing_on: bool,
         skip_invalid: bool = True,
     ) -> dict[str, list[SkillBundle]]:
         """Batch-load Library skill bundles attached to any of ``agent_ids``.
+
+        What agents are delivered: with ``sharing_on`` False, only the skills
+        each agent's owner may use with sharing off.
 
         When ``skip_invalid`` is True (the default, used by controller
         assignments and ``read_skill``), an unreadable or non-text skill is
@@ -1044,7 +1166,7 @@ class SkillStore:
         if not agent_ids:
             return {}
         tenant_id = require_tenant_id()
-        rows = await session.execute(
+        stmt = (
             select(agent_skills.c.agent_id, Skill)
             .join(Skill, agent_skills.c.skill_id == Skill.id)
             .where(
@@ -1054,6 +1176,11 @@ class SkillStore:
             )
             .order_by(Skill.slug.asc())
         )
+        if not sharing_on:
+            stmt = stmt.join(Agent, Agent.id == agent_skills.c.agent_id).where(
+                Agent.tenant_id == tenant_id, _usable_with_sharing_off()
+            )
+        rows = await session.execute(stmt)
         pairs = list(rows.all())
         if not pairs:
             return {}

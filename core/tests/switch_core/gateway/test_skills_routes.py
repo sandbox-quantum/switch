@@ -349,7 +349,9 @@ class TestSkillsCRUDAndAttachments:
             assert exc.value.status_code == 422
 
             # Assignment entry merges system + rendered Library skill with frontmatter & files.
-            attached = await _SKILL_STORE.list_bundles_for_agents(session, [agent.id])
+            attached = await _SKILL_STORE.list_bundles_for_agents(
+                session, [agent.id], sharing_on=True
+            )
             wire_attached = [
                 {
                     "name": b.skill.slug,
@@ -468,7 +470,7 @@ class TestSkillsCRUDAndAttachments:
 
             async def delivered_skills() -> list[dict[str, object]]:
                 attached = await _SKILL_STORE.list_bundles_for_agents(
-                    session, [agent.id]
+                    session, [agent.id], sharing_on=True
                 )
                 wire = [
                     {
@@ -734,7 +736,7 @@ class TestSkillsCRUDAndAttachments:
             await session.flush()
 
             loaded = await _SKILL_STORE.list_bundles_for_agents(
-                session, [agent_bad.id, agent_good.id]
+                session, [agent_bad.id, agent_good.id], sharing_on=True
             )
             assert agent_bad.id not in loaded
             assert [b.skill.slug for b in loaded[agent_good.id]] == ["good-skill"]

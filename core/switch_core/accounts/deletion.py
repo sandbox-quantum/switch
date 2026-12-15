@@ -192,6 +192,8 @@ USER_REFERENCES: dict[tuple[str, str], Handling] = {
     # A copy somebody else kept of this person's shared skill stays theirs; the
     # pointer back to the original owner goes with the account.
     ("user_skills", "kept_from_owner_id"): "database clears",
+    # What they were told about a skill a workspace admin removed goes with them.
+    ("skill_removal_notices", "user_id"): "database cascades",
     ("rooms", "created_by"): "cleared",
     ("rooms", "owner_id"): "cleared",
     ("rooms", "frozen_by"): "database clears",

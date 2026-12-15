@@ -147,6 +147,7 @@ _AFTER_SEVENTEENTH = (
     "c2e4a8b1d903",  # skills phase 2 PR 1 provenance columns
     "d5f1c3a8e204",  # user_skills.imported_at
     "eae2e4bde917",  # skills sharing: read_visibility and kept copies
+    "b7c3e9d14a62",  # skills sharing: admin switch and removal notices
 )
 _HEAD = _AFTER_SEVENTEENTH[-1]
 _EIGHTH_MAIN_MERGE = "97c1c62e3ca3"

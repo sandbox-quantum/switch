@@ -63,6 +63,8 @@
     "GET /gateway/skills/{skill_id}": "Skills library CRUD. Covered by core's test_skills_routes.py against real Postgres and by the role matrix; no e2e scenario drives skills yet.",
     "PATCH /gateway/skills/{skill_id}": "Skills library CRUD. Covered by core's test_skills_routes.py against real Postgres and by the role matrix; no e2e scenario drives skills yet.",
     "DELETE /gateway/skills/{skill_id}": "Skills library CRUD. Covered by core's test_skills_routes.py against real Postgres and by the role matrix; no e2e scenario drives skills yet.",
+    "GET /gateway/skills/sharing-setting": "Whether the workspace lets members share skills. Covered by core's test_skills_sharing_setting.py against real Postgres and by the role matrix; no e2e scenario drives skills yet.",
+    "PUT /gateway/skills/sharing-setting": "A workspace admin turning skill sharing on or off. Covered by core's test_skills_sharing_setting.py and test_shared_skill_delivery.py against real Postgres and by the role matrix; no e2e scenario drives skills yet.",
     "GET /gateway/skills/limits": "Server-configured skill size and count limits. Covered by core's test_skills_routes.py against real Postgres and by the role matrix; no e2e scenario drives skills yet.",
     "POST /gateway/skills/import": "Library skill import (zip and folder). Covered by core's test_skill_import.py and test_skills_routes.py against real Postgres and by the role matrix; no e2e scenario drives skills yet.",
     "POST /gateway/skills/{skill_id}/reimport": "Library skill re-import with diff confirmation. Covered by core's test_skills_routes.py against real Postgres and by the role matrix; no e2e scenario drives skills yet.",

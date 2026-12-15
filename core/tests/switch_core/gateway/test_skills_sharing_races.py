@@ -22,6 +22,7 @@ from switch_core.accounts.transfer import transfer_ownership
 from switch_core.authz import Principal
 from switch_core.db.models import (
     Agent,
+    AuditEvent,
     Skill,
     User,
     agent_user_skills,
@@ -32,9 +33,11 @@ from switch_core.db.stores.skill_store import KeptCopies, KeptReason, SkillStore
 from switch_core.gateway.skills import (
     SkillCreateRequest,
     SkillDetail,
+    SkillSharingSetting,
     SkillSummary,
     attach_skill_to_agent,
     create_skill,
+    put_skill_sharing_setting,
     share_skill,
     unshare_skill,
 )
@@ -158,7 +161,7 @@ async def _on_agent(
             )
         )
         assert strays == 0
-        return await _STORE.list_agent_skills(session, agent.id)
+        return await _STORE.list_agent_skills(session, agent.id, sharing_on=True)
 
 
 async def test_an_attach_that_lands_before_the_unshare_is_given_a_kept_copy(
@@ -278,3 +281,35 @@ async def test_deleting_an_agent_during_an_unshare_leaves_no_kept_copy_behind(
         assert await session.get(Agent, grace_bot.id) is None
         owners = await session.scalars(select(Skill.owner_id))
         assert owners.all() == [ada.id]
+
+
+async def test_switching_sharing_off_waits_for_an_attach_in_flight_and_resyncs_its_agent(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """The attach holds the workspace row (FOR SHARE) with its agent and skill
+    locked. The switch has to wait for it, then count its agent among the ones
+    to re-sync: otherwise the agent's device would keep Ada's skill."""
+    ada, grace, grace_bot, skill_id = await _setup(session_factory)
+    held = _HeldStore("attach")
+    attach = _request(session_factory, _attach(grace_bot.id, skill_id, grace, held))
+    await asyncio.wait_for(held.reached.wait(), 10)
+
+    async def switch_off(session: AsyncSession) -> SkillSharingSetting:
+        return await put_skill_sharing_setting(
+            SkillSharingSetting(members_can_share_skills=False), ada, session, _STORE
+        )
+
+    switched = _request(session_factory, switch_off)
+    await _waiting_for_a_lock(session_factory)
+    held.go.set()
+    await asyncio.wait_for(asyncio.gather(attach, switched), 10)
+
+    async with session_factory() as session:
+        [details] = (
+            await session.scalars(
+                select(AuditEvent.details).where(
+                    AuditEvent.action == "skill_sharing.disabled"
+                )
+            )
+        ).all()
+    assert details == {"agents_resynced": 1}
