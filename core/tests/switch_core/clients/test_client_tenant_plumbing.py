@@ -67,7 +67,7 @@ def _factory(session_factory: async_sessionmaker[AsyncSession]) -> ClientFactory
         media_store=MediaStore(),
         listener=MagicMock(),
         invites=InviteBus(),
-        ephemeral=EphemeralBus(),
+        ephemeral=EphemeralBus.local_only(),
         room_cache=MagicMock(),
         message_observer=IgnoreParticipantMessages(),
         router=router_on(session_factory),

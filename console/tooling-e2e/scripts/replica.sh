@@ -35,18 +35,60 @@ pidfile="$SWITCH_E2E_REPLICAS_DIR/$n.pid"
 matchfile="$SWITCH_E2E_REPLICAS_DIR/$n.match"
 
 # Server-under-test parameterization:
-#   SWITCH_SERVER_CMD    command for replica 1 (and replica 2 unless overridden)
-#   SWITCH_SERVER_CMD_B  optional command for replica 2 (mixed-replica runs)
+#   SWITCH_SERVER_CMD      command for replica 1 (and replica 2 unless overridden)
+#   SWITCH_SERVER_CMD_B    optional command for replica 2 (mixed-replica runs)
+#   SWITCH_SERVER_MATCH    optional ps substring for replica 1 (and replica 2 when sharing CMD)
+#   SWITCH_SERVER_MATCH_B  optional ps substring for replica 2
+default_match_for_cmd() {
+  # Strip leading `env` / `KEY=VAL` / `uv run [flags]` wrappers so the match
+  # targets the actual server executable rather than `env` or `uv`.
+  local -a tokens
+  read -r -a tokens <<<"$1"
+  local i=0
+  while [ "$i" -lt "${#tokens[@]}" ]; do
+    local tok="${tokens[$i]}"
+    case "$tok" in
+      env) i=$((i + 1)) ;;
+      *=*) i=$((i + 1)) ;;
+      uv)
+        i=$((i + 1))
+        if [ "$i" -lt "${#tokens[@]}" ] && [ "${tokens[$i]}" = "run" ]; then
+          i=$((i + 1))
+        fi
+        while [ "$i" -lt "${#tokens[@]}" ] && [[ "${tokens[$i]}" == -* ]]; do
+          if [[ "${tokens[$i]}" == --project || "${tokens[$i]}" == --with || "${tokens[$i]}" == -p ]]; then
+            i=$((i + 2))
+          else
+            i=$((i + 1))
+          fi
+        done
+        ;;
+      *) break ;;
+    esac
+  done
+  if [ "$i" -lt "${#tokens[@]}" ]; then
+    basename "${tokens[$i]}"
+  else
+    basename "${tokens[0]}"
+  fi
+}
+
 server_cmd=""
+explicit_match=""
 if [ "$n" = 2 ] && [ -n "${SWITCH_SERVER_CMD_B:-}" ]; then
   server_cmd="$SWITCH_SERVER_CMD_B"
+  explicit_match="${SWITCH_SERVER_MATCH_B:-}"
 elif [ -n "${SWITCH_SERVER_CMD:-}" ]; then
   server_cmd="$SWITCH_SERVER_CMD"
+  if [ "$n" = 2 ] && [ -n "${SWITCH_SERVER_MATCH_B:-}" ]; then
+    explicit_match="$SWITCH_SERVER_MATCH_B"
+  else
+    explicit_match="${SWITCH_SERVER_MATCH:-}"
+  fi
 fi
 
 if [ -n "$server_cmd" ]; then
-  first_word="${server_cmd%% *}"
-  match_pattern="${SWITCH_SERVER_MATCH:-$(basename "$first_word")}"
+  match_pattern="${explicit_match:-$(default_match_for_cmd "$server_cmd")}"
 else
   match_pattern="switch_core.main"
 fi

@@ -14,5 +14,5 @@ quint run --mbt --seed=42 --max-steps=20 --max-samples=1 \
 
 ```bash
 uv run --project core pytest -c core/pyproject.toml \
-  core/tests/switch_core/properties/test_itf_replay.py -v
+  core/tests/switch_core/properties/test_phase4_harness.py -v
 ```

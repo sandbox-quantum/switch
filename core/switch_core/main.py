@@ -951,7 +951,7 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
     # Membership changes made in other processes reach the clients here over
     # the signal bus (`transport/membership_signals.py`).
     invites = InviteBus()
-    ephemeral = EphemeralBus(signal_bus=signal_bus)
+    ephemeral = EphemeralBus(signal_bus)
 
     # ── Stores ───────────────────────────────────────────────────────────────
     agent_store = AgentStore()
