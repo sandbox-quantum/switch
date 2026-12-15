@@ -236,9 +236,7 @@ async def _one_entry(
     )
 
 
-def _org_app_spec(
-    apps: ConnectorApps, broker: ServiceBroker, service: str
-) -> AppSpec:
+def _org_app_spec(apps: ConnectorApps, broker: ServiceBroker, service: str) -> AppSpec:
     if not broker.is_enabled(service):
         raise HTTPException(404, f"No service named {service!r}.")
     return app_spec(apps, service)

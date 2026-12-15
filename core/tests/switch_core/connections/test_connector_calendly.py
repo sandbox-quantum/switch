@@ -49,7 +49,6 @@ from switch_core.connections.oauth_clients import (
 )
 from switch_core.connections.registry import (
     ClientRegistration,
-    ServiceSetupError,
     build_adapters,
 )
 from switch_core.connections.sign_in_flows import SignInFlows, StoredFlow, digest
@@ -242,16 +241,16 @@ def test_calendly_build_adapters_requires_public_url_when_flag_enabled() -> None
     )
     assert "calendly" not in adapters_off
 
-    # Flag on + no public URL: dynamic + redirect:[core] fails loudly at startup
-    with pytest.raises(ServiceSetupError, match="GATEWAY_PUBLIC_URL"):
-        build_adapters(
-            CATALOG,
-            github_app=None,
-            oauth_clients={},
-            http=http,
-            registration=reg_no_public,
-            feature_flags={BETA_CONNECTORS: True},
-        )
+    # Flag on + no public URL: dynamic + redirect:[core] is skipped cleanly until GATEWAY_PUBLIC_URL is set
+    adapters_no_public = build_adapters(
+        CATALOG,
+        github_app=None,
+        oauth_clients={},
+        http=http,
+        registration=reg_no_public,
+        feature_flags={BETA_CONNECTORS: True},
+    )
+    assert "calendly" not in adapters_no_public
 
     # Flag on + HTTPS public URL: registers Core HTTPS callback only
     public_url = "https://switch.example.test"

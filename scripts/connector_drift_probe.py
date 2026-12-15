@@ -89,10 +89,16 @@ async def _fetch_first_metadata(
 async def probe_oauth_discovery(
     client: httpx.AsyncClient,
     policy: OutboundPolicy,
-    defn: ConnectionDefinition,
+    target: ConnectionDefinition | str,
     mcp_url: str,
 ) -> dict[str, Any]:
-    slug = defn.slug
+    if isinstance(target, str):
+        slug = target
+        catalog_entry = load_catalog(CATALOG_ROOT).get(slug)
+        defn = catalog_entry.definition if catalog_entry is not None else None
+    else:
+        defn = target
+        slug = defn.slug
     parsed = urlparse(mcp_url)
     origin = f"{parsed.scheme}://{parsed.netloc}"
     result: dict[str, Any] = {
@@ -146,7 +152,7 @@ async def probe_oauth_discovery(
             result["has_registration_endpoint"] = has_reg
             result["has_revocation_endpoint"] = has_rev
             result["cimd_supported"] = cimd
-            oauth = defn.auth.oauth
+            oauth = defn.auth.oauth if defn is not None else None
             if oauth is not None:
                 if oauth.registration == "dynamic" and not has_reg:
                     result["errors"].append(
@@ -193,9 +199,7 @@ async def run_probe(slugs: list[str] | None, dry_run: bool) -> int:
             json.dumps(
                 {
                     "dry_run": True,
-                    "targets": [
-                        {"service": d.slug, "mcp_url": u} for d, u in targets
-                    ],
+                    "targets": [{"service": d.slug, "mcp_url": u} for d, u in targets],
                 },
                 indent=2,
             )

@@ -442,6 +442,7 @@ function ConnectorGrid({
   onBrowse: () => void;
   host: ConnectorsHost;
 }) {
+  const [setupCollapsed, setSetupCollapsed] = useState(false);
   const totalShown = built.length + comingSoon.length;
 
   if (totalShown === 0 && hiddenByRelease.length > 0 && release !== 'all') {
@@ -504,8 +505,6 @@ function ConnectorGrid({
             : emptyCatalog}
       </p>
     );
-
-  const [setupCollapsed, setSetupCollapsed] = useState(false);
 
   const readyBuilt = built.filter((view) => !view.blocked);
   const blockedBuilt = built.filter((view) => view.blocked);
