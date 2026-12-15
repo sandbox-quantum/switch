@@ -1199,6 +1199,104 @@ it('says how much a requested compaction freed', async () => {
   expect(host.snapshot().session.context).toMatchObject({ usedTokens: 22000 });
 });
 
+/** A Claude host that compacts early at 150k tokens, with its context at `used`. */
+async function startCompactingEarly(used: { tokens: number; afterCompaction: number }) {
+  const root = await mkdtemp(join(tmpdir(), 'sdk-compact-early-test-'));
+  roots.push(root);
+  const fixture = setup('claude');
+  // Tells `until` a line was posted, as a publish would.
+  const reply = vi.fn(async (_reply: RoomReply) => changed());
+  fixture.adapter.contextUsage = vi.fn(async () => ({
+    usedTokens: used.tokens,
+    windowTokens: 200000,
+  }));
+  fixture.adapter.compactSession = vi.fn(async () => {
+    used.tokens = used.afterCompaction;
+  });
+  const host = await startHost(
+    root,
+    { ...fixture.config, replyToRoom: reply, compactAtTokens: 150000 },
+    fixture.adapter
+  );
+  hosts.push(host);
+  await until(() => expect(host.snapshot().session.capabilities.compact).toBe(true));
+  const compactedLines = () =>
+    reply.mock.calls.map(([call]) => call).filter((call) => call.body.startsWith('Compacted'));
+  return { ...fixture, host, reply, compactedLines };
+}
+
+it('compacts early when a turn ends past the threshold, says so in the room, then runs the next turn', async () => {
+  const used = { tokens: 120000, afterCompaction: 30000 };
+  const { host, adapter, emit, compactedLines } = await startCompactingEarly(used);
+  await host.command(roomMessage('under', 'thread'));
+  await until(() => expect(adapter.sendTurn).toHaveBeenCalledTimes(1));
+  emit({ type: 'turn.completed', turnId: 'under', outcome: 'completed', usage: [] });
+  await until(() => expect(host.snapshot().session.context).toMatchObject({ usedTokens: 120000 }));
+  expect(adapter.compactSession).not.toHaveBeenCalled();
+
+  used.tokens = 160000;
+  let finishCompaction!: () => void;
+  adapter.compactSession = vi.fn(
+    () =>
+      new Promise<void>((done) => {
+        finishCompaction = () => {
+          used.tokens = used.afterCompaction;
+          done();
+        };
+      })
+  );
+  await host.command(roomMessage('over', 'thread'));
+  await until(() => expect(adapter.sendTurn).toHaveBeenCalledTimes(2));
+  // Claude Code says it is ready again only after the turn has ended.
+  emit({ type: 'session.state.changed', status: 'running' });
+  emit({ type: 'turn.completed', turnId: 'over', outcome: 'completed', usage: [] });
+  await until(() => expect(host.snapshot().session.context).toMatchObject({ usedTokens: 160000 }));
+  expect(adapter.compactSession).not.toHaveBeenCalled();
+  emit({ type: 'session.state.changed', status: 'ready' });
+  await until(() => expect(adapter.compactSession).toHaveBeenCalledTimes(1));
+  // A message arriving while it compacts waits for the compaction.
+  await host.command(roomMessage('next', 'thread'));
+  expect(adapter.sendTurn).toHaveBeenCalledTimes(2);
+  finishCompaction();
+  await until(() => expect(adapter.sendTurn).toHaveBeenCalledTimes(3));
+  expect(compactedLines()).toEqual([
+    {
+      roomId: 'room',
+      threadId: 'thread',
+      body: "Compacted my context early: 160k → 30k tokens, since it was past the 150k tokens I'm set to compact at.",
+    },
+  ]);
+  expect(host.snapshot().session.context).toMatchObject({ usedTokens: 30000 });
+});
+
+it('does not compact early again after a compaction that stayed past the threshold, until the context is under it', async () => {
+  const used = { tokens: 170000, afterCompaction: 155000 };
+  const { host, adapter, emit, compactedLines } = await startCompactingEarly(used);
+  const turn = async (id: string) => {
+    await host.command(roomMessage(id, null));
+    await until(() =>
+      expect(adapter.sendTurn).toHaveBeenCalledWith(expect.objectContaining({ turnId: id }))
+    );
+    emit({ type: 'turn.completed', turnId: id, outcome: 'completed', usage: [] });
+    await until(() =>
+      expect(host.snapshot().turns.find((entry) => entry.turnId === id)?.status).toBe('completed')
+    );
+  };
+  await turn('first');
+  await until(() => expect(compactedLines()).toHaveLength(1));
+  expect(compactedLines()[0]!.body).toContain(
+    "It still holds 155k, so I won't compact early again until it's under that."
+  );
+  await turn('second');
+  expect(adapter.compactSession).toHaveBeenCalledTimes(1);
+  used.tokens = 90000;
+  await turn('third');
+  used.tokens = 165000;
+  used.afterCompaction = 40000;
+  await turn('fourth');
+  await until(() => expect(adapter.compactSession).toHaveBeenCalledTimes(2));
+});
+
 it('stages attachments before dispatch and never executes after shutdown during transfer', async () => {
   const { adapter, config } = setup('codex');
   let resolve!: (files: Array<{ path: string; mimeType: string }>) => void;

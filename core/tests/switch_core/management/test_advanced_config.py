@@ -111,6 +111,7 @@ def test_the_served_schema() -> None:
         "isolation",
         "effort",
         "memory",
+        "compactAtTokens",
     ]
     assert [field["key"] for field in providers["opencode"]["fields"]] == [
         "variant",
@@ -119,7 +120,12 @@ def test_the_served_schema() -> None:
         "maxSteps",
         "webSearch",
         "smallModel",
+        "compactAtTokens",
     ]
+    assert [field["key"] for field in providers["codex"]["fields"]][-1] == (
+        "compactAtTokens"
+    )
+    assert [field["key"] for field in providers["pi"]["fields"]] == ["compactAtTokens"]
     assert providers["cursor"] == {"fields": []}
     assert providers["deepseek-harness"] == {"fields": []}
     assert providers["antigravity"] == {"fields": []}
@@ -168,8 +174,11 @@ def test_the_served_schema() -> None:
                 "isolation": "worktree",
                 "effort": "xhigh",
                 "memory": "project",
+                "compactAtTokens": 150000,
             },
         ),
+        ("pi", {"compactAtTokens": 1000}),
+        ("codex", {"compactAtTokens": 200000.0}),
         (
             "codex",
             {
@@ -223,6 +232,14 @@ def test_valid_settings_pass(provider: str, config: dict[str, Any]) -> None:
         ("opencode", {"variant": 3}, "opencode setting 'variant' must be a string"),
         ("opencode", {"variant": "x" * 4097}, "at most 4096 characters"),
         ("claude", {f"k{n}": "v" for n in range(33)}, "at most 32 fields"),
+        (
+            "claude",
+            {"compactAtTokens": 999},
+            "claude setting 'compactAtTokens' must be a whole number of tokens, at least 1000",
+        ),
+        ("pi", {"compactAtTokens": 150000.5}, "must be a whole number of tokens"),
+        ("codex", {"compactAtTokens": "150000"}, "must be a number"),
+        ("cursor", {"compactAtTokens": 150000}, "it has no advanced configuration"),
     ],
 )
 def test_invalid_settings_are_refused(
