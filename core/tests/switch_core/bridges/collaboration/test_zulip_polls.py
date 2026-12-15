@@ -497,6 +497,29 @@ async def test_a_poll_posted_without_the_hold_is_named_in_a_warning(
     assert f"Zulip poll {ref} for request R7 could not be saved" in caplog.text
 
 
+async def test_an_open_poll_outlasts_settled_ones_past_the_number_kept(
+    zulip: FakeZulip, caplog: pytest.LogCaptureFixture
+) -> None:
+    adapter, _ = make_adapter(listened_before(), listening=False)
+    await start(adapter, Heard())
+
+    def record(*, settled: bool) -> dict[str, object]:
+        return {"channel": "1", "options": 2, "settled": settled, "seen": []}
+
+    await adapter._remember_poll("1", record(settled=False), "R1")
+    for n in range(2, 202):
+        await adapter._remember_poll(str(n), record(settled=True), f"R{n}")
+    assert "1" in adapter._poll_records and "2" not in adapter._poll_records
+    for n in range(202, 402):
+        await adapter._remember_poll(str(n), record(settled=False), f"R{n}")
+    with caplog.at_level(logging.WARNING):
+        await adapter._remember_poll("402", record(settled=False), "R402")
+    await adapter.stop()
+    assert "1" not in adapter._poll_records
+    assert len(adapter._poll_records) == 200
+    assert "so it forgets poll 1, the oldest" in caplog.text
+
+
 async def test_a_vote_while_no_queue_was_open_is_replayed_once(
     zulip: FakeZulip,
 ) -> None:

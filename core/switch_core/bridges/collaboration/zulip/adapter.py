@@ -1785,7 +1785,23 @@ class ZulipAdapter(PlatformAdapter):
     ) -> None:
         self._poll_records[poll_id] = record
         while len(self._poll_records) > _POLLS_KEPT:
-            self._poll_records.pop(next(iter(self._poll_records)))
+            oldest = next(
+                (
+                    kept
+                    for kept, poll in self._poll_records.items()
+                    if poll.get("settled")
+                ),
+                next(iter(self._poll_records)),
+            )
+            if not self._poll_records[oldest].get("settled"):
+                logger.warning(
+                    "Switch keeps at most %d open Zulip polls, so it forgets poll "
+                    "%s, the oldest: votes on it no longer answer its card, though "
+                    "typing the answer still does",
+                    _POLLS_KEPT,
+                    oldest,
+                )
+            del self._poll_records[oldest]
         if not await self._save_state():
             logger.warning(
                 "Zulip poll %s for request %s could not be saved (this process "
