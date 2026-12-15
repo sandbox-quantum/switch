@@ -17,6 +17,7 @@ from switch_core.bridges.collaboration.adapter import (
     RequestCard,
     RichContentFailed,
     RichContentThrottled,
+    TurnActivity,
 )
 from switch_core.bridges.collaboration.models import (
     BridgeCredentialError,
@@ -39,7 +40,7 @@ from switch_core.bridges.collaboration.zulip.client import zulip_error_in
 from switch_core.bridges.collaboration.zulip.setup import CLIENT_CAPABILITIES, WRONG_KEY
 from switch_core.outbound import GuardedAsyncClient, OutboundPolicy, OutboundURLRefused
 
-from .session_fixtures import open_request
+from .session_fixtures import _item, _turn, open_request
 from .zulip_fakes import (
     API_KEY,
     BOT_EMAIL,
@@ -499,6 +500,48 @@ async def test_a_long_post_is_split_at_a_line_and_answers_with_its_first_part(
     contents = [p["content"] for p in zulip.posted()]
     assert len(contents) == 2 and contents[0].startswith("**deployer:**")
     assert ref is not None and zulip.messages[int(ref)]["content"] == contents[0]
+
+
+async def test_a_turn_is_drawn_as_its_status_not_the_agents_words(
+    zulip: FakeZulip,
+) -> None:
+    ops = zulip.add_stream("ops")
+    adapter, _ = await _quiet(zulip)
+    items = [
+        _item(kind="assistant-message", title="", text="Here is my long answer."),
+        _item(
+            itemId="tool-1",
+            kind="tool-activity",
+            status="in-progress",
+            title="Reading the logs",
+        ),
+    ]
+    try:
+        await adapter.post_rich(
+            str(ops), "deployer", TurnActivity(items, _turn("running"))
+        )
+    finally:
+        await adapter.stop()
+    content = zulip.posted()[-1]["content"]
+    assert content.startswith("**deployer:**")
+    assert "Reading the logs" in content
+    assert "Here is my long answer." not in content
+
+
+async def test_an_edit_to_what_a_message_already_says_is_skipped(
+    zulip: FakeZulip,
+) -> None:
+    ops = zulip.add_stream("ops")
+    adapter, _ = await _quiet(zulip)
+    try:
+        ref = await adapter.send_message(str(ops), "deployer", "first")
+        assert ref is not None
+        for text in ("second", "second", "third", "third"):
+            await adapter.update_message(str(ops), ref, text)
+    finally:
+        await adapter.stop()
+    edits = [form(r)["content"] for r in zulip.sent("PATCH", f"/api/v1/messages/{ref}")]
+    assert edits == ["second", "third"]
 
 
 async def test_a_code_block_split_across_parts_is_closed_and_reopened(

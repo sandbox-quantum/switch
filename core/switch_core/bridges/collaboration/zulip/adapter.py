@@ -59,6 +59,7 @@ from switch_core.bridges.collaboration.adapter import (
     RichContent,
     RichContentFailed,
     RichContentThrottled,
+    TurnActivity,
 )
 from switch_core.bridges.collaboration.chunking import split_markdown
 from switch_core.bridges.collaboration.models import (
@@ -91,6 +92,7 @@ from switch_core.bridges.collaboration.session.renderers import (
 from switch_core.bridges.collaboration.session.renderers.neutral import (
     render_request,
     request_record,
+    turn_status,
 )
 from switch_core.bridges.collaboration.zulip import client as zulip_client
 from switch_core.bridges.collaboration.zulip import polls, setup
@@ -430,6 +432,7 @@ class ZulipAdapter(PlatformAdapter):
         self._streams: dict[int, tuple[_Stream, float]] = {}
         self._topic_roots: _Recent[tuple[int, str], int] = _Recent(_REMEMBERED)
         self._places: _Recent[int, tuple[int, str]] = _Recent(_REMEMBERED)
+        self._last_edits: _Recent[str, int] = _Recent(_REMEMBERED)
         self._general_roots: _Recent[int, int] = _Recent(_REMEMBERED)
         self._channels_of: _Recent[int, str] = _Recent(_REMEMBERED)
         self._pointed_at: dict[str, float] = {}
@@ -2629,7 +2632,11 @@ class ZulipAdapter(PlatformAdapter):
         return f"**{agent.body_label}:**{separator}{body}"
 
     async def _edit(self, message_ref: str, content: str) -> None:
-        """Rewrite a message, cut visibly where it outgrows one message."""
+        """Rewrite a message, cut visibly where it outgrows one message. An
+        edit to what this process last wrote there is skipped: Zulip keeps
+        every edit in the message's history, changed or not."""
+        if self._last_edits.get(message_ref) == hash(content):
+            return
         if len(content) > self._message_limit:
             logger.warning(
                 "An edit to Zulip message %s is %d characters, over the %d one "
@@ -2643,6 +2650,7 @@ class ZulipAdapter(PlatformAdapter):
             f"/api/v1/messages/{message_ref}",
             data={"content": ztext.fit_edit(content, self._message_limit)},
         )
+        self._last_edits.put(message_ref, hash(content))
 
     async def delete_message(self, channel_id: str, message_ref: str) -> None:
         await self._call("DELETE", f"/api/v1/messages/{message_ref}")
@@ -2677,12 +2685,31 @@ class ZulipAdapter(PlatformAdapter):
         return self._message_limit - _LABEL_ROOM
 
     def rich_fallback_text(self, content: RichContent) -> str:
-        """The base's text, with whoever answered a card named as Zulip names
+        """A turn as its compact status (`turn_status`), not the transcript:
+        the agent's reply reaches the topic as a message of its own. A card
+        as the base draws it, with whoever answered it named as Zulip names
         them (`responder_label`)."""
-        if (
-            not isinstance(content, RequestCard)
-            or content.responder_external_id is None
-        ):
+        if isinstance(content, TurnActivity):
+            tail = f"\n{self.unnotified_notice()}" if content.notify_unreachable else ""
+            return (
+                turn_status(
+                    content.items,
+                    content.turn,
+                    escape=self._rich_escape,
+                    limit=max(1, self.rich_fallback_limit() - len(tail)),
+                    markup=self.rich_markup(),
+                    elapsed_seconds=content.elapsed_seconds,
+                    mention=(
+                        self._mention_label(content.notify_external_id)
+                        if content.notify_external_id
+                        else None
+                    ),
+                    error_summary=content.error_summary,
+                    tool_detail=True,
+                )
+                + tail
+            )
+        if content.responder_external_id is None:
             return super().rich_fallback_text(content)
         return render_request(
             content.request,
