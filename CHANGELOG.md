@@ -64,7 +64,10 @@ version of their own to them without also giving them a release of their own.
   private notices go there. Progress shows by editing Switch's message where
   the organization lets messages be edited any time, and as reactions
   otherwise, switching by itself when the setting changes. A question that
-  offers one choice is also a poll whose votes answer it. Offered by the new
+  offers one choice is also a poll whose votes answer it, and an agent's card
+  is drawn as Markdown with its buttons as a poll, a vote pressing that
+  button. A room-wide message pages the channel with `@all`, and says so
+  where Zulip won't let the bot page a channel that size. Offered by the new
   `zulip_messaging` flag as well as `additional_messaging_platforms`.
 - **A connection on a platform the server no longer offers is listed with
   that as its attention**, so it can be seen and deleted, instead of the
