@@ -151,7 +151,11 @@ from switch_core.db.stores.room_store import (
 from switch_core.db.stores.user_store import UserStore
 from switch_core.db.tenant_lookup import tenant_of_room
 from switch_core.delivery.addressing import AddressingResolver
-from switch_core.delivery.send_limits import MessageRefused, SendRateLimited
+from switch_core.delivery.send_limits import (
+    STOP_COMMANDS,
+    MessageRefused,
+    SendRateLimited,
+)
 from switch_core.events import typed_command
 from switch_core.invite_offers import (
     INVITE_OFFERS_KEY,
@@ -507,11 +511,23 @@ LOBBY_NOTICE_EVERY_SECONDS = 600.0
 _LOBBY_NOTICE_SENDERS_MAX = 4096
 
 # How many commands one person may type in the app's direct chat in a minute.
-# The rest are neither run nor answered until a minute has passed with fewer:
-# every answer is a call against the bot's budget at its platform, which one
-# person typing on would otherwise spend for every room the bridge serves.
+# The rest are not run, and only the first of them is answered, until a minute
+# has passed with fewer: every answer is a call against the bot's budget at
+# its platform, which one person typing on would otherwise spend for every
+# room the bridge serves. A command that stops an agent in the person's own
+# buddy room is never held back (`_stops_an_agent_in_own_buddy_room`).
 LOBBY_COMMANDS_PER_MINUTE = 6
 _LOBBY_COMMAND_WINDOW_SECONDS = 60.0
+
+
+@dataclass
+class _LobbyCommands:
+    """The commands one person typed in the app's direct chat in the last
+    minute (`_lobby_command_allowed`): when each arrived, run or not, and
+    whether they were told of the limit since one was last run."""
+
+    arrived: deque[float]
+    told: bool
 
 
 # How long a channel the app was just added to waits before saying it has no
@@ -873,7 +889,7 @@ class CollaborationCore:
         self._lobby_notice_sent: dict[str, float] = {}
         # When each command typed in the app's direct chat in the last minute
         # arrived, per sender (`_lobby_command_allowed`).
-        self._lobby_commands: dict[str, deque[float]] = {}
+        self._lobby_commands: dict[str, _LobbyCommands] = {}
         # Channels Switch is itself provisioning right now (outbound room
         # creation / bridge change). The bot auto-joins a channel the instant
         # it is created, which fires an inbound join before the room↔channel
@@ -2656,28 +2672,30 @@ class CollaborationCore:
         self._lobby_notice_sent[sender_id] = now
         return True
 
-    def _lobby_command_allowed(self, cmd: InboundCommand) -> bool:
-        """Whether a command typed in the app's direct chat is run and
-        answered: its sender has typed fewer than `LOBBY_COMMANDS_PER_MINUTE`
-        there in the last minute, counting the ones dropped. The first one
-        dropped in a run is a warning; the rest are debug. In memory, like
-        `_lobby_notice_due`."""
+    async def _lobby_command_allowed(self, cmd: InboundCommand) -> bool:
+        """Whether a command typed in the app's direct chat is run: its
+        sender has typed fewer than `LOBBY_COMMANDS_PER_MINUTE` there in the
+        last minute, counting the ones not run, so someone typing on has to
+        stop for a minute. The first one not run since one was is answered
+        with why, and logged as a warning; the rest are neither answered nor
+        logged above debug. In memory, like `_lobby_notice_due`."""
         now = time.monotonic()
         sent = self._lobby_commands.pop(cmd.sender_id, None)
         if sent is None:
-            sent = deque()
+            sent = _LobbyCommands(arrived=deque(), told=False)
             if len(self._lobby_commands) >= _LOBBY_NOTICE_SENDERS_MAX:
                 self._lobby_commands.pop(next(iter(self._lobby_commands)))
-        while sent and now - sent[0] >= _LOBBY_COMMAND_WINDOW_SECONDS:
-            sent.popleft()
-        sent.append(now)
+        while sent.arrived and now - sent.arrived[0] >= _LOBBY_COMMAND_WINDOW_SECONDS:
+            sent.arrived.popleft()
+        sent.arrived.append(now)
         self._lobby_commands[cmd.sender_id] = sent
-        if len(sent) <= LOBBY_COMMANDS_PER_MINUTE:
+        if len(sent.arrived) <= LOBBY_COMMANDS_PER_MINUTE:
+            sent.told = False
             return True
+        first = not sent.told
+        sent.told = True
         logger.log(
-            logging.WARNING
-            if len(sent) == LOBBY_COMMANDS_PER_MINUTE + 1
-            else logging.DEBUG,
+            logging.WARNING if first else logging.DEBUG,
             "[BRIDGE-IN] %s command %s from %s in direct chat %s dropped: more "
             "than %d a minute",
             _log_platform(self),
@@ -2686,7 +2704,27 @@ class CollaborationCore:
             _log_id(cmd.channel_id),
             LOBBY_COMMANDS_PER_MINUTE,
         )
+        if first:
+            await self._adapter.answer_command(
+                cmd,
+                f"🚫 Your `{cmd.command}` command was not run. Slow down: "
+                f"commands here are limited to {LOBBY_COMMANDS_PER_MINUTE} a "
+                "minute. Wait a minute before the next one; any sent sooner "
+                "are not run or answered either.",
+            )
         return False
+
+    async def _stops_an_agent_in_own_buddy_room(self, cmd: InboundCommand) -> bool:
+        """Whether `cmd`, typed in the app's direct chat, stops an agent
+        (`STOP_COMMANDS`) in the sender's own buddy room (`_owns_room`). No
+        limit on that chat holds one back, as no allowance does in a room
+        (`SendLimits.admit_command`), so stopping an agent always works
+        there. Only once the room is known to be theirs: anyone else typing
+        one on is paced like any other command, and so are their notices."""
+        if cmd.command not in STOP_COMMANDS:
+            return False
+        rooms = self._channel_to_room.get(cmd.channel_id)
+        return rooms is not None and await self._owns_room(cmd.sender_id, rooms[0])
 
     async def _handle_post(self, msg: InboundMessage) -> str | None:
         """`_handle_inbound_message`, once for each post, however often it is
@@ -3617,7 +3655,10 @@ class CollaborationCore:
         # Reported as its sender's, a room made for its channel included.
         await CollaborationCore._attribute_sender(self, cmd.sender_id, from_app=False)
         if cmd.channel_type == "lobby":
-            if not CollaborationCore._lobby_command_allowed(self, cmd):
+            if not (
+                await CollaborationCore._stops_an_agent_in_own_buddy_room(self, cmd)
+                or await CollaborationCore._lobby_command_allowed(self, cmd)
+            ):
                 return
             reached = await self._remember_lobby_sender(cmd.sender_id, cmd.sender_name)
             if reached is not None:
