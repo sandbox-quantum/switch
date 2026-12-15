@@ -1219,6 +1219,52 @@ async def test_links_to_uploads_zulip_attached_none_of_are_not_fetched(
     assert _upload_calls(zulip) == []
 
 
+def _asks_if_attached(request: httpx.Request) -> bool:
+    return '"attachment"' in request.url.params.get("narrow", "")
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        lambda: error("BAD_REQUEST", "Invalid narrow operator: unknown operator"),
+        lambda: httpx.Response(200, text="<html>Welcome</html>"),
+    ],
+    ids=["a refusal", "a page"],
+)
+async def test_a_message_whose_uploads_zulip_would_not_vouch_for_comes_through(
+    zulip: FakeZulip, answer: Callable[[], httpx.Response]
+) -> None:
+    """Without Zulip's word that it attached them, no upload is fetched; the
+    message comes through all the same, saying which files it is missing."""
+    zulip.uploads["2/ab/cd/log.txt"] = (b"log body", "text/plain")
+    adapter, heard = await _listening(zulip, listened_before())
+    zulip.fail("GET", "/api/v1/messages", answer, times=10, when=_asks_if_attached)
+    zulip.dm(PERSON, "the log: [log.txt](/user_uploads/2/ab/cd/log.txt)")
+    await until(lambda: len(heard.messages) == 1)
+    await adapter.stop()
+    message = heard.messages[0]
+    assert message.content == "the log: log.txt"
+    assert message.pending_files == []
+    assert [(f.filename, f.reason) for f in message.attachment_failures] == [
+        ("log.txt", "Switch couldn't ask Zulip whether the sender can open it")
+    ]
+    assert _upload_calls(zulip) == []
+
+
+async def test_a_check_of_uploads_zulip_could_not_answer_is_asked_again(
+    zulip: FakeZulip,
+) -> None:
+    zulip.uploads["2/ab/cd/log.txt"] = (b"log body", "text/plain")
+    adapter, heard = await _listening(zulip, listened_before())
+    zulip.fail("GET", "/api/v1/messages", lambda: html(502), when=_asks_if_attached)
+    zulip.dm(PERSON, "the log: [log.txt](/user_uploads/2/ab/cd/log.txt)")
+    await until(lambda: len(heard.messages) == 1)
+    await adapter.stop()
+    message = heard.messages[0]
+    assert [f.source for f in message.pending_files] == ["2/ab/cd/log.txt"]
+    assert message.attachment_failures == []
+
+
 @pytest.mark.parametrize("declared", [True, False], ids=["declared", "streamed"])
 async def test_an_upload_over_the_size_limit_is_too_large(
     zulip: FakeZulip, declared: bool

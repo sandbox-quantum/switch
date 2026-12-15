@@ -1762,8 +1762,8 @@ class ZulipAdapter(PlatformAdapter):
         """The files a message attaches itself, each once however often it
         links it, for the bridge to download once it admits the message
         (`download_inbound_file`). A link that is not a Zulip upload, or one
-        Zulip didn't attach, is reported rather than dropped, so the room
-        says what it is missing."""
+        Zulip didn't attach or would not say whether it attached, is reported
+        rather than dropped, so the room says what it is missing."""
         pending: list[PendingFile] = []
         failures: list[AttachmentFailure] = []
         seen: set[str] = set()
@@ -1787,17 +1787,31 @@ class ZulipAdapter(PlatformAdapter):
                     source=link.path,
                 )
             )
-        if pending and not await self._attached_any(message_id):
-            failures.extend(
-                AttachmentFailure(
-                    filename=file.filename,
-                    reason="Zulip didn't attach it to the message, which it does "
-                    "only for a file the sender can open",
-                )
-                for file in pending
+        if not pending:
+            return pending, failures
+        try:
+            attached = await self._attached_any(message_id)
+        except ZulipError as exc:
+            if transient(exc) or dead_bot(exc):
+                raise
+            logger.warning(
+                "Zulip would not say whether it attached the uploads message %s "
+                "links, so it is relayed without them: %s",
+                message_id,
+                exc,
             )
-            return [], failures
-        return pending, failures
+            reason = "Switch couldn't ask Zulip whether the sender can open it"
+        else:
+            if attached:
+                return pending, failures
+            reason = (
+                "Zulip didn't attach it to the message, which it does only for "
+                "a file the sender can open"
+            )
+        failures.extend(
+            AttachmentFailure(filename=file.filename, reason=reason) for file in pending
+        )
+        return [], failures
 
     async def _attached_any(self, message_id: int) -> bool:
         """Whether Zulip attached any upload to a message. Zulip attaches only
