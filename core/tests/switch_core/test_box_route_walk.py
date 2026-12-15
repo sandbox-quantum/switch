@@ -328,6 +328,8 @@ PREFIX_AUTH = [
     ("/tenants/", require_workspace_admin),
     # Agent management's box-only routes: the owner's own session.
     ("/management/controllers/", get_current_user),
+    # A cloud device's owner updating it now: their own session.
+    ("/hosted-machines/", get_current_user),
 ]
 
 

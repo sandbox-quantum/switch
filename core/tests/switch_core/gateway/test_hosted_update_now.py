@@ -474,7 +474,9 @@ async def test_update_waits_for_the_canaries_and_never_runs_while_paused_or_stop
     version = await _version(app)
     assert version["target"] == "0.3.0"
     assert (version["update_available"], version["can_update"]) == (False, False)
-    assert version["on_hold"] is bool(set(rollout.get("blocked", ())) - {"waiting_on_canaries"})
+    assert version["on_hold"] is bool(
+        set(rollout.get("blocked", ())) - {"waiting_on_canaries"}
+    )
     refused = await _press(app, "now", True)
     assert refused.status_code == 409
     assert refused.json()["code"] == "not_available"
@@ -940,6 +942,7 @@ async def test_the_claim_report_keeps_the_canaries_and_names(app) -> None:  # ty
                 "blocked": [],
             },
             "rollout_canaries_passed": True,
+            "rollout_canaries_configured": True,
             "image_names": {NEW: "0.3.0"},
         },
     )
@@ -947,9 +950,30 @@ async def test_the_claim_report_keeps_the_canaries_and_names(app) -> None:  # ty
     version = await _version(app)
     assert (version["target"], version["current"], version["update_available"]) == (
         "0.3.0",
-        "b" * 12,
+        None,
         True,
     )
+    # Canaries passed but none configured (a rollout that skips them):
+    # nothing is offered.
+    await app.client.post(
+        "/hosted-provisioner/claim",
+        headers=_bearer(),
+        json={
+            "capabilities": ["update"],
+            "rollout": {
+                "image": NEW_SHORT,
+                "stage": "rest",
+                "boxes": {},
+                "blocked": [],
+            },
+            "rollout_canaries_passed": True,
+            "rollout_canaries_configured": False,
+            "image_names": {NEW: "0.3.0"},
+        },
+    )
+    assert (await _version(app))["update_available"] is False
+    refused = await _press(app, "now", False)
+    assert refused.json()["code"] == "not_available"
     # An operator from before sends neither: nothing is offered.
     await app.client.post(
         "/hosted-provisioner/claim",

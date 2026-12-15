@@ -30,7 +30,14 @@ from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Query, Request, Response
 from fastapi import Path as PathParam
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    SerializerFunctionWrapHandler,
+    model_serializer,
+    model_validator,
+)
 from sqlalchemy import select
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -114,14 +121,22 @@ class ProvisionClaim(BaseModel):
     namespace: str
     # For an `update` action only (`box_update_now`): `forward` to the
     # operator's own rollout target, or `back` to `image_digest`, the box's
-    # previous image, which the operator must still allow. Core never names
-    # the target. Absent on every other kind.
+    # previous image, which the operator must still allow. Absent on every
+    # other kind, so their answer is as it was.
     direction: Literal["forward", "back"] | None = None
     image_digest: str | None = None
     # `forward` only: the version the owner pressed for (`sha256:` and 12 hex
     # characters). The operator moves the box to it only while it is its
     # target, or an image it still allows.
     target_image: str | None = None
+
+    @model_serializer(mode="wrap")
+    def _without_update_fields(self, handler: SerializerFunctionWrapHandler) -> dict:
+        dumped: dict = handler(self)
+        if self.kind != "update":
+            for name in ("direction", "image_digest", "target_image"):
+                dumped.pop(name, None)
+        return dumped
 
 
 # The rollout summary's fixed words: `observability.hosted.ROLLOUT_*`.
