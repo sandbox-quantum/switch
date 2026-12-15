@@ -180,10 +180,12 @@ def test_decided_at_write_allows_async_decision_service_settlement(
     )
 
 
-def test_decided_at_write_allows_attachment_group_sweep(run: Delivery) -> None:
-    """A multi-file post given up on by `_decide_due` is stored at its deadline
-    with `message_key = group_id` (distinct from `payload.message_id`) and may
-    land after a later room row's write-time event."""
+def test_decided_at_write_allows_incomplete_attachment_group_sweep(
+    run: Delivery,
+) -> None:
+    """An incomplete multi-file post given up on by `_decide_due` is stored at
+    its deadline with `message_key = group_id` and the incompleteness notice
+    (`files arrived`) in its body."""
     mutation = (
         "WITH pair AS (SELECT agent_id, room_id, min(room_seq) AS first_room_seq "
         "FROM agent_events WHERE type <> 'command' "
@@ -194,7 +196,9 @@ def test_decided_at_write_allows_attachment_group_sweep(run: Delivery) -> None:
         "INSERT INTO agent_events (tenant_id, agent_id, seq, room_id, room_seq, "
         "message_key, type, payload, notifiable) "
         "SELECT e.tenant_id, e.agent_id, m.last_seq, e.room_id, e.room_seq, "
-        "'grp-sweep-deadline', e.type, e.payload, e.notifiable "
+        "'grp-sweep-deadline', e.type, "
+        "jsonb_set(e.payload, '{payload,body}', '\"[1 of 2 files arrived]\"'::jsonb, true), "
+        "e.notifiable "
         "FROM agent_events e JOIN pair p "
         "ON p.agent_id = e.agent_id AND p.room_id = e.room_id "
         "AND e.room_seq = p.first_room_seq "
@@ -207,10 +211,11 @@ def test_decided_at_write_allows_attachment_group_sweep(run: Delivery) -> None:
     )
 
 
-def test_decided_at_write_allows_post_join_hand_over(run: Delivery) -> None:
-    """`hand_over` stores an event after the agent joins for a room row written
-    before `client_rooms.joined_at`, so its `room_seq` may legitimately follow
-    a newer write-time event."""
+def test_decided_at_write_flags_unmarked_backfill_of_pre_join_row(
+    run: Delivery,
+) -> None:
+    """Back-filling an unmarked own event for a pre-join row after a newer
+    write-time event MUST be flagged by `decided_at_write`."""
     mutation = (
         "WITH pair AS (SELECT agent_id, room_id, min(room_seq) AS first_room_seq "
         "FROM agent_events WHERE type <> 'command' "
@@ -233,9 +238,7 @@ def test_decided_at_write_allows_post_join_hand_over(run: Delivery) -> None:
         "ORDER BY e.seq LIMIT 1"
     )
     found = _found(run, mutation)
-    assert not any(line.startswith("delivery.decided-at-write: ") for line in found), (
-        found
-    )
+    assert any(line.startswith("delivery.decided-at-write: ") for line in found), found
 
 
 def test_a_tag_reads_only_the_agents_and_rooms_named_so(run: Delivery) -> None:

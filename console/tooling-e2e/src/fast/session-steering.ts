@@ -17,9 +17,7 @@ async function statusOf(call: () => Promise<unknown>): Promise<[number, string]>
  * validation, and interactive approval authorization & single-settlement over
  * the live agent and gateway HTTP routes.
  *
- * @property steering.capability-respected
  * @property steering.order-preserved
- * @property steering.work-markers-cleared
  * @property session.item-revision-monotonic
  * @property session.contract-strict-no-provider-leak
  * @property session.approval-authz

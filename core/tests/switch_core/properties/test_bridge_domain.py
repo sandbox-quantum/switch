@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from collections.abc import AsyncIterator
 from datetime import timedelta
@@ -75,70 +76,100 @@ async def _make_bridge(session: AsyncSession) -> str:
 
 
 @pytest.mark.property("bridge.thread-map-bijective")
-async def test_thread_map_preserves_bijection_across_channels_and_retries(
+async def test_thread_map_preserves_bijection_across_bridges_split_posts_and_races(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
-    """Mappings across multiple channels in `BridgeMessageMapStore` preserve a
-    strict bijection between Switch `transport_event_id` and platform
-    `external_post_id`, and duplicate claim retries return False without
-    overwriting existing entries."""
+    """`BridgeMessageMapStore` enforces strict per-bridge bijection even when
+    two bridges share identical external post IDs, when a Switch message is
+    split across `further_post_ids`, and when concurrent workers race to claim
+    the same `transport_event_id`."""
     store = BridgeMessageMapStore()
     async with session_factory() as session:
-        bridge_id = await _make_bridge(session)
+        bridge_a = await _make_bridge(session)
+        bridge_b = await _make_bridge(session)
         await session.commit()
 
-    pairs: list[tuple[str, str, str]] = []
+    # 1. Two bridges sharing the exact same external post IDs must stay isolated.
+    shared_post = f"shared-post-{uuid.uuid4().hex[:6]}"
+    shared_part2 = f"shared-part2-{uuid.uuid4().hex[:6]}"
+    ev_a = f"$ev-a-{uuid.uuid4().hex[:6]}"
+    ev_b = f"$ev-b-{uuid.uuid4().hex[:6]}"
+
     async with session_factory() as session:
-        for chan_idx in range(3):
-            chan = f"chan-{chan_idx}"
-            for msg_idx in range(4):
-                ev_id = f"$c{chan_idx}-m{msg_idx}-{uuid.uuid4().hex[:6]}"
-                post_id = f"p{chan_idx}-{msg_idx}-{uuid.uuid4().hex[:6]}"
-                ok = await store.claim(
-                    session,
-                    bridge_id=bridge_id,
-                    external_channel_id=chan,
-                    transport_event_id=ev_id,
-                    unposted_after=timedelta(minutes=5),
-                )
-                assert ok is True
-                await store.fill(
-                    session,
-                    bridge_id=bridge_id,
-                    transport_event_id=ev_id,
-                    external_post_id=post_id,
-                    further_post_ids=[],
-                )
-                # Retry claim on the same event_id must be rejected.
-                retry = await store.claim(
-                    session,
-                    bridge_id=bridge_id,
-                    external_channel_id=chan,
-                    transport_event_id=ev_id,
-                    unposted_after=timedelta(minutes=5),
-                )
-                assert retry is False
-                pairs.append((ev_id, post_id, chan))
+        assert (
+            await store.claim(
+                session,
+                bridge_id=bridge_a,
+                external_channel_id="chan-1",
+                transport_event_id=ev_a,
+                unposted_after=timedelta(minutes=5),
+            )
+            is True
+        )
+        await store.fill(
+            session,
+            bridge_id=bridge_a,
+            transport_event_id=ev_a,
+            external_post_id=shared_post,
+            further_post_ids=[shared_part2],
+        )
+        assert (
+            await store.claim(
+                session,
+                bridge_id=bridge_b,
+                external_channel_id="chan-1",
+                transport_event_id=ev_b,
+                unposted_after=timedelta(minutes=5),
+            )
+            is True
+        )
+        await store.fill(
+            session,
+            bridge_id=bridge_b,
+            transport_event_id=ev_b,
+            external_post_id=shared_post,
+            further_post_ids=[],
+        )
         await session.commit()
 
     async with session_factory() as session:
-        seen_events: set[str] = set()
-        seen_posts: set[str] = set()
-        for ev_id, post_id, chan in pairs:
-            fwd = await store.get_by_transport_event_id(session, bridge_id, ev_id)
-            rev = await store.get_by_external_post_id(session, bridge_id, post_id)
-            assert fwd is not None and rev is not None
-            assert fwd.external_post_id == post_id
-            assert rev.transport_event_id == ev_id
-            assert fwd.external_channel_id == chan
-            assert rev.external_channel_id == chan
-            seen_events.add(rev.transport_event_id)
-            seen_posts.add(fwd.external_post_id)
-        assert len(seen_events) == len(pairs)
-        assert len(seen_posts) == len(pairs)
+        # Per-bridge isolation on colliding external_post_id.
+        rev_a = await store.get_by_external_post_id(session, bridge_a, shared_post)
+        rev_b = await store.get_by_external_post_id(session, bridge_b, shared_post)
+        assert rev_a is not None and rev_a.transport_event_id == ev_a
+        assert rev_b is not None and rev_b.transport_event_id == ev_b
+
+        # Split-post continuation id (`further_post_ids`) resolves back to ev_a on bridge_a
+        # and does not leak to bridge_b.
+        part2_a = await store.get_by_external_post_id(session, bridge_a, shared_part2)
+        part2_b = await store.get_by_external_post_id(session, bridge_b, shared_part2)
+        assert part2_a is not None and part2_a.transport_event_id == ev_a
+        assert part2_b is None
+
+        fwd_a = await store.get_by_transport_event_id(session, bridge_a, ev_a)
+        fwd_b = await store.get_by_transport_event_id(session, bridge_b, ev_b)
+        assert fwd_a is not None and fwd_a.external_post_id == shared_post
+        assert fwd_b is not None and fwd_b.external_post_id == shared_post
+
+    # 2. Concurrent claims for the same (bridge, transport_event_id): exactly one wins.
+    race_ev = f"$race-{uuid.uuid4().hex[:6]}"
+
+    async def _try_claim() -> bool:
+        async with session_factory() as s:
+            won = await store.claim(
+                s,
+                bridge_id=bridge_a,
+                external_channel_id="chan-race",
+                transport_event_id=race_ev,
+                unposted_after=timedelta(minutes=5),
+            )
+            await s.commit()
+            return won
+
+    winners = await asyncio.gather(_try_claim(), _try_claim(), _try_claim())
+    assert sum(1 for w in winners if w) == 1
 
 
-@pytest.mark.property("bridge.delete-and-edit-propagated")
 async def test_edits_and_deletes_propagate_idempotently_without_resurrection(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
@@ -245,7 +276,6 @@ def _non_fence_content(text: str) -> str:
     )
 
 
-@pytest.mark.property("bridge.platform-format-parity")
 @given(
     paragraphs=st.lists(_PLAIN_WORDS, min_size=1, max_size=6),
     code_lines=st.lists(_PLAIN_WORDS, min_size=1, max_size=4),
@@ -271,7 +301,6 @@ def test_split_markdown_respects_all_five_platform_limits(
     assert _non_fence_content("\n".join(parts)) == _non_fence_content(body)
 
 
-@pytest.mark.property("bridge.platform-format-parity")
 async def test_all_five_platforms_format_roundtrip_and_attachment_limits() -> None:
     """All five adapters (Slack, Mattermost, Discord, Teams, Telegram)
     preserve plain text across outbound/inbound translation, `read_capped`

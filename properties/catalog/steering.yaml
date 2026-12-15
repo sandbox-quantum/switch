@@ -11,7 +11,12 @@ properties:
     spec: steering.qnt::CapabilityRespected
     levels: [model, code, system]
     owner: platform
-    status: checked
+    status: proposed
+    gaps:
+      system: >
+        `session-steering.ts` checks activity-report validation over HTTP
+        without driving a live host advertising `Capability.input == "queue"`
+        vs `"steer"` during an active turn.
   - id: steering.order-preserved
     title: Steered messages preserve arrival order without duplicates
     statement: >
@@ -48,7 +53,15 @@ properties:
     spec: steering.qnt::WorkMarkersCleared
     levels: [model, code, system]
     owner: platform
-    status: checked
+    status: proposed
+    gaps:
+      code: >
+        `test_steering_machine.py` checks `TurnView.ended` on terminal turn
+        outcomes but does not yet drive the bridge reaction/work-marker
+        lifecycle directly.
+      system: >
+        `session-steering.ts` does not assert platform work-marker reactions
+        are added and cleared across every terminal turn outcome.
   - id: session.item-revision-monotonic
     title: Stale or duplicate activity item revisions never regress state
     statement: >

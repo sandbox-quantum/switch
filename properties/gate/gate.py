@@ -231,6 +231,8 @@ class DivergenceMatch(BaseModel):
 
     method: str | None = None
     path_prefix: str | None = None
+    kind: Literal["status", "body", "snapshot"] | None = None
+    field: str | None = None
 
 
 class DivergenceEntry(BaseModel):
@@ -238,8 +240,8 @@ class DivergenceEntry(BaseModel):
 
     id: str = Field(min_length=1)
     area: str = Field(min_length=1)
-    python_behavior: str = Field(min_length=1)
-    rust_behavior: str = Field(min_length=1)
+    target_a_behavior: str = Field(min_length=1)
+    target_b_behavior: str = Field(min_length=1)
     authority: str = Field(min_length=1)
     status: Literal["intentional", "temporary"]
     match: DivergenceMatch | None = None

@@ -80,21 +80,27 @@ properties:
     formality: semi-formal
     levels: [code, system]
     owner: platform
-    status: checked
+    status: proposed
+    gaps:
+      code: >
+        `bridge_machine.py`'s fake `Platform.receive` does not reflect the
+        bridge's own outbound posts back as inbound platform events to exercise
+        `CollaborationCore`'s bot-author echo suppression.
+      system: >
+        `mattermost-roundtrip.ts` checks only the posting agent's own stream
+        rather than confirming a second agent in the same channel receives no
+        inbound echo of the first agent's outbound bridged post.
     notes: >
-      Checked at the code level by `test_bridge_machine.py` (`bridge_machine.py`
-      runs two real `CollaborationCore` processes sharing Postgres and asserts
-      that nothing written to the platform is posted back as inbound). Checked
-      at the system level by `console/tooling-e2e/src/fast/mattermost-roundtrip.ts`,
-      which posts an agent reply to Mattermost and asserts that the reply does
-      not echo back onto the agent's notification stream.
+      Requires reflecting outbound posts back through the inbound bridge path
+      in `bridge_machine.py` and verifying no inbound echo reaches another
+      agent in the bridged channel at the system level.
   - id: bridge.thread-map-bijective
     title: Bridge message mappings preserve identity bijectively
     statement: >
       Messages mapped through `bridge_message_map_store` preserve one-to-one
       mapping between Switch `transport_event_id` and platform
-      `external_post_id` across channels and duplicate claim retries without
-      cross-wiring.
+      `external_post_id` across bridges, channels, split-post continuations,
+      and concurrent claim retries without cross-wiring.
     kind: safety
     formality: semi-formal
     levels: [code]
@@ -102,27 +108,30 @@ properties:
     status: checked
     notes: >
       Checked at the code level by `test_bridge_domain.py` against Postgres
-      `BridgeMessageMapStore`: multi-channel `claim`/`fill` pairs and duplicate
-      `claim` retries preserve bijection in both directions
-      (`get_by_transport_event_id` and `get_by_external_post_id`) with matching
-      `external_channel_id`.
+      `BridgeMessageMapStore`: two bridges sharing identical `external_post_id`
+      values, split-post `further_post_ids` lookups, and concurrent
+      `asyncio.gather` claims preserve bijection in both directions without
+      cross-bridge leakage.
   - id: bridge.delete-and-edit-propagated
     title: Edits and deletes propagate idempotently without resurrection
     statement: >
-      Edits and deletes on mapped messages converge idempotently in storage,
-      and a deleted message and its mapping are never recreated by duplicate
-      deletes.
+      Edits and deletes on mapped messages propagate through `CollaborationCore`
+      and converge idempotently in storage, and a deleted message and its
+      mapping are never recreated by duplicate deletes.
     kind: safety
     formality: semi-formal
     levels: [code]
     owner: platform
-    status: checked
+    status: proposed
+    gaps:
+      code: >
+        `test_bridge_domain.py` currently exercises `MessageStore` and
+        `BridgeMessageMapStore` directly rather than driving edit/delete
+        propagation end to end through `CollaborationCore`.
     notes: >
-      Checked at the code level by `test_bridge_domain.py` directly against
-      Postgres `MessageStore` (`replace_body`, `delete_posts`) and
-      `BridgeMessageMapStore`: repeated edits keep the original `seq` and
-      converge to the latest body/timestamp, and deleting removes both the
-      message row and mapping idempotently without resurrection.
+      Storage-level idempotency is tested in `test_bridge_domain.py`; full
+      `CollaborationCore` inbound/outbound edit and delete propagation remains
+      to be wired into the bridge state machine.
   - id: bridge.platform-format-parity
     title: Formatting, splitting, and attachment limits hold across all five platforms
     statement: >
@@ -134,12 +143,15 @@ properties:
     formality: semi-formal
     levels: [code]
     owner: platform
-    status: checked
+    status: proposed
+    gaps:
+      code: >
+        `test_bridge_domain.py` checks `split_markdown`, `read_capped`,
+        `files_per_message`, and plain-text roundtrips across the five
+        adapters, but does not yet generate platform-specific markup (mentions,
+        links, code blocks, threads) across all five adapters.
     notes: >
-      Checked at the code level by `test_bridge_domain.py`: Hypothesis checks
-      that `split_markdown` fits every platform's length limit, balances fenced
-      code blocks, and preserves all non-whitespace content in order; all five
-      adapters (Slack, Mattermost, Discord, Teams, Telegram) preserve text
-      across `translate_outbound`/`translate_inbound`; `read_capped` enforces
-      attachment byte limits (`FileTooLarge`); and `CollaborationCore._with_downloads`
-      refuses files beyond `files_per_message`.
+      Slack-specific markup roundtrip is already checked by
+      `bridge.slack-markup-roundtrip`; extending generative markup tests to
+      Mattermost, Discord, Teams, and Telegram will promote this property to
+      `checked`.

@@ -1,11 +1,11 @@
-# Known divergences between the Python and Rust Switch implementations.
+# Known divergences between two Switch server implementations.
 #
 # Every entry is validated by `properties/gate/gate.py`:
 #   - `id`: unique identifier (e.g. `div.api-strict-422`)
 #   - `area`: subsystem name (e.g. `api`, `delivery`, `bridge`, `auth`)
-#   - `python_behavior`: what Python does
-#   - `rust_behavior`: what Rust does
+#   - `target_a_behavior`: what target A does
+#   - `target_b_behavior`: what target B does
 #   - `authority`: an existing catalog property ID or an existing contract path
 #   - `status`: `intentional` (deliberate spec improvement) or `temporary` (tracked bring-up gap)
-#   - `match` (optional): `{method, path_prefix}` used by `properties/diff/oracle.py`
+#   - `match` (optional): `{method, path_prefix, kind, field}` used by `properties/diff/oracle.py`
 divergences: []

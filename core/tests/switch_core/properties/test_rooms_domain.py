@@ -12,17 +12,29 @@ from __future__ import annotations
 import asyncio
 import uuid
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 import yaml
 from hypothesis import given
 from hypothesis import strategies as st
-from sqlalchemy import func, select, update
+from sqlalchemy import func, insert, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.authz import Principal
-from switch_core.db.models import AgentEventRow, Message, Room, RoomSchedule, User
+from switch_core.clients.actor import SystemActor
+from switch_core.db.models import (
+    Agent,
+    AgentEventRow,
+    ApiKey,
+    Client,
+    Message,
+    Room,
+    RoomSchedule,
+    User,
+    room_agents,
+)
 from switch_core.db.stores.room_schedule_store import RoomScheduleStore
 from switch_core.room_policy import (
     RoomCaller,
@@ -35,7 +47,7 @@ from switch_core.room_read_only import (
     read_only_state,
     require_postable,
 )
-from switch_core.room_schedules import next_cron_run
+from switch_core.room_schedules import RoomScheduler, ScheduleLimits, next_cron_run
 from switch_core.rooms_yaml import ParamSpec, RoomSpec, interpolate, resolve_params
 from tests.switch_core.delivery.test_conversation_journeys import ON, Journey
 from tests.switch_core.delivery.world import World, make_world
@@ -105,24 +117,60 @@ def test_rooms_yaml_parse_and_resolve_is_idempotent(
 
 
 @pytest.mark.property("rooms.schedule-fires-once")
-async def test_competing_schedule_claims_fire_at_most_once_per_slot(
+async def test_two_room_schedulers_fire_due_slot_at_most_once(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
-    """When multiple replicas race to claim the same due `RoomSchedule` slot,
-    exactly one claim wins and advances `next_run_at` via `cronsim`."""
+    """When two `RoomScheduler` replicas run `fire_due(NOW)` concurrently
+    against the same Postgres database, the due slot is claimed and posted
+    exactly once (catching any bug where a replica posts after losing claim)."""
     store = RoomScheduleStore()
     slug = uuid.uuid4().hex[:8]
     async with session_factory() as session:
-        room = Room(transport_room_id=f"!{slug}:test", name=f"s-{slug}", description="")
-        user = User(name=slug, email=f"{slug}@test", role="user", password_hash="x")
-        session.add_all([room, user])
+        user = User(name=slug, email=f"{slug}@test", role="admin", password_hash="x")
+        room = Room(
+            transport_room_id=f"!{slug}:test",
+            name=f"s-{slug}",
+            description="",
+            owner_id=None,
+        )
+        client = Client(
+            transport_user_id=f"@sched-agent-{slug}:test",
+            display_name="Sched Agent",
+            type="agent",
+        )
+        session.add_all([user, room, client])
         await session.flush()
+        room.owner_id = user.id
+        key = ApiKey(
+            user_id=user.id,
+            key_hash=uuid.uuid4().hex,
+            encrypted_key="",
+            label=f"sched-{slug}",
+            type="agent",
+        )
+        session.add(key)
+        await session.flush()
+        agent = Agent(
+            name=f"sched-agent-{slug}",
+            description="sched",
+            agent_type="session_addressable",
+            connector_type="mcp",
+            integration_profile={},
+            client_id=client.id,
+            api_key_id=key.id,
+            owner_id=user.id,
+        )
+        session.add(agent)
+        await session.flush()
+        await session.execute(
+            insert(room_agents).values(room_id=room.id, agent_id=agent.id)
+        )
         schedule = await store.create(
             session,
             RoomSchedule(
                 room_id=room.id,
                 author_id=user.id,
-                agent_ids=["agent-1"],
+                agent_ids=[agent.id],
                 text="Hourly digest",
                 cron="0 9 * * *",
                 timezone="UTC",
@@ -133,23 +181,33 @@ async def test_competing_schedule_claims_fire_at_most_once_per_slot(
         await session.commit()
         schedule_id = schedule.id
 
+    posted: list[tuple[str, str]] = []
+    admin_actor = MagicMock(spec=SystemActor)
+    admin_actor.send_platform_message = AsyncMock(
+        side_effect=lambda room_id, body, **_kw: posted.append((room_id, body))
+    )
+    lifecycle = MagicMock()
+    lifecycle.get_by_type.return_value = [admin_actor]
+
+    limits = ScheduleLimits(
+        per_room=20,
+        per_workspace=200,
+        max_agents=20,
+        min_interval=timedelta(minutes=1),
+        posts_burst=10,
+        posts_per_minute=60.0,
+        runs_per_workspace_per_pass=50,
+    )
+    sched_a = RoomScheduler(session_factory, lifecycle, limits, clock=lambda: 0.0)
+    sched_b = RoomScheduler(session_factory, lifecycle, limits, clock=lambda: 0.0)
+
+    await asyncio.gather(sched_a.fire_due(NOW), sched_b.fire_due(NOW))
+    # Running a third pass at the same NOW must also post nothing.
+    await sched_a.fire_due(NOW)
+
+    assert len(posted) == 1, posted
+
     following = next_cron_run("0 9 * * *", "UTC", NOW)
-    assert following > NOW
-
-    async def _try_claim() -> bool:
-        async with session_factory() as s:
-            won = await store.claim(
-                s, schedule_id, due_at=NOW, next_run_at=following, fired_at=NOW
-            )
-            await s.commit()
-            return won
-
-    results = await asyncio.gather(_try_claim(), _try_claim(), _try_claim())
-    assert sum(1 for r in results if r) == 1
-
-    # Re-claiming the same due_at slot after advancement always loses.
-    assert await _try_claim() is False
-
     async with session_factory() as session:
         row = await session.scalar(
             select(RoomSchedule).where(RoomSchedule.id == schedule_id)

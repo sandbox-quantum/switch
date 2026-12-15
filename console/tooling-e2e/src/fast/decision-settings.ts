@@ -16,8 +16,6 @@ import type { FastScenario } from "./scenario.ts";
  *
  * It changes the workspace's setting while it runs, so it stays off shared
  * environments.
- *
- * @property decision.unavailable-fails-visibly
  */
 export const decisionSettings: FastScenario = {
   header: {

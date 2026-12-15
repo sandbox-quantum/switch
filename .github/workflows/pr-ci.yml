@@ -120,6 +120,10 @@ jobs:
               # A core test holds switch-core's OTLP log encoding equal to the
               # decision service's copy through this fixture.
               - 'decision/tests/fixtures/**'
+              # Backend property tests verify contracts, diff oracle, and trace replay.
+              - 'properties/contracts/**'
+              - 'properties/diff/**'
+              - 'properties/specs/replay/**'
             # The decision service: its own package, tested on its own.
             decision:
               - *shared
@@ -592,7 +596,7 @@ jobs:
     # their code does: the Quint models and the history checker, and the
     # Hypothesis tests in the backend tests.
     needs: changes
-    if: ${{ needs.changes.outputs.properties_specs == 'true' || github.event_name == 'push' || github.event_name == 'workflow_dispatch' }}
+    if: ${{ needs.changes.outputs.properties == 'true' || github.event_name == 'push' || github.event_name == 'workflow_dispatch' }}
     runs-on: ubuntu-latest
     steps:
       - name: Checkout

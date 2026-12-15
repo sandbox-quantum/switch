@@ -14,10 +14,9 @@ bridged channel.
 This is the delivery, without the storage: a local fan-out to the transports
 watching that room, plus cross-replica fan-out over Postgres `LISTEN/NOTIFY`
 (`SignalBus`, kind `ephemeral.event`) so presence announcements cross replica
-boundaries (including mixed Python + Rust replicas) without writing to
-`messages`. Remote signals for each room are drained sequentially through a
-per-room queue so updates (e.g. `busy` then `idle`) are never applied out of
-order.
+boundaries without writing to `messages`. Remote signals for each room are
+drained sequentially through a per-room queue so updates (e.g. `busy` then
+`idle`) are never applied out of order.
 """
 
 from __future__ import annotations

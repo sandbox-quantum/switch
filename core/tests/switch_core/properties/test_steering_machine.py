@@ -37,6 +37,7 @@ from switch_core.db.stores.session_activity_store import TURN_ITEM_ID
 from switch_core.session_activity.bridge_turns import turn_view
 from switch_core.session_activity.maintenance import end_orphaned_turns_once
 from switch_core.session_activity.service import (
+    ORPHANED_SESSION_QUIET,
     ORPHANED_TURN_QUIET,
     ORPHANED_TURN_TEXT,
     AgentSessionActivityService,
@@ -134,8 +135,6 @@ async def _seed_agent_and_room(
 
 @pytest.mark.property("steering.capability-respected")
 @pytest.mark.property("steering.order-preserved")
-@pytest.mark.property("steering.turn-end-race-no-loss")
-@pytest.mark.property("steering.work-markers-cleared")
 @given(
     steered_ids=st.lists(
         st.text(
@@ -150,7 +149,7 @@ async def _seed_agent_and_room(
     terminal=st.sampled_from(["completed", "interrupted", "error"]),
     bad_kind=st.sampled_from(["turn", "assistant-message", "tool-activity", "notice"]),
 )
-def test_steered_order_capability_and_work_markers(
+def test_steered_order_and_delivery_validation(
     postgres_schema: str,
     steered_ids: list[str],
     terminal: str,
@@ -210,7 +209,13 @@ def test_steered_order_capability_and_work_markers(
                 )
 
                 for idx, mid in enumerate(steered_ids, start=1):
-                    item_id = f"msg-{idx:02d}"
+                    # Reverse-lexicographic item_ids and decreasing occurred_at
+                    # timestamps ensure arrival order (created_at) is actually
+                    # what drives turn_view().steered_messages, not item_id sort
+                    # or client-supplied occurred_at.
+                    rev_rank = len(steered_ids) - idx + 1
+                    item_id = f"z-{rev_rank:02d}-{mid}"
+                    client_ts = now - timedelta(seconds=idx)
                     # Report steered item, then replay duplicate revision: must not duplicate.
                     assert await service.report_item(
                         agent_id,
@@ -226,7 +231,7 @@ def test_steered_order_capability_and_work_markers(
                         room_id=room_id,
                         thread_id=None,
                         message_id=mid,
-                        occurred_at=now + timedelta(milliseconds=idx),
+                        occurred_at=client_ts,
                         usage=[],
                         delivery="steered",
                     )
@@ -244,7 +249,7 @@ def test_steered_order_capability_and_work_markers(
                         room_id=room_id,
                         thread_id=None,
                         message_id=mid,
-                        occurred_at=now + timedelta(milliseconds=idx),
+                        occurred_at=client_ts,
                         usage=[],
                         delivery="steered",
                     )
@@ -394,14 +399,22 @@ async def _run_revision_and_terminal(
 
 @pytest.mark.property("session.orphaned-turn-reaped-only-offline")
 @given(
-    placed_live=st.booleans(),
+    placement_state=st.sampled_from(
+        [
+            "none",
+            "placed_live",
+            "placed_closed",
+            "placed_stale_proc",
+            "connected_unplaced",
+        ]
+    ),
     fresh_heartbeat=st.booleans(),
     open_approval=st.booleans(),
-    quiet_minutes=st.sampled_from([0, 5, 11, 35]),
+    quiet_minutes=st.sampled_from([0, 9, 11, 29, 31]),
 )
 def test_orphaned_turn_reaped_only_when_offline_and_quiet(
     postgres_schema: str,
-    placed_live: bool,
+    placement_state: str,
     fresh_heartbeat: bool,
     open_approval: bool,
     quiet_minutes: int,
@@ -453,13 +466,19 @@ def test_orphaned_turn_reaped_only_when_offline_and_quiet(
                     )
 
                 async with factory() as db, db.begin():
-                    if placed_live:
+                    if placement_state != "none":
                         proc_id = f"proc-{uuid.uuid4().hex[:6]}"
                         conn_id = f"conn-{uuid.uuid4().hex[:6]}"
+                        beat_at = (
+                            now - timedelta(hours=1)
+                            if placement_state == "placed_stale_proc"
+                            else now
+                        )
+                        closed_at = now if placement_state == "placed_closed" else None
                         db.add(
                             SwitchCoreProcess(
                                 id=proc_id,
-                                beat_at=now,
+                                beat_at=beat_at,
                                 stopped_at=None,
                             )
                         )
@@ -475,19 +494,20 @@ def test_orphaned_turn_reaped_only_when_offline_and_quiet(
                                 delivery_filter="addressed",
                                 spawn_capable=False,
                                 transport="sse",
-                                closed_at=None,
+                                closed_at=closed_at,
                             )
                         )
                         await db.flush()
-                        db.add(
-                            AgentSessionPlacement(
-                                tenant_id=current_tenant_id(),
-                                agent_id=agent_id,
-                                session_id=session_id,
-                                room_id=room_id,
-                                connection_id=conn_id,
+                        if placement_state != "connected_unplaced":
+                            db.add(
+                                AgentSessionPlacement(
+                                    tenant_id=current_tenant_id(),
+                                    agent_id=agent_id,
+                                    session_id=session_id,
+                                    room_id=room_id,
+                                    connection_id=conn_id,
+                                )
                             )
-                        )
                     if fresh_heartbeat:
                         db.add(
                             AgentSession(
@@ -517,11 +537,17 @@ def test_orphaned_turn_reaped_only_when_offline_and_quiet(
 
                 rows = await service.turn_items(agent_id, session_id, turn_id)
                 turn_row = next(r for r in rows if r.item_id == TURN_ITEM_ID)
+                placed_live = placement_state == "placed_live"
+                still_connected = placement_state == "connected_unplaced"
+                quiet_delta = timedelta(minutes=quiet_minutes)
+                threshold = (
+                    ORPHANED_SESSION_QUIET if still_connected else ORPHANED_TURN_QUIET
+                )
                 should_reap = (
                     not placed_live
                     and not fresh_heartbeat
                     and not open_approval
-                    and timedelta(minutes=quiet_minutes) >= ORPHANED_TURN_QUIET
+                    and quiet_delta >= threshold
                 )
                 if should_reap:
                     assert turn_row.status == "interrupted"
@@ -603,24 +629,33 @@ def test_approval_authz_and_single_settlement(
                 answer = ApprovalResult(kind="approval", option_id=option_id)
 
                 if authorized and valid_option and not expired:
-                    settled = await service.answer_approval(
-                        agent_id,
-                        session_id,
-                        req_id,
-                        answer=answer,
-                        answerer=SwitchUser(user_id=actor_id),
-                    )
-                    assert settled.state == "answered"
-                    # A second, different answer must be rejected (single settlement).
+                    # Race two concurrent answers on separate DB sessions:
+                    # exactly one must settle the request and the other must fail.
                     other_opt = "no" if option_id == "yes" else "yes"
-                    with pytest.raises(SessionError):
-                        await service.answer_approval(
+                    r1, r2 = await asyncio.gather(
+                        service.answer_approval(
+                            agent_id,
+                            session_id,
+                            req_id,
+                            answer=answer,
+                            answerer=SwitchUser(user_id=actor_id),
+                        ),
+                        service.answer_approval(
                             agent_id,
                             session_id,
                             req_id,
                             answer=ApprovalResult(kind="approval", option_id=other_opt),
                             answerer=SwitchUser(user_id=owner_id),
-                        )
+                        ),
+                        return_exceptions=True,
+                    )
+                    outcomes = [r1, r2]
+                    winners = [o for o in outcomes if not isinstance(o, BaseException)]
+                    losers = [o for o in outcomes if isinstance(o, BaseException)]
+                    assert len(winners) == 1
+                    assert winners[0].state == "answered"
+                    assert len(losers) == 1
+                    assert isinstance(losers[0], SessionError)
                 else:
                     with pytest.raises(SessionError):
                         await service.answer_approval(

@@ -92,11 +92,36 @@ def test_key_rotation_decrypts_all_active_keys_and_rejects_retired_loudly(
         ring_retired.decrypt(ciphertexts_by_key[old_primary_id])
 
 
+# Independent expected-outcome tables for the workspace x organization x operator
+# RBAC matrix: (tenant_role, org_role, is_operator) -> (administers, effective_role)
+_RBAC_ROLE_TABLE: dict[tuple[str | None, str | None, bool], tuple[bool, str | None]] = {
+    ("admin", "org_admin", True): (True, "admin"),
+    ("admin", "org_admin", False): (True, "admin"),
+    ("admin", "member", True): (True, "admin"),
+    ("admin", "member", False): (True, "admin"),
+    ("admin", None, True): (True, "admin"),
+    ("admin", None, False): (True, "admin"),
+    ("member", "org_admin", True): (True, "admin"),
+    ("member", "org_admin", False): (True, "admin"),
+    ("member", "member", True): (True, "member"),
+    ("member", "member", False): (False, "member"),
+    ("member", None, True): (True, "member"),
+    ("member", None, False): (False, "member"),
+    (None, "org_admin", True): (True, "admin"),
+    (None, "org_admin", False): (True, "admin"),
+    (None, "member", True): (True, None),
+    (None, "member", False): (False, None),
+    (None, None, True): (True, None),
+    (None, None, False): (False, None),
+}
+
+
 @pytest.mark.property("auth.rbac-matrix-enforced")
 @given(
     tenant_role=st.sampled_from(["admin", "member", None]),
     org_role=st.sampled_from(["org_admin", "member", None]),
     is_operator=st.booleans(),
+    linked_org_admin=st.booleans(),
     is_default_workspace=st.booleans(),
     is_last_open=st.booleans(),
     target_is_org_admin=st.booleans(),
@@ -105,31 +130,31 @@ def test_rbac_matrix_enforces_workspace_and_org_permissions(
     tenant_role: str | None,
     org_role: str | None,
     is_operator: bool,
+    linked_org_admin: bool,
     is_default_workspace: bool,
     is_last_open: bool,
     target_is_org_admin: bool,
 ) -> None:
     """Exact positive and negative permission assertions across the full
     workspace (`admin`, `member`, `None`) x organization (`org_admin`,
-    `member`, `None`) x operator matrix."""
-    is_org_admin = org_role == "org_admin"
-    expected_admin = (tenant_role == "admin") or is_org_admin or is_operator
+    `member`, `None`) x operator x `linked_org_admin` matrix against an
+    independent specification table."""
+    expected_admin, expected_effective = _RBAC_ROLE_TABLE[
+        (tenant_role, org_role, is_operator)
+    ]
     is_tenant_admin = administers_tenant(
         is_operator=is_operator,
         tenant_role=tenant_role,
         organization_role=org_role,
     )
     assert is_tenant_admin is expected_admin
-
-    expected_effective = (
-        "admin" if (tenant_role == "admin" or is_org_admin) else tenant_role
-    )
     assert (
         effective_tenant_role(tenant_role=tenant_role, organization_role=org_role)
         == expected_effective
     )
 
-    # Both positive (admin can change non-org-admin member) and negative cases.
+    # An org admin cannot be modified by workspace admins or operators;
+    # non-org-admin members can be modified iff the actor administers the tenant.
     expected_change = expected_admin and not target_is_org_admin
     assert (
         can_change_workspace_member(
@@ -139,16 +164,18 @@ def test_rbac_matrix_enforces_workspace_and_org_permissions(
         is expected_change
     )
 
-    # Both positive (eligible workspace admin / linked org_admin can delete) and negative cases.
+    # Workspace deletion requires being a workspace admin OR a linked org admin
+    # (independent of org_role on an unlinked workspace), and is forbidden on
+    # the default workspace or the last open workspace.
     expected_delete = (
-        ((tenant_role == "admin") or is_org_admin)
+        (tenant_role == "admin" or linked_org_admin)
         and not is_default_workspace
         and not is_last_open
     )
     assert (
         can_delete_workspace(
             tenant_role=tenant_role,
-            linked_org_admin=is_org_admin,
+            linked_org_admin=linked_org_admin,
             is_default=is_default_workspace,
             is_last_open=is_last_open,
         )

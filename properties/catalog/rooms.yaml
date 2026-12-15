@@ -27,12 +27,17 @@ properties:
     formality: semi-formal
     levels: [code, system]
     owner: platform
-    status: checked
+    status: proposed
+    gaps:
+      system: >
+        `room-schedules.ts` runs against a single replica; verifying
+        multi-replica schedule firing at the system level belongs on the
+        two-replica E2E lane.
     notes: >
-      Checked at the code level by `test_rooms_domain.py` against Postgres
-      `RoomScheduleStore.claim`: competing claim attempts on the same due slot
-      succeed at most once and advance `next_run_at` atomically. Checked at the
-      system level by `console/tooling-e2e/src/fast/room-schedules.ts`.
+      Checked at the code level by `test_rooms_domain.py` driving two
+      concurrent `RoomScheduler` instances against Postgres
+      (`fire_due` raced via `asyncio.gather`), asserting that the schedule
+      posts exactly once and advances `next_run_at` atomically.
   - id: rooms.visibility-enforced
     title: Room visibility rules hold uniformly across reads
     statement: >

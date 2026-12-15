@@ -67,14 +67,14 @@ def test_gate_divergences_manifest_and_rust_assertion_scanning(tmp_path: Path) -
         "divergences:\n"
         "  - id: div.dup\n"
         "    area: api\n"
-        "    python_behavior: a\n"
-        "    rust_behavior: b\n"
+        "    target_a_behavior: a\n"
+        "    target_b_behavior: b\n"
         "    authority: properties/contracts/does-not-exist.json\n"
         "    status: temporary\n"
         "  - id: div.dup\n"
         "    area: api\n"
-        "    python_behavior: a\n"
-        "    rust_behavior: b\n"
+        "    target_a_behavior: a\n"
+        "    target_b_behavior: b\n"
         "    authority: bus.room-seq-dense\n"
         "    status: intentional\n",
         encoding="utf-8",
@@ -228,7 +228,7 @@ async def test_differential_oracle_python_vs_python_and_divergences() -> None:
         async def items() -> Any:
             body: dict[str, Any] = {"ok": True}
             if extra_field:
-                body["rust_only"] = True
+                body["target_b_only"] = True
             return JSONResponse(body, status_code=status_override)
 
         return app
@@ -268,27 +268,84 @@ async def test_differential_oracle_python_vs_python_and_divergences() -> None:
         assert len(unlisted.unexpected_diffs) == 1
         assert unlisted.unexpected_diffs[0].kind == "status"
 
-        # 3. Matching DivergenceRule classifies it as intentional.
-        rules = [
+        # 3. Matching DivergenceRule scoped to kind="status" classifies it.
+        status_rule = [
             oracle.DivergenceRule(
                 id="div.items-strict-422",
                 area="api",
                 status="intentional",
                 method="POST",
                 path_prefix="/items",
+                kind="status",
             )
         ]
-        classified = await oracle.run_differential(a, b, workload, divergences=rules)
+        classified = await oracle.run_differential(
+            a, b, workload, divergences=status_rule
+        )
         assert classified.ok is True
         assert len(classified.matched_divergences) == 1
         assert classified.matched_divergences[0].divergence_id == "div.items-strict-422"
 
-    # 4. Snapshot comparison normalizes UUIDs and detects real row differences.
-    snap_a = {"rooms": [{"id": "11111111-1111-4111-8111-111111111111", "name": "ops"}]}
-    snap_b = {"rooms": [{"id": "22222222-2222-4222-8222-222222222222", "name": "ops"}]}
+    # 3b. A status-scoped rule must NOT mask an unrelated body diff, while a
+    # field-scoped body rule matches only when that field is the sole diff.
+    async with (
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=_make_app(extra_field=False)),
+            base_url="http://target-a",
+        ) as a,
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=_make_app(extra_field=True)),
+            base_url="http://target-b",
+        ) as b,
+    ):
+        not_masked = await oracle.run_differential(
+            a, b, workload, divergences=status_rule
+        )
+        assert not_masked.ok is False
+        assert len(not_masked.unexpected_diffs) == 1
+        assert not_masked.unexpected_diffs[0].kind == "body"
+
+        field_rule = [
+            oracle.DivergenceRule(
+                id="div.items-extra-field",
+                area="api",
+                status="temporary",
+                method="POST",
+                path_prefix="/items",
+                kind="body",
+                field="target_b_only",
+            )
+        ]
+        matched_field = await oracle.run_differential(
+            a, b, workload, divergences=field_rule
+        )
+        assert matched_field.ok is True
+        assert len(matched_field.matched_divergences) == 1
+
+    # 4. Snapshot comparison is order-independent, preserves bijective UUID
+    # identity across tables, and detects both row diffs and wrong-object UUIDs.
+    u_a1 = "11111111-1111-4111-8111-111111111111"
+    u_a2 = "33333333-3333-4333-8333-333333333333"
+    u_b1 = "22222222-2222-4222-8222-222222222222"
+    u_b2 = "44444444-4444-4444-8444-444444444444"
+    snap_a = {
+        "rooms": [{"id": u_a1, "name": "ops"}, {"id": u_a2, "name": "eng"}],
+        "messages": [{"room_id": u_a1, "body": "hi"}],
+    }
+    snap_b = {
+        # Reversed row order in rooms, distinct UUIDs, same FK target ("ops").
+        "rooms": [{"id": u_b2, "name": "eng"}, {"id": u_b1, "name": "ops"}],
+        "messages": [{"room_id": u_b1, "body": "hi"}],
+    }
     assert oracle.compare_snapshots(snap_a, snap_b) == []
-    snap_c = {"rooms": [{"id": "22222222-2222-4222-8222-222222222222", "name": "eng"}]}
-    assert len(oracle.compare_snapshots(snap_a, snap_c)) == 1
+
+    # Same rows, but message points to the WRONG room UUID ("eng" instead of "ops").
+    snap_wrong_fk = {
+        "rooms": [{"id": u_b2, "name": "eng"}, {"id": u_b1, "name": "ops"}],
+        "messages": [{"room_id": u_b2, "body": "hi"}],
+    }
+    fk_diffs = oracle.compare_snapshots(snap_a, snap_wrong_fk)
+    assert len(fk_diffs) == 1
 
 
 def test_property_models_runner_shards_cover_all_checks_and_mutants() -> None:

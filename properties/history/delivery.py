@@ -57,7 +57,7 @@ class Event:
     created_at: datetime
     routed_reason: str | None = None
     message_id: str | None = None
-    message_sent_at: datetime | None = None
+    body: str | None = None
 
 
 @dataclass(frozen=True)
@@ -111,10 +111,9 @@ async def load(connection: asyncpg.Connection, tag: str | None) -> History:
                 "e.type, e.created_at, "
                 "e.payload->'payload'->>'routed_reason' AS routed_reason, "
                 "e.payload->'payload'->>'message_id' AS message_id, "
-                "m.sent_at AS message_sent_at "
+                "e.payload->'payload'->>'body' AS body "
                 "FROM agent_events e "
                 "JOIN agents a ON a.id = e.agent_id "
-                "LEFT JOIN messages m ON m.room_id = e.room_id AND m.seq = e.room_seq "
                 "WHERE $1::text IS NULL OR starts_with(a.name, $1) "
                 "ORDER BY e.agent_id, e.seq",
                 tag,
@@ -263,14 +262,14 @@ def decided_at_write(history: History) -> list[str]:
     advances, every `room_seq` is a live positive row, and no event predates
     the agent's current membership in the room.
 
-    Three non-command paths legitimately store an own event *after* the room
-    row's transaction, so they are excluded from the `room_seq` monotonicity
-    check (while still checked for `room_seq > 0` and `created_at >= joined`):
+    Two non-command paths legitimately store an own event *after* the room
+    row's transaction, so only those two are excluded from the `room_seq`
+    monotonicity check (while still checked for `room_seq > 0` and
+    `created_at >= joined`):
     - decision-service settlements (`routed_reason` is set),
-    - multi-file posts given up on by the attachment-group sweep (`message_key`
-      is the attachment group id, distinct from the anchored `message_id`),
-    - post-join `hand_over` of a message written before the agent joined
-      (`message_sent_at < joined`)."""
+    - incomplete multi-file posts given up on at the attachment-group sweep
+      deadline (`message_key != message_id` and the sweep's `"files arrived"`
+      incompleteness notice is in the body)."""
     found = []
     by_agent_room: dict[tuple[str, str], list[Event]] = defaultdict(list)
     for event in history.events:
@@ -291,20 +290,13 @@ def decided_at_write(history: History) -> list[str]:
                     f"agent {agent}: event {event.seq} in room {room} was "
                     f"stored before the agent joined"
                 )
-            is_deferred = (
-                event.routed_reason is not None
-                or (
-                    event.message_key is not None
-                    and event.message_id is not None
-                    and event.message_key != event.message_id
-                )
-                or (
-                    joined is not None
-                    and event.message_sent_at is not None
-                    and event.message_sent_at < joined
-                )
+            is_incomplete_group_sweep = (
+                event.message_key is not None
+                and event.message_id is not None
+                and event.message_key != event.message_id
+                and "files arrived" in (event.body or "")
             )
-            if is_deferred:
+            if event.routed_reason is not None or is_incomplete_group_sweep:
                 continue
             if previous is not None and event.room_seq < previous.room_seq:
                 found.append(

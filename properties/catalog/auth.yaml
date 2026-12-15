@@ -9,16 +9,18 @@ properties:
     formality: semi-formal
     levels: [code, system]
     owner: platform
-    status: checked
+    status: proposed
+    gaps:
+      system: >
+        `organization-members.ts` covers `org_admin` grant/revoke on one
+        endpoint rather than the full workspace x organization x operator
+        role matrix over live HTTP routes.
     notes: >
-      Checked at the code level by `test_auth_crypto_domain.py` using
-      Hypothesis over the full matrix of workspace roles, organization roles,
-      and operator flags (`administers_tenant`, `effective_tenant_role`,
-      `can_change_workspace_member`, `can_delete_workspace`), asserting exact
-      expected booleans for both positive and negative cases. Checked at the
-      system level by `console/tooling-e2e/src/fast/organization-members.ts`
-      (granting and revoking `org_admin` immediately grants and revokes
-      organization member-list access).
+      Checked at the code level by `test_auth_crypto_domain.py` against an
+      explicit independent expected-outcome table over the full matrix of
+      workspace roles, organization roles, operator flags, and
+      `linked_org_admin` (`administers_tenant`, `effective_tenant_role`,
+      `can_change_workspace_member`, `can_delete_workspace`).
   - id: auth.workos-sync-idempotent
     title: WorkOS directory sync converges idempotently and revokes removed members
     statement: >

@@ -15,8 +15,6 @@ import { WRITABLE, type FastScenario } from './scenario.ts';
  *
  * If this passes and a provider-lane scenario fails, the fault is in the agent
  * session, not in Switch, the bridge, or the harness.
- *
- * @property bridge.no-echo-loop
  */
 export const mattermostRoundtrip: FastScenario = {
   header: {

@@ -27,11 +27,15 @@ properties:
     formality: semi-formal
     levels: [code, system]
     owner: platform
-    status: checked
+    status: proposed
+    gaps:
+      system: >
+        `decision-settings.ts` checks settings and `auto-route` rejection when
+        no decision service is configured, rather than an outage of a
+        configured decision service posting `DECISION_NOTICE` or routing to
+        a fallback triage agent at runtime.
     notes: >
       Checked at the code level by `test_decision_domain.py` end to end through
       `Journey` and a failing `DecisionService` (HTTP 500): without a fallback
       agent, `DECISION_NOTICE` is posted to the room; with a fallback agent
       configured, it receives the message with `routed_reason="fallback"`.
-      Checked at the system level by
-      `console/tooling-e2e/src/fast/decision-settings.ts`.
