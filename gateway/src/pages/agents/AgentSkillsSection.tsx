@@ -246,7 +246,7 @@ export default function AgentSkillsSection({ agentId, agentName, managedAgent }:
               spacing={1.5}
               sx={{ alignItems: { xs: "stretch", sm: "flex-end" } }}
             >
-              <FormControl size="small" sx={{ minWidth: 260, flexGrow: 1 }}>
+              <FormControl size="small" sx={{ minWidth: { xs: 0, sm: 260 }, flexGrow: 1 }}>
                 <Select
                   displayEmpty
                   value={selectedId}
@@ -382,6 +382,8 @@ export default function AgentSkillsSection({ agentId, agentName, managedAgent }:
                           startIcon={<Copy size="1em" />}
                           disabled={duplicatingId !== null}
                           onClick={() => void handleDuplicate(skill)}
+                          // Narrow, the label takes two lines: the button grows to hold them.
+                          sx={{ height: { xs: "auto", sm: 32 }, minHeight: 32, py: { xs: 0.75, sm: 0 } }}
                         >
                           {duplicatingId === skill.id ? "Duplicating…" : "Duplicate to my Library"}
                         </Button>
