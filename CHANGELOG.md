@@ -53,6 +53,17 @@ version of their own to them without also giving them a release of their own.
 ### [Unreleased]
 
 #### Added
+- **One Slack app can serve a whole Enterprise org.** A Switch app made
+  org-ready in Slack and installed across the org works in every workspace it
+  is added to: Switch names the workspace on the Slack calls that need one,
+  lists people across all of them, and makes new channels and agent user
+  groups in the connection's new **Home workspace**. An app in one workspace
+  needs no change.
+- **Adding a Switch app to a channel another Switch app in the same Slack org
+  serves moves the room over.** Its agents, history, threads and people come
+  with it, people keep their linked accounts, and a room named after the old
+  app's channel takes the new app's name. This is how channels move off an
+  app before it is deleted.
 - **Switch can create Google Chat spaces and add people, signed in as a
   person.** A Chat app can do neither with its own credentials. A connection
   that holds a person's sign-in (the optional OAuth step, with three more

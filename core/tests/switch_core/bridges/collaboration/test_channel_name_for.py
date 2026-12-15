@@ -42,7 +42,9 @@ class _SlackWeb:
         self.names: list[str] = []
         self._taken = taken
 
-    async def conversations_create(self, *, name: str, is_private: bool) -> Any:
+    async def conversations_create(
+        self, *, name: str, is_private: bool, team_id: str | None
+    ) -> Any:
         self.names.append(name)
         if name in self._taken:
             raise SlackApiError("name_taken", response={"error": "name_taken"})

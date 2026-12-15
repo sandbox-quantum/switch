@@ -50,6 +50,7 @@ from switch_core.bridges.collaboration.slack.adapter import (
     _MAX_WEDGED_MESSAGES,
     SlackAdapter,
     SlackConnectionConfig,
+    _Requester,
 )
 from switch_core.sessions.contract import Item, TurnUpsert
 
@@ -70,7 +71,7 @@ def _adapter(client: FakeWebClient) -> SlackAdapter:
     adapter._web_client = client  # type: ignore[assignment]
     adapter._team_id = "T123"
     adapter._channel_type_cache[CHANNEL] = "channel"
-    adapter._thread_requester[(CHANNEL, "root")] = ASKER
+    adapter._thread_requester[(CHANNEL, "root")] = _Requester(ASKER, "T123")
     return adapter
 
 
@@ -151,10 +152,10 @@ async def test_the_asker_is_whoever_last_spoke_in_the_thread_and_not_a_bot() -> 
         )
     )
 
-    adapter._note_requester(CHANNEL, "root", "root", ASKER, None)
-    adapter._note_requester(CHANNEL, "reply", "root", None, "B0BOT")
+    adapter._note_requester(CHANNEL, "root", "root", ASKER, None, "T123")
+    adapter._note_requester(CHANNEL, "reply", "root", None, "B0BOT", "T123")
 
-    assert adapter._requester_for(THREAD) == ASKER
+    assert adapter._requester_for(THREAD) == _Requester(ASKER, "T123")
 
 
 # ── Sending only what moved ──────────────────────────────────────────────────
@@ -592,7 +593,7 @@ async def test_turns_that_never_end_do_not_pile_up_forever(caplog: Any) -> None:
     ends. The oldest is dropped rather than held for the life of the process."""
     client = FakeWebClient()
     adapter = _adapter(client)
-    adapter._thread_requester[(CHANNEL, "root")] = ASKER
+    adapter._thread_requester[(CHANNEL, "root")] = _Requester(ASKER, "T123")
 
     refs = []
     with caplog.at_level(logging.WARNING):

@@ -132,6 +132,7 @@ def test_get_config_schema_exposes_required_fields() -> None:
         "bot_token",
         "app_token",
         "workspace_id",
+        "home_workspace_id",
         "agent_usergroups",
     }
     # app_token is offered but not required by the schema: a bridge whose
