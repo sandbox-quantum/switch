@@ -3002,10 +3002,18 @@ class ZulipAdapter(PlatformAdapter):
 
     async def channel_deeplink(self, external_channel_id: str) -> str | None:
         """The channel, or the direct chat, in Zulip on the web: Zulip has no
-        app-link scheme, and its apps open these."""
+        app-link scheme, and its apps open these.
+
+        A direct chat's link names both people, the bot and the person, as
+        Zulip's own links do: Zulip leaves out whoever opens a link, so one
+        naming the person alone opens their notes to themselves. None until
+        Zulip has confirmed the bot."""
         user = _dm_user(external_channel_id)
         if user is not None:
-            return f"{self._config.server_url}/#narrow/dm/{user}"
+            if self._bot_user_id is None:
+                return None
+            people = ",".join(str(i) for i in sorted({user, self._bot_user_id}))
+            return f"{self._config.server_url}/#narrow/dm/{people}-dm"
         if not external_channel_id.isdigit():
             return None
         return f"{self._config.server_url}/#narrow/channel/{quote(external_channel_id)}"

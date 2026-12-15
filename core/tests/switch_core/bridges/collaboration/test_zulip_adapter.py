@@ -1174,10 +1174,23 @@ async def test_a_rooms_link_opens_its_channel_on_the_web(zulip: FakeZulip) -> No
     try:
         assert await adapter.channel_deeplink("6") == f"{SERVER}/#narrow/channel/6"
         assert await adapter.channel_web_url("6") == f"{SERVER}/#narrow/channel/6"
-        assert await adapter.channel_deeplink("dm:9") == f"{SERVER}/#narrow/dm/9"
     finally:
         await adapter.stop()
     assert ZulipAdapter.docs_slug == "zulip"
+
+
+async def test_a_buddy_chats_link_opens_the_persons_chat_with_the_bot(
+    zulip: FakeZulip,
+) -> None:
+    unconfirmed = ZulipAdapter(config=ZulipConnectionConfig.model_validate(CONFIG))
+    adapter, _ = await _quiet(zulip)
+    try:
+        link = await adapter.channel_deeplink(f"dm:{PERSON}")
+        assert await adapter.channel_web_url(f"dm:{PERSON}") == link
+    finally:
+        await adapter.stop()
+    assert link == f"{SERVER}/#narrow/dm/{PERSON},{BOT_ID}-dm"
+    assert await unconfirmed.channel_deeplink(f"dm:{PERSON}") is None
 
 
 async def test_people_are_added_by_user_id_and_those_refused_are_named(
