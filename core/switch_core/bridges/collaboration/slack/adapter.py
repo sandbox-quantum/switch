@@ -4855,6 +4855,10 @@ class SlackAdapter(PlatformAdapter):
             try:
                 self._group_team_id = await self._home_team("keep agent user groups")
             except BridgeOperationError as e:
+                if self._org_teams_read_at is None:
+                    # Slack did not say which workspaces the app is in: asked
+                    # again on the next load, like a list that failed.
+                    raise
                 logger.warning("%s", e)
                 self._disable_agent_usergroups("no_home_workspace")
                 self._agent_groups_loaded = True

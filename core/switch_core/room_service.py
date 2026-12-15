@@ -3327,8 +3327,9 @@ class RoomService:
         that is required, or nobody could get in, so the move is refused when
         they have none; a public one is made without them in that case.
 
-        The old bridge is then detached: its in-memory room mapping is removed
-        (so it stops syncing) and its client is kicked from the room.
+        The old bridge is detached as soon as the room is bound to the new
+        one: its in-memory room mapping is removed (so it stops syncing) and
+        its client is kicked from the room.
         The old external channel itself is **left in place** on its platform —
         the adapter has no teardown primitive — so it lingers as an orphan that
         is no longer synced. A warning is logged disclosing this; archive or
@@ -3402,6 +3403,9 @@ class RoomService:
                     external_channel_id
                 )
 
+            old_bridge = (
+                self._collab_lifecycle.get(old_bridge_id) if old_bridge_id else None
+            )
             # Guard the new channel until its mapping is registered, so the
             # bot's auto-join does not spawn a duplicate room (CHOO-1660).
             new_bridge.begin_provisioning(external_channel_id)
@@ -3436,8 +3440,21 @@ class RoomService:
                     room_id, transport_room_id, external_channel_id, room.tenant_id
                 )
                 self._collab_lifecycle.rooms_changed(bridge_id)
+                # The old bridge lets go in the same step, with nothing awaited
+                # between: moved onto the same channel through another app of
+                # it, both apps get each post, and a room mapped by both for
+                # the length of the calls below would take every post twice.
+                if old_bridge_id:
+                    self._collab_lifecycle.rooms_changed(old_bridge_id)
+                if old_bridge is not None:
+                    old_bridge.remove_room_mapping(room_id, transport_room_id)
             finally:
                 new_bridge.end_provisioning(external_channel_id)
+            if old_bridge is not None:
+                await self._provisioning.kick_user(
+                    transport_room_id,
+                    old_bridge._workspace_consumer_transport_user_id,
+                )
 
             await _announce_connection(new_bridge, external_channel_id, room_id)
             await self._ensure_channel_capture(
@@ -3458,9 +3475,8 @@ class RoomService:
                 )
                 # The one person who is carried over: the owner of a new
                 # channel. A private one they could not get into otherwise is
-                # reported once the old bridge is let go, below: raised here,
-                # the room would be left mapped to both. A public one they can
-                # still join themselves.
+                # reported at the end, once everything else is done. A public
+                # one they can still join themselves.
                 left_out = await self._add_creator_to_channel(
                     new_bridge,
                     room_id,
@@ -3484,15 +3500,6 @@ class RoomService:
                         external_channel_id,
                     )
 
-            if old_bridge_id:
-                self._collab_lifecycle.rooms_changed(old_bridge_id)
-                old_bridge = self._collab_lifecycle.get(old_bridge_id)
-                if old_bridge is not None:
-                    old_bridge.remove_room_mapping(room_id, transport_room_id)
-                    await self._provisioning.kick_user(
-                        transport_room_id,
-                        old_bridge._workspace_consumer_transport_user_id,
-                    )
             if old_bridge_id and not same_channel:
                 logger.warning(
                     "Room %s moved from bridge %s to %s; old external channel %s "
@@ -3649,23 +3656,20 @@ class RoomService:
 
         threads, renamed = 0, False
         try:
-            with tenant_scope(room.tenant_id):
-                async with tenant_session(
-                    self._session_factory, room.tenant_id
-                ) as session:
-                    threads = await BridgeMessageMapStore().move_channel(
-                        session,
-                        from_bridge_id=old_bridge_id,
-                        to_bridge_id=bridge_id,
-                        external_channel_id=channel_id,
-                    )
-                    renamed = await self._room_store.follow_connection_name(
-                        session,
-                        room_id,
-                        old_display_name=old_bridge.display_name,
-                        new_display_name=new_bridge.display_name,
-                    )
-                    await session.commit()
+            async with self._session_factory() as session:
+                threads = await BridgeMessageMapStore().move_channel(
+                    session,
+                    from_bridge_id=old_bridge_id,
+                    to_bridge_id=bridge_id,
+                    external_channel_id=channel_id,
+                )
+                renamed = await self._room_store.follow_connection_name(
+                    session,
+                    room_id,
+                    old_display_name=old_bridge.display_name,
+                    new_display_name=new_bridge.display_name,
+                )
+                await session.commit()
         except Exception:
             logger.exception(
                 "Room %s moved from %s to %s, but its message mappings and name "

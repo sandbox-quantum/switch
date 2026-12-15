@@ -1087,6 +1087,36 @@ class TestTakingTheRoomOver:
             TENANT_ZERO_ID,
         )
 
+    async def test_the_old_app_lets_go_as_the_new_one_takes_the_room(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        """Both apps get every post in the channel: the room is never mapped by
+        both while the rest of the move is awaited, or it would take a post
+        sent meanwhile twice."""
+        seeded = await self._seed(session_factory, told=True)
+        old_core, new_core = self._cores(session_factory, seeded)
+        service, _ = _service(
+            session_factory,
+            _Lifecycle({old_core.bridge_id: old_core, new_core.bridge_id: new_core}),
+        )
+        steps: list[tuple[Any, ...]] = []
+        old_core.mappings = new_core.mappings = steps
+        announce = new_core.announce_connection
+
+        async def announce_noting(channel_id: str) -> bool:
+            steps.append(("announce", channel_id))
+            return await announce(channel_id)
+
+        new_core.announce_connection = announce_noting  # type: ignore[method-assign]
+
+        await service.take_over_room(seeded["room_id"], bridge_id=new_core.bridge_id)
+
+        assert steps == [
+            ("add", seeded["room_id"], "C1"),
+            ("remove", seeded["room_id"]),
+            ("announce", "C1"),
+        ]
+
     async def test_a_move_failing_once_the_room_is_bound_still_finishes(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:

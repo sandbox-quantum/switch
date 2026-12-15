@@ -427,6 +427,24 @@ class TestAgentUserGroups:
         assert slack.group_teams == []
         assert adapter._agent_usergroups_off_reason == "no_home_workspace"
 
+    async def test_slack_not_answering_leaves_them_on_to_try_again(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        slack = _Slack(auth=ORG_AUTH, teams=[["T1"]])
+        slack.teams_error = "fatal_error"
+        adapter = await _started(slack, monkeypatch)
+
+        with pytest.raises(BridgeOperationError, match="did not say which"):
+            await adapter._load_agent_usergroups()
+        assert adapter._agent_usergroups_off_reason is None
+        assert adapter._agent_groups_loaded is False
+
+        slack.teams_error = None
+        await adapter._ensure_agent_groups_loaded()
+
+        assert slack.group_teams == ["T1"]
+        assert adapter._agent_usergroups_off_reason is None
+
     async def test_an_app_in_one_workspace_names_none(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
