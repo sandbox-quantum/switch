@@ -45,8 +45,9 @@ _LEADING_MENTIONS = re.compile(
 _LINK = re.compile(r"\[([^\]]*)\]\((?:[^()\s]|\([^()\s]*\))*\)")
 _SENTENCE_END = re.compile(r"[.!?](?= )")
 _INLINE_CODE = re.compile(r"(`+)(?:(?!\1).)+?\1")
-# `@**name**` and `@_**name**` (silent), each optionally `|user_id`.
-_MENTION = re.compile(r"@_?\*\*([^*|]+)(?:\|\d+)?\*\*")
+# `@**name**` and `@_**name**` (silent), each optionally `|user_id`. A name
+# may hold `|`, but Zulip lets none end in `|` and digits.
+_MENTION = re.compile(r"@_?\*\*([^*]+?)(?:\|\d+)?\*\*")
 # What marks a line as a block, at its start: a heading, a quote, or a list
 # item, any of them nested.
 _BLOCK_MARKERS = re.compile(

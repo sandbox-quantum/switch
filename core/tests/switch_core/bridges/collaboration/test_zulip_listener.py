@@ -701,6 +701,17 @@ async def test_tagging_the_bot_is_reported_by_its_name(zulip: FakeZulip) -> None
     assert heard.messages[0].content == "@Switch hello"
 
 
+async def test_a_mention_of_a_name_with_a_bar_reads_as_that_name(
+    zulip: FakeZulip,
+) -> None:
+    ops = zulip.add_stream("ops")
+    adapter, heard = await _listening(zulip, listened_before())
+    zulip.post(PERSON, ops, "deploys", "@**Ops | Oncall** and @_**Ann|12**, look")
+    await until(lambda: len(heard.messages) == 1)
+    await adapter.stop()
+    assert heard.messages[0].content == "@Ops | Oncall and @Ann, look"
+
+
 async def test_a_bang_command_is_relayed_as_a_command(zulip: FakeZulip) -> None:
     ops = zulip.add_stream("ops")
     adapter, heard = await _listening(zulip, listened_before())
