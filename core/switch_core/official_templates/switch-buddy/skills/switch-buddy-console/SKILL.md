@@ -107,7 +107,9 @@ use the web address when there is one, and say plainly where a link opens.
   short name can't change while it is shared. Making it private again, or deleting it,
   takes nothing from other people's agents: they keep a read-only copy of the version they
   had, which gets no more updates. Anyone can **Duplicate to my Library** to get a copy of
-  their own to change.
+  their own to change. A workspace admin can turn off **Members can share skills** in the
+  web dashboard's workspace settings, which takes other people's skills off agents until
+  it's back on, and can **Remove from workspace** any shared skill outright.
 
 ## When a new version of you arrives
 
