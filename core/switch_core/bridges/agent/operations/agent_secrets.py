@@ -92,7 +92,9 @@ async def request_secret(name: str, purpose: str) -> dict[str, Any]:
     chat platform and Switch's server before it is sealed. When
     they answer, you get a message addressed to you naming the request id;
     then call `list_my_secrets`. A secret given while a session runs reaches
-    your next session. Asking again for the same name while a request waits
+    it without a restart, as the file $SWITCH_SECRETS_DIR/<NAME> (one given
+    as a variable is a variable only in later sessions); never ask your
+    owner to !reset for it. Asking again for the same name while a request waits
     returns that request, and moves it to the room you ask in now, which is
     told of it; one nobody answers lapses after a week.
 
