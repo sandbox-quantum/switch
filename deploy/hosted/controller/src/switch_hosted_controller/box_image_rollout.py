@@ -14,8 +14,10 @@ How it moves depends on the update's urgency:
 Either way a box never waits for the boxes moved before it to wake, so a box that went quiet fast moves on the next
 pass, and Core is told every box whose turn has come (`movable`) so it can put any quiet one to sleep for the update.
 
-Whatever the urgency, a moved box that doesn't come ready within `ready_within_s` of its wake stops the rollout (an
-alert) until the target changes, and `paused` stops it at the next pass.
+Whatever the urgency, every wake of a box on the target image is checked from the live boxes, whether this rollout
+moved it or not and however long it slept first (`_check_wakes`): one that doesn't come ready within `ready_within_s`
+of its wake, or goes back to sleep after `ASLEEP_FAILURE_AFTER_S` awake without coming ready, stops the rollout (an
+alert) until the target changes. `paused` stops it at the next pass.
 """
 
 from __future__ import annotations
@@ -30,6 +32,9 @@ from .box_image_update import BoxChanged
 logger = logging.getLogger(__name__)
 
 DEFAULT_READY_WITHIN_S = 15 * 60.0
+# A box on the target that is seen awake this long without coming ready and then goes back to sleep (Core stops a box
+# whose start failed) fails its wake; one asleep again sooner is checked at its next wake.
+ASLEEP_FAILURE_AFTER_S = 3 * 60.0
 STAGES = ("dropped", "canary", "rest", "critical")
 URGENCIES = ("critical", "high", "low")
 # A stage the operator once had, as kept in a saved rollout from before: what it stands for now.
@@ -70,6 +75,16 @@ class Moved:
 
 
 @dataclass
+class Check:
+    """A wake of a box on the target image, being checked: when a pass first and last saw it awake, and whether it
+    has been ready since."""
+
+    awake_since: float
+    last_awake: float
+    was_ready: bool = False
+
+
+@dataclass
 class Rollout:
     """What the operator remembers across passes, for one target image (reset when the target changes)."""
 
@@ -78,6 +93,17 @@ class Rollout:
     stopped: str | None = None  # the box that failed to come ready, once stopped
     stalled_alerted: bool = False
     blocked_since: float | None = None  # a stage with boxes left, none of which could be moved
+    # The wakes checked on the target image (`_check_wakes`): how many have had a verdict, how many failed, the boxes
+    # that failed (each counted once), and a canary proven on it this rollout.
+    checked: int = 0
+    failures: int = 0
+    failed: set[str] = field(default_factory=set)
+    canary_passed: bool = False
+    # The wakes being checked, and the boxes proven in their current wake (not checked again until they sleep).
+    checks: dict[str, Check] = field(default_factory=dict)
+    proven: set[str] = field(default_factory=set)
+    # This operator's first pass has run: boxes awake and ready then were checked by the one before it.
+    baseline_done: bool = False
     # What the last pass found, for `rollout_summary` (not saved): the stage it's at (`STAGES`, `done` or `idle`;
     # None before a pass has got that far) and what held it up, if anything (`no_boxes_asleep`,
     # `waiting_on_canaries`).
@@ -113,17 +139,106 @@ def _stage_of(namespace: str, images: list[Any], settings: RolloutSettings) -> s
 
 
 def _canary_unproven(state: Rollout, settings: RolloutSettings, current: dict[str, dict]) -> bool:
-    """With canary boxes configured (and present), none of them has yet run the new image: woken and ready on it,
-    whether this rollout moved it or it was already there (an operator that lost its progress)."""
-    present = [ns for ns in settings.canary if ns in current]
-    if not present:
+    """With canary boxes configured (and present), none of them has yet run the new image well this rollout
+    (`_check_wakes`), whether this rollout moved it or it was already there (an operator that lost its progress)."""
+    if not any(ns in current for ns in settings.canary):
         return False
-    if any(m.came_ready for m in state.moved.values() if m.namespace in settings.canary):
-        return False
-    return not any(
-        _ready(current[ns]) and all(image == settings.image for image in _images(current[ns]))
-        for ns in present
+    return not state.canary_passed
+
+
+def _on(sts: dict, image: str) -> bool:
+    return all(found == image for found in _images(sts))
+
+
+def _check_wakes(
+    current: dict[str, dict],
+    unreadable: set[str],
+    settings: RolloutSettings,
+    state: Rollout,
+    now: float,
+) -> str | None:
+    """Every wake of a box on the target image is checked, whether this rollout moved it, it was moved before the
+    operator restarted, or it was made on the target: ready within `ready_within_s` of the wake (a pass seeing it
+    awake), or it fails. One that goes back to sleep after `ASLEEP_FAILURE_AFTER_S` awake without coming ready fails
+    too (Core stopped it as failed); one asleep sooner is checked again at its next wake. Each box fails at most once
+    per target. The box that stops the rollout, or None."""
+    first = not state.baseline_done
+    state.baseline_done = True
+    for ns in list(state.checks):
+        if ns not in current and ns not in unreadable:
+            del state.checks[ns]  # gone
+    for ns, sts in current.items():
+        if not _on(sts, settings.image):
+            state.checks.pop(ns, None)
+            state.proven.discard(ns)
+            continue
+        if ns in state.failed:
+            continue
+        if _asleep(sts):
+            state.proven.discard(ns)
+            check = state.checks.pop(ns, None)
+            if (
+                check is not None
+                and not check.was_ready
+                and check.last_awake - check.awake_since >= ASLEEP_FAILURE_AFTER_S
+            ):
+                if _fail(ns, "back asleep without coming ready", settings, state):
+                    return ns
+            continue
+        if ns in state.proven:
+            continue
+        check = state.checks.get(ns)
+        if check is None:
+            moved = state.moved.get(ns)
+            if (
+                first
+                and _ready(sts)
+                and ns not in settings.canary
+                and (moved is None or moved.came_ready)
+            ):
+                # Awake and ready when this operator started, and not a box this rollout moved still to prove: checked
+                # by the operator before, or never this rollout's to count.
+                state.proven.add(ns)
+                continue
+            check = state.checks[ns] = Check(awake_since=now, last_awake=now)
+        check.last_awake = now
+        if _ready(sts):
+            _prove(ns, settings, state)
+        elif now - check.awake_since > settings.ready_within_s:
+            if _fail(ns, "not ready within the wait", settings, state):
+                return ns
+    return None
+
+
+def _prove(ns: str, settings: RolloutSettings, state: Rollout) -> None:
+    state.checks.pop(ns, None)
+    state.proven.add(ns)
+    state.checked += 1
+    moved = state.moved.get(ns)
+    if moved is not None:
+        moved.ready = moved.came_ready = True
+    if ns in settings.canary and not state.canary_passed:
+        state.canary_passed = True
+        logger.info("Box image update canary came ready on the target image: namespace=%s", ns)
+
+
+def _fail(ns: str, why: str, settings: RolloutSettings, state: Rollout) -> bool:
+    """Counts a failed wake. Whether it stops the rollout."""
+    state.checks.pop(ns, None)
+    state.failed.add(ns)
+    state.checked += 1
+    state.failures += 1
+    moved = state.moved.get(ns)
+    if moved is not None:
+        moved.ready = True  # no longer waited for
+    logger.warning(
+        "Box didn't come ready on the target image (%s): namespace=%s failures=%d checked=%d",
+        why,
+        ns,
+        state.failures,
+        state.checked,
     )
+    return True
 
 
 def rollout_pass(
@@ -164,43 +279,38 @@ def rollout_pass(
             len(unreadable),
             last_error,
         )
-    # How the boxes already moved are doing: ready after their wake, or too slow.
+    # The boxes moved, for the summary and the stage: woken yet, or slept past the wait (so a box nobody wakes never
+    # holds the stage up). Whether a wake went well is `_check_wakes`', from the live boxes alone.
     for moved in state.moved.values():
         if moved.namespace in unreadable:
             continue  # not known this pass: never taken for gone
         sts = current.get(moved.namespace)
-        if moved.ready:
-            # Done by sleeping past the wait: it still proves the image once it wakes ready.
-            if not moved.came_ready and sts is not None and _ready(sts):
-                moved.came_ready = True
-            continue
         if sts is None:
             moved.ready = True  # gone (removed): nothing to wait for
             continue
-        if _ready(sts):
-            moved.ready = True
-            moved.came_ready = True
-            continue
         if _asleep(sts):
-            # Still asleep: if the patch applied (its template has the target image) and it has slept past the
-            # wait, it counts as done, so a box nobody wakes never holds the rollout up. It's checked on its
-            # next wake like any box.
-            if now - moved.at > settings.ready_within_s and all(
-                image == settings.image for image in _images(sts)
+            moved.woke_at = None
+            if (
+                not moved.ready
+                and now - moved.at > settings.ready_within_s
+                and _on(sts, settings.image)
             ):
                 moved.ready = True
-            moved.woke_at = None
             continue
         if moved.woke_at is None:
             moved.woke_at = now
-        if now - moved.woke_at > settings.ready_within_s:
-            state.stopped = moved.namespace
-            state.movable = frozenset()
-            logger.error(
-                "Box operator ALERT: a box didn't come ready on its new image; rollout stopped: namespace=%s",
-                moved.namespace,
-            )
-            return state
+    failed = _check_wakes(current, unreadable, settings, state, now)
+    if failed is not None:
+        state.stopped = failed
+        state.movable = frozenset()
+        logger.error(
+            "Box operator ALERT: a box didn't come ready on its new image; rollout stopped: namespace=%s"
+            " failures=%d checked=%d",
+            failed,
+            state.failures,
+            state.checked,
+        )
+        return state
     state.blocked = None
     pending = {
         ns: sts

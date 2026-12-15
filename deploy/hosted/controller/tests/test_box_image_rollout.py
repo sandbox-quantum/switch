@@ -99,16 +99,82 @@ def test_a_box_that_doesn_t_come_ready_after_its_wake_stops_the_rollout(caplog):
 
 
 def test_a_late_wake_gets_its_full_wait_from_the_wake():
-    """Asleep for hours after the move, then woken: timed from the wake, not the move."""
+    """Woken briefly, asleep again before it was due, then woken hours later: timed from that wake, not the move."""
     kube = Kube({ns(i): OLD for i in range(1, 5)})
     s = settings(ready_within_s=60)
     state = rollout_pass(kube, kube.sts, s, Rollout(), 0)
     kube.wake(ns(1), ready=False)
     state = rollout_pass(kube, kube.sts, s, state, 10)
     kube.sts[ns(1)]["spec"]["replicas"] = 0  # back asleep before it was due
-    state.moved[ns(1)].ready = False
+    state = rollout_pass(kube, kube.sts, s, state, 20)
     state = rollout_pass(kube, kube.sts, s, state, 5000)
-    assert state.stopped is None
+    assert state.moved[ns(1)].ready  # slept past the wait: it no longer holds the stage up
+    kube.wake(ns(1), ready=False)
+    state = rollout_pass(kube, kube.sts, s, state, 5010)
+    state = rollout_pass(kube, kube.sts, s, state, 5050)
+    assert state.stopped is None  # within its wait from this wake
+    state = rollout_pass(kube, kube.sts, s, state, 5080)
+    assert state.stopped == ns(1)  # and checked: it never came ready
+
+
+def test_a_box_that_slept_past_the_wait_is_still_checked_when_it_finally_wakes(caplog):  # type: ignore[no-untyped-def]
+    """Marked done for the stage by sleeping past the wait, then woken a day later: the wake is checked like any."""
+    kube = Kube({ns(1): OLD, ns(2): OLD})
+    s = settings(ready_within_s=60, canary=frozenset())
+    state = rollout_pass(kube, kube.sts, s, Rollout(), 0)
+    state = rollout_pass(kube, kube.sts, s, state, 100)
+    assert state.moved[ns(2)].ready and state.stage == "done"
+    kube.wake(ns(2), ready=False)
+    caplog.set_level("ERROR")
+    state = rollout_pass(kube, kube.sts, s, state, 86_400)
+    state = rollout_pass(kube, kube.sts, s, state, 86_400 + 61)
+    assert state.stopped == ns(2)
+    assert any("didn't come ready" in r.message for r in caplog.records)
+
+
+def test_a_box_made_on_the_target_is_checked_from_the_live_boxes_alone():
+    """Not in the saved moves at all (made on the target, or its record trimmed): its wake is still checked."""
+    kube = Kube({ns(1): NEW, ns(2): OLD}, awake={ns(1)})
+    s = settings(ready_within_s=60, canary=frozenset())
+    state = rollout_pass(kube, kube.sts, s, Rollout(), 0)
+    assert ns(1) not in state.moved
+    state = rollout_pass(kube, kube.sts, s, state, 61)
+    assert state.stopped == ns(1)
+    assert (state.failures, state.checked) == (1, 1)
+
+
+def test_a_box_ready_when_the_operator_starts_isn_t_counted_again():
+    kube = Kube({ns(1): NEW, ns(2): NEW}, awake={ns(1), ns(2)})
+    kube.wake(ns(1))
+    kube.wake(ns(2))
+    state = rollout_pass(kube, kube.sts, settings(canary=frozenset()), Rollout(image=NEW), 0)
+    assert state.checked == 0 and state.proven == {ns(1), ns(2)}
+
+
+def test_a_box_core_stops_after_its_start_failed_counts_as_a_failure():
+    """Seen awake and never ready for three minutes, then asleep again (Core gave up on its start): a failure, not a
+    box quietly done."""
+    kube = Kube({ns(1): OLD, ns(2): OLD})
+    s = settings(ready_within_s=900, canary=frozenset())
+    state = rollout_pass(kube, kube.sts, s, Rollout(), 0)
+    kube.wake(ns(1), ready=False)
+    state = rollout_pass(kube, kube.sts, s, state, 60)
+    state = rollout_pass(kube, kube.sts, s, state, 240)
+    kube.sts[ns(1)]["spec"]["replicas"] = 0
+    state = rollout_pass(kube, kube.sts, s, state, 300)
+    assert ns(1) in state.failed and state.stopped == ns(1)
+
+
+def test_a_box_asleep_again_soon_after_its_wake_is_checked_at_the_next_one():
+    kube = Kube({ns(1): OLD, ns(2): OLD})
+    s = settings(ready_within_s=900, canary=frozenset())
+    state = rollout_pass(kube, kube.sts, s, Rollout(), 0)
+    kube.wake(ns(1), ready=False)
+    state = rollout_pass(kube, kube.sts, s, state, 60)
+    state = rollout_pass(kube, kube.sts, s, state, 120)
+    kube.sts[ns(1)]["spec"]["replicas"] = 0  # a minute awake: someone paused it, say
+    state = rollout_pass(kube, kube.sts, s, state, 180)
+    assert not state.failed and state.stopped is None and ns(1) not in state.checks
 
 
 def test_a_moved_box_still_asleep_past_the_wait_counts_as_done():
