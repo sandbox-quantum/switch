@@ -32,6 +32,7 @@ from urllib.parse import urlsplit
 from urllib.request import Request
 from uuid import UUID
 
+from . import list_shards
 from .box_names import KNOWN_BOX_NAMESPACE_RE, is_box_keyed
 from .cluster_watch import ClusterWatch, RestartCounter, box_image, box_node, template_image
 from .evictions import EvictionWatch, status_document
@@ -95,6 +96,16 @@ def load_boxes(path: Path) -> dict[str, str]:
         if not isinstance(namespace, str) or not NAMESPACE_RE.fullmatch(namespace):
             raise ScalerConfigError(f"not a user box namespace: {namespace!r}")
         boxes[str(UUID(machine_id))] = namespace
+    if len(set(boxes.values())) != len(boxes):
+        raise ScalerConfigError("a namespace is listed more than once")
+    return boxes
+
+
+def load_box_map(path: Path) -> dict[str, str]:
+    """`load_boxes` for the mounted box map and every shard mounted beside it (`<path>-1`, `<path>-2`, …), read in
+    order until the first not there (`list_shards.read_mounted`). A machine id in two shards with different
+    namespaces is left out; a namespace listed twice refuses the map, as within one shard."""
+    boxes = dict(list_shards.read_mounted("box-map", path, load_boxes).entries)
     if len(set(boxes.values())) != len(boxes):
         raise ScalerConfigError("a namespace is listed more than once")
     return boxes
