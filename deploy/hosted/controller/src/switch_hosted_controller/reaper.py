@@ -83,9 +83,10 @@ def reap_once(
     pool_map = kube.read_list(POOL_MAP_SECRET)
     box_map = kube.read_list(BOX_MAP_SECRET)
     owners = kube.read_list(BOX_OWNERS_SECRET)
-    short = [read.base for read in (box_map, owners) if not read.complete]
+    short = [read.base for read in (pool_map, box_map, owners) if not read.complete]
     if short:
-        # What stops a delete may sit in a shard this account can't read: nothing is deleted on its word.
+        # Past a base's seal, a list this account can't read whole decides nothing: what stops a delete may sit in a
+        # shard it can't see, and the reaper holds to the rule every reader does.
         logger.error(
             "Reaper ALERT: %s past its seal and the cluster refused reading its shards; nothing reaped this pass.",
             ", ".join(short),

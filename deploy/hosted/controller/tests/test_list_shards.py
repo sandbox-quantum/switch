@@ -926,3 +926,71 @@ def test_f1_a_machine_id_held_in_two_shards_is_never_reported_missing(small_seal
     Workers(core, MissingKube(), scaler.box_map, SCALER_ENV).run_round()
     # The id the map can't say for is never missing; one in no shard at all still is.
     assert [m for m, o in core.observed if o.get("error_code") == "box_missing"] == [_id(600)]
+
+
+# ---- F2 and every other reader: past the base's seal, a list read in part decides nothing ----
+
+
+def _sealed_todays_cluster() -> FakeCluster:
+    """QA's probe as a cluster: every list's base past its 896 KiB seal (14,000 entries, the real seal), and no
+    account allowed to read `<list>-1` (403), so each list may well have a shard its readers can't see."""
+    cluster = FakeCluster.deployed(enforce_policies=True, todays_rules=True)
+    n = 14_000
+    _lay_in(cluster, "box-map", [{_id(i): _box(i) for i in range(n)}])
+    _lay_in(
+        cluster, "box-owners", [{_box(i): f"k1-{i:016x}" for i in range(19_000)}]
+    )  # shorter entries
+    _lay_in(cluster, "box-removals", [{_box(i): _id(i) for i in range(n)}])
+    _lay_in(cluster, "pool-map", [{_id(i): _box(i) for i in range(n)}])
+    return cluster
+
+
+READERS = {
+    "egress box-map": lambda c: _egress(c).box_map(),
+    "egress box-owners": lambda c: _egress(c).box_owners(),
+    "egress box-removals": lambda c: _egress(c).box_removals(),
+    "workers box-map": lambda c: _scaler(c).box_map(),
+    "workers box-removals": lambda c: _scaler(c).box_removals(),
+    "remover box-removals": lambda c: remover_kube(c).removals(),
+}
+
+
+@pytest.mark.parametrize("reader", sorted(READERS))
+def test_every_reader_refuses_a_sealed_base_whose_shards_it_cant_read(
+    reader: str, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(list_shards, "_INCOMPLETE_ALERTED", set())
+    cluster = _sealed_todays_cluster()
+    with caplog.at_level(logging.ERROR), pytest.raises(list_shards.ListIncomplete):
+        READERS[reader](cluster)
+    assert "is past its seal and the cluster refused reading its shards" in caplog.text
+
+
+def test_egress_changes_nothing_and_the_remover_and_reaper_delete_nothing_on_a_list_read_in_part() -> (
+    None
+):
+    cluster = _sealed_todays_cluster()
+    with pytest.raises(ValueError):  # the generator's loop changes nothing on squid for it
+        _egress(cluster).live_box_map()
+    cluster.admin_put(
+        f"/api/v1/namespaces/{_box(1)}",
+        {
+            "apiVersion": "v1",
+            "kind": "Namespace",
+            "metadata": {"name": _box(1), "annotations": {"switch.dev/machine-id": _id(1)}},
+        },
+    )
+    with pytest.raises(list_shards.ListIncomplete):
+        remove_once(_Removable(), remover_kube(cluster))
+    counts = reap_once(_Retiring([(_id(1), _box(1))]), reaper_kube(cluster))
+    assert counts["deleted"] == 0 and counts["refused"] == 1
+    assert not cluster.terminating(_box(1))
+
+
+def test_under_its_seal_today_every_reader_reads_the_base_as_before() -> None:
+    cluster = FakeCluster.deployed(enforce_policies=True, todays_rules=True)
+    _lay_in(cluster, "box-map", [{_id(1): _box(1)}])
+    _lay_in(cluster, "box-owners", [{_box(1): "k1-0000000000000001"}])
+    _lay_in(cluster, "box-removals", [{_box(2): _id(2)}])
+    for reader in READERS.values():
+        reader(cluster)  # nothing raised
