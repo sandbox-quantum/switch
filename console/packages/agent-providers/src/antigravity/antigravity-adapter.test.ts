@@ -1033,3 +1033,15 @@ describe('trying a Vertex AI login', () => {
     expect(exec).not.toHaveBeenCalled();
   });
 });
+
+it('reads the error agy writes into the reply of a failed turn', async () => {
+  const { antigravityFailedReply } = await import('./antigravity-adapter');
+  expect(antigravityFailedReply('\n⚠ You have exhausted your quota on this model.\n')).toBe(
+    'You have exhausted your quota on this model.'
+  );
+  expect(antigravityFailedReply('Done.\n⚠ Authentication expired. Please log back in.\n')).toBe(
+    'Authentication expired. Please log back in.'
+  );
+  expect(antigravityFailedReply('⚠ Careful: this deletes the folder.')).toBeUndefined();
+  expect(antigravityFailedReply('All done.')).toBeUndefined();
+});

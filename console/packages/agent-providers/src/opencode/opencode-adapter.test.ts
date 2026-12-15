@@ -962,3 +962,35 @@ describe('OpencodeAdapter connector tools', () => {
     expect(mcpToolOf('bash', ['switch'])).toBeUndefined();
   });
 });
+
+it('names the failure from OpenCode’s error class and status', async () => {
+  const { opencodeErrorKind } = await import('./opencode-adapter');
+  expect(opencodeErrorKind({ name: 'ContextOverflowError', data: { message: 'x' } })).toBe(
+    'too_large'
+  );
+  expect(opencodeErrorKind({ name: 'ProviderAuthError', data: { message: 'x' } })).toBe('auth');
+  expect(opencodeErrorKind({ name: 'APIError', data: { message: 'x', statusCode: 529 } })).toBe(
+    'overloaded'
+  );
+  expect(
+    opencodeErrorKind({
+      name: 'APIError',
+      data: {
+        message: 'Rate limited',
+        statusCode: 429,
+        responseBody: '{"type":"error","error":{"type":"rate_limit_error","message":"x"}}',
+      },
+    })
+  ).toBe('rate_limited');
+  // Zen answers a credits error with 401: the body's type, not the status, says what it is.
+  expect(
+    opencodeErrorKind({
+      name: 'APIError',
+      data: {
+        message: 'Insufficient balance.',
+        statusCode: 401,
+        responseBody: '{"type":"error","error":{"type":"CreditsError","message":"x"}}',
+      },
+    })
+  ).toBeNull();
+});

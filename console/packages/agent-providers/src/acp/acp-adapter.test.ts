@@ -1458,3 +1458,39 @@ it('applies a model option saved under the key an aliases hook names', async () 
     server.received.filter((m) => m.method === 'session/set_config_option').at(-1)?.params
   ).toEqual({ sessionId: 'native', configId: 'effort', value: 'high' });
 });
+
+it('fails a turn whose closing reply is the error the agent wrote in place of failing', async () => {
+  const { adapter, server, events } = await start({ ...dummy, failedReply: cursorAcp.failedReply });
+  await adapter.sendTurn({ sessionId: 's', turnId: 't1', text: 'go' });
+  const prompt = await server.waitFor('session/prompt');
+  server.notify('session/update', {
+    sessionId: 'native',
+    update: {
+      sessionUpdate: 'agent_message_chunk',
+      content: { type: 'text', text: '\n\nUpgrade your plan to continue' },
+    },
+  });
+  server.send({ id: prompt.id, result: { stopReason: 'end_turn' } });
+  await flush();
+  expect(events.find((e) => e.type === 'turn.completed')).toMatchObject({
+    outcome: 'error',
+    message: 'Upgrade your plan to continue',
+  });
+});
+
+it('says what a failed prompt said, without the error class or a bare "Internal error"', async () => {
+  const { adapter, server, events } = await start();
+  await adapter.sendTurn({ sessionId: 's', turnId: 't1', text: 'go' });
+  const prompt = await server.waitFor('session/prompt');
+  const error = {
+    code: -32603,
+    message: 'Internal error',
+    data: { details: 'Rate limit exceeded' },
+  };
+  server.send({ id: prompt.id, error } as Parameters<typeof server.send>[0]);
+  await flush();
+  expect(events.find((e) => e.type === 'turn.completed')).toMatchObject({
+    outcome: 'error',
+    message: 'Rate limit exceeded',
+  });
+});
