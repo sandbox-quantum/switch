@@ -78,6 +78,48 @@ def test_a_hand_over_between_two_saves_of_the_position_loses_nothing(
 
 
 @pytest.mark.property("bridge.zulip-heard-exactly-once")
+def test_a_hand_over_before_a_failed_relay_is_read_again_loses_nothing(
+    postgres_schema: str,
+) -> None:
+    machine = machine_on(postgres_schema)()
+    try:
+        machine.person_posts(general_chat=False, new_topic=True)
+        machine.hand_over_before_a_rewalk()
+        machine.settle()
+    finally:
+        machine.teardown()
+
+
+@pytest.mark.property("bridge.zulip-heard-exactly-once")
+def test_a_hand_over_while_the_bridge_catches_up_loses_nothing(
+    postgres_schema: str,
+) -> None:
+    machine = machine_on(postgres_schema)()
+    try:
+        machine.person_posts(general_chat=False, new_topic=True)
+        machine.hand_over_while_catching_up()
+        machine.person_posts(general_chat=True, new_topic=False)
+        machine.settle()
+    finally:
+        machine.teardown()
+
+
+@pytest.mark.property("bridge.zulip-heard-exactly-once")
+@pytest.mark.parametrize("stalled", [False, True], ids=["shut down", "stalled"])
+def test_a_hand_over_while_a_relayed_message_is_marked_read_loses_nothing(
+    postgres_schema: str, stalled: bool
+) -> None:
+    machine = machine_on(postgres_schema)()
+    try:
+        machine.person_posts(general_chat=False, new_topic=True)
+        machine.hand_over_while_marking_read(stalled=stalled)
+        machine.person_posts(general_chat=True, new_topic=False)
+        machine.settle()
+    finally:
+        machine.teardown()
+
+
+@pytest.mark.property("bridge.zulip-heard-exactly-once")
 def test_messages_survive_a_hand_over_and_a_poison_message_stays_out(
     postgres_schema: str,
 ) -> None:

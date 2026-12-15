@@ -66,6 +66,7 @@ from switch_core.db.models import (
     AuditEvent,
     CollaborationBridge,
     MessagingInstall,
+    OwnershipLease,
     TenantMember,
     User,
     require_tenant_id,
@@ -159,8 +160,9 @@ def _log_refusal(bridge_id: str, exc: BridgeStartRefused, *, holder: bool) -> No
 
 
 class AdapterStateNotSaved(RuntimeError):
-    """An adapter's state was not saved: this process does not surely hold
-    the bridge under the hold its adapter was started with, so another
+    """An adapter's state was not saved: the adapter is a quiet copy, was
+    stopped or rebuilt since, or the bridge's lease is no longer this
+    process's under the hold the adapter was started with, so another
     process may hold it and be saving its own."""
 
 
@@ -1723,24 +1725,22 @@ class CollaborationBridgeLifecycleService:
     ) -> None:
         """Save what a bridge's adapter keeps between runs (`adapter_state`),
         only from `adapter` while it is the bridge's running one, and only
-        while this process surely holds the bridge under `fence`, the hold
-        that adapter was started with. A quiet copy, one whose hold lapsed or
-        was replaced, or an adapter stopped or rebuilt since, would overwrite
-        what the holder's running adapter saved. Checked before the row is
-        locked and again before the commit, and raises `AdapterStateNotSaved`
-        when either fails.
+        while the bridge's lease is still this process's under `fence`, the
+        hold that adapter was started with. A quiet copy, an adapter stopped
+        or rebuilt since, or a holder taken over would overwrite what the
+        bridge's running holder saved. Raises `AdapterStateNotSaved` when
+        refused.
+
+        The lease is read from its row, not from what this process holds: a
+        bridge being stopped for a hand-over or a shutdown is no longer held
+        here (`OwnedKind._stop_held`), yet its lease is this process's until
+        the stop is done and it is let go of, and what the adapter does as it
+        stops is what the next holder must read. The row is locked for share
+        until the commit, so a claim taking the bridge over waits for this
+        save, and a holder already taken over is refused.
 
         Called from inside the adapter's own task, which binds nothing, so the
         bridge's tenant is carried here explicitly rather than inherited."""
-        self._require_hold_for_adapter_state(bridge_id, fence, adapter)
-        async with tenant_session(self._session_factory, tenant_id) as session:
-            await self._bridge_store.set_adapter_state(session, bridge_id, state)
-            self._require_hold_for_adapter_state(bridge_id, fence, adapter)
-            await session.commit()
-
-    def _require_hold_for_adapter_state(
-        self, bridge_id: str, fence: Fence | None, adapter: PlatformAdapter
-    ) -> None:
         if fence is None:
             raise AdapterStateNotSaved(
                 f"Bridge {bridge_id} runs quietly in this process, so its "
@@ -1752,13 +1752,24 @@ class CollaborationBridgeLifecycleService:
                 f"This adapter of bridge {bridge_id} was stopped or rebuilt, so "
                 "its state was not saved"
             )
-        if self._owned.fence(bridge_id) != fence or not self._owned.surely_holds(
-            bridge_id
-        ):
-            raise AdapterStateNotSaved(
-                f"This process may no longer hold bridge {bridge_id}, so its "
-                "adapter's state was not saved"
+        async with tenant_session(self._session_factory, tenant_id) as session:
+            held = await session.scalar(
+                select(OwnershipLease.token)
+                .where(
+                    OwnershipLease.kind == fence.kind,
+                    OwnershipLease.key == fence.key,
+                    OwnershipLease.process_id == fence.process_id,
+                    OwnershipLease.token == fence.token,
+                )
+                .with_for_update(read=True)
             )
+            if held is None:
+                raise AdapterStateNotSaved(
+                    f"Bridge {bridge_id}'s lease was let go of or taken over "
+                    "since this adapter started, so its state was not saved"
+                )
+            await self._bridge_store.set_adapter_state(session, bridge_id, state)
+            await session.commit()
 
     async def _persist_channel_team(
         self, bridge_id: str, tenant_id: str, channel_id: str, team_id: str
