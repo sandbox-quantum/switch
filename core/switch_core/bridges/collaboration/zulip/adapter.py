@@ -2319,11 +2319,12 @@ class ZulipAdapter(PlatformAdapter):
         )
 
     def _poll_text(self, text: str) -> str:
-        """A poll's question or option as every agent post is written: a
-        mention in it, of anyone but the bot or of everyone, shown as written
-        without notifying anyone. Zulip notifies for mentions anywhere in a
-        poll's message, its options included."""
-        return self.defuse_mass_mentions(self._render_outbound(text))
+        """A poll's question or option with every mention in it, of anyone
+        but the bot, shown as written without notifying anyone. Zulip
+        notifies for mentions anywhere in a poll's message, its options
+        included, but its poll shows them as plain text: a person Switch
+        would mention in a post (`_render_outbound`) would read as markup."""
+        return self.defuse_mass_mentions(self._defused(text))
 
     def _pollable(self, card: RequestCard) -> tuple[str, list[str]] | None:
         """The card's detail and its poll's options, or None where the card
@@ -3839,15 +3840,18 @@ class ZulipAdapter(PlatformAdapter):
         a post was for, `_notifying_mention`) is mentioned so they are
         notified: their mention by id stays one, and an `@Full Name` naming
         them, outside quotes and code, becomes one."""
-        own = self.render_app_mention(self._bot_name) if self._bot_name else ""
-        defused = _DEFUSED_ID_MENTION.sub(
-            self._rearmed, ztext.defuse_mentions(content, own)
-        )
+        defused = _DEFUSED_ID_MENTION.sub(self._rearmed, self._defused(content))
         if not self._mentionable:
             return defused
         if self._mention_pattern is None:
             self._mention_pattern = ztext.people_pattern(self._mentionable)
         return ztext.mention_people(defused, self._mention_pattern, self._named)
+
+    def _defused(self, content: str) -> str:
+        """`content` with every `@**Name**` and `@*group*` but the bot's own
+        shown as written without notifying anyone."""
+        own = self.render_app_mention(self._bot_name) if self._bot_name else ""
+        return ztext.defuse_mentions(content, own)
 
     def _rearmed(self, match: re.Match[str]) -> str:
         """A mention by id `defuse_mentions` broke, notifying again where it

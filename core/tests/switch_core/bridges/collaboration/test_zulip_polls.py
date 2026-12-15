@@ -221,15 +221,33 @@ async def test_mentions_in_a_polls_question_and_options_notify_nobody(
     zulip: FakeZulip,
 ) -> None:
     adapter, _ = await _listening(zulip, listened_before())
+    adapter.prime_mention_targets({"Test Person": str(PERSON)})
     request = _titled(
-        _with_labels("Ask @**Test Person**", "@**all** of us"), "Tell @*ops*?"
+        _with_labels(
+            "Ask @**Test Person**",
+            "@**all** of us",
+            "Ask @Test Person",
+            f"@**|{OTHER}**",
+        ),
+        f"Tell @*ops* or @Test Person or @**|{PERSON}**?",
     )
-    await _card(zulip, adapter, request)
+    ops = zulip.add_stream("ops")
+    root = zulip.post(PERSON, ops, "deploys", "please run the tests")
+    await adapter.post_rich(
+        str(ops),
+        "deployer",
+        RequestCard(request, REFERENCE, notify_external_id=str(OTHER)),
+        str(root),
+    )
     await adapter.stop()
-    assert zulip.posted()[-1]["content"] == (
-        "/poll deployer: Tell @\u200b*ops*?\n"
+    detail, poll = zulip.posted()
+    assert detail["content"].startswith(f"**deployer:** @**|{OTHER}**")
+    assert poll["content"] == (
+        f"/poll deployer: Tell @\u200b*ops* or @Test Person or @\u200b**|{PERSON}**?\n"
         "1. Ask @\u200b**Test Person**\n"
-        "2. @\u200ball of us"
+        "2. @\u200ball of us\n"
+        "3. Ask @Test Person\n"
+        f"4. @\u200b**|{OTHER}**"
     )
 
 
@@ -751,10 +769,18 @@ async def test_a_cards_buttons_are_a_poll_under_its_markdown(
 
 async def test_mentions_in_a_cards_buttons_notify_nobody(zulip: FakeZulip) -> None:
     adapter, _ = await _listening(zulip, listened_before())
-    await _ui_posted(zulip, adapter, _ui_card("@**all** Apple", "Ask @*fruit*"))
+    adapter.prime_mention_targets({"Test Person": str(PERSON)})
+    await _ui_posted(
+        zulip,
+        adapter,
+        _ui_card(
+            "@**all** Apple", "Ask @*fruit*", "Ask @Test Person", f"@**|{PERSON}**"
+        ),
+    )
     await adapter.stop()
     assert zulip.posted()[-1]["content"] == (
-        "/poll deployer: Pick a fruit\n@\u200ball Apple\nAsk @\u200b*fruit*"
+        "/poll deployer: Pick a fruit\n@\u200ball Apple\nAsk @\u200b*fruit*\n"
+        f"Ask @Test Person\n@\u200b**|{PERSON}**"
     )
 
 
