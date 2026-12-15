@@ -1,12 +1,10 @@
 /**
  * Changing a managed agent's AI provider, and moving it to a device that
  * lacks its provider, as Console draws them: the agent settings' provider
- * row beside its device, the profile's actions, the Change AI provider
- * dialog, and the Move dialog switching provider with the move or waking a
- * sleeping Switch Cloud box. Each case saves a screenshot under the app's
+ * row beside its device, the Change AI provider dialog, and the Move dialog
+ * switching provider with the move or waking a sleeping Switch Cloud box. Each case saves a screenshot under the app's
  * gitignored `build/acceptance/provider-change/`.
  */
-import { AgentProfileActions } from '@switch-console/chat-ui/components/agent-profile-actions';
 import {
   type ChangeProviderOption,
   ChangeProviderModal,
@@ -161,22 +159,6 @@ it('agent settings: the AI provider row beside the device', async () => {
   const el = await mount(<ManagedAgentPage agent={AGENT} serviceGrants={false} />);
   await vi.waitFor(() => expect(el.textContent).toContain('Runs on laptop'));
   await shot(el, 'settings-page');
-});
-
-it('agent profile: its actions', async () => {
-  const el = await mount(
-    <div className="flex gap-2">
-      <AgentProfileActions
-        desiredState="running"
-        busy={false}
-        onToggleState={() => {}}
-        onMove={() => {}}
-        onChangeProvider={() => {}}
-      />
-    </div>,
-    240
-  );
-  await shot(el, 'profile-actions');
 });
 
 it('the Change AI provider dialog', async () => {

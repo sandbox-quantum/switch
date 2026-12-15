@@ -919,7 +919,6 @@ const AgentPage = observer(function AgentPage({ agent }: { agent: AgentListEntry
                   }
                 }}
                 onMove={openMove}
-                onChangeProvider={openChangeProvider}
               />
             )}
           </div>
