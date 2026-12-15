@@ -337,8 +337,16 @@ def _switch_unavailable(exc: BaseException) -> bool:
 
 
 def _passing(exc: BaseException) -> bool:
-    """A failure that may not happen again: Zulip or Switch's database."""
-    return transient(exc) or _switch_unavailable(exc)
+    """A failure that may not happen again: Zulip's, a rate limit on a reply
+    posted while the message was handled, or Switch's database."""
+    return (
+        transient(exc)
+        or any(
+            isinstance(link, PlatformThrottled | RichContentThrottled)
+            for link in _causes(exc)
+        )
+        or _switch_unavailable(exc)
+    )
 
 
 class ZulipAdapter(PlatformAdapter):

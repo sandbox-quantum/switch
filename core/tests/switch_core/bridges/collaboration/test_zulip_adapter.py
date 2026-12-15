@@ -550,6 +550,21 @@ def test_an_error_raised_from_itself_ends_every_walk_of_its_causes() -> None:
     assert not _passing(looped)
 
 
+def test_a_rate_limit_handed_back_on_a_reply_is_waited_out() -> None:
+    """A reply posted while a message is handled (a lobby notice, a
+    command's answer) can be rate-limited too, and comes back in Switch's
+    own terms with Zulip's answer as its cause."""
+    limit = _zulip("RATE_LIMIT_HIT", status=429, retry_after=30.0)
+    handed_back = PlatformThrottled("rate-limited", retry_after=30.0)
+    handed_back.__cause__ = limit
+    redraw = RichContentThrottled(retry_after=30.0, text="x")
+    redraw.__cause__ = limit
+    refused = PlatformRefused("refused", reason="no", channel_reachable=True)
+    refused.__cause__ = _zulip("BAD_REQUEST", "Message too long")
+    assert _passing(handed_back) and _passing(redraw)
+    assert not _passing(refused)
+
+
 def test_a_rich_content_failure_is_sorted_by_its_cause() -> None:
     failed = RichContentFailed("could not", text="x")
     failed.__cause__ = _zulip(
