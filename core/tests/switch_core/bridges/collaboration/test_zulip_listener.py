@@ -887,17 +887,18 @@ async def test_stop_closes_the_client_whatever_the_listener_was_doing(
 async def test_a_deactivated_bot_becomes_an_attention_and_recovers(
     zulip: FakeZulip,
 ) -> None:
+    """Zulip refuses a deactivated bot's poll as it refuses every credential
+    it won't take: UNAUTHORIZED, the reason in its words."""
     adapter, _ = await _listening(zulip, listened_before())
     zulip.fail(
         "GET",
         "/api/v1/events",
-        lambda: error("USER_DEACTIVATED", "Account is deactivated", status=401),
+        lambda: error("UNAUTHORIZED", "Account is deactivated", status=401),
     )
     await until(lambda: adapter._dead is not None)
     attention = await adapter.attention()
-    assert (
-        attention is not None and "deactivated" in attention and "zuliprc" in attention
-    )
+    assert attention is not None
+    assert attention.startswith("The Zulip bot is deactivated")
     await until(lambda: adapter._dead is None)
     await adapter.stop()
 
@@ -962,15 +963,19 @@ async def test_a_zulip_out_of_reach_as_the_bridge_starts_is_asked_again(
     )
 
 
-async def test_a_sign_in_page_instead_of_the_api_is_an_attention(
-    zulip: FakeZulip,
+@pytest.mark.parametrize("status", [302, 400, 421])
+async def test_a_page_instead_of_the_api_is_an_attention(
+    zulip: FakeZulip, status: int
 ) -> None:
-    zulip.fail("GET", "/api/v1/users/me", lambda: html(302))
+    """A sign-in page, a proxy asking for a client certificate (nginx's 400),
+    or another site's: the bridge starts, and says what it found."""
+    zulip.fail("GET", "/api/v1/users/me", lambda: html(status))
     adapter, heard = make_adapter(listened_before(), listening=False)
     await start(adapter, heard)
     attention = await adapter.attention()
     await adapter.stop()
     assert attention is not None and "web page instead of its API" in attention
+    assert f"(HTTP {status})" in attention
 
 
 async def test_a_quiet_copy_finds_the_bot_working_again_without_being_asked(
@@ -979,7 +984,7 @@ async def test_a_quiet_copy_finds_the_bot_working_again_without_being_asked(
     zulip.fail(
         "GET",
         "/api/v1/users/me",
-        lambda: error("USER_DEACTIVATED", "Account is deactivated", status=401),
+        lambda: error("UNAUTHORIZED", "Account is deactivated", status=401),
     )
     adapter, heard = make_adapter(listened_before(), listening=False)
     adapter.quiet_check_seconds = 0.02
@@ -990,7 +995,8 @@ async def test_a_quiet_copy_finds_the_bot_working_again_without_being_asked(
     await until(lambda: adapter._dead is None)
     assert await adapter.attention() is None
     await adapter.stop()
-    assert attention is not None and "deactivated" in attention
+    assert attention is not None
+    assert attention.startswith("The Zulip bot is deactivated")
     assert asked == 0
 
 
@@ -1002,13 +1008,14 @@ async def test_a_quiet_copy_finds_a_regenerated_key(zulip: FakeZulip) -> None:
     zulip.fail(
         "GET",
         "/api/v1/users/me",
-        lambda: error("INVALID_API_KEY", "Invalid API key", status=401),
+        lambda: error("UNAUTHORIZED", "Invalid API key", status=401),
         times=1000,
     )
     await until(lambda: adapter._dead is not None)
     attention = await adapter.attention()
     await adapter.stop()
-    assert attention is not None and "API key" in attention
+    assert attention is not None
+    assert attention.startswith("Zulip no longer accepts the bot's API key")
 
 
 async def test_a_quiet_copy_finds_its_zulip_upgraded(zulip: FakeZulip) -> None:
@@ -1331,6 +1338,52 @@ async def test_links_to_uploads_zulip_attached_none_of_are_not_fetched(
     assert [f.filename for f in message.attachment_failures] == ["secret.txt"]
     assert "didn't attach it" in message.attachment_failures[0].reason
     assert _upload_calls(zulip) == []
+
+
+def _asks_if_attached(request: httpx.Request) -> bool:
+    return '"attachment"' in request.url.params.get("narrow", "")
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        lambda: error("BAD_REQUEST", "Invalid narrow operator: unknown operator"),
+        lambda: httpx.Response(200, text="<html>Welcome</html>"),
+    ],
+    ids=["a refusal", "a page"],
+)
+async def test_a_message_whose_uploads_zulip_would_not_vouch_for_comes_through(
+    zulip: FakeZulip, answer: Callable[[], httpx.Response]
+) -> None:
+    """Without Zulip's word that it attached them, no upload is fetched; the
+    message comes through all the same, saying which files it is missing."""
+    zulip.uploads["2/ab/cd/log.txt"] = (b"log body", "text/plain")
+    adapter, heard = await _listening(zulip, listened_before())
+    zulip.fail("GET", "/api/v1/messages", answer, times=10, when=_asks_if_attached)
+    zulip.dm(PERSON, "the log: [log.txt](/user_uploads/2/ab/cd/log.txt)")
+    await until(lambda: len(heard.messages) == 1)
+    await adapter.stop()
+    message = heard.messages[0]
+    assert message.content == "the log: log.txt"
+    assert message.pending_files == []
+    assert [(f.filename, f.reason) for f in message.attachment_failures] == [
+        ("log.txt", "Switch couldn't ask Zulip whether the sender can open it")
+    ]
+    assert _upload_calls(zulip) == []
+
+
+async def test_a_check_of_uploads_zulip_could_not_answer_is_asked_again(
+    zulip: FakeZulip,
+) -> None:
+    zulip.uploads["2/ab/cd/log.txt"] = (b"log body", "text/plain")
+    adapter, heard = await _listening(zulip, listened_before())
+    zulip.fail("GET", "/api/v1/messages", lambda: html(502), when=_asks_if_attached)
+    zulip.dm(PERSON, "the log: [log.txt](/user_uploads/2/ab/cd/log.txt)")
+    await until(lambda: len(heard.messages) == 1)
+    await adapter.stop()
+    message = heard.messages[0]
+    assert [f.source for f in message.pending_files] == ["2/ab/cd/log.txt"]
+    assert message.attachment_failures == []
 
 
 @pytest.mark.parametrize("declared", [True, False], ids=["declared", "streamed"])

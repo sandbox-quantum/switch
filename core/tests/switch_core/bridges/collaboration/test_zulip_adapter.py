@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import base64
 import json
+import time
 import unicodedata
 from collections.abc import Callable
 from itertools import islice
@@ -431,6 +433,32 @@ async def test_an_empty_key_is_refused_before_asking_zulip(zulip: FakeZulip) -> 
     assert zulip.requests == []
 
 
+@pytest.mark.parametrize("pasted", [f"key={API_KEY}", f"  key = {API_KEY}\n"])
+async def test_a_key_pasted_as_its_zuliprc_line_is_the_key(
+    zulip: FakeZulip, pasted: str
+) -> None:
+    """A new key is pasted into Replace token, which shows nothing of it, and
+    the attention sends whoever pastes it to the bot's zuliprc."""
+    config = {**CONFIG, "api_key": pasted}
+    assert ZulipConnectionConfig.model_validate(config).api_key == API_KEY
+    await ZulipAdapter.verify_credentials(
+        config, outbound_policy=OutboundPolicy.parse("")
+    )
+    [asked] = zulip.sent("GET", "/api/v1/users/me")
+    sent = base64.b64encode(f"{BOT_EMAIL}:{API_KEY}".encode()).decode()
+    assert asked.headers["authorization"] == f"Basic {sent}"
+
+
+async def test_a_zuliprc_key_line_with_no_key_is_refused_as_missing(
+    zulip: FakeZulip,
+) -> None:
+    with pytest.raises(BridgeCredentialError, match="API key is missing"):
+        await ZulipAdapter.check_setup(
+            {**CONFIG, "api_key": "key="}, outbound_policy=OutboundPolicy.parse("")
+        )
+    assert zulip.requests == []
+
+
 async def test_an_address_that_does_not_resolve_is_named_as_out_of_reach() -> None:
     with pytest.raises(BridgeCredentialError) as refused:
         await ZulipAdapter.server_info(
@@ -500,21 +528,28 @@ def test_refusals_are_sorted_so_retries_make_sense(
     ("status", "passing", "dead"),
     [
         (302, False, True),
+        (400, False, True),
         (401, False, True),
         (403, False, True),
         (404, False, True),
         (405, False, True),
+        (407, False, True),
         (408, True, False),
         (413, False, False),
+        (414, False, False),
+        (421, False, True),
+        (451, False, True),
         (502, True, False),
     ],
 )
 def test_a_page_in_front_of_zulip_is_sorted_by_its_status(
     status: int, passing: bool, dead: bool
 ) -> None:
-    """Only what such a page answers every request with leaves the bot
+    """Only what such a page answers every request with (a sign-in, a client
+    certificate asked for, an address that is not Zulip's) leaves the bot
     unable to act; a timeout or an outage is tried again, and a refusal of
-    one request (a proxy's 413 for a large upload) is that request's."""
+    one request (a proxy's 413 for a large upload, 414 for a long address)
+    is that request's."""
     page = _zulip("NOT_JSON", f"Zulip answered {status} without JSON", status=status)
     assert client.transient(page) is passing
     assert client.dead_bot(page) is dead
@@ -558,7 +593,8 @@ def test_what_zulip_says_of_the_bots_credentials_is_what_the_admin_is_told(
     )
     assert attention is not None and said in attention
     if "key" in said or "bot is deactivated" in said or "credentials" in said:
-        assert "Replace token" in attention and "key=" in attention
+        assert "Replace token" in attention
+        assert "what follows key= in the bot's zuliprc" in attention
     assert "settings." not in attention
 
 
@@ -739,6 +775,7 @@ async def test_a_long_first_line_names_its_topic_at_a_sentence_or_a_word(
         ("**Bold**, *it*, ~~gone~~ and ***both***", "Bold, it, gone and both"),
         ("ask @_**Alice|5** and @**Bob**", "ask @Alice and @Bob"),
         ("| a | b |\n|---|---|\n| 1 | 2 |", "a | b"),
+        ("|  just one cell  |  \t", "just one cell"),
         ("---\nafter the rule", "after the rule"),
         ("```python\nprint(1)\n```\nHere is the fix", "Here is the fix"),
         ("```quote\nsomeone said\n```\nmy reply", "my reply"),
@@ -752,6 +789,7 @@ async def test_a_long_first_line_names_its_topic_at_a_sentence_or_a_word(
             "Wikipedia: Python is fun",
         ),
         ("See [`config.py`](https://example.com/c) now", "See config.py now"),
+        ("[draft [notes](https://example.com/n)", "[draft notes"),
         ("\x1b[32m✓ 42 tests passed\x1b[0m", "✓ 42 tests passed"),
         ("\x07FAILED\x00 3 tests", "FAILED 3 tests"),
         ("\u200b\ufeff\u2060\nreal start", "real start"),
@@ -763,6 +801,19 @@ def test_a_new_topic_reads_as_the_post_does_where_zulip_shows_it(
     content: str, topic: str
 ) -> None:
     assert ztext.new_topic(content, 60) == topic
+
+
+@pytest.mark.parametrize(
+    "line",
+    ["|" + " " * 100_000 + "x", "|" + "\t" * 100_000 + "|x", "[" * 100_000],
+    ids=["a table row's spaces", "a table row's tabs", "brackets"],
+)
+def test_naming_a_topic_takes_no_longer_than_reading_its_line(line: str) -> None:
+    """A topic is named on the event loop, and core lets a line this long
+    through: naming it costs time in step with the line, not its square."""
+    started = time.perf_counter()
+    ztext.new_topic(line, 60)
+    assert time.perf_counter() - started < 0.5
 
 
 @settings(deadline=None)
@@ -1095,7 +1146,10 @@ async def test_a_refusal_part_way_through_a_long_post_says_so_and_raises(
     finally:
         await adapter.stop()
     assert raised.value.delivered == 1
-    assert "Only 1 of 2 parts" in zulip.posted()[-1]["content"]
+    assert zulip.posted()[-1]["content"] == (
+        "*Only 1 of 2 parts of this message could be delivered; Zulip refused "
+        "the rest.*"
+    )
 
 
 async def test_a_rate_limit_longer_than_a_send_waits_is_handed_back(
@@ -1152,7 +1206,7 @@ async def test_a_rate_limit_on_the_look_ups_that_place_a_post_is_handed_back(
     "answer",
     [
         lambda: html(502),
-        lambda: error("USER_DEACTIVATED", "Account is deactivated", status=401),
+        lambda: error("UNAUTHORIZED", "Account is deactivated", status=401),
     ],
 )
 async def test_an_outage_or_a_dead_bot_on_a_send_is_raised_as_itself(
@@ -1239,6 +1293,24 @@ async def test_a_private_channel_an_admin_bot_left_is_confirmed_gone(
     assert zulip.sent("GET", f"/api/v1/users/{BOT_ID}/subscriptions/{ops}")
 
 
+async def test_a_private_channel_left_since_it_was_last_read_is_confirmed_gone(
+    zulip: FakeZulip,
+) -> None:
+    """The channel's settings, read before the bot left, still say private;
+    Zulip then answers whether the bot is in it with "Invalid channel ID"."""
+    ops = zulip.add_stream("ops", private=True)
+    adapter, _ = await _quiet(zulip)
+    zulip.fail(
+        "GET",
+        f"/api/v1/users/{BOT_ID}/subscriptions/{ops}",
+        lambda: error("BAD_REQUEST", "Invalid channel ID"),
+    )
+    try:
+        assert await adapter.confirm_gone(str(ops), _zulip("STREAM_DOES_NOT_EXIST"))
+    finally:
+        await adapter.stop()
+
+
 def _dropped() -> httpx.Response:
     raise httpx.ConnectError("the connection to Zulip dropped")
 
@@ -1252,13 +1324,21 @@ def _dropped() -> httpx.Response:
             lambda: error("UNAUTHORIZED", "Invalid API key", status=401),
         ),
         ("/api/v1/streams/", _dropped),
+        ("/api/v1/streams/", lambda: html(400)),
         (f"/api/v1/users/{BOT_ID}/subscriptions/", lambda: html(502)),
         (f"/api/v1/users/{BOT_ID}/subscriptions/", _dropped),
+        (f"/api/v1/users/{BOT_ID}/subscriptions/", lambda: html(400)),
+        (
+            f"/api/v1/users/{BOT_ID}/subscriptions/",
+            lambda: error("BAD_REQUEST", "Invalid user ID"),
+        ),
     ],
 )
 async def test_a_channel_zulip_could_not_answer_for_is_not_confirmed_gone(
     zulip: FakeZulip, asked: str, answer: Callable[[], httpx.Response]
 ) -> None:
+    """Only Zulip's own answer that the channel is out of reach confirms
+    it: a page in front of Zulip, of whatever status, is no answer."""
     zulip.bot_is_admin = True
     ops = zulip.add_stream("ops", private=True, bot_in=False)
     adapter, _ = await _quiet(zulip)
@@ -1477,6 +1557,14 @@ async def test_an_edit_too_long_for_one_message_is_cut_visibly(
     assert zulip.messages[int(ref)]["content"].endswith(EDIT_CUT_MARKER)
 
 
+@pytest.mark.parametrize(
+    "notice", [WILDCARD_MENTION_NOTE, EDIT_CUT_MARKER.strip()], ids=["wildcard", "cut"]
+)
+def test_a_notice_is_in_the_italics_zulip_draws(notice: str) -> None:
+    """Zulip draws `*text*` in italics and shows `_text_` as written."""
+    assert ztext._EMPHASIS.fullmatch(notice)
+
+
 async def test_a_redraw_zulip_refuses_is_reported_and_a_throttle_handed_back(
     zulip: FakeZulip,
 ) -> None:
@@ -1630,8 +1718,8 @@ async def test_a_file_too_large_for_a_proxy_in_front_of_zulip_is_named(
         await adapter.stop()
     assert zulip.posted()[-1]["content"] == (
         "**deployer:** logs\n"
-        "_sent big.bin, which Zulip would not take: too large for the server "
-        "(HTTP 413)_"
+        "*sent big.bin, which Zulip would not take: too large for the server "
+        "(HTTP 413)*"
     )
     assert adapter._dead is None
 
@@ -1662,7 +1750,7 @@ async def test_several_files_go_out_as_one_post_under_the_caption(
     assert zulip.posted()[0]["content"] == (
         "**deployer:** the logs\n"
         "[log.txt](/user_uploads/1/ab/log.txt)\n"
-        "_sent big.bin, which Zulip would not take: File too large_\n"
+        "*sent big.bin, which Zulip would not take: File too large*\n"
         "[dot.png](/user_uploads/1/ab/dot.png)"
     )
 
@@ -1679,6 +1767,25 @@ async def test_a_file_posted_outside_any_thread_names_its_topic_after_the_file(
     finally:
         await adapter.stop()
     assert zulip.posted()[-1]["topic"] == "log.txt"
+
+
+async def test_a_file_zulip_will_not_take_names_its_topic_in_plain_words(
+    zulip: FakeZulip,
+) -> None:
+    ops = zulip.add_stream("ops")
+    adapter, _ = await _quiet(zulip)
+    zulip.fail(
+        "POST", "/api/v1/user_uploads", lambda: error("BAD_REQUEST", "File too large")
+    )
+    try:
+        await adapter.send_attachment(
+            str(ops), "deployer", "my_report.pdf", "application/pdf", b"x"
+        )
+    finally:
+        await adapter.stop()
+    assert zulip.posted()[-1]["topic"] == (
+        "sent my_report.pdf, which Zulip would not take: File too…"
+    )
 
 
 # ── Channels ─────────────────────────────────────────────────────────────────

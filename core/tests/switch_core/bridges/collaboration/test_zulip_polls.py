@@ -722,7 +722,7 @@ async def test_the_buttons_of_a_poll_zulip_refuses_are_listed_under_the_card(
     await adapter.stop()
     card, notice = [p for p in zulip.posted() if not p["content"].startswith("/poll")]
     assert notice["topic"] == card["topic"] == "fruit"
-    assert notice["content"].endswith("Reply with one instead:_\n[Apple]\n[Banana]")
+    assert notice["content"].endswith("Reply with one instead:*\n[Apple]\n[Banana]")
     assert adapter._poll_records == {}
 
 

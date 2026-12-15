@@ -87,7 +87,12 @@ class ZulipConnectionConfig(BridgeConnectionConfig):
     @field_validator("api_key")
     @classmethod
     def _a_key(cls, value: str) -> str:
+        """The key, also when pasted as the zuliprc's `key=` line: a key is
+        letters and digits, so never holds `=`."""
         key = value.strip()
+        name, equals, after = key.partition("=")
+        if equals and name.strip() == "key":
+            key = after.strip()
         if not key:
             raise ValueError(
                 "The bot's API key is missing: it's the key in the bot's zuliprc."

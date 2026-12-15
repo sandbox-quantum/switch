@@ -60,11 +60,12 @@ _INVALID_CHANNEL_ID = "Invalid channel ID"
 # start topics, none of them the bot or its owner.
 _NEW_TOPIC_REFUSED = "You do not have permission to create new topics in this channel."
 _ALREADY_PRUNED = "has already been pruned"
-# What a page in front of Zulip (a single sign-on proxy, or an address that
-# is not Zulip's) answers every request with, as statuses outside 3xx: the
-# bot can do nothing until that changes. A proxy's per-request refusal (413
-# for a large upload, 429 for a burst) says nothing of the kind.
-_PROXY_PAGE_STATUSES = frozenset({401, 403, 404, 405})
+# Statuses a page in front of Zulip answers one request with, for what that
+# request asked: a timeout, a large upload, a long address, a burst. Any
+# other 3xx or 4xx page (a single sign-on proxy, a client certificate asked
+# for, an address that is not Zulip's) is what it answers every request
+# with, and the bot can do nothing until that changes.
+_PER_REQUEST_STATUSES = frozenset({408, 413, 414, 429})
 #: Zulip's own words for each reason it refuses the bot's credentials. It
 #: answers every one of them with the code UNAUTHORIZED (its
 #: `authenticated_rest_api_view` re-raises whatever the key's check raised
@@ -258,8 +259,10 @@ def queue_lost(exc: BaseException) -> bool:
 
 
 def _proxy_page(found: ZulipError) -> bool:
-    return found.code == "NOT_JSON" and (
-        300 <= found.status < 400 or found.status in _PROXY_PAGE_STATUSES
+    return (
+        found.code == "NOT_JSON"
+        and 300 <= found.status < 500
+        and found.status not in _PER_REQUEST_STATUSES
     )
 
 
@@ -292,7 +295,7 @@ def dead_bot_attention(exc: BaseException, server_url: str) -> str | None:
         return (
             "Zulip no longer accepts the bot's API key: it was regenerated, or "
             "the bot was reactivated under a new owner, which gives it a new "
-            "key. Paste the new key (the key= line of the bot's zuliprc) "
+            "key. Paste the new key (what follows key= in the bot's zuliprc) "
             f"{_REPLACE_KEY}."
         )
     if code == "USER_DEACTIVATED":
@@ -300,8 +303,8 @@ def dead_bot_attention(exc: BaseException, server_url: str) -> str | None:
             "The Zulip bot is deactivated, so Switch can neither hear nor post. "
             "Zulip deactivates a bot when its owner is deactivated. A Zulip "
             "admin can reactivate it under Organization settings, Bots, which "
-            "makes them its owner and gives it a new key. Paste that key (the "
-            f"key= line of the bot's zuliprc) {_REPLACE_KEY}."
+            "makes them its owner and gives it a new key. Paste that key (what "
+            f"follows key= in the bot's zuliprc) {_REPLACE_KEY}."
         )
     server = server_attention(found, server_url)
     if server is not None:
@@ -309,7 +312,7 @@ def dead_bot_attention(exc: BaseException, server_url: str) -> str | None:
     if found.code in DEAD_BOT_CODES:
         return (
             f"Zulip at {server_url} refused the bot's credentials: {found.msg}. "
-            "If the bot has a new key, paste it (the key= line of the bot's "
+            "If the bot has a new key, paste it (what follows key= in the bot's "
             f"zuliprc) {_REPLACE_KEY}."
         )
     return None

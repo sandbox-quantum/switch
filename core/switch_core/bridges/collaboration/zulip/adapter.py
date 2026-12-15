@@ -181,9 +181,9 @@ _CARD_IMAGE = re.compile(r"!\[([^\]]*)\]\((https://[^)\s]+)\)")
 #: Said under a room-wide post Zulip would not let the bot notify everyone
 #: with, in place of the mention.
 WILDCARD_MENTION_NOTE = (
-    "_Switch couldn't notify everyone here: Zulip lets only the roles an "
+    "*Switch couldn't notify everyone here: Zulip lets only the roles an "
     "administrator chooses mention a whole channel of more than 15 people. "
-    "An administrator can allow the bot under Organization permissions._"
+    "An administrator can allow the bot under Organization permissions.*"
 )
 _DEFAULT_MESSAGE_LIMIT = 10_000
 _DEFAULT_TOPIC_LIMIT = 60
@@ -509,6 +509,9 @@ class ZulipAdapter(PlatformAdapter):
         self._last_edits: _Recent[str, int] = _Recent(_REMEMBERED)
         self._general_roots: _Recent[int, int] = _Recent(_REMEMBERED)
         self._channels_of: _Recent[int, str] = _Recent(_REMEMBERED)
+        # The message a conversation started again at, in a channel its root
+        # was moved into from another channel's room, by channel and root.
+        self._restarted_roots: _Recent[tuple[str, int], int] = _Recent(_REMEMBERED)
         self._pointed_at: dict[str, float] = {}
 
     # ── Setup and checks ─────────────────────────────────────────────────────
@@ -633,7 +636,8 @@ class ZulipAdapter(PlatformAdapter):
     async def confirm_gone(self, channel_id: str, exc: BaseException) -> bool:
         """Asked again: a channel gone, archived, or private and the bot no
         longer in it. A public channel the bot was taken out of still takes
-        its posts, so that is reported by its event, not here."""
+        its posts, so that is reported by its event, not here. Only Zulip's
+        own answer confirms it: any other failure to ask leaves it unconfirmed."""
         if _dm_user(channel_id) is not None:
             return False
         try:
@@ -647,9 +651,7 @@ class ZulipAdapter(PlatformAdapter):
                 f"/api/v1/users/{self._bot_user_id}/subscriptions/{channel_id}",
             )
         except (ZulipError, httpx.HTTPError, OutboundURLRefused) as found:
-            if isinstance(found, ZulipError) and not (
-                transient(found) or dead_bot(found)
-            ):
+            if isinstance(found, ZulipError) and channel_gone(found):
                 # What Zulip answers a bot for a channel it can't see, as for
                 # one that isn't there: "Invalid channel ID".
                 return True
@@ -1591,12 +1593,15 @@ class ZulipAdapter(PlatformAdapter):
             channel_id,
         ):
             # The root was relayed into another channel's room and has been
-            # moved here since: the conversation starts again in this room.
-            root = message_id
+            # moved here since: the conversation starts again in this room,
+            # and stays there however the topic is renamed or resolved.
+            moved = (channel_id, root)
+            root = self._restarted_roots.get(moved) or message_id
+            self._restarted_roots.put(moved, root)
             if topic:
-                self._topic_roots.put((stream_id, topic.lower()), message_id)
+                self._topic_roots.put((stream_id, topic.lower()), root)
             else:
-                self._general_roots.put(message_id, message_id)
+                self._general_roots.put(message_id, root)
         self._places.put(message_id, (stream_id, topic))
         self._channels_of.put(message_id, channel_id)
         stream = await self._stream(stream_id)
@@ -1800,8 +1805,8 @@ class ZulipAdapter(PlatformAdapter):
         """The files a message attaches itself, each once however often it
         links it, for the bridge to download once it admits the message
         (`download_inbound_file`). A link that is not a Zulip upload, or one
-        Zulip didn't attach, is reported rather than dropped, so the room
-        says what it is missing."""
+        Zulip didn't attach or would not say whether it attached, is reported
+        rather than dropped, so the room says what it is missing."""
         pending: list[PendingFile] = []
         failures: list[AttachmentFailure] = []
         seen: set[str] = set()
@@ -1825,17 +1830,31 @@ class ZulipAdapter(PlatformAdapter):
                     source=link.path,
                 )
             )
-        if pending and not await self._attached_any(message_id):
-            failures.extend(
-                AttachmentFailure(
-                    filename=file.filename,
-                    reason="Zulip didn't attach it to the message, which it does "
-                    "only for a file the sender can open",
-                )
-                for file in pending
+        if not pending:
+            return pending, failures
+        try:
+            attached = await self._attached_any(message_id)
+        except ZulipError as exc:
+            if transient(exc) or dead_bot(exc):
+                raise
+            logger.warning(
+                "Zulip would not say whether it attached the uploads message %s "
+                "links, so it is relayed without them: %s",
+                message_id,
+                exc,
             )
-            return [], failures
-        return pending, failures
+            reason = "Switch couldn't ask Zulip whether the sender can open it"
+        else:
+            if attached:
+                return pending, failures
+            reason = (
+                "Zulip didn't attach it to the message, which it does only for "
+                "a file the sender can open"
+            )
+        failures.extend(
+            AttachmentFailure(filename=file.filename, reason=reason) for file in pending
+        )
+        return [], failures
 
     async def _attached_any(self, message_id: int) -> bool:
         """Whether Zulip attached any upload to a message. Zulip attaches only
@@ -1905,17 +1924,29 @@ class ZulipAdapter(PlatformAdapter):
     # ── Events beyond messages ───────────────────────────────────────────────
 
     async def _on_update_message(self, event: dict[str, Any]) -> None:
-        """An edit reaches the room the message was relayed into, wherever it
-        has been moved since, unless Zulip only re-rendered the message (a
-        link preview, a thumbnail). A topic moved or renamed is forgotten, so
-        its root is read again; the thread stays with its root message."""
+        """An edit reaches the room the message was relayed into, unless
+        Zulip only re-rendered the message (a link preview, a thumbnail).
+        Where it was relayed is known while this process remembers it: for
+        the last messages it relayed, saw moved into another channel, or
+        found moved in Zulip's edit history (`_note_moved_in`). An edit of
+        one moved into another channel before then, or long enough ago to be
+        forgotten, goes to the room of the channel it is in now, which
+        doesn't have it, and is dropped there. A topic moved or renamed is
+        forgotten, so its root is read again; the thread stays with its
+        root message."""
         if event.get("rendering_only"):
             return
         message_id = int(event["message_id"])
         stream_id = event.get("stream_id")
         if "orig_subject" in event or "new_stream_id" in event:
-            for moved in event.get("message_ids", [message_id]):
-                self._places.drop(int(moved))
+            moved_ids = [int(moved) for moved in event.get("message_ids", [message_id])]
+            for moved in moved_ids:
+                self._places.drop(moved)
+            if "new_stream_id" in event and isinstance(stream_id, int):
+                # Oldest last, so a long topic's root is the last forgotten.
+                for moved in sorted(moved_ids, reverse=True):
+                    if self._channels_of.get(moved) is None:
+                        self._channels_of.put(moved, str(stream_id))
             if isinstance(stream_id, int):
                 for topic in (event.get("orig_subject"), event.get("subject")):
                     if isinstance(topic, str):
@@ -1932,8 +1963,9 @@ class ZulipAdapter(PlatformAdapter):
         )
 
     async def _on_delete_message(self, event: dict[str, Any]) -> None:
-        """A deletion reaches the room the message was relayed into, wherever
-        it has been moved since."""
+        """A deletion reaches the room the message was relayed into, where
+        this process remembers it (`_on_update_message`), else the room of
+        the channel it is in now."""
         ids = event.get("message_ids") or [event.get("message_id")]
         stream_id = event.get("stream_id")
         for raw in ids:
@@ -1945,6 +1977,7 @@ class ZulipAdapter(PlatformAdapter):
             )
             self._places.drop(message_id)
             self._topic_roots.drop_value(message_id)
+            self._restarted_roots.drop_value(message_id)
             if channel_id is not None:
                 await self.report_message_deleted(channel_id, str(message_id))
 
@@ -2494,6 +2527,7 @@ class ZulipAdapter(PlatformAdapter):
         root = int(messages[0]["id"])
         self._topic_roots.put(key, root)
         self._places.put(root, (stream_id, str(messages[0].get("subject", topic))))
+        self._note_moved_in(root, messages[0])
         return root
 
     async def _place_of(
@@ -2519,7 +2553,21 @@ class ZulipAdapter(PlatformAdapter):
             return None
         place = (int(message["stream_id"]), str(message.get("subject", "")))
         self._places.put(message_id, place)
+        self._note_moved_in(message_id, message)
         return place
+
+    def _note_moved_in(self, message_id: int, message: dict[str, Any]) -> None:
+        """Remember the channel a message was first posted in, where Switch
+        doesn't remember it and Zulip's edit history (newest first, each move
+        naming the channel it took the message from) shows a move. That holds
+        across restarts, but only where the organization shows message moves
+        in its edit history, as it does unless an admin turned that off."""
+        first: int | None = None
+        for edit in message.get("edit_history") or []:
+            if isinstance(edit, dict) and isinstance(edit.get("prev_stream"), int):
+                first = edit["prev_stream"]
+        if first is not None and self._channels_of.get(message_id) is None:
+            self._channels_of.put(message_id, str(first))
 
     def _general_chat(self, stream: _Stream) -> Literal["only", "allowed", "forbidden"]:
         policy = stream.topics_policy
@@ -2793,8 +2841,8 @@ class ZulipAdapter(PlatformAdapter):
         self, channel_id: str, topic: str, delivered: int, total: int
     ) -> None:
         notice = (
-            f"_Only {delivered} of {total} parts of this message could be "
-            "delivered; Zulip refused the rest._"
+            f"*Only {delivered} of {total} parts of this message could be "
+            "delivered; Zulip refused the rest.*"
         )
         try:
             await self._post_to(channel_id, topic, notice)
@@ -2858,7 +2906,7 @@ class ZulipAdapter(PlatformAdapter):
                 if refusal is exc:
                     raise
                 raise refusal from exc
-            return f"_sent {file.filename}, which Zulip would not take: {exc.msg}_"
+            return f"*sent {file.filename}, which Zulip would not take: {exc.msg}*"
         return f"[{file.filename}]({uploaded['url']})"
 
     async def mark_activity(
@@ -2979,8 +3027,8 @@ class ZulipAdapter(PlatformAdapter):
         to be answered in words."""
         notice = "\n".join(
             [
-                "_Zulip would not show the buttons of the card above as a poll, "
-                "so they can't be pressed. Reply with one instead:_",
+                "*Zulip would not show the buttons of the card above as a poll, "
+                "so they can't be pressed. Reply with one instead:*",
                 *(f"[{label}]" for label in labels),
             ]
         )
