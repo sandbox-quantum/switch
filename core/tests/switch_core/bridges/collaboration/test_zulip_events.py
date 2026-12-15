@@ -11,7 +11,10 @@ import httpx
 import pytest
 from sqlalchemy import exc as sa_exc
 
-from switch_core.bridges.collaboration.models import InboundAppJoin
+from switch_core.bridges.collaboration.models import (
+    InboundAppJoin,
+    InboundChannelRemoved,
+)
 from switch_core.bridges.collaboration.zulip.adapter import ZulipAdapter
 
 from .zulip_fakes import (
@@ -361,6 +364,38 @@ async def test_a_channel_archived_while_the_queue_was_lost_unlinks_its_room(
     assert heard.app_joins == []
     assert synced == [[str(kept)]]
     assert "archived Zulip channel" not in caplog.text
+
+
+async def test_a_channel_left_while_the_queue_was_lost_is_reported_again_if_switch_was_out(
+    zulip: FakeZulip,
+) -> None:
+    leaving = zulip.add_stream("leaving")
+    adapter, heard = make_adapter(listened_before(), listening=True)
+    tries = 0
+
+    async def removed(event: InboundChannelRemoved) -> None:
+        nonlocal tries
+        tries += 1
+        if tries == 1:
+            raise sa_exc.OperationalError("SELECT 1", {}, Exception("refused"))
+        heard.removed.append(event)
+
+    async def ignore(item: object) -> None:
+        return None
+
+    adapter.set_takeback_handlers(
+        on_message_deleted=ignore, on_message_edited=ignore, on_channel_removed=removed
+    )
+    await start(adapter, heard)
+    await until(lambda: adapter._queue_id in zulip.queues)
+    lost = adapter._queue_id
+    zulip.expire_queues()
+    zulip.unsubscribe(BOT_ID, leaving)
+    await until(lambda: len(heard.removed) == 1)
+    await adapter.stop()
+    assert tries == 2
+    assert [r.channel_id for r in heard.removed] == [str(leaving)]
+    assert adapter._queue_id != lost
 
 
 async def test_a_stored_queue_found_gone_at_start_lines_nothing_up(

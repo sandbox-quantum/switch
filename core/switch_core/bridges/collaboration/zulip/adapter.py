@@ -1998,10 +1998,12 @@ class ZulipAdapter(PlatformAdapter):
         elif op == "remove":
             for sub in event.get("subscriptions", []):
                 stream_id = int(sub["stream_id"])
+                self._self_subscribed.discard(stream_id)
+                # Dropped only once reported, so lining channels up again
+                # after a failed report still finds the channel gone.
+                await self.report_channel_removed(str(stream_id), deleted=False)
                 if self._subscribed is not None:
                     self._subscribed.discard(stream_id)
-                self._self_subscribed.discard(stream_id)
-                await self.report_channel_removed(str(stream_id), deleted=False)
                 await self._mark_stream_read(stream_id)
         elif op in ("peer_add", "peer_remove"):
             await self._on_peers(event, joined=op == "peer_add")
