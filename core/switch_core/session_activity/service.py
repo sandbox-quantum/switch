@@ -72,6 +72,8 @@ from switch_core.sessions.contract import (
     ApprovalResult,
     QuestionsResult,
     RequestResult,
+    TurnCompaction,
+    TurnContext,
 )
 from switch_core.sessions.errors import SessionError
 from switch_core.telemetry.attribution import current_attribution
@@ -92,6 +94,7 @@ MAX_QUESTION_OPTIONS = 50
 MAX_CUSTOM_ANSWER_CHARS = 4000
 MAX_MODEL_CHARS = 200
 MAX_MODELS_PER_TURN = 50
+MAX_COMPACTIONS_PER_TURN = 50
 # The most model names one agent's token usage is counted under in one hour,
 # the period a usage row covers. A turn naming another that hour is counted
 # under `OTHER_MODELS` rather than adding rows of its own.
@@ -253,6 +256,8 @@ class AgentSessionActivityService:
         tool: str | None = None,
         output_tokens: int | None = None,
         background: list[dict[str, str]] | None = None,
+        context: TurnContext | None = None,
+        compactions: list[TurnCompaction] | None = None,
         announcer: Announcer | None = None,
     ) -> bool:
         """Record one step of a turn. False when a revision at least as new is stored.
@@ -260,6 +265,9 @@ class AgentSessionActivityService:
         `usage` is what the turn spent, and only a turn's own row, reported as
         ended, carries it. `error_kind` is why a turn ended in an error, as
         its host read the provider's failure, and only that row carries it.
+        `context` (how full the provider's context was as the turn ended) and
+        `compactions` (those it made during the turn) are an ended turn's
+        own too, and are kept with its row.
         The first report of a turn's end is counted (`turn_ended`).
 
         With an `announcer`, the step is announced through it once its
@@ -335,6 +343,18 @@ class AgentSessionActivityService:
             raise SessionError(
                 "INVALID_EVENT", "Only an ended turn's own row carries its usage."
             )
+        if (context is not None or compactions) and not (
+            kind == "turn" and status in TURN_ENDED
+        ):
+            raise SessionError(
+                "INVALID_EVENT",
+                "Only an ended turn's own row says how full its context was.",
+            )
+        if compactions and len(compactions) > MAX_COMPACTIONS_PER_TURN:
+            raise SessionError(
+                "INVALID_EVENT",
+                f"A turn reports at most {MAX_COMPACTIONS_PER_TURN} compactions.",
+            )
         if error_kind is not None and not (
             kind == "turn" and status == "error" and error_kind in TURN_ERROR_KINDS
         ):
@@ -390,6 +410,17 @@ class AgentSessionActivityService:
                         tool=tool,
                         output_tokens=output_tokens,
                         background=background,
+                        context_used_tokens=(
+                            context.used_tokens if context is not None else None
+                        ),
+                        context_window_tokens=(
+                            context.window_tokens if context is not None else None
+                        ),
+                        compactions=(
+                            [c.model_dump() for c in compactions]
+                            if compactions
+                            else None
+                        ),
                         revision=revision,
                         status=status,
                         title=title,
