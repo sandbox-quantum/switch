@@ -95,6 +95,12 @@
   },
   {
     "pages": true,
+    "service": "switch-drain",
+    "source": "drain_main.py",
+    "words": "Drain ALERT"
+  },
+  {
+    "pages": true,
     "service": "switch-egress-proxy",
     "source": "network_report.py",
     "words": "Egress threat ALERT"
