@@ -52,6 +52,7 @@ import { agentsClient } from "../../data/useManagedAgent";
 import AgentAddressingSetting from "../agents/AgentAddressingSetting";
 import AgentConnectorsTab from "../agents/AgentConnectorsTab";
 import { providerReport, useOwnDevices } from "../ai-providers/DeviceProviders";
+import { ProviderIcon } from "../get-started/ProviderIcon";
 
 const serverId = "web";
 
@@ -498,6 +499,7 @@ function AgentSettings({
             onIsolationChange: (value) => setValue("isolation", value),
             onChangeDevice: onMove ?? undefined,
             providerName: providerName ?? undefined,
+            providerIcon: providerId ? <ProviderIcon provider={providerId} size={16} /> : undefined,
             onChangeProvider: onChangeProvider ?? undefined,
           }
         }

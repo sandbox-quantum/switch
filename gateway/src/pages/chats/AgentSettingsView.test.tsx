@@ -196,7 +196,7 @@ describe("AgentSettingsView", () => {
       expect(screen.getAllByText(row).length).toBeGreaterThan(0);
     expect(screen.getByText("Runs on laptop.")).toBeTruthy();
     expect(screen.getByText("Let this agent create agents on your devices.")).toBeTruthy();
-    expect(await screen.findByText("Claude Code")).toBeTruthy();
+    expect((await screen.findAllByText("Claude Code")).length).toBeGreaterThan(0);
     expect((screen.getByRole("button", { name: /^Advanced configuration/ })).textContent).toContain("opus · high");
     expect(screen.getByRole("heading", { level: 2, name: "Danger zone" })).toBeTruthy();
     expect(screen.queryByText("Unsaved changes")).toBeNull();
@@ -205,7 +205,9 @@ describe("AgentSettingsView", () => {
   it("offers changing the AI provider beside where the agent runs", async () => {
     const user = userEvent.setup();
     renderSettings(detail(), managed());
-    expect(await screen.findByText("Runs with Claude Code.")).toBeTruthy();
+    await screen.findByRole("button", { name: "Change AI provider…" });
+    expect(screen.getAllByText("Claude Code").length).toBeGreaterThan(0);
+    expect(screen.queryByText(/Runs with/)).toBeNull();
     await user.click(screen.getByRole("button", { name: "Change AI provider…" }));
     expect(onChangeProvider).toHaveBeenCalled();
   });
@@ -213,7 +215,7 @@ describe("AgentSettingsView", () => {
   it("saves the description, instructions and an advanced setting together from the save bar, changing only what was edited", async () => {
     const user = userEvent.setup();
     renderSettings(detail(), managed());
-    await screen.findByText("Claude Code");
+    await screen.findAllByText("Claude Code");
     await editDescription(user, "Writes specs");
     const instructions = screen.getByRole("textbox", { name: /Agent instructions/ });
     await user.clear(instructions);
@@ -263,7 +265,7 @@ describe("AgentSettingsView", () => {
     const user = userEvent.setup();
     agentsClient.updateManagedAgent.mockRejectedValue(new Error("Claude Code is not signed in on laptop."));
     renderSettings(detail(), managed());
-    await screen.findByText("Claude Code");
+    await screen.findAllByText("Claude Code");
     await editDescription(user, "Writes specs");
     await user.click(screen.getByRole("switch", { name: "Bypass permissions" }));
     await user.click(screen.getByRole("button", { name: "Save" }));
@@ -293,7 +295,7 @@ describe("AgentSettingsView", () => {
   it("leaves without asking when nothing is unsaved", async () => {
     const user = userEvent.setup();
     renderSettings(detail(), managed());
-    await screen.findByText("Claude Code");
+    await screen.findAllByText("Claude Code");
     await user.click(screen.getByRole("link", { name: "Somewhere else" }));
     expect(await screen.findByText("Elsewhere")).toBeTruthy();
   });
@@ -402,7 +404,7 @@ describe("AgentSettingsView for the platform operator and someone else's agent",
         "This agent runs on Bob's device bob-laptop. Only its owner can see and change how it runs.",
       ),
     ).toBeTruthy();
-    expect(await screen.findByText("Claude Code")).toBeTruthy();
+    expect((await screen.findAllByText("Claude Code")).length).toBeGreaterThan(0);
     expect(screen.queryByRole("textbox", { name: /Agent instructions/ })).toBeNull();
     expect(screen.queryByText("Directory")).toBeNull();
     expect(screen.getByRole("switch", { name: "Can manage agents" }).hasAttribute("data-disabled")).toBe(true);

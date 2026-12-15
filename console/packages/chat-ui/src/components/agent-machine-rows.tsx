@@ -15,12 +15,14 @@ export type AgentMachineRowsProps = {
   onChangeDevice?: () => void;
   /** The AI provider it runs with, by name; absent where the page shows none. */
   providerName?: string;
+  /** The provider's icon, shown before its name. */
+  providerIcon?: ReactNode;
   onChangeProvider?: () => void;
   directorySelector?: ReactNode;
 };
 
 /**
- * AI provider, device, directory, and isolation rows for a managed agent's settings.
+ * Device, AI provider, directory, and isolation rows for a managed agent's settings.
  * When editing, provide onChange handlers; in read-only mode, omit them.
  */
 export function AgentMachineRows({
@@ -33,6 +35,7 @@ export function AgentMachineRows({
   onIsolationChange,
   onChangeDevice,
   providerName,
+  providerIcon,
   onChangeProvider,
   directorySelector,
   machineWord,
@@ -42,6 +45,18 @@ export function AgentMachineRows({
 
   return (
     <>
+      <SettingRow
+        title="Device"
+        info={null}
+        description={machineName ? `Runs on ${deviceLabel}.` : 'Runs on no device.'}
+        control={
+          onChangeDevice ? (
+            <Button variant="outline" size="sm" onClick={onChangeDevice}>
+              Change…
+            </Button>
+          ) : null
+        }
+      />
       {providerName !== undefined && (
         <SettingRow
           title="AI provider"
@@ -52,7 +67,12 @@ export function AgentMachineRows({
               "one and starts its conversations afresh; its model and the old provider's " +
               "settings go back to the new provider's defaults.",
           }}
-          description={`Runs with ${providerName}.`}
+          description={
+            <span className="inline-flex items-center gap-1.5">
+              {providerIcon}
+              {providerName}
+            </span>
+          }
           control={
             onChangeProvider ? (
               <Button
@@ -67,18 +87,6 @@ export function AgentMachineRows({
           }
         />
       )}
-      <SettingRow
-        title="Device"
-        info={null}
-        description={machineName ? `Runs on ${deviceLabel}.` : 'Runs on no device.'}
-        control={
-          onChangeDevice ? (
-            <Button variant="outline" size="sm" onClick={onChangeDevice}>
-              Change…
-            </Button>
-          ) : null
-        }
-      />
       <SettingRow
         title="Directory"
         info={{

@@ -66,6 +66,7 @@ vi.mock('@renderer/lib/hooks/useFeatureFlags', () => ({
   useFeatureFlags: () => ({ agent_chats: false, service_connections: false }),
 }));
 vi.mock('@renderer/lib/components/agent-icon-picker', () => ({ AgentIconPicker: () => null }));
+vi.mock('@renderer/lib/components/agent-icon', () => ({ AgentIcon: () => null }));
 vi.mock('@renderer/lib/modal/modal-provider', () => ({
   useShowModal: () => () => {},
 }));

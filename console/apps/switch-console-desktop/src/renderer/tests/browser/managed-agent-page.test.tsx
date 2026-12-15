@@ -74,6 +74,7 @@ vi.mock('@renderer/lib/hooks/useFeatureFlags', () => ({
   useFeatureFlags: () => ({ agent_chats: false, service_connections: false }),
 }));
 vi.mock('@renderer/lib/components/agent-icon-picker', () => ({ AgentIconPicker: () => null }));
+vi.mock('@renderer/lib/components/agent-icon', () => ({ AgentIcon: () => null }));
 vi.mock('@renderer/lib/modal/modal-provider', () => ({
   useShowModal: (id: string) => (args: unknown) => showModal(id, args),
 }));
@@ -229,7 +230,7 @@ it('says which device the agent runs on, and changes it with the move dialog', a
 });
 
 it('says which provider the agent runs with, and changes it with its own dialog', async () => {
-  expect(container.textContent).toContain('Runs with Claude Code.');
+  expect(container.textContent).toContain('Claude Code');
   await act(async () =>
     container.querySelector<HTMLButtonElement>('button[aria-label="Change AI provider…"]')?.click()
   );

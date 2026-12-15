@@ -30,6 +30,7 @@ import { AdvancedConfigDisclosure } from '@renderer/features/locations/component
 import { CanManageAgentsRow } from '@renderer/features/locations/components/settings-view/sections/can-manage-agents-settings-section';
 import { MidTurnDeliveryRow } from '@renderer/features/locations/components/settings-view/sections/mid-turn-delivery-section';
 import { ServiceGrantsRow } from '@renderer/features/locations/components/settings-view/sections/service-grants-settings-section';
+import { AgentIcon } from '@renderer/lib/components/agent-icon';
 import { AgentIconPicker } from '@renderer/lib/components/agent-icon-picker';
 import { failureText } from '@renderer/lib/errors/describe-failure';
 import { toast } from '@renderer/lib/hooks/use-toast';
@@ -325,6 +326,7 @@ function ManagedAgentPageContent({
         onIsolationChange: (value) => setValue('ownProcess', value === 'isolated'),
         onChangeDevice: () => showMove({ agent }),
         providerName: provider ?? agent.definition.provider,
+        providerIcon: <AgentIcon id={agent.definition.provider} size={16} />,
         onChangeProvider: agent.machine ? () => showChangeProvider({ agent }) : undefined,
         directorySelector:
           machine?.local?.kind === 'this-computer' ? (
