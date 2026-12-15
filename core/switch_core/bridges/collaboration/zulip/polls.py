@@ -106,6 +106,14 @@ def retitle(message_id: str, question: str) -> dict[str, str]:
     }
 
 
+def settled_question(question: str, outcome: str) -> str:
+    """A poll's question once its card is settled, followed by what became of
+    it. The outcome keeps up to half of `QUESTION_LIMIT` and the question is
+    cut to what is left, so a long question never cuts the outcome off."""
+    suffix = f" · {cut(outcome, QUESTION_LIMIT // 2)}"
+    return cut(question, QUESTION_LIMIT - len(suffix)) + suffix
+
+
 @dataclass(frozen=True)
 class Vote:
     voter_id: int

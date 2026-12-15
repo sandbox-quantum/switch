@@ -1999,12 +1999,12 @@ class ZulipAdapter(PlatformAdapter):
         )
         return poll_ref
 
-    async def _settle_poll(self, poll_ref: str, card: RequestCard) -> None:
+    async def _settle_poll(
+        self, poll_ref: str, poll: dict[str, Any], card: RequestCard
+    ) -> None:
         """Retitle the poll with what became of the card: its author may at
-        any age, so this works whichever way turns are drawn."""
-        poll = self._poll_records.get(poll_ref)
-        if poll is None or poll.get("settled"):
-            return
+        any age, so this works whichever way turns are drawn. Built from the
+        question the poll was posted with, so asking again is harmless."""
         responder = card.responder_external_id
         outcome = request_record(
             card.request,
@@ -2014,7 +2014,7 @@ class ZulipAdapter(PlatformAdapter):
             markup=_PLAIN,
             responder=self._person_name(responder) if responder else None,
         )
-        question = ztext.cut(f"{poll['question']} · {outcome}", polls.QUESTION_LIMIT)
+        question = polls.settled_question(poll["question"], outcome)
         await self._call(
             "POST", "/api/v1/submessage", data=polls.retitle(poll_ref, question)
         )
@@ -2543,7 +2543,10 @@ class ZulipAdapter(PlatformAdapter):
         body: str,
     ) -> None:
         """Retitle the card's poll with who chose what. A card takes one
-        answer: a later vote is told it was already answered."""
+        answer: a later vote is told it was already answered. The press has
+        reached the agent by now, so a retitle that fails is logged and the
+        poll counted settled all the same: raising would hand the vote over
+        again as a second press."""
         found = next(
             (
                 (poll_ref, poll)
@@ -2561,16 +2564,15 @@ class ZulipAdapter(PlatformAdapter):
             )
             return
         poll_ref, poll = found
-        question = ztext.cut(
-            f"{poll['question']} · {label} · chosen by "
-            f"{interaction.sender_display_name}",
-            polls.QUESTION_LIMIT,
+        question = polls.settled_question(
+            poll["question"],
+            f"{label} · chosen by {interaction.sender_display_name}",
         )
         try:
             await self._call(
                 "POST", "/api/v1/submessage", data=polls.retitle(poll_ref, question)
             )
-        except ZulipError as exc:
+        except (ZulipError, httpx.HTTPError) as exc:
             logger.warning(
                 "Zulip would not retitle poll %s with the card's answer: %s",
                 poll_ref,
@@ -2676,31 +2678,75 @@ class ZulipAdapter(PlatformAdapter):
         card_ref: str,
         thread_root_id: str | None,
     ) -> str:
-        """The base's reply, after retitling the card's poll where it has one."""
-        if card_ref in self._poll_records:
+        """The base's reply, after retitling the card's poll where it has one.
+
+        A poll's outcome is said once, whichever way turns are drawn: the poll
+        is marked settled, and that stored, before anything is sent, so that
+        neither a restart nor a hand-over says it again. The mark is taken
+        back where nothing reached Zulip, for the reply to be sent again. A
+        poll already settled has said its outcome, so it is not said again
+        and the poll's own reference is returned.
+
+        The retitle only changes how the poll reads: one Zulip refuses or
+        never answers is logged and the reply sent all the same, but a rate
+        limit is waited out with the reply."""
+        poll = self._poll_records.get(card_ref)
+        if poll is None:
+            return await super().post_request_outcome(
+                channel_id, agent_name, card, card_ref, thread_root_id
+            )
+        if poll.get("settled"):
+            logger.info(
+                "The outcome of request %s was said under Zulip poll %s already",
+                card.reference.handle,
+                card_ref,
+            )
+            return card_ref
+        poll["settled"] = True
+        if not await self._save_state():
+            poll["settled"] = False
+            raise RichContentFailed(
+                f"Zulip poll {card_ref} could not be stored as settled, so the "
+                f"outcome of request {card.reference.handle} is not said yet",
+                text=self._outcome_line(channel_id, card),
+            )
+        try:
             try:
-                await self._settle_poll(card_ref, card)
-            except ZulipError as error:
-                if throttled(error):
+                await self._settle_poll(card_ref, poll, card)
+            except (ZulipError, httpx.HTTPError) as error:
+                if isinstance(error, ZulipError) and throttled(error):
                     raise RichContentThrottled(
                         retry_after=error.retry_after or DEFAULT_RETRY_AFTER,
-                        text=str(error),
-                    ) from error
-                if transient(error):
-                    raise RichContentFailed(
-                        f"Zulip could not retitle poll {card_ref}: {error}",
-                        text=str(error),
+                        text=self._outcome_line(channel_id, card),
                     ) from error
                 logger.warning(
-                    "Zulip would not retitle poll %s with its outcome: %s",
+                    "Zulip would not retitle poll %s with its outcome, so it "
+                    "still reads as open above the reply: %s",
                     card_ref,
                     error,
                 )
-        ref = await super().post_request_outcome(
-            channel_id, agent_name, card, card_ref, thread_root_id
+            return await super().post_request_outcome(
+                channel_id, agent_name, card, card_ref, thread_root_id
+            )
+        except RichContentFailed:
+            poll["settled"] = False
+            await self._save_state()
+            raise
+
+    def _outcome_line(self, channel_id: str, card: RequestCard) -> str:
+        """The line the base's `post_request_outcome` says, for a failure to
+        name what could not be shown."""
+        responder = card.responder_external_id
+        return request_record(
+            card.request,
+            card.reference,
+            escape=self._rich_escape,
+            limit=self.rich_fallback_limit(),
+            markup=self.rich_markup(),
+            responder=self.responder_label(channel_id, responder)
+            if responder
+            else None,
         )
-        await self._poll_settled(card_ref)
-        return ref
 
     async def _labelled(
         self, agent_name: str, content: str, room_wide_mention: bool

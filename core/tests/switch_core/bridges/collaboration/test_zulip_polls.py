@@ -10,7 +10,11 @@ import logging
 import httpx
 import pytest
 
-from switch_core.bridges.collaboration.adapter import RequestCard
+from switch_core.bridges.collaboration.adapter import (
+    RequestCard,
+    RichContentFailed,
+    RichContentThrottled,
+)
 from switch_core.bridges.collaboration.models import InboundInteraction
 from switch_core.bridges.collaboration.session.renderers import (
     PICKS_ACTION,
@@ -82,6 +86,19 @@ def _titled(request: SnapshotRequest, title: str) -> SnapshotRequest:
     return request.model_copy(
         update={"content": request.content.model_copy(update={"title": title})}
     )
+
+
+def _dropped() -> httpx.Response:
+    raise httpx.ConnectError("the connection to Zulip dropped")
+
+
+def _outcomes(zulip: FakeZulip) -> list[dict[str, object]]:
+    """The outcome replies Zulip holds."""
+    return [
+        m
+        for m in zulip.messages.values()
+        if "Closed" in m["content"] and not m["content"].startswith("/poll")
+    ]
 
 
 async def _card(
@@ -287,6 +304,121 @@ async def test_in_reactions_mode_the_outcome_also_retitles_the_poll(
     await adapter.stop()
     assert len(zulip.sent("POST", "/api/v1/submessage")) == 1
     assert "Closed" in zulip.posted()[-1]["content"]
+
+
+async def test_an_outcome_said_in_place_is_not_said_again_once_editing_is_limited(
+    zulip: FakeZulip,
+) -> None:
+    adapter, _ = await _listening(zulip, listened_before())
+    ops, root, ref = await _card(zulip, adapter, open_request())
+    settled = RequestCard(_closed(open_request()), REFERENCE)
+    await adapter.update_rich(str(ops), "deployer", ref, settled, str(root))
+    zulip.set_realm(message_content_edit_limit_seconds=600)
+    await until(lambda: not adapter.edits_messages)
+    await adapter.post_request_outcome(str(ops), "deployer", settled, ref, str(root))
+    await adapter.stop()
+    assert len(_outcomes(zulip)) == 1
+
+
+async def test_a_restart_just_after_a_polls_outcome_does_not_say_it_again(
+    zulip: FakeZulip,
+) -> None:
+    adapter, heard = await _listening(zulip, listened_before())
+    ops, root, ref = await _card(zulip, adapter, open_request())
+    stored_as_it_went: list[dict[str, object]] = []
+
+    async def note_what_is_stored(request: httpx.Request) -> httpx.Response:
+        if "Closed" in form(request)["content"]:
+            stored_as_it_went.append(heard.saved[-1])
+        return await zulip._route(request)
+
+    zulip.on("POST", "/api/v1/messages", note_what_is_stored)
+    settled = RequestCard(_closed(open_request()), REFERENCE)
+    await adapter.update_rich(str(ops), "deployer", ref, settled, str(root))
+    await adapter.stop()
+    again, _ = await _listening(
+        zulip, {**stored_as_it_went[0], "queue_id": "queue-gone"}
+    )
+    await again.update_rich(str(ops), "deployer", ref, settled, str(root))
+    await again.stop()
+    assert len(_outcomes(zulip)) == 1
+
+
+async def test_an_outcome_zulip_refuses_is_said_on_the_next_try(
+    zulip: FakeZulip,
+) -> None:
+    zulip.realm["message_content_edit_limit_seconds"] = 600
+    adapter, heard = await _listening(zulip, listened_before())
+    ops, root, ref = await _card(zulip, adapter, open_request())
+    settled = RequestCard(_closed(open_request()), REFERENCE)
+    zulip.fail(
+        "POST",
+        "/api/v1/messages",
+        lambda: error("BAD_REQUEST", "Not now"),
+        when=lambda request: request.url.path == "/api/v1/messages",
+    )
+    with pytest.raises(RichContentFailed):
+        await adapter.post_request_outcome(
+            str(ops), "deployer", settled, ref, str(root)
+        )
+    assert heard.saved[-1]["polls"][ref]["settled"] is False  # type: ignore[index]
+    await adapter.post_request_outcome(str(ops), "deployer", settled, ref, str(root))
+    await adapter.stop()
+    assert len(_outcomes(zulip)) == 1
+
+
+async def test_a_rate_limited_retitle_names_the_outcome_and_is_tried_again(
+    zulip: FakeZulip,
+) -> None:
+    zulip.realm["message_content_edit_limit_seconds"] = 600
+    adapter, _ = await _listening(zulip, listened_before())
+    ops, root, ref = await _card(zulip, adapter, open_request())
+    settled = RequestCard(_closed(open_request()), REFERENCE)
+    zulip.fail("POST", "/api/v1/submessage", lambda: rate_limited(2.0))
+    with pytest.raises(RichContentThrottled) as limited:
+        await adapter.post_request_outcome(
+            str(ops), "deployer", settled, ref, str(root)
+        )
+    assert "Closed" in limited.value.text and "R7" in limited.value.text
+    await adapter.post_request_outcome(str(ops), "deployer", settled, ref, str(root))
+    await adapter.stop()
+    assert len(zulip.sent("POST", "/api/v1/submessage")) == 2
+    assert len(_outcomes(zulip)) == 1
+
+
+async def test_a_retitle_that_never_arrives_still_says_the_outcome(
+    zulip: FakeZulip, caplog: pytest.LogCaptureFixture
+) -> None:
+    zulip.realm["message_content_edit_limit_seconds"] = 600
+    adapter, heard = await _listening(zulip, listened_before())
+    ops, root, ref = await _card(zulip, adapter, open_request())
+    zulip.fail("POST", "/api/v1/submessage", _dropped)
+    with caplog.at_level(logging.WARNING):
+        await adapter.post_request_outcome(
+            str(ops),
+            "deployer",
+            RequestCard(_closed(open_request()), REFERENCE),
+            ref,
+            str(root),
+        )
+    await adapter.stop()
+    assert len(_outcomes(zulip)) == 1
+    assert heard.saved[-1]["polls"][ref]["settled"] is True  # type: ignore[index]
+    assert f"Zulip would not retitle poll {ref}" in caplog.text
+
+
+async def test_a_long_question_keeps_its_outcome_when_the_poll_is_retitled(
+    zulip: FakeZulip,
+) -> None:
+    adapter, _ = await _listening(zulip, listened_before())
+    request = _titled(open_request(), "Run " + "every test " * 40)
+    ops, root, ref = await _card(zulip, adapter, request)
+    settled = RequestCard(_closed(request), REFERENCE)
+    await adapter.update_rich(str(ops), "deployer", ref, settled, str(root))
+    await adapter.stop()
+    retitle = json.loads(form(zulip.sent("POST", "/api/v1/submessage")[-1])["content"])
+    assert len(retitle["question"]) <= polls.QUESTION_LIMIT
+    assert "… · Closed" in retitle["question"]
 
 
 async def test_a_vote_that_arrives_after_a_newer_one_is_still_heard(
@@ -616,6 +748,34 @@ async def test_a_pressed_cards_poll_is_retitled_with_who_chose_what(
         "question": "deployer: Pick a fruit · Banana · chosen by Test Person",
     }
     assert adapter._poll_records[poll_ref]["settled"] is True
+
+
+async def test_a_press_whose_retitle_never_arrives_still_settles_the_poll(
+    zulip: FakeZulip, caplog: pytest.LogCaptureFixture
+) -> None:
+    adapter, _ = await _listening(zulip, listened_before())
+    ops, _, ref = await _ui_posted(zulip, adapter, _ui_card("Apple", "Banana"))
+    poll_ref = next(iter(adapter._poll_records))
+    zulip.fail("POST", "/api/v1/submessage", _dropped)
+    with caplog.at_level(logging.WARNING):
+        await adapter.settle_card_press(
+            InboundInteraction(
+                channel_id=str(ops),
+                sender_id=str(PERSON),
+                sender_name="Test Person",
+                sender_display_name="Test Person",
+                action_id=f"{UI_POSITION_PREFIX}1",
+                value="",
+                message_ref=ref,
+            ),
+            "Apple",
+            author="deployer",
+            spec=_ui_card("Apple", "Banana"),
+            body="fallback",
+        )
+    await adapter.stop()
+    assert adapter._poll_records[poll_ref]["settled"] is True
+    assert f"Zulip would not retitle poll {poll_ref}" in caplog.text
 
 
 @pytest.mark.parametrize("labels", [("Apple", "Apple"), ("- Apple", "Banana")])
