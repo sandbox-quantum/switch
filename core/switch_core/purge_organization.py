@@ -74,6 +74,7 @@ from switch_core.accounts.organization_purge import (
 from switch_core.accounts.purge_elsewhere import (
     ElsewhereOutcome,
     PurgeElsewhere,
+    SkillStorageErasure,
     TrustErasure,
 )
 from switch_core.accounts.workos_offboarding import (
@@ -365,9 +366,32 @@ def _print_outcome(
                     "still uses the user"
                 )
     _print_trust(plan, elsewhere.trust)
+    _print_skill_storage(elsewhere.skill_storage)
     print(f"\n{BACKUPS_NOTE}")
     if outcome.failed_accounts or elsewhere.failed:
         print("\nRun the same command again to retry what failed.")
+
+
+def _print_skill_storage(skill_storage: SkillStorageErasure) -> None:
+    if not skill_storage.configured:
+        return
+    if skill_storage.deleted_by_workspace:
+        parts = ", ".join(
+            f"{ws_id}: {count}"
+            for ws_id, count in sorted(skill_storage.deleted_by_workspace.items())
+        )
+        print(
+            f"  Skill storage (S3): deleted {skill_storage.total_deleted} object(s) ({parts})."
+        )
+    else:
+        print("  Skill storage (S3): no objects found.")
+    if skill_storage.total_deleted > 0:
+        print(
+            "    Note: on a bucket with versioning, earlier versions remain "
+            "until the bucket's lifecycle rule expires them."
+        )
+    for ws_id, error in skill_storage.failed:
+        print(f"  Skill storage (S3) FAILED for workspace {ws_id}: {error}")
 
 
 def _print_trust(plan: PurgePlan, trust: TrustErasure) -> None:

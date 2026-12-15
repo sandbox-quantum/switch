@@ -17,6 +17,7 @@ from switch_core.skill_object_client import (
     ObjectStorageMisconfiguredError,
     ObjectStorageUnavailableError,
     S3ObjectClient,
+    build_tenant_prefix,
     normalize_skill_s3_prefix,
     probe_object_client,
     validate_skill_s3_bucket,
@@ -138,8 +139,68 @@ def configure_skill_storage(
         object_client=client,
         key_prefix=normalize_skill_s3_prefix(settings.prefix),
         cache_max_bytes=settings.cache_max_bytes,
+        session_factory=session_factory,
     )
     return _active_store
+
+
+async def drain_skill_storage(timeout: float | None = 5.0) -> int:
+    """Drain any queued after-commit S3 skill blob deletes before shutdown/exit."""
+    from switch_core.db.stores.skill_blob_store import DefaultSkillBlobStore
+
+    store = get_skill_blob_store()
+    if isinstance(store, DefaultSkillBlobStore):
+        return await store.drain_deletes(timeout=timeout)
+    return 0
+
+
+def skill_object_storage_configured() -> bool:
+    """Return True when the active skill blob store has an object client."""
+    from switch_core.db.stores.skill_blob_store import DefaultSkillBlobStore
+
+    store = get_skill_blob_store()
+    return isinstance(store, DefaultSkillBlobStore) and store.object_client is not None
+
+
+async def delete_workspace_skill_objects(tenant_id: str) -> int:
+    """List and delete every S3 skill object under ``<prefix>/<tenant_id>/``.
+
+    Called only AFTER the workspace's database rows have been deleted and
+    committed. Returns the number of objects deleted; returns 0 if no object
+    store is configured or the prefix is empty. Raises
+    :class:`ObjectStorageUnavailableError` if listing or deletion fails.
+    """
+    from switch_core.db.stores.skill_blob_store import DefaultSkillBlobStore
+
+    store = get_skill_blob_store()
+    if not isinstance(store, DefaultSkillBlobStore) or store.object_client is None:
+        return 0
+    prefix = build_tenant_prefix(store.key_prefix, tenant_id)
+    objects = await store.object_client.list(prefix, deadline=None)
+    if not objects:
+        return 0
+    keys = [obj.key for obj in objects]
+    failed = await store.object_client.delete_many(keys, deadline=None)
+    if failed:
+        raise ObjectStorageUnavailableError(
+            f"Failed to delete {len(failed)} of {len(keys)} skill object(s) "
+            f"for workspace {tenant_id}."
+        )
+    return len(keys)
+
+
+async def best_effort_delete_workspace_skill_objects(tenant_id: str) -> int:
+    """Best-effort list-and-delete for plain workspace deletion and account reset."""
+    try:
+        return await delete_workspace_skill_objects(tenant_id)
+    except Exception as exc:
+        logger.warning(
+            "Best-effort S3 skill object cleanup failed for workspace %s "
+            "(left for sweep): %s",
+            tenant_id,
+            exc,
+        )
+        return 0
 
 
 async def probe_skill_storage(config: SwitchConfig) -> None:

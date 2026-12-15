@@ -291,7 +291,7 @@ from switch_core.session_activity.maintenance import own_restart_sweep
 from switch_core.session_activity.outcomes import ApprovalOutcomes
 from switch_core.session_activity.service import AgentSessionActivityService
 from switch_core.signals import SignalBus
-from switch_core.skill_storage import probe_skill_storage
+from switch_core.skill_storage import drain_skill_storage, probe_skill_storage
 from switch_core.telemetry.messages import MessageTelemetry
 from switch_core.telemetry.reporter import DailyReporter
 from switch_core.telemetry.service import TelemetryService
@@ -2039,6 +2039,7 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
                 # Last of them: what the router and the bus handed it is sent,
                 # for a few seconds at most, before the pool closes.
                 await announcer.stop()
+                await drain_skill_storage(timeout=5.0)
                 # Before the operational flush, and bounded: the whole
                 # teardown runs inside `_FORCED_EXIT_GRACE_SECONDS` and a
                 # product event is the least valuable thing in it.

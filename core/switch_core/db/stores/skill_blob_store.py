@@ -15,17 +15,18 @@ import logging
 import time
 from collections import OrderedDict
 from collections.abc import Iterable, Iterator, Sequence
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from contextvars import ContextVar
 from typing import Literal, Protocol
 
 from sqlalchemy import delete, event, exists, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm import Session
 
 from switch_core.db.models import SkillBlob, SkillFile, require_tenant_id
+from switch_core.db.session_scope import tenant_session
 from switch_core.skill_object_client import (
     ObjectClient,
     ObjectNotFoundError,
@@ -43,6 +44,10 @@ _MAX_CONCURRENT_GETS = 16
 _SESSION_DEADLINE_KEY = "_skill_s3_deadline"
 _SESSION_DEADLINE_HOOK_KEY = "_skill_s3_deadline_hook"
 _SESSION_OMISSIONS_KEY = "_skill_storage_omissions"
+_SESSION_PENDING_DELETES_KEY = "_skill_pending_s3_deletes"
+_SESSION_DELETE_HOOK_KEY = "_skill_s3_delete_hook"
+_DEFAULT_DELETE_QUEUE_MAXSIZE = 10_000
+_DEFAULT_DELETE_CONCURRENCY = 4
 
 _deadline_override_seconds: ContextVar[float | None] = ContextVar(
     "_skill_storage_deadline_override_seconds", default=None
@@ -179,12 +184,179 @@ class DefaultSkillBlobStore:
         key_prefix: str = "",
         cache_max_bytes: int = 0,
         tx_deadline_seconds: float = _DEFAULT_TX_DEADLINE_SECONDS,
+        session_factory: async_sessionmaker[AsyncSession] | None = None,
+        delete_queue_maxsize: int = _DEFAULT_DELETE_QUEUE_MAXSIZE,
+        delete_concurrency: int = _DEFAULT_DELETE_CONCURRENCY,
     ) -> None:
         self._write_mode: Literal["database", "s3"] = write_mode
         self._object_client = object_client
         self._key_prefix = key_prefix
         self._cache = _BlobCache(cache_max_bytes)
         self._tx_deadline_seconds = tx_deadline_seconds
+        self._session_factory = session_factory
+        self._delete_queue: asyncio.Queue[tuple[str, str]] = asyncio.Queue(
+            maxsize=max(1, delete_queue_maxsize)
+        )
+        self._delete_concurrency = max(1, delete_concurrency)
+        self._delete_worker_task: asyncio.Task[None] | None = None
+        self.dropped_deletes: int = 0
+        self.delete_failures: int = 0
+
+    def _enqueue_after_commit(self, notes: list[tuple[str, str]]) -> None:
+        if not notes or self._object_client is None or self._session_factory is None:
+            return
+        for note in notes:
+            try:
+                self._delete_queue.put_nowait(note)
+            except asyncio.QueueFull:
+                self.dropped_deletes += 1
+                logger.warning(
+                    "Skill blob S3 delete queue full; dropping delete for tenant=%s sha256=%s "
+                    "(orphan will be removed by sweep)",
+                    note[0],
+                    note[1],
+                )
+        self._ensure_delete_worker()
+
+    def _ensure_delete_worker(self) -> None:
+        if self._delete_worker_task is not None and not self._delete_worker_task.done():
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        self._delete_worker_task = loop.create_task(
+            self._delete_worker_loop(), name="skill-blob-s3-delete-worker"
+        )
+
+    async def _delete_worker_loop(self) -> None:
+        sem = asyncio.Semaphore(self._delete_concurrency)
+        in_flight: set[asyncio.Task[None]] = set()
+
+        async def _run_one(tenant_id: str, digest: str) -> None:
+            try:
+                async with sem:
+                    await self._delete_s3_object_with_placeholder(tenant_id, digest)
+            finally:
+                self._delete_queue.task_done()
+
+        try:
+            while True:
+                tenant_id, digest = await self._delete_queue.get()
+                task = asyncio.create_task(_run_one(tenant_id, digest))
+                in_flight.add(task)
+                task.add_done_callback(in_flight.discard)
+        except asyncio.CancelledError:
+            for task in list(in_flight):
+                task.cancel()
+            if in_flight:
+                await asyncio.gather(*in_flight, return_exceptions=True)
+            raise
+
+    async def _delete_s3_object_with_placeholder(
+        self, tenant_id: str, digest: str
+    ) -> None:
+        if self._object_client is None or self._session_factory is None:
+            return
+        insert_placeholder = (
+            pg_insert(SkillBlob)
+            .values(
+                tenant_id=tenant_id,
+                content_sha256=digest,
+                storage="s3",
+                data=None,
+                size_bytes=0,
+            )
+            .on_conflict_do_nothing(
+                index_elements=["tenant_id", "content_sha256"],
+            )
+            .returning(SkillBlob.content_sha256)
+        )
+        try:
+            async with tenant_session(self._session_factory, tenant_id) as del_session:
+                try:
+                    inserted = (
+                        await del_session.execute(insert_placeholder)
+                    ).scalar_one_or_none()
+                    if inserted is None:
+                        # A concurrent writer re-added this blob; leave the object intact.
+                        return
+                    key = build_skill_object_key(self._key_prefix, tenant_id, digest)
+                    # Never cut off an object delete with a deadline: releasing the
+                    # placeholder while a delete is still in flight could let it land
+                    # after a subsequent re-upload.
+                    failed = await self._object_client.delete_many([key], deadline=None)
+                    if failed:
+                        self.delete_failures += len(failed)
+                        logger.error(
+                            "Failed to delete S3 skill object %s (left for sweep)",
+                            key,
+                        )
+                finally:
+                    # Always roll back so the placeholder row is never committed.
+                    await del_session.rollback()
+        except Exception as exc:
+            self.delete_failures += 1
+            logger.error(
+                "Error deleting S3 skill object for tenant=%s sha256=%s (left for sweep): %s",
+                tenant_id,
+                digest,
+                exc,
+            )
+
+    async def drain_deletes(self, timeout: float | None = 5.0) -> int:
+        """Wait for queued and in-flight S3 object deletes to finish, up to ``timeout`` seconds.
+
+        Returns the number of queued deletes dropped if the timeout elapsed.
+        """
+        dropped = 0
+        if not self._delete_queue.empty():
+            self._ensure_delete_worker()
+        if self._delete_worker_task is not None or not self._delete_queue.empty():
+            try:
+                if timeout is not None:
+                    await asyncio.wait_for(self._delete_queue.join(), timeout=timeout)
+                else:
+                    await self._delete_queue.join()
+            except TimeoutError:
+                dropped = self._delete_queue.qsize()
+                self.dropped_deletes += dropped
+                logger.warning(
+                    "Skill blob S3 delete queue did not drain within %.1fs; "
+                    "dropping %d pending delete(s) (left for sweep)",
+                    timeout or 0.0,
+                    dropped,
+                )
+        if self._delete_worker_task is not None and not self._delete_worker_task.done():
+            self._delete_worker_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await self._delete_worker_task
+        self._delete_worker_task = None
+        return dropped
+
+    def _register_delete_hooks(self, session: AsyncSession) -> None:
+        sync_session = session.sync_session
+        if sync_session.info.get(_SESSION_DELETE_HOOK_KEY):
+            return
+        sync_session.info[_SESSION_DELETE_HOOK_KEY] = True
+
+        def _on_commit(s: Session) -> None:
+            pending: list[tuple[DefaultSkillBlobStore, str, str]] = s.info.pop(
+                _SESSION_PENDING_DELETES_KEY, []
+            )
+            if not pending:
+                return
+            by_store: dict[DefaultSkillBlobStore, list[tuple[str, str]]] = {}
+            for store, tid, dig in pending:
+                by_store.setdefault(store, []).append((tid, dig))
+            for store, notes in by_store.items():
+                store._enqueue_after_commit(notes)
+
+        def _on_rollback(s: Session) -> None:
+            s.info.pop(_SESSION_PENDING_DELETES_KEY, None)
+
+        event.listen(sync_session, "after_commit", _on_commit)
+        event.listen(sync_session, "after_rollback", _on_rollback)
 
     @property
     def object_client(self) -> ObjectClient | None:
@@ -454,7 +626,17 @@ class DefaultSkillBlobStore:
                             SkillBlob.storage,
                         )
                     )
-                    deleted += len(result.all())
+                    rows = result.all()
+                    deleted += len(rows)
+                    for row_tenant_id, row_digest, row_storage in rows:
+                        if row_storage == "s3":
+                            self._register_delete_hooks(session)
+                            pending: list[tuple[DefaultSkillBlobStore, str, str]] = (
+                                session.info.setdefault(
+                                    _SESSION_PENDING_DELETES_KEY, []
+                                )
+                            )
+                            pending.append((self, str(row_tenant_id), str(row_digest)))
             except IntegrityError:
                 continue
         return deleted
