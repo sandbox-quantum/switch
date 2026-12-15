@@ -133,6 +133,21 @@ class Organization(Base):
         Text, unique=True, nullable=True
     )
     customer_id: Mapped[str | None] = mapped_column(Text, unique=True, nullable=True)
+    # Trial-end data lifecycle: when an unpaid trial ends, admins are warned
+    # with an export offer and data is scheduled for purge within 30 days
+    # unless `trial_converted_at` is set.
+    trial_ends_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    trial_converted_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    trial_warning_sent_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    trial_purge_scheduled_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
@@ -1638,6 +1653,11 @@ class Skill(TenantScoped, Base):
     title: Mapped[str] = mapped_column(Text, nullable=False)
     description: Mapped[str] = mapped_column(Text, nullable=False, server_default="")
     owner_id: Mapped[str] = mapped_column(Text, ForeignKey("users.id"), nullable=False)
+    source_kind: Mapped[str | None] = mapped_column(Text, nullable=True)
+    imported_content_sha256: Mapped[str | None] = mapped_column(Text, nullable=True)
+    imported_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
@@ -1925,6 +1945,15 @@ class Room(TenantScoped, Base):
     # last wrote here (`MessageRouter`, `agent_turns_without_person`).
     agent_turns: Mapped[int] = mapped_column(
         Integer, nullable=False, server_default=text("0")
+    )
+    # Set when the room's messaging app / bridge is uninstalled or removed.
+    # `messages_purge_after` schedules automatic deletion of the room's
+    # messages and room-scoped artifacts once the grace period elapses.
+    bridge_disconnected_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    messages_purge_after: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
     )
 
 
@@ -6477,6 +6506,10 @@ class ServiceGrant(TenantScoped, Base):
         CheckConstraint(
             "tool_mode IN ('allow', 'deny')", name="ck_service_grants_tool_mode"
         ),
+        CheckConstraint(
+            "destructive_mode IN ('off', 'ask', 'allow')",
+            name="ck_service_grants_destructive_mode",
+        ),
     )
 
     id: Mapped[str] = mapped_column(Text, nullable=False, default=_uuid)
@@ -6486,6 +6519,12 @@ class ServiceGrant(TenantScoped, Base):
     access: Mapped[str] = mapped_column(Text, nullable=False)
     tool_mode: Mapped[str] = mapped_column(Text, nullable=False)
     tools: Mapped[list] = mapped_column(JSONB, nullable=False)
+    destructive_mode: Mapped[str] = mapped_column(
+        Text, nullable=False, server_default="off", default="off"
+    )
+    allowed_destructive_tools: Mapped[list] = mapped_column(
+        JSONB, nullable=False, server_default=text("'[]'::jsonb"), default=list
+    )
     resources: Mapped[dict] = mapped_column(JSONB, nullable=False)
     # What the owner chose, which `resources` (what a token reaches now) may
     # fall short of: for GitHub, every repository chosen, and why each one

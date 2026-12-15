@@ -17,6 +17,7 @@ from types import SimpleNamespace
 from typing import Annotated
 
 import httpx
+import pytest
 from fastapi import Depends, FastAPI
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -119,22 +120,17 @@ async def test_a_write_from_a_tab_showing_another_workspace_is_refused(
     )
 
 
-async def test_a_write_from_a_tab_showing_the_sessions_workspace_goes_ahead(
-    session_factory: async_sessionmaker[AsyncSession],
+@pytest.mark.parametrize(
+    "headers",
+    [{WORKSPACE_HEADER: SECOND}, {}],
+    ids=["the-sessions-workspace", "no-workspace"],
+)
+async def test_a_write_from_a_tab_showing_the_sessions_workspace_or_none_goes_ahead(
+    session_factory: async_sessionmaker[AsyncSession], headers: dict[str, str]
 ) -> None:
     token = await _session_in_second(session_factory)
     async with _client(_app(session_factory), token) as client:
-        response = await client.post("/thing", headers={WORKSPACE_HEADER: SECOND})
-
-    assert response.status_code == 200, response.text
-
-
-async def test_a_write_naming_no_workspace_goes_ahead(
-    session_factory: async_sessionmaker[AsyncSession],
-) -> None:
-    token = await _session_in_second(session_factory)
-    async with _client(_app(session_factory), token) as client:
-        response = await client.post("/thing")
+        response = await client.post("/thing", headers=headers)
 
     assert response.status_code == 200, response.text
 

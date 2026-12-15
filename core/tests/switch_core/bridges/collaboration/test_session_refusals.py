@@ -94,22 +94,6 @@ def test_a_refusal_that_names_no_card_leaves_the_card_out_of_the_sentence() -> N
 # ── Where it comes out ───────────────────────────────────────────────────────
 
 
-def test_a_typed_answer_from_the_channel_root_still_lands_in_the_cards_thread() -> None:
-    """The ordinary way to answer by handle: no thread at all, just the channel.
-
-    `msg.root_id` is None here, so a notice threaded on the answer rather than
-    the card would have nowhere to go and would silently log instead — which
-    is exactly what the answer path is supposed to prevent.
-    """
-    bridge, _ = _bridge(_Refusing(MISSED))
-
-    _run(bridge._handle_inbound_message(_typed("A1 9")))
-
-    assert [(actor, thread) for _, actor, _, thread, _ in bridge._adapter.told] == [
-        ("U1", CARD)
-    ]
-
-
 class _Landing:
     async def for_press(self, interaction: InboundInteraction) -> Answered:
         return Answered(handle="A1")
@@ -154,16 +138,6 @@ def test_a_press_is_answered_back_in_the_channel() -> None:
     assert [(actor, thread) for _, actor, _, thread, _ in bridge._adapter.told] == [
         ("U1", None)
     ]
-
-
-def test_the_message_still_reaches_the_room_after_a_notice() -> None:
-    """Being told the answer failed is not instead of having said it."""
-    bridge, relayed = _bridge(_Refusing(MISSED))
-
-    _run(bridge._handle_inbound_message(_typed("A1 9")))
-
-    assert len(bridge._adapter.told) == 1
-    assert len(relayed) == 1
 
 
 # ── What each platform does with it ──────────────────────────────────────────

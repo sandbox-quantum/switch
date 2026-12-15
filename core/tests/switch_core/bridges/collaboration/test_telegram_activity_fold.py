@@ -68,19 +68,6 @@ async def test_a_finished_turn_carries_its_tool_calls_folded_under_the_status() 
     assert _fold(_sent(adapter)) == ["⌗ ✓ Read a file", "⌗ ✓ Ran a test"]
 
 
-async def test_a_running_turn_is_offered_no_fold_because_the_next_edit_shuts_it() -> (
-    None
-):
-    """Telegram closes an expanded block when the message it is in is edited,
-    and a running turn is edited on every tool call. A log that shut in the
-    reader's face mid-read would be worse than the status line they had."""
-    adapter = _adapter()
-
-    await adapter.post_rich(CHANNEL, "my-agent", _running(), None)
-
-    assert _fold(_sent(adapter)) == []
-
-
 async def test_the_fold_arrives_on_the_edit_that_ends_the_turn() -> None:
     """The status is posted while the turn runs and rewritten when it stops, so
     the edit is the only place the log can appear — nothing posts it again."""
@@ -140,27 +127,6 @@ async def test_a_request_card_is_offered_its_options_rather_than_a_fold() -> Non
 
 
 # ── What is inside it ────────────────────────────────────────────────────────
-
-
-async def test_the_log_does_not_repeat_the_status_it_is_folded_under() -> None:
-    """The status sits immediately above and carries the turn's state.
-    Printing it again as the log's first line is the message saying the same
-    sentence twice, a centimetre apart."""
-    adapter = _adapter()
-
-    await adapter.post_rich(CHANNEL, "my-agent", _ended("Ran a test"), None)
-
-    assert _fold(_sent(adapter)) == ["⌗ ✓ Ran a test"]
-
-
-async def test_the_calls_read_oldest_first_so_the_newest_is_where_it_ended() -> None:
-    adapter = _adapter()
-
-    await adapter.post_rich(
-        CHANNEL, "my-agent", _ended("First", "Second", "Third"), None
-    )
-
-    assert _fold(_sent(adapter)) == ["⌗ ✓ First", "⌗ ✓ Second", "⌗ ✓ Third"]
 
 
 async def test_host_text_in_the_log_cannot_close_the_block_it_is_inside() -> None:

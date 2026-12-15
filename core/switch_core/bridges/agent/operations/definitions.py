@@ -3058,6 +3058,10 @@ async def get_room_detail(room_id: str) -> dict[str, Any]:
         root-first ancestry, e.g. "Parent / Child"; null when standalone),
         agent_names, agent_statuses (keyed by agent name), connected_user_names,
         aliases (per-room agent aliases, keyed by agent name → alias),
+        agent_room_settings (what each agent runs with in this room in place
+        of its own settings, keyed by agent name: `model`, `advanced_config`
+        and `instructions`, each only when set; an agent that runs here as it
+        does everywhere is absent),
         roles (the room's assumable roles, mirroring list_roles: each entry has
         name, exclusive, instructions_preview, held_by (holder objects with
         presence), and assumable_by_me)}.

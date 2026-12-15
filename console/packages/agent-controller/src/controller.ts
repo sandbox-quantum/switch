@@ -1321,6 +1321,7 @@ export async function runController(
     if (deps.now() - lastPeriodic >= within * 1000) {
       lastPeriodic = deps.now();
       if (attached && lastPeriodic - attached.at >= reportWithinS * 1000) attached.settled = true;
+      log.debug('A periodic status report is due', { withinS: within });
       reporter?.request();
       return;
     }

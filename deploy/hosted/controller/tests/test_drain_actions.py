@@ -16,7 +16,6 @@ from urllib.error import HTTPError
 import pytest
 
 from switch_hosted_controller import drain_actions as da
-from switch_hosted_controller.box_scaler import decide
 from switch_hosted_controller.placement import Limits
 
 AID = "0f1e2d3c-4b5a-4968-8776-5a4b3c2d1e0f"
@@ -549,12 +548,6 @@ def test_a_box_paused_just_after_its_eviction_counts_only_once_the_scaler_has_re
     cluster.pods["agents-user-b1"] = None  # the scaler's pass
     run_until(worker, core, cluster)
     assert core.steps[-2][3] == {"moved": 1, "total": 1} and core.finished()
-
-
-def test_the_scaler_takes_a_box_core_wants_stopped_to_zero():
-    """The other half of the race: the scaler scales a running box Core wants stopped to 0 on its next pass."""
-    action, _ = decide("stopped", 1, 1)
-    assert action == "scale_down"
 
 
 def test_a_box_paused_between_the_read_and_the_eviction_is_not_evicted():

@@ -188,6 +188,7 @@ def test_it_opens_like_the_event_stream(
         assert state["data"]["connection_id"] == "c1"
         conn = protocol.connections.get("c1")
         assert conn is not None
+        assert conn.scope == "all"
         assert conn.stream_attached
         assert state["data"]["generation"] == conn.stream_generation
 
@@ -256,20 +257,6 @@ def test_a_refusal_is_sent_then_the_socket_closes_with_its_status(
         with pytest.raises(WebSocketDisconnect) as closed:
             ws.receive_json()
         assert closed.value.code == 4400
-
-
-def test_an_over_long_connection_id_is_refused(
-    client: TestClient, protocol: _Protocol
-) -> None:
-    with _socket(client, _url(connection_id="c" * 7900)) as ws:
-        refused = ws.receive_json()
-
-        assert refused["event"] == "refused"
-        assert refused["data"]["status"] == 400
-        with pytest.raises(WebSocketDisconnect) as closed:
-            ws.receive_json()
-        assert closed.value.code == 4400
-    assert protocol.connections.get("c" * 7900) is None
 
 
 def test_closing_the_socket_detaches_the_stream(

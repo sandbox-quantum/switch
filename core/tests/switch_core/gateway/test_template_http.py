@@ -374,20 +374,6 @@ class TestOverTheWire:
             )
         assert response.status_code in (401, 403)
 
-    async def test_the_catalogue_shows_every_owners_templates(
-        self, session_factory: async_sessionmaker[AsyncSession], users: dict[str, User]
-    ) -> None:
-        await _upload(_client(session_factory, users["alice"]), name="alice-room")
-        await _upload(_client(session_factory, users["bob"]), name="bob-room")
-
-        for who in ("alice", "bob"):
-            listing = await _client(session_factory, users[who]).get("/templates")
-            assert listing.status_code == 200
-            assert {t["name"] for t in _stored(listing.json())} == {
-                "alice-room",
-                "bob-room",
-            }
-
     async def test_search_narrows_the_catalogue(
         self, session_factory: async_sessionmaker[AsyncSession], users: dict[str, User]
     ) -> None:

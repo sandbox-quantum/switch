@@ -1,0 +1,319 @@
+import { DEFAULT_SKILL_LIMITS } from '@switch-console/chat-ui/model/skill-files';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  SkillFilesEditor,
+  hasCompanionFileErrors,
+  rowsFromFilesMap,
+} from '@renderer/features/library/skill-files-editor';
+import { SkillImportDialog } from '@renderer/features/library/skill-import-dialog';
+import { RpcError } from '@shared/lib/ipc/rpc-error';
+
+vi.hoisted(() => {
+  window.electronAPI ??= {
+    invoke: () => Promise.resolve(undefined),
+    eventOn: () => () => {},
+    eventSend: () => {},
+  } as unknown as typeof window.electronAPI;
+});
+
+const rpcMock = vi.hoisted(() => ({
+  getSkillLimits: vi.fn(),
+  importSkill: vi.fn(),
+  reimportSkill: vi.fn(),
+  pickSkillFolder: vi.fn(),
+  pickSkillZip: vi.fn(),
+}));
+
+vi.mock('@renderer/lib/ipc', () => ({
+  rpc: { workspaces: rpcMock },
+}));
+
+describe('Console SkillImportDialog & SkillFilesEditor (interactive)', () => {
+  let container: HTMLDivElement;
+  let root: Root;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    rpcMock.getSkillLimits.mockResolvedValue(DEFAULT_SKILL_LIMITS);
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+  });
+
+  afterEach(async () => {
+    await act(async () => {
+      root.unmount();
+    });
+    container.remove();
+  });
+
+  async function mount(node: React.ReactNode) {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    await act(async () => {
+      root.render(<QueryClientProvider client={qc}>{node}</QueryClientProvider>);
+    });
+  }
+
+  function findButton(label: RegExp): HTMLButtonElement {
+    const btn = Array.from(document.querySelectorAll('button')).find((b) =>
+      label.test(b.textContent ?? '')
+    );
+    if (!btn) throw new Error(`Button matching ${label} not found`);
+    return btn;
+  }
+
+  it('previews a picked zip with Runnable pill and confirms import with previewSha256', async () => {
+    const onImported = vi.fn();
+    rpcMock.pickSkillZip.mockResolvedValue('/home/user/demo.zip');
+    rpcMock.importSkill
+      .mockResolvedValueOnce({
+        kind: 'confirmation',
+        confirmation: {
+          requiresConfirmation: true,
+          previewSha256: 'sha-abc',
+          slug: 'demo-skill',
+          suggestedSlug: 'demo-skill',
+          existingSkillId: null,
+          title: 'Demo Skill',
+          description: 'Runs a script',
+          sourceKind: 'zip',
+          files: [
+            { path: 'SKILL.md', sizeBytes: 42, runnable: false },
+            { path: 'scripts/run.sh', sizeBytes: 24, runnable: true },
+          ],
+          totalSizeBytes: 66,
+          skippedFiles: [],
+        },
+      })
+      .mockResolvedValueOnce({
+        kind: 'created',
+        skill: {
+          id: 'sk-1',
+          slug: 'demo-skill',
+          title: 'Demo Skill',
+          description: 'Runs a script',
+          ownerId: 'u-1',
+          ownerName: 'Ada',
+          attachedAgentsCount: 0,
+          fileCount: 2,
+          sourceKind: 'zip',
+          importedAt: null,
+          createdAt: '2026-12-14T00:00:00Z',
+          updatedAt: '2026-12-14T00:00:00Z',
+          content: '# Demo\n',
+          files: { 'scripts/run.sh': '#!/bin/sh\necho ok\n' },
+          attachedAgents: [],
+          editedSinceImport: false,
+        },
+      });
+
+    await mount(<SkillImportDialog workspaceId="ws-1" onClose={vi.fn()} onImported={onImported} />);
+
+    expect(document.body.textContent).not.toContain('GitHub');
+
+    await act(async () => {
+      findButton(/choose a zip/i).click();
+    });
+    await act(async () => {
+      findButton(/^Continue$/i).click();
+    });
+
+    expect(document.body.textContent).toContain('scripts/run.sh');
+    expect(document.body.textContent).toContain('Runnable');
+
+    await act(async () => {
+      findButton(/^Import 2 files$/i).click();
+    });
+
+    expect(rpcMock.importSkill).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        workspaceId: 'ws-1',
+        preview: false,
+        confirm: true,
+        previewSha256: 'sha-abc',
+      })
+    );
+    expect(onImported).toHaveBeenCalledTimes(1);
+  });
+
+  it('handles stale 409 preview_changed on re-import confirm and returns cleanly to Step 1', async () => {
+    rpcMock.pickSkillFolder.mockResolvedValue('/home/user/demo-folder');
+    rpcMock.reimportSkill
+      .mockResolvedValueOnce({
+        kind: 'confirmation',
+        confirmation: {
+          requiresConfirmation: true,
+          previewSha256: 'sha-stale',
+          skillId: 'sk-1',
+          slug: 'demo-skill',
+          title: 'Demo Skill',
+          sourceKind: 'folder',
+          fileCount: 1,
+          totalSizeBytes: 30,
+          files: [{ path: 'SKILL.md', sizeBytes: 30, runnable: false }],
+          diff: { changed: 1, added: 0, removed: 0 },
+          skippedFiles: [],
+          renamedFrom: null,
+          editedSinceImport: false,
+          descriptionPreserved: false,
+          attachedAgents: [],
+        },
+      })
+      .mockRejectedValueOnce(
+        new RpcError({
+          __switchConsoleRpcError: true,
+          code: 'GatewayError',
+          message:
+            'Switch gateway returned 409: {"detail":{"error_code":"preview_changed","message":"This skill changed since you opened the preview."}}',
+          data: {
+            kind: 'http',
+            status: 409,
+            code: 'preview_changed',
+            detail: 'This skill changed since you opened the preview.',
+          },
+        })
+      );
+
+    await mount(
+      <SkillImportDialog
+        workspaceId="ws-1"
+        reimportTarget={{ id: 'sk-1', title: 'Demo Skill', slug: 'demo-skill' }}
+        onClose={vi.fn()}
+      />
+    );
+
+    await act(async () => {
+      findButton(/choose a folder/i).click();
+    });
+    await act(async () => {
+      findButton(/^Continue$/i).click();
+    });
+    await act(async () => {
+      findButton(/^Replace skill$/i).click();
+    });
+
+    expect(document.body.textContent).toContain('This skill changed since you opened the preview.');
+    expect(document.body.textContent).not.toContain('Switch gateway returned');
+    expect(findButton(/^Continue$/i)).toBeTruthy();
+  });
+
+  it('enforces lowered per-file limits on new files while exempting unchanged existing files', async () => {
+    const existing = { 'big.md': 'x'.repeat(2048) };
+    const rows = rowsFromFilesMap(existing);
+    const lowered = { ...DEFAULT_SKILL_LIMITS, maxFileBytes: 1024, maxTotalBytes: 4096 };
+
+    // Unchanged existing file is exempt even when over lowered 1 KB cap
+    expect(hasCompanionFileErrors(rows, '# Hi\n', lowered, existing)).toBe(false);
+    // Editing that file above the lowered cap is flagged
+    const edited = rows.map((r) => ({ ...r, content: 'y'.repeat(2048) }));
+    expect(hasCompanionFileErrors(edited, '# Hi\n', lowered, existing)).toBe(true);
+
+    await mount(
+      <SkillFilesEditor
+        rows={edited}
+        mainContent="# Hi\n"
+        limits={lowered}
+        unchangedFiles={existing}
+        onChange={vi.fn()}
+      />
+    );
+    expect(container.textContent).toContain('Companion files can be up to 1 KB.');
+  });
+
+  it('does not pass renderer limits over IPC and disables Replace mine instead during confirm', async () => {
+    let resolveConfirm!: (v: unknown) => void;
+    const confirmPromise = new Promise((r) => {
+      resolveConfirm = r;
+    });
+    rpcMock.pickSkillFolder.mockResolvedValue('/home/user/demo-folder');
+    rpcMock.importSkill
+      .mockResolvedValueOnce({
+        kind: 'confirmation',
+        confirmation: {
+          requiresConfirmation: true,
+          previewSha256: 'sha-dup',
+          slug: 'demo',
+          suggestedSlug: 'demo-2',
+          existingSkillId: 'sk-existing',
+          title: 'Demo',
+          description: '',
+          sourceKind: 'folder',
+          files: [{ path: 'SKILL.md', sizeBytes: 20, runnable: false }],
+          totalSizeBytes: 20,
+          skippedFiles: [],
+        },
+      })
+      .mockReturnValueOnce(confirmPromise);
+
+    const onImported = vi.fn();
+    await mount(<SkillImportDialog workspaceId="ws-1" onClose={vi.fn()} onImported={onImported} />);
+
+    await act(async () => {
+      findButton(/choose a folder/i).click();
+    });
+    await act(async () => {
+      findButton(/^Continue$/i).click();
+    });
+
+    // Finding #5: renderer must never send `limits` over IPC.
+    const firstCallArg = rpcMock.importSkill.mock.calls[0]?.[0] as Record<string, unknown>;
+    expect('limits' in firstCallArg).toBe(false);
+
+    // Start confirm (in-flight): "Replace mine instead…" must be disabled so it cannot lock dialog.
+    act(() => {
+      findButton(/^Import 1 file$/i).click();
+    });
+    const replaceInsteadBtn = findButton(/Replace mine instead/i);
+    expect(replaceInsteadBtn.disabled).toBe(true);
+
+    await act(async () => {
+      resolveConfirm({
+        kind: 'created',
+        skill: { id: 'sk-2', slug: 'demo-2', title: 'Demo' },
+      });
+    });
+    expect(onImported).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects oversized and dot-files before reading and uses pathCollisionKey for clashes', async () => {
+    const existingRows = rowsFromFilesMap({ 'straße.md': 'hello' });
+    const lowered = { ...DEFAULT_SKILL_LIMITS, maxFileBytes: 10, maxTotalBytes: 20 };
+    const onChange = vi.fn();
+
+    await mount(
+      <SkillFilesEditor
+        rows={existingRows}
+        mainContent="# Hi"
+        limits={lowered}
+        onChange={onChange}
+      />
+    );
+
+    const input = container.querySelector('input[type="file"]') as HTMLInputElement;
+    const hugeFile = new File(['x'.repeat(50)], 'huge.md', { type: 'text/markdown' });
+    const arrayBufferSpy = vi.spyOn(hugeFile, 'arrayBuffer');
+    const dotFile = new File(['hi'], '.hidden.md', { type: 'text/markdown' });
+    const clashFile = new File(['ok'], 'STRASSE.md', { type: 'text/markdown' });
+
+    const dt = new DataTransfer();
+    dt.items.add(hugeFile);
+    dt.items.add(dotFile);
+    dt.items.add(clashFile);
+
+    await act(async () => {
+      input.files = dt.files;
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+      await new Promise((r) => setTimeout(r, 30));
+    });
+
+    // Oversized file must be rejected before arrayBuffer() is called.
+    expect(arrayBufferSpy).not.toHaveBeenCalled();
+    expect(container.textContent).toContain('huge.md');
+    expect(container.textContent).toContain('.hidden.md');
+    // Unicode casefold clash triggers the Replace prompt instead of appending a duplicate.
+    expect(container.textContent).toContain('Replace STRASSE.md?');
+  });
+});

@@ -37,7 +37,7 @@ import { NewRoomDialog } from "../chats/NewRoomDialog";
 import { useWebBridgeIcons, useWebChats } from "../chats/WebChatHost";
 import { WEB_SERVER_ID } from "../chats/webServer";
 import { useLoad } from "../workspace/useLoad";
-import type { RoomsNotice } from "./RoomDetailPage";
+import type { RoomsNotice } from "./roomsListPath";
 
 type Scope = "mine" | "all";
 type State = "active" | "archived";

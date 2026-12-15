@@ -64,32 +64,43 @@ def _broker() -> ServiceBroker:
 @given(
     service=st.sampled_from(ALL_SERVICES),
     enforces=st.booleans(),
+    enforces_destructive=st.booleans(),
 )
 def test_vendor_labels_connectors_require_host_enforcement(
-    service: str, enforces: bool
+    service: str, enforces: bool, enforces_destructive: bool
 ) -> None:
-    """Every `vendor_labels` connector refuses `enforces=False` with 403
-    `FORBIDDEN`; non-`vendor_labels` connectors and `enforces=True` pass."""
+    """Every `vendor_labels` / `classified` connector refuses any host missing
+    `enforces=True` or `enforces_destructive=True` with 403 `FORBIDDEN`;
+    non-tiered connectors and capable hosts pass."""
     assert VENDOR_LABEL_SERVICES, "expected at least one vendor_labels connector"
     broker = _broker()
     conn = CATALOG[service]
-    if not conn.definition.enabled:
+    if not broker.is_enabled(service):
         with pytest.raises(ServiceError) as exc:
-            broker.require_level_enforcement(service, enforces=enforces)
+            broker.require_level_enforcement(
+                service,
+                enforces=enforces,
+                enforces_destructive=enforces_destructive,
+            )
         assert exc.value.status_code == 404
         return
-    needs_host = (
-        conn.definition.tools is not None
-        and conn.definition.tools.mode == "vendor_labels"
-    )
-    if needs_host and not enforces:
+    needs_host = conn.definition.uses_vendor_tool_labels
+    if needs_host and not (enforces and enforces_destructive):
         with pytest.raises(ServiceError) as exc:
-            broker.require_level_enforcement(service, enforces=False)
+            broker.require_level_enforcement(
+                service,
+                enforces=enforces,
+                enforces_destructive=enforces_destructive,
+            )
         assert exc.value.status_code == 403
         assert exc.value.code == FORBIDDEN
         assert not exc.value.retryable
     else:
-        broker.require_level_enforcement(service, enforces=enforces)
+        broker.require_level_enforcement(
+            service,
+            enforces=enforces,
+            enforces_destructive=enforces_destructive,
+        )
 
 
 @pytest.mark.property("connector.tool-level-enforced")

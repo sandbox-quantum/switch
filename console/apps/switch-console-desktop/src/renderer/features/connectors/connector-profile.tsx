@@ -98,7 +98,7 @@ export function ConnectorProfile({
       try {
         return await rpc.workspaces.getCustomConnectorTools({ workspaceId, service });
       } catch (cause) {
-        throw new DescribedFailure(cause, 'Switch could not reach its server.');
+        throw new DescribedFailure(cause, 'Switch could not reach the connector.');
       }
     },
     [workspaceId]
@@ -174,7 +174,9 @@ export function ConnectorProfile({
         slug={connection.slug}
         name={connection.name}
         iconUrl={card.iconUrl}
+        beta={Boolean(connection.beta)}
         badge={card.badge}
+        tags={card.tags}
         description={card.description}
         back={back}
         actions={
@@ -401,7 +403,7 @@ function MoreAbout({ connection }: { connection: ConnectionCatalogEntry }) {
   });
   if (!connection.publisher && links.length === 0 && !custom) return null;
   return (
-    <div className="grid grid-cols-3 gap-6 border-t border-border pt-4">
+    <div className="grid grid-cols-1 gap-6 border-t border-border pt-4 sm:grid-cols-3">
       {connection.publisher && <Fact label="Made by">{connection.publisher}</Fact>}
       {custom && (
         <Fact label="Added by">

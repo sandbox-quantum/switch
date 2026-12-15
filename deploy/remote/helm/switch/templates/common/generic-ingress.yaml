@@ -17,13 +17,13 @@ metadata:
   name: {{ include "switch.fullname" . }}-web
   labels:
     {{- include "switch.labels" . | nindent 4 }}
-  {{- $ann := dict }}
+  {{- $ann := dict "nginx.ingress.kubernetes.io/proxy-body-size" (include "switch.skillsProxyBodySize" .) }}
   {{- if .Values.ingress.streamingAnnotations }}
-  {{- $ann = dict
+  {{- $ann = merge $ann (dict
       "nginx.ingress.kubernetes.io/proxy-read-timeout" "3600"
       "nginx.ingress.kubernetes.io/proxy-send-timeout" "3600"
       "nginx.ingress.kubernetes.io/proxy-buffering" "off"
-      "nginx.ingress.kubernetes.io/proxy-request-buffering" "off" }}
+      "nginx.ingress.kubernetes.io/proxy-request-buffering" "off") }}
   {{- end }}
   {{- $ann = merge (deepCopy .Values.ingress.annotations) $ann }}
   {{- if $ann }}

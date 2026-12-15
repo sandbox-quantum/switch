@@ -236,6 +236,12 @@ async def _one_entry(
     )
 
 
+def _org_app_spec(apps: ConnectorApps, broker: ServiceBroker, service: str) -> AppSpec:
+    if not broker.is_enabled(service):
+        raise HTTPException(404, f"No service named {service!r}.")
+    return app_spec(apps, service)
+
+
 @router.get("")
 async def list_organization_connector_apps(
     session: Annotated[AsyncSession, Depends(get_session)],
@@ -253,6 +259,7 @@ async def list_organization_connector_apps(
     reads = [
         (spec, await _read(session, apps, store, organization_id, spec))
         for spec in apps.specs.values()
+        if broker.is_enabled(spec.service)
     ]
     # The request's connection goes back before the scan opens one per workspace.
     await session.commit()
@@ -289,7 +296,7 @@ async def save_organization_connector_app(
     user: Annotated[User, Depends(get_current_user)],
 ) -> dict[str, Any] | JSONResponse:
     organization_id = await _admin_of(session, user_store, organization_store, user)
-    spec = app_spec(apps, service)
+    spec = _org_app_spec(apps, broker, service)
     refuse_while_blocked(spec, apps.public_url)
     return await _save(
         spec,
@@ -460,6 +467,7 @@ async def check_organization_connector_app(
     service: str,
     session: Annotated[AsyncSession, Depends(get_session)],
     apps: Annotated[ConnectorApps, Depends(get_connector_apps)],
+    broker: Annotated[ServiceBroker, Depends(get_service_broker)],
     organization_apps: Annotated[OrganizationApps, Depends(get_organization_apps)],
     store: Annotated[
         OrganizationAppCredentialStore, Depends(get_organization_app_store)
@@ -472,7 +480,7 @@ async def check_organization_connector_app(
     that passes the check is stored again where it changed, audited as a
     save, and in use at once, as the server's check does."""
     organization_id = await _admin_of(session, user_store, organization_store, user)
-    spec = app_spec(apps, service)
+    spec = _org_app_spec(apps, broker, service)
     refuse_while_blocked(spec, apps.public_url)
     read = await _read(session, apps, store, organization_id, spec)
     await session.commit()
@@ -529,6 +537,7 @@ async def organization_connector_app_impact(
     session: Annotated[AsyncSession, Depends(get_session)],
     session_factory: Annotated[Any, Depends(get_session_factory)],
     apps: Annotated[ConnectorApps, Depends(get_connector_apps)],
+    broker: Annotated[ServiceBroker, Depends(get_service_broker)],
     store: Annotated[
         OrganizationAppCredentialStore, Depends(get_organization_app_store)
     ],
@@ -539,7 +548,7 @@ async def organization_connector_app_impact(
     """Who in the organization would have to reconnect if `client_id`
     became the app its workspaces use."""
     organization_id = await _admin_of(session, user_store, organization_store, user)
-    app_spec(apps, service)
+    _org_app_spec(apps, broker, service)
     row = await store.get(session, organization_id, service)
     if row is not None:
         current: str | None = row.client_id
@@ -557,6 +566,7 @@ async def remove_organization_connector_app(
     session: Annotated[AsyncSession, Depends(get_session)],
     session_factory: Annotated[Any, Depends(get_session_factory)],
     apps: Annotated[ConnectorApps, Depends(get_connector_apps)],
+    broker: Annotated[ServiceBroker, Depends(get_service_broker)],
     organization_apps: Annotated[OrganizationApps, Depends(get_organization_apps)],
     store: Annotated[
         OrganizationAppCredentialStore, Depends(get_organization_app_store)
@@ -569,7 +579,7 @@ async def remove_organization_connector_app(
     app, where the server has one; the connections made through the
     organization's are kept, and must reconnect before they are used."""
     organization_id = await _admin_of(session, user_store, organization_store, user)
-    spec = app_spec(apps, service)
+    spec = _org_app_spec(apps, broker, service)
     removed = await store.remove(session, organization_id, service)
     if removed is None:
         raise HTTPException(404, f"Your organization has no saved {spec.name} app.")

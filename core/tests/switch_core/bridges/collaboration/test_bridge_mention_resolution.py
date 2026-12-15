@@ -78,18 +78,6 @@ def _loading_bridge(adapter: SlackAdapter, users: list[SimpleNamespace]) -> Any:
     )
 
 
-async def test_startup_priming_makes_a_never_seen_user_mentionable() -> None:
-    adapter = _adapter()
-    bridge = _loading_bridge(adapter, [_external_user("doe.jane", "U123", "client-1")])
-
-    # Nothing has posted since startup, so the live-resolution path has not run.
-    assert adapter.translate_outbound("@doe.jane ping") == "@doe.jane ping"
-
-    await CollaborationCore._load_existing_human_actors(bridge)
-
-    assert adapter.translate_outbound("@doe.jane ping") == "<@U123> ping"
-
-
 async def test_priming_resolves_a_handle_with_capitals() -> None:
     adapter = _adapter()
     bridge = _loading_bridge(

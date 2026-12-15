@@ -91,8 +91,7 @@ def test_without_it_the_channel_falls_back_to_the_wrong_team() -> None:
     # in the team".
     adapter = TeamsAdapter(config=_config())
 
-    assert adapter._team_of_channel.get(_CHANNEL) is None
-    assert adapter._config.team_id == _CONFIGURED_TEAM
+    assert adapter._capture_team(_CHANNEL) == _CONFIGURED_TEAM
 
 
 def test_the_same_team_is_not_written_twice() -> None:

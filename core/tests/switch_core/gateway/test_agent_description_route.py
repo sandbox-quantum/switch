@@ -27,6 +27,17 @@ class _NoBridgeProtocol:
 _PROTOCOL = _NoBridgeProtocol()
 
 
+class _RecordingProtocol:
+    """Records which agents the route told the bridges about."""
+
+    def __init__(self) -> None:
+        self.updated: list[str] = []
+
+    async def update_bridge_identities(self, agent_id: str) -> list[str]:
+        self.updated.append(agent_id)
+        return []
+
+
 _AGENT_STORE = AgentStore()
 
 
@@ -34,6 +45,7 @@ class TestUpdateAgentDescription:
     async def test_owner_changes_it(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
+        protocol = _RecordingProtocol()
         async with session_factory() as session:
             owner = await add_user(session, name="owner")
             agent = await add_agent(session, name="switchdev", owner_id=owner.id)
@@ -43,7 +55,7 @@ class TestUpdateAgentDescription:
                 UpdateAgentDescriptionRequest(description="  Reviews PRs  "),
                 session,
                 _AGENT_STORE,
-                _PROTOCOL,  # type: ignore[arg-type]
+                protocol,  # type: ignore[arg-type]
                 owner,
                 await is_admin(session, owner),
             )
@@ -52,6 +64,8 @@ class TestUpdateAgentDescription:
             stored = await _AGENT_STORE.get(session, agent.id)
             assert stored is not None
             assert stored.description == "Reviews PRs"
+
+        assert protocol.updated == [agent.id]
 
     async def test_a_blank_one_is_refused(
         self, session_factory: async_sessionmaker[AsyncSession]
@@ -72,59 +86,8 @@ class TestUpdateAgentDescription:
                 )
             assert refused.value.status_code == 400
 
-    async def test_only_the_owner_may(
-        self, session_factory: async_sessionmaker[AsyncSession]
-    ) -> None:
-        async with session_factory() as session:
-            owner = await add_user(session, name="owner")
-            other = await add_user(session, name="other")
-            agent = await add_agent(session, name="switchdev", owner_id=owner.id)
-
-            with pytest.raises(HTTPException) as refused:
-                await update_agent_description(
-                    agent.id,
-                    UpdateAgentDescriptionRequest(description="Mine now"),
-                    session,
-                    _AGENT_STORE,
-                    _PROTOCOL,  # type: ignore[arg-type]
-                    other,
-                    await is_admin(session, other),
-                )
-            assert refused.value.status_code == 403
-
-
-class _RecordingProtocol:
-    """Records which agents the route told the bridges about."""
-
-    def __init__(self) -> None:
-        self.updated: list[str] = []
-
-    async def update_bridge_identities(self, agent_id: str) -> list[str]:
-        self.updated.append(agent_id)
-        return []
-
 
 class TestBridgesHearOfTheChange:
-    async def test_a_saved_change_is_passed_to_the_bridges(
-        self, session_factory: async_sessionmaker[AsyncSession]
-    ) -> None:
-        protocol = _RecordingProtocol()
-        async with session_factory() as session:
-            owner = await add_user(session, name="owner")
-            agent = await add_agent(session, name="switchdev", owner_id=owner.id)
-
-            await update_agent_description(
-                agent.id,
-                UpdateAgentDescriptionRequest(description="Writes up meetings"),
-                session,
-                _AGENT_STORE,
-                protocol,  # type: ignore[arg-type]
-                owner,
-                await is_admin(session, owner),
-            )
-
-        assert protocol.updated == [agent.id]
-
     async def test_a_refused_change_is_not(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:

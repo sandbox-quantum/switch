@@ -23,6 +23,7 @@ export const BROWSER_SIGN_IN_PROVIDERS = [
   'opencode',
   'kiro',
   'copilot',
+  'muse',
 ] as const;
 export type BrowserSignInProvider = (typeof BROWSER_SIGN_IN_PROVIDERS)[number];
 
@@ -56,6 +57,7 @@ export const KEPT_LOGIN_FILES = {
     '.gemini/antigravity-cli/antigravity-oauth-token',
     '.config/antigravity/credential-user-scope',
   ],
+  muse: ['.config/muse/auth.json'],
 } as const satisfies Record<string, readonly string[]>;
 export type KeptLoginProvider = keyof typeof KEPT_LOGIN_FILES;
 
@@ -100,6 +102,7 @@ const CLEARED = [
   'GITHUB_TOKEN',
   // `kiro-cli login` refuses to start while one is set.
   'KIRO_API_KEY',
+  'META_API_KEY',
   'OPENAI_API_KEY',
   'OPENAI_BASE_URL',
   'OPENCODE_AUTH_CONTENT',
@@ -287,7 +290,8 @@ export function startBrowserSignIn(input: {
     const provider = input.provider;
     /** The login files to read once it signed in, for a CLI that keeps its login in its home. */
     const keptFiles =
-      input.keepLoginFiles && (provider === 'cursor' || provider === 'antigravity')
+      input.keepLoginFiles &&
+      (provider === 'cursor' || provider === 'antigravity' || provider === 'muse')
         ? KEPT_LOGIN_FILES[provider]
         : null;
     // Laid out as in the agents' home, which sets no XDG folder.
@@ -341,6 +345,15 @@ export function startBrowserSignIn(input: {
       args = ['login', '--device-code'];
       what = 'copilot login --device-code';
       loginFile = join(home, 'config.json');
+    } else if (provider === 'muse') {
+      env.MUSE_NO_AUTO_UPDATE = '1';
+      args = ['login'];
+      what = 'muse login';
+      if (!keptFiles) {
+        env.XDG_CONFIG_HOME = join(home, 'config');
+        env.XDG_DATA_HOME = join(home, 'data');
+        loginFile = join(home, 'config', 'muse', 'auth.json');
+      }
     } else if (provider === 'cursor') {
       env.NO_OPEN_BROWSER = '1';
       // Its file, never a keyring, so there is a file to read.
@@ -367,7 +380,8 @@ export function startBrowserSignIn(input: {
       provider === 'opencode' ||
       (provider === 'cursor' && isGrokBuild(input.binaryPath)) ||
       provider === 'kiro' ||
-      provider === 'copilot';
+      provider === 'copilot' ||
+      provider === 'muse';
     /** Whether a refused request for a device code was already tried again. */
     let retried = false;
 

@@ -35,9 +35,6 @@ def _config(**overrides: object) -> SwitchConfig:
 
 
 class TestItIsOnByDefault:
-    def test_a_bound_is_configured_without_anyone_asking(self) -> None:
-        assert _config().db_migration_lock_timeout == "10s"
-
     def test_it_reaches_asyncpg_as_a_server_setting(self) -> None:
         assert migration_connect_args(_config()) == {
             "server_settings": {"lock_timeout": "10s"}

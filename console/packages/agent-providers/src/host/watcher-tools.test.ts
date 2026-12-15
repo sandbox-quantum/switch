@@ -143,7 +143,7 @@ it('answers a service token ask from Switch, as the agent, and scrubs the token 
     expect(answered).toMatchObject({ kind: 'token', token: 'synthetic-issued' });
     const [url, init] = fetchMock.mock.calls[0]!;
     expect(url).toBe(
-      'https://switch.test/api/agent/agents/agent/service-tokens/github?tool_levels=true'
+      'https://switch.test/api/agent/agents/agent/service-tokens/github?tool_levels=true&destructive_tiers=true'
     );
     expect(init).toMatchObject({ method: 'POST', headers: { Authorization: 'Bearer agent-key' } });
     expect(redactions.text('synthetic-issued')).toBe('[REDACTED]');
