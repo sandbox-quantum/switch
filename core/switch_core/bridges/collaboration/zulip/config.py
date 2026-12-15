@@ -132,5 +132,5 @@ class ZulipSetupCheck:
 
 
 def turn_mode(*, editing_allowed: bool, edit_limit_seconds: int | None) -> TurnMode:
-    """The turn mode an organization's edit settings give (D2)."""
+    """The turn mode an organization's edit settings give."""
     return "live" if editing_allowed and edit_limit_seconds is None else "reactions"

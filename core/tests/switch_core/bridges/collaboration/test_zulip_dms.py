@@ -1,4 +1,4 @@
-"""A direct message to the Zulip bot is that person's buddy chat (D3), and
+"""A direct message to the Zulip bot is that person's buddy chat, and
 what the bot says to one person goes by DM, against `FakeZulip`."""
 
 from __future__ import annotations

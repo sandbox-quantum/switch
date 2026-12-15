@@ -1,4 +1,4 @@
-"""Cards as Zulip polls (D4): the detail first, then the poll as the card's
+"""Cards as Zulip polls: the detail first, then the poll as the card's
 post; a vote on a poll's own option presses that option, token-less."""
 
 from __future__ import annotations

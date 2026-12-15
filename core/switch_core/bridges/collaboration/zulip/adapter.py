@@ -406,7 +406,7 @@ class ZulipAdapter(PlatformAdapter):
     retry_seconds: float = 5.0
     #: Seconds between attempts after Zulip said the bot can't act.
     dead_bot_retry_seconds: float = 60.0
-    #: Seconds between checks of a Zulip too old to listen to (D6).
+    #: Seconds between checks of a Zulip too old to listen to.
     version_recheck_seconds: float = 600.0
     #: Seconds between a quiet copy's checks that the bot still works and its
     #: Zulip is one Switch listens to: it hears nothing, and `attention` says
@@ -546,7 +546,7 @@ class ZulipAdapter(PlatformAdapter):
     @classmethod
     def claimed_workspace(cls, connection_config: dict[str, object]) -> str | None:
         """The bot, not the organization: any member can make a bot, and two
-        bridges on one bot would each relay every message (D7)."""
+        bridges on one bot would each relay every message."""
         return _bot_claim(ZulipConnectionConfig.model_validate(connection_config))
 
     @classmethod
@@ -753,11 +753,12 @@ class ZulipAdapter(PlatformAdapter):
             if self._http is not None and self._unmarked:
                 await self._mark_read([])
             await self._save_position(force=True)
-        except _HoldLost:
+        except (_HoldLost, _StateNotSaved) as exc:
             logger.warning(
                 "The Zulip queue position reached was not saved as the bridge "
-                "stopped: this process no longer holds it, and whoever does "
-                "reads the queue again from the position saved before"
+                "stopped (%s), so whoever holds it next reads the queue again "
+                "from the position saved before",
+                exc.__cause__ or exc,
             )
         except Exception:
             logger.warning("The Zulip listener did not stop cleanly", exc_info=True)
@@ -1446,6 +1447,9 @@ class ZulipAdapter(PlatformAdapter):
         try:
             await self._flag_read(pending)
             return
+        except asyncio.CancelledError:
+            self._unmarked = [*pending, *self._unmarked]
+            raise
         except Exception as exc:
             if transient(exc) or dead_bot(exc):
                 logger.warning(
@@ -1461,9 +1465,12 @@ class ZulipAdapter(PlatformAdapter):
                 len(pending),
                 exc,
             )
-        for message_id in pending:
+        for index, message_id in enumerate(pending):
             try:
                 await self._flag_read([message_id])
+            except asyncio.CancelledError:
+                self._unmarked = [*pending[index:], *self._unmarked]
+                raise
             except Exception as exc:
                 if transient(exc):
                     self._unmarked.append(message_id)
@@ -1500,12 +1507,12 @@ class ZulipAdapter(PlatformAdapter):
         bridge. One save at a time, each taking its snapshot once the one
         before is done, so the last stored is always the newest.
 
-        Raises `_HoldLost` where this process may no longer hold the bridge,
-        and `_StateNotSaved` where the save failed. Until a position is
-        saved the queue is read again from further back, and what it repeats
-        is dropped as already seen."""
+        Raises `_StateNotSaved` where the save failed, including where the
+        bridge's lease is no longer this process's: the store checks that, so
+        a save during a graceful stop still lands while the lease does. Until
+        a position is saved the queue is read again from further back, and
+        what it repeats is dropped as already seen."""
         async with self._save_lock:
-            self._check_hold()
             state = self._snapshot()
             position = self._position()
             try:
@@ -2403,7 +2410,7 @@ class ZulipAdapter(PlatformAdapter):
 
         In a topic, the topic's first message. In general chat, the message
         itself, unless it quote-replies to a message in general chat, which
-        continues that message's conversation (D8)."""
+        continues that message's conversation."""
         if topic:
             return await self._topic_root(stream_id, topic)
         root = message_id
