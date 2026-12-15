@@ -52,7 +52,26 @@ _MISCONFIGURED_ERROR_CODES = frozenset(
         "KMS.InvalidKeyUsageException",
     }
 )
-_NOT_FOUND_ERROR_CODES = frozenset({"NoSuchKey", "404", "NotFound"})
+_NOT_FOUND_ERROR_CODES = frozenset({"NoSuchKey", "NotFound"})
+_STS_OPERATIONS = frozenset(
+    {
+        "AssumeRole",
+        "AssumeRoleWithWebIdentity",
+        "GetFederationToken",
+        "GetSessionToken",
+    }
+)
+_STS_UNAVAILABLE_CODES = frozenset(
+    {
+        "InvalidIdentityToken",
+        "IDPCommunicationError",
+        "IDPRejectedClaim",
+        "ExpiredToken",
+        "ExpiredTokenException",
+        "RegionDisabledException",
+    }
+)
+_PROBE_DEADLINE_SECONDS = 10.0
 
 
 class ObjectStorageError(RuntimeError):
@@ -61,6 +80,10 @@ class ObjectStorageError(RuntimeError):
 
 class ObjectNotFoundError(ObjectStorageError):
     """Raised when an object key does not exist (404 / NoSuchKey)."""
+
+
+class ObjectCorruptError(ObjectStorageError):
+    """Raised when a single object cannot be decrypted/restored or fails integrity checks."""
 
 
 class ObjectStorageUnavailableError(ObjectStorageError):
@@ -200,26 +223,39 @@ class ObjectClient(Protocol):
     ) -> list[ObjectInfo]: ...
 
 
-async def probe_object_client(client: ObjectClient, prefix: str = "") -> None:
-    """Verify put, get, list, and delete permissions using a temporary probe object."""
+async def probe_object_client(
+    client: ObjectClient,
+    prefix: str = "",
+    *,
+    timeout_seconds: float = _PROBE_DEADLINE_SECONDS,
+) -> None:
+    """Verify put, get, list, and delete permissions within ``timeout_seconds``."""
+    deadline = time.monotonic() + timeout_seconds
     key = build_probe_key(prefix)
     payload = b"switch-skill-storage-probe"
     digest = hashlib.sha256(payload).hexdigest()
     created = False
     try:
-        await client.put(key, payload, sha256_hex=digest)
+        await client.put(key, payload, sha256_hex=digest, deadline=deadline)
         created = True
-        fetched = await client.get(key, max_bytes=len(payload) + 1)
+        try:
+            fetched = await client.get(
+                key, max_bytes=len(payload) + 1, deadline=deadline
+            )
+        except ObjectNotFoundError as exc:
+            raise ObjectStorageMisconfiguredError(
+                "Skill storage probe read-back returned NotFound immediately after put."
+            ) from exc
         if fetched != payload:
             raise ObjectStorageUnavailableError(
                 "Skill storage probe read back mismatched bytes."
             )
         list_prefix = key.rsplit("/", 1)[0] + "/"
-        await client.list(list_prefix)
+        await client.list(list_prefix, deadline=deadline)
     finally:
         if created:
             try:
-                await client.delete_many([key])
+                await client.delete_many([key], deadline=deadline)
             except Exception:
                 # Best-effort cleanup; stale probe objects are swept by `sweep`.
                 pass
@@ -336,7 +372,7 @@ class InMemoryObjectClient:
 
 
 def _classify_botocore_error(exc: Exception, *, operation: str) -> ObjectStorageError:
-    """Classify a boto3/botocore exception into NotFound, Misconfigured, or Unavailable."""
+    """Classify a boto3/botocore exception into NotFound, Corrupt, Misconfigured, or Unavailable."""
     # Avoid top-level botocore imports so deployments without S3 never import it.
     from botocore.exceptions import (  # type: ignore[import-untyped]
         ClientError,
@@ -358,12 +394,36 @@ def _classify_botocore_error(exc: Exception, *, operation: str) -> ObjectStorage
         err = response.get("Error") or {}
         code = str(err.get("Code", ""))
         status = response.get("ResponseMetadata", {}).get("HTTPStatusCode")
-        if code in _NOT_FOUND_ERROR_CODES or (operation == "get" and status == 404):
-            return ObjectNotFoundError(f"S3 object not found ({code}).")
+        op_name = str(getattr(exc, "operation_name", ""))
+
+        # STS / web-identity credential fetch errors count as transient unavailability
+        # (never misconfigured) so an STS blip does not crash-loop pods.
+        if op_name in _STS_OPERATIONS or code in _STS_UNAVAILABLE_CODES:
+            return ObjectStorageUnavailableError(
+                f"Skill storage S3 {operation} failed during credential fetch ({code or op_name})."
+            )
+
+        # Per-object unreadable/corrupt states on get (archived object or broken KMS key):
+        # skip only that skill rather than stalling the whole controller.
+        if operation == "get" and (
+            code == "InvalidObjectState"
+            or code.startswith("KMS.")
+            or code.startswith("KMS")
+        ):
+            return ObjectCorruptError(
+                f"Skill storage S3 get failed due to unreadable object state ({code})."
+            )
+
+        # Misconfiguration codes (including NoSuchBucket, AccessDenied) are checked
+        # BEFORE missing-key rules so a deleted bucket returns 503, not 404/skip.
         if code in _MISCONFIGURED_ERROR_CODES or status == 403:
             return ObjectStorageMisconfiguredError(
                 f"Skill storage S3 {operation} refused ({code or status})."
             )
+
+        if code in _NOT_FOUND_ERROR_CODES:
+            return ObjectNotFoundError(f"S3 object not found ({code}).")
+
         return ObjectStorageUnavailableError(
             f"Skill storage S3 {operation} failed ({code or status or type(exc).__name__})."
         )

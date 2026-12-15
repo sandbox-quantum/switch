@@ -154,6 +154,38 @@ async def test_rolled_back_savepoint_note_deletes_nothing(
         assert await store.get_blob(session, digest) == b"survives-savepoint-rollback"
 
 
+async def test_savepoint_release_does_not_enqueue_delete_or_clear_deadline_before_outer_commit(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    mem = InMemoryObjectClient()
+    store = DefaultSkillBlobStore(
+        write_mode="s3",
+        object_client=mem,
+        key_prefix="t2-sp",
+        session_factory=session_factory,
+    )
+    async with session_factory() as session:
+        digest, _ = await store.put_blob(session, b"savepoint-release-check")
+        await session.commit()
+    key = build_skill_object_key("t2-sp", require_tenant_id(), digest)
+
+    async with session_factory() as session:
+        # Touch the S3 deadline inside the outer transaction.
+        deadline_before = store._deadline_for(session)
+        # delete_unreferenced_blobs uses begin_nested() internally; releasing
+        # that savepoint must NOT clear the outer deadline or enqueue the delete.
+        deleted = await store.delete_unreferenced_blobs(session, [digest])
+        assert deleted == 1
+        assert store._deadline_for(session) == deadline_before
+        assert store._delete_queue.empty()
+        assert key in mem.objects
+        # Rolling back the outer transaction cancels the pending delete completely.
+        await session.rollback()
+
+    await store.drain_deletes(timeout=5.0)
+    assert key in mem.objects
+
+
 async def test_shutdown_drain_timeout_leaves_queued_object_as_orphan(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:

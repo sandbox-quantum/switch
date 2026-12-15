@@ -23,12 +23,13 @@ from sqlalchemy import delete, event, exists, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, SessionTransaction
 
 from switch_core.db.models import SkillBlob, SkillFile, require_tenant_id
 from switch_core.db.session_scope import tenant_session
 from switch_core.skill_object_client import (
     ObjectClient,
+    ObjectCorruptError,
     ObjectNotFoundError,
     ObjectStorageError,
     ObjectStorageUnavailableError,
@@ -86,8 +87,18 @@ def _record_storage_omission(session: AsyncSession) -> None:
     session.info[_SESSION_OMISSIONS_KEY] = True
 
 
-def _clear_session_deadline(sync_session: Session, *_args: object) -> None:
+def _clear_session_deadline_on_commit(sync_session: Session) -> None:
+    # A savepoint's release fires after_commit too; only the outermost commit ends the tx.
+    if sync_session.in_nested_transaction():
+        return
     sync_session.info.pop(_SESSION_DEADLINE_KEY, None)
+
+
+def _clear_session_deadline_on_rollback(
+    sync_session: Session, previous_transaction: SessionTransaction
+) -> None:
+    if previous_transaction.parent is None:
+        sync_session.info.pop(_SESSION_DEADLINE_KEY, None)
 
 
 def _ensure_deadline_hooks(session: AsyncSession) -> None:
@@ -95,9 +106,10 @@ def _ensure_deadline_hooks(session: AsyncSession) -> None:
     if sync_session.info.get(_SESSION_DEADLINE_HOOK_KEY):
         return
     sync_session.info[_SESSION_DEADLINE_HOOK_KEY] = True
-    event.listen(sync_session, "after_commit", _clear_session_deadline)
-    event.listen(sync_session, "after_rollback", _clear_session_deadline)
-    event.listen(sync_session, "after_soft_rollback", _clear_session_deadline)
+    event.listen(sync_session, "after_commit", _clear_session_deadline_on_commit)
+    event.listen(
+        sync_session, "after_soft_rollback", _clear_session_deadline_on_rollback
+    )
 
 
 class _BlobCache:
@@ -201,6 +213,7 @@ class DefaultSkillBlobStore:
         self._delete_worker_task: asyncio.Task[None] | None = None
         self.dropped_deletes: int = 0
         self.delete_failures: int = 0
+        self.corrupt_or_missing_omissions: int = 0
 
     def _enqueue_after_commit(self, notes: list[tuple[str, str]]) -> None:
         if not notes or self._object_client is None or self._session_factory is None:
@@ -341,6 +354,9 @@ class DefaultSkillBlobStore:
         sync_session.info[_SESSION_DELETE_HOOK_KEY] = True
 
         def _on_commit(s: Session) -> None:
+            # A savepoint's release fires after_commit too; only the outermost commit counts.
+            if s.in_nested_transaction():
+                return
             pending: list[tuple[DefaultSkillBlobStore, str, str]] = s.info.pop(
                 _SESSION_PENDING_DELETES_KEY, []
             )
@@ -352,11 +368,13 @@ class DefaultSkillBlobStore:
             for store, notes in by_store.items():
                 store._enqueue_after_commit(notes)
 
-        def _on_rollback(s: Session) -> None:
-            s.info.pop(_SESSION_PENDING_DELETES_KEY, None)
+        def _on_rollback(s: Session, previous_transaction: SessionTransaction) -> None:
+            # Only the outermost transaction rolling back cancels the pending deletes.
+            if previous_transaction.parent is None:
+                s.info.pop(_SESSION_PENDING_DELETES_KEY, None)
 
         event.listen(sync_session, "after_commit", _on_commit)
-        event.listen(sync_session, "after_rollback", _on_rollback)
+        event.listen(sync_session, "after_soft_rollback", _on_rollback)
 
     @property
     def object_client(self) -> ObjectClient | None:
@@ -548,12 +566,14 @@ class DefaultSkillBlobStore:
                             max_bytes=expected_size + 1,
                             deadline=deadline,
                         )
-                    except ObjectNotFoundError:
+                    except (ObjectNotFoundError, ObjectCorruptError) as exc:
                         logger.error(
-                            "Missing S3 skill blob for tenant=%s sha256=%s",
+                            "Unreadable S3 skill blob for tenant=%s sha256=%s: %s",
                             tenant_id,
                             digest,
+                            exc,
                         )
+                        self.corrupt_or_missing_omissions += 1
                         _record_storage_omission(session)
                         return digest, None
                     except ObjectStorageUnavailableError as exc:
@@ -568,6 +588,7 @@ class DefaultSkillBlobStore:
                         expected_size,
                         len(raw),
                     )
+                    self.corrupt_or_missing_omissions += 1
                     _record_storage_omission(session)
                     return digest, None
 
@@ -579,6 +600,7 @@ class DefaultSkillBlobStore:
                         digest,
                         actual_digest,
                     )
+                    self.corrupt_or_missing_omissions += 1
                     _record_storage_omission(session)
                     return digest, None
 

@@ -217,6 +217,11 @@ async def probe_skill_storage(config: SwitchConfig) -> None:
 
     store = get_skill_blob_store()
     if not isinstance(store, DefaultSkillBlobStore) or store.object_client is None:
+        logger.error(
+            "SKILL_S3_BUCKET (%s) is set, but the active skill blob store has no "
+            "S3 object client configured; skipping startup probe.",
+            settings.bucket,
+        )
         return
     try:
         await probe_object_client(store.object_client, prefix=store.key_prefix)

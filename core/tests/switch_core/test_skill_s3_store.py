@@ -8,6 +8,7 @@ import os
 import subprocess
 import sys
 import uuid
+from collections.abc import Callable
 from datetime import UTC, datetime
 
 import boto3
@@ -40,10 +41,12 @@ from switch_core.gateway.skills import (
 )
 from switch_core.skill_object_client import (
     InMemoryObjectClient,
+    ObjectCorruptError,
     ObjectNotFoundError,
     ObjectStorageMisconfiguredError,
     ObjectStorageUnavailableError,
     S3ObjectClient,
+    _classify_botocore_error,
     build_skill_object_key,
     build_tenant_prefix,
     probe_object_client,
@@ -197,6 +200,182 @@ async def test_s3_object_client_against_moto(
                 await probe_object_client(bad_client, prefix="prod/")
         finally:
             bad_client.close()
+
+
+# ── Error classification table test & probe edge cases ───────────────────────
+
+
+@pytest.mark.parametrize(
+    ("operation", "make_exc", "expected_cls", "not_cls"),
+    [
+        (
+            "get",
+            lambda: __import__(
+                "botocore.exceptions", fromlist=["ClientError"]
+            ).ClientError(
+                {
+                    "Error": {"Code": "NoSuchBucket"},
+                    "ResponseMetadata": {"HTTPStatusCode": 404},
+                },
+                "GetObject",
+            ),
+            ObjectStorageMisconfiguredError,
+            ObjectNotFoundError,
+        ),
+        (
+            "put",
+            lambda: __import__(
+                "botocore.exceptions", fromlist=["ClientError"]
+            ).ClientError(
+                {
+                    "Error": {"Code": "NoSuchBucket"},
+                    "ResponseMetadata": {"HTTPStatusCode": 404},
+                },
+                "PutObject",
+            ),
+            ObjectStorageMisconfiguredError,
+            ObjectNotFoundError,
+        ),
+        (
+            "get",
+            lambda: __import__(
+                "botocore.exceptions", fromlist=["ClientError"]
+            ).ClientError(
+                {
+                    "Error": {"Code": "NoSuchKey"},
+                    "ResponseMetadata": {"HTTPStatusCode": 404},
+                },
+                "GetObject",
+            ),
+            ObjectNotFoundError,
+            ObjectStorageMisconfiguredError,
+        ),
+        (
+            "get",
+            lambda: __import__(
+                "botocore.exceptions", fromlist=["ClientError"]
+            ).ClientError(
+                {
+                    "Error": {"Code": "InvalidObjectState"},
+                    "ResponseMetadata": {"HTTPStatusCode": 403},
+                },
+                "GetObject",
+            ),
+            ObjectCorruptError,
+            ObjectStorageUnavailableError,
+        ),
+        (
+            "get",
+            lambda: __import__(
+                "botocore.exceptions", fromlist=["ClientError"]
+            ).ClientError(
+                {
+                    "Error": {"Code": "KMS.DisabledException"},
+                    "ResponseMetadata": {"HTTPStatusCode": 400},
+                },
+                "GetObject",
+            ),
+            ObjectCorruptError,
+            ObjectStorageUnavailableError,
+        ),
+        (
+            "get",
+            lambda: __import__(
+                "botocore.exceptions", fromlist=["ClientError"]
+            ).ClientError(
+                {
+                    "Error": {"Code": "AccessDenied"},
+                    "ResponseMetadata": {"HTTPStatusCode": 403},
+                },
+                "GetObject",
+            ),
+            ObjectStorageMisconfiguredError,
+            ObjectCorruptError,
+        ),
+        (
+            "get",
+            lambda: __import__(
+                "botocore.exceptions", fromlist=["NoCredentialsError"]
+            ).NoCredentialsError(),
+            ObjectStorageMisconfiguredError,
+            ObjectNotFoundError,
+        ),
+        (
+            "get",
+            lambda: __import__(
+                "botocore.exceptions", fromlist=["CredentialRetrievalError"]
+            ).CredentialRetrievalError(provider="imds", error_msg="timeout"),
+            ObjectStorageUnavailableError,
+            ObjectStorageMisconfiguredError,
+        ),
+        (
+            "get",
+            lambda: __import__(
+                "botocore.exceptions", fromlist=["EndpointConnectionError"]
+            ).EndpointConnectionError(endpoint_url="https://s3.example"),
+            ObjectStorageUnavailableError,
+            ObjectStorageMisconfiguredError,
+        ),
+        (
+            "get",
+            lambda: __import__(
+                "botocore.exceptions", fromlist=["ClientError"]
+            ).ClientError(
+                {
+                    "Error": {"Code": "AccessDenied"},
+                    "ResponseMetadata": {"HTTPStatusCode": 403},
+                },
+                "AssumeRoleWithWebIdentity",
+            ),
+            ObjectStorageUnavailableError,
+            ObjectStorageMisconfiguredError,
+        ),
+        (
+            "get",
+            lambda: __import__(
+                "botocore.exceptions", fromlist=["ClientError"]
+            ).ClientError(
+                {
+                    "Error": {"Code": "InvalidIdentityToken"},
+                    "ResponseMetadata": {"HTTPStatusCode": 400},
+                },
+                "AssumeRoleWithWebIdentity",
+            ),
+            ObjectStorageUnavailableError,
+            ObjectStorageMisconfiguredError,
+        ),
+    ],
+)
+def test_classify_botocore_error_table(
+    operation: str,
+    make_exc: Callable[[], Exception],
+    expected_cls: type[Exception],
+    not_cls: type[Exception],
+) -> None:
+    classified = _classify_botocore_error(make_exc(), operation=operation)
+    assert isinstance(classified, expected_cls)
+    assert not isinstance(classified, not_cls)
+
+
+async def test_probe_readback_not_found_is_misconfigured_and_respects_deadline() -> (
+    None
+):
+    def _drop_on_get(key: str) -> None:
+        raise ObjectNotFoundError(f"missing {key}")
+
+    mem_missing = InMemoryObjectClient(on_get=_drop_on_get)
+    with pytest.raises(ObjectStorageMisconfiguredError, match="NotFound"):
+        await probe_object_client(mem_missing, prefix="p")
+
+    blocker = asyncio.Event()
+
+    async def _hang_put(_key: str, _data: bytes) -> None:
+        await blocker.wait()
+
+    mem_slow = InMemoryObjectClient(on_put=_hang_put)
+    with pytest.raises(ObjectStorageUnavailableError, match="deadline"):
+        await probe_object_client(mem_slow, prefix="p", timeout_seconds=0.05)
+    blocker.set()
 
 
 # ── Test 4: Tenancy & cache isolation ────────────────────────────────────────
