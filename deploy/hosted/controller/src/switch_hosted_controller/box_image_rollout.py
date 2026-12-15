@@ -18,13 +18,16 @@ Whatever the urgency, every wake of a box on the target image is checked from th
 moved it or not and however long it slept first (`_check_wakes`). A wake is proven once the box has been ready for
 `soak_s` without a break and Core, where it says (`Health`), has its controllers connected on the image with no
 container restart. One that doesn't come ready within `ready_within_s` of its wake (or isn't proven by `soak_s` after
-that), or goes back to sleep after `ASLEEP_FAILURE_AFTER_S` awake without coming ready, stops the rollout (an
-alert) until the target changes. `paused` stops it at the next pass.
+that), or goes back to sleep after `ASLEEP_FAILURE_AFTER_S` awake without coming ready, fails. A canary's failed wake stops the rollout at once; anyone
+else's count towards the stop threshold (`stop_after_failures` failed wakes, or `stop_failure_share` of the wakes
+checked if more). A stop (an alert) holds until the target changes or `rollout.resume` is given a new word.
+`paused` stops it at the next pass.
 """
 
 from __future__ import annotations
 
 import logging
+import math
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import Any, Protocol
@@ -39,6 +42,10 @@ DEFAULT_READY_WITHIN_S = 15 * 60.0
 ASLEEP_FAILURE_AFTER_S = 3 * 60.0
 # A box ready on the target must stay ready this long, without a break, before its wake counts as proven.
 DEFAULT_SOAK_S = 5 * 60.0
+# The rollout stops once this many wakes have failed, or this share of the wakes checked if that is more; a canary's
+# failed wake stops it at once.
+DEFAULT_STOP_AFTER_FAILURES = 3
+DEFAULT_STOP_FAILURE_SHARE = 0.02
 # Core's word on the boxes' health (`Health`) is used for this long after it was given; older, the pass goes on the
 # StatefulSet's readiness and the soak alone.
 HEALTH_FRESH_S = 5 * 60.0
@@ -70,6 +77,10 @@ class RolloutSettings:
     ready_within_s: float = DEFAULT_READY_WITHIN_S
     urgency: str = "low"  # `URGENCIES`: `critical` skips the canary gate
     soak_s: float = DEFAULT_SOAK_S  # ready this long without a break proves a wake
+    stop_after_failures: int = DEFAULT_STOP_AFTER_FAILURES
+    stop_failure_share: float = DEFAULT_STOP_FAILURE_SHARE
+    # A word that, when it changes, lifts a stop (`rollout.resume`); None: nothing to lift.
+    resume: str | None = None
 
 
 @dataclass(frozen=True)
@@ -112,6 +123,10 @@ class Rollout:
     image: str = ""
     moved: dict[str, Moved] = field(default_factory=dict)
     stopped: str | None = None  # the box that failed to come ready, once stopped
+    stop_reason: str | None = (
+        None  # why: `canary` (a canary failed) or `failures` (the threshold was reached)
+    )
+    resumed: str | None = None  # the last `rollout.resume` word acted on
     stalled_alerted: bool = False
     blocked_since: float | None = None  # a stage with boxes left, none of which could be moved
     # The wakes checked on the target image (`_check_wakes`): how many have had a verdict, how many failed, the boxes
@@ -279,7 +294,9 @@ def _prove(ns: str, settings: RolloutSettings, state: Rollout) -> None:
 
 
 def _fail(ns: str, why: str, settings: RolloutSettings, state: Rollout) -> bool:
-    """Counts a failed wake. Whether it stops the rollout."""
+    """Counts a failed wake. Whether it stops the rollout: a canary's always; anyone else's once the failures reach
+    `stop_after_failures`, or `stop_failure_share` of the wakes checked if that is more (one slow box among
+    thousands isn't a bad image)."""
     state.checks.pop(ns, None)
     state.failed.add(ns)
     state.checked += 1
@@ -294,7 +311,16 @@ def _fail(ns: str, why: str, settings: RolloutSettings, state: Rollout) -> bool:
         state.failures,
         state.checked,
     )
-    return True
+    if ns in settings.canary:
+        state.stop_reason = "canary"
+        return True
+    needed = max(
+        settings.stop_after_failures, math.ceil(settings.stop_failure_share * state.checked)
+    )
+    if state.failures >= needed:
+        state.stop_reason = "failures"
+        return True
+    return False
 
 
 def rollout_pass(
@@ -308,7 +334,21 @@ def rollout_pass(
     """One pass over the live boxes, with Core's word on their health when it gives one (`Health`; None from a Core
     from before, and the StatefulSets' readiness and the soak decide alone). Returns the state to keep."""
     if state.image != settings.image:
-        state = Rollout(image=settings.image)
+        state = Rollout(image=settings.image, resumed=state.resumed)
+    if settings.resume is not None and settings.resume != state.resumed:
+        state.resumed = settings.resume
+        if state.stopped is not None:
+            logger.warning(
+                "Box image rollout resumed by rollout.resume: it had stopped on namespace=%s (%s) after %d failed"
+                " wake(s) of %d checked; the counts start again, and failed boxes are checked again at their next wake.",
+                state.stopped,
+                state.stop_reason,
+                state.failures,
+                state.checked,
+            )
+            state.stopped = state.stop_reason = None
+            state.failures = state.checked = 0
+            state.failed.clear()
     if settings.paused:
         state.movable = frozenset()
         logger.info("Box image rollout paused.")
@@ -363,8 +403,9 @@ def rollout_pass(
         state.movable = frozenset()
         logger.error(
             "Box operator ALERT: a box didn't come ready on its new image; rollout stopped: namespace=%s"
-            " failures=%d checked=%d",
+            " reason=%s failures=%d checked=%d (set a new rollout.resume to carry on)",
             failed,
+            state.stop_reason,
             state.failures,
             state.checked,
         )

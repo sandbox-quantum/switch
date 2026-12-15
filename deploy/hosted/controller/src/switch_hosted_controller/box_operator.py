@@ -33,6 +33,8 @@ from . import server_endpoint as endpoint
 from .box_image_rollout import (
     DEFAULT_READY_WITHIN_S,
     DEFAULT_SOAK_S,
+    DEFAULT_STOP_AFTER_FAILURES,
+    DEFAULT_STOP_FAILURE_SHARE,
     OLD_STAGES,
     STAGES,
     URGENCIES,
@@ -143,6 +145,8 @@ class BoxSize:
 
 # Box namespaces at most in the update pass's canary list: a handful of test boxes, not a share of everyone.
 MAX_CANARY_BOXES = 50
+# `rollout.resume`: any short word; a new one lifts a stop.
+RESUME_RE = re.compile(r"[A-Za-z0-9._-]{1,64}")
 # The longest a moved box may take to come ready after its wake before the rollout stops: a day.
 MAX_READY_WITHIN_S = 24 * 3600.0
 
@@ -160,6 +164,11 @@ class RolloutConfig:
     urgency: str = "low"
     # How long a box ready on the target must stay ready, without a break, before its wake is proven.
     soak_s: float = DEFAULT_SOAK_S
+    # The stop threshold: this many failed wakes, or this share of the wakes checked if more (a canary's: at once).
+    stop_after_failures: int = DEFAULT_STOP_AFTER_FAILURES
+    stop_failure_share: float = DEFAULT_STOP_FAILURE_SHARE
+    # Change it to lift a stop once the cause is dealt with; None: nothing to lift.
+    resume: str | None = None
 
 
 def rollout_config_from(raw: Any) -> RolloutConfig:
@@ -168,7 +177,16 @@ def rollout_config_from(raw: Any) -> RolloutConfig:
         return RolloutConfig()
     if not isinstance(raw, dict):
         raise ConfigError("rollout must be an object")
-    unknown = set(raw) - {"paused", "canary", "ready_within_s", "urgency", "soak_s"}
+    unknown = set(raw) - {
+        "paused",
+        "canary",
+        "ready_within_s",
+        "urgency",
+        "soak_s",
+        "stop_after_failures",
+        "stop_failure_share",
+        "resume",
+    }
     if unknown:
         raise ConfigError(f"unknown rollout keys: {sorted(unknown)}")
     paused = raw.get("paused", False)
@@ -201,12 +219,26 @@ def rollout_config_from(raw: Any) -> RolloutConfig:
         raise ConfigError(
             "rollout.soak_s must be a number of seconds from 0 to below rollout.ready_within_s"
         )
+    after = raw.get("stop_after_failures", DEFAULT_STOP_AFTER_FAILURES)
+    if not isinstance(after, int) or isinstance(after, bool) or not 1 <= after <= 1000:
+        raise ConfigError("rollout.stop_after_failures must be a whole number from 1 to 1000")
+    share = raw.get("stop_failure_share", DEFAULT_STOP_FAILURE_SHARE)
+    if not isinstance(share, (int, float)) or isinstance(share, bool) or not 0 <= share <= 1:
+        raise ConfigError("rollout.stop_failure_share must be a number from 0 to 1")
+    resume = raw.get("resume")
+    if resume is not None and not (isinstance(resume, str) and RESUME_RE.fullmatch(resume)):
+        raise ConfigError(
+            "rollout.resume must be a word of 1 to 64 letters, digits, '.', '_' or '-'"
+        )
     return RolloutConfig(
         paused=paused,
         canary=frozenset(canary),
         ready_within_s=float(ready),
         urgency=urgency,
         soak_s=float(soak),
+        stop_after_failures=after,
+        stop_failure_share=float(share),
+        resume=resume,
     )
 
 
@@ -2179,6 +2211,9 @@ class BoxOperator:
                 ready_within_s=rollout.ready_within_s,
                 urgency=rollout.urgency,
                 soak_s=rollout.soak_s,
+                stop_after_failures=rollout.stop_after_failures,
+                stop_failure_share=rollout.stop_failure_share,
+                resume=rollout.resume,
             )
             health = self._health if self._health_for == self._config.image else None
             self._rollout = rollout_pass(

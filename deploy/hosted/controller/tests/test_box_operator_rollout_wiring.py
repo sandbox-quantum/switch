@@ -454,3 +454,28 @@ def test_a_core_from_before_isn_t_asked_again_for_an_hour_and_readiness_decides(
     op.run_once()
     assert len(op._core.health_asked) == 1
     assert op._rollout.canary_passed  # the soak alone, as before Core said anything
+
+
+def test_the_stop_threshold_and_resume_are_read_and_checked() -> None:
+    read = cfg().rollout
+    assert (read.stop_after_failures, read.stop_failure_share, read.resume) == (3, 0.02, None)
+    read = cfg(
+        rollout={"stop_after_failures": 5, "stop_failure_share": 0.1, "resume": "2026-12-15.a"}
+    ).rollout
+    assert (read.stop_after_failures, read.stop_failure_share, read.resume) == (
+        5,
+        0.1,
+        "2026-12-15.a",
+    )
+    for bad in (
+        {"stop_after_failures": 0},
+        {"stop_after_failures": 2.5},
+        {"stop_after_failures": True},
+        {"stop_failure_share": 1.5},
+        {"stop_failure_share": -0.1},
+        {"resume": ""},
+        {"resume": "has space"},
+        {"resume": 3},
+    ):
+        with pytest.raises(ConfigError):
+            cfg(rollout=bad)

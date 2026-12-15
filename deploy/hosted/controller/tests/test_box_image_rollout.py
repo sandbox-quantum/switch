@@ -126,7 +126,7 @@ def test_a_late_wake_gets_its_full_wait_from_the_wake():
 def test_a_box_that_slept_past_the_wait_is_still_checked_when_it_finally_wakes(caplog):  # type: ignore[no-untyped-def]
     """Marked done for the stage by sleeping past the wait, then woken a day later: the wake is checked like any."""
     kube = Kube({ns(1): OLD, ns(2): OLD})
-    s = settings(ready_within_s=60, canary=frozenset())
+    s = settings(ready_within_s=60, canary=frozenset(), stop_after_failures=1)
     state = rollout_pass(kube, kube.sts, s, Rollout(), 0)
     state = rollout_pass(kube, kube.sts, s, state, 100)
     assert state.moved[ns(2)].ready and state.stage == "done"
@@ -141,7 +141,7 @@ def test_a_box_that_slept_past_the_wait_is_still_checked_when_it_finally_wakes(c
 def test_a_box_made_on_the_target_is_checked_from_the_live_boxes_alone():
     """Not in the saved moves at all (made on the target, or its record trimmed): its wake is still checked."""
     kube = Kube({ns(1): NEW, ns(2): OLD}, awake={ns(1)})
-    s = settings(ready_within_s=60, canary=frozenset())
+    s = settings(ready_within_s=60, canary=frozenset(), stop_after_failures=1)
     state = rollout_pass(kube, kube.sts, s, Rollout(), 0)
     assert ns(1) not in state.moved
     state = rollout_pass(kube, kube.sts, s, state, 61)
@@ -161,7 +161,7 @@ def test_a_box_core_stops_after_its_start_failed_counts_as_a_failure():
     """Seen awake and never ready for three minutes, then asleep again (Core gave up on its start): a failure, not a
     box quietly done."""
     kube = Kube({ns(1): OLD, ns(2): OLD})
-    s = settings(ready_within_s=900, canary=frozenset())
+    s = settings(ready_within_s=900, canary=frozenset(), stop_after_failures=1)
     state = rollout_pass(kube, kube.sts, s, Rollout(), 0)
     kube.wake(ns(1), ready=False)
     state = rollout_pass(kube, kube.sts, s, state, 60)
@@ -582,7 +582,7 @@ def test_movable_is_everyone_behind_once_the_gate_is_passed():
     assert state.blocked == "no_boxes_asleep"
 
 
-def test_a_later_box_still_stops_the_rollout_if_it_doesn_t_come_ready(caplog):  # type: ignore[no-untyped-def]
+def test_a_later_box_that_doesn_t_come_ready_counts_but_one_alone_doesn_t_stop_the_rollout(caplog):  # type: ignore[no-untyped-def]
     kube = Kube({ns(i): OLD for i in range(1, 5)}, awake={ns(4)})
     s = settings(ready_within_s=60)
     state = rollout_pass(kube, kube.sts, s, Rollout(), 0)
@@ -591,12 +591,12 @@ def test_a_later_box_still_stops_the_rollout_if_it_doesn_t_come_ready(caplog):  
     kube.wake(ns(2), ready=False)
     state = rollout_pass(kube, kube.sts, s, state, 20)
     kube.sts[ns(4)]["spec"]["replicas"] = 0
-    caplog.set_level("ERROR")
+    caplog.set_level("WARNING")
     state = rollout_pass(kube, kube.sts, s, state, 100)
-    assert state.stopped == ns(2)
-    assert ns(4) not in kube.updated  # nothing more moves once stopped
-    assert state.movable == frozenset()
-    assert any("didn't come ready" in r.message for r in caplog.records)
+    assert state.stopped is None and ns(2) in state.failed
+    assert ns(4) in kube.updated  # the others carry on
+    assert any("didn't come ready on the target image" in r.message for r in caplog.records)
+    assert not any(r.levelname == "ERROR" for r in caplog.records)
 
 
 def test_low_with_every_box_behind_awake_alerts_once_stalled(caplog):  # type: ignore[no-untyped-def]
@@ -811,3 +811,70 @@ def test_a_brand_new_canary_made_on_the_target_soaks_before_it_proves_anything()
     assert not state.canary_passed and kube.updated == []
     state = rollout_pass(kube, kube.sts, s, state, 300)
     assert state.canary_passed and kube.updated == [ns(2)]
+
+
+# --- The stop threshold: several failed wakes, or a share of those checked; a canary's at once. ---
+
+
+def _fail_wake(kube, state, s, box, now):  # type: ignore[no-untyped-def]
+    kube.wake(box, ready=False)
+    state = rollout_pass(kube, kube.sts, s, state, now)
+    return rollout_pass(kube, kube.sts, s, state, now + s.ready_within_s + 1)
+
+
+def test_the_rollout_stops_at_the_third_failed_wake_by_default(caplog):  # type: ignore[no-untyped-def]
+    kube = Kube({ns(i): NEW for i in range(1, 10)})
+    s = settings(ready_within_s=60, canary=frozenset())
+    state = rollout_pass(kube, kube.sts, s, Rollout(image=NEW), 0)
+    caplog.set_level("ERROR")
+    state = _fail_wake(kube, state, s, ns(1), 100)
+    state = _fail_wake(kube, state, s, ns(2), 200)
+    assert state.stopped is None and state.failures == 2
+    state = _fail_wake(kube, state, s, ns(3), 300)
+    assert state.stopped == ns(3) and state.stop_reason == "failures"
+    assert any("reason=failures failures=3 checked=3" in r.message for r in caplog.records)
+
+
+def test_with_many_wakes_checked_it_takes_the_share_to_stop():
+    kube = Kube({ns(i): NEW for i in range(1, 10)})
+    s = settings(ready_within_s=60, canary=frozenset())
+    state = rollout_pass(kube, kube.sts, s, Rollout(image=NEW, checked=250), 0)
+    for i, box in enumerate((ns(1), ns(2), ns(3), ns(4)), start=1):
+        state = _fail_wake(kube, state, s, box, 100 * i)
+        assert state.stopped is None, i  # 4 of 254 is under ceil(2% of 254) = 6
+    state = _fail_wake(kube, state, s, ns(5), 500)
+    assert state.stopped is None
+    state = _fail_wake(kube, state, s, ns(6), 600)
+    assert (state.failures, state.checked) == (6, 256) and state.stopped == ns(6)
+
+
+def test_a_canary_s_failed_wake_stops_the_rollout_at_once():
+    kube = Kube({ns(i): OLD for i in range(1, 5)})
+    s = settings(ready_within_s=60, urgency="critical", stop_after_failures=100)
+    state = rollout_pass(kube, kube.sts, s, Rollout(), 0)
+    state = _fail_wake(kube, state, s, ns(1), 100)
+    assert state.stopped == ns(1) and state.stop_reason == "canary"
+
+
+def test_a_new_resume_word_lifts_the_stop_once(caplog):  # type: ignore[no-untyped-def]
+    kube = Kube({ns(i): OLD for i in range(1, 6)})
+    s = settings(ready_within_s=60)
+    state = rollout_pass(kube, kube.sts, s, Rollout(), 0)
+    state = _fail_wake(kube, state, s, ns(1), 100)
+    assert state.stopped == ns(1)
+    caplog.set_level("WARNING")
+    resumed = settings(ready_within_s=60, resume="fixed-1")
+    kube.sts[ns(1)]["spec"]["replicas"] = 0
+    state = rollout_pass(kube, kube.sts, resumed, state, 300)
+    assert state.stopped is None and (state.failures, state.checked) == (0, 0)
+    assert "resumed by rollout.resume" in caplog.text
+    # The canary is checked again at its next wake: this time it comes ready, and the rest go.
+    kube.wake(ns(1))
+    state = rollout_pass(kube, kube.sts, resumed, state, 400)
+    assert state.canary_passed and len(kube.updated) == 5
+    # The same word doesn't lift a later stop.
+    for i, box in enumerate((ns(2), ns(3), ns(4)), start=5):
+        state = _fail_wake(kube, state, resumed, box, 100 * i)
+    assert state.stopped == ns(4)
+    state = rollout_pass(kube, kube.sts, resumed, state, 900)
+    assert state.stopped == ns(4)
