@@ -304,6 +304,15 @@ export async function deleteSkill(server: SwitchServer, skillId: string): Promis
   });
 }
 
+/** A lone .md picked for import has no skill header. Its message is the
+ * sentence the import dialog shows. */
+export class NotASkillFileError extends Error {
+  constructor() {
+    super(SKILL_HEADER_MISSING_MESSAGE);
+    this.name = 'NotASkillFileError';
+  }
+}
+
 async function buildImportFormData(
   source: SkillImportSource,
   fields: Record<string, string>,
@@ -341,7 +350,7 @@ async function buildImportFormData(
       tooLargeMessage: `That file is too big to upload (more than ${formatSkillBytes(limits.uploadMaxBytes)}).`,
     });
     if (!hasSkillHeader(raw.toString('utf8'))) {
-      throw new Error(SKILL_HEADER_MISSING_MESSAGE);
+      throw new NotASkillFileError();
     }
     form.append('folder_name', path.basename(confinedMd));
     form.append('paths', 'SKILL.md');
