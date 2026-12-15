@@ -90,6 +90,8 @@ from switch_core.observability.catalogue import (
     HOSTED_ROUTE_REFUSALS,
     HOSTED_SESSIONS,
     HOSTED_START_SECONDS,
+    HOSTED_UPDATE_NOW,
+    HOSTED_UPDATE_NOW_SECONDS,
     HOSTED_VALVE_PARKS,
     HOSTED_WAITING_FOR_ROOM,
     OBSERVABILITY_SAMPLE_FAILURES,
@@ -1270,6 +1272,35 @@ def record_box_removal(outcome: str, count: int = 1) -> None:
     metrics().increment(HOSTED_BOX_REMOVALS, {"outcome": outcome}, float(count))
 
 
+UPDATE_NOW_RESULTS = (
+    "accepted",
+    "downgraded",
+    "changed",
+    "not_owner",
+    "not_available",
+    "in_progress",
+    "limit",
+    "busy",
+    "done",
+    "failed",
+)
+
+
+def record_update_now(result: str) -> None:
+    """Count one press of Update, or one update's end, by a fixed `result`,
+    at once. Never which box or who."""
+    if result not in UPDATE_NOW_RESULTS:
+        return
+    metrics().increment(HOSTED_UPDATE_NOW, {"result": result})
+
+
+def record_update_now_seconds(seconds: float) -> None:
+    """Time one update from its press to the box running the new image."""
+    if seconds < 0:
+        return
+    metrics().observe(HOSTED_UPDATE_NOW_SECONDS, {}, seconds)
+
+
 def record_claim_refused(reason: str) -> None:
     """Count one claim refused at a limit (`switch.hosted.claim_refused`), at
     once: a refusal commits nothing. Only a fixed word, never who."""
@@ -1291,6 +1322,7 @@ REFUSED_ROUTES = (
     "provisioner_step",
     "removal_gone",
     "pool_gone",
+    "update",
 )
 ROUTE_REFUSALS = (
     "revision_mismatch",
@@ -1313,6 +1345,12 @@ ROUTE_REFUSALS = (
     "enrollment_unavailable",
     "stale_claim",
     "person_boxes_full",
+    # A press of Update on a cloud device (`box_update_now`).
+    "not_owner",
+    "not_available",
+    "in_progress",
+    "limit",
+    "busy",
     "other",
 )
 

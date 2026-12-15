@@ -65,6 +65,12 @@ from switch_core.visibility.box_removal import (
     removal_verdict,
     unjustified_entries,
 )
+from switch_core.visibility.box_update_now import (
+    claim_update,
+    is_update_action,
+    record_update_result,
+)
+from switch_core.visibility.dependencies import process_keyed_id_key
 
 logger = logging.getLogger(__name__)
 
@@ -106,6 +112,12 @@ class ProvisionClaim(BaseModel):
     # name: the operator never derives either.
     box_keyed_id: str
     namespace: str
+    # For an `update` action only (`box_update_now`): `forward` to the
+    # operator's own rollout target, or `back` to `image_digest`, the box's
+    # previous image, which the operator must still allow. Core never names
+    # the target. Absent on every other kind.
+    direction: Literal["forward", "back"] | None = None
+    image_digest: str | None = None
 
 
 # The rollout summary's fixed words: `observability.hosted.ROLLOUT_*`.
@@ -199,6 +211,20 @@ class ClaimRequest(BaseModel):
     rollout_movable: list[Annotated[str, Field(max_length=63)]] | None = Field(
         default=None, max_length=20_000
     )
+    # Whether its rollout's canaries have run the target (or it has none):
+    # an owner's Update is offered only then (`box_update_now`). Optional:
+    # an operator from before doesn't say, and then Update is never offered.
+    rollout_canaries_passed: bool | None = None
+    # The release name of each image it may run, by its full digest
+    # (`sha256:` and 64 hex characters), as its configuration names them, for
+    # the device list. Optional: unnamed images show a short digest.
+    image_names: (
+        dict[
+            Annotated[str, Field(pattern=r"^sha256:[0-9a-f]{64}$")],
+            Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9._+-]{0,31}$")],
+        ]
+        | None
+    ) = Field(default=None, max_length=32)
 
 
 def _stored_rollout(report: ClaimRequest) -> dict | None:
@@ -209,6 +235,10 @@ def _stored_rollout(report: ClaimRequest) -> dict | None:
     stored = report.rollout.model_dump()
     if report.rollout_movable is not None:
         stored["movable"] = sorted(set(report.rollout_movable))
+    if report.rollout_canaries_passed is not None:
+        stored["canaries_passed"] = report.rollout_canaries_passed
+    if report.image_names is not None:
+        stored["image_names"] = dict(sorted(report.image_names.items()))
     return stored
 
 
@@ -351,7 +381,7 @@ async def _claim_once(
                 raise
             await session.rollback()
     if claimed is None:
-        return None
+        return await _claim_update(session, capabilities)
     return ProvisionClaim(
         action_id=claimed.action_id,
         machine_id=claimed.machine_id,
@@ -365,6 +395,33 @@ async def _claim_once(
     )
 
 
+async def _claim_update(
+    session: AsyncSession, capabilities: frozenset[str]
+) -> ProvisionClaim | None:
+    """An owner's `update` action (`box_update_now`), for an operator that
+    can carry one out, once no provision is waiting."""
+    key = process_keyed_id_key()
+    if "update" not in capabilities or key is None or not box_cluster_on():
+        return None
+    claimed = await claim_update(session, key, datetime.now(UTC))
+    await session.commit()
+    if claimed is None:
+        return None
+    return ProvisionClaim(
+        action_id=claimed.action_id,
+        machine_id=claimed.machine_id,
+        user_keyed_id=None,
+        size=None,
+        lease_seconds=claimed.lease_seconds,
+        claim_token=claimed.claim_token,
+        kind="update",
+        box_keyed_id=claimed.box_keyed_id,
+        namespace=claimed.namespace,
+        direction=claimed.direction,
+        image_digest=claimed.image_digest,
+    )
+
+
 @router.post("/actions/{action_id}/result", status_code=204)
 async def result(
     action_id: Annotated[str, PathParam(pattern=r"^[A-Za-z0-9-]{1,64}$")],
@@ -373,6 +430,29 @@ async def result(
     factory: Annotated[async_sessionmaker[AsyncSession], Depends(get_session_factory)],
     config: Annotated[SwitchConfig, Depends(get_config)],
 ) -> Response:
+    key = process_keyed_id_key()
+    if key is not None and await is_update_action(session, action_id):
+        try:
+            await record_update_result(
+                session,
+                key,
+                action_id=action_id,
+                result=body.result,
+                namespace=body.namespace,
+                failed_at=body.failed_at,
+                claim_token=body.claim_token,
+                now=datetime.now(UTC),
+            )
+        except ProvisionRefused as refused:
+            await session.rollback()
+            raise refusal(
+                "provisioner_result",
+                _refusal_reason(refused.status),
+                refused.status,
+                str(refused),
+            ) from None
+        await session.commit()
+        return Response(status_code=204)
     try:
         owned = await record_provision_result(
             session,

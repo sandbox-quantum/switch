@@ -8,7 +8,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from switch_core.box_cluster import box_cluster_on
+from switch_core.box_cluster import box_cluster_on, require_box_cluster
 from switch_core.config import SwitchConfig
 from switch_core.db.models import (
     AgentController,
@@ -81,6 +81,12 @@ from switch_core.visibility.box_provision import (
     provision_open,
     refill_after_claim,
 )
+from switch_core.visibility.box_update_now import (
+    PressRefused,
+    press,
+    version_view,
+)
+from switch_core.visibility.dependencies import process_keyed_id_key
 from switch_core.visibility.hosted_access import block_reason_in
 from switch_core.visibility.reason_codes import StopReason
 
@@ -542,7 +548,7 @@ async def owned_machines(
         return {"available": available, "machines": [], "box_elsewhere": box_elsewhere}
     return {
         "available": available,
-        "machines": [await machine_summary(session, machine, workspace)],
+        "machines": [await _with_version(session, machine, workspace, user.id)],
         "box_elsewhere": box_elsewhere,
     }
 
@@ -632,7 +638,90 @@ async def status(
     session: Annotated[AsyncSession, Depends(get_session)],
 ) -> dict:
     machine, workspace = await _owned(session, machine_id, user.id)
-    return await machine_summary(session, machine, workspace)
+    return await _with_version(session, machine, workspace, user.id)
+
+
+async def _with_version(
+    session: AsyncSession,
+    machine: CloudMachine,
+    workspace: MachineWorkspace,
+    viewer_id: str,
+) -> dict:
+    """`machine_summary`, with the box's `version` (`box_update_now`) on a
+    server with a box cluster. Absent for a v1 machine and without a box
+    cluster, so a client from before reads what it always did."""
+    summary = await machine_summary(session, machine, workspace)
+    if box_cluster_on() and machine.backend == "box":
+        summary["version"] = await version_view(
+            session, machine, workspace, viewer_id, datetime.now(UTC)
+        )
+    return summary
+
+
+class MachineUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    mode: Literal["when_idle", "now"]
+    # Whether the person's dialog showed agents busy: `now` stops running
+    # turns only when it did (the server decides from its own view).
+    seen_busy: bool
+    # With `when_idle` on an update that is `still_busy`: wait again.
+    keep_waiting: bool = False
+
+
+# A box route: without a box cluster it answers as a route that isn't there.
+@router.post(
+    "/{machine_id}/update",
+    status_code=202,
+    response_model=None,
+    dependencies=[Depends(require_box_cluster)],
+)
+async def update_now(
+    machine_id: str,
+    body: MachineUpdateRequest,
+    user: Annotated[User, Depends(get_current_user)],
+    session: Annotated[AsyncSession, Depends(get_session)],
+) -> JSONResponse:
+    """Update the cloud device now, or once its agents are idle
+    (`box_update_now`): 202 with its `version` and whether `now` was taken
+    as `when_idle` (`downgraded`). Only its owner may; refusals answer a
+    plain `detail` and a fixed `code`: 403 `not_owner`, 409 `not_available`
+    or `in_progress`, 429 `limit` or `busy`."""
+    machine = await CloudMachineStore().locked(session, machine_id)
+    if machine is None or (
+        machine.backend == "box" and machine.tenant_id != require_tenant_id()
+    ):
+        raise HTTPException(404, "Cloud machine not found.")
+    workspace = await workspace_on(session, machine.id)
+    if workspace is None:
+        raise HTTPException(404, "Cloud machine not found.")
+    now = datetime.now(UTC)
+    try:
+        pressed = await press(
+            session,
+            machine,
+            workspace,
+            user.id,
+            body.mode,
+            body.seen_busy,
+            body.keep_waiting,
+            process_keyed_id_key(),
+            now,
+        )
+    except PressRefused as refused:
+        await session.commit()
+        record_route_refusal("update", refused.code)
+        return JSONResponse(
+            status_code=refused.status,
+            content={"detail": refused.detail, "code": refused.code},
+        )
+    await session.commit()
+    return JSONResponse(
+        status_code=202,
+        content={
+            "version": await version_view(session, machine, workspace, user.id, now),
+            "downgraded": pressed.downgraded,
+        },
+    )
 
 
 class MachineLifecycleRequest(BaseModel):

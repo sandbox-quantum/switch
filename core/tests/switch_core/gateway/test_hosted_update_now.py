@@ -1,0 +1,945 @@
+"""A cloud device updated at its owner's press: the version the device list
+shows, who may press Update and when it's offered, the two modes and the
+race between the dialog and the server, waiting too long, asking a waiting
+update to go now, an asleep box, a wake held mid-move, the operator's
+`update` action, a box that doesn't start on the new image, and the limits."""
+
+from __future__ import annotations
+
+import uuid
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
+
+import httpx
+import pytest
+from fastapi import FastAPI
+from sqlalchemy import select
+
+from switch_core.bridges.agent import refusals
+from switch_core.bridges.agent.refusals import RefusalGuard
+from switch_core.db.audit import ServerAuditAction
+from switch_core.db.models import (
+    TENANT_ZERO_ID,
+    AgentSessionActivityItem,
+    BoxUpdateRequest,
+    CloudMachine,
+    Room,
+    ServerAuditEvent,
+    TenantMember,
+    User,
+    require_tenant_id,
+)
+from switch_core.db.stores.hosted_machine_store import workspace_on
+from switch_core.db.stores.hosted_pool_store import record_operator
+from switch_core.delivery.restart_notice import UPDATE_NOTICE_TEXT
+from switch_core.gateway.auth import get_current_user
+from switch_core.gateway.cloud_controllers import (
+    set_cloud_enrollment,
+    wake_controller_machine,
+)
+from switch_core.gateway.dependencies import (
+    get_config,
+    get_session,
+    get_session_factory,
+)
+from switch_core.gateway.hosted_machines import router as machines_router
+from switch_core.gateway.hosted_provisioner import router as provisioner_router
+from switch_core.providers.hosted import HostedControllerSettings
+from switch_core.visibility import box_update_now
+from switch_core.visibility.box_identity import box_keyed_id_at
+from switch_core.visibility.box_update_now import (
+    DAILY_LIMIT,
+    START_WITHIN,
+    WAIT_FOR_IDLE,
+    sweep_update_requests,
+)
+from switch_core.visibility.dependencies import set_process_keyed_id_key
+from switch_core.visibility.keyed_id import KeyedIdKey
+from tests.switch_core.gateway.test_hosted_controller import (
+    TEST_KEYRING,
+    TOKEN,
+    FakeEnrollment,
+)
+from tests.switch_core.hosted_machine_helpers import (
+    link_controller,
+    place_managed_agent,
+    seed_machine,
+)
+
+PROVISIONER = "SYNTHETIC-PROVISIONER-CREDENTIAL-FOR-TESTS"
+KEY = KeyedIdKey(b"a-made-up-test-key-of-thirty-two-bytes-or-more", "k1")
+OLD = "sha256:" + "b" * 64
+NEW = "sha256:" + "a" * 64
+NEW_SHORT = "a" * 12
+
+
+class Posts:
+    def __init__(self) -> None:
+        self.calls: list[dict] = []
+
+    async def __call__(self, tenant_id, agent_id, room_id, body, **kwargs) -> str:  # type: ignore[no-untyped-def]
+        self.calls.append(
+            {"agent_id": agent_id, "room_id": room_id, "body": body, **kwargs}
+        )
+        return "$notice"
+
+
+@pytest.fixture
+async def app(session_factory, monkeypatch):  # type: ignore[no-untyped-def]
+    monkeypatch.setattr(refusals, "_DEFAULT", RefusalGuard())
+    async with session_factory() as session:
+        owner = User(
+            name="owner", email=f"o-{uuid.uuid4().hex[:6]}@example.com", role="user"
+        )
+        admin = User(
+            name="admin", email=f"a-{uuid.uuid4().hex[:6]}@example.com", role="user"
+        )
+        session.add_all([owner, admin])
+        await session.flush()
+        session.add_all(
+            [
+                TenantMember(
+                    tenant_id=require_tenant_id(), user_id=owner.id, role="member"
+                ),
+                TenantMember(
+                    tenant_id=require_tenant_id(), user_id=admin.id, role="admin"
+                ),
+            ]
+        )
+        machine = await seed_machine(
+            session,
+            owner_id=owner.id,
+            state="ready",
+            desired_state="running",
+            stop_reason=None,
+            revision=1,
+            backend="box",
+        )
+        controller = await link_controller(session, machine)
+        agent = await place_managed_agent(
+            session, owner_id=owner.id, controller_id=controller.id, name="worker"
+        )
+        await session.commit()
+    settings = HostedControllerSettings(
+        allowed_tenant_ids=[require_tenant_id()],
+        allowed_user_ids=["*"],
+        token=TOKEN,
+        provisioner_token=PROVISIONER,
+        agent_api_endpoint="https://switch.example.com/api/agent",
+    )
+    config = SimpleNamespace(
+        keyring=TEST_KEYRING,
+        hosted_agents_enabled=True,
+        hosted_launch_capacity=5,
+        hosted_pool_size=0,
+    )
+    api = FastAPI()
+    api.state.hosted_controller_settings = settings
+    api.include_router(machines_router)
+    api.include_router(provisioner_router)
+    viewer = {"user": owner}
+
+    async def session_dep():  # type: ignore[no-untyped-def]
+        async with session_factory() as opened:
+            yield opened
+
+    async def current_user():  # type: ignore[no-untyped-def]
+        return viewer["user"]
+
+    api.dependency_overrides[get_session] = session_dep
+    api.dependency_overrides[get_session_factory] = lambda: session_factory
+    api.dependency_overrides[get_config] = lambda: config
+    api.dependency_overrides[get_current_user] = current_user
+    set_cloud_enrollment(FakeEnrollment())
+    set_process_keyed_id_key(KEY)
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=api),
+            base_url="https://switch.example.com",
+        ) as client:
+            state = SimpleNamespace(
+                client=client,
+                factory=session_factory,
+                machine_id=machine.id,
+                controller_id=controller.id,
+                agent_id=agent.agent_id,
+                owner=owner,
+                admin=admin,
+                viewer=viewer,
+                posts=Posts(),
+            )
+            await _operator(state)
+            await _box(state, image=OLD)
+            yield state
+    finally:
+        set_cloud_enrollment(None)
+        set_process_keyed_id_key(None)
+
+
+# ── helpers ──────────────────────────────────────────────────────────────────
+
+
+async def _operator(
+    app,  # type: ignore[no-untyped-def]
+    *,
+    canaries_passed: bool | None = True,
+    blocked: tuple[str, ...] = (),
+    capabilities: tuple[str, ...] = ("box_keyed_names", "pool", "bind", "update"),
+    names: dict[str, str] | None = None,
+    stage: str = "rest",
+) -> None:
+    rollout: dict = {
+        "image": NEW_SHORT,
+        "stage": stage,
+        "boxes": {},
+        "blocked": list(blocked),
+    }
+    if canaries_passed is not None:
+        rollout["canaries_passed"] = canaries_passed
+    rollout["image_names"] = {NEW: "0.3.0", OLD: "0.2.9"} if names is None else names
+    async with app.factory() as session:
+        await record_operator(
+            session,
+            template_revision=None,
+            capabilities=list(capabilities),
+            now=datetime.now(UTC),
+            rollout=rollout,
+        )
+        await session.commit()
+
+
+async def _box(app, **values) -> None:  # type: ignore[no-untyped-def]
+    """Set the machine's fields; `image` is the digest the scaler reports."""
+    image = values.pop("image", None)
+    reported_at = values.pop("reported_at", None)
+    async with app.factory() as session:
+        machine = await session.get(CloudMachine, app.machine_id)
+        for name, value in values.items():
+            setattr(machine, name, value)
+        if image is not None or reported_at is not None:
+            heartbeat = dict(machine.heartbeat or {})
+            box = dict(heartbeat.get("box") or {})
+            if image is not None:
+                box["image"] = image
+            heartbeat["box"] = box
+            machine.heartbeat = heartbeat
+            if reported_at is not None:
+                machine.heartbeat_at = reported_at
+        await session.commit()
+
+
+async def _machine(app) -> CloudMachine:  # type: ignore[no-untyped-def]
+    async with app.factory() as session:
+        machine = await session.get(CloudMachine, app.machine_id)
+        assert machine is not None
+        return machine
+
+
+async def _requests(app) -> list[BoxUpdateRequest]:  # type: ignore[no-untyped-def]
+    async with app.factory() as session:
+        return list(
+            (
+                await session.scalars(
+                    select(BoxUpdateRequest)
+                    .where(BoxUpdateRequest.machine_id == app.machine_id)
+                    .order_by(BoxUpdateRequest.started_at)
+                )
+            ).all()
+        )
+
+
+async def _request(app) -> BoxUpdateRequest:  # type: ignore[no-untyped-def]
+    found = await _requests(app)
+    assert found
+    return found[-1]
+
+
+async def _turn(
+    app,  # type: ignore[no-untyped-def]
+    status: str = "running",
+    *,
+    room_id: str | None = None,
+    at: datetime | None = None,
+) -> None:
+    """A turn on the box's agent, last reported `at` (now by default): one
+    still reporting then counts as running then."""
+    now = at or datetime.now(UTC)
+    async with app.factory() as session:
+        session.add(
+            AgentSessionActivityItem(
+                tenant_id=TENANT_ZERO_ID,
+                agent_id=app.agent_id,
+                session_id="s1",
+                turn_id=f"t-{uuid.uuid4().hex[:6]}",
+                item_id="turn",
+                kind="turn",
+                revision=1,
+                status=status,
+                title="",
+                text="",
+                command_id="cmd-1",
+                room_id=room_id,
+                thread_id="sw_ask",
+                message_id="sw_ask",
+                occurred_at=now,
+                updated_at=now,
+            )
+        )
+        await session.commit()
+
+
+async def _press(app, mode: str = "when_idle", seen_busy: bool = False, **extra):  # type: ignore[no-untyped-def]
+    return await app.client.post(
+        f"/hosted-machines/{app.machine_id}/update",
+        json={"mode": mode, "seen_busy": seen_busy, **extra},
+    )
+
+
+async def _sweep(app, at: datetime | None = None) -> None:  # type: ignore[no-untyped-def]
+    await sweep_update_requests(app.factory, app.posts, KEY, at or datetime.now(UTC))
+
+
+async def _version(app) -> dict:  # type: ignore[no-untyped-def]
+    listed = await app.client.get("/hosted-machines")
+    assert listed.status_code == 200, listed.text
+    (machine,) = listed.json()["machines"]
+    return machine["version"]
+
+
+def _bearer() -> dict[str, str]:
+    return {"Authorization": "Bearer " + PROVISIONER}
+
+
+async def _claim(app, capabilities=("box_keyed_names", "pool", "bind", "update")):  # type: ignore[no-untyped-def]
+    return await app.client.post(
+        "/hosted-provisioner/claim",
+        headers=_bearer(),
+        json={
+            "capabilities": list(capabilities),
+            # What a current operator says with every claim.
+            "rollout": {
+                "image": NEW_SHORT,
+                "stage": "rest",
+                "boxes": {},
+                "blocked": [],
+            },
+            "rollout_canaries_passed": True,
+            "image_names": {NEW: "0.3.0", OLD: "0.2.9"},
+        },
+    )
+
+
+async def _report(
+    app, claimed: dict, result: str = "done", failed_at: str | None = None
+):  # type: ignore[no-untyped-def]
+    return await app.client.post(
+        f"/hosted-provisioner/actions/{claimed['action_id']}/result",
+        headers=_bearer(),
+        json={
+            "result": result,
+            "namespace": claimed["namespace"],
+            "failed_at": failed_at,
+            "claim_token": claimed["claim_token"],
+        },
+    )
+
+
+async def _to_action(app) -> None:  # type: ignore[no-untyped-def]
+    """The box seen asleep, and the sweep writing the operator's action."""
+    await _box(app, state="stopped")
+    await _sweep(app)
+    assert (await _request(app)).action_id is not None
+
+
+async def _moved(app, result: str = "done", failed_at: str | None = None) -> dict:  # type: ignore[no-untyped-def]
+    claimed = await _claim(app)
+    assert claimed.status_code == 200, claimed.text
+    body = claimed.json()
+    reported = await _report(app, body, result, failed_at)
+    assert reported.status_code == 204, reported.text
+    return body
+
+
+async def _presses(app) -> list[dict]:  # type: ignore[no-untyped-def]
+    async with app.factory() as session:
+        rows = await session.scalars(
+            select(ServerAuditEvent)
+            .where(
+                ServerAuditEvent.action == ServerAuditAction.HOSTED_BOX_UPDATE_NOW.value
+            )
+            .order_by(ServerAuditEvent.occurred_at)
+        )
+        return [
+            {"actor": row.actor_user_id, "target": row.target_id, **(row.details or {})}
+            for row in rows.all()
+        ]
+
+
+# ── what the list shows ─────────────────────────────────────────────────────
+
+
+async def test_the_list_shows_the_versions_by_name_and_offers_update_to_the_owner(
+    app,
+) -> None:  # type: ignore[no-untyped-def]
+    assert await _version(app) == {
+        "current": "0.2.9",
+        "target": "0.3.0",
+        "update_available": True,
+        "can_update": True,
+        "busy_agents": 0,
+        "update": None,
+    }
+    await _turn(app)
+    assert (await _version(app))["busy_agents"] == 1
+
+
+async def test_an_unnamed_image_shows_a_short_digest_and_no_target_once_current(
+    app,
+) -> None:  # type: ignore[no-untyped-def]
+    await _operator(app, names={})
+    version = await _version(app)
+    assert (version["current"], version["target"]) == ("b" * 12, NEW_SHORT)
+    await _box(app, image=NEW)
+    version = await _version(app)
+    assert (version["current"], version["target"], version["update_available"]) == (
+        NEW_SHORT,
+        None,
+        False,
+    )
+
+
+async def test_an_operator_from_before_offers_no_update(app) -> None:  # type: ignore[no-untyped-def]
+    """No `update` capability and no canary word: the list still shows the
+    versions, and nothing is offered or taken."""
+    await _operator(
+        app, canaries_passed=None, capabilities=("box_keyed_names",), names={}
+    )
+    version = await _version(app)
+    assert (version["update_available"], version["can_update"]) == (False, False)
+    refused = await _press(app)
+    assert refused.status_code == 409
+    assert refused.json()["code"] == "not_available"
+
+
+async def test_someone_else_never_may_update_it(app) -> None:  # type: ignore[no-untyped-def]
+    app.viewer["user"] = app.admin
+    refused = await _press(app)
+    assert refused.status_code == 403, refused.text
+    assert refused.json()["code"] == "not_owner"
+    assert refused.json()["detail"]
+    assert await _requests(app) == []
+    async with app.factory() as session:
+        machine = await session.get(CloudMachine, app.machine_id)
+        workspace = await workspace_on(session, app.machine_id)
+        assert machine is not None and workspace is not None
+        version = await box_update_now.version_view(
+            session, machine, workspace, app.admin.id, datetime.now(UTC)
+        )
+    assert version["update_available"] is True
+    assert version["can_update"] is False
+    (audit,) = await _presses(app)
+    assert audit["actor"] == app.admin.id and audit["outcome"] == "not_owner"
+
+
+@pytest.mark.parametrize(
+    "rollout",
+    [
+        {"canaries_passed": False},
+        {"canaries_passed": False, "stage": "critical"},
+        {"blocked": ("paused",)},
+        {"blocked": ("stopped_box_not_ready",)},
+        {"blocked": ("waiting_on_canaries",)},
+    ],
+)
+async def test_update_waits_for_the_canaries_and_never_runs_while_paused_or_stopped(
+    app,
+    rollout,  # type: ignore[no-untyped-def]
+) -> None:
+    await _operator(app, **rollout)
+    version = await _version(app)
+    assert version["target"] == "0.3.0"
+    assert (version["update_available"], version["can_update"]) == (False, False)
+    refused = await _press(app, "now", True)
+    assert refused.status_code == 409
+    assert refused.json()["code"] == "not_available"
+
+
+@pytest.mark.parametrize(
+    "held", ["paused", "suspended", "admin", "turned_off", "migration"]
+)
+async def test_a_held_box_is_never_offered_or_updated(app, held) -> None:  # type: ignore[no-untyped-def]
+    await _box(app, desired_state="stopped", stop_reason=held, state="stopped")
+    assert (await _version(app))["can_update"] is False
+    refused = await _press(app)
+    assert refused.json()["code"] == "not_available"
+
+
+# ── when idle ───────────────────────────────────────────────────────────────
+
+
+async def test_an_idle_box_sleeps_moves_wakes_and_is_done(app) -> None:  # type: ignore[no-untyped-def]
+    pressed = await _press(app)
+    assert pressed.status_code == 202, pressed.text
+    body = pressed.json()
+    assert body["downgraded"] is False
+    assert body["version"]["update"]["state"] == "waiting"
+    assert body["version"]["update"]["mode"] == "when_idle"
+    assert body["version"]["update"]["wait_until"] is not None
+
+    await _sweep(app)
+    machine = await _machine(app)
+    assert (machine.desired_state, machine.stop_reason) == ("stopped", "idle")
+    assert (await _request(app)).state == "restarting"
+    assert (await _version(app))["update"]["state"] == "restarting"
+
+    # The operator gets nothing until the box is seen asleep.
+    assert (await _claim(app)).status_code == 204
+    await _to_action(app)
+    claimed = await _moved(app)
+    assert claimed["kind"] == "update"
+    assert claimed["direction"] == "forward"
+    assert claimed["image_digest"] is None
+    assert claimed["user_keyed_id"] is None
+    assert claimed["box_keyed_id"] == box_keyed_id_at(KEY, app.machine_id, 0)
+
+    await _sweep(app)
+    machine = await _machine(app)
+    assert machine.desired_state == "running"
+    request = await _request(app)
+    assert request.state == "starting"
+
+    await _box(
+        app,
+        image=NEW,
+        state="ready",
+        reported_at=datetime.now(UTC) + timedelta(seconds=1),
+    )
+    await _sweep(app)
+    assert (await _request(app)).state == "done"
+    version = await _version(app)
+    assert version["current"] == "0.3.0"
+    assert version["update"]["state"] == "done"
+    outcomes = [(p["phase"], p["outcome"]) for p in await _presses(app)]
+    assert outcomes == [("pressed", "accepted"), ("outcome", "done")]
+    assert all(
+        p["target"] == box_keyed_id_at(KEY, app.machine_id, 0)
+        for p in await _presses(app)
+    )
+
+
+async def test_a_busy_box_waits_then_asks_then_waits_again(app) -> None:  # type: ignore[no-untyped-def]
+    await _turn(app, at=datetime.now(UTC) + WAIT_FOR_IDLE + timedelta(minutes=2))
+    pressed = await _press(app, "when_idle", True)
+    assert pressed.status_code == 202
+    await _sweep(app)
+    assert (await _request(app)).state == "waiting"
+    assert (await _machine(app)).desired_state == "running"
+
+    await _sweep(app, datetime.now(UTC) + WAIT_FOR_IDLE + timedelta(minutes=1))
+    assert (await _request(app)).state == "still_busy"
+    assert (await _version(app))["update"]["state"] == "still_busy"
+    assert (
+        await _machine(app)
+    ).desired_state == "running"  # never given up, never cut off
+
+    again = await _press(app, "when_idle", True, keep_waiting=True)
+    assert again.status_code == 202, again.text
+    request = await _request(app)
+    assert request.state == "waiting"
+    assert request.wait_until is not None and request.wait_until > datetime.now(
+        UTC
+    ) + timedelta(minutes=29)
+    assert len(await _requests(app)) == 1
+
+
+async def test_a_still_busy_update_can_go_now(app) -> None:  # type: ignore[no-untyped-def]
+    await _turn(app, at=datetime.now(UTC) + WAIT_FOR_IDLE + timedelta(minutes=2))
+    await _press(app, "when_idle", True)
+    await _sweep(app, datetime.now(UTC) + WAIT_FOR_IDLE + timedelta(minutes=1))
+    assert (await _request(app)).state == "still_busy"
+    now = await _press(app, "now", True)
+    assert now.status_code == 202
+    assert now.json()["downgraded"] is False
+    await _sweep(app)
+    assert (await _request(app)).state == "restarting"
+    assert len(await _requests(app)) == 1
+
+
+# ── now ─────────────────────────────────────────────────────────────────────
+
+
+async def test_now_stops_running_turns_and_tells_their_rooms(app) -> None:  # type: ignore[no-untyped-def]
+    async with app.factory() as session:
+        room = Room(
+            transport_room_id=f"!r-{uuid.uuid4().hex[:8]}:test",
+            name="r",
+            description="",
+        )
+        session.add(room)
+        await session.commit()
+        room_id = room.id
+    await _turn(app, room_id=room_id)
+    pressed = await _press(app, "now", True)
+    assert pressed.status_code == 202
+    assert pressed.json()["downgraded"] is False
+    await _sweep(app)
+    assert (await _request(app)).state == "restarting"
+    assert (await _machine(app)).desired_state == "stopped"
+    async with app.factory() as session:
+        statuses = list(
+            await session.scalars(
+                select(AgentSessionActivityItem.status).where(
+                    AgentSessionActivityItem.agent_id == app.agent_id
+                )
+            )
+        )
+    assert statuses == ["interrupted"]
+    (post,) = app.posts.calls
+    assert post["body"] == UPDATE_NOTICE_TEXT
+    assert post["room_id"] == room_id
+    assert post["client_txn_id"] == "restart:cmd-1"
+
+
+async def test_now_from_someone_not_shown_busy_agents_waits_instead(app) -> None:  # type: ignore[no-untyped-def]
+    """The race: the dialog showed no agent busy, but a turn started since.
+    The server takes it as when-idle and says so; the reply runs on."""
+    await _turn(app)
+    pressed = await _press(app, "now", False)
+    assert pressed.status_code == 202
+    assert pressed.json()["downgraded"] is True
+    assert pressed.json()["version"]["update"]["mode"] == "when_idle"
+    await _sweep(app)
+    assert (await _request(app)).state == "waiting"
+    assert (await _machine(app)).desired_state == "running"
+    assert app.posts.calls == []
+
+
+async def test_now_never_cuts_off_a_turn_that_started_after_an_unwarned_press(
+    app,
+) -> None:  # type: ignore[no-untyped-def]
+    pressed = await _press(app, "now", False)
+    assert pressed.json()["downgraded"] is False
+    await _turn(app)  # started between the press and the sweep
+    await _sweep(app)
+    assert (await _request(app)).state == "waiting"
+    assert (await _machine(app)).desired_state == "running"
+
+
+async def test_asking_a_waiting_update_to_go_now_is_the_same_press(app) -> None:  # type: ignore[no-untyped-def]
+    await _turn(app)
+    await _press(app, "when_idle", True)
+    switched = await _press(app, "now", True)
+    assert switched.status_code == 202
+    assert switched.json()["version"]["update"]["mode"] == "now"
+    assert len(await _requests(app)) == 1
+    outcomes = [p["outcome"] for p in await _presses(app)]
+    assert outcomes == ["accepted", "changed"]
+
+
+async def test_asking_to_go_now_unwarned_while_a_turn_runs_keeps_waiting(app) -> None:  # type: ignore[no-untyped-def]
+    await _turn(app)
+    await _press(app, "when_idle", True)
+    switched = await _press(app, "now", False)
+    assert switched.json()["downgraded"] is True
+    assert (await _request(app)).mode == "when_idle"
+
+
+# ── conflicts and limits ────────────────────────────────────────────────────
+
+
+async def test_a_press_while_it_restarts_is_in_progress(app) -> None:  # type: ignore[no-untyped-def]
+    await _press(app)
+    await _sweep(app)
+    for mode in ("when_idle", "now"):
+        refused = await _press(app, mode, True)
+        assert refused.status_code == 409
+        assert refused.json()["code"] == "in_progress"
+
+
+async def test_when_idle_after_now_is_in_progress(app) -> None:  # type: ignore[no-untyped-def]
+    await _turn(app)
+    await _press(app, "now", True)
+    refused = await _press(app, "when_idle", True)
+    assert refused.json()["code"] == "in_progress"
+
+
+async def test_five_updates_a_day_per_box_and_person(app) -> None:  # type: ignore[no-untyped-def]
+    now = datetime.now(UTC)
+    async with app.factory() as session:
+        for index in range(DAILY_LIMIT):
+            session.add(
+                BoxUpdateRequest(
+                    id=str(uuid.uuid4()),
+                    machine_id=app.machine_id,
+                    requested_by=app.owner.id,
+                    mode="when_idle",
+                    may_interrupt=False,
+                    state="failed",
+                    phase="forward",
+                    target_image=f"sha256:{NEW_SHORT}",
+                    started_at=now - timedelta(hours=index + 1),
+                    finished_at=now - timedelta(hours=index + 1),
+                    updated_at=now,
+                    error="update_failed",
+                )
+            )
+        await session.commit()
+    refused = await _press(app)
+    assert refused.status_code == 429
+    assert refused.json()["code"] == "limit"
+    assert "tomorrow" in refused.json()["detail"]
+
+
+async def test_too_many_updates_at_once_across_the_server(app, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    monkeypatch.setattr(box_update_now, "IN_FLIGHT_LIMIT", 0)
+    refused = await _press(app)
+    assert refused.status_code == 429
+    assert refused.json()["code"] == "busy"
+
+
+async def test_too_many_presses_a_minute(app, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    monkeypatch.setattr(box_update_now, "PRESSES_PER_MINUTE", 2)
+    await _turn(app)
+    assert (await _press(app, "when_idle", True)).status_code == 202
+    assert (await _press(app, "when_idle", True)).status_code == 202
+    refused = await _press(app, "when_idle", True)
+    assert refused.status_code == 429
+    assert refused.json()["code"] == "limit"
+
+
+async def test_a_waiting_update_fails_plainly_once_the_rollout_pauses(app) -> None:  # type: ignore[no-untyped-def]
+    await _turn(app)
+    await _press(app, "when_idle", True)
+    await _operator(app, blocked=("paused",))
+    await _sweep(app)
+    request = await _request(app)
+    assert (request.state, request.error) == ("failed", "not_available")
+    assert (await _version(app))["update"] == {
+        "mode": "when_idle",
+        "state": "failed",
+        "started_at": request.started_at.isoformat(),
+        "wait_until": None,
+        "error": "not_available",
+    }
+
+
+async def test_a_waiting_update_waits_for_an_operator_not_heard_from_lately(
+    app,
+) -> None:  # type: ignore[no-untyped-def]
+    await _press(app)
+    await _sweep(app, datetime.now(UTC) + timedelta(minutes=10))
+    request = await _request(app)
+    assert request.state == "waiting"
+    assert (await _machine(app)).desired_state == "running"
+    await _sweep(app)
+    assert (await _request(app)).state == "restarting"
+
+
+async def test_a_box_paused_mid_wait_is_left_alone(app) -> None:  # type: ignore[no-untyped-def]
+    await _turn(app)
+    await _press(app, "when_idle", True)
+    await _box(app, desired_state="stopped", stop_reason="paused")
+    await _sweep(app)
+    request = await _request(app)
+    assert (request.state, request.error) == ("failed", "stopped")
+    assert (await _machine(app)).stop_reason == "paused"
+
+
+# ── asleep, and a wake mid-move ─────────────────────────────────────────────
+
+
+async def test_an_asleep_box_moves_without_waking(app) -> None:  # type: ignore[no-untyped-def]
+    await _box(app, desired_state="stopped", stop_reason="idle", state="stopped")
+    assert (await _press(app)).status_code == 202
+    await _sweep(app)
+    request = await _request(app)
+    assert (request.state, request.was_asleep) == ("restarting", True)
+    await _sweep(app)
+    await _moved(app)
+    await _sweep(app)
+    assert (await _request(app)).state == "done"
+    machine = await _machine(app)
+    assert (machine.desired_state, machine.stop_reason) == ("stopped", "idle")
+
+
+async def test_a_message_mid_move_is_held_then_the_box_wakes_on_the_new_image(
+    app,
+) -> None:  # type: ignore[no-untyped-def]
+    await _box(app, desired_state="stopped", stop_reason="idle", state="stopped")
+    await _press(app)
+    await _sweep(app)
+    await _sweep(app)  # the action is written
+    async with app.factory() as session:
+        await wake_controller_machine(
+            session, app.controller_id, datetime.now(UTC), "message"
+        )
+        await session.commit()
+    assert (
+        await _machine(app)
+    ).desired_state == "stopped"  # held, not woken on the old image
+    await _moved(app)
+    await _sweep(app)
+    assert (await _request(app)).state == "starting"
+    assert (await _machine(app)).desired_state == "running"
+
+
+async def test_a_wake_held_past_its_limit_goes_through_and_the_update_fails(
+    app,
+) -> None:  # type: ignore[no-untyped-def]
+    await _box(app, desired_state="stopped", stop_reason="idle", state="stopped")
+    await _press(app)
+    await _sweep(app)
+    await _sweep(app)
+    async with app.factory() as session:
+        await wake_controller_machine(
+            session, app.controller_id, datetime.now(UTC), "message"
+        )
+        await session.commit()
+    await _sweep(app, datetime.now(UTC) + timedelta(minutes=3))
+    request = await _request(app)
+    assert (request.state, request.error) == ("failed", "update_failed")
+    assert (await _machine(app)).desired_state == "running"
+    claimed = await _claim(app)
+    assert claimed.status_code == 204  # its action is no longer handed out
+
+
+# ── failure ─────────────────────────────────────────────────────────────────
+
+
+async def test_a_move_the_operator_refuses_leaves_the_box_where_it_was(app) -> None:  # type: ignore[no-untyped-def]
+    await _press(app)
+    await _sweep(app)
+    await _to_action(app)
+    await _moved(app, "failed", "update_box_awake")
+    await _sweep(app)
+    request = await _request(app)
+    assert (request.state, request.error) == ("failed", "update_failed")
+    assert (await _machine(app)).desired_state == "running"
+    version = await _version(app)
+    assert version["update"]["state"] == "failed"
+    assert version["can_update"] is True  # Try again
+
+
+async def test_a_box_that_doesnt_start_on_the_new_image_is_moved_back(app) -> None:  # type: ignore[no-untyped-def]
+    await _press(app)
+    await _sweep(app)
+    await _to_action(app)
+    await _moved(app)
+    await _sweep(app)
+    assert (await _request(app)).state == "starting"
+    await _sweep(app, datetime.now(UTC) + START_WITHIN + timedelta(minutes=1))
+    request = await _request(app)
+    assert (request.state, request.phase) == ("restarting", "back")
+    assert (await _machine(app)).desired_state == "stopped"
+    await _to_action(app)
+    back = await _moved(app)
+    assert back["direction"] == "back"
+    assert back["image_digest"] == OLD
+    await _sweep(app)
+    request = await _request(app)
+    assert (request.state, request.error) == ("failed", "start_failed")
+    assert (await _machine(app)).desired_state == "running"
+    assert (await _presses(app))[-1]["outcome"] == "failed"
+    # Try again is a new press.
+    await _box(app, image=OLD)
+    again = await _press(app)
+    assert again.status_code == 202
+    assert len(await _requests(app)) == 2
+
+
+async def test_a_box_that_never_falls_asleep_is_woken_and_failed(app) -> None:  # type: ignore[no-untyped-def]
+    await _press(app)
+    await _sweep(app)
+    await _sweep(app, datetime.now(UTC) + timedelta(minutes=11))
+    request = await _request(app)
+    assert (request.state, request.error) == ("failed", "update_failed")
+    assert (await _machine(app)).desired_state == "running"
+
+
+async def test_an_operator_that_never_answers_fails_the_update(app) -> None:  # type: ignore[no-untyped-def]
+    await _press(app)
+    await _sweep(app)
+    await _to_action(app)
+    await _sweep(app, datetime.now(UTC) + timedelta(minutes=11))
+    request = await _request(app)
+    assert (request.state, request.error) == ("failed", "update_failed")
+    assert (await _machine(app)).desired_state == "running"
+
+
+# ── the operator's side ─────────────────────────────────────────────────────
+
+
+async def test_an_operator_from_before_is_never_handed_an_update(app) -> None:  # type: ignore[no-untyped-def]
+    await _press(app)
+    await _sweep(app)
+    await _to_action(app)
+    old = await app.client.post("/hosted-provisioner/claim", headers=_bearer())
+    assert old.status_code == 204
+    without = await _claim(app, capabilities=("box_keyed_names", "pool", "bind"))
+    assert without.status_code == 204
+
+
+async def test_a_result_with_another_token_or_namespace_is_refused(app) -> None:  # type: ignore[no-untyped-def]
+    await _press(app)
+    await _sweep(app)
+    await _to_action(app)
+    claimed = (await _claim(app)).json()
+    wrong_token = await _report(app, {**claimed, "claim_token": "not-the-token"})
+    assert wrong_token.status_code == 409
+    wrong_ns = await _report(
+        app, {**claimed, "namespace": "agents-box-k1-0000000000000000"}
+    )
+    assert wrong_ns.status_code == 422
+    unknown_step = await _report(app, claimed, "failed", "made_up")
+    assert unknown_step.status_code == 422
+    assert (await _report(app, claimed)).status_code == 204
+    assert (await _report(app, claimed)).status_code == 409  # answered once
+
+
+async def test_the_claim_report_keeps_the_canaries_and_names(app) -> None:  # type: ignore[no-untyped-def]
+    reported = await app.client.post(
+        "/hosted-provisioner/claim",
+        headers=_bearer(),
+        json={
+            "capabilities": ["update"],
+            "rollout": {
+                "image": NEW_SHORT,
+                "stage": "rest",
+                "boxes": {},
+                "blocked": [],
+            },
+            "rollout_canaries_passed": True,
+            "image_names": {NEW: "0.3.0"},
+        },
+    )
+    assert reported.status_code == 204, reported.text
+    version = await _version(app)
+    assert (version["target"], version["current"], version["update_available"]) == (
+        "0.3.0",
+        "b" * 12,
+        True,
+    )
+    # An operator from before sends neither: nothing is offered.
+    await app.client.post(
+        "/hosted-provisioner/claim",
+        headers=_bearer(),
+        json={
+            "rollout": {"image": NEW_SHORT, "stage": "rest", "boxes": {}, "blocked": []}
+        },
+    )
+    assert (await _version(app))["update_available"] is False
+    bad = await app.client.post(
+        "/hosted-provisioner/claim",
+        headers=_bearer(),
+        json={"image_names": {"not-a-digest": "0.3.0"}},
+    )
+    assert bad.status_code == 422
+
+
+async def test_a_v1_machine_shows_no_version_and_cannot_be_updated(app) -> None:  # type: ignore[no-untyped-def]
+    await _box(app, backend="vm", tenant_id=None)
+    listed = await app.client.get("/hosted-machines")
+    (machine,) = listed.json()["machines"]
+    assert "version" not in machine
+    refused = await _press(app)
+    assert refused.json()["code"] == "not_available"

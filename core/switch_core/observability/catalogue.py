@@ -1346,6 +1346,26 @@ HOSTED_BOX_REMOVALS = _spec(
     "claim). The last two should always be 0. Never which box.",
     "outcome",
 )
+HOSTED_UPDATE_NOW = _spec(
+    "switch.hosted.update_now",
+    "sum",
+    "{update}",
+    "Presses of Update on a cloud device and how updates ended, by `result`: "
+    "`accepted`, `downgraded` (asked to go now by someone not shown that agents "
+    "were busy while a turn ran, so it waits), `changed` (a waiting update asked "
+    "to go now or keep waiting), the refusals `not_owner`, `not_available`, "
+    "`in_progress`, `limit` and `busy`, then `done` or `failed`. Never which box "
+    "or who.",
+    "result",
+)
+HOSTED_UPDATE_NOW_SECONDS = _spec(
+    "switch.hosted.update_now_seconds",
+    "histogram",
+    "s",
+    "How long an update its owner pressed took, from the press to the box "
+    "running the new image (waiting for its turns to end included).",
+    bounds=(30.0, 60.0, 90.0, 120.0, 180.0, 300.0, 600.0, 1800.0, 3600.0, 7200.0),
+)
 HOSTED_RECONCILER_SILENCE = _spec(
     "switch.hosted.reconciler_silence",
     "gauge",
@@ -1734,6 +1754,8 @@ CATALOGUE: dict[str, MetricSpec] = {
         HOSTED_POOL_RETIRED,
         HOSTED_POOL_REAP_REFUSED,
         HOSTED_BOX_REMOVALS,
+        HOSTED_UPDATE_NOW,
+        HOSTED_UPDATE_NOW_SECONDS,
         HOSTED_OPERATOR_BOXES_LIVE,
         HOSTED_OPERATOR_CEILING,
         HOSTED_ROLLOUT_TARGET,

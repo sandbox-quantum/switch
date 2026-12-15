@@ -63,6 +63,7 @@ GATES = {require_box_cluster, require_box_cluster_here}
 # them from it can't pass for "nothing new", and a route added or dropped
 # without meaning to fails here too.
 NEW_ROUTES = {
+    ("gateway", "POST", "/hosted-machines/{machine_id}/update"),
     (
         "agent_bridge",
         "POST",

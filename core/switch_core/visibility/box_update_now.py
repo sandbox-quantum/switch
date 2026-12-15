@@ -1,0 +1,1134 @@
+"""Updating one cloud device now, at its owner's press.
+
+Settings › Devices shows each Switch Cloud box's version, the rollout's
+target when the box is behind it, and an Update button for its owner
+(`POST /gateway/hosted-machines/{id}/update`). Only the box's owner may
+press it: decided here from the box's owner and the caller's session.
+
+**When it's offered.** Only once the operator's automatic rollout has passed
+its canaries, and never while it is paused, stopped or holding on its
+canaries, whatever the update's urgency: the operator says so in its claim
+report (`canaries_passed`, `blocked`) and only an operator that can carry out
+the move (`update` capability) offers it at all. Never for a box that is
+paused, suspended, stopped by an administrator, turned off or being moved.
+
+**Two modes.** `when_idle` waits for the box's running turns to end, up to
+`WAIT_FOR_IDLE`; past it the request is `still_busy` until the person
+chooses `now` or to keep waiting another `WAIT_FOR_IDLE`. `now` stops running
+turns straight away, each room told in a fixed line (`UPDATE_NOTICE_TEXT`).
+The server decides from its own view: `now` from someone whose dialog showed
+no agent busy (`seen_busy` false) while a turn is running is taken as
+`when_idle` (`downgraded`), and such a request never stops a turn that
+starts later either. A reply nobody was warned about is never cut off.
+
+**How the box moves.** Core puts the box to sleep (an ordinary idle sleep),
+and once it is seen asleep hands the operator an `update` action on the
+claim channel pool and bind actions use. The operator moves the box's image
+to its rollout's current target, only while asleep: Core names no image.
+Core then wakes it and waits for it to start on the new image. A box already
+asleep is moved without waking (`was_asleep`), and starts on the new image
+next time. A message that would wake the box mid-move is held for at most
+`WAKE_HOLD` (it stays stored, and is answered once the box is back).
+
+**Failure.** A box that doesn't start on the new image within `START_WITHIN`
+is put to sleep again and moved back to the image it ran (`phase` `back`,
+an image the operator still allows), woken, and the request is `failed` with
+a plain code. A move the operator refuses, or that takes too long, leaves
+the box on its old image and is `failed` too. Try again is a new press.
+
+**Limits.** `DAILY_LIMIT` presses per box per person per day (asking a
+waiting request to go now, or to keep waiting, is the same press),
+`IN_FLIGHT_LIMIT` boxes restarting at once across the server, and
+`PRESSES_PER_MINUTE` calls a minute per person. Every press is audited
+(`hosted.box_update_now`): who, the box's keyed id, the mode and what came
+of it; and each update's outcome.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import hmac
+import logging
+import secrets
+from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from typing import TYPE_CHECKING, Any, Literal
+from uuid import uuid4
+
+from sqlalchemy import func, select, update
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from switch_core.db.audit import (
+    AuditAction,
+    ServerAuditAction,
+    record_audit_event,
+    record_server_audit_event,
+)
+from switch_core.db.models import (
+    AgentDefinition,
+    AgentSessionActivityItem,
+    BoxUpdateRequest,
+    CloudMachine,
+    HostedMigration,
+    MachineWorkspace,
+    ServerAuditEvent,
+)
+from switch_core.db.session_scope import tenant_session
+from switch_core.db.stores.box_update_request_store import WAKE_HOLD
+from switch_core.db.stores.hosted_machine_store import (
+    CloudMachineConflict,
+    CloudMachineStore,
+    _advisory_lock,
+    managed_agent_ids,
+)
+from switch_core.db.stores.hosted_pool_store import operator
+from switch_core.db.stores.session_activity_store import TURN_ITEM_ID
+from switch_core.delivery.restart_notice import UPDATE_NOTICE_TEXT, restart_notice_key
+from switch_core.observability.hosted import (
+    record_machine_event,
+    record_update_now,
+    record_update_now_seconds,
+)
+from switch_core.tenant_context import no_tenant
+from switch_core.visibility.box_facts import BOX_KEY
+from switch_core.visibility.box_identity import box_keyed_id
+from switch_core.visibility.box_provision import ProvisionRefused, current_box_namespace
+from switch_core.visibility.box_updates import (
+    OPERATOR_FRESH,
+    TURN_STALE,
+    turn_activity,
+)
+
+if TYPE_CHECKING:
+    from switch_core.visibility.keyed_id import KeyedIdKey
+
+logger = logging.getLogger(__name__)
+
+Mode = Literal["when_idle", "now"]
+State = Literal["waiting", "still_busy", "restarting", "starting", "done", "failed"]
+
+#: How long `when_idle` waits for running turns before asking the person.
+WAIT_FOR_IDLE = timedelta(minutes=30)
+#: How long the box may take to be seen asleep once Core asked.
+STOP_WITHIN = timedelta(minutes=10)
+#: How long the operator may take to move it once the action is written.
+MOVE_WITHIN = timedelta(minutes=10)
+#: How long a woken box may take to start on the new image before it's
+#: moved back.
+START_WITHIN = timedelta(minutes=10)
+#: How long the operator holds a claimed action before it may be handed out
+#: again (its steps are safe to repeat).
+LEASE = timedelta(seconds=120)
+DAILY_LIMIT = 5
+IN_FLIGHT_LIMIT = 20
+PRESSES_PER_MINUTE = 10
+#: How long a finished request is still shown with the device.
+DONE_SHOWN_FOR = timedelta(minutes=15)
+FAILED_SHOWN_FOR = timedelta(hours=24)
+
+ACTIVE: tuple[State, ...] = ("waiting", "still_busy", "restarting", "starting")
+IN_FLIGHT: tuple[State, ...] = ("restarting", "starting")
+#: Why an update failed, as the device list says it: fixed words only.
+#: `not_available` the rollout closed or moved on before it started,
+#: `stopped` the box was paused, suspended, stopped by an administrator,
+#: turned off or moved meanwhile, `update_failed` it couldn't be moved (it
+#: runs its old version), `start_failed` it didn't start on the new version
+#: and was moved back.
+ERRORS = frozenset({"not_available", "stopped", "update_failed", "start_failed"})
+#: What the operator may name as the step an `update` action failed at.
+ACTION_FAILED_AT = frozenset(
+    {
+        "update_not_mapped",
+        "update_rollout_closed",
+        "update_box_awake",
+        "update_box_changed",
+        "update_image_not_allowed",
+        "object_refused",
+    }
+)
+#: The stops nothing here ever acts on a box under.
+HELD_STOPS = frozenset({"paused", "turned_off", "admin", "migration", "suspended"})
+#: What the operator says closes the rollout to a press.
+ROLLOUT_CLOSED = frozenset({"paused", "stopped_box_not_ready", "waiting_on_canaries"})
+#: A move that has ended, either way.
+MIGRATION_ENDED = ("done", "rolled_back", "cleaned")
+
+NOT_OWNER = "Only the person whose cloud device this is can update it."
+NOT_AVAILABLE = "There's no update for this cloud device right now."
+IN_PROGRESS = "This cloud device is already updating."
+DAILY_LIMIT_REACHED = (
+    f"This cloud device has been updated {DAILY_LIMIT} times today. Try again tomorrow."
+)
+TOO_MANY = "Too many update requests. Try again in a minute."
+BUSY = "Lots of updates are running. Try again in a few minutes."
+
+
+# ── The rollout, as the operator last reported it ───────────────────────────
+
+
+@dataclass(frozen=True)
+class Rollout:
+    """The operator's target (`sha256:` and its first 12 hex characters),
+    None when it hasn't reported one lately; whether a press is taken now;
+    and the release names it gave its images, by full digest."""
+
+    target: str | None
+    open: bool
+    names: Mapping[str, str]
+
+
+async def read_rollout(session: AsyncSession, now: datetime) -> Rollout:
+    report = await operator(session)
+    if report is None or now - report.seen_at > OPERATOR_FRESH:
+        return Rollout(None, False, {})
+    rollout = report.rollout or {}
+    short = rollout.get("image")
+    if not isinstance(short, str):
+        return Rollout(None, False, {})
+    names = rollout.get("image_names")
+    blocked = set(rollout.get("blocked") or [])
+    is_open = (
+        "update" in (report.capabilities or [])
+        and rollout.get("canaries_passed") is True
+        and not blocked & ROLLOUT_CLOSED
+    )
+    return Rollout(
+        f"sha256:{short}",
+        is_open,
+        {
+            digest: name
+            for digest, name in (names.items() if isinstance(names, dict) else [])
+            if isinstance(digest, str) and isinstance(name, str)
+        },
+    )
+
+
+def release_name(names: Mapping[str, str], digest: str) -> str:
+    """A digest's release name, as the operator named it, or its first 12
+    hex characters."""
+    for full, name in names.items():
+        if full.startswith(digest) or digest.startswith(full):
+            return name
+    return digest.removeprefix("sha256:")[:12]
+
+
+def running_image(machine: CloudMachine) -> str | None:
+    """The digest the box scaler last reported the box on."""
+    image = ((machine.heartbeat or {}).get(BOX_KEY) or {}).get("image")
+    return image if isinstance(image, str) else None
+
+
+def _runs(machine: CloudMachine, target: str) -> bool:
+    image = running_image(machine)
+    return image is not None and image.startswith(target)
+
+
+async def _migrating(session: AsyncSession, machine_id: str) -> bool:
+    found = await session.scalar(
+        select(func.count())
+        .select_from(HostedMigration)
+        .where(
+            HostedMigration.machine_id == machine_id,
+            HostedMigration.step.not_in(MIGRATION_ENDED),
+        )
+    )
+    return bool(found)
+
+
+async def held(session: AsyncSession, machine: CloudMachine) -> bool:
+    """Whether the box is one nothing here acts on: paused, suspended,
+    stopped by an administrator, turned off, being moved, or gone."""
+    return (
+        machine.state == "deleted"
+        or machine.desired_state in ("retained", "deleted")
+        or machine.stop_reason in HELD_STOPS
+        or await _migrating(session, machine.id)
+    )
+
+
+def _asleep(machine: CloudMachine) -> bool:
+    """Asleep, and woken only by a message or its owner."""
+    return machine.desired_state == "stopped" and machine.stop_reason in (
+        "idle",
+        "owner",
+    )
+
+
+# ── Turns on the box ────────────────────────────────────────────────────────
+
+
+async def busy_agent_ids(
+    session: AsyncSession, controller_id: str | None, now: datetime
+) -> list[str]:
+    """The bound workspace's agents on `controller_id` with a turn running
+    now (left running for `TURN_STALE` is a dead host's, not running)."""
+    agents = await managed_agent_ids(session, controller_id)
+    if not agents:
+        return []
+    rows = await session.scalars(
+        select(AgentSessionActivityItem.agent_id)
+        .where(
+            AgentSessionActivityItem.agent_id.in_(agents),
+            AgentSessionActivityItem.kind == "turn",
+            AgentSessionActivityItem.status.in_(("queued", "running")),
+            AgentSessionActivityItem.updated_at > now - TURN_STALE,
+        )
+        .distinct()
+    )
+    return sorted(rows.all())
+
+
+# ── What the device list shows ──────────────────────────────────────────────
+
+
+async def active_request(
+    session: AsyncSession, machine_id: str
+) -> BoxUpdateRequest | None:
+    found: BoxUpdateRequest | None = await session.scalar(
+        select(BoxUpdateRequest)
+        .where(
+            BoxUpdateRequest.machine_id == machine_id,
+            BoxUpdateRequest.state.in_(ACTIVE),
+        )
+        .execution_options(populate_existing=True)
+    )
+    return found
+
+
+async def _shown_request(
+    session: AsyncSession, machine: CloudMachine, now: datetime
+) -> BoxUpdateRequest | None:
+    """The request the device list shows: one under way; one done lately;
+    one failed lately while the box is still where it was."""
+    latest: BoxUpdateRequest | None = await session.scalar(
+        select(BoxUpdateRequest)
+        .where(BoxUpdateRequest.machine_id == machine.id)
+        .order_by(BoxUpdateRequest.started_at.desc())
+        .limit(1)
+        .execution_options(populate_existing=True)
+    )
+    if latest is None or latest.state in ACTIVE:
+        return latest
+    finished = latest.finished_at or latest.updated_at
+    if latest.state == "done":
+        return latest if now - finished <= DONE_SHOWN_FOR else None
+    if now - finished > FAILED_SHOWN_FOR or _runs(machine, latest.target_image):
+        return None
+    return latest
+
+
+def request_view(request: BoxUpdateRequest) -> dict[str, Any]:
+    waits = request.state in ("waiting", "still_busy")
+    return {
+        "mode": request.mode,
+        "state": request.state,
+        "started_at": request.started_at.isoformat(),
+        "wait_until": request.wait_until.isoformat()
+        if waits and request.wait_until is not None
+        else None,
+        "error": request.error,
+    }
+
+
+async def version_view(
+    session: AsyncSession,
+    machine: CloudMachine,
+    workspace: MachineWorkspace,
+    viewer_id: str,
+    now: datetime,
+) -> dict[str, Any]:
+    """The box's version as Settings › Devices shows it, `session` bound to
+    the box's workspace: what it runs and the rollout's target while it is
+    behind, by release name; whether an update is offered and whether the
+    viewer may press it (only its owner); how many of its agents are busy;
+    and the update under way, or lately finished."""
+    rollout = await read_rollout(session, now)
+    current = running_image(machine)
+    behind = (
+        rollout.target is not None
+        and current is not None
+        and not current.startswith(rollout.target)
+    )
+    available = behind and rollout.open
+    request = await _shown_request(session, machine, now)
+    return {
+        "current": None if current is None else release_name(rollout.names, current),
+        "target": release_name(rollout.names, rollout.target)
+        if behind and rollout.target is not None
+        else None,
+        "update_available": available,
+        "can_update": available
+        and viewer_id == machine.owner_id
+        and not await held(session, machine),
+        "busy_agents": len(await busy_agent_ids(session, workspace.controller_id, now)),
+        "update": None if request is None else request_view(request),
+    }
+
+
+# ── A press ──────────────────────────────────────────────────────────────────
+
+
+class PressRefused(Exception):
+    """A press Core won't take: its status, a fixed `code` and a plain
+    `detail`."""
+
+    def __init__(self, status: int, code: str, detail: str) -> None:
+        super().__init__(detail)
+        self.status = status
+        self.code = code
+        self.detail = detail
+
+
+@dataclass(frozen=True)
+class Pressed:
+    request: BoxUpdateRequest
+    downgraded: bool
+
+
+async def _audit_press(
+    session: AsyncSession,
+    key: KeyedIdKey | None,
+    machine: CloudMachine,
+    user_id: str,
+    mode: Mode,
+    outcome: str,
+) -> None:
+    await record_server_audit_event(
+        session,
+        actor_user_id=user_id,
+        action=ServerAuditAction.HOSTED_BOX_UPDATE_NOW,
+        target_type="box",
+        target_id=None if key is None else box_keyed_id(key, machine),
+        details={"phase": "pressed", "mode": mode, "outcome": outcome},
+    )
+
+
+async def _refuse(
+    session: AsyncSession,
+    key: KeyedIdKey | None,
+    machine: CloudMachine,
+    user_id: str,
+    mode: Mode,
+    refused: PressRefused,
+) -> PressRefused:
+    """The refusal, audited (the caller commits) and counted."""
+    await _audit_press(session, key, machine, user_id, mode, refused.code)
+    record_update_now(refused.code)
+    return refused
+
+
+async def _presses_last_minute(
+    session: AsyncSession, user_id: str, now: datetime
+) -> int:
+    return int(
+        await session.scalar(
+            select(func.count())
+            .select_from(ServerAuditEvent)
+            .where(
+                ServerAuditEvent.action
+                == ServerAuditAction.HOSTED_BOX_UPDATE_NOW.value,
+                ServerAuditEvent.actor_user_id == user_id,
+                ServerAuditEvent.details["phase"].astext == "pressed",
+                ServerAuditEvent.occurred_at > now - timedelta(minutes=1),
+            )
+        )
+        or 0
+    )
+
+
+async def _in_flight(session: AsyncSession, besides: str | None = None) -> int:
+    query = (
+        select(func.count())
+        .select_from(BoxUpdateRequest)
+        .where(BoxUpdateRequest.state.in_(IN_FLIGHT))
+    )
+    if besides is not None:
+        query = query.where(BoxUpdateRequest.id != besides)
+    return int(await session.scalar(query) or 0)
+
+
+def _change(
+    request: BoxUpdateRequest,
+    mode: Mode,
+    seen_busy: bool,
+    keep_waiting: bool,
+    busy: bool,
+    now: datetime,
+) -> bool:
+    """A press on a request already under way: the same request, asked to go
+    now or to keep waiting, or asked again. Whether it was downgraded.
+    Raises `PressRefused` (`in_progress`) for anything it can't become."""
+    if request.state in IN_FLIGHT:
+        raise PressRefused(409, "in_progress", IN_PROGRESS)
+    if mode == "now":
+        if busy and not seen_busy:
+            # Not warned that agents are busy: it keeps waiting.
+            return request.mode != "now" or not request.may_interrupt
+        request.mode = "now"
+        request.may_interrupt = request.may_interrupt or seen_busy
+        request.state = "waiting"
+        request.updated_at = now
+        return False
+    if request.mode == "now":
+        raise PressRefused(409, "in_progress", IN_PROGRESS)
+    if keep_waiting and request.state == "still_busy":
+        request.state = "waiting"
+        request.wait_until = now + WAIT_FOR_IDLE
+        request.updated_at = now
+    return False
+
+
+async def press(
+    session: AsyncSession,
+    machine: CloudMachine,
+    workspace: MachineWorkspace,
+    user_id: str,
+    mode: Mode,
+    seen_busy: bool,
+    keep_waiting: bool,
+    key: KeyedIdKey | None,
+    now: datetime,
+) -> Pressed:
+    """A press of Update on `machine` by `user_id`, with the machine locked
+    and `session` bound to its workspace: a new request, or the one under way
+    changed. Raises `PressRefused`, audited, for one Core won't take. The
+    caller commits either way."""
+    if machine.owner_id != user_id:
+        raise await _refuse(
+            session,
+            key,
+            machine,
+            user_id,
+            mode,
+            PressRefused(403, "not_owner", NOT_OWNER),
+        )
+    if await _presses_last_minute(session, user_id, now) >= PRESSES_PER_MINUTE:
+        raise await _refuse(
+            session, key, machine, user_id, mode, PressRefused(429, "limit", TOO_MANY)
+        )
+    busy = bool(await busy_agent_ids(session, workspace.controller_id, now))
+    active = await active_request(session, machine.id)
+    if active is not None:
+        try:
+            downgraded = _change(active, mode, seen_busy, keep_waiting, busy, now)
+        except PressRefused as refused:
+            raise await _refuse(session, key, machine, user_id, mode, refused) from None
+        await _audit_press(
+            session,
+            key,
+            machine,
+            user_id,
+            mode,
+            "downgraded" if downgraded else "changed",
+        )
+        record_update_now("downgraded" if downgraded else "changed")
+        await session.flush()
+        return Pressed(active, downgraded)
+    rollout = await read_rollout(session, now)
+    current = running_image(machine)
+    if (
+        machine.backend != "box"
+        or rollout.target is None
+        or not rollout.open
+        or current is None
+        or current.startswith(rollout.target)
+        or await held(session, machine)
+    ):
+        raise await _refuse(
+            session,
+            key,
+            machine,
+            user_id,
+            mode,
+            PressRefused(409, "not_available", NOT_AVAILABLE),
+        )
+    today = await session.scalar(
+        select(func.count())
+        .select_from(BoxUpdateRequest)
+        .where(
+            BoxUpdateRequest.machine_id == machine.id,
+            BoxUpdateRequest.requested_by == user_id,
+            BoxUpdateRequest.started_at > now - timedelta(days=1),
+        )
+    )
+    if (today or 0) >= DAILY_LIMIT:
+        raise await _refuse(
+            session,
+            key,
+            machine,
+            user_id,
+            mode,
+            PressRefused(429, "limit", DAILY_LIMIT_REACHED),
+        )
+    await _advisory_lock(session, "box-update-now-in-flight")
+    if await _in_flight(session) >= IN_FLIGHT_LIMIT:
+        raise await _refuse(
+            session, key, machine, user_id, mode, PressRefused(429, "busy", BUSY)
+        )
+    downgraded = mode == "now" and busy and not seen_busy
+    request = BoxUpdateRequest(
+        id=str(uuid4()),
+        machine_id=machine.id,
+        requested_by=user_id,
+        mode="when_idle" if downgraded else mode,
+        may_interrupt=mode == "now" and seen_busy,
+        state="waiting",
+        phase="forward",
+        target_image=rollout.target,
+        previous_image=current,
+        was_asleep=False,
+        started_at=now,
+        wait_until=now + WAIT_FOR_IDLE,
+        updated_at=now,
+    )
+    session.add(request)
+    await _audit_press(
+        session, key, machine, user_id, mode, "downgraded" if downgraded else "accepted"
+    )
+    record_update_now("downgraded" if downgraded else "accepted")
+    await session.flush()
+    return Pressed(request, downgraded)
+
+
+# ── The sweep ────────────────────────────────────────────────────────────────
+
+#: Posting a line in a room as an agent (`MessageRouter.post_as_agent`).
+PostAsAgent = Callable[..., Awaitable[str | None]]
+
+
+@dataclass(frozen=True)
+class _Interrupt:
+    tenant_id: str
+    machine_id: str
+
+
+def _finish(
+    session: AsyncSession,
+    request: BoxUpdateRequest,
+    state: Literal["done", "failed"],
+    now: datetime,
+    error: str | None = None,
+) -> None:
+    if error is not None and error not in ERRORS:
+        raise ValueError(f"not an update error: {error}")
+    request.state = state
+    request.error = error
+    request.finished_at = now
+    request.updated_at = now
+    record_update_now(state)
+    if state == "done":
+        record_update_now_seconds((now - request.started_at).total_seconds())
+
+
+def _wake(
+    store: CloudMachineStore,
+    session: AsyncSession,
+    machine: CloudMachine,
+    now: datetime,
+) -> None:
+    """Wake the box put to sleep for the update; never one another stop holds."""
+    if machine.desired_state != "stopped" or machine.stop_reason != "idle":
+        return
+    try:
+        store.start(machine, now)
+    except CloudMachineConflict:
+        return
+    record_machine_event(session, "woken", "update", machine.backend)
+
+
+def _sleep(
+    store: CloudMachineStore,
+    session: AsyncSession,
+    machine: CloudMachine,
+    now: datetime,
+) -> None:
+    if machine.desired_state == "running":
+        store.stop(machine, "idle", now)
+        record_machine_event(session, "stopped", "update", machine.backend)
+
+
+def _to_restarting(
+    request: BoxUpdateRequest, phase: Literal["forward", "back"], now: datetime
+) -> None:
+    request.state = "restarting"
+    request.phase = phase
+    request.stopping_at = now
+    request.wake_held_at = None
+    request.action_id = None
+    request.action_claim = None
+    request.action_lease_until = None
+    request.action_at = None
+    request.action_result = None
+    request.action_failed_at = None
+    request.updated_at = now
+
+
+def _failed_move(request: BoxUpdateRequest) -> str:
+    return "start_failed" if request.phase == "back" else "update_failed"
+
+
+async def _step(
+    session: AsyncSession,
+    store: CloudMachineStore,
+    request: BoxUpdateRequest,
+    machine: CloudMachine | None,
+    running_turns: bool,
+    now: datetime,
+) -> bool:
+    """One request one step on, the machine locked. True when its running
+    turns are to be stopped and their rooms told (after the commit)."""
+    if machine is None or machine.state == "deleted":
+        _finish(session, request, "failed", now, "not_available")
+        return False
+    if await held(session, machine):
+        _finish(session, request, "failed", now, "stopped")
+        return False
+    if request.state in ("waiting", "still_busy"):
+        if _runs(machine, request.target_image):
+            _finish(session, request, "done", now)
+            return False
+        rollout = await read_rollout(session, now)
+        if rollout.target is not None and (
+            not rollout.open or rollout.target != request.target_image
+        ):
+            _finish(session, request, "failed", now, "not_available")
+            return False
+        asleep = _asleep(machine)
+        interrupt = not asleep and running_turns and request.may_interrupt
+        if not asleep and running_turns and not interrupt:
+            if (
+                request.state == "waiting"
+                and request.wait_until is not None
+                and now >= request.wait_until
+            ):
+                request.state = "still_busy"
+                request.updated_at = now
+            return False
+        if rollout.target is None:
+            return False  # the operator hasn't been heard from lately: wait for it
+        await _advisory_lock(session, "box-update-now-in-flight")
+        if await _in_flight(session, besides=request.id) >= IN_FLIGHT_LIMIT:
+            return False  # its turn comes when one finishes
+        request.was_asleep = asleep
+        request.previous_image = running_image(machine) or request.previous_image
+        _to_restarting(request, "forward", now)
+        if not asleep:
+            _sleep(store, session, machine, now)
+        return interrupt
+    if request.state == "restarting":
+        woken = machine.desired_state == "running"
+        held_too_long = (
+            request.wake_held_at is not None and now - request.wake_held_at > WAKE_HOLD
+        )
+        if request.action_id is None:
+            if held_too_long:
+                # A message has waited its longest: the box wakes where it was.
+                _wake(store, session, machine, now)
+                _finish(session, request, "failed", now, _failed_move(request))
+            elif woken:
+                # Woken before it could be moved (a wake past its hold, or its
+                # owner): it runs where it was.
+                _finish(session, request, "failed", now, _failed_move(request))
+            elif machine.state == "stopped":
+                request.action_id = uuid4().hex
+                request.action_at = now
+                request.updated_at = now
+            elif (
+                request.stopping_at is not None
+                and now - request.stopping_at > STOP_WITHIN
+            ):
+                _wake(store, session, machine, now)
+                _finish(session, request, "failed", now, _failed_move(request))
+            return False
+        if request.action_result is None:
+            timed_out = (
+                request.action_at is not None and now - request.action_at > MOVE_WITHIN
+            )
+            if woken or held_too_long or timed_out:
+                # Its result is no longer taken: the box runs where it was.
+                request.action_result = "failed"
+                request.action_failed_at = None
+                if not request.was_asleep or request.wake_held_at is not None:
+                    _wake(store, session, machine, now)
+                _finish(session, request, "failed", now, _failed_move(request))
+            return False
+        if request.action_result == "failed":
+            if not request.was_asleep or request.wake_held_at is not None:
+                _wake(store, session, machine, now)
+            _finish(session, request, "failed", now, _failed_move(request))
+            return False
+        if request.phase == "back":
+            _wake(store, session, machine, now)
+            _finish(session, request, "failed", now, "start_failed")
+            return False
+        if request.was_asleep and request.wake_held_at is None:
+            _finish(session, request, "done", now)
+            return False
+        _wake(store, session, machine, now)
+        request.state = "starting"
+        request.woken_at = now
+        request.updated_at = now
+        return False
+    # starting
+    reported_since = (
+        machine.heartbeat_at is not None
+        and request.woken_at is not None
+        and machine.heartbeat_at >= request.woken_at
+    )
+    if (
+        _runs(machine, request.target_image)
+        and reported_since
+        and (machine.state == "ready" or machine.desired_state == "stopped")
+    ):
+        _finish(session, request, "done", now)
+        return False
+    late = request.woken_at is not None and now - request.woken_at > START_WITHIN
+    if machine.state == "error" or late:
+        if request.previous_image is None:
+            _finish(session, request, "failed", now, "start_failed")
+            return False
+        logger.error(
+            "A box didn't start on its new image after its owner's update; "
+            "moving it back"
+        )
+        _to_restarting(request, "back", now)
+        request.was_asleep = False
+        _sleep(store, session, machine, now)
+    return False
+
+
+async def _audit_outcome(
+    session: AsyncSession,
+    key: KeyedIdKey | None,
+    machine: CloudMachine | None,
+    request: BoxUpdateRequest,
+) -> None:
+    await record_server_audit_event(
+        session,
+        actor_user_id=None,
+        action=ServerAuditAction.HOSTED_BOX_UPDATE_NOW,
+        target_type="box",
+        target_id=None
+        if key is None or machine is None
+        else box_keyed_id(key, machine),
+        details={
+            "phase": "outcome",
+            "mode": request.mode,
+            "outcome": request.state,
+            "error": request.error,
+        },
+    )
+
+
+async def advance(
+    session_factory: async_sessionmaker[AsyncSession],
+    request_id: str,
+    post_as_agent: PostAsAgent,
+    key: KeyedIdKey | None,
+    now: datetime,
+) -> str | None:
+    """One request one step on, in a transaction of its own. Its state
+    after, None when it isn't under way."""
+    with no_tenant():
+        async with session_factory() as session:
+            found = await session.get(BoxUpdateRequest, request_id)
+            machine_id = None if found is None else found.machine_id
+            await session.commit()
+    if machine_id is None:
+        return None
+    turns = await turn_activity(session_factory, machine_id, now)
+    with no_tenant():
+        async with session_factory() as session:
+            store = CloudMachineStore()
+            machine = await store.locked(session, machine_id)
+            request = await session.get(
+                BoxUpdateRequest,
+                request_id,
+                populate_existing=True,
+                with_for_update=True,
+            )
+            if request is None or request.state not in ACTIVE:
+                await session.commit()
+                return None
+            interrupt = await _step(
+                session, store, request, machine, turns.running, now
+            )
+            state = request.state
+            if state in ("done", "failed"):
+                await _audit_outcome(session, key, machine, request)
+            tenant_id = None if machine is None else machine.tenant_id
+            await session.commit()
+    if interrupt and tenant_id is not None:
+        await interrupt_turns(
+            session_factory, _Interrupt(tenant_id, machine_id), post_as_agent
+        )
+    return state
+
+
+async def interrupt_turns(
+    session_factory: async_sessionmaker[AsyncSession],
+    box: _Interrupt,
+    post_as_agent: PostAsAgent,
+) -> int:
+    """Mark the box's agents' unfinished turns interrupted and tell each
+    room, as the agent, in `UPDATE_NOTICE_TEXT`, under the key the box's own
+    line would use when it comes back, so the room gets one line. How many
+    turns were interrupted. A line that fails is logged: the turn reads
+    interrupted either way."""
+    async with tenant_session(session_factory, box.tenant_id) as db, db.begin():
+        workspace = await db.scalar(
+            select(MachineWorkspace).where(
+                MachineWorkspace.tenant_id == box.tenant_id,
+                MachineWorkspace.machine_id == box.machine_id,
+            )
+        )
+        if workspace is None or workspace.controller_id is None:
+            return 0
+        agents = select(AgentDefinition.agent_id).where(
+            AgentDefinition.tenant_id == box.tenant_id,
+            AgentDefinition.controller_id == workspace.controller_id,
+        )
+        result = await db.execute(
+            update(AgentSessionActivityItem)
+            .where(
+                AgentSessionActivityItem.tenant_id == box.tenant_id,
+                AgentSessionActivityItem.item_id == TURN_ITEM_ID,
+                AgentSessionActivityItem.status.in_(("queued", "running")),
+                AgentSessionActivityItem.agent_id.in_(agents),
+            )
+            .values(
+                status="interrupted",
+                revision=AgentSessionActivityItem.revision + 1,
+            )
+            .returning(
+                AgentSessionActivityItem.agent_id,
+                AgentSessionActivityItem.turn_id,
+                AgentSessionActivityItem.command_id,
+                AgentSessionActivityItem.room_id,
+                AgentSessionActivityItem.thread_id,
+                AgentSessionActivityItem.message_id,
+            )
+        )
+        turns = result.all()
+    for agent_id, turn_id, command_id, room_id, thread_id, message_id in turns:
+        if room_id is None or command_id is None:
+            continue
+        try:
+            event_id = await post_as_agent(
+                box.tenant_id,
+                agent_id,
+                room_id,
+                UPDATE_NOTICE_TEXT,
+                thread_root_id=None if thread_id == message_id else thread_id,
+                client_txn_id=restart_notice_key(command_id),
+            )
+            if event_id is not None:
+                async with tenant_session(session_factory, box.tenant_id) as db:
+                    await record_audit_event(
+                        db,
+                        tenant_id=box.tenant_id,
+                        actor_user_id=None,
+                        action=AuditAction.AGENT_RESTART_NOTICE_POSTED,
+                        target_type="agent",
+                        target_id=agent_id,
+                        details={
+                            "by": "update_now",
+                            "room_id": room_id,
+                            "turn_id": turn_id,
+                            "command_id": command_id,
+                            "event_id": event_id,
+                        },
+                    )
+                    await db.commit()
+        except Exception:
+            logger.exception(
+                "Could not tell room %s that turn %s was stopped", room_id, turn_id
+            )
+    return len(turns)
+
+
+async def sweep_update_requests(
+    session_factory: async_sessionmaker[AsyncSession],
+    post_as_agent: PostAsAgent,
+    key: KeyedIdKey | None,
+    now: datetime,
+) -> dict[str, str | None]:
+    """One pass over every request under way, oldest first, each in
+    transactions of its own, so one failing leaves the rest. Each one's
+    state after."""
+    with no_tenant():
+        async with session_factory() as session:
+            ids = list(
+                await session.scalars(
+                    select(BoxUpdateRequest.id)
+                    .where(BoxUpdateRequest.state.in_(ACTIVE))
+                    .order_by(BoxUpdateRequest.started_at, BoxUpdateRequest.id)
+                )
+            )
+            await session.commit()
+    after: dict[str, str | None] = {}
+    for request_id in ids:
+        try:
+            after[request_id] = await advance(
+                session_factory, request_id, post_as_agent, key, now
+            )
+        except Exception as exc:
+            logger.error(
+                "Box update request %s failed a step (%s)",
+                request_id,
+                type(exc).__name__,
+            )
+    return after
+
+
+def update_now_pass(
+    session_factory: async_sessionmaker[AsyncSession],
+    post_as_agent: PostAsAgent,
+    key: KeyedIdKey | None,
+) -> Callable[[datetime], Awaitable[dict[str, str | None]]]:
+    """The owners' updates as one step of the hosted sweep's pass."""
+
+    async def run(now: datetime) -> dict[str, str | None]:
+        return await sweep_update_requests(session_factory, post_as_agent, key, now)
+
+    return run
+
+
+# ── The operator's `update` action ──────────────────────────────────────────
+
+
+@dataclass(frozen=True)
+class ClaimedUpdate:
+    action_id: str
+    machine_id: str
+    box_keyed_id: str
+    namespace: str
+    lease_seconds: int
+    claim_token: str
+    # `forward`: to the rollout's target, which the operator chooses. `back`:
+    # to `image_digest`, the box's previous image, which it must still allow.
+    direction: Literal["forward", "back"]
+    image_digest: str | None
+
+
+def _token_hash(token: str) -> str:
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+async def claim_update(
+    session: AsyncSession, key: KeyedIdKey, now: datetime
+) -> ClaimedUpdate | None:
+    """The oldest `update` action not yet answered whose lease is free,
+    claimed for `LEASE`. One whose box is no longer asleep, or is held, is
+    answered `failed` here instead (the sweep takes it from there). The
+    caller commits."""
+    await _advisory_lock(session, "box-update-now-claims")
+    requests = (
+        await session.scalars(
+            select(BoxUpdateRequest)
+            .where(
+                BoxUpdateRequest.state == "restarting",
+                BoxUpdateRequest.action_id.is_not(None),
+                BoxUpdateRequest.action_result.is_(None),
+            )
+            .order_by(BoxUpdateRequest.action_at, BoxUpdateRequest.id)
+            .with_for_update(skip_locked=True)
+        )
+    ).all()
+    for request in requests:
+        if request.action_lease_until is not None and request.action_lease_until > now:
+            continue
+        machine = await session.get(
+            CloudMachine, request.machine_id, populate_existing=True
+        )
+        if (
+            machine is None
+            or await held(session, machine)
+            or machine.desired_state != "stopped"
+            or machine.backend != "box"
+        ):
+            request.action_result = "failed"
+            request.action_failed_at = None
+            request.updated_at = now
+            continue
+        if request.phase == "back" and request.previous_image is None:
+            request.action_result = "failed"
+            request.updated_at = now
+            continue
+        token = secrets.token_urlsafe(24)
+        request.action_claim = _token_hash(token)
+        request.action_lease_until = now + LEASE
+        request.updated_at = now
+        assert request.action_id is not None
+        return ClaimedUpdate(
+            action_id=request.action_id,
+            machine_id=machine.id,
+            box_keyed_id=box_keyed_id(key, machine),
+            namespace=await current_box_namespace(session, key, machine),
+            lease_seconds=int(LEASE.total_seconds()),
+            claim_token=token,
+            direction="back" if request.phase == "back" else "forward",
+            image_digest=request.previous_image if request.phase == "back" else None,
+        )
+    return None
+
+
+async def is_update_action(session: AsyncSession, action_id: str) -> bool:
+    found = await session.scalar(
+        select(func.count())
+        .select_from(BoxUpdateRequest)
+        .where(BoxUpdateRequest.action_id == action_id)
+    )
+    return bool(found)
+
+
+async def record_update_result(
+    session: AsyncSession,
+    key: KeyedIdKey,
+    *,
+    action_id: str,
+    result: str,
+    namespace: str,
+    failed_at: str | None,
+    claim_token: str,
+    now: datetime,
+) -> None:
+    """The operator's result for an `update` action, checked strictly: the
+    current claim's token, the box's namespace, and a step it names only
+    when it failed. Raises `ProvisionRefused` with a fixed phrase otherwise.
+    The caller commits; the sweep wakes the box or fails the update."""
+    if result not in ("done", "failed"):
+        raise ProvisionRefused(422, "Unknown result.")
+    if result == "failed" and failed_at not in ACTION_FAILED_AT:
+        raise ProvisionRefused(422, "Unknown step.")
+    if result == "done" and failed_at is not None:
+        raise ProvisionRefused(422, "A finished update names no failed step.")
+    request: BoxUpdateRequest | None = await session.scalar(
+        select(BoxUpdateRequest)
+        .where(BoxUpdateRequest.action_id == action_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    if request is None:
+        raise ProvisionRefused(404, "No such update.")
+    if request.state != "restarting" or request.action_result is not None:
+        raise ProvisionRefused(409, "This update already has its result.")
+    if request.action_claim is None or not hmac.compare_digest(
+        request.action_claim, _token_hash(claim_token)
+    ):
+        raise ProvisionRefused(409, "This isn't the update's current claim.")
+    machine = await session.get(
+        CloudMachine, request.machine_id, populate_existing=True
+    )
+    if machine is None or namespace != await current_box_namespace(
+        session, key, machine
+    ):
+        raise ProvisionRefused(422, "The namespace isn't this update's.")
+    request.action_result = result
+    request.action_failed_at = failed_at
+    request.updated_at = now
+    if result == "failed":
+        logger.warning(
+            "The operator didn't move a box for its owner's update (%s)", failed_at
+        )
