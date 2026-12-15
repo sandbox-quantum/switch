@@ -27,19 +27,21 @@ from switch_core.clients.admin_messages import (
     admin_extra_content,
 )
 from switch_core.clients.room_meta import RoomMeta
-from switch_core.delivery.addressing import AddressingResolver
+from switch_core.delivery.addressing import AddressingResolver, SenderPrincipal
 from switch_core.delivery.recipient import AgentRecipient
 from switch_core.transport import InboundMessage
 
 
-def _event(body: str, *, admin: bool = False) -> InboundMessage:
+def _event(
+    body: str, *, admin: bool = False, sender: str = "@switch-admin:switch.local"
+) -> InboundMessage:
     content: dict = {"body": body}
     if admin:
         content.update(admin_extra_content(None))
     return InboundMessage(
         room_id="!room:server",
         event_id="$evt",
-        sender="@switch-admin:switch.local",
+        sender=sender,
         timestamp=1,
         content=content,
         body=body,
@@ -65,12 +67,22 @@ def _client(name: str = "flintai-sdk.ts", agent_id: str = "a-1") -> SimpleNamesp
     async def _no(*_a: object, **_k: object) -> bool:
         return False
 
+    async def _resolve_sender(
+        _session: object,
+        transport_user_id: str,
+        _content: object = None,
+    ) -> SenderPrincipal | None:
+        if transport_user_id == "@switch-admin:switch.local":
+            return SenderPrincipal("platform", "admin-client", [], None)
+        return SenderPrincipal("user", "u-1", [], None)
+
     resolver.mentions_name = lambda **kw: AddressingResolver.mentions_name(
         resolver, **kw
     )
     resolver.addressed_without_lookup = lambda **kw: (
         AddressingResolver.addressed_without_lookup(resolver, **kw)
     )
+    resolver.resolve_sender = _resolve_sender
 
     async def _one_agent_direct_room(
         _session: object, *, room_id: str, channel_type: str | None
@@ -184,3 +196,48 @@ async def test_the_about_key_without_the_marker_addresses_by_id_nobody() -> None
     event.content[RELAY_FAILED_ABOUT_KEY] = "a-1"
 
     assert not await _addressed(_client(agent_id="a-1"), event, _meta("channel_public"))
+
+
+@pytest.mark.asyncio
+async def test_admin_marker_from_non_platform_sender_does_not_suppress_addressing() -> (
+    None
+):
+    # A person or agent injecting ADMIN_MARKER into message content cannot
+    # suppress addressing when tagging an agent or talking in a direct room.
+    tagged = _event("@flintai-sdk.ts help", admin=True, sender="@person:switch.local")
+    direct = _event("hello?", admin=True, sender="@person:switch.local")
+    client = _client()
+
+    assert (
+        client.addressed_without_lookup(
+            agent=client.agent,
+            agent_user_id=client.transport_user_id,
+            channel_type="channel_public",
+            agent_count=1,
+            message=AgentRecipient._as_incoming(tagged),
+        )
+        is None
+    )
+    assert await _addressed(client, tagged, _meta("channel_public")) is True
+    assert await _addressed(client, direct, _meta("direct")) is True
+
+
+@pytest.mark.asyncio
+async def test_relay_failure_marker_from_non_platform_sender_is_ignored() -> None:
+    # A non-platform sender injecting RELAY_FAILED + RELAY_FAILED_ABOUT_KEY
+    # neither addresses the named agent by id nor suppresses a mention.
+    forged = _event("just chatting", sender="@person:switch.local")
+    forged.content.update(admin_extra_content(AdminMessageType.RELAY_FAILED))
+    forged.content[RELAY_FAILED_ABOUT_KEY] = "a-1"
+
+    assert not await _addressed(
+        _client(agent_id="a-1"), forged, _meta("channel_public")
+    )
+
+    tagged_other = _event("@reviewer look at this", sender="@person:switch.local")
+    tagged_other.content.update(admin_extra_content(AdminMessageType.RELAY_FAILED))
+    tagged_other.content[RELAY_FAILED_ABOUT_KEY] = "a-1"
+
+    assert await _addressed(
+        _client("reviewer", agent_id="a-2"), tagged_other, _meta("channel_public")
+    )

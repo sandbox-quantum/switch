@@ -338,7 +338,10 @@ async def list_organization_invite_links(
             found = (
                 (
                     await workspace.execute(
-                        select(Invitation).where(Invitation.organization_link)
+                        select(Invitation).where(
+                            Invitation.tenant_id == tenant_id,
+                            Invitation.organization_link,
+                        )
                     )
                 )
                 .scalars()
@@ -380,8 +383,14 @@ async def revoke_organization_invite_link(
     await session.commit()
     for tenant_id in await open_workspaces_of(session_factory, organization.id):
         async with tenant_session(session_factory, tenant_id) as workspace:
-            found = await workspace.get(Invitation, invitation_id)
-            if found is None or not found.organization_link:
+            found = await invitation_store.get_in_tenant(
+                workspace, tenant_id, invitation_id
+            )
+            if (
+                found is None
+                or found.tenant_id != tenant_id
+                or not found.organization_link
+            ):
                 continue
             try:
                 invitation = await invitation_store.revoke(workspace, invitation_id)
