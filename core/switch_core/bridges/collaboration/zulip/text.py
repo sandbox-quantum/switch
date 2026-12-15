@@ -57,8 +57,8 @@ _MENTION = re.compile(r"@_?\*\*([^*]+?)(?:\|\d+)?\*\*")
 _BLOCK_MARKERS = re.compile(
     r"^(?:[ \t]{0,3}(?:>[ \t]?|(?:#{1,6}|[-*+]|\d{1,9}[.)])(?:[ \t]+|$)))+"
 )
-# A table row, and what is between its outer bars.
-_TABLE_ROW = re.compile(r" {0,3}\|(.*?)\|?\s*")
+# The start of a table row: what follows, up to its closing bar, is its cells.
+_TABLE_ROW = re.compile(r" {0,3}\|")
 # Zulip's own emphasis and strikethrough (`zerver/lib/markdown`): `*` and `~`
 # only, never `_`, which Zulip shows as written.
 _STRONG_EMPHASIS = re.compile(r"(\*\*\*)(?!\s+)([^\*^\n]+)(?<!\s)\*\*\*")
@@ -246,8 +246,8 @@ def new_topic(content: str, limit: int) -> str:
 def _topic_words(line: str) -> str:
     """`line` as a topic's words, or "" when it says nothing to name one by."""
     line = _TERMINAL_CODE.sub("", line)
-    row = _TABLE_ROW.fullmatch(line)
-    line = row.group(1) if row else _BLOCK_MARKERS.sub("", line)
+    row = _TABLE_ROW.match(line)
+    line = _cells(line[row.end() :]) if row else _BLOCK_MARKERS.sub("", line)
     line = _LINK.sub(r"\1", _LEADING_MENTIONS.sub("", line))
     line = _INLINE_CODE.sub(
         lambda code: code.group(0)[len(code.group(1)) : -len(code.group(1))],
@@ -255,6 +255,13 @@ def _topic_words(line: str) -> str:
     )
     words = " ".join("".join(char for char in line if _shows(char)).split())
     return "" if _MARKUP_ONLY.fullmatch(words) else words
+
+
+def _cells(row: str) -> str:
+    """What is between a table row's outer bars, `row` being what follows
+    its opening one."""
+    row = row.rstrip()
+    return row[:-1] if row.endswith("|") else row
 
 
 def _undrawn(text: str) -> str:

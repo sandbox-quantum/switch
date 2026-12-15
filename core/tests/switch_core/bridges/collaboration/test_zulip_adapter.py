@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import json
+import time
 import unicodedata
 from collections.abc import Callable
 from itertools import islice
@@ -774,6 +775,7 @@ async def test_a_long_first_line_names_its_topic_at_a_sentence_or_a_word(
         ("**Bold**, *it*, ~~gone~~ and ***both***", "Bold, it, gone and both"),
         ("ask @_**Alice|5** and @**Bob**", "ask @Alice and @Bob"),
         ("| a | b |\n|---|---|\n| 1 | 2 |", "a | b"),
+        ("|  just one cell  |  \t", "just one cell"),
         ("---\nafter the rule", "after the rule"),
         ("```python\nprint(1)\n```\nHere is the fix", "Here is the fix"),
         ("```quote\nsomeone said\n```\nmy reply", "my reply"),
@@ -798,6 +800,19 @@ def test_a_new_topic_reads_as_the_post_does_where_zulip_shows_it(
     content: str, topic: str
 ) -> None:
     assert ztext.new_topic(content, 60) == topic
+
+
+@pytest.mark.parametrize(
+    "line",
+    ["|" + " " * 100_000 + "x", "|" + "\t" * 100_000 + "|x"],
+    ids=["a table row's spaces", "a table row's tabs"],
+)
+def test_naming_a_topic_takes_no_longer_than_reading_its_line(line: str) -> None:
+    """A topic is named on the event loop, and core lets a line this long
+    through: naming it costs time in step with the line, not its square."""
+    started = time.perf_counter()
+    ztext.new_topic(line, 60)
+    assert time.perf_counter() - started < 0.5
 
 
 @settings(deadline=None)
