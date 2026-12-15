@@ -5,7 +5,7 @@ from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Literal, NoReturn
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -64,6 +64,14 @@ from switch_core.gateway.dependencies import (
 )
 from switch_core.gateway.hosted_machines import controller_settings
 from switch_core.gateway.hosted_refusals import refusal
+from switch_core.gateway.machine_cursor import (
+    START,
+    Cursor,
+    base_query,
+    changed_since,
+    parse_cursor,
+    snapshot_cursor,
+)
 from switch_core.logging_context import STRUCTURED_FIELDS
 from switch_core.observability.hosted import (
     after_commit,
@@ -795,21 +803,42 @@ async def machines(
     config: Annotated[SwitchConfig, Depends(get_config)],
     settings: Annotated[HostedControllerSettings, Depends(controller_settings)],
     scope: Annotated[ControllerScope, Depends(controller_scope)],
+    since: Annotated[str | None, Query(max_length=64)] = None,
 ) -> dict:
     """The machines this controller may act on. A read only: the lifecycle
     sweep runs in Core's own loop (`hosted_sweep`), not on every poll, so a
-    controller polling every few seconds costs one read of the machines."""
+    controller polling every few seconds costs one read of the machines.
+
+    Without `since`, the whole list, exactly as before cursors. With
+    `since=start`, the whole list and a `cursor`; with a cursor sent back as
+    `since`, only the machines written since, with `delta: true`, `removed`
+    (the ones deleted since) and the next `cursor` (`machine_cursor`). A
+    cursor that can't be used is answered as `start` is."""
     reconciler_heard()
+    cursor: Cursor | None = None
+    previous: Cursor | None = None
+    if since is not None:
+        # Before the rows are read (`snapshot_cursor`). Without `since`, the
+        # answer is exactly what it was before cursors.
+        cursor, next_xid = await snapshot_cursor(session, datetime.now(UTC))
+        previous = None if since == START else parse_cursor(since)
+        if previous is not None and previous.xmin > next_xid:
+            previous = None  # from ahead of this database: a restore
+        if since != START and previous is None:
+            logger.warning("Machine list cursor not usable; sending the whole list.")
     # What this controller is shown: only the machines it may act on.
-    query = select(CloudMachine).where(CloudMachine.state != "deleted")
-    if scope is not None:
-        query = query.where(CloudMachine.backend == scope)
+    query = base_query(scope)
+    if previous is None:
+        query = query.where(CloudMachine.state != "deleted")
+    else:
+        query = changed_since(query, previous, LATE_GRACE)
     rows = await session.scalars(
         query.order_by(CloudMachine.created_at).execution_options(
             populate_existing=True
         )
     )
-    listed = list(rows)
+    found = list(rows)
+    listed = [machine for machine in found if machine.state != "deleted"]
     response: dict = {"machines": [machine_item(machine) for machine in listed]}
     if box_cluster_on() and scope != "vm":
         # Which boxes the box scaler may report missing: on a box's entry
@@ -828,6 +857,11 @@ async def machines(
         and open_to_all(settings, config.hosted_launch_capacity)
     ):
         response["open_to_all"] = True
+    if cursor is not None:
+        response["cursor"] = cursor.encode()
+    if previous is not None:
+        response["delta"] = True
+        response["removed"] = [m.id for m in found if m.state == "deleted"]
     await session.commit()
     return response
 
