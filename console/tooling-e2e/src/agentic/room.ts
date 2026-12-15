@@ -1,25 +1,70 @@
 import { stringify } from 'yaml';
+import {
+  MattermostClient,
+  type MattermostChannel,
+  type MattermostUser,
+} from '../clients/mattermost-client.ts';
+import type { AgentRef, RoomDetail } from '../clients/switch-client.ts';
 import type { NameScope } from '../core/run.ts';
 import { message } from '../core/suite.ts';
 import { waitForBridgeReady } from '../fixtures/fixtures.ts';
-import { waitForSession, type Harness } from '../provider/harness.ts';
-import type { AgenticScenario } from './scenario-file.ts';
+import {
+  AGENT_INSTRUCTIONS,
+  createOnController,
+  waitForSession,
+  type Harness,
+} from '../provider/harness.ts';
+import { MattermostPlatform, type ChatPlatform, type PlatformActor } from './platform.ts';
+import type { AgenticScenario, RoomSpec, RoutingMode } from './scenario-file.ts';
 
 /**
- * A scenario's own room, provisioned from its `room:` the way an agent's
- * `create_room_from_yaml` would be (through the gateway's `POST
- * /rooms/from-yaml`), with the lane's agent, the bridge witness and the
- * harness's human as members.
- *
- * Returned as a harness pointed at the new room and channel, once the bridge
- * carries messages there and Switch reports the agent's session in it; and a
- * removal that never throws, so a failed teardown is reported without hiding
- * the scenario's result.
+ * Provisioning for an agentic scenario:
+ * - Single-actor scenarios reuse the lane's agent and human (and optionally
+ *   provision one dedicated room from `scenario.room`).
+ * - Multi-actor / multi-room scenarios provision additional Mattermost human
+ *   accounts, additional real managed agents on `agent-controller`, and one or
+ *   more dedicated rooms with optional per-room routing modes, tearing every
+ *   created resource down in reverse order on exit.
  */
+
 export interface ScenarioRoom {
   harness: Harness;
   remove: (log: (message: string) => void) => Promise<void>;
 }
+
+export interface ProvisionedAgent {
+  id: string;
+  agent: AgentRef;
+  bot: MattermostUser;
+}
+
+export interface ProvisionedRoom {
+  id: string;
+  room: RoomDetail;
+  channel: MattermostChannel;
+  /** Bot user id -> logical agent id for agents assigned to this room. */
+  agentsByBotId: Map<string, string>;
+  setupMessages: string[];
+}
+
+export interface ScenarioEnvironment {
+  platform: ChatPlatform;
+  humans: Map<string, PlatformActor>;
+  agents: Map<string, ProvisionedAgent>;
+  rooms: Map<string, ProvisionedRoom>;
+  defaultRoomId: string;
+  defaultHumanId: string;
+  defaultAgentId: string;
+  /** Every Switch agent name participating in this scenario (for usage/spend tracking). */
+  agentNames: Set<string>;
+  remove: (log: (message: string) => void) => Promise<void>;
+}
+
+const API_ROUTING_MODE: Record<RoutingMode, 'mentions_only' | 'follow_ups' | 'auto_route'> = {
+  mentions: 'mentions_only',
+  'follow-ups': 'follow_ups',
+  'auto-route': 'auto_route',
+};
 
 export async function provisionScenarioRoom(
   base: Harness,
@@ -74,6 +119,224 @@ export async function provisionScenarioRoom(
     const harness: Harness = { ...base, room, channel };
     await waitForSession(harness, sessionDeadlineMs);
     return { harness, remove };
+  } catch (error) {
+    await remove(console.warn);
+    throw error;
+  }
+}
+
+export async function provisionScenarioEnvironment(
+  base: Harness,
+  scenario: AgenticScenario,
+  names: NameScope,
+  sessionDeadlineMs: number
+): Promise<ScenarioEnvironment> {
+  const { switch: switchClient, mattermost, env } = base;
+  const platform = new MattermostPlatform(mattermost, base.human.id);
+  const cleanupSteps: { label: string; fn: () => Promise<void> }[] = [];
+
+  const remove = async (log: (message: string) => void): Promise<void> => {
+    for (const step of [...cleanupSteps].reverse()) {
+      try {
+        await step.fn();
+      } catch (error) {
+        log(`cleanup failed for ${step.label}: ${message(error)}`);
+      }
+    }
+  };
+
+  try {
+    // ── 1. Provision humans ────────────────────────────────────────────────
+    const humans = new Map<string, PlatformActor>();
+    const humanSpecs =
+      scenario.humans.length > 0
+        ? scenario.humans
+        : [{ id: 'human', persona: scenario.persona, goal: scenario.goal, role: 'cooperative' as const }];
+
+    const primaryHumanSpec = humanSpecs[0]!;
+    humans.set(primaryHumanSpec.id, {
+      id: primaryHumanSpec.id,
+      username: base.human.username,
+      userId: base.human.id,
+    });
+
+    if (humanSpecs.length > 1) {
+      if (!env.mattermost) {
+        throw new Error('Multi-human scenarios require Mattermost configuration.');
+      }
+      const team = await mattermost.findTeam(env.mattermost.team);
+      for (let i = 1; i < humanSpecs.length; i++) {
+        const spec = humanSpecs[i]!;
+        const username = names.name(`h${i}`);
+        const signed = await MattermostClient.signUp(env.mattermost, env.environment, {
+          username,
+          email: `${username}@e2e.invalid`,
+          password: `SwitchE2E!${base.runId}${i}`,
+        });
+        cleanupSteps.push({
+          label: `Mattermost user ${username}`,
+          fn: () => signed.client.leave(signed.user.id),
+        });
+        await signed.client.joinTeam(team.id, signed.user.id);
+        platform.registerActor(signed.user.id, signed.client);
+        humans.set(spec.id, {
+          id: spec.id,
+          username: signed.user.username,
+          userId: signed.user.id,
+        });
+      }
+    }
+
+    // ── 2. Provision agents ────────────────────────────────────────────────
+    const agents = new Map<string, ProvisionedAgent>();
+    const agentSpecs =
+      scenario.agents.length > 0 ? scenario.agents : [{ id: 'agent' }];
+
+    for (let i = 0; i < agentSpecs.length; i++) {
+      const spec = agentSpecs[i]!;
+      const canReuseBase = i === 0 && spec.instructions === undefined;
+      if (canReuseBase) {
+        agents.set(spec.id, { id: spec.id, agent: base.agent, bot: base.bot });
+        continue;
+      }
+      const controllerId = env.provider.controllerId;
+      if (controllerId === null) {
+        throw new Error(
+          `Scenario '${scenario.header.id}' requires a managed agent on agent-controller for '${spec.id}'.`
+        );
+      }
+      const agentName = names.name(`a${i + 1}`);
+      const created = await createOnController(
+        switchClient,
+        env,
+        agentName,
+        base.runId,
+        controllerId,
+        spec.instructions ?? AGENT_INSTRUCTIONS
+      );
+      cleanupSteps.push({
+        label: `agent ${created.name} (${created.id})`,
+        fn: () => switchClient.deleteAgentByName(created.name),
+      });
+      await switchClient.openAddressing(created.id);
+      const bot = await mattermost.findBotUser(created.name);
+      if (bot === null) {
+        throw new Error(`Mattermost bot user '${created.name}' was not found after agent creation.`);
+      }
+      agents.set(spec.id, { id: spec.id, agent: created, bot });
+    }
+
+    // ── 3. Provision rooms ─────────────────────────────────────────────────
+    const rooms = new Map<string, ProvisionedRoom>();
+    const needsDedicatedRooms =
+      scenario.rooms.length > 0 ||
+      scenario.room !== null ||
+      scenario.humans.length > 1 ||
+      scenario.agents.length > 1 ||
+      (scenario.agents.length === 1 && scenario.agents[0]!.instructions !== undefined);
+
+    if (!needsDedicatedRooms) {
+      const defaultAgent = agents.get(agentSpecs[0]!.id)!;
+      rooms.set('default', {
+        id: 'default',
+        room: base.room,
+        channel: base.channel,
+        agentsByBotId: new Map([[defaultAgent.bot.id, defaultAgent.id]]),
+        setupMessages: scenario.setupMessages,
+      });
+    } else {
+      const bridge = await switchClient.defaultBridge('mattermost');
+      const roomSpecs: RoomSpec[] =
+        scenario.rooms.length > 0
+          ? scenario.rooms
+          : [
+              {
+                id: 'default',
+                config: scenario.room ?? {},
+                setupMessages: scenario.setupMessages,
+              },
+            ];
+
+      for (let idx = 0; idx < roomSpecs.length; idx++) {
+        const spec = roomSpecs[idx]!;
+        const roomAgentIds = spec.agents ?? [...agents.keys()];
+        const roomHumanIds = spec.humans ?? [...humans.keys()];
+        const roomAgents = roomAgentIds.map((id) => agents.get(id)!);
+        const roomHumans = roomHumanIds.map((id) => humans.get(id)!);
+
+        const roomSuffix = roomSpecs.length === 1 ? 'room' : `r${idx + 1}`;
+        const document = {
+          room: {
+            description: `${scenario.header.id} (${spec.id}): Switch end-to-end agentic scenario (run ${base.runId}). Safe to delete.`,
+            ...spec.config,
+            name: names.name(roomSuffix),
+            bridge: bridge.displayName,
+            agents: [...roomAgents.map((a) => a.agent.name), base.witness.name],
+            users: roomHumans.map((h) => h.username),
+          },
+        };
+        const createdRoom = await switchClient.createRoomFromYaml(stringify(document));
+        const channelId = createdRoom.externalChannelId;
+        cleanupSteps.push({
+          label: `room ${createdRoom.name} (${createdRoom.id})`,
+          fn: async () => {
+            await switchClient.deleteRoom(createdRoom.id);
+            if (channelId !== null) {
+              const left = await mattermost.getChannel(channelId);
+              if (!left.delete_at) await mattermost.archiveChannel(channelId);
+            }
+          },
+        });
+        if (channelId === null) {
+          throw new Error(`Room ${createdRoom.id} was provisioned without a Mattermost channel.`);
+        }
+        if (spec.routingMode !== undefined) {
+          await switchClient.setRoomRouting(createdRoom.id, API_ROUTING_MODE[spec.routingMode]);
+        }
+        const channel = await mattermost.getChannel(channelId);
+        // Ensure every scenario human is in the Mattermost channel (in case the
+        // bridge has not yet seen a newly signed-up user by username).
+        for (const human of roomHumans) {
+          if (human.userId !== base.human.id) {
+            await mattermost.addUserToChannel(channel.id, human.userId);
+          }
+        }
+        await waitForBridgeReady({
+          switchClient,
+          mattermost,
+          agent: base.witness,
+          room: createdRoom,
+          channel,
+          runId: base.runId,
+        });
+        for (const agentEntry of roomAgents) {
+          await waitForSession(
+            { ...base, agent: agentEntry.agent, bot: agentEntry.bot, room: createdRoom, channel },
+            sessionDeadlineMs
+          );
+        }
+        rooms.set(spec.id, {
+          id: spec.id,
+          room: createdRoom,
+          channel,
+          agentsByBotId: new Map(roomAgents.map((a) => [a.bot.id, a.id])),
+          setupMessages: spec.setupMessages,
+        });
+      }
+    }
+
+    const defaultRoomId = [...rooms.keys()][0]!;
+    return {
+      platform,
+      humans,
+      agents,
+      rooms,
+      defaultRoomId,
+      defaultHumanId: primaryHumanSpec.id,
+      defaultAgentId: agentSpecs[0]!.id,
+      agentNames: new Set([...agents.values()].map((a) => a.agent.name)),
+      remove,
+    };
   } catch (error) {
     await remove(console.warn);
     throw error;

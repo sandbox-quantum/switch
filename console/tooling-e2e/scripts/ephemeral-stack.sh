@@ -403,7 +403,9 @@ status=0
     export SWITCH_E2E_NO_REPLICAS=1
   fi
   # The delivery history check, which reads the stack's database (DB_* above).
-  [ "$LANE" = fast ] && export SWITCH_E2E_HISTORY_CHECK="$REPO/properties/history/check.sh"
+  if [ "$LANE" = fast ] || [ "$LANE" = agentic ]; then
+    export SWITCH_E2E_HISTORY_CHECK="$REPO/properties/history/check.sh"
+  fi
   # Screenshots of failed pages, and agentic transcripts and verdicts.
   export SWITCH_E2E_OUTPUT_DIR="$OUT"
   # The follow-up window the server was started with, for the scenario that waits it out.
@@ -433,6 +435,10 @@ if [ "$LANE" = fast ] && [ ${#VITEST_ARGS[@]} -eq 0 ]; then
   echo "Checking the run's assertions…"
   uv run --project core python "$REPO/properties/history/assertions.py" "$OUT/assertions.jsonl" \
     --called "reached: an event is not stored for an agent that left the room or already has it" \
+    || status=1
+elif [ "$LANE" = agentic ] && [ -f "$OUT/assertions.jsonl" ]; then
+  echo "Checking the agentic run's assertions…"
+  uv run --project core python "$REPO/properties/history/assertions.py" "$OUT/assertions.jsonl" \
     || status=1
 fi
 

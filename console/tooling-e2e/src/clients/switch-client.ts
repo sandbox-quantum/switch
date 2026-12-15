@@ -1367,6 +1367,14 @@ export class SwitchClient {
     return this.gateway('PUT', `/rooms/${roomId}/auto-route`, body);
   }
 
+  /** `PUT /gateway/rooms/{room_id}/routing`: set the room's message routing mode. */
+  async setRoomRouting(
+    roomId: string,
+    mode: 'auto_route' | 'follow_ups' | 'mentions_only' | 'default'
+  ): Promise<Record<string, unknown>> {
+    return this.gateway('PUT', `/rooms/${roomId}/routing`, { mode });
+  }
+
   /** `PATCH /gateway/rooms/{room_id}`: change who can read the room. */
   async setRoomReadVisibility(
     roomId: string,

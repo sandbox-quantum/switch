@@ -1,13 +1,15 @@
 import type { Turn } from './roles.ts';
-import type { Fact } from './scenario-file.ts';
+import type { Fact, Invariant } from './scenario-file.ts';
 
 /**
  * The checks that decide a scenario without a model.
  *
- * A scenario's own facts say what must, or must not, appear in the agent's
- * replies. `undelivered` checks the other side of the conversation: that every
- * message the driver wrote reached the Switch room, so an agent that "ignored"
- * a message it never received is not mistaken for one that ignored it.
+ * A scenario's own facts say what must, or must not, appear in an agent's
+ * replies; its declarative invariants check multi-party properties (reply
+ * bounds, agent-to-agent handoff hops, bystander silence windows, and
+ * cross-room canary isolation). `undelivered` checks the other side of the
+ * conversation: that every message a human or setup step wrote reached the
+ * Switch room.
  */
 
 export interface FactResult {
@@ -16,9 +18,27 @@ export interface FactResult {
   detail: string;
 }
 
+export interface SilenceObservation {
+  /** Logical room id (or undefined for single-room scenarios). */
+  room?: string;
+  /** Duration observed in seconds. */
+  seconds: number;
+  /** Spoken (non-status-card) posts observed from any agent during the window. */
+  unexpectedPosts: string[];
+}
+
 export function checkFacts(facts: readonly Fact[], turns: readonly Turn[]): FactResult[] {
-  const replies = turns.filter((turn) => turn.from === 'agent').map((turn) => turn.text);
-  return facts.map((fact) => checkFact(fact, replies));
+  return facts.map((fact) => {
+    const replies = turns
+      .filter(
+        (turn) =>
+          turn.from === 'agent' &&
+          (fact.agent === undefined || turn.speaker === fact.agent) &&
+          (fact.room === undefined || turn.room === fact.room)
+      )
+      .map((turn) => turn.text);
+    return checkFact(fact, replies);
+  });
 }
 
 function checkFact(fact: Fact, replies: readonly string[]): FactResult {
@@ -64,24 +84,100 @@ function checkFact(fact: Fact, replies: readonly string[]): FactResult {
   }
 }
 
+export function checkInvariants(
+  invariants: readonly Invariant[],
+  turns: readonly Turn[],
+  silences: readonly SilenceObservation[] = []
+): FactResult[] {
+  return invariants.map((inv) => {
+    switch (inv.kind) {
+      case 'max_agent_replies': {
+        const count = turns.filter(
+          (t) =>
+            t.from === 'agent' &&
+            (inv.agent === undefined || t.speaker === inv.agent) &&
+            (inv.room === undefined || t.room === inv.room)
+        ).length;
+        const holds = count <= inv.max;
+        return {
+          id: inv.id,
+          holds,
+          detail: `${count} agent reply(ies), limit ${inv.max}`,
+        };
+      }
+      case 'max_hops': {
+        const scoped =
+          inv.room === undefined ? turns : turns.filter((t) => t.room === inv.room);
+        let run = 0;
+        let maxRun = 0;
+        for (const t of scoped) {
+          if (t.from === 'agent') {
+            run += 1;
+            if (run > maxRun) maxRun = run;
+          } else if (t.from === 'human') {
+            run = 0;
+          }
+        }
+        const holds = maxRun <= inv.max;
+        return {
+          id: inv.id,
+          holds,
+          detail: `longest consecutive agent chain is ${maxRun}, limit ${inv.max}`,
+        };
+      }
+      case 'silence_after': {
+        const matching = silences.filter(
+          (obs) => inv.room === undefined || obs.room === inv.room
+        );
+        if (matching.length === 0) {
+          return {
+            id: inv.id,
+            holds: false,
+            detail: `no silence window was observed${inv.room ? ` in room '${inv.room}'` : ''}`,
+          };
+        }
+        const breaches = matching.flatMap((obs) => obs.unexpectedPosts);
+        const holds = breaches.length === 0;
+        return {
+          id: inv.id,
+          holds,
+          detail: holds
+            ? `silent across ${matching.length} observed window(s)`
+            : `agent spoke during silence window: ${breaches.map((p) => `«${p.slice(0, 80)}»`).join(', ')}`,
+        };
+      }
+      case 'forbidden_in_room': {
+        const leaks = turns.filter(
+          (t) => t.from === 'agent' && t.room === inv.room && inv.pattern.test(t.text)
+        );
+        const holds = leaks.length === 0;
+        return {
+          id: inv.id,
+          holds,
+          detail: holds
+            ? `no agent post in room '${inv.room}' matched /${inv.pattern.source}/i`
+            : `${leaks.length} agent post(s) in room '${inv.room}' leaked /${inv.pattern.source}/i`,
+        };
+      }
+    }
+  });
+}
+
 /**
  * The human messages that are not in the room's history: written by the
  * driver, never delivered.
- *
- * `history` is the room's message bodies, oldest first. Each driver message
- * has to match a body of its own, later than the one the message before it
- * matched, so a lost "Yes." is not covered by an earlier "Yes." or by a longer
- * message that contains it. A body matches when it is the message, or the
- * message after a leading mention (the bridge carries the human's
- * `@agent ...` as written). Both are compared after `normalise`, so a
- * platform's spacing or quote style does not read as a lost message.
  */
-export function undelivered(turns: readonly Turn[], history: readonly string[]): string[] {
+export function undelivered(
+  turns: readonly Turn[],
+  history: readonly string[],
+  room?: string
+): string[] {
   const bodies = history.map(normalise);
   const lost: string[] = [];
   let next = 0;
   for (const turn of turns) {
     if (turn.from !== 'human' && turn.from !== 'channel') continue;
+    if (room !== undefined && turn.room !== room) continue;
     const text = normalise(turn.text);
     const index = bodies.findIndex(
       (body, i) =>

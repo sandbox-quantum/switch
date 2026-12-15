@@ -130,18 +130,19 @@ export const NOT_READY_CODES = new Set([
  * has not yet reported the provider installed and signed in. Any other refusal
  * is final. A refused create registers nothing, so repeating it is safe.
  */
-async function createOnController(
+export async function createOnController(
   switchClient: SwitchClient,
   env: HarnessEnv,
   name: string,
   runId: string,
-  controllerId: string
+  controllerId: string,
+  instructions: string = AGENT_INSTRUCTIONS
 ): Promise<AgentRef> {
   const provider = PROVIDER_BY_AGENT_TYPE[env.provider.agentType];
   const definition: ManagedAgentDefinition = {
     provider,
     model: provider === 'claude' ? CLAUDE_MODEL : null,
-    instructions: AGENT_INSTRUCTIONS,
+    instructions,
     // The `approval` and `interrupt` scenarios need the session to ask before
     // running a tool. Auto mode, on unless a definition says otherwise, lets
     // the provider run what it judges safe without asking.

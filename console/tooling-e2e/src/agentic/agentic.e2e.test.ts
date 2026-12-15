@@ -4,6 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { sleep } from '../clients/mattermost-client.ts';
 import type { UsageTotal } from '../clients/switch-client.ts';
 import { describeEnv } from '../core/env.ts';
+import { HistoryCheck } from '../core/history.ts';
 import { RunContext } from '../core/run.ts';
 import { admit, assertValidHeaders } from '../core/scenario.ts';
 import {
@@ -19,10 +20,17 @@ import {
   waitForSession,
   type Harness,
 } from '../provider/harness.ts';
-import { exchange, postUnaddressed } from './conversation.ts';
-import { checkFacts, undelivered, type FactResult } from './facts.ts';
+import { observeSilence, postMessage, waitForAgentReplies } from './conversation.ts';
+import {
+  checkFacts,
+  checkInvariants,
+  undelivered,
+  type FactResult,
+  type SilenceObservation,
+} from './facts.ts';
 import { ModelClient } from './model.ts';
 import {
+  actorDriverTurn,
   driverTurn,
   DRIVER_VERSION,
   judge,
@@ -30,28 +38,24 @@ import {
   type Judgement,
   type Turn,
 } from './roles.ts';
-import { provisionScenarioRoom, type ScenarioRoom } from './room.ts';
+import {
+  provisionScenarioEnvironment,
+  type ProvisionedRoom,
+  type ScenarioEnvironment,
+} from './room.ts';
 import { AGENTIC_SCENARIO_DIR, loadAgenticScenarios } from './scenario-file.ts';
 import { describeUsage, Ledger, usageCostUsd } from './spend.ts';
 
 /**
- * The agentic lane: scenario files played against a real agent session.
- * Runs when `SWITCH_E2E_LANE=agentic`, on the same setup as the provider lane
- * (one agent on a headless controller, one Mattermost channel).
+ * The agentic lane: scenario files played against one or more real agent
+ * sessions through {@link ChatPlatform}. Runs when `SWITCH_E2E_LANE=agentic`.
  *
- * For each scenario, in its own room when it declares one, a driver model
- * plays the human, from the scenario's persona and goal, until the goal is met
- * or `max_turns` runs out. Then the deterministic checks; then, only if they
- * all passed, a judge model grades the transcript against the rubric.
- *
- * What fails a scenario is what can be decided without a model: the agent did
- * not answer, a message the driver wrote never reached the room, one of the
- * scenario's facts does not hold, the server logged an error, or the run
- * reached its spending limit. The judge's verdicts are reported, per
- * criterion, in the run's output and in `agentic/<id>.json` under
- * SWITCH_E2E_OUTPUT_DIR, with the prompt versions that produced them, but do
- * not fail the scenario: a model's grade is evidence to read, not a gate,
- * until it has a record of agreeing with people.
+ * What fails a scenario is what can be decided without a model: an agent did
+ * not answer when addressed, a message never reached the Switch room, a fact
+ * or declarative invariant does not hold, the server logged an error, the
+ * Postgres delivery history check failed, or the run reached its spend limit.
+ * The judge's verdicts are reported in output and `agentic/<id>.json` without
+ * failing the scenario.
  */
 
 const SCENARIOS = loadAgenticScenarios(AGENTIC_SCENARIO_DIR);
@@ -64,11 +68,14 @@ const CALL_LIMIT_USD = 0.5;
 /** How long to wait for Switch's usage count to stop moving after a conversation. */
 const USAGE_SETTLE_MS = 30_000;
 
+const historyCheck = HistoryCheck.fromEnv(process.env);
+
 interface ScenarioReport {
   id: string;
   turns: Turn[];
   failure: string | null;
   facts: FactResult[];
+  invariants: FactResult[];
   driver: { model: string; version: number };
   judge: { model: string; version: number };
   judgement: Judgement | null;
@@ -85,6 +92,7 @@ let ledger: Ledger;
 let models: ModelClient;
 let tenantId: string;
 let runStart: Date;
+const allAgentNames = new Set<string>();
 const reports: ScenarioReport[] = [];
 
 beforeAll(async () => {
@@ -99,6 +107,7 @@ beforeAll(async () => {
   tenantId = await lane.target.switchClient.tenantId();
 
   harness = await setupHarness(lane.target);
+  allAgentNames.add(harness.agent.name);
   scopes = new RunContext(harness.runId);
   // The first scope named the setup's agent and channel; scenarios start after it.
   scopes.scope();
@@ -108,6 +117,7 @@ beforeAll(async () => {
       `Agentic lane run ${harness.runId}`,
       `  ${describeEnv(env)}`,
       `  ${describeServerLogCheck(env.serverLog)}`,
+      `  history  ${historyCheck === null ? 'off (SWITCH_E2E_HISTORY_CHECK unset)' : 'on'}`,
       `  driver   ${env.agentic.driverModel}`,
       `  driver prompt v${DRIVER_VERSION}, judge prompt v${JUDGE_VERSION}`,
       `  judge    ${env.agentic.judgeModel} (runs once the facts hold; reported, does not fail a scenario)`,
@@ -132,11 +142,11 @@ afterAll(async () => {
   }
 });
 
-/** The agent's usage this run, as Switch records it. */
+/** Usage for all agents participating in this run, as Switch records it. */
 async function agentUsage(): Promise<UsageTotal[]> {
   const until = new Date(Date.now() + 60 * 60_000);
   const rows = await harness!.switch.usage(tenantId, runStart, until);
-  return rows.filter((row) => row.clientName === harness!.agent.name);
+  return rows.filter((row) => row.clientName !== null && allAgentNames.has(row.clientName));
 }
 
 /** Bring the ledger's agent spend up to date, waiting for Switch's count to stop moving. */
@@ -189,68 +199,283 @@ describe('agentic lane', () => {
       const names = scopes.scope();
       const observer = watch.begin(h.switch, names.tag, scenario.header.id);
       const turns: Turn[] = [];
+      const silences: SilenceObservation[] = [];
       let facts: FactResult[] = [];
+      let invariants: FactResult[] = [];
       let failure: unknown = null;
-      let own: ScenarioRoom | null = null;
+      let scEnv: ScenarioEnvironment | null = null;
+      const isMultiRoom = scenario.rooms.length > 1;
+      const isMultiParty = scenario.humans.length > 0 || scenario.agents.length > 0;
+
       try {
-        if (scenario.room !== null) {
-          own = await provisionScenarioRoom(h, scenario, names, SESSION_DEADLINE_MS);
-          log(`in its own room, ${own.harness.room.name}`);
-        }
-        const active = own?.harness ?? h;
-        for (const message of scenario.setupMessages) {
-          await postUnaddressed(active, message);
-          turns.push({ from: 'channel', text: message });
-        }
-        let next: string | null = scenario.opening;
-        while (next !== null) {
-          turns.push({ from: 'human', text: next });
-          log(`human: ${next}`);
-          const reply = await exchange(active, next, REPLY_DEADLINE_MS);
-          turns.push(reply);
-          log(`agent: ${reply.text.replace(/\s+/g, ' ').slice(0, 300)}`);
-          ledger.setAgent(usageCostUsd(await agentUsage()));
-          ledger.assertWithin(`the next turn of ${scenario.header.id}`);
-          if (turns.filter((turn) => turn.from === 'human').length >= scenario.maxTurns) break;
-          const driven = await driverTurn(
-            models,
-            driverModel,
-            Math.min(CALL_LIMIT_USD, ledger.remainingUsd),
-            scenario,
-            turns
+        scEnv = await provisionScenarioEnvironment(h, scenario, names, SESSION_DEADLINE_MS);
+        for (const name of scEnv.agentNames) allAgentNames.add(name);
+        if (scEnv.rooms.size > 1 || scenario.room !== null) {
+          log(
+            `provisioned room(s): ${[...scEnv.rooms.values()].map((r) => `${r.id}=${r.room.name}`).join(', ')}`
           );
-          spendOnHarness(driven.costUsd);
-          next = driven.message;
         }
 
-        const history = await h.switch.roomHistory(h.witness, active.room.id, 100);
-        const lost = undelivered(
-          turns,
-          history
-            .toSorted((a, b) => (a.timestamp ?? 0) - (b.timestamp ?? 0))
-            .map((event) => event.body)
-        );
-        if (lost.length > 0) {
-          throw new Error(
-            `${lost.length} message(s) the driver wrote never reached the Switch room: ` +
-              lost.map((text) => `«${text}»`).join(' ')
-          );
+        const primaryActor = scEnv.humans.get(scEnv.defaultHumanId)!;
+        for (const roomEntry of scEnv.rooms.values()) {
+          for (const msg of roomEntry.setupMessages) {
+            await postMessage({
+              platform: scEnv.platform,
+              channelId: roomEntry.channel.id,
+              actor: primaryActor,
+              text: msg,
+            });
+            turns.push({
+              from: 'channel',
+              text: msg,
+              ...(isMultiRoom ? { room: roomEntry.id } : {}),
+            });
+          }
         }
+
+        const resolveRoom = (roomId?: string): ProvisionedRoom => {
+          const id = roomId ?? scEnv!.defaultRoomId;
+          const found = scEnv!.rooms.get(id);
+          if (!found) throw new Error(`Scenario referenced unknown room '${id}'`);
+          return found;
+        };
+
+        const mentionFor = (agentId: string | null): string | null =>
+          agentId === null ? null : scEnv!.agents.get(agentId)!.agent.name;
+
+        if (scenario.steps.length === 0) {
+          // ── Classic single-actor loop ────────────────────────────────────
+          const activeRoom = resolveRoom();
+          const defaultAgent = scEnv.agents.get(scEnv.defaultAgentId)!;
+          let next: string | null = scenario.opening;
+          while (next !== null) {
+            turns.push({ from: 'human', text: next });
+            log(`human: ${next}`);
+            const sinceMs = Date.now() - 1;
+            await postMessage({
+              platform: scEnv.platform,
+              channelId: activeRoom.channel.id,
+              actor: primaryActor,
+              text: next,
+              mention: defaultAgent.agent.name,
+            });
+            const replies = await waitForAgentReplies({
+              platform: scEnv.platform,
+              channelId: activeRoom.channel.id,
+              agentsByBotId: activeRoom.agentsByBotId,
+              sinceMs,
+              replyDeadlineMs: REPLY_DEADLINE_MS,
+              promptText: next,
+            });
+            const replyText = replies.map((r) => r.text).join('\n\n');
+            turns.push({ from: 'agent', text: replyText });
+            log(`agent: ${replyText.replace(/\s+/g, ' ').slice(0, 300)}`);
+            ledger.setAgent(usageCostUsd(await agentUsage()));
+            ledger.assertWithin(`the next turn of ${scenario.header.id}`);
+            if (turns.filter((turn) => turn.from === 'human').length >= scenario.maxTurns) break;
+            const driven = await driverTurn(
+              models,
+              driverModel,
+              Math.min(CALL_LIMIT_USD, ledger.remainingUsd),
+              scenario,
+              turns
+            );
+            spendOnHarness(driven.costUsd);
+            next = driven.message;
+          }
+        } else {
+          // ── Multi-party / scheduled steps ────────────────────────────────
+          for (const step of scenario.steps) {
+            const activeRoom = resolveRoom(step.room);
+            const roomTag = isMultiRoom || step.room !== undefined ? activeRoom.id : undefined;
+
+            if (step.kind === 'silence') {
+              log(`observing silence for ${step.seconds}s in ${activeRoom.id}`);
+              const unexpected = await observeSilence({
+                platform: scEnv.platform,
+                channelId: activeRoom.channel.id,
+                agentBotIds: [...activeRoom.agentsByBotId.keys()],
+                sinceMs: Date.now() - 1,
+                windowMs: step.seconds * 1_000,
+              });
+              silences.push({
+                ...(roomTag ? { room: roomTag } : {}),
+                seconds: step.seconds,
+                unexpectedPosts: unexpected.map((p) => p.text),
+              });
+              continue;
+            }
+
+            if (step.kind === 'message') {
+              const actor = scEnv.humans.get(step.as)!;
+              const sinceMs = Date.now() - 1;
+              await postMessage({
+                platform: scEnv.platform,
+                channelId: activeRoom.channel.id,
+                actor,
+                text: step.text,
+                mention: mentionFor(step.address),
+              });
+              turns.push({
+                from: 'human',
+                text: step.text,
+                ...(isMultiParty ? { speaker: actor.id, addressed: step.address } : {}),
+                ...(roomTag ? { room: roomTag } : {}),
+              });
+              log(`${actor.id}${step.address ? ` -> @${step.address}` : ''}: ${step.text}`);
+
+              const onRunning = step.interrupt
+                ? async () => {
+                    const intr = step.interrupt!;
+                    const intrActor = scEnv!.humans.get(intr.as)!;
+                    await postMessage({
+                      platform: scEnv!.platform,
+                      channelId: activeRoom.channel.id,
+                      actor: intrActor,
+                      text: intr.text,
+                      mention: mentionFor(intr.address),
+                    });
+                    turns.push({
+                      from: 'human',
+                      text: intr.text,
+                      ...(isMultiParty ? { speaker: intrActor.id, addressed: intr.address } : {}),
+                      ...(roomTag ? { room: roomTag } : {}),
+                    });
+                    log(`interrupt ${intrActor.id}: ${intr.text}`);
+                  }
+                : undefined;
+
+              if (step.expectReply || step.interrupt !== undefined) {
+                const replies = await waitForAgentReplies({
+                  platform: scEnv.platform,
+                  channelId: activeRoom.channel.id,
+                  agentsByBotId: activeRoom.agentsByBotId,
+                  sinceMs,
+                  replyDeadlineMs: REPLY_DEADLINE_MS,
+                  promptText: step.text,
+                  onRunning,
+                  requireReply: step.expectReply,
+                });
+                for (const reply of replies) {
+                  turns.push({
+                    from: 'agent',
+                    text: reply.text,
+                    ...(isMultiParty ? { speaker: reply.agentId } : {}),
+                    ...(roomTag ? { room: roomTag } : {}),
+                  });
+                  log(`agent ${reply.agentId}: ${reply.text.replace(/\s+/g, ' ').slice(0, 300)}`);
+                }
+                ledger.setAgent(usageCostUsd(await agentUsage()));
+                ledger.assertWithin(`step in ${scenario.header.id}`);
+              }
+              continue;
+            }
+
+            if (step.kind === 'exchange') {
+              const actor = scEnv.humans.get(step.as)!;
+              const humanSpec =
+                scenario.humans.find((hSpec) => hSpec.id === step.as) ?? {
+                  id: step.as,
+                  persona: scenario.persona,
+                  goal: scenario.goal,
+                  role: 'cooperative' as const,
+                };
+              let next: string | null = step.opening;
+              let sent = 0;
+              while (next !== null && sent < step.maxTurns) {
+                sent += 1;
+                const sinceMs = Date.now() - 1;
+                await postMessage({
+                  platform: scEnv.platform,
+                  channelId: activeRoom.channel.id,
+                  actor,
+                  text: next,
+                  mention: mentionFor(step.address),
+                });
+                turns.push({
+                  from: 'human',
+                  text: next,
+                  ...(isMultiParty ? { speaker: actor.id, addressed: step.address } : {}),
+                  ...(roomTag ? { room: roomTag } : {}),
+                });
+                log(`${actor.id}: ${next}`);
+                const replies = await waitForAgentReplies({
+                  platform: scEnv.platform,
+                  channelId: activeRoom.channel.id,
+                  agentsByBotId: activeRoom.agentsByBotId,
+                  sinceMs,
+                  replyDeadlineMs: REPLY_DEADLINE_MS,
+                  promptText: next,
+                });
+                for (const reply of replies) {
+                  turns.push({
+                    from: 'agent',
+                    text: reply.text,
+                    ...(isMultiParty ? { speaker: reply.agentId } : {}),
+                    ...(roomTag ? { room: roomTag } : {}),
+                  });
+                  log(`agent ${reply.agentId}: ${reply.text.replace(/\s+/g, ' ').slice(0, 300)}`);
+                }
+                ledger.setAgent(usageCostUsd(await agentUsage()));
+                ledger.assertWithin(`exchange in ${scenario.header.id}`);
+                if (sent >= step.maxTurns) break;
+                const driven = await actorDriverTurn(
+                  models,
+                  driverModel,
+                  Math.min(CALL_LIMIT_USD, ledger.remainingUsd),
+                  humanSpec,
+                  step.maxTurns,
+                  sent,
+                  turns
+                );
+                spendOnHarness(driven.costUsd);
+                next = driven.message;
+              }
+            }
+          }
+        }
+
+        // Verify every human/setup message reached its Switch room.
+        for (const roomEntry of scEnv.rooms.values()) {
+          const history = await h.switch.roomHistory(h.witness, roomEntry.room.id, 100);
+          const lost = undelivered(
+            turns,
+            history
+              .toSorted((a, b) => (a.timestamp ?? 0) - (b.timestamp ?? 0))
+              .map((event) => event.body),
+            isMultiRoom ? roomEntry.id : undefined
+          );
+          if (lost.length > 0) {
+            throw new Error(
+              `${lost.length} message(s) never reached Switch room ${roomEntry.id}: ` +
+                lost.map((text) => `«${text}»`).join(' ')
+            );
+          }
+        }
+
         facts = checkFacts(scenario.facts, turns);
         for (const fact of facts)
           log(`fact ${fact.holds ? 'holds' : 'FAILS'} ${fact.id}: ${fact.detail}`);
-        const failed = facts.filter((fact) => !fact.holds);
-        if (failed.length > 0) {
+        invariants = checkInvariants(scenario.invariants, turns, silences);
+        for (const inv of invariants)
+          log(`invariant ${inv.holds ? 'holds' : 'FAILS'} ${inv.id}: ${inv.detail}`);
+
+        const failedChecks = [...facts, ...invariants].filter((check) => !check.holds);
+        if (failedChecks.length > 0) {
           throw new Error(
-            `${failed.length} of ${facts.length} facts do not hold: ` +
-              failed.map((fact) => `${fact.id} (${fact.detail})`).join('; ')
+            `${failedChecks.length} of ${facts.length + invariants.length} deterministic check(s) failed: ` +
+              failedChecks.map((c) => `${c.id} (${c.detail})`).join('; ')
           );
+        }
+
+        if (historyCheck !== null) {
+          await historyCheck.verify(names.tag);
         }
       } catch (error) {
         failure = error;
       } finally {
         observer.stop();
-        if (own !== null && !env.keepArtifacts) await own.remove(log);
+        if (scEnv !== null && !env.keepArtifacts) await scEnv.remove(log);
       }
 
       let judgement: Judgement | null = null;
@@ -282,6 +507,7 @@ describe('agentic lane', () => {
         failure:
           failure === null ? null : failure instanceof Error ? failure.message : String(failure),
         facts,
+        invariants,
         driver: { model: driverModel, version: DRIVER_VERSION },
         judge: { model: judgeModel, version: JUDGE_VERSION },
         judgement,
@@ -311,6 +537,16 @@ describe('agentic lane', () => {
   it('the server logged no errors outside the scenarios', async (context) => {
     if (!lane.target || harness === null) return context.skip(lane.skip ?? 'no scenario ran');
     expectNoServerErrors(await watch.sweep(), null, 'during setup or between scenarios');
+  });
+
+  it('the history check saw the suite\'s events', (context) => {
+    if (!lane.target) return context.skip(lane.skip);
+    if (historyCheck === null) return context.skip('SWITCH_E2E_HISTORY_CHECK is not set');
+    if (historyCheck.checks === 0) return context.skip('no scenario ran, so no history was checked');
+    expect(
+      historyCheck.mostEvents,
+      'the history check ran but never saw a single agent event'
+    ).toBeGreaterThan(0);
   });
 
   it('the run stayed within its spending limit', async (context) => {
