@@ -115,7 +115,7 @@ export const serviceTokenAccess: FastScenario = {
     // to an agent they do not own (reaches `_owned_agent`, not 422 validation).
     const member = await fixtures.account('non-owner');
     const [grantStatus, grantDetail] = await gatewayStatus(() =>
-      member.client.setServiceGrant(target.id, 'github', { access: 'read' })
+      member.client.setServiceGrant(target.id, 'github', { access: 'read', resources: {} })
     );
     expect(
       [403, 404],
