@@ -131,7 +131,6 @@ from switch_core.db.stores.erasure_store import FORMER_MEMBER_NAME, ErasureStore
 from switch_core.db.stores.hosted_machine_store import lock_claims
 from switch_core.db.stores.message_store import MessageStore
 from switch_core.db.stores.retention_store import RetentionStore
-from switch_core.db.stores.skill_blob_store import PostgresSkillBlobStore
 from switch_core.db.stores.skill_store import SkillStore
 from switch_core.db.tenant_lookup import all_tenant_ids
 from switch_core.invitation_revocation import revoke_invitations_made_by
@@ -142,6 +141,7 @@ from switch_core.organization_admin_notices import (
     Person,
 )
 from switch_core.skill_delivery import restart_agents_on_commit
+from switch_core.skill_storage import get_skill_blob_store
 from switch_core.tenant_context import no_tenant, tenant_scope
 from switch_core.visibility.hosted_migration import (
     hand_over_leftovers,
@@ -1716,7 +1716,7 @@ class AccountDeletion:
         )
         if candidate_skill_blobs:
             await session.flush()
-            await PostgresSkillBlobStore().delete_unreferenced_blobs(
+            await get_skill_blob_store().delete_unreferenced_blobs(
                 session, candidate_skill_blobs
             )
 

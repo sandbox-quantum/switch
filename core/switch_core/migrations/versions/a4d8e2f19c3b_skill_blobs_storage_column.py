@@ -1,0 +1,72 @@
+"""Add nullable `data` and `storage` column to `skill_blobs`.
+
+Marked `expand_only`: drops `NOT NULL` on `skill_blobs.data`, adds a `storage`
+column defaulting to `'db'`, and adds a check constraint validated out of
+exclusive lock so older pods can continue reading and writing database-backed
+blobs unchanged.
+
+`downgrade()` refuses while any `'s3'` row exists so an operator cannot drop
+the column or restore `NOT NULL` until all blobs have been migrated back to
+the database.
+"""
+
+from __future__ import annotations
+
+import sqlalchemy as sa
+from alembic import op
+
+revision: str = "a4d8e2f19c3b"
+down_revision: str | None = "f2a7c4e9b815"
+branch_labels = None
+depends_on = None
+expand_only: bool = True
+
+
+def upgrade() -> None:
+    op.alter_column(
+        "skill_blobs",
+        "data",
+        existing_type=sa.LargeBinary(),
+        nullable=True,
+    )
+    op.add_column(
+        "skill_blobs",
+        sa.Column(
+            "storage",
+            sa.Text(),
+            nullable=False,
+            server_default="db",
+        ),
+    )
+    op.execute(
+        "ALTER TABLE skill_blobs "
+        "ADD CONSTRAINT ck_skill_blobs_storage_data "
+        "CHECK ((storage = 'db' AND data IS NOT NULL) "
+        "OR (storage = 's3' AND data IS NULL)) "
+        "NOT VALID"
+    )
+    op.execute(
+        "ALTER TABLE skill_blobs VALIDATE CONSTRAINT ck_skill_blobs_storage_data"
+    )
+
+
+def downgrade() -> None:
+    # Migrations run as the table owner and `skill_blobs` does not have
+    # `FORCE ROW LEVEL SECURITY`, so this count sees every workspace's rows.
+    conn = op.get_bind()
+    s3_count = conn.execute(
+        sa.text("SELECT COUNT(*) FROM skill_blobs WHERE storage = 's3'")
+    ).scalar_one()
+    if s3_count > 0:
+        raise RuntimeError(
+            f"Cannot downgrade skill_blobs while {s3_count} S3-backed blob(s) exist; "
+            "run `switch-skill-storage migrate --to database` first."
+        )
+    op.drop_constraint("ck_skill_blobs_storage_data", "skill_blobs", type_="check")
+    op.drop_column("skill_blobs", "storage")
+    op.alter_column(
+        "skill_blobs",
+        "data",
+        existing_type=sa.LargeBinary(),
+        nullable=False,
+    )

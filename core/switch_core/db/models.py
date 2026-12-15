@@ -1724,13 +1724,22 @@ class SkillBlob(Base):
     """Content-addressed raw bytes for skill files, scoped per tenant."""
 
     __tablename__ = "skill_blobs"
-    __table_args__ = (Index("ix_skill_blobs_tenant_id", "tenant_id"),)
+    __table_args__ = (
+        Index("ix_skill_blobs_tenant_id", "tenant_id"),
+        CheckConstraint(
+            "(storage = 'db' AND data IS NOT NULL) OR (storage = 's3' AND data IS NULL)",
+            name="ck_skill_blobs_storage_data",
+        ),
+    )
 
     tenant_id: Mapped[str] = mapped_column(
         Text, ForeignKey("tenants.id"), primary_key=True, default=require_tenant_id
     )
     content_sha256: Mapped[str] = mapped_column(Text, primary_key=True)
-    data: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    storage: Mapped[str] = mapped_column(
+        Text, nullable=False, server_default="db", default="db"
+    )
+    data: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
     size_bytes: Mapped[int] = mapped_column(Integer, nullable=False)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False

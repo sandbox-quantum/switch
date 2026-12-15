@@ -96,6 +96,7 @@ def test_filename_matches_revision_id() -> None:
         pytest.param("e11b7c3d9a2f", "a90e3df4fe3f", id="controller-revoked-by"),
         pytest.param("a90e3df4fe3f", None, id="cloud-machine-backend"),
         pytest.param("eb7e622cf3b0", None, id="hosted-usage-metrics"),
+        pytest.param("a4d8e2f19c3b", "f2a7c4e9b815", id="skill-blobs-storage-column"),
     ],
 )
 def test_the_revision_is_expand_only(
