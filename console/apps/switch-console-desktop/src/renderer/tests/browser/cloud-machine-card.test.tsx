@@ -128,7 +128,7 @@ it.each([
   ['stopping', { ...sleepingMachine(), state: 'stopping' } satisfies CloudMachine],
 ])('shows the machine card for a sleeping machine (%s)', async (_state, machine) => {
   switchServers.cloudMachineLifecycle.mockResolvedValue(machine);
-  const el = await render(<CloudMachineCard machine={machine} serverId="server" />);
+  const el = await render(<CloudMachineCard machine={machine} serverId="server" update={null} />);
 
   expect(el.textContent).toMatch(/Cloud machine/);
   expect(el.textContent).toMatch(/Sleeping · c7i\.2xlarge · 1 agent/);
@@ -146,7 +146,7 @@ it('stops a ready machine once confirmed', async () => {
     sleeping: false,
   } satisfies CloudMachine;
   switchServers.cloudMachineLifecycle.mockResolvedValue(machine);
-  const el = await render(<CloudMachineCard machine={machine} serverId="server" />);
+  const el = await render(<CloudMachineCard machine={machine} serverId="server" update={null} />);
 
   expect(el.textContent).toMatch(/Ready · c7i\.2xlarge · 1 agent/);
   expect(button(el, /start machine/i)).toBeUndefined();
@@ -179,7 +179,7 @@ it('counts a box getting ready every second, and turns to a bit longer at 20 sec
     sleeping: false,
     start: { kind: 'first', since: new Date(now - 12_000).toISOString(), waiting_for_room: false },
   } satisfies CloudMachine;
-  const el = await render(<CloudMachineCard machine={machine} serverId="server" />);
+  const el = await render(<CloudMachineCard machine={machine} serverId="server" update={null} />);
 
   expect(el.textContent).toMatch(/Getting your cloud box ready · 12s · 1 agent/);
   expect(el.querySelector('[role="status"]')?.textContent).toBe('Usually about 15 seconds.');

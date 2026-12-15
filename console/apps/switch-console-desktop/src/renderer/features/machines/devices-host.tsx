@@ -5,7 +5,12 @@ import type {
 } from '@switch-console/chat-ui/contracts/devices';
 import type { MachineRest } from '@switch-console/chat-ui/model/cloud-machine-state';
 import type { Tone } from '@switch-console/chat-ui/primitives/tone-pill';
+import { useQueryClient } from '@tanstack/react-query';
 import { useMemo } from 'react';
+import {
+  CLOUD_MACHINES_KEY,
+  useCloudMachines,
+} from '@renderer/features/cloud-agents/use-cloud-agents';
 import {
   managedAgentLabel,
   managedAgentState,
@@ -13,6 +18,7 @@ import {
 import type { ManagedTone } from '@renderer/features/switch-servers/managed-server-state';
 import { MessageBox } from '@renderer/features/switch-servers/server-page-ui';
 import { AgentAvatar } from '@renderer/lib/components/agent-avatar';
+import { rpc } from '@renderer/lib/ipc';
 import { useNavigate } from '@renderer/lib/layout/navigation-provider';
 import { useShowModal } from '@renderer/lib/modal/modal-provider';
 import type { ManagedAgentView, ManagedMachine } from '@shared/core/managed-agents/managed-agents';
@@ -106,6 +112,8 @@ export function useDevicesHost(
     [serverId]
   );
   const view = (agent: DeviceAgent) => managed?.find((each) => each.agentId === agent.agentId);
+  const cloud = useCloudMachines(serverId);
+  const queryClient = useQueryClient();
   return {
     words: CONSOLE_DEVICE_WORDS,
     useDeviceActions: function useServerDeviceActions(machine, placed) {
@@ -131,5 +139,17 @@ export function useDevicesHost(
       }),
     AgentAvatar: avatar,
     Notice: DeviceNoticeBox,
+    cloudUpdate: (machine) => {
+      if (!machine.cloud) return null;
+      const hosted = cloud.data?.find((candidate) => candidate.controller_id === machine.id);
+      if (!hosted?.version) return null;
+      return {
+        version: hosted.version,
+        sleeping: hosted.sleeping,
+        start: (request) =>
+          rpc.switchServers.updateCloudMachine(serverId, hosted.machine_id, request),
+        onChanged: () => void queryClient.invalidateQueries({ queryKey: [CLOUD_MACHINES_KEY] }),
+      };
+    },
   };
 }

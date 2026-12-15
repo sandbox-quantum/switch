@@ -30,6 +30,12 @@ import type {
 } from '@switch-console/chat-ui/contracts/room-settings';
 import type { SignInOperation } from '@switch-console/chat-ui/model/browser-sign-in';
 import {
+  type CloudUpdateOutcome,
+  type CloudUpdateRequest,
+  refusalCode,
+  updateRefusal,
+} from '@switch-console/chat-ui/model/cloud-update';
+import {
   type BridgeConfigSchema,
   bridgeConfigFields,
 } from '@switch-console/chat-ui/model/connect-messaging-app';
@@ -61,7 +67,11 @@ import {
 } from '@main/core/switch-servers/controller-provider-report';
 import { rememberBridgePlatforms } from '@main/core/telemetry/bridge-platform';
 import { assertedTenant } from '@main/core/workspaces/asserted-tenant';
-import { type CloudMachine, cloudMachineSchema } from '@shared/core/cloud-agents/cloud-agents';
+import {
+  type CloudMachine,
+  cloudMachineSchema,
+  cloudVersionSchema,
+} from '@shared/core/cloud-agents/cloud-agents';
 import type { RemoteFeatureFlag } from '@shared/core/feature-flags/feature-flags';
 import type { RemoteDevices } from '@shared/core/managed-agents/machine-enrollment';
 import type {
@@ -5179,6 +5189,60 @@ async function postMachineLifecycle(
       })
     ).json()
   ).machine;
+}
+
+/** The refusals an update route answers with: not the owner, nothing to install, already
+ * under way, and too many today or across Switch Cloud at once. */
+const UPDATE_REFUSAL_STATUSES = new Set([403, 409, 429]);
+
+/**
+ * Ask for a cloud device to be updated now, or once its agents finish. A
+ * refusal comes back as one, by name, for the person to be told in a
+ * sentence; anything else (the server unreachable, a reply out of shape)
+ * is thrown.
+ */
+export async function updateCloudMachine(
+  server: SwitchServer,
+  machineId: string,
+  request: CloudUpdateRequest
+): Promise<CloudUpdateOutcome> {
+  let response: Response;
+  try {
+    response = await gatewayFetch(
+      server,
+      `/hosted-machines/${encodeURIComponent(machineId)}/update`,
+      {
+        authenticated: true,
+        method: 'POST',
+        body: request,
+      }
+    );
+  } catch (error) {
+    if (
+      error instanceof GatewayError &&
+      error.kind === 'http' &&
+      error.status !== undefined &&
+      UPDATE_REFUSAL_STATUSES.has(error.status)
+    )
+      return {
+        kind: 'refused',
+        refusal: updateRefusal(error.status, error.code ?? refusalCode(parsedBody(error.body))),
+      };
+    throw error;
+  }
+  const answer = z
+    .object({ version: cloudVersionSchema, downgraded: z.boolean() })
+    .parse(await response.json());
+  return { kind: 'started', version: answer.version, downgraded: answer.downgraded };
+}
+
+function parsedBody(body: string | undefined): unknown {
+  if (!body) return null;
+  try {
+    return JSON.parse(body);
+  } catch {
+    return null;
+  }
 }
 
 /**

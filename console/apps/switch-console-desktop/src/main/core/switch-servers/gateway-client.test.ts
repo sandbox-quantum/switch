@@ -50,6 +50,7 @@ vi.mock('./console-identity', () => ({
 const {
   cloudMachineLifecycle,
   listCloudMachines,
+  updateCloudMachine,
   getConnectionCatalog,
   fetchConnectionAgents,
   fetchServiceGrants,
@@ -5539,5 +5540,67 @@ describe('fetchTenants', () => {
     const tenants = await fetchTenants(SERVER);
 
     expect(tenants.map((t) => t.role)).toEqual(['admin', 'member']);
+  });
+});
+
+describe('updateCloudMachine', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.stubGlobal('fetch', fetchMock);
+    getSessionCookie.mockResolvedValue(makeJwt(2 * 60 * 60));
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  const version = {
+    current: '0.3.0',
+    target: '0.4.0',
+    update_available: true,
+    can_update: true,
+    busy_agents: 0,
+    update: {
+      mode: 'now',
+      state: 'waiting',
+      started_at: '2026-12-15T10:00:00Z',
+      wait_until: null,
+      error: null,
+    },
+  };
+
+  it('posts the choice and answers the version as it now stands', async () => {
+    fetchMock.mockResolvedValueOnce(jsonResponse({ version, downgraded: true }));
+
+    await expect(
+      updateCloudMachine(SERVER, 'm 1', { mode: 'now', seen_busy: true })
+    ).resolves.toEqual({ kind: 'started', version, downgraded: true });
+    const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toBe('https://switch.example.com/gateway/hosted-machines/m%201/update');
+    expect(init.method).toBe('POST');
+    expect(bodyOf(fetchMock.mock.calls[0])).toEqual({ mode: 'now', seen_busy: true });
+  });
+
+  it.each([
+    [403, '{"detail":"Not yours.","code":"not_owner"}', 'not_owner'],
+    [409, '{"detail":"Nothing to install.","code":"not_available"}', 'not_available'],
+    [409, '{"detail":"Already updating.","code":"in_progress"}', 'in_progress'],
+    [429, '{"detail":"Five today.","code":"limit"}', 'limit'],
+    [429, '{"detail":"Twenty at once.","code":"busy"}', 'busy'],
+    [409, '{"detail":"Something new."}', 'unknown'],
+  ])('names a %i refusal rather than throwing it (%s)', async (status, body, refusal) => {
+    fetchMock.mockResolvedValueOnce(errorResponse(status, body));
+
+    await expect(
+      updateCloudMachine(SERVER, 'm-1', { mode: 'when_idle', seen_busy: false })
+    ).resolves.toEqual({ kind: 'refused', refusal });
+  });
+
+  it('throws any other failure', async () => {
+    fetchMock.mockResolvedValueOnce(errorResponse(500, '{"detail":"boom"}'));
+
+    await expect(
+      updateCloudMachine(SERVER, 'm-1', { mode: 'now', seen_busy: false })
+    ).rejects.toMatchObject({ status: 500 });
   });
 });

@@ -1,3 +1,4 @@
+import type { CloudVersion } from '@switch-console/chat-ui/model/cloud-update';
 /**
  * Settings → Devices and a device's page, as Console draws them from the
  * shared devices list and device page: one card per device opening its page,
@@ -10,6 +11,7 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { page } from 'vitest/browser';
+import type { CloudMachine } from '@shared/core/cloud-agents/cloud-agents';
 import type { MachineDetail, ManagedAgentView } from '@shared/core/managed-agents/managed-agents';
 
 const navigate = vi.hoisted(() => vi.fn());
@@ -17,7 +19,9 @@ const showModal = vi.hoisted(() => vi.fn());
 const fixtures = vi.hoisted(() => ({
   machines: [] as unknown[],
   agents: [] as unknown[],
+  clouds: [] as unknown[],
 }));
+const updateCloudMachine = vi.hoisted(() => vi.fn());
 
 vi.hoisted(() => {
   window.electronAPI ??= {
@@ -32,6 +36,7 @@ vi.mock('@renderer/lib/ipc', () => ({
   rpc: {
     featureFlags: { get: async () => ({ success: true, data: { flags: {} } }) },
     userChanges: { watch: async () => false, unwatch: async () => {} },
+    switchServers: { updateCloudMachine },
   },
 }));
 vi.mock('@renderer/features/machines/use-machines', () => ({
@@ -43,7 +48,7 @@ vi.mock('@renderer/features/managed-agents/use-managed-agents', () => ({
 }));
 vi.mock('@renderer/features/cloud-agents/use-cloud-agents', () => ({
   CLOUD_MACHINES_KEY: 'cloud-machines',
-  useCloudMachines: () => ({ data: [], error: null }),
+  useCloudMachines: () => ({ data: fixtures.clouds, error: null }),
 }));
 vi.mock('@renderer/lib/hooks/useFeatureFlags', () => ({
   useFeatureFlags: () => ({ hosted_agents: true }),
@@ -216,6 +221,8 @@ beforeEach(async () => {
     agent('reviewer', 'reviewer', 'standalone'),
     agent('writer', 'writer', 'standalone'),
   ];
+  fixtures.clouds = [];
+  updateCloudMachine.mockReset();
 });
 
 afterEach(async () => {
@@ -309,5 +316,147 @@ it("draws a device's page: notices, details, its agents and what can be done to 
   await act(async () => button(el, 'Move…')!.click());
   expect(showModal).toHaveBeenCalledWith('moveAgentModal', {
     agent: expect.objectContaining({ agentId: 'reviewer' }),
+  });
+});
+
+function cloudVersion(patch: Partial<CloudVersion> = {}): CloudVersion {
+  return {
+    current: '0.3.0',
+    target: '0.4.0',
+    update_available: true,
+    can_update: true,
+    busy_agents: 0,
+    update: null,
+    ...patch,
+  };
+}
+
+function updating(state: NonNullable<CloudVersion['update']>['state']): CloudVersion {
+  return cloudVersion({
+    update: {
+      mode: 'when_idle',
+      state,
+      started_at: '2026-12-15T10:00:00Z',
+      wait_until: null,
+      error: null,
+    },
+  });
+}
+
+function cloudMachine(version: CloudVersion | undefined, sleeping: boolean): CloudMachine {
+  return {
+    machine_id: 'm1',
+    state: sleeping ? 'stopped' : 'ready',
+    desired_state: sleeping ? 'stopped' : 'running',
+    stop_reason: sleeping ? 'idle' : null,
+    stopped_by_admin: false,
+    sleeping,
+    revision: 3,
+    instance_type: null,
+    error: null,
+    error_code: null,
+    retain_until: null,
+    heartbeat_at: '2026-12-15T10:00:00Z',
+    disk: null,
+    memory: null,
+    agents: [],
+    controller_id: 'cloud',
+    ...(version ? { version } : {}),
+  };
+}
+
+/** Settings → Devices with the cloud device in one state, its card returned. */
+async function cloudCard(
+  version: CloudVersion | undefined,
+  { sleeping = false }: { sleeping?: boolean } = {}
+): Promise<HTMLElement> {
+  fixtures.machines = [
+    machine({
+      id: 'cloud',
+      name: 'Switch Cloud',
+      kind: 'ec2',
+      cloud: true,
+      state: sleeping ? 'offline' : 'online',
+      release: { wanted: '1.9.8', running: '1.9.7', current: false },
+    }),
+  ];
+  fixtures.clouds = [cloudMachine(version, sleeping)];
+  const el = await render(<DevicesSettingsPage />);
+  return [...el.querySelectorAll<HTMLElement>('div[role="button"]')].find((card) =>
+    card.textContent?.includes('Switch Cloud')
+  )!;
+}
+
+it.each([
+  [
+    'up-to-date',
+    cloudVersion({ current: '0.4.0', update_available: false }),
+    false,
+    'Version 0.4.0 · Up to date',
+  ],
+  ['update-available', cloudVersion(), false, 'It updates on its own within 2 days.'],
+  ['waiting', updating('waiting'), false, 'Waiting for agents to finish…'],
+  ['still-busy', updating('still_busy'), false, 'Agents are still busy'],
+  ['updating', updating('restarting'), false, 'Updating to 0.4.0…'],
+  [
+    'done',
+    { ...updating('done'), current: '0.4.0', update_available: false },
+    false,
+    'Up to date · 0.4.0',
+  ],
+  ['failed', updating('failed'), false, "The update didn't finish."],
+  ['asleep', cloudVersion(), true, 'Asleep. Update it now and it wakes on 0.4.0 next time.'],
+  ['asleep-queued', updating('waiting'), true, 'Ready: it wakes on 0.4.0 next time.'],
+] as const)('shows the cloud device %s on its card', async (name, version, sleeping, text) => {
+  const card = await cloudCard(version, { sleeping });
+  expect(card.textContent).toContain(text);
+  // The card's version says it: no controller Behind beside it.
+  expect(card.textContent).not.toContain('Behind');
+  await shot(card, `cloud-update-${name}`);
+});
+
+it('shows the cloud device as before where its server says nothing of versions', async () => {
+  const card = await cloudCard(undefined);
+  expect(card.textContent).toContain('Behind');
+  expect(card.querySelector('[data-testid="cloud-update"]')).toBeNull();
+});
+
+it('asks before updating the cloud device, and does not open its page', async () => {
+  updateCloudMachine.mockResolvedValue({
+    kind: 'started',
+    version: updating('restarting'),
+    downgraded: false,
+  });
+  const card = await cloudCard(cloudVersion());
+  await act(async () => button(card, 'Update')!.click());
+  expect(navigate).not.toHaveBeenCalled();
+  const dialog = document.querySelector<HTMLElement>('[data-slot="dialog-content"]')!;
+  expect(dialog.textContent).toContain('Update your cloud device?');
+  await shot(dialog, 'cloud-update-confirm-idle');
+
+  await act(async () => button(dialog, 'Update now')!.click());
+  expect(updateCloudMachine).toHaveBeenCalledWith('server', 'm1', {
+    mode: 'now',
+    seen_busy: false,
+  });
+  expect(navigate).not.toHaveBeenCalled();
+});
+
+it('with agents busy, offers to wait for them or stop them', async () => {
+  updateCloudMachine.mockResolvedValue({
+    kind: 'started',
+    version: updating('waiting'),
+    downgraded: false,
+  });
+  const card = await cloudCard(cloudVersion({ busy_agents: 2 }));
+  await act(async () => button(card, 'Update')!.click());
+  const dialog = document.querySelector<HTMLElement>('[data-slot="dialog-content"]')!;
+  expect(dialog.textContent).toContain('2 agents are working right now.');
+  await shot(dialog, 'cloud-update-confirm-busy');
+
+  await act(async () => button(dialog, 'Update when agents finish')!.click());
+  expect(updateCloudMachine).toHaveBeenCalledWith('server', 'm1', {
+    mode: 'when_idle',
+    seen_busy: true,
   });
 });

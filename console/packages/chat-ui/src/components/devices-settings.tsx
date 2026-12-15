@@ -21,6 +21,7 @@ import {
 import { PageHeader } from '../primitives/page-header';
 import { ToggleGroup, ToggleGroupItem } from '../primitives/toggle-group';
 import { TONE_DOT } from '../primitives/tone-pill';
+import { CloudUpdateSection } from './cloud-update';
 import { MachineIcon } from './machine-marks';
 
 export type DeviceFilter = 'all' | MachineCategory;
@@ -169,7 +170,9 @@ function DeviceCard({
 }) {
   const { machineConnection, controllerRelease } = deviceState(host.words);
   const connection = machineConnection(machine);
-  const badge = machine.state === 'revoked' ? null : controllerRelease(machine).badge;
+  const cloudUpdate = machine.state === 'revoked' ? null : host.cloudUpdate(machine);
+  const badge =
+    machine.state === 'revoked' || cloudUpdate ? null : controllerRelease(machine).badge;
   const actions = host.useDeviceActions(machine, agentCount);
   const owner = host.ownerOf?.(machine) ?? null;
   const open = () => host.openDevice(machine);
@@ -254,6 +257,7 @@ function DeviceCard({
                 : `${agentCount.count} ${agentCount.count === 1 ? 'agent' : 'agents'}`}
         </div>
       </div>
+      {cloudUpdate && <CloudUpdateSection {...cloudUpdate} layout="card" />}
       {actions.error && (
         <p role="alert" className="text-xs text-destructive">
           {actions.error}

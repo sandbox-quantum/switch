@@ -7,6 +7,31 @@ const machineCapacitySchema = z
   })
   .nullable();
 
+/** A cloud device's version, and the update the owner asked for, as far as it has gone. */
+export const cloudVersionSchema = z.object({
+  current: z.string().nullable(),
+  target: z.string().nullable(),
+  update_available: z.boolean(),
+  can_update: z.boolean(),
+  busy_agents: z.number().int().nonnegative(),
+  update: z
+    .object({
+      mode: z.enum(['when_idle', 'now']),
+      state: z.enum(['waiting', 'still_busy', 'restarting', 'starting', 'done', 'failed']),
+      started_at: z.string(),
+      wait_until: z.string().nullable(),
+      error: z.string().nullable(),
+    })
+    .nullable(),
+});
+
+/** What the update route takes, checked before it leaves for the server. */
+export const cloudUpdateRequestSchema = z.object({
+  mode: z.enum(['when_idle', 'now']),
+  seen_busy: z.boolean(),
+  keep_waiting: z.boolean().optional(),
+});
+
 /**
  * The owner's cloud machine. It runs the agent controller, and its agents are
  * managed agents placed on `controller_id` (null until it has enrolled).
@@ -58,5 +83,10 @@ export const cloudMachineSchema = z.object({
     })
     .nullable()
     .optional(),
+  /**
+   * Its version and any update the owner asked for; absent from servers from
+   * before a cloud device could be updated on request.
+   */
+  version: cloudVersionSchema.optional(),
 });
 export type CloudMachine = z.infer<typeof cloudMachineSchema>;

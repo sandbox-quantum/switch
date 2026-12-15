@@ -1,3 +1,5 @@
+import { CloudUpdateSection } from '@switch-console/chat-ui/components/cloud-update';
+import type { DeviceCloudUpdate } from '@switch-console/chat-ui/contracts/devices';
 import { Button } from '@switch-console/chat-ui/primitives/button';
 import { Progress } from '@switch-console/chat-ui/primitives/progress';
 import { useQueryClient } from '@tanstack/react-query';
@@ -20,13 +22,16 @@ function gigabytes(bytes: number): string {
   return `${(bytes / 1024 ** 3).toFixed(1)} GB`;
 }
 
-/** The owner's cloud machine: its state, disk, and stop, start and retry. */
+/** The owner's cloud machine: its state, disk, stop, start and retry, and its version and updating it. */
 export function CloudMachineCard({
   machine,
   serverId,
+  update,
 }: {
   machine: CloudMachine;
   serverId: string;
+  /** Its version and updating it; null where its server says nothing of its version. */
+  update: DeviceCloudUpdate | null;
 }) {
   const now = Date.now();
   const shown = machinePresentation(machine, now);
@@ -178,6 +183,11 @@ export function CloudMachineCard({
           <Button variant="ghost" size="sm" onClick={() => setConfirmStop(false)}>
             Cancel
           </Button>
+        </div>
+      )}
+      {update && (
+        <div className="mt-3">
+          <CloudUpdateSection {...update} layout="card" />
         </div>
       )}
     </div>
