@@ -502,6 +502,59 @@ async def test_a_reply_where_general_chat_is_forbidden_gets_a_topic(
     assert zulip.posted()[-1]["topic"] == "Answer here"
 
 
+def _only_existing_topics(zulip: FakeZulip, stream_id: int) -> None:
+    """Refuse the bot a topic with no messages yet in `stream_id`, as Zulip
+    does where neither it nor its owner may start topics there."""
+
+    async def refuse_new(request: httpx.Request) -> httpx.Response:
+        sent = form(request)
+        if sent.get("to") == str(stream_id) and not any(
+            m.get("stream_id") == stream_id and m["subject"] == sent.get("topic")
+            for m in zulip.messages.values()
+        ):
+            return error(
+                "BAD_REQUEST",
+                "You do not have permission to create new topics in this channel.",
+            )
+        return await zulip._route(request)
+
+    zulip.on("POST", "/api/v1/messages", refuse_new)
+
+
+async def test_where_the_bot_may_start_no_topic_a_new_post_goes_to_general_chat(
+    zulip: FakeZulip, caplog: pytest.LogCaptureFixture
+) -> None:
+    ops = zulip.add_stream("ops")
+    zulip.post(PERSON, ops, "", "morning")
+    _only_existing_topics(zulip, ops)
+    adapter, _ = await _quiet(zulip)
+    try:
+        ref = await adapter.send_message(str(ops), "deployer", "Deploy done")
+        await adapter.send_message(str(ops), "deployer", "and verified", ref)
+    finally:
+        await adapter.stop()
+    assert ref is not None and zulip.messages[int(ref)]["subject"] == ""
+    assert zulip.posted()[-1]["topic"] == ""
+    assert "lets the bot start no topics" in caplog.text
+
+
+async def test_where_no_place_takes_a_new_post_the_refusal_names_the_setting(
+    zulip: FakeZulip,
+) -> None:
+    ops = zulip.add_stream("ops")
+    _only_existing_topics(zulip, ops)
+    adapter, _ = await _quiet(zulip)
+    try:
+        with pytest.raises(PlatformRefused) as raised:
+            await adapter.send_message(str(ops), "deployer", "Deploy done")
+    finally:
+        await adapter.stop()
+    assert raised.value.channel_reachable
+    assert "Who can start new topics" in raised.value.reason
+    assert ZulipAdapter.classify_refusal(raised.value) == "permanent"
+    assert not ZulipAdapter.refused_as_gone(raised.value)
+
+
 async def test_a_topics_root_is_read_once(zulip: FakeZulip) -> None:
     ops = zulip.add_stream("ops")
     root = zulip.post(PERSON, ops, "deploys", "first")

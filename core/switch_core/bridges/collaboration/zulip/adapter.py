@@ -107,6 +107,7 @@ from switch_core.bridges.collaboration.zulip.client import (
     channel_gone,
     dead_bot,
     dead_bot_attention,
+    new_topic_refused,
     queue_lost,
     throttled,
     transient,
@@ -2188,7 +2189,10 @@ class ZulipAdapter(PlatformAdapter):
         first: str | None = None
         for index, part in enumerate(parts):
             try:
-                sent = await self._post_to(channel_id, topic, part)
+                if first is None:
+                    topic, sent = await self._post_opening(channel_id, topic, part)
+                else:
+                    sent = await self._post_to(channel_id, topic, part)
             except (ZulipError, httpx.HTTPError) as exc:
                 if first is None:
                     raise
@@ -2215,6 +2219,43 @@ class ZulipAdapter(PlatformAdapter):
         return [
             part for part in split_markdown(body, self._message_limit) if part.strip()
         ]
+
+    async def _post_opening(
+        self, channel_id: str, topic: str, content: str
+    ) -> tuple[str, dict[str, Any]]:
+        """Post a message's first part in `topic`, and where it went with
+        Zulip's answer. In a channel that lets only some people start topics,
+        none of them the bot or its owner, a new topic goes to general chat
+        instead, where the channel has one and it already has messages; where
+        it has none that takes the post, the refusal says what to change."""
+        try:
+            return topic, await self._post_to(channel_id, topic, content)
+        except ZulipError as exc:
+            if not (topic and new_topic_refused(exc)):
+                raise
+            refused = exc
+        if self._general_chat(await self._stream(int(channel_id))) != "forbidden":
+            logger.warning(
+                "Zulip channel %s lets the bot start no topics, so a post that "
+                "would have started one goes to general chat",
+                channel_id,
+            )
+            try:
+                return "", await self._post_to(channel_id, "", content)
+            except ZulipError as exc:
+                if not new_topic_refused(exc):
+                    raise
+                refused = exc
+        raise PlatformRefused(
+            f"Zulip refused a new topic in {channel_id}: {refused}",
+            reason=(
+                "the channel lets only some people start topics, and neither the "
+                "Switch bot nor its owner is one of them. A Zulip admin can add "
+                "either under the channel's Who can start new topics setting. "
+                "Replies in an existing topic still get through."
+            ),
+            channel_reachable=True,
+        ) from refused
 
     def _after_post(
         self, channel_id: str, topic: str, message_id: int, thread_root_id: str | None
