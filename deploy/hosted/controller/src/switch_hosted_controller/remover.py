@@ -72,7 +72,11 @@ def remove_once(core: RemoverCore, kube: RemoverKube) -> dict[str, int]:
         except (
             Exception
         ) as exc:  # Core's audit of the list is its own; deleting goes on under its own check
-            logger.warning("Removals not reported to Core this pass (%s).", type(exc).__name__)
+            # Pages: while Core doesn't hear the list, nothing alerts on an entry it never asked for.
+            logger.error(
+                "Remover ALERT: box-removals not reported to Core this pass (%s); Core can't check the list until it is.",
+                type(exc).__name__,
+            )
     for namespace, raw_machine in sorted(removals.items()):
         machine = _machine(raw_machine)
         if not BOX_NAMESPACE_RE.fullmatch(namespace) or machine is None:
