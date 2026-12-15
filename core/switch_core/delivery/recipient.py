@@ -857,8 +857,10 @@ class AgentRecipient:
         refuses, or an agent over its budget, gets no refusal, and an agent
         with no session gets no "unavailable" notice: the sender did not ask
         this agent for anything, so telling them so would be noise in someone
-        else's conversation. Every outcome is logged, which is how each route
-        can be followed in the server's log.
+        else's conversation. The one thing said is that the agent's cloud
+        machine was asleep and is starting, since an answer is on its way and
+        is seconds off. Every outcome is logged, which is how each route can
+        be followed in the server's log.
         """
         meta = self._meta
         asked = current_attribution()
@@ -943,7 +945,8 @@ class AgentRecipient:
 
         As quiet as a follow-up, for the same reason: the sender asked no one
         in particular. A refusal is logged rather than posted, and an agent
-        with no session gets no "unavailable" notice.
+        with no session gets no "unavailable" notice, beyond the line saying
+        its cloud machine is starting.
         """
         meta = self._meta
         # Decided after the message committed, away from its writer: a routed
@@ -990,13 +993,23 @@ class AgentRecipient:
     ) -> None:
         """What a follow-up leaves to do once it has committed: wake the
         agent's cloud machine if it is asleep, so a session can start, and
-        report that the agent was asked something. Nothing is posted."""
+        report that the agent was asked something. A machine that is starting
+        is said to be, as for a mention; nothing else is posted."""
         meta = self._meta
         async with self.session_factory() as session:
             agent = await self._fresh_agent(session)
             agent_live = await self._is_available(session, agent, meta.room_id)
         if not agent_live:
-            await self._wake_for_follow_up()
+            waking = await self._wake_for_follow_up(meta)
+            if waking is not None and await self._still_here(event):
+                await self._post_auto_reply(
+                    self._room.room_id,
+                    event,
+                    waking,
+                    None
+                    if platform_replies_in_channel(event.content)
+                    else event.thread_root_id or event.event_id,
+                )
         self._report_addressed(
             meta,
             event,
@@ -1006,18 +1019,32 @@ class AgentRecipient:
         )
         await _note_addressed(self, event)
 
-    async def _wake_for_follow_up(self) -> None:
+    async def _wake_for_follow_up(self, meta: RoomMeta) -> str | None:
         """Start the cloud machine of an agent run by a controller that is
-        asleep, as a mention would, without the notice a mention posts."""
+        asleep, as a mention would, and return the line saying it is starting
+        (`_waking_notice_once`). None for a machine that is not starting: a
+        mention is told why, a message that named nobody is not."""
         controllers = self._connections.controllers
         binding = controllers.binding(self.agent.id)
         if binding is None or not binding.running or controllers.is_live(self.agent.id):
-            return
+            return None
         if controllers.is_revoked(binding.controller_id):
             # Only a lifted pause or turn-off wakes it (`_controller_unavailable_reply`).
-            await self._wake_lifted_box(binding.controller_id)
-            return
-        await self._wake_cloud_machine(binding.controller_id)
+            machine = await self._wake_lifted_box(binding.controller_id)
+            if machine is not None and not machine.starting:
+                return None
+        else:
+            machine = await self._wake_cloud_machine(binding.controller_id)
+        if (
+            machine is None
+            or machine.state == "error"
+            or machine.owner_stopped
+            or machine.admin_stopped
+        ):
+            return None
+        return _waking_notice_once(
+            self._cloud_waking_notices, meta, machine, binding.controller_name
+        )
 
     async def _after_message(
         self,
