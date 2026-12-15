@@ -248,11 +248,19 @@ start_server() {
   # The browser lanes serve the UI with `vite preview` on :4173, but the env
   # file's FRONTEND_BASE_URL names the dev server (:5173), so the preview's
   # origin is added for the origin check on cookie requests and sign-in.
-  ANTITHESIS_SDK_LOCAL_OUTPUT="$OUT/assertions.jsonl" \
-  GATEWAY_EXTRA_ORIGINS='["http://127.0.0.1:4173"]' \
-  SERVER_PORT="$port" COLLABORATION_CALLBACK_PORT="$callback_port" \
-  GATEWAY_COOKIE_SECURE=false LOG_FORMAT=json uv run --project core python -m switch_core.main \
-    >"$log" 2>&1 &
+  if [ -n "${SWITCH_SERVER_CMD:-}" ]; then
+    ANTITHESIS_SDK_LOCAL_OUTPUT="$OUT/assertions.jsonl" \
+    GATEWAY_EXTRA_ORIGINS='["http://127.0.0.1:4173"]' \
+    SERVER_PORT="$port" COLLABORATION_CALLBACK_PORT="$callback_port" \
+    GATEWAY_COOKIE_SECURE=false LOG_FORMAT=json \
+      sh -c "exec $SWITCH_SERVER_CMD" >"$log" 2>&1 &
+  else
+    ANTITHESIS_SDK_LOCAL_OUTPUT="$OUT/assertions.jsonl" \
+    GATEWAY_EXTRA_ORIGINS='["http://127.0.0.1:4173"]' \
+    SERVER_PORT="$port" COLLABORATION_CALLBACK_PORT="$callback_port" \
+    GATEWAY_COOKIE_SECURE=false LOG_FORMAT=json uv run --project core python -m switch_core.main \
+      >"$log" 2>&1 &
+  fi
   SERVER_PIDS+=($!)
   SERVER_LOGS+=("$log")
   for _ in $(seq 120); do curl -sf "localhost:$port/health" >/dev/null && break; sleep 1; done

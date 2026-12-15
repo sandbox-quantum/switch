@@ -32,11 +32,33 @@ PYTHON="$REPO/core/.venv/bin/python"
 port=$((8000 + n))
 log="$SWITCH_E2E_REPLICA_LOGS/switch-core-$n.log"
 pidfile="$SWITCH_E2E_REPLICAS_DIR/$n.pid"
+matchfile="$SWITCH_E2E_REPLICAS_DIR/$n.match"
+
+# Server-under-test parameterization:
+#   SWITCH_SERVER_CMD    command for replica 1 (and replica 2 unless overridden)
+#   SWITCH_SERVER_CMD_B  optional command for replica 2 (mixed-replica runs)
+server_cmd=""
+if [ "$n" = 2 ] && [ -n "${SWITCH_SERVER_CMD_B:-}" ]; then
+  server_cmd="$SWITCH_SERVER_CMD_B"
+elif [ -n "${SWITCH_SERVER_CMD:-}" ]; then
+  server_cmd="$SWITCH_SERVER_CMD"
+fi
+
+if [ -n "$server_cmd" ]; then
+  first_word="${server_cmd%% *}"
+  match_pattern="${SWITCH_SERVER_MATCH:-$(basename "$first_word")}"
+else
+  match_pattern="switch_core.main"
+fi
 
 # Whether pid $1 is a replica, not just a live process: after a SIGKILL the
 # system may give the dead replica's pid to something else.
 is_replica() {
-  ps -p "$1" -o command= 2>/dev/null | grep -q 'switch_core\.main'
+  local pat="$match_pattern"
+  if [ -f "$matchfile" ]; then
+    pat="$(cat "$matchfile")"
+  fi
+  ps -p "$1" -o command= 2>/dev/null | grep -Fq "$pat"
 }
 
 if [ -f "$pidfile" ] && is_replica "$(cat "$pidfile")"; then
@@ -45,11 +67,20 @@ if [ -f "$pidfile" ] && is_replica "$(cat "$pidfile")"; then
 fi
 
 cd "$REPO"
-ANTITHESIS_SDK_LOCAL_OUTPUT="$SWITCH_E2E_REPLICA_LOGS/assertions.jsonl" \
-POD_NAME="replica-$n" \
-SERVER_PORT="$port" COLLABORATION_CALLBACK_PORT=$((8090 + n)) \
-GATEWAY_COOKIE_SECURE=false LOG_FORMAT=json \
-  nohup "$PYTHON" -m switch_core.main >>"$log" 2>&1 </dev/null &
+printf '%s\n' "$match_pattern" >"$matchfile"
+if [ -n "$server_cmd" ]; then
+  ANTITHESIS_SDK_LOCAL_OUTPUT="$SWITCH_E2E_REPLICA_LOGS/assertions.jsonl" \
+  POD_NAME="replica-$n" \
+  SERVER_PORT="$port" COLLABORATION_CALLBACK_PORT=$((8090 + n)) \
+  GATEWAY_COOKIE_SECURE=false LOG_FORMAT=json \
+    nohup sh -c "exec $server_cmd" >>"$log" 2>&1 </dev/null &
+else
+  ANTITHESIS_SDK_LOCAL_OUTPUT="$SWITCH_E2E_REPLICA_LOGS/assertions.jsonl" \
+  POD_NAME="replica-$n" \
+  SERVER_PORT="$port" COLLABORATION_CALLBACK_PORT=$((8090 + n)) \
+  GATEWAY_COOKIE_SECURE=false LOG_FORMAT=json \
+    nohup "$PYTHON" -m switch_core.main >>"$log" 2>&1 </dev/null &
+fi
 echo $! >"$pidfile"
 
 for _ in $(seq 120); do
