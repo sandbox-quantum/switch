@@ -82,6 +82,17 @@ version of their own to them without also giving them a release of their own.
   down and wait a minute, so one person can't spend the bot's platform
   budget for every room. A command that stops an agent in a person's own chat with
   their switch-buddy is never held back.
+- **One Slack app can serve a whole Enterprise org.** A Switch app made
+  org-ready in Slack and installed across the org works in every workspace it
+  is added to: Switch names the workspace on the Slack calls that need one,
+  lists people across all of them, and makes new channels and agent user
+  groups in the connection's new **Home workspace**. An app in one workspace
+  needs no change.
+- **Adding a Switch app to a channel another Switch app in the same Slack org
+  serves moves the room over.** Its agents, history, threads and people come
+  with it, people keep their linked accounts, and a room named after the old
+  app's channel takes the new app's name. This is how channels move off an
+  app before it is deleted.
 - **Switch can create Google Chat spaces and add people, signed in as a
   person.** A Chat app can do neither with its own credentials. A connection
   that holds a person's sign-in (the optional OAuth step, with three more
@@ -377,6 +388,19 @@ version of their own to them without also giving them a release of their own.
   and a throttle or outage delays a reply rather than dropping it.
 
 #### Fixed
+- **Two people or agents joining a room at the same moment no longer fail.**
+  One of the two writes could fail instead of finding the member already
+  there. At a messaging app's first start, that lost a message relayed while
+  its sender was joining the room.
+- **A Slack slash command that fails is answered.** A room command that
+  failed partway left the person with no reply at all, as Slack never sends a
+  slash command again. They are now told Switch couldn't process it, as a
+  failed `/link-account` already was.
+- **A Slack slash command that reaches the wrong Switch app says what to do.**
+  Slack gives a slash command to the Switch app installed most recently,
+  whichever app is in the channel. Where that app isn't in the channel, its
+  reply now says so and suggests typing the `!` command instead, which every
+  app in the channel receives.
 - **The dashboard's Agents page shows your agents online once your Switch
   Cloud device is awake.** The page read the agent list once, while the
   device slept, so its agents went from "Waking up" to "Offline" and stayed
