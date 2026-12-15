@@ -188,6 +188,12 @@ const AgentList = observer(function AgentList({
   const { chats } = useChatHost();
   const navigate = useNavigate();
   const listed = listedAgents(agents, chats, useAuth().user?.id ?? null);
+  const primaryAgents = listed.filter((a) => !a.workflow_owner?.is_sandbox);
+  const sandboxAgents = listed.filter((a) => a.workflow_owner?.is_sandbox === true);
+  const selectedIsSandbox = sandboxAgents.some((a) => a.id === selected);
+  const [showSandbox, setShowSandbox] = useState(false);
+  const showingSandbox = showSandbox || selectedIsSandbox;
+  const visibleAgents = showingSandbox ? listed : primaryAgents;
   const restOf = useCloudRests();
   const unread = (agentId: string) =>
     chats.chatsOfAgent(agentId).reduce((sum, chat) => sum + chats.unread(chat.roomId), 0);
@@ -200,10 +206,10 @@ const AgentList = observer(function AgentList({
           onOpen={() => navigate(PENDING_BUDDY_PATH)}
         />
       )}
-      {listed.length === 0 && pendingBuddy === null && (
+      {visibleAgents.length === 0 && pendingBuddy === null && (
         <p className="px-[9px] py-2 text-xs text-foreground-muted">No agents yet.</p>
       )}
-      {listed.map((agent) => {
+      {visibleAgents.map((agent) => {
         const count = unread(agent.id);
         const rest = agentRest(agent, restOf);
         const resting = rest === null ? null : agentRestState(rest, "device");
@@ -223,13 +229,17 @@ const AgentList = observer(function AgentList({
             : agent.status === "offline"
               ? "Offline"
               : "Not tracked";
+        const wfOwner = agent.workflow_owner;
+        const wfSubtitle = wfOwner
+          ? `${wfOwner.is_sandbox ? "Sandbox" : "Live"} · ${wfOwner.workflow_title || "Workflow"}`
+          : null;
         return (
           <SidebarMenuRow
             key={agent.id}
             isActive={agent.id === selected}
-            title={agentLabel(agent)}
+            title={wfSubtitle ? `${agentLabel(agent)} (${wfSubtitle})` : agentLabel(agent)}
             onClick={() => navigate(agentPath(agent.id))}
-            className="h-[34px] py-0 text-[13.5px]"
+            className={wfSubtitle ? "min-h-[38px] py-1 text-[13.5px]" : "h-[34px] py-0 text-[13.5px]"}
           >
             <span className="relative flex size-[20px] shrink-0 items-center justify-center">
               <AgentAvatar
@@ -244,7 +254,14 @@ const AgentList = observer(function AgentList({
                 className={`absolute -right-[1px] -bottom-[1px] size-[6px] rounded-full ${statusDotColor}`}
               />
             </span>
-            <span className="min-w-0 flex-1 truncate">{agentLabel(agent)}</span>
+            <span className="min-w-0 flex-1">
+              <span className="block truncate leading-tight">{agentLabel(agent)}</span>
+              {wfSubtitle && (
+                <span className="block truncate text-[10.5px] leading-tight text-foreground-muted">
+                  {wfSubtitle}
+                </span>
+              )}
+            </span>
             {count > 0 && (
               <span
                 aria-label={`${count} unread`}
@@ -256,6 +273,17 @@ const AgentList = observer(function AgentList({
           </SidebarMenuRow>
         );
       })}
+      {sandboxAgents.length > 0 && (
+        <button
+          type="button"
+          onClick={() => setShowSandbox((prev) => !prev)}
+          className="mt-1.5 w-full rounded-[8px] px-[9px] py-1.5 text-left text-[11.5px] text-foreground-muted transition-colors hover:bg-[var(--bg-hover)] hover:text-foreground"
+        >
+          {showingSandbox
+            ? `Hide sandbox (${sandboxAgents.length})`
+            : `Show sandbox (${sandboxAgents.length})`}
+        </button>
+      )}
     </div>
   );
 });
@@ -1151,7 +1179,7 @@ const Chats = observer(function Chats() {
   const listedCount =
     tab === "agents"
       ? listed
-        ? listed.length + (pendingName !== null ? 1 : 0)
+        ? listed.filter((a) => !a.workflow_owner?.is_sandbox).length + (pendingName !== null ? 1 : 0)
         : null
       : (rooms?.length ?? null);
   // While the agents show, a dot on Rooms says a room has something new.

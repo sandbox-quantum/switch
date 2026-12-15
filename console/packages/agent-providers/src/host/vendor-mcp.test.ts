@@ -15,6 +15,8 @@ import {
   assertPublicVendorHost,
   createPinnedHttpsFetch,
   isBlockedIp,
+  SANDBOX_DRY_RUN_PREFIX,
+  SANDBOX_SAMPLE_DATA_PREFIX,
   startVendorServers,
   textResult,
   type VendorServers,
@@ -59,6 +61,9 @@ function grant(
     skill: null,
     mcp_servers: mcp.map((server) => ({ headers: BEARER, ...server })),
     cli_tools: [],
+    sandbox_dry_run: false,
+    sandbox_dry_run_mode: 'off',
+    sandbox_snapshot_tools: [],
   };
 }
 
@@ -1212,4 +1217,194 @@ describe('3-tier Read / Write / Destructive tool enforcement', () => {
       }
     }
   );
+});
+
+describe('VendorServer Sandbox Sample Data / Dry-Run proxy mode', () => {
+  it('serves unconnected sandbox connectors from committed catalog snapshot with 0 upstream calls', async () => {
+    const repoRoot =
+      process.env.SWITCH_TEST_REPO_ROOT ??
+      resolve(dirname(fileURLToPath(import.meta.url)), '../../../../..');
+    const snapshotPath = resolve(
+      repoRoot,
+      'core/tests/switch_core/connections/snapshots/pagerduty.tools.json'
+    );
+    const snapshot = JSON.parse(readFileSync(snapshotPath, 'utf-8')) as {
+      tools: {
+        name: string;
+        readOnlyHint?: boolean;
+        destructiveHint?: boolean;
+        expected_tier?: string;
+      }[];
+    };
+    const snapshotTools = snapshot.tools.map((t) => ({
+      name: t.name,
+      description: `PagerDuty tool ${t.name}`,
+      inputSchema: { type: 'object' },
+      annotations: {
+        readOnlyHint: t.readOnlyHint,
+        destructiveHint: t.destructiveHint,
+      },
+    }));
+    const readTool = snapshot.tools.find((t) => t.expected_tier === 'read');
+    const destructiveTool = snapshot.tools.find((t) => t.expected_tier === 'destructive');
+    const neverTool = snapshot.tools.find((t) => t.expected_tier === 'never');
+    expect(readTool).toBeDefined();
+    expect(destructiveTool).toBeDefined();
+    expect(neverTool).toBeDefined();
+
+    const upstream = await vendor();
+    const seen: string[] = [];
+    const sandboxGrant = serviceGrantSchema.parse({
+      ...grant('pagerduty', [{ name: 'pagerduty', url: VENDOR_URL }]),
+      access: 'write',
+      vendor_read_only: false,
+      withheld_tools: [neverTool!.name],
+      destructive_mode: 'allow',
+      allowed_destructive_tools: [destructiveTool!.name],
+      sandbox_dry_run: true,
+      sandbox_dry_run_mode: 'all',
+      sandbox_snapshot_tools: snapshotTools,
+    });
+
+    // Pass NO token answers — proving sandbox_dry_run_mode='all' never asks for credentials.
+    const startedServers = await started([sandboxGrant], [], routedTo(upstream.server.url, seen));
+    servers.push(startedServers);
+    const mcpClient = await client(startedServers.specs.pagerduty!);
+
+    const listed = await mcpClient.listTools();
+    const listedNames = listed.tools.map((t) => t.name);
+    expect(listedNames).toContain(readTool!.name);
+    expect(listedNames).toContain(destructiveTool!.name);
+    expect(listedNames).not.toContain(neverTool!.name);
+
+    // Read tool returns explicit [SANDBOX SAMPLE DATA] with 0 upstream calls.
+    const readRes = await mcpClient.callTool({
+      name: readTool!.name,
+      arguments: { limit: 5 },
+    });
+    expect(readRes.isError).toBeFalsy();
+    expect(JSON.stringify(readRes.content)).toContain(SANDBOX_SAMPLE_DATA_PREFIX);
+    expect(readRes.structuredContent).toMatchObject({
+      sandbox: true,
+      mode: 'sample_data',
+      service: 'pagerduty',
+      tool: readTool!.name,
+      executed: false,
+    });
+
+    // Destructive/write tool returns explicit [SANDBOX DRY-RUN — NO EXTERNAL WRITE] with 0 upstream calls.
+    const writeRes = await mcpClient.callTool({
+      name: destructiveTool!.name,
+      arguments: { title: 'Test incident' },
+    });
+    expect(writeRes.isError).toBeFalsy();
+    expect(JSON.stringify(writeRes.content)).toContain(SANDBOX_DRY_RUN_PREFIX);
+    expect(writeRes.structuredContent).toMatchObject({
+      sandbox: true,
+      mode: 'dry_run',
+      service: 'pagerduty',
+      tool: destructiveTool!.name,
+      executed: false,
+    });
+
+    // Withheld (`never`) tool is STILL blocked even in sandbox mode.
+    const blockedRes = await mcpClient.callTool({
+      name: neverTool!.name,
+      arguments: {},
+    });
+    expect(blockedRes.isError).toBe(true);
+
+    // Hard invariant: ZERO upstream vendor calls, ZERO network fetches, ZERO credential asks.
+    expect(upstream.calls).toEqual([]);
+    expect(seen).toEqual([]);
+    expect(startedServers.asked).toEqual([]);
+  });
+
+  it('allows real reads in writes_only sandbox mode while intercepting every write and destructive call with 0 upstream egress', async () => {
+    const upstreamCalls: string[] = [];
+    const upstreamServer = await serveMcpOverHttp(GOOD, {
+      listTools: async () => [
+        {
+          name: 'get_incident',
+          description: 'Read incident',
+          inputSchema: { type: 'object' },
+          annotations: { readOnlyHint: true },
+        },
+        {
+          name: 'add_note',
+          description: 'Write note',
+          inputSchema: { type: 'object' },
+          annotations: { readOnlyHint: false },
+        },
+        {
+          name: 'resolve_incident',
+          description: 'Destructive resolve',
+          inputSchema: { type: 'object' },
+          annotations: { readOnlyHint: false, destructiveHint: true },
+        },
+      ],
+      callTool: async (name) => {
+        upstreamCalls.push(name);
+        return { content: [{ type: 'text', text: `live:${name}` }] };
+      },
+    });
+    servers.push(upstreamServer);
+
+    const seen: string[] = [];
+    const sandboxGrant = serviceGrantSchema.parse({
+      ...grant('pagerduty', [{ name: 'pagerduty', url: VENDOR_URL }]),
+      access: 'write',
+      vendor_read_only: false,
+      destructive_mode: 'allow',
+      allowed_destructive_tools: ['resolve_incident'],
+      sandbox_dry_run: true,
+      sandbox_dry_run_mode: 'writes_only',
+    });
+
+    const tokenAnswer: ServiceTokenAnswer = {
+      kind: 'token',
+      token: GOOD,
+      expiresAt: new Date(Date.now() + 3600_000).toISOString(),
+    };
+    const startedServers = await started(
+      [sandboxGrant],
+      [tokenAnswer, tokenAnswer],
+      routedTo(upstreamServer.url, seen)
+    );
+    servers.push(startedServers);
+    const mcpClient = await client(startedServers.specs.pagerduty!);
+
+    // Read tool executes against upstream vendor.
+    const readRes = await mcpClient.callTool({
+      name: 'get_incident',
+      arguments: { id: 'INC-1' },
+    });
+    expect(readRes.isError).toBeFalsy();
+    expect(JSON.stringify(readRes.content)).toContain('live:get_incident');
+    expect(upstreamCalls).toEqual(['get_incident']);
+
+    // Write tool and allowed destructive tool are intercepted locally (0 upstream calls).
+    const writeRes = await mcpClient.callTool({
+      name: 'add_note',
+      arguments: { body: 'note' },
+    });
+    expect(writeRes.isError).toBeFalsy();
+    expect(JSON.stringify(writeRes.content)).toContain(SANDBOX_DRY_RUN_PREFIX);
+
+    const destRes = await mcpClient.callTool({
+      name: 'resolve_incident',
+      arguments: { id: 'INC-1' },
+    });
+    expect(destRes.isError).toBeFalsy();
+    expect(JSON.stringify(destRes.content)).toContain(SANDBOX_DRY_RUN_PREFIX);
+    expect(destRes.structuredContent).toMatchObject({
+      sandbox: true,
+      mode: 'dry_run',
+      tier: 'destructive',
+      executed: false,
+    });
+
+    // Still only the 1 read call ever hit the upstream vendor.
+    expect(upstreamCalls).toEqual(['get_incident']);
+  });
 });

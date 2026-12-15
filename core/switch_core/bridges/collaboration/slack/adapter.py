@@ -3449,6 +3449,114 @@ class SlackAdapter(PlatformAdapter):
                 error or e,
             )
 
+    async def add_emoji_reaction(
+        self,
+        channel_id: str,
+        message_ref: str,
+        emoji: str,
+        *,
+        agent_name: str | None = None,
+    ) -> bool:
+        from switch_core.bridges.collaboration.reactions import to_slack_shortcode
+
+        if not self._web_client or not message_ref:
+            return False
+        shortcode = to_slack_shortcode(emoji)
+        if not shortcode:
+            return False
+        ts = message_ref.split(":", 1)[-1] if ":" in message_ref else message_ref
+        if (channel_id, ts) in self._unmarkable:
+            return False
+        if self._reactions_cooldown.remaining() > 0:
+            return False
+        try:
+            await self._web_client.reactions_add(
+                channel=channel_id, timestamp=ts, name=shortcode
+            )
+            return True
+        except SlackApiError as exc:
+            error = exc.response.get("error", "")
+            if error == "already_reacted":
+                return True
+            if error == "missing_scope":
+                logger.warning(
+                    "Slack add_emoji_reaction missing_scope for :%s: in %s — "
+                    "add the `reactions:write` bot scope and reinstall the Slack app.",
+                    shortcode,
+                    channel_id,
+                )
+                return False
+            if (
+                error == "ratelimited"
+                or getattr(exc.response, "status_code", None) == 429
+            ):
+                self._reactions_cooldown.start(_retry_after_seconds(exc))
+            logger.warning(
+                "Slack add_emoji_reaction failed for :%s: on %s in %s: %s",
+                shortcode,
+                ts,
+                channel_id,
+                error or exc,
+            )
+            return False
+
+    async def remove_emoji_reaction(
+        self,
+        channel_id: str,
+        message_ref: str,
+        emoji: str,
+        *,
+        agent_name: str | None = None,
+    ) -> bool:
+        from switch_core.bridges.collaboration.reactions import to_slack_shortcode
+
+        if not self._web_client or not message_ref:
+            return False
+        shortcode = to_slack_shortcode(emoji)
+        if not shortcode:
+            return False
+        ts = message_ref.split(":", 1)[-1] if ":" in message_ref else message_ref
+        if (channel_id, ts) in self._unmarkable:
+            return False
+        if self._reactions_cooldown.remaining() > 0:
+            return False
+        try:
+            await self._web_client.reactions_remove(
+                channel=channel_id, timestamp=ts, name=shortcode
+            )
+            for mark, mark_short in _REACTION.items():
+                if mark_short == shortcode:
+                    self._marked.discard((message_ref, mark))
+            return True
+        except SlackApiError as exc:
+            error = exc.response.get("error", "")
+            if error == "no_reaction":
+                for mark, mark_short in _REACTION.items():
+                    if mark_short == shortcode:
+                        self._marked.discard((message_ref, mark))
+                return True
+            if error == "missing_scope":
+                logger.warning(
+                    "Slack remove_emoji_reaction missing_scope for :%s: in %s — "
+                    "add the `reactions:write` bot scope and reinstall the Slack app.",
+                    shortcode,
+                    channel_id,
+                )
+                return False
+            if (
+                error == "ratelimited"
+                or getattr(exc.response, "status_code", None) == 429
+            ):
+                self._reactions_cooldown.start(_retry_after_seconds(exc))
+            logger.warning(
+                "Slack remove_emoji_reaction failed for :%s: on %s in %s: %s",
+                shortcode,
+                ts,
+                channel_id,
+                error or exc,
+            )
+            return False
+
     async def mark_activity(
         self,
         channel_id: str,
@@ -5710,7 +5818,17 @@ class SlackAdapter(PlatformAdapter):
         if not text.strip():
             # App posts (e.g. Datadog) often carry no top-level text — the body
             # lives in Block Kit blocks or legacy attachments.
-            text = self._extract_rich_text(message)
+            return self._extract_rich_text(message)
+        # Third-party app alerts (PagerDuty, Datadog, GitHub) often put a short
+        # fallback in `text` while keeping the clickable incident/PR URL inside
+        # `blocks` or `attachments`. Preserve those URLs for workflow triggers.
+        is_app_post = bool(
+            message.get("bot_id") or message.get("subtype") == "bot_message"
+        )
+        if is_app_post and "https://" not in text:
+            rich = self._extract_rich_text(message)
+            if rich and "https://" in rich:
+                return f"{text}\n{rich}"
         return text
 
     def _extract_rich_text(self, event: dict[str, object]) -> str:
@@ -5748,7 +5866,13 @@ class SlackAdapter(PlatformAdapter):
             for el in elements:
                 if not isinstance(el, dict):
                     continue
-                if el.get("text"):
+                if el.get("type") == "link" and el.get("url"):
+                    url = str(el["url"])
+                    label = str(el.get("text") or "").strip()
+                    out.append(
+                        f"<{url}|{label}>" if label and label != url else f"<{url}>"
+                    )
+                elif el.get("text"):
                     out.append(str(el["text"]))
                 if "elements" in el:
                     out.extend(_rich_text_elements(el.get("elements")))

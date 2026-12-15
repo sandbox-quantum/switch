@@ -1594,6 +1594,19 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
             client=trust_http, timeout_seconds=config.switch_trust_timeout_seconds
         ),
     )
+    protocol.workflow_service = gateway_app.state.workflow_service
+    protocol.message_router = chat_service.message_router
+
+    from switch_core.bridges.agent.operations.workflows import (
+        disable_workflow_operations,
+        enable_workflow_operations,
+    )
+    from switch_core.feature_flags import WORKFLOWS
+
+    if config.feature_flags[WORKFLOWS]:
+        enable_workflow_operations()
+    else:
+        disable_workflow_operations()
 
     register_platforms(collab_lifecycle, config.feature_flags)
 

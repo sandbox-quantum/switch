@@ -136,6 +136,7 @@ NOT_BOX_ROUTES = {
     ("gateway", "GET", "/service-connections/{service}/tool-levels"),
     ("gateway", "GET", "/service-connections/{service}/client-metadata.json"),
     ("gateway", "POST", "/chats/{room_id}/cards/{card_id}/press"),
+    ("gateway", "POST", "/chats/{room_id}/messages/{message_id}/reactions"),
     ("gateway", "PUT", "/rooms/{room_id}/agents/{agent_id}/settings"),
     ("gateway", "GET", "/skills"),
     ("gateway", "POST", "/skills"),

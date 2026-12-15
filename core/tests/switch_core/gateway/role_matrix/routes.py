@@ -1711,6 +1711,12 @@ ROUTES.update(
             json={"requestId": "{tag}-card-press", "buttonId": "ok"},
             why="The people in it; there is no such card.",
         ),
+        "POST /gateway/chats/{room_id}/messages/{message_id}/reactions": post(
+            f"{CHAT}/messages/no-such-message/reactions",
+            hidden(owner(ok=404, refused=403)),
+            json={"emoji": "👍"},
+            why="The people in it; there is no such message.",
+        ),
         "POST /gateway/chats/{room_id}/controls": post(
             f"{CHAT}/controls",
             hidden(owner(ok=409, refused=403)),
@@ -1755,6 +1761,104 @@ ROUTES.update(
         ),
         "POST /gateway/chats/{room_id}/unarchive": post(
             f"{CHAT}/unarchive", MEMBERS_OF_IT
+        ),
+    }
+)
+
+# ── Workflows ────────────────────────────────────────────────────────────
+# Every workflow draft/live/fork belongs strictly to its owner; other workspace
+# members, workspace admins, org admins, and operators receive 404.
+WF = f"{G}/workflows/{{workflow_draft}}"
+ROUTES.update(
+    {
+        "POST /gateway/workflows": post(
+            f"{G}/workflows",
+            SELF,
+            json={
+                "spec": {
+                    "title": "Matrix Created {tag}",
+                    "rooms": [
+                        {
+                            "key": "triage",
+                            "name": "triage",
+                            "behavior": "Triage items.",
+                            "agents": [{"name": "triage-bot", "provider": "claude"}],
+                        }
+                    ],
+                }
+            },
+        ),
+        "GET /gateway/workflows": get(f"{G}/workflows", SELF),
+        "GET /gateway/workflows/starters": get(f"{G}/workflows/starters", SELF),
+        "POST /gateway/workflows/import": post(
+            f"{G}/workflows/import",
+            SELF,
+            json={
+                "yaml_text": (
+                    "title: Matrix Import\n"
+                    "rooms:\n"
+                    "  - key: triage\n"
+                    "    name: triage\n"
+                    "    behavior: Triage items.\n"
+                    "    agents:\n"
+                    "      - name: triage-bot\n"
+                    "        provider: claude\n"
+                )
+            },
+        ),
+        "GET /gateway/workflows/connectors/{service_slug}/resources": get(
+            f"{G}/workflows/connectors/github/resources",
+            anyone(ok=409),
+            why="Each persona lists grant resources for their own connection; 409 when not connected.",
+        ),
+        "GET /gateway/workflows/{workflow_id}": get(WF, owner()),
+        "PATCH /gateway/workflows/{workflow_id}": patch(
+            WF,
+            owner(),
+            json={
+                "expected_revision": 1,
+                "patch": {"summary": "Updated by owner"},
+            },
+        ),
+        "DELETE /gateway/workflows/{workflow_id}": delete(WF, owner()),
+        "POST /gateway/workflows/{workflow_id}/restore": post(
+            f"{G}/workflows/{{workflow_archived}}/restore",
+            owner(),
+        ),
+        "GET /gateway/workflows/{workflow_id}/export": get(f"{WF}/export", owner()),
+        "PUT /gateway/workflows/{workflow_id}/rooms/{room_key}/connectors/{service_slug}": put(
+            f"{WF}/rooms/triage/connectors/github",
+            owner(),
+            json={"tier": "read", "expected_revision": 1},
+        ),
+        "POST /gateway/workflows/{workflow_id}/sandbox/events": post(
+            f"{WF}/sandbox/events",
+            owner(),
+            json={"room_key": "triage", "body": "Test sandbox event"},
+        ),
+        "POST /gateway/workflows/{workflow_id}/sandbox/sweep": post(
+            f"{WF}/sandbox/sweep",
+            owner(),
+        ),
+        "POST /gateway/workflows/{workflow_id}/sandbox/agents": post(
+            f"{WF}/sandbox/agents",
+            owner(ok=frozenset({201, 409})),
+            json={},
+            why="Its owner alone; 409 if the owner has no online device.",
+        ),
+        "POST /gateway/workflows/{workflow_id}/promote": post(
+            f"{WF}/promote",
+            owner(),
+            json={"channel_bindings": {}},
+        ),
+        "POST /gateway/workflows/{workflow_id}/fork-sandbox": post(
+            f"{G}/workflows/{{workflow_live}}/fork-sandbox",
+            owner(),
+        ),
+        "POST /gateway/workflows/{workflow_id}/apply-to-live": post(
+            f"{G}/workflows/{{workflow_fork}}/apply-to-live",
+            owner(),
+            json={},
         ),
     }
 )

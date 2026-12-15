@@ -1,0 +1,40 @@
+id: pr-review-express
+title: PR Review Express
+subtitle: First-pass code and CI check review the moment a GitHub PR link lands in the room.
+logos:
+  - github
+sample_event:
+  room_key: reviews
+  label: Simulate PR link
+  body: "Ready for review: https://github.com/acme/api/pull/412"
+  reaction: "👀"
+spec:
+  title: PR Review Express
+  description: Fast single-room GitHub PR review workflow, expandable to #security-escalations.
+  rooms:
+    - key: reviews
+      name: "#pr-reviews"
+      require_private: false
+      role: Summarizes diffs, checks CI status, and flags risky changes (escalates auth or secret risks if #security-escalations is added).
+      agents:
+        - name: pr-reviewer
+          provider: claude
+          auto_approve: false
+          addressing: room
+      triggers:
+        - kind: url_pattern
+          pattern: github_pr
+        - kind: reaction
+          emojis:
+            - eyes
+      skills:
+        - id: pr-reviewer
+          overrides: {}
+      docs: []
+      roles: []
+      kickoff: "PR Review Express is live. Paste a GitHub PR URL or react 👀 to trigger a review."
+      connectors:
+        - service: github
+          tier: read
+          scope: null
+  handoffs: []

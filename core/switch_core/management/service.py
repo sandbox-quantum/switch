@@ -2990,6 +2990,77 @@ class ManagementService:
             expected_revision=expected_revision,
         )
 
+    async def create_workflow_agent(
+        self,
+        session: AsyncSession,
+        tenant_id: str,
+        owner_id: str,
+        *,
+        name: str,
+        description: str,
+        display_name: str,
+        controller_id: str,
+        provider: str,
+        instructions: str,
+        auto_approve: bool,
+        protocol: AgentCore,
+    ) -> dict[str, Any]:
+        """Create a running managed agent for a workflow room without requiring core to import management schemas."""
+        return await self.create_managed_agent(
+            session,
+            tenant_id,
+            owner_id,
+            CreateManagedAgentRequest(
+                name=name,
+                description=description,
+                display_name=display_name,
+                controller_id=controller_id,
+                desired_state="running",
+                definition=DefinitionV1(
+                    provider=provider,  # type: ignore[arg-type]
+                    instructions=instructions,
+                    auto_approve=auto_approve,
+                ),
+            ),
+            protocol,
+            from_template=True,
+        )
+
+    async def update_workflow_agent_definition(
+        self,
+        session: AsyncSession,
+        tenant_id: str,
+        owner_id: str,
+        agent_id: str,
+        *,
+        instructions: str,
+        protocol: AgentCore,
+        provider: str | None = None,
+        auto_approve: bool | None = None,
+    ) -> dict[str, Any]:
+        """Patch a workflow-owned managed agent's instructions/provider/auto_approve."""
+        existing_def, _ = await self._owned_definition(
+            session, tenant_id, owner_id, agent_id
+        )
+        raw_def = dict(existing_def.definition or {})
+        raw_def["instructions"] = instructions
+        if provider is not None:
+            raw_def["provider"] = provider
+        if auto_approve is not None:
+            raw_def["auto_approve"] = auto_approve
+        return await self.patch_managed_agent(
+            session,
+            tenant_id,
+            owner_id,
+            agent_id,
+            definition=DefinitionV1.model_validate(raw_def),
+            desired_state=None,
+            controller_id=None,
+            controller_id_given=False,
+            protocol=protocol,
+            expected_revision=None,
+        )
+
     async def _apply(
         self,
         session: AsyncSession,

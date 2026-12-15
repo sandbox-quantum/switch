@@ -72,11 +72,14 @@ export const ChatPanel = observer(function ChatPanel({
   serverId,
   roomId,
   afterMessages,
+  beforeComposer,
 }: {
   serverId: string;
   roomId: string;
   /** Drawn under the conversation, as switch-buddy's setup cards. */
   afterMessages?: ReactNode;
+  /** Optional compact bar rendered directly above the composer (e.g. workflow quick actions). */
+  beforeComposer?: ReactNode;
 }) {
   const host = useChatHost();
   const chatsStore = host.chats;
@@ -96,11 +99,65 @@ export const ChatPanel = observer(function ChatPanel({
   const activities = useAgentActivities(serverId, chat);
   const people = host.useChatPeople(serverId, chat);
   const [replyTo, setReplyTo] = useState<ChatMessage | null>(null);
+  const [expandedThreadIds, setExpandedThreadIds] = useState<Set<string>>(() => new Set());
+  const [hydratedThreads, setHydratedThreads] = useState<Map<string, ChatMessage[]>>(
+    () => new Map()
+  );
+  const [loadingThreads, setLoadingThreads] = useState<Set<string>>(() => new Set());
   const lost = timeline.accessLost || chatsStore.removed.has(roomId);
   const entrance = useChatEntrance(roomId);
   const held = useEntranceHeld();
   const [typedSaid, setTypedSaid] = useState(false);
   const onTypedSaid = useCallback(() => setTypedSaid(true), []);
+
+  // Reset expanded thread state whenever switching rooms so threads never bleed across rooms.
+  useEffect(() => {
+    setExpandedThreadIds(new Set());
+    setHydratedThreads(new Map());
+    setLoadingThreads(new Set());
+    setReplyTo(null);
+  }, [roomId]);
+
+  const handleToggleThread = useCallback(
+    (rootMessage: ChatMessage) => {
+      const rootId = rootMessage.messageId;
+      setReplyTo(null);
+      let shouldHydrate = false;
+      setExpandedThreadIds((prev) => {
+        const next = new Set(prev);
+        if (next.has(rootId)) {
+          next.delete(rootId);
+        } else {
+          next.add(rootId);
+          shouldHydrate = true;
+        }
+        return next;
+      });
+      if (shouldHydrate) {
+        setLoadingThreads((prev) => new Set(prev).add(rootId));
+        void timeline
+          .loadThread(rootId)
+          .then((loaded) => {
+            setHydratedThreads((prev) => {
+              const next = new Map(prev);
+              next.set(rootId, loaded);
+              return next;
+            });
+          })
+          .catch(() => {
+            // Live timeline replies still render even if historical thread fetch fails.
+          })
+          .finally(() => {
+            setLoadingThreads((prev) => {
+              const next = new Set(prev);
+              next.delete(rootId);
+              return next;
+            });
+          });
+      }
+    },
+    [timeline]
+  );
   // What is under a typed first message waits for it to be said; with no
   // first agent message loaded to type, it comes as usual.
   const typing =
@@ -177,6 +234,9 @@ export const ChatPanel = observer(function ChatPanel({
       />
     );
 
+  const mentionablePeople = people.members.filter((person) => person.userId !== chatsStore.userId);
+  const groupName = chat && chat.channelType !== 'direct' ? chat.name : null;
+
   return (
     <div
       ref={panel}
@@ -208,6 +268,25 @@ export const ChatPanel = observer(function ChatPanel({
                   people={people.known}
                   activities={activities}
                   onReply={setReplyTo}
+                  onToggleThread={handleToggleThread}
+                  expandedThreadIds={expandedThreadIds}
+                  hydratedThreads={hydratedThreads}
+                  loadingThreads={loadingThreads}
+                  renderThreadComposer={(rootId) => (
+                    <ChatComposer
+                      serverId={serverId}
+                      timeline={timeline}
+                      agents={agents}
+                      people={mentionablePeople}
+                      groupName={groupName}
+                      activities={activities}
+                      replyTo={null}
+                      onClearReply={() => {}}
+                      threadRootId={rootId}
+                      compact
+                      disabled={composerDisabled}
+                    />
+                  )}
                   entrance={entrance}
                   disabled={composerDisabled !== null}
                   direct={chat ? chat.channelType === 'direct' : unsaved !== undefined}
@@ -236,13 +315,14 @@ export const ChatPanel = observer(function ChatPanel({
         <ReadWhileFollowing roomId={roomId} timeline={timeline} shown={shown} />
       </MessageScroller>
       <ActivityUnavailable serverId={serverId} activities={activities} />
+      {beforeComposer}
       <ChatComposer
         serverId={serverId}
         timeline={timeline}
         agents={agents}
         // Everyone but the viewer can be mentioned from here.
-        people={people.members.filter((person) => person.userId !== chatsStore.userId)}
-        groupName={chat && chat.channelType !== 'direct' ? chat.name : null}
+        people={mentionablePeople}
+        groupName={groupName}
         activities={activities}
         replyTo={replyTo}
         onClearReply={() => setReplyTo(null)}

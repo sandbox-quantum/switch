@@ -10,6 +10,7 @@ import type {
   ChatMember,
   ChatMessage,
   ChatMessagesPage,
+  ChatReaction,
   ChatSendInput,
   ChatSummary,
   ChatUpload,
@@ -62,6 +63,7 @@ import {
   renameChat,
   sendChatControl,
   sendChatMessage,
+  toggleMessageReaction,
   unarchiveChat,
   uploadChatAttachment,
   warmChatAgent,
@@ -349,6 +351,21 @@ export const chatsController = createRPCController({
         buttonId: params.buttonId,
       })
     ),
+  toggleReaction: (params: {
+    serverId: string;
+    roomId: string;
+    messageId: string;
+    emoji: string;
+  }): Promise<ChatReaction[]> =>
+    onServer(params.serverId, async (server) => {
+      const res = await toggleMessageReaction(
+        server,
+        params.roomId,
+        params.messageId,
+        params.emoji
+      );
+      return res.reactions;
+    }),
   threadMessages: (params: {
     serverId: string;
     roomId: string;

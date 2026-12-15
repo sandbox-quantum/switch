@@ -567,6 +567,9 @@ class AgentSummary(BaseModel):
     # exactly that, and per-agent reads would make it a request storm.
     addressing_policy: AddressingPolicy | None = None
     mid_turn_delivery: Literal["steer", "queue"] = "steer"
+    # Present on agents provisioned and owned by a Switch Workflow so draft
+    # sandbox agents can stay hidden from the main roster until promoted live.
+    workflow_owner: dict[str, Any] | None = None
 
 
 class AgentToolSummary(BaseModel):

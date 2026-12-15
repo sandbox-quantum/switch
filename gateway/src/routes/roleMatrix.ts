@@ -95,6 +95,8 @@ export const PAGES: readonly MatrixPage[] = [
   page("/resources/documents/:id", EVERYONE),
   page("/resources/packages/:id", EVERYONE),
   page("/resources/skills/:id", EVERYONE, "skills"),
+  page("/workflows", EVERYONE, "workflows"),
+  page("/workflows/:workflowId", EVERYONE, "workflows"),
   page("/templates", EVERYONE),
   page("/templates/:id", EVERYONE),
   page("/agents", EVERYONE),
@@ -167,19 +169,34 @@ const RAIL_EVERYONE = [
   "Chats",
   "Agents",
   "Rooms",
+  "Workflows",
   "Templates",
   "Connectors",
   "Resources",
   "Settings",
 ];
 
-/** The navigation rail's labels, in order. */
+/** The rail items that need a flag beyond the ones every page assumes, by
+ * label, and the flag: where it is off, the rail leaves the item out. */
+export const RAIL_FLAGS: Readonly<Record<string, string>> = {
+  Workflows: "workflows",
+};
+
+/** The navigation rail's labels, in order, with every flag on. */
 export const RAIL: Record<Persona, readonly string[]> = {
   orgAdmin: RAIL_EVERYONE,
   workspaceAdmin: RAIL_EVERYONE,
   member: RAIL_EVERYONE,
   operator: RAIL_EVERYONE,
 };
+
+/** A role's navigation rail on a server with `flags` on. */
+export function railForPersona(persona: Persona, flags: ReadonlySet<string>): readonly string[] {
+  return RAIL[persona].filter((label) => {
+    const flag = RAIL_FLAGS[label];
+    return flag === undefined || flags.has(flag);
+  });
+}
 
 export type MatrixSettingsArea = "workspace" | "organization";
 

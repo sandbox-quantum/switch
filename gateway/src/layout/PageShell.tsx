@@ -12,6 +12,7 @@ import { AREAS, enteredArea } from "../routes/routeTable";
 import LinkNoticeBanner from "./LinkNoticeBanner";
 import NavRail from "./NavRail";
 import PageErrorBoundary from "./PageErrorBoundary";
+import { TopBarSlotContext } from "./topBarSlot";
 import TopBar from "./TopBar";
 
 // Loaded only on a server with cloud machines.
@@ -100,6 +101,9 @@ function Shell() {
   const { capabilities } = useAuth();
   const area = enteredArea(pathname, capabilities);
   const withRail = area === null || !AREAS[area].outsideWorkspace;
+  const isWorkflowStudio = pathname.startsWith("/workflows");
+  const fullBleed = area !== null || isWorkflowStudio;
+  const [topBarSlot, setTopBarSlot] = useState<HTMLDivElement | null>(null);
   if (FULL_WINDOW.includes(pathname))
     return (
       <Box component="main" sx={{ height: "100vh" }}>
@@ -109,54 +113,56 @@ function Shell() {
       </Box>
     );
   return (
-    <Stack
-      sx={{
-        height: "100vh",
-        overflow: "hidden",
-        backgroundColor: "var(--sw-brand-clarity-white)",
-        backgroundImage: SHELL_WASH,
-        '[data-mui-color-scheme="dark"] &': {
-          backgroundColor: "var(--sw-canvas)",
-          backgroundImage: "none",
-        },
-      }}
-    >
-      <ChatsWaitForFreeBeta>
-        <WithChats>
-          <TopBar />
-          <Box sx={{ display: "flex", flex: 1, minHeight: 0 }}>
-            {withRail && <NavRail />}
-            <Stack
-              component="main"
-              sx={{
-                flex: 1,
-                minWidth: 0,
-                minHeight: 0,
-                overflowY: "auto",
-                ml: withRail ? 0 : "var(--surface-gutter)",
-                mr: "var(--surface-gutter)",
-                mb: "var(--surface-gutter)",
-                borderRadius: "16px",
-                backgroundColor: "background.paper",
-                color: "text.primary",
-                boxShadow: "var(--sw-shadow-surface)",
-                ...(area === null ? { p: 4 } : { overflowY: "hidden" }),
-              }}
-            >
-              <Box sx={area === null ? undefined : { px: 3, pt: 3, "&:empty": { display: "none" } }}>
-                <WarmUp />
-                <WorkspaceMismatchBanner />
-                <StaleSessionBanner />
-                <LinkNoticeBanner />
-              </Box>
-              <PageErrorBoundary resetKey={pathname}>
-                <Outlet />
-              </PageErrorBoundary>
-            </Stack>
-          </Box>
-        </WithChats>
-      </ChatsWaitForFreeBeta>
-    </Stack>
+    <TopBarSlotContext.Provider value={topBarSlot}>
+      <Stack
+        sx={{
+          height: "100vh",
+          overflow: "hidden",
+          backgroundColor: "var(--sw-brand-clarity-white)",
+          backgroundImage: SHELL_WASH,
+          '[data-mui-color-scheme="dark"] &': {
+            backgroundColor: "var(--sw-canvas)",
+            backgroundImage: "none",
+          },
+        }}
+      >
+        <ChatsWaitForFreeBeta>
+          <WithChats>
+            <TopBar slotRef={setTopBarSlot} />
+            <Box sx={{ display: "flex", flex: 1, minHeight: 0 }}>
+              {withRail && <NavRail />}
+              <Stack
+                component="main"
+                sx={{
+                  flex: 1,
+                  minWidth: 0,
+                  minHeight: 0,
+                  overflowY: "auto",
+                  ml: withRail ? 0 : "var(--surface-gutter)",
+                  mr: "var(--surface-gutter)",
+                  mb: "var(--surface-gutter)",
+                  borderRadius: "16px",
+                  backgroundColor: "background.paper",
+                  color: "text.primary",
+                  boxShadow: "var(--sw-shadow-surface)",
+                  ...(!fullBleed ? { p: 4 } : { overflowY: "hidden" }),
+                }}
+              >
+                <Box sx={!fullBleed ? undefined : { px: 3, pt: 3, "&:empty": { display: "none" } }}>
+                  <WarmUp />
+                  <WorkspaceMismatchBanner />
+                  <StaleSessionBanner />
+                  <LinkNoticeBanner />
+                </Box>
+                <PageErrorBoundary resetKey={pathname}>
+                  <Outlet />
+                </PageErrorBoundary>
+              </Stack>
+            </Box>
+          </WithChats>
+        </ChatsWaitForFreeBeta>
+      </Stack>
+    </TopBarSlotContext.Provider>
   );
 }
 

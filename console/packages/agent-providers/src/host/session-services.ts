@@ -43,7 +43,18 @@ export function servicesShape(services: SessionServices): string | null {
               destructive_mode: 'allow',
               allowed_destructive_tools: [...(grant.allowed_destructive_tools ?? [])].sort(),
             }
-          : {}),
+          : !grant.destructive_mode || grant.destructive_mode === 'off'
+            ? {}
+            : {
+                destructive_mode: grant.destructive_mode,
+                ...((grant.allowed_destructive_tools ?? []).length === 0
+                  ? {}
+                  : {
+                      allowed_destructive_tools: [
+                        ...(grant.allowed_destructive_tools ?? []),
+                      ].sort(),
+                    }),
+              }),
         ...((grant.destructive_tools?.length ?? 0) === 0
           ? {}
           : { destructive_tools: [...(grant.destructive_tools ?? [])].sort() }),
@@ -53,6 +64,10 @@ export function servicesShape(services: SessionServices): string | null {
         ...((grant.classified_write_tools?.length ?? 0) === 0
           ? {}
           : { classified_write_tools: [...(grant.classified_write_tools ?? [])].sort() }),
+        ...(grant.sandbox_dry_run ? { sandbox_dry_run: true } : {}),
+        ...(!grant.sandbox_dry_run_mode || grant.sandbox_dry_run_mode === 'off'
+          ? {}
+          : { sandbox_dry_run_mode: grant.sandbox_dry_run_mode }),
         skill: grant.skill,
         mcp_servers: grant.mcp_servers,
         cli_tools: grant.cli_tools,

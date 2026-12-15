@@ -815,6 +815,9 @@ class CollaborationCore:
         self._max_attachment_bytes = max_attachment_bytes
         self._trust_client = trust_client
         self._platform_deletions = PlatformDeletions()
+        from switch_core.delivery.room_triggers import TriggerDeduplicator
+
+        self._workflow_reaction_dedup = TriggerDeduplicator()
 
         self._channel_to_room: dict[str, tuple[str, str]] = {}
         self._room_to_channel: dict[tuple[str, str], str] = {}
@@ -3982,15 +3985,22 @@ class CollaborationCore:
     # ── Taken back on the platform ───────────────────────────────────────────
 
     async def _handle_reaction(self, event: InboundReaction) -> None:
-        """A reaction added to a post or taken off it: counted in product
-        telemetry (`message_reaction`) and nothing else, as the person who
-        reacted when their chat account is linked. Never fails the bridge: a
-        lookup that goes wrong costs the event its `on`, not the reaction. A
-        channel no room is bridged to is not Switch's, so nothing is counted."""
+        """A reaction added to a post or taken off it: evaluates any declared
+        workflow reaction triggers/handoffs (when active and added), and counts
+        product telemetry (`message_reaction`). Never fails the bridge."""
+        if event.channel_id not in self._channel_to_room:
+            return
+        if getattr(self, "_active", False):
+            try:
+                await self._handle_platform_reaction(event)
+            except Exception:
+                logger.warning(
+                    "Platform reaction handling failed for channel %s",
+                    _log_id(event.channel_id),
+                    exc_info=True,
+                )
         telemetry = getattr(self, "_telemetry", None)
         if telemetry is None or not telemetry.enabled:
-            return
-        if event.channel_id not in self._channel_to_room:
             return
         reaction = reaction_of(event.reaction, custom=event.custom)
         on, origin = await self._whose_post(event.channel_id, event.message_ref)
@@ -4014,6 +4024,420 @@ class CollaborationCore:
                 "agent_origin": origin,
             },
         )
+
+    async def _handle_platform_reaction(self, event: InboundReaction) -> None:
+        """Mirror mapped platform reactions into Switch DB and evaluate workflow
+        reaction triggers & deterministic handoffs on a bridged room."""
+        from sqlalchemy import delete
+
+        from switch_core.bridges.collaboration.reactions import to_unicode_emoji
+        from switch_core.db.models import Room, RoomLink, User, room_agents
+        from switch_core.delivery.room_triggers import (
+            WORKFLOW_HANDOFF_KEY,
+            HandoffTriggerConfig,
+            RoomTriggerConfig,
+            TriggerMatch,
+            evaluate_reaction_triggers,
+        )
+        from switch_core.messages.row import message_row, new_event_id
+
+        room_id, transport_room_id = self._channel_to_room[event.channel_id]
+        tenant_id = await self._room_tenant(room_id)
+        display_emoji = to_unicode_emoji(event.reaction)
+
+        matched_triggers: list[TriggerMatch] = []
+        agent_handles: list[str] = []
+        handoff_targets: list[
+            tuple[str, str, str, str, list[str], str, OnBehalfOf | None]
+        ] = []
+        thread_root_id: str | None = None
+        target_source_event_id: str | None = None
+        source_preview = ""
+        room_name = ""
+        resolved_username = event.sender_id
+
+        async with tenant_session(self._session_factory, tenant_id) as session:
+            room = await session.get(Room, room_id)
+            if room is None or read_only_state(room) is not None:
+                return
+            room_name = room.name
+
+            # Look up any existing ExternalUser so we reuse their real handle
+            # instead of minting raw platform IDs as usernames.
+            ext_user = await self._external_user_store.get_by_external_id(
+                session, self._bridge_id, event.sender_id
+            )
+            if ext_user is not None and ext_user.external_username:
+                resolved_username = ext_user.external_username
+
+            # Resolve the reacted Switch message once for both DB mirroring and
+            # workflow trigger/handoff correlation.
+            mapping = await self._bridge_message_map_store.get_by_external_post_id(
+                session, self._bridge_id, event.message_ref
+            )
+            if mapping is not None:
+                source_msg = (
+                    await session.execute(
+                        select(
+                            Message.transport_event_id,
+                            Message.thread_root_event_id,
+                            Message.body,
+                        ).where(
+                            Message.transport_event_id == mapping.transport_event_id
+                        )
+                    )
+                ).first()
+                if source_msg is not None:
+                    target_source_event_id = source_msg.transport_event_id
+                    thread_root_id = (
+                        source_msg.thread_root_event_id or source_msg.transport_event_id
+                    )
+                    source_preview = (source_msg.body or "").strip()[:500]
+
+            # Mirror platform reaction additions/removals into Postgres so Switch
+            # Web/Console shows live reactions from Slack/Discord/Mattermost.
+            chats_svc = getattr(self._room_service, "chats", None)
+            router = getattr(chats_svc, "_router", None) if chats_svc else None
+            if (
+                router is not None
+                and target_source_event_id is not None
+                and display_emoji
+                and ext_user is not None
+            ):
+                ext_client = await session.get(Client, ext_user.client_id)
+                if ext_client is not None:
+                    existing_rx = (
+                        (
+                            await session.execute(
+                                select(Message).where(
+                                    Message.tenant_id == tenant_id,
+                                    Message.room_id == room.id,
+                                    Message.event_type == "m.reaction",
+                                    Message.sender_client_id == ext_client.id,
+                                    Message.content["m.relates_to"]["event_id"].astext
+                                    == target_source_event_id,
+                                    Message.content["m.relates_to"]["key"].astext
+                                    == display_emoji,
+                                )
+                            )
+                        )
+                        .scalars()
+                        .all()
+                    )
+                    routed_rx = None
+                    if event.added and not existing_rx:
+                        rx_msg = message_row(
+                            room_id=room.id,
+                            event_id=new_event_id(),
+                            sender_id=ext_client.transport_user_id,
+                            sender_client_id=ext_client.id,
+                            sender_name=ext_client.display_name or resolved_username,
+                            event_type="m.reaction",
+                            content={
+                                "m.relates_to": {
+                                    "rel_type": "m.annotation",
+                                    "event_id": target_source_event_id,
+                                    "key": display_emoji,
+                                }
+                            },
+                            client_txn_id=None,
+                        )
+                        routed_rx = await router.store(
+                            session,
+                            tenant_id=tenant_id,
+                            room_id=room.id,
+                            transport_room_id=room.transport_room_id,
+                            message=rx_msg,
+                            attachments=[],
+                        )
+                    elif not event.added and existing_rx:
+                        await session.execute(
+                            delete(Message).where(
+                                Message.tenant_id == tenant_id,
+                                Message.id.in_([r.id for r in existing_rx]),
+                            )
+                        )
+                        rm_msg = message_row(
+                            room_id=room.id,
+                            event_id=new_event_id(),
+                            sender_id=ext_client.transport_user_id,
+                            sender_client_id=ext_client.id,
+                            sender_name=ext_client.display_name or resolved_username,
+                            event_type="m.reaction.removed",
+                            content={
+                                "m.relates_to": {
+                                    "rel_type": "m.annotation",
+                                    "event_id": target_source_event_id,
+                                    "key": display_emoji,
+                                }
+                            },
+                            client_txn_id=None,
+                        )
+                        routed_rx = await router.store(
+                            session,
+                            tenant_id=tenant_id,
+                            room_id=room.id,
+                            transport_room_id=room.transport_room_id,
+                            message=rm_msg,
+                            attachments=[],
+                        )
+                    if routed_rx is not None:
+                        await session.commit()
+                        routed_rx.committed()
+
+            if not event.added:
+                return
+
+            meta = room.metadata_ if isinstance(room.metadata_, dict) else {}
+            raw_triggers = meta.get("workflow_triggers")
+            raw_handoffs = meta.get("workflow_handoffs")
+            if not raw_triggers and not raw_handoffs:
+                return
+
+            triggers: list[RoomTriggerConfig] = []
+            if isinstance(raw_triggers, list):
+                for entry in raw_triggers:
+                    if not isinstance(entry, dict) or entry.get("kind") != "reaction":
+                        continue
+                    emojis = entry.get("emojis")
+                    if isinstance(emojis, list) and emojis:
+                        triggers.append(
+                            RoomTriggerConfig(
+                                kind="reaction",
+                                emojis=tuple(str(e) for e in emojis),
+                            )
+                        )
+
+            room_key = str(meta.get("workflow_room_key") or room.name)
+            handoffs: list[HandoffTriggerConfig] = []
+            if isinstance(raw_handoffs, list):
+                for entry in raw_handoffs:
+                    if not isinstance(entry, dict):
+                        continue
+                    to_room = entry.get("to_room")
+                    rx_list = entry.get("deterministic_reactions")
+                    if (
+                        isinstance(to_room, str)
+                        and to_room
+                        and isinstance(rx_list, list)
+                        and rx_list
+                    ):
+                        handoffs.append(
+                            HandoffTriggerConfig(
+                                from_room=room_key,
+                                to_room=to_room,
+                                label=str(entry.get("label") or to_room),
+                                deterministic_reactions=tuple(str(e) for e in rx_list),
+                            )
+                        )
+
+            if not triggers and not handoffs:
+                return
+
+            matched_triggers, matched_handoffs = evaluate_reaction_triggers(
+                room_id=room.id,
+                message_ref=event.message_ref,
+                raw_reaction=event.reaction,
+                added=event.added,
+                triggers=triggers,
+                handoffs=handoffs,
+                sender_kind="human",
+                custom=event.custom,
+                deduplicator=self._workflow_reaction_dedup,
+            )
+            if not matched_triggers and not matched_handoffs:
+                return
+
+            if matched_triggers:
+                agent_rows = (
+                    await session.execute(
+                        select(Agent.name, room_agents.c.alias)
+                        .join(room_agents, room_agents.c.agent_id == Agent.id)
+                        .where(
+                            room_agents.c.tenant_id == tenant_id,
+                            room_agents.c.room_id == room.id,
+                        )
+                    )
+                ).all()
+                agent_handles = [alias or name for name, alias in agent_rows]
+
+            # Resolve linked target rooms, target agent mentions, Postgres dedup,
+            # and `on_behalf_of` authority for deterministic reaction handoffs.
+            if matched_handoffs:
+                claimed_user_id = (
+                    await session.execute(
+                        _confirmed_claims(self._bridge_id, event.sender_id).limit(1)
+                    )
+                ).scalar_one_or_none()
+                claimed_user = (
+                    await session.get(User, claimed_user_id)
+                    if claimed_user_id
+                    else None
+                )
+
+                link_rows = (
+                    (
+                        await session.execute(
+                            select(Room)
+                            .join(RoomLink, RoomLink.target_room_id == Room.id)
+                            .where(
+                                RoomLink.tenant_id == tenant_id,
+                                RoomLink.source_room_id == room.id,
+                                Room.archived_at.is_(None),
+                            )
+                        )
+                    )
+                    .scalars()
+                    .all()
+                )
+                for h in matched_handoffs:
+                    target = next(
+                        (
+                            r
+                            for r in link_rows
+                            if (
+                                isinstance(r.metadata_, dict)
+                                and r.metadata_.get("workflow_room_key") == h.to_room
+                            )
+                            or r.name == h.to_room
+                        ),
+                        None,
+                    )
+                    if (
+                        target is None
+                        or bool(target.is_sandbox) != bool(room.is_sandbox)
+                        or read_only_state(target) is not None
+                    ):
+                        continue
+                    corr_ref = target_source_event_id or event.message_ref
+                    correlation_id = f"rx:{corr_ref}:{h.reaction}"
+                    existing_handoff = (
+                        await session.execute(
+                            select(Message.id)
+                            .where(
+                                Message.tenant_id == tenant_id,
+                                Message.room_id == target.id,
+                                Message.content["handoff_correlation_id"].astext
+                                == correlation_id,
+                            )
+                            .limit(1)
+                        )
+                    ).scalar_one_or_none()
+                    if existing_handoff is not None:
+                        continue
+                    t_agent_rows = (
+                        await session.execute(
+                            select(Agent.name, room_agents.c.alias)
+                            .join(room_agents, room_agents.c.agent_id == Agent.id)
+                            .where(
+                                room_agents.c.tenant_id == tenant_id,
+                                room_agents.c.room_id == target.id,
+                            )
+                        )
+                    ).all()
+                    t_handles = [alias or name for name, alias in t_agent_rows]
+                    behalf_user = claimed_user
+                    if behalf_user is None and target.owner_id:
+                        behalf_user = await session.get(User, target.owner_id)
+                    behalf = (
+                        OnBehalfOf(user_id=behalf_user.id, name=behalf_user.name)
+                        if behalf_user is not None
+                        else None
+                    )
+                    handoff_targets.append(
+                        (
+                            target.id,
+                            target.transport_room_id,
+                            h.reaction,
+                            h.label,
+                            t_handles,
+                            correlation_id,
+                            behalf,
+                        )
+                    )
+
+        if matched_triggers and agent_handles:
+            human_actor = await self._ensure_human_in_room(
+                external_user_id=event.sender_id,
+                external_username=resolved_username,
+                room_id=room_id,
+                transport_room_id=transport_room_id,
+            )
+            if human_actor is not None:
+                rx_name = matched_triggers[0].reaction or event.reaction
+                mentions = " ".join(f"@{handle}" for handle in agent_handles)
+                target_note = (
+                    f" (message_id={target_source_event_id})"
+                    if target_source_event_id
+                    else ""
+                )
+                body = (
+                    f"{mentions} Reaction `:{rx_name}:` added{target_note} — please "
+                    "handle this message per the room's workflow instructions."
+                )
+                await human_actor.send_message(
+                    transport_room_id,
+                    body,
+                    format="markdown",
+                    thread_root_id=thread_root_id,
+                    metered=True,
+                    extra_content={
+                        "com.switch.workflow_reaction_trigger": True,
+                        "workflow_reaction": rx_name,
+                        **(
+                            {
+                                "workflow_reaction_target_event_id": target_source_event_id
+                            }
+                            if target_source_event_id
+                            else {}
+                        ),
+                    },
+                )
+
+        admin_actor = self._admin_actor(tenant_id) if handoff_targets else None
+        for (
+            target_room_id,
+            target_transport_id,
+            rx_name,
+            label,
+            target_handles,
+            correlation_id,
+            on_behalf_of,
+        ) in handoff_targets:
+            # Post deterministic reaction handoffs via Switch's platform actor
+            # carrying `on_behalf_of` rather than `_ensure_human_in_room` so an
+            # external user in a public channel is never silently granted
+            # `ClientRoom` membership in a private target room, while still
+            # addressing target-room agents and rendering natively via admin_message.
+            if admin_actor is None:
+                logger.warning(
+                    "Skipping workflow reaction handoff from %s to %s: no admin actor.",
+                    room_id,
+                    target_room_id,
+                )
+                continue
+            t_mentions = " ".join(f"@{handle}" for handle in target_handles)
+            header = (
+                f"{t_mentions} [Handoff from {room_name} · {label}]"
+                if t_mentions
+                else f"[Handoff from {room_name} · {label}]"
+            )
+            summary = source_preview or f"Triggered by :{rx_name}: reaction ({label})."
+            handoff_body = (
+                f"{header}\n{summary}\n\n(correlation_id={correlation_id}, hop=1/2)"
+            )
+            await admin_actor.send_platform_message(
+                target_transport_id,
+                handoff_body,
+                on_behalf_of=on_behalf_of,
+                extra_content={
+                    WORKFLOW_HANDOFF_KEY: True,
+                    "handoff_correlation_id": correlation_id,
+                    "handoff_source_room_id": room_id,
+                    "handoff_target_room_id": target_room_id,
+                    "handoff_hop_depth": 1,
+                },
+            )
 
     async def _whose_post(
         self, channel_id: str, message_ref: str
@@ -6386,6 +6810,12 @@ class CollaborationCore:
         )
         if event.sender == self._workspace_consumer_transport_user_id:
             logger.debug("[BRIDGE-OUT] skipping bridge client message")
+            return
+        if (
+            isinstance(event.content, dict)
+            and event.content.get("com.switch.workflow_reaction_trigger") is True
+        ):
+            logger.debug("[BRIDGE-OUT] skipping synthetic workflow reaction wake")
             return
         if await self._is_human_sender(event.sender):
             logger.debug(

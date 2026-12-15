@@ -40,7 +40,10 @@ from switch_core.providers.github import (
     TokenOwner,
     token_owner,
 )
-from switch_core.providers.github_installation import InstallationToken
+from switch_core.providers.github_installation import (
+    GitHubPermissionsRejectedError,
+    InstallationToken,
+)
 
 READ = CATALOG["github"].definition.access.read.model_dump(exclude_none=True)  # type: ignore[union-attr]
 WRITE = CATALOG["github"].definition.access.write.model_dump(exclude_none=True)  # type: ignore[union-attr]
@@ -231,7 +234,9 @@ class TestIssue:
             "gho_user", 456, {789}
         )
         signer.mint.assert_awaited_once_with(
-            456, [789], {"contents": "read", "pull_requests": "read"}
+            456,
+            [789],
+            {"contents": "read", "pull_requests": "read", "checks": "read"},
         )
         assert issued.revocable
         assert issued.resources == {
@@ -240,6 +245,41 @@ class TestIssue:
             "repository_names": ["example-org/app"],
         }
         assert issued.token not in repr(issued)
+
+    async def test_falls_back_to_required_permissions_on_422_optional_checks_rejection(
+        self,
+        adapter: GitHubAdapter,
+        signer: AsyncMock,
+        github: AsyncMock,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        fallback_token = InstallationToken(
+            "ghs_fallback_token",
+            datetime.now(UTC) + timedelta(minutes=50),
+            [789],
+        )
+        signer.mint.side_effect = [
+            GitHubPermissionsRejectedError("HTTP 422"),
+            fallback_token,
+        ]
+        with caplog.at_level("WARNING"):
+            issued = await adapter.issue(
+                AccessToken("gho_user", datetime.now(UTC) + timedelta(hours=8)),
+                _request("read", {"installation_id": 456, "repository_ids": [789]}),
+            )
+        assert issued.token == "ghs_fallback_token"
+        assert signer.mint.await_count == 2
+        assert signer.mint.await_args_list[0].args == (
+            456,
+            [789],
+            {"contents": "read", "pull_requests": "read", "checks": "read"},
+        )
+        assert signer.mint.await_args_list[1].args == (
+            456,
+            [789],
+            {"contents": "read", "pull_requests": "read"},
+        )
+        assert "HTTP 422" in caplog.text
 
     async def test_nothing_is_minted_when_the_person_lost_access(
         self, adapter: GitHubAdapter, signer: AsyncMock

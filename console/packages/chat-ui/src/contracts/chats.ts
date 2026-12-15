@@ -125,6 +125,22 @@ export const chatAgentChangeSettledSchema = z.object({
 });
 export type ChatAgentChangeSettled = z.infer<typeof chatAgentChangeSettledSchema>;
 
+export const chatReactionSchema = z.object({
+  emoji: z.string(),
+  count: z.number().int(),
+  senders: z.array(z.string()).default([]),
+  senderUserIds: z.array(z.string()).default([]),
+});
+export type ChatReaction = z.infer<typeof chatReactionSchema>;
+
+export const chatToggleReactionSchema = z.object({
+  messageId: z.string(),
+  emoji: z.string(),
+  added: z.boolean(),
+  reactions: z.array(chatReactionSchema).default([]),
+});
+export type ChatToggleReaction = z.infer<typeof chatToggleReactionSchema>;
+
 export const chatMessageSchema = z.object({
   messageId: z.string(),
   seq: z.number().int(),
@@ -161,6 +177,8 @@ export const chatMessageSchema = z.object({
   uiAnswer: chatCardAnswerSchema.nullable().catch(null).default(null),
   /** On the message a press became; null on everything else and from older servers. */
   uiPress: chatCardPressSchema.nullable().catch(null).default(null),
+  /** Aggregated emoji reactions placed on this message (`m.reaction`); empty on older servers. */
+  reactions: z.array(chatReactionSchema).optional(),
 });
 export type ChatMessage = z.infer<typeof chatMessageSchema>;
 

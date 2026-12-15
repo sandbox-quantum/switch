@@ -36,8 +36,10 @@ token: { kind: minted, max_lifetime: 3600 }
 access:
   read:
     permissions: { contents: read, pull_requests: read }
+    optional_permissions: { checks: read }
   write:
     permissions: { contents: write, pull_requests: write }
+    optional_permissions: { checks: read }
 tools:
   mode: listed
   read: []

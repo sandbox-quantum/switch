@@ -264,6 +264,9 @@ class RoomCreateConfig(BaseModel):
     # The linked channel's name when the room is named after it (a bridge's
     # own room), so it follows the channel's renames (`NAME_SOURCE_KEY`).
     named_after_channel: str | None = None
+    # Workflow ownership and sandbox mode for Spotlight Canvas rooms.
+    workflow_id: str | None = None
+    is_sandbox: bool = False
 
 
 def _acting(config: RoomCreateConfig) -> Principal:
@@ -1685,6 +1688,8 @@ class RoomService:
                 owner_id=config.owner_id,
                 read_visibility=read_visibility,
                 write_visibility="private",
+                workflow_id=config.workflow_id,
+                is_sandbox=config.is_sandbox,
                 # Nothing else on the row can answer this afterwards.
                 metadata_={
                     "created_by_kind": config.created_by_kind,
@@ -2929,6 +2934,7 @@ class RoomService:
             room = _in_bound_tenant(await self._room_store.get(session, room_id))
             if room is None:
                 raise ValueError(f"Room not found: {room_id}")
+            agent_ids = await self._room_store.get_agent_ids(session, room_id)
 
         with tenant_scope(room.tenant_id):
             await self._require_tenant_bridge(bridge_id)
@@ -2965,34 +2971,59 @@ class RoomService:
                     external_channel_id
                 )
 
-            async with tenant_session(self._session_factory, room.tenant_id) as session:
-                try:
-                    await self._room_store.update_bridge(
-                        session,
-                        room_id,
-                        bridge_id=bridge_id,
-                        channel_type=channel_type,
-                        external_channel_id=external_channel_id,
-                    )
-                    await self._keep_private_channel_private(
-                        session, room, channel_type
-                    )
-                    if created_channel_name is not None:
-                        await self._room_store.set_created_channel_name(
-                            session, room_id, created_channel_name
+            # Guard the channel until its mapping is registered so the bot's
+            # auto-join event cannot race `update_bridge` and spawn a duplicate
+            # room (CHOO-1660, mirroring `create_room` and `change_bridge`).
+            collaboration_core.begin_provisioning(external_channel_id)
+            try:
+                async with tenant_session(
+                    self._session_factory, room.tenant_id
+                ) as session:
+                    try:
+                        await self._room_store.update_bridge(
+                            session,
+                            room_id,
+                            bridge_id=bridge_id,
+                            channel_type=channel_type,
+                            external_channel_id=external_channel_id,
                         )
-                    await session.commit()
-                except IntegrityError as error:
-                    raise self._channel_in_use(error, external_channel_id) from error
+                        await self._keep_private_channel_private(
+                            session, room, channel_type
+                        )
+                        if created_channel_name is not None:
+                            await self._room_store.set_created_channel_name(
+                                session, room_id, created_channel_name
+                            )
+                        await session.commit()
+                    except IntegrityError as error:
+                        raise self._channel_in_use(
+                            error, external_channel_id
+                        ) from error
 
-            collaboration_core.add_room_mapping(
-                room.id, room.transport_room_id, external_channel_id, room.tenant_id
-            )
-            self._collab_lifecycle.rooms_changed(bridge_id)
+                collaboration_core.add_room_mapping(
+                    room.id, room.transport_room_id, external_channel_id, room.tenant_id
+                )
+                # Invite the bridge's WorkspaceConsumer client into the Switch room
+                # BEFORE announcing or notifying other processes so outbound
+                # messages, threads, and replies relay immediately to the external
+                # channel without predating the bridge client's join cursor.
+                await self._provisioning.invite_to_room(
+                    room.transport_room_id,
+                    collaboration_core._workspace_consumer_transport_user_id,
+                )
+                self._collab_lifecycle.rooms_changed(bridge_id)
+            finally:
+                collaboration_core.end_provisioning(external_channel_id)
+
             await _announce_connection(collaboration_core, external_channel_id, room.id)
             await self._ensure_channel_capture(
                 collaboration_core, external_channel_id, channel_type
             )
+            if agent_ids and channel_type not in ("direct", "group"):
+                agent_names = await self._resolve_ids_to_names(agent_ids)
+                await collaboration_core.adapter.add_agents_to_channel(
+                    external_channel_id, agent_names
+                )
             # Only a private channel the owner cannot get into is an error:
             # a public one they can still join themselves.
             if (
@@ -3078,8 +3109,30 @@ class RoomService:
 
         if bridge_id:
             collaboration_core = self._collab_lifecycle.get(bridge_id)
+            consumer_transport_id: str | None = None
             if collaboration_core:
                 collaboration_core.remove_room_mapping(room.id, room.transport_room_id)
+                consumer_transport_id = (
+                    collaboration_core._workspace_consumer_transport_user_id
+                )
+            else:
+                # Even if the bridge is stopped or hosted on another process,
+                # look up its workspace consumer client so we still remove its
+                # `ClientRoom` membership cleanly.
+                async with tenant_session(
+                    self._session_factory, room.tenant_id
+                ) as session:
+                    bridge_row = await self._collab_bridge_store.get(session, bridge_id)
+                    if bridge_row is not None and bridge_row.client_id:
+                        client_row = await session.get(Client, bridge_row.client_id)
+                        if client_row is not None:
+                            consumer_transport_id = client_row.transport_user_id
+            if consumer_transport_id:
+                with tenant_scope(room.tenant_id):
+                    await self._provisioning.kick_user(
+                        room.transport_room_id,
+                        consumer_transport_id,
+                    )
             self._collab_lifecycle.rooms_changed(bridge_id)
 
         logger.info("Unlinked bridge from room %s", room_id)

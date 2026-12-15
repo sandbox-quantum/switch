@@ -26,6 +26,8 @@ import {
   chatSummarySchema,
   type ChatThreadMessagesPage,
   chatThreadMessagesPageSchema,
+  type ChatToggleReaction,
+  chatToggleReactionSchema,
   type ChatUpload,
   chatUploadSchema,
   type WorkspaceMember,
@@ -281,6 +283,19 @@ export class ChatsClient {
         { method: 'POST', body: { requestId: input.requestId, buttonId: input.buttonId } }
       )
     ).messages;
+  }
+
+  /** Toggle an emoji reaction on a message in a chat room for the signed-in user. */
+  async toggleMessageReaction(
+    roomId: string,
+    messageId: string,
+    emoji: string
+  ): Promise<ChatToggleReaction> {
+    return this.json(
+      `${room(roomId)}/messages/${encodeURIComponent(messageId)}/reactions`,
+      chatToggleReactionSchema,
+      { method: 'POST', body: { emoji } }
+    );
   }
 
   async fetchThreadMessages(

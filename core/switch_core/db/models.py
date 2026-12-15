@@ -1797,6 +1797,7 @@ class Room(TenantScoped, Base):
         # and the ON DELETE SET NULL when a group is removed both scan the
         # table. Mirrors ix_agents_parent_agent_id.
         Index("ix_rooms_group_id", "group_id"),
+        Index("ix_rooms_workflow_id", "workflow_id"),
         # A run is listed, checked and stopped by its root on every agent
         # create and every look at Recently used.
         Index("ix_rooms_run_id", "run_id"),
@@ -1835,6 +1836,12 @@ class Room(TenantScoped, Base):
             ["rooms.tenant_id", "rooms.id"],
             name="fk_rooms_parent_room",
             ondelete="SET NULL (parent_room_id)",
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "workflow_id"],
+            ["workflow_drafts.tenant_id", "workflow_drafts.id"],
+            name="fk_rooms_workflow",
+            ondelete="SET NULL (workflow_id)",
         ),
     )
 
@@ -1925,6 +1932,14 @@ class Room(TenantScoped, Base):
     # last wrote here (`MessageRouter`, `agent_turns_without_person`).
     agent_turns: Mapped[int] = mapped_column(
         Integer, nullable=False, server_default=text("0")
+    )
+    # Workflow draft or live workflow that owns this room, when provisioned
+    # through Switch Workflows (Spotlight Canvas).
+    workflow_id: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Whether this room is an isolated sandbox room (bridge-free, dry-run
+    # connector proxy, sweepable before going live).
+    is_sandbox: Mapped[bool] = mapped_column(
+        Boolean, server_default="false", nullable=False, default=False
     )
 
 
@@ -2494,6 +2509,78 @@ class TemplateRunRecord(TenantScoped, Base):
     )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+
+class WorkflowDraft(TenantScoped, Base):
+    """A visual Spotlight Canvas workflow — in draft, live, sandbox_fork, or archived state.
+
+    `spec_json` holds the canonical typed `WorkflowSpec` mutated by both the
+    Gateway REST API and Switch Buddy tools; `compiled_yaml` holds the
+    corresponding Template v2 YAML kept in sync on every mutation.
+    `revision` increments atomically on every update so concurrent Board edits
+    and Switch Buddy tool calls never overwrite each other silently.
+    """
+
+    __tablename__ = "workflow_drafts"
+    __table_args__ = (
+        Index("ix_workflow_drafts_tenant_id", "tenant_id"),
+        Index(
+            "ix_workflow_drafts_tenant_owner_lifecycle",
+            "tenant_id",
+            "owner_id",
+            "lifecycle",
+        ),
+        Index("ix_workflow_drafts_parent_workflow_id", "parent_workflow_id"),
+        UniqueConstraint("id", "tenant_id", name="uq_workflow_drafts_id_tenant"),
+        CheckConstraint(
+            "lifecycle IN ('draft', 'live', 'sandbox_fork', 'archived')",
+            name="ck_workflow_drafts_lifecycle",
+        ),
+        CheckConstraint("revision >= 1", name="ck_workflow_drafts_revision_positive"),
+        CheckConstraint(
+            "parent_workflow_id <> id", name="ck_workflow_drafts_no_self_parent"
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "group_id"],
+            ["room_groups.tenant_id", "room_groups.id"],
+            name="fk_workflow_drafts_group",
+            ondelete="SET NULL (group_id)",
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "parent_workflow_id"],
+            ["workflow_drafts.tenant_id", "workflow_drafts.id"],
+            name="fk_workflow_drafts_parent",
+            ondelete="SET NULL (parent_workflow_id)",
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(Text, primary_key=True, default=_uuid)
+    owner_id: Mapped[str] = mapped_column(
+        Text,
+        ForeignKey("users.id", ondelete="CASCADE", name="fk_workflow_drafts_owner"),
+        nullable=False,
+    )
+    title: Mapped[str] = mapped_column(Text, nullable=False)
+    lifecycle: Mapped[str] = mapped_column(
+        Text, nullable=False, server_default="draft", default="draft"
+    )
+    revision: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default="1", default=1
+    )
+    parent_workflow_id: Mapped[str | None] = mapped_column(Text, nullable=True)
+    source_template_id: Mapped[str | None] = mapped_column(Text, nullable=True)
+    spec_json: Mapped[dict] = mapped_column(JSONB, nullable=False)
+    compiled_yaml: Mapped[str] = mapped_column(Text, nullable=False)
+    group_id: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        onupdate=func.now(),
+        nullable=False,
     )
 
 

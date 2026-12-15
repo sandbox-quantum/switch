@@ -739,3 +739,122 @@ describe('ChatTimelineView while the agent of a direct chat starts', () => {
     shown.unmount();
   });
 });
+
+describe('ChatTimelineView inline expandable threads', () => {
+  it('collapses replies under a clickable replies bar while keeping orphaned replies visible', () => {
+    const timeline = new ChatTimeline('room-1', api);
+    timeline.apply({ ...message(1, 'me', 'Alice'), body: 'PR #412 root' });
+    timeline.apply({
+      ...message(2, 'agent-user', 'pr-reviewer'),
+      sender: { clientId: 'a1', name: 'pr-reviewer', kind: 'agent', agentId: 'a1', userId: null },
+      threadRootId: 'm1',
+      body: 'Fast-track review looks clean.',
+    });
+    timeline.apply({
+      ...message(3, 'me', 'Alice'),
+      threadRootId: 'm1',
+      body: 'Thanks!',
+    });
+    // Orphaned reply whose root is not loaded in this page stays visible inline.
+    timeline.apply({
+      ...message(4, 'other', 'Bob'),
+      threadRootId: 'm-older-unloaded',
+      body: 'Orphaned reply stays visible',
+    });
+
+    const onToggleThread = vi.fn();
+    const html = renderToStaticMarkup(
+      withChatHost(
+        createElement(ChatTimelineView, {
+          serverId: 's',
+          timeline,
+          agents: [],
+          people: [],
+          activities: [],
+          onReply: () => {},
+          onToggleThread,
+          expandedThreadIds: new Set(),
+          entrance: NO_ENTRANCE,
+          direct: false,
+        })
+      )
+    );
+    expect(html).toContain('PR #412 root');
+    expect(html).toContain('2 replies');
+    expect(html).not.toContain('Fast-track review looks clean.');
+    expect(html).toContain('Orphaned reply stays visible');
+  });
+
+  it('expands hydrated replies inline under a vertical thread rail with Hide replies toggle', () => {
+    const timeline = new ChatTimeline('room-1', api);
+    timeline.apply({ ...message(1, 'me', 'Alice'), body: 'PR #412 root' });
+    const olderReply = {
+      ...message(2, 'agent-user', 'pr-reviewer'),
+      sender: {
+        clientId: 'a1',
+        name: 'pr-reviewer',
+        kind: 'agent' as const,
+        agentId: 'a1',
+        userId: null,
+      },
+      threadRootId: 'm1',
+      body: 'Hydrated thread reply',
+    };
+    const html = renderToStaticMarkup(
+      withChatHost(
+        createElement(ChatTimelineView, {
+          serverId: 's',
+          timeline,
+          agents: [],
+          people: [],
+          activities: [],
+          onReply: () => {},
+          onToggleThread: () => {},
+          expandedThreadIds: new Set(['m1']),
+          hydratedThreads: new Map([['m1', [olderReply]]]),
+          renderThreadComposer: () => createElement('div', null, 'inline-composer'),
+          entrance: NO_ENTRANCE,
+          direct: false,
+        })
+      )
+    );
+    expect(html).toContain('PR #412 root');
+    expect(html).toContain('Hide');
+    expect(html).toContain('Hydrated thread reply');
+    expect(html).toContain('inline-composer');
+    expect(html).not.toContain('reply to');
+  });
+
+  it('collapses long human messages with Show more and badges sandbox sample events', () => {
+    const timeline = new ChatTimeline('room-1', api);
+    timeline.apply({
+      ...message(1, 'me', 'Admin'),
+      body: [
+        '[SANDBOX SAMPLE EVENT] SANDBOX SAMPLE EVENT — Scenario 6',
+        'https://github.com/org/repo/pull/302',
+        '- Title: Add collapsible reaction bar',
+        '- State: open',
+        '- Author: ui-maya',
+        '- Reviews: bob-reviewer (APPROVED)',
+        '- Changed files: 190 LOC',
+      ].join('\n'),
+    });
+    const html = renderToStaticMarkup(
+      withChatHost(
+        createElement(ChatTimelineView, {
+          serverId: 's',
+          timeline,
+          agents: [],
+          people: [],
+          activities: [],
+          onReply: () => {},
+          entrance: NO_ENTRANCE,
+          direct: false,
+        })
+      )
+    );
+    expect(html).toContain('Simulated');
+    expect(html).toContain('Show more (7 lines)');
+    expect(html).not.toContain('[SANDBOX SAMPLE EVENT]');
+  });
+});

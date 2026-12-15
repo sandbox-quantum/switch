@@ -1,9 +1,9 @@
 import { format, isToday, isYesterday } from 'date-fns';
-import { CornerUpLeft, Loader2, RotateCw, X } from 'lucide-react';
+import { ChevronDown, ChevronUp, CornerUpLeft, Loader2, Plus, RotateCw, X } from 'lucide-react';
 import { observer } from 'mobx-react-lite';
-import { Fragment, type ReactNode, useEffect, useState } from 'react';
+import { Fragment, type ReactNode, useEffect, useRef, useState } from 'react';
 import type { ChatApproval } from '../contracts/activity';
-import type { ChatAgent, ChatKickoff, ChatMessage } from '../contracts/chats';
+import type { ChatAgent, ChatKickoff, ChatMessage, ChatReaction } from '../contracts/chats';
 import {
   awaitingAgentStart,
   chatAgentNaming,
@@ -101,6 +101,61 @@ function Separator({ children, className }: { children: ReactNode; className?: s
   );
 }
 
+const LONG_HUMAN_LINE_LIMIT = 5;
+const LONG_HUMAN_CHAR_LIMIT = 420;
+const SANDBOX_SAMPLE_PREFIX_RE =
+  /^\[SANDBOX SAMPLE EVENT\]\s*(?:SANDBOX SAMPLE EVENT\s*[—:-]?\s*)?/i;
+
+function isSandboxSampleBody(body: string): boolean {
+  return SANDBOX_SAMPLE_PREFIX_RE.test(body);
+}
+
+function CollapsibleHumanBubble({
+  message,
+  agents,
+  people,
+  serverId,
+}: {
+  message: ChatMessage;
+  agents: ChatAgent[];
+  people: MentionPerson[];
+  serverId: string;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const stripPrefix = isSandboxSampleBody(message.body) && (message.mentions?.length ?? 0) === 0;
+  const displayMessage = stripPrefix
+    ? { ...message, body: message.body.replace(SANDBOX_SAMPLE_PREFIX_RE, '').trimStart() }
+    : message;
+  const lineCount = displayMessage.body.split('\n').length;
+  const isLong =
+    lineCount > LONG_HUMAN_LINE_LIMIT || displayMessage.body.length > LONG_HUMAN_CHAR_LIMIT;
+  const clamped = isLong && !expanded;
+
+  return (
+    <div className="max-w-full min-w-0 rounded-2xl bg-background-1 px-4 py-2.5 text-sm leading-relaxed break-words whitespace-pre-wrap">
+      <div
+        className={
+          clamped
+            ? 'max-h-[96px] overflow-hidden [mask-image:linear-gradient(to_bottom,#000_60%,transparent_100%)]'
+            : undefined
+        }
+      >
+        <MentionText message={displayMessage} agents={agents} people={people} serverId={serverId} />
+      </div>
+      {isLong && (
+        <button
+          type="button"
+          onClick={() => setExpanded((prev) => !prev)}
+          data-testid="toggle-long-message"
+          className="mt-1.5 inline-flex items-center gap-1 text-xs font-medium text-foreground-muted transition-colors hover:text-foreground"
+        >
+          {expanded ? 'Show less' : `Show more${lineCount > 1 ? ` (${lineCount} lines)` : ''}`}
+        </button>
+      )}
+    </div>
+  );
+}
+
 function isBridged(message: ChatMessage): boolean {
   return message.source !== 'console' && message.source !== 'switch';
 }
@@ -181,16 +236,379 @@ function ThreadChipButton({ chip }: { chip: NonNullable<ReturnType<typeof thread
   );
 }
 
-function ReplyButton({ onReply }: { onReply: () => void }) {
+const INLINE_QUICK_REACTIONS = ['👍', '✅', '👀'] as const;
+const POPOVER_REACTIONS = [
+  '👍',
+  '✅',
+  '👀',
+  '🔵',
+  '🟡',
+  '🔴',
+  '🚨',
+  '❤️',
+  '🎉',
+  '🔥',
+  '🚀',
+  '🙏',
+  '⚡',
+  '🤔',
+] as const;
+
+function ReactionPickerPopover({
+  reactions,
+  myUserId,
+  onSelect,
+  onClose,
+}: {
+  reactions: ChatReaction[];
+  myUserId: string | null;
+  onSelect: (emoji: string) => void;
+  onClose: () => void;
+}) {
+  const [customEmoji, setCustomEmoji] = useState('');
+  const popoverRef = useRef<HTMLDivElement>(null);
+  const mineSet = new Set(
+    reactions
+      .filter((rx) => Boolean(myUserId && rx.senderUserIds?.includes(myUserId)))
+      .map((rx) => rx.emoji)
+  );
+
+  useEffect(() => {
+    const onPointerDown = (event: MouseEvent) => {
+      if (popoverRef.current && !popoverRef.current.contains(event.target as Node)) {
+        onClose();
+      }
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') onClose();
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [onClose]);
+
+  return (
+    <div
+      ref={popoverRef}
+      role="dialog"
+      aria-label="Add reaction"
+      className="absolute top-full right-0 z-30 mt-1.5 w-[272px] rounded-xl border border-border bg-background p-2.5 shadow-lg"
+    >
+      <div className="mb-1.5 px-1 text-[10px] font-semibold tracking-wider text-foreground-passive uppercase">
+        Quick reactions
+      </div>
+      <div className="grid grid-cols-7 gap-0.5">
+        {POPOVER_REACTIONS.map((emoji) => {
+          const selected = mineSet.has(emoji);
+          return (
+            <button
+              key={emoji}
+              type="button"
+              onClick={() => {
+                onSelect(emoji);
+                onClose();
+              }}
+              aria-label={`React with ${emoji}`}
+              aria-pressed={selected}
+              className={cn(
+                'flex h-8 w-8 items-center justify-center rounded-lg text-base transition-transform hover:scale-110 hover:bg-background-1',
+                selected && 'bg-background-1 ring-1 ring-foreground/25'
+              )}
+            >
+              {emoji}
+            </button>
+          );
+        })}
+      </div>
+      <form
+        onSubmit={(event) => {
+          event.preventDefault();
+          const trimmed = customEmoji.trim();
+          if (!trimmed) return;
+          onSelect(trimmed);
+          setCustomEmoji('');
+          onClose();
+        }}
+        className="mt-2 flex items-center gap-1.5 border-t border-border pt-2"
+      >
+        <input
+          type="text"
+          value={customEmoji}
+          onChange={(event) => setCustomEmoji(event.target.value)}
+          placeholder="Emoji or :shortcode:…"
+          maxLength={32}
+          aria-label="Custom reaction emoji"
+          className="h-7 min-w-0 flex-1 rounded-md border border-border bg-background-1 px-2 text-xs text-foreground outline-none focus:border-foreground/40"
+        />
+        <button
+          type="submit"
+          className="h-7 shrink-0 rounded-md bg-foreground px-2.5 text-[11px] font-medium text-background transition-opacity hover:opacity-90"
+        >
+          React
+        </button>
+      </form>
+    </div>
+  );
+}
+
+function MessageActionBar({
+  message,
+  canReact,
+  pickerOpen,
+  myUserId,
+  onTogglePicker,
+  onClosePicker,
+  onReact,
+  onReply,
+}: {
+  message: ChatMessage;
+  canReact: boolean;
+  pickerOpen: boolean;
+  myUserId: string | null;
+  onTogglePicker: () => void;
+  onClosePicker: () => void;
+  onReact: (emoji: string) => void;
+  onReply: () => void;
+}) {
+  if (!canReact) {
+    return (
+      <button
+        type="button"
+        onClick={onReply}
+        aria-label="Reply"
+        title="Reply in thread"
+        className="invisible absolute -top-2 right-1 z-10 flex size-6 items-center justify-center rounded-md border border-border bg-background/95 text-foreground-muted shadow-xs group-hover/row:visible hover:bg-background-1 hover:text-foreground"
+      >
+        <CornerUpLeft className="size-3.5" />
+      </button>
+    );
+  }
+  return (
+    <div
+      className={cn(
+        'absolute -top-2.5 right-1 z-10 flex items-center gap-0.5 rounded-full border border-border bg-background/95 p-0.5 shadow-sm backdrop-blur-sm transition-opacity',
+        pickerOpen
+          ? 'visible opacity-100'
+          : 'invisible opacity-0 group-hover/row:visible group-hover/row:opacity-100 focus-within:visible focus-within:opacity-100'
+      )}
+    >
+      {INLINE_QUICK_REACTIONS.map((emoji) => (
+        <button
+          key={emoji}
+          type="button"
+          onClick={() => onReact(emoji)}
+          aria-label={`React with ${emoji}`}
+          title={`React ${emoji}`}
+          className="flex size-6 items-center justify-center rounded-full text-sm transition-transform hover:scale-110 hover:bg-background-1 active:scale-95"
+        >
+          {emoji}
+        </button>
+      ))}
+      <button
+        type="button"
+        onClick={onTogglePicker}
+        aria-label="More reactions"
+        aria-expanded={pickerOpen}
+        title="More reactions"
+        className="flex size-6 items-center justify-center rounded-full text-foreground-muted hover:bg-background-1 hover:text-foreground"
+      >
+        <Plus className="size-3.5" />
+      </button>
+      <span aria-hidden className="mx-0.5 h-3.5 w-px bg-border" />
+      <button
+        type="button"
+        onClick={onReply}
+        aria-label="Reply"
+        title="Reply in thread"
+        className="flex size-6 items-center justify-center rounded-full text-foreground-muted hover:bg-background-1 hover:text-foreground"
+      >
+        <CornerUpLeft className="size-3.5" />
+      </button>
+      {pickerOpen && (
+        <ReactionPickerPopover
+          reactions={message.reactions ?? []}
+          myUserId={myUserId}
+          onSelect={onReact}
+          onClose={onClosePicker}
+        />
+      )}
+    </div>
+  );
+}
+
+function ReactionPillsRow({
+  reactions,
+  myUserId,
+  canReact,
+  onToggle,
+  onOpenPicker,
+}: {
+  reactions: ChatReaction[];
+  myUserId: string | null;
+  canReact: boolean;
+  onToggle: (emoji: string) => void;
+  onOpenPicker: () => void;
+}) {
+  if (!reactions || reactions.length === 0) return null;
+  return (
+    <div className="mt-1.5 flex flex-wrap items-center gap-1">
+      {reactions.map((rx) => {
+        const mine = Boolean(myUserId && rx.senderUserIds?.includes(myUserId));
+        const tooltip = rx.senders.length > 0 ? rx.senders.join(', ') : rx.emoji;
+        if (!canReact) {
+          return (
+            <span
+              key={rx.emoji}
+              title={tooltip}
+              className="inline-flex h-6 items-center gap-1 rounded-full border border-border bg-background-1 px-2 text-xs leading-none text-foreground"
+            >
+              <span>{rx.emoji}</span>
+              <span className="text-[11px] font-medium text-foreground-muted tabular-nums">
+                {rx.count}
+              </span>
+            </span>
+          );
+        }
+        return (
+          <button
+            key={rx.emoji}
+            type="button"
+            onClick={() => onToggle(rx.emoji)}
+            title={tooltip}
+            aria-label={`${mine ? 'Remove' : 'Add'} ${rx.emoji} reaction (${rx.count})`}
+            aria-pressed={mine}
+            className={cn(
+              'inline-flex h-6 items-center gap-1 rounded-full border px-2 text-xs leading-none transition-all active:scale-95',
+              mine
+                ? 'border-foreground/35 bg-foreground/[0.08] text-foreground shadow-xs'
+                : 'border-border bg-background-1 text-foreground hover:border-foreground/25'
+            )}
+          >
+            <span>{rx.emoji}</span>
+            <span
+              className={cn(
+                'text-[11px] font-medium tabular-nums',
+                mine ? 'text-foreground' : 'text-foreground-muted'
+              )}
+            >
+              {rx.count}
+            </span>
+          </button>
+        );
+      })}
+      {canReact && (
+        <button
+          type="button"
+          onClick={onOpenPicker}
+          aria-label="Add reaction"
+          title="Add reaction"
+          className="invisible flex size-6 items-center justify-center rounded-full border border-dashed border-border text-foreground-muted transition-colors group-hover/row:visible hover:border-foreground/30 hover:text-foreground"
+        >
+          <Plus className="size-3" />
+        </button>
+      )}
+    </div>
+  );
+}
+
+type ThreadParticipant = {
+  key: string;
+  name: string;
+  kind: 'human' | 'agent' | 'system';
+  userId: string | null;
+  agentId: string | null;
+  iconUrl: string | null;
+};
+
+function ThreadSummaryButton({
+  replyCount,
+  participants,
+  lastReplyAt,
+  working,
+  needsApproval,
+  expanded,
+  serverId,
+  onClick,
+}: {
+  replyCount: number;
+  participants: ThreadParticipant[];
+  lastReplyAt: string | null;
+  working: boolean;
+  needsApproval: boolean;
+  expanded: boolean;
+  serverId: string;
+  onClick: () => void;
+}) {
+  if (replyCount <= 0 && !working && !needsApproval && !expanded) return null;
+  const countText =
+    replyCount > 0 ? `${replyCount} ${replyCount === 1 ? 'reply' : 'replies'}` : 'thread';
+  const label = expanded ? `Hide ${countText}` : replyCount > 0 ? countText : 'View thread';
   return (
     <button
       type="button"
-      onClick={onReply}
-      aria-label="Reply"
-      title="Reply in thread"
-      className="invisible flex size-6 shrink-0 items-center justify-center rounded-md text-foreground-muted group-hover/row:visible hover:bg-background-1 hover:text-foreground"
+      onClick={onClick}
+      aria-expanded={expanded}
+      data-testid="thread-summary-button"
+      className={cn(
+        'mt-1.5 inline-flex max-w-full items-center gap-2 rounded-lg border px-2 py-1 text-left text-xs transition-colors',
+        expanded
+          ? 'border-border bg-background-1 text-foreground'
+          : 'border-transparent bg-transparent text-foreground-muted hover:border-border hover:bg-background-1 hover:text-foreground'
+      )}
     >
-      <CornerUpLeft className="size-3.5" />
+      {participants.length > 0 && (
+        <span className="inline-flex items-center -space-x-1" aria-hidden>
+          {participants.slice(0, 3).map((person) =>
+            person.kind === 'agent' ? (
+              <span
+                key={person.key}
+                className="inline-flex overflow-hidden rounded-md ring-1 ring-background"
+              >
+                <AgentAvatar
+                  agentId={person.agentId}
+                  name={person.name}
+                  iconUrl={person.iconUrl}
+                  serverId={serverId}
+                  size={18}
+                />
+              </span>
+            ) : (
+              <span
+                key={person.key}
+                className="inline-flex size-[18px] items-center justify-center rounded-full text-[9px] font-semibold ring-1 ring-background"
+                style={personColour(person.userId ?? person.name)}
+              >
+                {agentInitials(person.name)}
+              </span>
+            )
+          )}
+        </span>
+      )}
+      <span className="font-semibold text-foreground">{label}</span>
+      {!expanded && lastReplyAt && (
+        <span className="truncate text-[11px] text-foreground-passive">
+          {format(new Date(lastReplyAt), 'HH:mm')}
+        </span>
+      )}
+      {needsApproval ? (
+        <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 px-1.5 py-0.5 text-[10.5px] font-medium text-amber-700 dark:text-amber-300">
+          <span className="size-1.5 rounded-full bg-amber-500" />
+          Approval needed
+        </span>
+      ) : working ? (
+        <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 px-1.5 py-0.5 text-[10.5px] font-medium text-amber-700 dark:text-amber-300">
+          <span className="size-1.5 animate-pulse rounded-full bg-amber-500" />
+          Working…
+        </span>
+      ) : null}
+      {expanded ? (
+        <ChevronUp className="size-3.5 shrink-0 text-foreground-passive" aria-hidden />
+      ) : (
+        <ChevronDown className="size-3.5 shrink-0 text-foreground-passive" aria-hidden />
+      )}
     </button>
   );
 }
@@ -203,6 +621,22 @@ type Props = {
   people: MentionPerson[];
   activities: AgentActivity[];
   onReply: (message: ChatMessage) => void;
+  /** When set, root messages show a clickable replies toggle that expands replies inline under a thread rail. */
+  onToggleThread?: (rootMessage: ChatMessage) => void;
+  /** Root message ids currently expanded inline. */
+  expandedThreadIds?: ReadonlySet<string>;
+  /** Hydrated older replies per thread root id (`timeline.loadThread`). */
+  hydratedThreads?: ReadonlyMap<string, ChatMessage[]>;
+  /** Thread root ids currently loading older history. */
+  loadingThreads?: ReadonlySet<string>;
+  /** Renders the compact inline reply composer at the bottom of an expanded thread. */
+  renderThreadComposer?: (rootId: string) => ReactNode;
+  /** When set, renders only replies belonging to this thread root id. */
+  threadRootId?: string | null;
+  /** Omit the root message when rendering replies nested directly below the root row. */
+  hideThreadRoot?: boolean;
+  /** Additional thread messages fetched via `timeline.loadThread`, merged with live `timeline.messages`. */
+  extraMessages?: ChatMessage[];
   /** Which first messages slide in, as the chat opens from a hand-off. */
   entrance: ChatEntrance;
   /** When true, interactive prompt buttons follow the composer's disabled state. */
@@ -223,6 +657,14 @@ export const ChatTimelineView = observer(function ChatTimelineView({
   people,
   activities,
   onReply,
+  onToggleThread,
+  expandedThreadIds,
+  hydratedThreads,
+  loadingThreads,
+  renderThreadComposer,
+  threadRootId = null,
+  hideThreadRoot = false,
+  extraMessages,
   entrance,
   disabled = false,
   direct,
@@ -230,6 +672,10 @@ export const ChatTimelineView = observer(function ChatTimelineView({
   const { chats, isOwnBuddy, sent } = useChatHost();
   const held = useEntranceHeld();
   const chat = chats.chat?.(timeline.roomId);
+  const myUserId = chats.userId ?? null;
+  const myName = people.find((person) => person.userId === myUserId)?.name ?? null;
+  const canReact = timeline.canReact && !disabled;
+  const [openReactionPickerFor, setOpenReactionPickerFor] = useState<string | null>(null);
   // Preset cards always render the current app's wording so existing users get
   // updated UI automatically, while the stored server message keeps the wording
   // from when the chat was created.
@@ -270,6 +716,43 @@ export const ChatTimelineView = observer(function ChatTimelineView({
         null)
       : null
   );
+  // Build the combined message list when rendering replies inside an inline thread,
+  // merging hydrated older replies (`extraMessages`) with live `timeline.messages`.
+  const sourceMessages = (() => {
+    if (!threadRootId) return timeline.messages;
+    const byId = new Map<string, ChatMessage>();
+    const includeMsg = (msg: ChatMessage) =>
+      msg.threadRootId === threadRootId || (!hideThreadRoot && msg.messageId === threadRootId);
+    for (const msg of extraMessages ?? []) {
+      if (includeMsg(msg)) byId.set(msg.messageId, msg);
+    }
+    for (const msg of timeline.messages) {
+      if (includeMsg(msg)) byId.set(msg.messageId, msg);
+    }
+    return [...byId.values()].sort((a, b) => a.seq - b.seq);
+  })();
+
+  const collapseThreads = Boolean(onToggleThread) && !threadRootId;
+  const loadedRootIds = collapseThreads
+    ? new Set(
+        sourceMessages
+          .filter((message) => !message.threadRootId)
+          .map((message) => message.messageId)
+      )
+    : new Set<string>();
+  const displayMessages = collapseThreads
+    ? sourceMessages.filter(
+        (message) => !message.threadRootId || !loadedRootIds.has(message.threadRootId)
+      )
+    : sourceMessages;
+  const visiblePending = threadRootId
+    ? timeline.pending.filter((send) => send.threadRootId === threadRootId)
+    : collapseThreads
+      ? timeline.pending.filter(
+          (send) => !send.threadRootId || !loadedRootIds.has(send.threadRootId)
+        )
+      : timeline.pending;
+
   const turnsByMessage = new Map<string, { activity: AgentActivity; turn: TurnActivity }[]>();
   /** Each turn's work log, in parts by the message each shows under (`splitTurn`). */
   const blocksByAnchor = new Map<
@@ -292,9 +775,9 @@ export const ChatTimelineView = observer(function ChatTimelineView({
       list.push({ activity, turn });
       turnsByMessage.set(messageId, list);
     }
-    for (const [anchorId, turns] of placeTurns(timeline.messages, activity.agentId, bound)) {
+    for (const [anchorId, turns] of placeTurns(displayMessages, activity.agentId, bound)) {
       for (const turn of turns) {
-        const parts = splitTurn(timeline.messages, activity.agentId, bound, anchorId, turn);
+        const parts = splitTurn(displayMessages, activity.agentId, bound, anchorId, turn);
         // The part that carries the turn's state, and the requests placed with it.
         const blockAnchor = parts[parts.length - 1].anchorId;
         parts.forEach((part, index) =>
@@ -309,7 +792,7 @@ export const ChatTimelineView = observer(function ChatTimelineView({
           ])
         );
         for (const [requestAnchor, requests] of placeRequests(
-          timeline.messages,
+          displayMessages,
           activity.agentId,
           bound,
           anchorId,
@@ -325,17 +808,82 @@ export const ChatTimelineView = observer(function ChatTimelineView({
         }
       }
     }
-    for (const [noticeId, turnId] of foldTurnEndNotices(timeline.messages, activity.agentId, bound))
+    for (const [noticeId, turnId] of foldTurnEndNotices(sourceMessages, activity.agentId, bound))
       foldedNotices.set(noticeId, `${activity.agentId}:${turnId}`);
   }
   const endReasons = new Map(
-    timeline.messages.flatMap((message) => {
+    sourceMessages.flatMap((message) => {
       const turnKey = foldedNotices.get(message.messageId);
       return turnKey ? [[turnKey, turnEndNotice(message)?.reason ?? null] as const] : [];
     })
   );
   const agentOf = (agentId: string | null) => agents.find((agent) => agent.id === agentId) ?? null;
-  const find = (messageId: string) => timeline.byId(messageId);
+  const messageById = new Map(sourceMessages.map((m) => [m.messageId, m]));
+  const find = (messageId: string) => messageById.get(messageId) ?? timeline.byId(messageId);
+
+  // Per-root thread summary metadata (reply counts, participant avatars, live activity).
+  const repliesByRoot = new Map<string, ChatMessage[]>();
+  const threadWorkingByRoot = new Set<string>();
+  const threadApprovalByRoot = new Set<string>();
+  if (collapseThreads) {
+    for (const message of sourceMessages) {
+      if (!message.threadRootId || !loadedRootIds.has(message.threadRootId)) continue;
+      if (isSessionStartingNotice(message) || foldedNotices.has(message.messageId)) continue;
+      const list = repliesByRoot.get(message.threadRootId) ?? [];
+      list.push(message);
+      repliesByRoot.set(message.threadRootId, list);
+    }
+    for (const [activity, bound] of boundTurns) {
+      for (const [messageId, turn] of bound) {
+        const msg = messageById.get(messageId);
+        const rootId =
+          msg?.threadRootId ?? (msg && loadedRootIds.has(msg.messageId) ? msg.messageId : null);
+        if (!rootId) continue;
+        if (turn.status === 'running' || turn.status === 'queued') {
+          if (msg?.threadRootId || (repliesByRoot.get(rootId)?.length ?? 0) > 0) {
+            threadWorkingByRoot.add(rootId);
+          }
+        }
+        if (
+          [...activity.approvals.values()].some(
+            (req) => req.state === 'open' && req.turnId === turn.turnId
+          )
+        ) {
+          if (msg?.threadRootId || (repliesByRoot.get(rootId)?.length ?? 0) > 0) {
+            threadApprovalByRoot.add(rootId);
+          }
+        }
+      }
+    }
+  }
+
+  const threadMetaFor = (root: ChatMessage) => {
+    const replies = repliesByRoot.get(root.messageId) ?? [];
+    const storeCount = timeline.threadReplyCount(root.messageId) ?? 0;
+    const replyCount = Math.max(storeCount, replies.length);
+    const seen = new Map<string, ThreadParticipant>();
+    for (const reply of replies) {
+      const key =
+        reply.sender.agentId ?? reply.sender.userId ?? reply.sender.clientId ?? reply.sender.name;
+      if (seen.has(key)) continue;
+      const replyAgent = agentOf(reply.sender.agentId);
+      seen.set(key, {
+        key,
+        name: replyAgent?.displayName ?? reply.sender.name,
+        kind: reply.sender.kind,
+        userId: reply.sender.userId,
+        agentId: reply.sender.agentId,
+        iconUrl: replyAgent?.iconUrl ?? null,
+      });
+    }
+    return {
+      replyCount,
+      participants: [...seen.values()],
+      lastReplyAt: replies.at(-1)?.sentAt ?? null,
+      working: threadWorkingByRoot.has(root.messageId),
+      needsApproval: threadApprovalByRoot.has(root.messageId),
+    };
+  };
   const turnAgents = new Map(
     [...turnsByMessage].map(([messageId, list]) => [
       messageId,
@@ -446,7 +994,7 @@ export const ChatTimelineView = observer(function ChatTimelineView({
   };
   return (
     <div className="flex flex-col">
-      {timeline.hasMore && (
+      {!threadRootId && timeline.hasMore && (
         <div className={cn('flex justify-center [overflow-anchor:none]', spacing())}>
           <Button
             size="sm"
@@ -458,7 +1006,7 @@ export const ChatTimelineView = observer(function ChatTimelineView({
           </Button>
         </div>
       )}
-      {timeline.messages.map((message, index) => {
+      {displayMessages.map((message, index) => {
         const notice = isSessionStartingNotice(message);
         if (notice && !liveNotices.has(message.messageId)) return null;
         if (foldedNotices.has(message.messageId) || stopRows.has(message.messageId)) return null;
@@ -470,15 +1018,17 @@ export const ChatTimelineView = observer(function ChatTimelineView({
         const sentAt = new Date(message.sentAt);
         // The conversation's first message gets no separator above it; a later group does.
         const newGroup =
-          previous === null
+          !threadRootId &&
+          (previous === null
             ? timeline.hasMore
-            : sentAt.getTime() - previous.getTime() > GROUP_GAP_MS;
+            : sentAt.getTime() - previous.getTime() > GROUP_GAP_MS);
         const separator = newGroup ? (
           <Separator className={spacing()}>{dayLabel(sentAt)}</Separator>
         ) : null;
         previous = sentAt;
         if (separator) blockAgent = null;
-        const chip = threadChip(message, find);
+        // Inside the Thread Drawer, omit the "reply to …" chip since the root is pinned at top.
+        const chip = threadRootId ? null : threadChip(message, find);
         const turns = turnsByMessage.get(message.messageId) ?? [];
         const agent = agentOf(message.sender.agentId);
         const agentLabel = rowAgent(
@@ -491,6 +1041,22 @@ export const ChatTimelineView = observer(function ChatTimelineView({
         const agentRow = notice || ended !== null || message.sender.kind === 'agent';
         const head = startsBlock(agentRow ? message.sender.agentId : null);
         const kickoff = message.sender.kind === 'system' ? message.kickoff : null;
+        const threadMeta = collapseThreads && !message.threadRootId ? threadMetaFor(message) : null;
+        const isThreadExpanded = Boolean(
+          collapseThreads && !message.threadRootId && expandedThreadIds?.has(message.messageId)
+        );
+        const replyAction = () => {
+          if (onToggleThread && !threadRootId) {
+            const targetRoot = message.threadRootId
+              ? (find(message.threadRootId) ?? message)
+              : message;
+            if (!expandedThreadIds?.has(targetRoot.messageId)) {
+              onToggleThread(targetRoot);
+            }
+          } else {
+            onReply(message);
+          }
+        };
         return (
           <Fragment key={message.messageId}>
             {separator}
@@ -529,15 +1095,23 @@ export const ChatTimelineView = observer(function ChatTimelineView({
             ) : message.sender.kind === 'human' ? (
               <Entrance play={message.messageId === enteringOwnId} order={0}>
                 <div
-                  id={messageAnchorId(message.messageId)}
-                  className={cn('group/row flex gap-3', spacing())}
+                  id={threadRootId ? undefined : messageAnchorId(message.messageId)}
+                  className={cn(
+                    'group/row relative flex gap-3 rounded-xl px-2 py-1 -mx-2 transition-colors',
+                    spacing()
+                  )}
                 >
                   <PersonAvatar name={message.sender.name} userId={message.sender.userId} />
-                  <div className="flex max-w-[85%] min-w-0 flex-col items-start gap-1">
+                  <div className="flex max-w-[680px] min-w-0 flex-1 flex-col items-start gap-1">
                     <span className="flex items-center gap-1.5 text-xs">
                       <span className="font-medium text-foreground-muted">
                         {message.sender.name}
                       </span>
+                      {isSandboxSampleBody(message.body) && (
+                        <span className="rounded-full bg-amber-500/15 px-1.5 py-px text-[10px] font-medium text-amber-700 dark:text-amber-300">
+                          Simulated
+                        </span>
+                      )}
                       {isBridged(message) && (
                         <span className="rounded bg-background-1 px-1.5 py-px text-[10px] text-foreground-passive">
                           <BridgePlatformLabel bridgeType={message.source} />
@@ -545,24 +1119,62 @@ export const ChatTimelineView = observer(function ChatTimelineView({
                       )}
                     </span>
                     {chip && <ThreadChipButton chip={chip} />}
-                    <div className="min-w-0 rounded-2xl bg-background-1 px-4 py-2.5 text-sm leading-relaxed break-words whitespace-pre-wrap">
-                      <MentionText
-                        message={message}
-                        agents={agents}
-                        people={people}
-                        serverId={serverId}
-                      />
-                    </div>
+                    <CollapsibleHumanBubble
+                      message={message}
+                      agents={agents}
+                      people={people}
+                      serverId={serverId}
+                    />
                     <ChatAttachments
                       serverId={serverId}
                       roomId={timeline.roomId}
                       attachments={message.attachments}
                     />
+                    <ReactionPillsRow
+                      reactions={message.reactions ?? []}
+                      myUserId={myUserId}
+                      canReact={canReact}
+                      onToggle={(emoji) =>
+                        void timeline.toggleReaction(message.messageId, emoji, myUserId, myName)
+                      }
+                      onOpenPicker={() =>
+                        setOpenReactionPickerFor((prev) =>
+                          prev === message.messageId ? null : message.messageId
+                        )
+                      }
+                    />
+                    {threadMeta && onToggleThread && (
+                      <ThreadSummaryButton
+                        replyCount={threadMeta.replyCount}
+                        participants={threadMeta.participants}
+                        lastReplyAt={threadMeta.lastReplyAt}
+                        working={threadMeta.working}
+                        needsApproval={threadMeta.needsApproval}
+                        expanded={isThreadExpanded}
+                        serverId={serverId}
+                        onClick={() => onToggleThread(message)}
+                      />
+                    )}
                     {turns.some(({ turn }) => turn.status === 'queued') && (
                       <span className="text-xs text-foreground-passive">queued</span>
                     )}
                   </div>
-                  <ReplyButton onReply={() => onReply(message)} />
+                  <MessageActionBar
+                    message={message}
+                    canReact={canReact}
+                    pickerOpen={openReactionPickerFor === message.messageId}
+                    myUserId={myUserId}
+                    onTogglePicker={() =>
+                      setOpenReactionPickerFor((prev) =>
+                        prev === message.messageId ? null : message.messageId
+                      )
+                    }
+                    onClosePicker={() => setOpenReactionPickerFor(null)}
+                    onReact={(emoji) =>
+                      void timeline.toggleReaction(message.messageId, emoji, myUserId, myName)
+                    }
+                    onReply={replyAction}
+                  />
                 </div>
               </Entrance>
             ) : kickoff ? (
@@ -577,12 +1189,32 @@ export const ChatTimelineView = observer(function ChatTimelineView({
             ) : message.sender.kind === 'agent' ? (
               <Entrance play={message.messageId === enteringId} order={0}>
                 <AgentRow
-                  id={messageAnchorId(message.messageId)}
-                  className={cn('group/row', spacing(head))}
+                  id={threadRootId ? undefined : messageAnchorId(message.messageId)}
+                  className={cn(
+                    'group/row rounded-xl px-2 py-1 -mx-2 transition-colors',
+                    spacing(head)
+                  )}
                   agent={agentLabel}
                   serverId={serverId}
                   head={head}
-                  trailing={<ReplyButton onReply={() => onReply(message)} />}
+                  trailing={
+                    <MessageActionBar
+                      message={message}
+                      canReact={canReact}
+                      pickerOpen={openReactionPickerFor === message.messageId}
+                      myUserId={myUserId}
+                      onTogglePicker={() =>
+                        setOpenReactionPickerFor((prev) =>
+                          prev === message.messageId ? null : message.messageId
+                        )
+                      }
+                      onClosePicker={() => setOpenReactionPickerFor(null)}
+                      onReact={(emoji) =>
+                        void timeline.toggleReaction(message.messageId, emoji, myUserId, myName)
+                      }
+                      onReply={replyAction}
+                    />
+                  }
                 >
                   <div className="flex flex-col gap-1">
                     {chip && <ThreadChipButton chip={chip} />}
@@ -622,6 +1254,31 @@ export const ChatTimelineView = observer(function ChatTimelineView({
                       roomId={timeline.roomId}
                       attachments={message.attachments}
                     />
+                    <ReactionPillsRow
+                      reactions={message.reactions ?? []}
+                      myUserId={myUserId}
+                      canReact={canReact}
+                      onToggle={(emoji) =>
+                        void timeline.toggleReaction(message.messageId, emoji, myUserId, myName)
+                      }
+                      onOpenPicker={() =>
+                        setOpenReactionPickerFor((prev) =>
+                          prev === message.messageId ? null : message.messageId
+                        )
+                      }
+                    />
+                    {threadMeta && onToggleThread && (
+                      <ThreadSummaryButton
+                        replyCount={threadMeta.replyCount}
+                        participants={threadMeta.participants}
+                        lastReplyAt={threadMeta.lastReplyAt}
+                        working={threadMeta.working}
+                        needsApproval={threadMeta.needsApproval}
+                        expanded={isThreadExpanded}
+                        serverId={serverId}
+                        onClick={() => onToggleThread(message)}
+                      />
+                    )}
                   </div>
                 </AgentRow>
               </Entrance>
@@ -696,24 +1353,54 @@ export const ChatTimelineView = observer(function ChatTimelineView({
             {(requestsByAnchor.get(message.messageId) ?? []).map(({ activity, requests }) =>
               requestsRow(`requests:${activity.agentId}:${requests[0].turnId}`, activity, requests)
             )}
+            {isThreadExpanded && (
+              <div
+                data-inline-thread={message.messageId}
+                className="mt-2 ml-8 border-l-2 border-border pb-1 pl-4"
+              >
+                {loadingThreads?.has(message.messageId) &&
+                (threadMeta?.replyCount ?? 0) === 0 &&
+                !(hydratedThreads?.get(message.messageId)?.length ?? 0) ? (
+                  <p className="py-1 text-xs text-foreground-muted">Loading replies…</p>
+                ) : (
+                  <ChatTimelineView
+                    serverId={serverId}
+                    timeline={timeline}
+                    agents={agents}
+                    people={people}
+                    activities={activities}
+                    onReply={() => {}}
+                    threadRootId={message.messageId}
+                    hideThreadRoot
+                    extraMessages={hydratedThreads?.get(message.messageId)}
+                    entrance={{ firstOwn: false, firstAgent: false, typed: false }}
+                    disabled={disabled}
+                    direct={direct}
+                  />
+                )}
+                {renderThreadComposer?.(message.messageId)}
+              </div>
+            )}
           </Fragment>
         );
       })}
-      {activities.map((activity) => {
-        const requests = [...activity.approvals.values()].filter(
-          (request) => request.state === 'open' && !shownRequests.has(request.requestId)
-        );
-        if (!requests.length) return null;
-        return requestsRow(`requests:${activity.agentId}`, activity, requests);
-      })}
-      {timeline.pending.map((send) =>
+      {!threadRootId &&
+        activities.map((activity) => {
+          const requests = [...activity.approvals.values()].filter(
+            (request) => request.state === 'open' && !shownRequests.has(request.requestId)
+          );
+          if (!requests.length) return null;
+          return requestsRow(`requests:${activity.agentId}`, activity, requests);
+        })}
+      {visiblePending.map((send) =>
         held && send.requestId === enteringOwnId ? null : (
           <Entrance key={send.requestId} play={send.requestId === enteringOwnId} order={0}>
             <PendingBubble timeline={timeline} send={send} find={find} className={spacing()} />
           </Entrance>
         )
       )}
-      {awaiting &&
+      {!threadRootId &&
+        awaiting &&
         !held &&
         (() => {
           const agent = agentOf(awaiting.agentId);

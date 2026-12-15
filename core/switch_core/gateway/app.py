@@ -31,13 +31,17 @@ from switch_core.db.stores.collaboration_bridge_store import CollaborationBridge
 from switch_core.db.stores.external_user_store import ExternalUserStore
 from switch_core.db.stores.invitation_store import InvitationStore
 from switch_core.db.stores.join_domain_store import JoinDomainStore
+from switch_core.db.stores.message_store import MessageStore
 from switch_core.db.stores.organization_store import OrganizationStore
+from switch_core.db.stores.retention_store import RetentionStore
 from switch_core.db.stores.room_group_store import RoomGroupStore
+from switch_core.db.stores.room_link_store import RoomLinkStore
 from switch_core.db.stores.room_store import RoomStore
+from switch_core.db.stores.service_connection_store import ServiceConnectionStore
 from switch_core.db.stores.template_store import TemplateStore
 from switch_core.db.stores.usage_store import UsageStore
 from switch_core.db.stores.user_store import UserStore
-from switch_core.feature_flags import CUSTOM_CONNECTORS, skills_enabled
+from switch_core.feature_flags import CUSTOM_CONNECTORS, WORKFLOWS, skills_enabled
 from switch_core.gateway.admission import GatewayAdmission, controller_bearers
 from switch_core.gateway.agent_key_rotation import router as agent_key_rotation_router
 from switch_core.gateway.agent_sessions import router as agent_sessions_router
@@ -118,6 +122,8 @@ from switch_core.gateway.template_runs import router as template_runs_router
 from switch_core.gateway.templates import router as templates_router
 from switch_core.gateway.tenants import router as tenants_router
 from switch_core.gateway.trust_settings import router as trust_settings_router
+from switch_core.gateway.workflows import router as workflows_router
+from switch_core.gateway.workflows import workflow_error_response
 from switch_core.gateway.workspace_guardrails import (
     router as workspace_guardrails_router,
 )
@@ -152,6 +158,8 @@ from switch_core.visibility.operators import OperatorList
 from switch_core.visibility.read_views import (
     operator_router as visibility_operator_router,
 )
+from switch_core.workflows.service import WorkflowError, WorkflowService
+from switch_core.workflows.store import WorkflowDraftStore
 
 
 def create_gateway_app(
@@ -218,6 +226,20 @@ def create_gateway_app(
 
     app = FastAPI(title="Switch Gateway API")
     app.state.chat_service = chat_service
+    app.state.workflow_service = WorkflowService(
+        workflow_store=WorkflowDraftStore(),
+        room_store=room_store,
+        room_group_store=room_group_store,
+        room_link_store=RoomLinkStore(),
+        room_service=room_service,
+        message_store=MessageStore(),
+        retention_store=RetentionStore(),
+        service_connection_store=ServiceConnectionStore(),
+        template_store=template_store,
+        message_router=chat_service.message_router,
+        user_changes=user_changes,
+        id_server_name=config.id_server_name,
+    )
     app.state.hosted_controller_settings = load_hosted_settings(
         config.hosted_controller_config_path
     )
@@ -347,6 +369,7 @@ def create_gateway_app(
     app.add_exception_handler(RequestValidationError, validation_error_response)
     app.add_exception_handler(SessionError, session_error_response)
     app.add_exception_handler(ChatError, chat_error_response)
+    app.add_exception_handler(WorkflowError, workflow_error_response)
     app.include_router(
         agent_sessions_router, prefix="/agent-sessions", tags=["session activity"]
     )
@@ -385,6 +408,8 @@ def create_gateway_app(
         app.include_router(skills_router, tags=["skills"])
     app.include_router(packages_router, tags=["packages"])
     app.include_router(templates_router, tags=["templates"])
+    if config.feature_flags[WORKFLOWS]:
+        app.include_router(workflows_router, prefix="/workflows", tags=["workflows"])
     app.include_router(ownership_router, tags=["ownership"])
     app.include_router(suspension_router, tags=["suspension"])
     app.include_router(agent_key_rotation_router, tags=["agents"])

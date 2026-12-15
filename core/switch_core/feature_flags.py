@@ -122,6 +122,11 @@ ADDITIONAL_AGENT_PROVIDERS = "additional_agent_providers"
 # a Beta badge while still respecting org/workspace switches.
 BETA_CONNECTORS = "beta_connectors"
 
+# Switch Workflows: visual Board + Sandbox Room authoring, live promotion, and
+# workflow MCP tools (`/gateway/workflows/*`, `/workflows`). Off by default in
+# prod; turned on in dev/staging for dogfooding.
+WORKFLOWS = "workflows"
+
 # Grok Build, which Cursor became: the `cursor` provider (its id and its
 # agents unchanged) is labelled Grok Build, names `grok login` as its sign-in,
 # and its machines look for Grok Build's `grok` before Cursor's `agent`,
@@ -230,6 +235,7 @@ KNOWN_FEATURE_FLAGS: frozenset[str] = frozenset(
         ADDITIONAL_MESSAGING_PLATFORMS,
         ADDITIONAL_AGENT_PROVIDERS,
         BETA_CONNECTORS,
+        WORKFLOWS,
         GROK_BUILD,
         CUSTOM_CONNECTORS,
         SKILLS,

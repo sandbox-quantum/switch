@@ -138,7 +138,7 @@ export function AgentRow({
   trailing?: ReactNode;
 }) {
   return (
-    <div className={cn('flex gap-3', className)} {...props}>
+    <div className={cn('relative flex gap-3', className)} {...props}>
       {head ? (
         <AgentAvatar
           agentId={agent.id}

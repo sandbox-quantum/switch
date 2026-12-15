@@ -142,6 +142,7 @@ _AFTER_SEVENTEENTH = (
     "b61ac7cab64b",  # agent_events.created_at is when the event was inserted
     "82b2eb7cd84f",  # custom_connectors
     "d9e4f1a2b3c4",  # service_grants.destructive_mode and allowed_destructive_tools
+    "a8c3e5f71209",  # workflow_drafts
 )
 _HEAD = _AFTER_SEVENTEENTH[-1]
 _EIGHTH_MAIN_MERGE = "97c1c62e3ca3"

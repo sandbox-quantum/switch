@@ -1,6 +1,8 @@
 from __future__ import annotations
 
-from pydantic import BaseModel
+from typing import Any
+
+from pydantic import BaseModel, Field
 
 from switch_core.decision.routing import RoomRouting, RoutingMode
 
@@ -33,3 +35,5 @@ class RoomMeta(BaseModel):
     # A chat started in Switch Console, where an agent arrives without its
     # join line: the console shows who joined.
     console_chat: bool = False
+    # Deterministic workflow triggers declared on this room (`workflow_triggers`).
+    workflow_triggers: list[dict[str, Any]] = Field(default_factory=list)

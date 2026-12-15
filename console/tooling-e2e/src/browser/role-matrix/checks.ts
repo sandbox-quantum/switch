@@ -1,9 +1,9 @@
 import {
   AREAS,
   PAGES,
-  RAIL,
   REDIRECTS,
   SETTINGS_MENUS,
+  railForPersona,
   settingsMenu,
   stateAt,
   type MatrixSettingsArea,
@@ -28,6 +28,9 @@ const CONNECTOR = 'github';
  */
 const DEVICE = 'no-such-device';
 
+/** A workflow id for `/workflows/:workflowId`: opens the workflows page with a not-found notice. */
+const WORKFLOW = 'no-such-workflow';
+
 /** The object an `:id` parameter names, by what the path starts with. */
 const ID_BY_PREFIX: readonly [string, Exclude<keyof PageObjects, 'names'>][] = [
   ['/resources/references/', 'referenceId'],
@@ -45,7 +48,8 @@ export function fill(path: string, objects: PageObjects): string {
     .replace(':documentId', objects.documentId)
     .replace(':agentId', objects.agentId)
     .replace(':connectorId', CONNECTOR)
-    .replace(':deviceId', DEVICE);
+    .replace(':deviceId', DEVICE)
+    .replace(':workflowId', WORKFLOW);
   if (filled.includes(':id')) {
     const entry = ID_BY_PREFIX.find(([prefix]) => path.startsWith(prefix));
     if (entry === undefined) {
@@ -227,9 +231,13 @@ export async function checkRedirects(
 }
 
 /** The rail's labels, in order. */
-export async function checkRail(ui: GatewayUi, persona: Persona): Promise<string[]> {
+export async function checkRail(
+  ui: GatewayUi,
+  persona: Persona,
+  flags: ReadonlySet<string>
+): Promise<string[]> {
   const rail = (await ui.navLinks()).map((link) => link.label);
-  const expected = RAIL[persona];
+  const expected = railForPersona(persona, flags);
   return sameList(rail, expected) ? [] : [`rail: wanted ${list(expected)}, got ${list(rail)}`];
 }
 

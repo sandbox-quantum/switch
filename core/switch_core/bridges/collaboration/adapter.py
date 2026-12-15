@@ -3175,6 +3175,32 @@ class PlatformAdapter(ABC):
         if self._on_user_left is not None:
             await self._on_user_left(leave)
 
+    async def add_emoji_reaction(
+        self,
+        channel_id: str,
+        message_ref: str,
+        emoji: str,
+        *,
+        agent_name: str | None = None,
+    ) -> bool:
+        """Add an emoji reaction to a platform message.
+
+        Platforms that support outbound reactions override this method and
+        return True when the reaction was added (or was already present).
+        """
+        return False
+
+    async def remove_emoji_reaction(
+        self,
+        channel_id: str,
+        message_ref: str,
+        emoji: str,
+        *,
+        agent_name: str | None = None,
+    ) -> bool:
+        """Remove an emoji reaction previously added to a platform message."""
+        return False
+
     def set_activity_resolver(
         self, resolver: Callable[[str, str], Awaitable[ActivitySnapshot | None]]
     ) -> None:

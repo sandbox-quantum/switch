@@ -202,7 +202,11 @@ function HelpButton() {
   );
 }
 
-export default function TopBar() {
+export default function TopBar({
+  slotRef,
+}: {
+  slotRef?: (el: HTMLDivElement | null) => void;
+}) {
   const { pathname } = useLocation();
   const { capabilities } = useAuth();
   const outside = outsideWorkspace(pathname, capabilities);
@@ -216,6 +220,7 @@ export default function TopBar() {
         height: "var(--top-bar-height)",
         alignItems: "center",
         justifyContent: "space-between",
+        gap: 1.5,
         flexShrink: 0,
         color: "text.primary",
         // The badge's mark sits on the rail's centre line, above the nav icons:
@@ -224,12 +229,25 @@ export default function TopBar() {
         pr: "calc(var(--surface-gutter) + 8px)",
       }}
     >
-      <Stack direction="row" sx={{ alignItems: "center", gap: 1, minWidth: 0 }}>
+      <Stack direction="row" sx={{ alignItems: "center", gap: 1, minWidth: 0, flexShrink: 0 }}>
         <ProductSwitcher />
         <WorkspaceCrumbs outside={outside} wayBack={wayBack} fallback={fallback} />
       </Stack>
 
-      <Stack direction="row" sx={{ alignItems: "center", gap: 1 }}>
+      <Box
+        ref={slotRef}
+        sx={{
+          flex: 1,
+          minWidth: 0,
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "space-between",
+          gap: 1.5,
+          "&:empty": { display: "none" },
+        }}
+      />
+
+      <Stack direction="row" sx={{ alignItems: "center", gap: 1, flexShrink: 0 }}>
         <DevRoleSlot />
         <FreeBetaButton />
         <HelpButton />

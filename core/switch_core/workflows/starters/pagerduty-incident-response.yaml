@@ -1,0 +1,97 @@
+id: pagerduty-incident-response
+title: PagerDuty & Incident Response
+subtitle: Filter noisy alerts in triage and escalate SEV-1 incidents into a private war room.
+logos:
+  - pagerduty
+  - datadog
+  - github
+  - notion
+sample_event:
+  room_key: triage
+  label: Simulate SEV-1 alert
+  body: "SEV-1 checkout 5xx error rate at 4.3%: https://acme.pagerduty.com/incidents/P98765"
+  reaction: "🚨"
+spec:
+  title: PagerDuty & Incident Response
+  description: Two-room incident triage and private escalation workflow.
+  params:
+    incident:
+      type: string
+      label: Incident
+      default: Checkout 5xx Spike
+  rooms:
+    - key: triage
+      name: "#alerts-triage"
+      require_private: false
+      role: Filters noisy alerts, groups duplicates, and checks service health.
+      agents:
+        - name: triage-bot
+          provider: claude
+          auto_approve: false
+          addressing: room
+      triggers:
+        - kind: url_pattern
+          pattern: pagerduty_incident
+        - kind: reaction
+          emojis:
+            - rotating_light
+      skills:
+        - id: sev-triage
+          overrides:
+            error_rate_threshold_pct: 2.0
+      docs: []
+      roles:
+        - name: on-call
+          exclusive: false
+      kickoff: "Alerts triage is live. Drop PagerDuty links or react 🚨 to escalate."
+      connectors:
+        - service: pagerduty
+          tier: read
+          scope: Core Platform
+    - key: incident
+      name: "#incident-room"
+      require_private: true
+      role: Correlates Datadog spikes with recent GitHub deploys and drafts the postmortem.
+      agents:
+        - name: deploy-investigator
+          provider: claude
+          auto_approve: false
+          addressing: room
+        - name: postmortem-scribe
+          provider: gemini
+          auto_approve: false
+          addressing: room
+      triggers: []
+      skills:
+        - id: postmortem-drafter
+          overrides: {}
+      docs:
+        - name: Incident Timeline
+          description: Running log of impact, root cause, and mitigation steps.
+          template: |
+            # Incident Timeline
+
+            - Impact:
+            - Recent deploys:
+            - Mitigation:
+      roles:
+        - name: incident-commander
+          exclusive: true
+      kickoff: "Incident room active for {incident}. @deploy-investigator tracks deploys; @postmortem-scribe maintains the Incident Timeline doc."
+      connectors:
+        - service: datadog
+          tier: read
+          scope: checkout-api
+        - service: github
+          tier: read
+          scope: acme/api
+        - service: notion
+          tier: write
+          scope: Engineering Wiki
+  handoffs:
+    - from_room: triage
+      to_room: incident
+      label: "when 5xx error rate > 2% or 🚨"
+      deterministic_reactions:
+        - rotating_light
+      agent_criteria: Escalate when 5xx error rate exceeds 2% or incident is SEV-1.

@@ -18,6 +18,9 @@ import { useNavigate } from "react-router";
 import { createTemplatesClient } from "@switch-console/chat-ui/client/templates-client";
 import { gatewayFetch } from "../../data/gatewayFetch";
 import { fetchTemplateContent } from "../../data/api";
+import { useAuth } from "../../data/AuthContext";
+import { WORKFLOWS } from "../../data/featureFlags";
+import { importWorkflowYaml } from "../../data/workflowsApi";
 import { useBridges } from "../../data/hooks";
 
 const templatesClient = createTemplatesClient({
@@ -96,6 +99,8 @@ export default function TemplateRunDialog({
   onClose,
 }: TemplateRunDialogProps) {
   const navigate = useNavigate();
+  const auth = useAuth();
+  const workflowsEnabled = auth?.capabilities?.features?.[WORKFLOWS] === true;
   const [loading, setLoading] = useState(true);
   const [running, setRunning] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -121,6 +126,24 @@ export default function TemplateRunDialog({
 
   const booleanValue = (param: ParamDef): boolean =>
     typeof inputs[param.name] === "boolean" ? (inputs[param.name] as boolean) : param.default === "true";
+
+  const isWorkflowTemplate = templateContent.includes("# switch-workflow-spec-v1:");
+
+  const handleOpenInWorkflowStudio = async () => {
+    if (!templateContent) return;
+    setRunning(true);
+    setError(null);
+    try {
+      const created = await importWorkflowYaml(templateContent);
+      onClose();
+      navigate(`/workflows/${encodeURIComponent(created.id)}`);
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : "Could not open template in Workflow Studio",
+      );
+      setRunning(false);
+    }
+  };
 
   const handleRun = async () => {
     const trimmedInputs: Record<string, string | boolean> = {};
@@ -178,6 +201,30 @@ export default function TemplateRunDialog({
           </Stack>
         ) : (
           <>
+            {workflowsEnabled && isWorkflowTemplate && (
+              <Alert
+                severity="info"
+                sx={{
+                  mb: 2,
+                  alignItems: "center",
+                  "& .MuiAlert-action": { alignItems: "center", pt: 0, pl: 1.5 },
+                }}
+                action={
+                  <Button
+                    color="inherit"
+                    size="small"
+                    variant="outlined"
+                    disabled={running}
+                    sx={{ whiteSpace: "nowrap", flexShrink: 0 }}
+                    onClick={() => void handleOpenInWorkflowStudio()}
+                  >
+                    Open in Workflow Studio →
+                  </Button>
+                }
+              >
+                This is a Switch Workflow template — open it in Workflow Studio to test in Sandbox and pick connectors before going live.
+              </Alert>
+            )}
             {error && (
               <Alert severity="error" sx={{ mb: 2 }}>
                 {error}

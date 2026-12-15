@@ -238,12 +238,14 @@ if TYPE_CHECKING:
     )
     from switch_core.db.stores.external_user_store import ExternalUserStore
     from switch_core.db.stores.room_store import RoomStore
+    from switch_core.delivery.router import MessageRouter
     from switch_core.gateway.invite_mail import InviteMailer
     from switch_core.gateway.schemas import AgentAddressing, AgentDetail
     from switch_core.organization_directory import OrganizationDirectory
     from switch_core.room_service import RoomCreateResult, RoomService
     from switch_core.rooms_yaml import RoomYamlService
     from switch_core.session_activity.outcomes import ApprovalOutcomes
+    from switch_core.workflows.service import WorkflowService
 
 logger = logging.getLogger(__name__)
 
@@ -518,6 +520,9 @@ class AgentCore:
     # The credential broker, set by the process wiring when service
     # connections are on; None means they are off, and nothing can be granted.
     service_broker: ServiceBroker | None = None
+    # Spotlight Canvas workflow service & message router, wired by main.py.
+    workflow_service: WorkflowService | None = None
+    message_router: MessageRouter | None = None
     # Deletions and changes agents have asked for, waiting for a person to
     # confirm with `!delete-agent … confirm` or `!agent-change … confirm`. Set
     # by the process wiring, shared with the admin client that runs those.
@@ -526,6 +531,8 @@ class AgentCore:
     # it is off (`operations.agent_management.management_port`). Set by the
     # process wiring when management is installed; None means it never was.
     management_port: Callable[[], AgentManagementPort | None] | None = None
+    # Management service reference wired by Management.install for workflow operations.
+    management_service: Any = None
     # The messaging apps this server registered as its own, set by the process
     # wiring; None when it registered none, the ordinary case.
     install_service: MessagingInstallService | None = None

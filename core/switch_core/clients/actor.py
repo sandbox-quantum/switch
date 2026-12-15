@@ -450,6 +450,7 @@ class SystemActor(Actor[ClientConfig]):
         thread_root_id: str | None = None,
         on_behalf_of: OnBehalfOf | None = None,
         reply_in_channel: bool = False,
+        extra_content: dict[str, object] | None = None,
     ) -> str | None:
         """Send an addressed message as the Switch platform.
 
@@ -475,12 +476,14 @@ class SystemActor(Actor[ClientConfig]):
             # Only meaningful for a threaded message: the agents it addresses
             # answer at the top level instead of under it.
             marker_value["reply_in_channel"] = True
+        merged_extra: dict[str, object] = dict(extra_content) if extra_content else {}
+        merged_extra[PLATFORM_MARKER] = marker_value
         return await self.send_message(
             room_id,
             body,
             format="markdown",
             thread_root_id=thread_root_id,
-            extra_content={PLATFORM_MARKER: marker_value},
+            extra_content=merged_extra,
             metered=False,
         )
 

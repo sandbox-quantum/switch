@@ -175,6 +175,12 @@ export interface AgentSummary {
   // Why it cannot be handed to someone else, for whoever manages it; null
   // when it can, or when they could not anyway.
   transfer_blocked_reason: string | null;
+  workflow_owner?: {
+    workflow_id: string;
+    room_key?: string;
+    is_sandbox?: boolean;
+    workflow_title?: string;
+  } | null;
 }
 
 /** A row of the agent list: the summary, with where the agent stands now.

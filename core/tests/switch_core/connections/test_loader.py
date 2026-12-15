@@ -1641,7 +1641,9 @@ def _rewrite_github(root, old: str, new: str) -> None:
         ("tools:\n  mode: listed\n  read: []\n  write: []\n", ""),
         (
             "access:\n  read:\n    permissions: { contents: read, pull_requests: read }\n"
-            "  write:\n    permissions: { contents: write, pull_requests: write }\n",
+            "    optional_permissions: { checks: read }\n"
+            "  write:\n    permissions: { contents: write, pull_requests: write }\n"
+            "    optional_permissions: { checks: read }\n",
             "",
         ),
         ("adapter: github\n", ""),

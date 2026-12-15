@@ -117,6 +117,8 @@ class Management:
             self.authenticator.workspace_restricted,
         )
         protocol.management_port = management_port
+        gateway_app.state.management = self.service
+        protocol.management_service = self.service
 
     async def agent_removed(self, tenant_id: str, agent_id: str) -> None:
         async with tenant_session(self.session_factory, tenant_id) as session:

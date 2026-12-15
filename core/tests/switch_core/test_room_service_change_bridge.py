@@ -59,6 +59,10 @@ class _FakeRoomStore:
     async def get(self, session: Any, room_id: str) -> Any:
         return self._room
 
+    async def clear_bridge(self, session: Any, room_id: str) -> None:
+        self._room.bridge_id = None
+        self._room.external_channel_id = None
+
     async def get_by_external_channel(
         self, session: Any, bridge_id: str, external_channel_id: str
     ) -> Any:
@@ -1464,6 +1468,63 @@ class TestLinkBridgeToRoom:
             )
 
         assert room_store.update_bridge_calls == []
+
+    async def test_link_bridge_invites_workspace_consumer_and_adds_existing_agents(
+        self,
+    ) -> None:
+        events: list[Any] = []
+        bridge = _FakeCollaborationCore(
+            events, transport_user_id="@bot-1:switch.local", new_channel_id="chan-new"
+        )
+        room = self._room()
+        room.owner_id = None
+        room.read_visibility = "public"
+        svc, _ = _build_service(
+            room=room,
+            agent_ids=["agent-1"],
+            agent_names={"agent-1": "pr-reviewer"},
+            bridges={"bridge-1": bridge},
+            events=events,
+        )
+        _owner_account(svc, linked=False)
+
+        await svc.link_bridge_to_room(
+            "room-1",
+            "bridge-1",
+            "channel_public",
+            acting_user_id=None,
+            acting_is_operator=True,
+        )
+
+        assert ("begin_provisioning", "chan-new") in events
+        assert ("end_provisioning", "chan-new") in events
+        assert ("invite", "@bot-1:switch.local") in events
+        assert ("add_agents", "chan-new", ["pr-reviewer"]) in events
+        assert events.index(("begin_provisioning", "chan-new")) < events.index(
+            ("add_room_mapping", "room-1", "chan-new")
+        )
+        assert events.index(("invite", "@bot-1:switch.local")) < events.index(
+            ("end_provisioning", "chan-new")
+        )
+
+    async def test_unlink_bridge_kicks_workspace_consumer(self) -> None:
+        events: list[Any] = []
+        bridge = _FakeCollaborationCore(events, transport_user_id="@bot-1:switch.local")
+        room = self._room()
+        room.bridge_id = "bridge-1"
+        room.external_channel_id = "chan-existing"
+        svc, _ = _build_service(
+            room=room,
+            agent_ids=[],
+            agent_names={},
+            bridges={"bridge-1": bridge},
+            events=events,
+        )
+
+        await svc.unlink_bridge_from_room("room-1")
+
+        assert ("remove_room_mapping", "room-1") in events
+        assert ("kick", "@bot-1:switch.local") in events
 
 
 class TestUpdateRoomVisibilityOnChannel:

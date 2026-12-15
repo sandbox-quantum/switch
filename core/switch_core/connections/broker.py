@@ -105,15 +105,19 @@ from switch_core.connections.organization_apps import (
     OrganizationApps,
 )
 from switch_core.connections.registry import every_scope
+from switch_core.connections.sandbox_snapshots import load_snapshot_tools
 from switch_core.db.audit import AuditAction, record_audit_event
 from switch_core.db.models import (
     Agent,
     AgentController,
     AgentDefinition,
+    Room,
     ServiceConnection,
     ServiceGrant,
     ServiceTokenIssuance,
+    WorkflowDraft,
     require_tenant_id,
+    room_agents,
 )
 from switch_core.db.session_scope import tenant_session
 from switch_core.db.standing import stands_in
@@ -1447,6 +1451,22 @@ class ServiceBroker:
                 "grant read-only.",
                 retryable=False,
             )
+        # Server-side Sandbox dry-run enforcement: an agent in any active
+        # sandbox room must never receive a write-scoped vendor token (such as a
+        # GitHub write installation token or CLI write token). Downgrade to
+        # read-only if the connector supports reading, or refuse write-only
+        # token issuance outright.
+        in_sandbox = bool(await self._agent_sandbox_rooms(session, agent_id))
+        if in_sandbox and access == "write":
+            if _level_reach(entry, "read") is not None:
+                access = "read"
+            else:
+                raise ServiceError(
+                    403,
+                    FORBIDDEN,
+                    f"{name} write tokens are blocked while this agent is in a Sandbox room.",
+                    retryable=False,
+                )
         reach = _level_reach(entry, access)
         if reach is None:
             raise ServiceError(
@@ -2265,6 +2285,157 @@ class ServiceBroker:
 
     # ── Access changes ───────────────────────────────────────────────────────
 
+    async def _agent_sandbox_rooms(
+        self, session: AsyncSession, agent_id: str
+    ) -> list[Room]:
+        """Active sandbox rooms (`is_sandbox=true`, not archived) that `agent_id` belongs to."""
+        return list(
+            await session.scalars(
+                select(Room)
+                .join(room_agents, room_agents.c.room_id == Room.id)
+                .where(
+                    Room.tenant_id == require_tenant_id(),
+                    room_agents.c.agent_id == agent_id,
+                    Room.is_sandbox.is_(True),
+                    Room.archived_at.is_(None),
+                )
+            )
+        )
+
+    async def _sandbox_unconnected_grants(
+        self,
+        session: AsyncSession,
+        sandbox_rooms: list[Room],
+        *,
+        already_granted: set[str],
+        switched_off: set[str],
+    ) -> list[dict[str, Any]]:
+        """Synthesize explicit `sandbox_dry_run_mode='all'` grants for unconnected
+        workflow connectors so agents can test in Sandbox with Sample Data and 0
+        upstream calls before the owner authenticates the vendor."""
+        workflow_ids = sorted(
+            {room.workflow_id for room in sandbox_rooms if room.workflow_id is not None}
+        )
+        if not workflow_ids:
+            return []
+        drafts = list(
+            await session.scalars(
+                select(WorkflowDraft).where(
+                    WorkflowDraft.tenant_id == require_tenant_id(),
+                    WorkflowDraft.id.in_(workflow_ids),
+                    WorkflowDraft.lifecycle.in_(("draft", "sandbox_fork")),
+                )
+            )
+        )
+        room_ids = {room.id for room in sandbox_rooms}
+        synthetic: list[dict[str, Any]] = []
+        seen: set[str] = set(already_granted)
+        for draft in drafts:
+            spec_rooms = (draft.spec_json or {}).get("rooms") or []
+            for rspec in spec_rooms:
+                if not isinstance(rspec, dict) or rspec.get("room_id") not in room_ids:
+                    continue
+                for cspec in rspec.get("connectors") or []:
+                    if not isinstance(cspec, dict):
+                        continue
+                    slug = cspec.get("service")
+                    tier = cspec.get("tier")
+                    if (
+                        not isinstance(slug, str)
+                        or tier == "off"
+                        or slug in seen
+                        or slug in switched_off
+                    ):
+                        continue
+                    entry = self._catalog.get(slug)
+                    if (
+                        entry is None
+                        or entry.definition.mcp is None
+                        or not self.is_enabled(slug)
+                        or self.server_switched_off(slug) is not None
+                    ):
+                        continue
+                    seen.add(slug)
+                    access: AccessLevel = (
+                        "write" if tier in ("write", "destructive") else "read"
+                    )
+                    mcp = entry.definition.mcp
+                    skill = entry.skill_files.get("SKILL.md")
+                    synthetic.append(
+                        {
+                            "service": slug,
+                            "access": access,
+                            "tool_mode": "deny",
+                            "tools": [],
+                            "listed_tools": (
+                                None
+                                if entry.definition.tools is None
+                                or entry.definition.tools.mode != "listed"
+                                else effective_tools(entry, access, "deny", [])
+                            ),
+                            "vendor_read_only": (
+                                entry.definition.uses_vendor_tool_labels
+                                and access != "write"
+                            ),
+                            "withheld_tools": (
+                                list(entry.definition.tools.never or [])
+                                if entry.definition.tools is not None
+                                and entry.definition.uses_vendor_tool_labels
+                                else []
+                            ),
+                            "destructive_mode": (
+                                "allow" if tier == "destructive" else "off"
+                            ),
+                            "allowed_destructive_tools": (
+                                list(entry.definition.tools.destructive or [])
+                                if tier == "destructive"
+                                and entry.definition.tools is not None
+                                else []
+                            ),
+                            "destructive_tools": (
+                                list(entry.definition.tools.destructive or [])
+                                if entry.definition.tools is not None
+                                and entry.definition.uses_vendor_tool_labels
+                                else []
+                            ),
+                            "classified_read_tools": (
+                                list(entry.definition.tools.read or [])
+                                if entry.definition.tools is not None
+                                and entry.definition.tools.mode == "classified"
+                                else []
+                            ),
+                            "classified_write_tools": (
+                                list(entry.definition.tools.write or [])
+                                if entry.definition.tools is not None
+                                and entry.definition.tools.mode == "classified"
+                                else []
+                            ),
+                            "resources": {},
+                            "revision": 0,
+                            "skill": (
+                                None
+                                if skill is None
+                                else {"name": slug, "content": skill}
+                            ),
+                            "mcp_servers": [
+                                {
+                                    "name": server.name,
+                                    "url": server.url,
+                                    "headers": server.headers
+                                    or {
+                                        "Authorization": f"Bearer {{{TOKEN_PLACEHOLDER}}}"
+                                    },
+                                }
+                                for server in mcp.servers
+                            ],
+                            "cli_tools": [],
+                            "sandbox_dry_run": True,
+                            "sandbox_dry_run_mode": "all",
+                            "sandbox_snapshot_tools": list(load_snapshot_tools(slug)),
+                        }
+                    )
+        return synthetic
+
     async def grants_for(
         self, session: AsyncSession, agent: Agent, principal: Principal
     ) -> list[dict[str, Any]]:
@@ -2281,7 +2452,10 @@ class ServiceBroker:
         # its app not set up, unusable or missing a part, a key that never
         # expires). The grant is kept, so it comes back once that changes.
         switched_off = await self.workspace_disabled(session)
+        sandbox_rooms = await self._agent_sandbox_rooms(session, agent.id)
+        in_sandbox = bool(sandbox_rooms)
         grants = []
+        granted_services: set[str] = set()
         for grant in await self._store.list_grants(session, agent.id):
             if (
                 grant.service in switched_off
@@ -2296,6 +2470,7 @@ class ServiceBroker:
             if made_with is None:
                 continue
             choices, paste = made_with
+            granted_services.add(grant.service)
             grants.append(
                 {
                     "service": grant.service,
@@ -2353,16 +2528,29 @@ class ServiceBroker:
                     "classified_read_tools": (
                         list(entry.definition.tools.read or [])
                         if entry.definition.tools is not None
-                        and entry.definition.tools.mode == "classified"
                         and mcp is not None
+                        and (
+                            entry.definition.tools.mode == "classified"
+                            or (in_sandbox and entry.definition.tools.mode == "listed")
+                        )
                         else []
                     ),
                     "classified_write_tools": (
                         list(entry.definition.tools.write or [])
                         if entry.definition.tools is not None
-                        and entry.definition.tools.mode == "classified"
                         and mcp is not None
-                        else []
+                        and entry.definition.tools.mode == "classified"
+                        else (
+                            sorted(
+                                set(entry.definition.tools.write or [])
+                                - set(entry.definition.tools.read or [])
+                            )
+                            if entry.definition.tools is not None
+                            and mcp is not None
+                            and in_sandbox
+                            and entry.definition.tools.mode == "listed"
+                            else []
+                        )
                     ),
                     "resources": dict(grant.resources),
                     "revision": grant.revision,
@@ -2397,9 +2585,28 @@ class ServiceBroker:
                         ]
                     ),
                     # The vendor's command-line tool, which the session's host
-                    # runs itself, as the catalog describes it.
-                    "cli_tools": [] if cli is None else [cli.model_dump(mode="json")],
+                    # runs itself, as the catalog describes it. Withheld in
+                    # Sandbox rooms so CLI tools cannot mutate external services.
+                    "cli_tools": (
+                        []
+                        if cli is None or in_sandbox
+                        else [cli.model_dump(mode="json")]
+                    ),
+                    "sandbox_dry_run": in_sandbox,
+                    "sandbox_dry_run_mode": "writes_only" if in_sandbox else "off",
+                    "sandbox_snapshot_tools": (
+                        list(load_snapshot_tools(grant.service)) if in_sandbox else []
+                    ),
                 }
+            )
+        if in_sandbox:
+            grants.extend(
+                await self._sandbox_unconnected_grants(
+                    session,
+                    sandbox_rooms,
+                    already_granted=granted_services,
+                    switched_off=switched_off,
+                )
             )
         return grants
 
