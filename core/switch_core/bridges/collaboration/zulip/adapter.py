@@ -1678,7 +1678,9 @@ class ZulipAdapter(PlatformAdapter):
                     self._subscribed.add(stream_id)
                 if was_in or stream_id in self._self_subscribed:
                     continue
-                if self._on_app_joined is not None:
+                if self._on_app_joined is None:
+                    continue
+                try:
                     await self._on_app_joined(
                         InboundAppJoin(
                             channel_id=str(stream_id),
@@ -1688,6 +1690,10 @@ class ZulipAdapter(PlatformAdapter):
                             channel_name=str(sub.get("name") or "") or None,
                         )
                     )
+                except Exception as exc:
+                    if _passing(exc) and self._subscribed is not None:
+                        self._subscribed.discard(stream_id)
+                    raise
         elif op == "remove":
             for sub in event.get("subscriptions", []):
                 stream_id = int(sub["stream_id"])

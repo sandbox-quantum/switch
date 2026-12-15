@@ -4,9 +4,12 @@ people and the bot joining or leaving channels, and channel changes."""
 from __future__ import annotations
 
 import asyncio
+from typing import Any
 
 import pytest
+from sqlalchemy import exc as sa_exc
 
+from switch_core.bridges.collaboration.models import InboundAppJoin
 from switch_core.bridges.collaboration.zulip.adapter import ZulipAdapter
 
 from .zulip_fakes import (
@@ -154,6 +157,36 @@ async def test_the_bot_added_to_a_channel_bridges_it(zulip: FakeZulip) -> None:
         str(ops),
         "ops",
     )
+
+
+async def test_the_bot_added_is_reported_again_if_switch_was_out_the_first_time(
+    zulip: FakeZulip,
+) -> None:
+    ops = zulip.add_stream("ops", bot_in=False)
+    adapter, heard = make_adapter(listened_before(), listening=True)
+    tries = 0
+
+    async def joined(join: InboundAppJoin) -> None:
+        nonlocal tries
+        tries += 1
+        if tries == 1:
+            raise sa_exc.OperationalError("SELECT 1", {}, Exception("refused"))
+        heard.app_joins.append(join)
+
+    async def into(items: list[Any], item: Any) -> None:
+        items.append(item)
+
+    async def ignore(item: object) -> None:
+        return None
+
+    await adapter.start(
+        lambda m: into(heard.messages, m), ignore, ignore, ignore, joined
+    )
+    await until(lambda: adapter._queue_id in zulip.queues)
+    zulip.subscribe(BOT_ID, ops)
+    await until(lambda: len(heard.app_joins) == 1)
+    await adapter.stop()
+    assert tries == 2
 
 
 async def test_a_channel_switch_creates_is_not_reported_as_the_bot_added(
