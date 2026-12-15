@@ -161,6 +161,214 @@
         "type": "Opaque"
       },
       "path": "/api/v1/namespaces/egress-proxy/secrets/squid-passwd"
+    },
+    {
+      "object": {
+        "apiVersion": "v1",
+        "data": {},
+        "kind": "Secret",
+        "metadata": {
+          "name": "squid-passwd-0",
+          "namespace": "egress-proxy"
+        },
+        "type": "Opaque"
+      },
+      "path": "/api/v1/namespaces/egress-proxy/secrets/squid-passwd-0"
+    },
+    {
+      "object": {
+        "apiVersion": "v1",
+        "data": {},
+        "kind": "Secret",
+        "metadata": {
+          "name": "squid-passwd-1",
+          "namespace": "egress-proxy"
+        },
+        "type": "Opaque"
+      },
+      "path": "/api/v1/namespaces/egress-proxy/secrets/squid-passwd-1"
+    },
+    {
+      "object": {
+        "apiVersion": "v1",
+        "data": {},
+        "kind": "Secret",
+        "metadata": {
+          "name": "squid-passwd-2",
+          "namespace": "egress-proxy"
+        },
+        "type": "Opaque"
+      },
+      "path": "/api/v1/namespaces/egress-proxy/secrets/squid-passwd-2"
+    },
+    {
+      "object": {
+        "apiVersion": "v1",
+        "data": {},
+        "kind": "Secret",
+        "metadata": {
+          "name": "squid-passwd-3",
+          "namespace": "egress-proxy"
+        },
+        "type": "Opaque"
+      },
+      "path": "/api/v1/namespaces/egress-proxy/secrets/squid-passwd-3"
+    },
+    {
+      "object": {
+        "apiVersion": "v1",
+        "data": {},
+        "kind": "Secret",
+        "metadata": {
+          "name": "squid-passwd-4",
+          "namespace": "egress-proxy"
+        },
+        "type": "Opaque"
+      },
+      "path": "/api/v1/namespaces/egress-proxy/secrets/squid-passwd-4"
+    },
+    {
+      "object": {
+        "apiVersion": "v1",
+        "data": {},
+        "kind": "Secret",
+        "metadata": {
+          "name": "squid-passwd-5",
+          "namespace": "egress-proxy"
+        },
+        "type": "Opaque"
+      },
+      "path": "/api/v1/namespaces/egress-proxy/secrets/squid-passwd-5"
+    },
+    {
+      "object": {
+        "apiVersion": "v1",
+        "data": {},
+        "kind": "Secret",
+        "metadata": {
+          "name": "squid-passwd-6",
+          "namespace": "egress-proxy"
+        },
+        "type": "Opaque"
+      },
+      "path": "/api/v1/namespaces/egress-proxy/secrets/squid-passwd-6"
+    },
+    {
+      "object": {
+        "apiVersion": "v1",
+        "data": {},
+        "kind": "Secret",
+        "metadata": {
+          "name": "squid-passwd-7",
+          "namespace": "egress-proxy"
+        },
+        "type": "Opaque"
+      },
+      "path": "/api/v1/namespaces/egress-proxy/secrets/squid-passwd-7"
+    },
+    {
+      "object": {
+        "apiVersion": "v1",
+        "data": {},
+        "kind": "Secret",
+        "metadata": {
+          "name": "squid-passwd-8",
+          "namespace": "egress-proxy"
+        },
+        "type": "Opaque"
+      },
+      "path": "/api/v1/namespaces/egress-proxy/secrets/squid-passwd-8"
+    },
+    {
+      "object": {
+        "apiVersion": "v1",
+        "data": {},
+        "kind": "Secret",
+        "metadata": {
+          "name": "squid-passwd-9",
+          "namespace": "egress-proxy"
+        },
+        "type": "Opaque"
+      },
+      "path": "/api/v1/namespaces/egress-proxy/secrets/squid-passwd-9"
+    },
+    {
+      "object": {
+        "apiVersion": "v1",
+        "data": {},
+        "kind": "Secret",
+        "metadata": {
+          "name": "squid-passwd-10",
+          "namespace": "egress-proxy"
+        },
+        "type": "Opaque"
+      },
+      "path": "/api/v1/namespaces/egress-proxy/secrets/squid-passwd-10"
+    },
+    {
+      "object": {
+        "apiVersion": "v1",
+        "data": {},
+        "kind": "Secret",
+        "metadata": {
+          "name": "squid-passwd-11",
+          "namespace": "egress-proxy"
+        },
+        "type": "Opaque"
+      },
+      "path": "/api/v1/namespaces/egress-proxy/secrets/squid-passwd-11"
+    },
+    {
+      "object": {
+        "apiVersion": "v1",
+        "data": {},
+        "kind": "Secret",
+        "metadata": {
+          "name": "squid-passwd-12",
+          "namespace": "egress-proxy"
+        },
+        "type": "Opaque"
+      },
+      "path": "/api/v1/namespaces/egress-proxy/secrets/squid-passwd-12"
+    },
+    {
+      "object": {
+        "apiVersion": "v1",
+        "data": {},
+        "kind": "Secret",
+        "metadata": {
+          "name": "squid-passwd-13",
+          "namespace": "egress-proxy"
+        },
+        "type": "Opaque"
+      },
+      "path": "/api/v1/namespaces/egress-proxy/secrets/squid-passwd-13"
+    },
+    {
+      "object": {
+        "apiVersion": "v1",
+        "data": {},
+        "kind": "Secret",
+        "metadata": {
+          "name": "squid-passwd-14",
+          "namespace": "egress-proxy"
+        },
+        "type": "Opaque"
+      },
+      "path": "/api/v1/namespaces/egress-proxy/secrets/squid-passwd-14"
+    },
+    {
+      "object": {
+        "apiVersion": "v1",
+        "data": {},
+        "kind": "Secret",
+        "metadata": {
+          "name": "squid-passwd-15",
+          "namespace": "egress-proxy"
+        },
+        "type": "Opaque"
+      },
+      "path": "/api/v1/namespaces/egress-proxy/secrets/squid-passwd-15"
     }
   ],
   "subresource": "",

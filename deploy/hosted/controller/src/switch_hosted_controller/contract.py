@@ -705,6 +705,10 @@ def run_services() -> Cluster:
         (f"/api/v1/namespaces/egress-proxy/secrets/{egress_lists.PASSWD_SECRET}",
          {"apiVersion": "v1", "kind": "Secret", "type": "Opaque",
           "metadata": {"name": egress_lists.PASSWD_SECRET, "namespace": "egress-proxy"}, "data": {}}),
+        *((f"/api/v1/namespaces/egress-proxy/secrets/{egress_lists.passwd_shard_secret(n)}",
+           {"apiVersion": "v1", "kind": "Secret", "type": "Opaque",
+            "metadata": {"name": egress_lists.passwd_shard_secret(n), "namespace": "egress-proxy"}, "data": {}})
+          for n in range(egress_lists.PASSWD_SHARDS)),
         (f"/api/v1/namespaces/egress-lists/secrets/{egress_lists.SETTINGS_SECRET}",
          {"apiVersion": "v1", "kind": "Secret", "type": "Opaque",
           "metadata": {"name": egress_lists.SETTINGS_SECRET, "namespace": "egress-lists"},
@@ -719,12 +723,19 @@ def run_services() -> Cluster:
         egress.settings()
         egress.boxes_files()
         egress.passwd()
+        for n in range(egress_lists.PASSWD_SHARDS):  # the sharded layout's login shards
+            egress.passwd_shard(n)
     with cluster.acting(ACCOUNT["egress_lists"], "egress lists: squid's box files written"):
         egress.patch_boxes_files({"contract.conf": "# placeholder\n"})
     with cluster.acting(ACCOUNT["egress_lists"], "egress lists: squid's logins written"):
         egress.set_passwd(
             "x\n"
         )  # a placeholder, short: a real-looking hash would read as a credential
+    with cluster.acting(
+        ACCOUNT["egress_lists"], "egress lists: a login shard written (sharded layout)"
+    ):
+        for n in range(egress_lists.PASSWD_SHARDS):
+            egress.patch_passwd_shard(n, {f"passwd-{n}": "x\n"})
 
     # The drain worker: an agents node cordoned, a box evicted, a placeholder made and taken away.
     node = "contract-agents-node-1"
