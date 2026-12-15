@@ -325,8 +325,8 @@ async def _detail(
         attention=(
             _unoffered_attention(unoffered)
             if unoffered is not None
-            else collab_lifecycle.shared_claim_attention(bridge.id)
-            or await _attention(bridge.id, collab_lifecycle)
+            else await _attention(bridge.id, collab_lifecycle)
+            or collab_lifecycle.shared_claim_attention(bridge.id)
         ),
         team_placement_supported=_places_app_in_teams(bridge.id, collab_lifecycle),
         receives_webhooks=collab_lifecycle.receives_webhooks(bridge.type),
