@@ -569,6 +569,10 @@
       "sha256": "22d59a8bc92550ec5b6d165677c35bdcc0a262266695c35d563c47b539e28dac"
     },
     {
+      "path": "admission/bad/p5-pool-map-shard-given-a-service-account-annotation.json",
+      "sha256": "a2e25b85bfcbe3aa3281d997716489665b614d4db958e1665c1d8a03bbb33a35"
+    },
+    {
       "path": "admission/bad/p5-pool-map-shard-label-changed.json",
       "sha256": "c670449e5f202aa37dcc41eaf52fd65a545957cdbe299784c7f224818630ceaf"
     },
@@ -601,6 +605,30 @@
       "sha256": "4fef69efcceabce38b87ba52ed42324565bae16631867ef3d5b0e88e7eb99bc4"
     },
     {
+      "path": "admission/bad/p5s-a-shard-given-a-finalizer.json",
+      "sha256": "1c8ab319a6c5e3794559fb888839a15b98a8e740173de7bac74a30227557aeba"
+    },
+    {
+      "path": "admission/bad/p5s-a-shard-given-an-id-the-base-holds.json",
+      "sha256": "c10cfcf6c3096dd791ab298d21ff5e902da8c6c87509a0d1ec8e3790b5b602c9"
+    },
+    {
+      "path": "admission/bad/p5s-a-shard-given-an-owner.json",
+      "sha256": "331a9f6bb3330774bfc9826b143d7814a00b5e34342c2e3597979eb79a352049"
+    },
+    {
+      "path": "admission/bad/p5s-a-shard-made-as-a-service-account-token.json",
+      "sha256": "12864e2701fe6b84923cbcfdd774ba1326f81dae0abdc12aaacb42c2d0d0ccf5"
+    },
+    {
+      "path": "admission/bad/p5s-a-shard-made-as-a-token-for-an-account.json",
+      "sha256": "8158fc8c07df26bddd5d8981f9a2a68628b8108403cf46cd240decdf03228d87"
+    },
+    {
+      "path": "admission/bad/p5s-a-shard-made-before-the-one-before-it.json",
+      "sha256": "00462c98f9fa2cdddce10143bf375936d53154cb61cb7edf46cdcb84b6728517"
+    },
+    {
       "path": "admission/bad/p5s-a-shard-made-empty.json",
       "sha256": "c8e09a32403ff68d0903ef2db1c510f0f67e3ec73ddbf8318fc3d3a0fd07b4bd"
     },
@@ -611,6 +639,26 @@
     {
       "path": "admission/bad/p5s-a-shard-made-unlabelled.json",
       "sha256": "80b721ae2674c344007a4f599a6ada7c0a86ea3e98a0ac0098d0509c332d975a"
+    },
+    {
+      "path": "admission/bad/p5s-a-shard-made-with-a-finalizer.json",
+      "sha256": "4b84146352f7e96c498fee542fda8976f3eb04ddebae7823a2c22c6a95e2e2f3"
+    },
+    {
+      "path": "admission/bad/p5s-a-shard-made-with-a-service-account-annotation.json",
+      "sha256": "2a24edcb13e7c02845b08947fdd9e83d1abc478a8672da4da5ced54b8db04fc4"
+    },
+    {
+      "path": "admission/bad/p5s-a-shard-made-with-an-id-the-base-holds.json",
+      "sha256": "0e5bac26188dfddcc4667b69a87c6f86ad3abcdd1eb12aa762906ad9bbc0dc03"
+    },
+    {
+      "path": "admission/bad/p5s-a-shard-made-with-an-owner.json",
+      "sha256": "fbceca426d9827a8077cc717a81113071ad022e681be2e0ada86fd93c1a3ebe2"
+    },
+    {
+      "path": "admission/bad/p5s-a-shard-made-with-another-annotation.json",
+      "sha256": "8849fa7ac86ae7ba9157ab92f653c8633b1f7c0cf1c0fcce69b71f18390b8f9a"
     },
     {
       "path": "admission/bad/p5s-a-shard-made-with-two-entries.json",
@@ -723,6 +771,10 @@
     {
       "path": "admission/bad/placeholder-with-env.json",
       "sha256": "e95ac7784bceaf817e1dba3a485ed5476902944b28095b06610c04b5396150b9"
+    },
+    {
+      "path": "admission/bad/reaper-a-box-mapped-in-a-later-shard.json",
+      "sha256": "349a118f5b3850d9363bcfb4b124791891f7c9bb6ea2874a8093fd08120ddc5d"
     },
     {
       "path": "admission/bad/reaper-a-box-owned-in-a-later-shard.json",

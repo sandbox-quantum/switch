@@ -401,6 +401,9 @@ def test_no_password_ever_reaches_a_log_line(caplog):
 # ---- the Kubernetes calls ----
 
 
+SHARD_PATH_RE = re.compile(r"/secrets/(box-map|pool-map|box-owners|box-removals)-[0-9]+$")
+
+
 class FakeCall:
     def __init__(self, responses):
         self.responses = responses
@@ -409,6 +412,8 @@ class FakeCall:
     def __call__(self, method, path, body=None):
         self.calls.append((method, path, body))
         response = self.responses.get((method, path), {})
+        if (method, path) not in self.responses and SHARD_PATH_RE.search(path):
+            response = HTTPError(path, 403, "forbidden", None, None)  # today's cluster: no shards
         if isinstance(response, Exception):
             raise response
         return response
@@ -821,7 +826,7 @@ def test_the_box_map_is_read_by_name_through_the_api():
         }
     )
     assert EgressKubeApi(call).box_map() == BOXES
-    assert call.calls == [("GET", BOX_MAP_PATH, None)]
+    assert call.calls == [("GET", BOX_MAP_PATH, None), ("GET", BOX_MAP_PATH + "-1", None)]
 
 
 @pytest.mark.parametrize(
@@ -910,9 +915,10 @@ def test_the_fresh_token_client_rereads_a_rotated_token(tmp_path, monkeypatch):
     )
     api = workers_main.InClusterKubeApi("https://10.100.0.1:443", token, "ca")
     EgressKubeApi(api._call).box_map()
+    first = len(sent)
     token.write_text("second")
     EgressKubeApi(api._call).box_map()
-    assert sent == ["first", "second"]
+    assert set(sent[:first]) == {"first"} and set(sent[first:]) == {"second"}
 
 
 @pytest.mark.parametrize(
@@ -1380,7 +1386,9 @@ def test_a_held_box_gets_no_login_and_no_squid_include_and_others_are_untouched(
 # ---- retired boxes (`box-removals`) get no login ----
 
 
-def test_a_retired_box_gets_no_login_and_an_unreadable_list_keeps_every_box():
+def test_a_retired_box_gets_no_login_and_an_unreadable_list_changes_nothing():
+    """A list not made yet is empty; one that can't be read (or any shard of it) fails the read, so squid's files
+    stay as they are: never every box's login from a map that couldn't be checked."""
     from switch_hosted_controller.egress_lists import EgressKubeApi
 
     removals = ("GET", "/api/v1/namespaces/switch-hosted/secrets/box-removals")
@@ -1394,10 +1402,17 @@ def test_a_retired_box_gets_no_login_and_an_unreadable_list_keeps_every_box():
         FakeCall({boxmap: {"data": data}, removals: HTTPError("u", 404, "x", None, None)})
     )
     assert set(api.live_box_map().values()) == {"agents-user-ada", "agents-user-bo"}
-    api = EgressKubeApi(
-        FakeCall({boxmap: {"data": data}, removals: HTTPError("u", 403, "x", None, None)})
-    )
-    assert set(api.live_box_map().values()) == {"agents-user-ada", "agents-user-bo"}
+    for refused in (
+        {removals: HTTPError("u", 403, "x", None, None)},
+        {
+            removals: {"data": {}},
+            ("GET", removals[1] + "-1"): {"data": {}},
+            ("GET", removals[1] + "-2"): HTTPError("u", 500, "x", None, None),
+        },
+    ):
+        api = EgressKubeApi(FakeCall({boxmap: {"data": data}, **refused}))
+        with pytest.raises(EgressConfigError):
+            api.live_box_map()
 
 
 def test_an_empty_settings_secret_is_what_egress_lists_accepts() -> None:
