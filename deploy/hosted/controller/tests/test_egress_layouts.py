@@ -801,6 +801,55 @@ def _connect_status(port: int, user: str, password: str, host: str) -> int:
         return int(s.recv(256).split()[1])
 
 
+AI_HOST, AI_HOST_2 = "api.anthropic.com", "api.openai.com"
+NARROWED_HOST = "github.com"
+
+
+class _NarrowBox(BoxEgress):
+    """A box whose lists are narrower than every other box with its parts (one host fewer)."""
+
+    def agent_hosts(self) -> list[str]:
+        return [h for h in super().agent_hosts() if h != NARROWED_HOST]
+
+
+def test_the_real_squid_boxes_are_what_the_model_says_too():
+    """What the real-squid test checks against squid itself, checked here against the model on every layout, so a
+    disagreement between them shows as the real test failing, never as these assumptions being wrong."""
+    for layout in ("per-box", *GROUPED):
+        for open_web in (False, True):
+            ai_extras = BoxEgress(
+                "agents-user-k1-aix", ("github",), (AI_HOST, "example.org"), split=True, open_web=open_web,
+                flagged_providers=True,
+            )  # fmt: skip
+            narrow = _NarrowBox(
+                "agents-user-k1-narrow", ("github",), split=True, flagged_providers=True
+            )
+            boxes = [*every_kind_of_box(open_web, True), ai_extras, narrow]
+            kube = FakeKube(_logins(boxes))
+            if layout == "unsharding":
+                _run(kube, boxes, "sharded")
+            _run(kube, boxes, layout)
+            squid = squid_of(kube)
+            for box in (b for b in boxes if b.split and b.fixed_hosts is None):
+                for host in (AI_HOST, AI_HOST_2):
+                    if open_web or host not in box.extras:
+                        assert not squid.allows(box.user, host, "CONNECT"), (
+                            layout,
+                            box.namespace,
+                            host,
+                        )
+            assert squid.allows(ai_extras.ctl_user, AI_HOST, "CONNECT")
+            member = next(b for b in boxes if b.namespace == "agents-user-k1-s0")
+            assert squid.allows(member.user, NARROWED_HOST, "CONNECT")
+            assert not squid.allows(narrow.user, NARROWED_HOST, "CONNECT"), (layout, open_web)
+            if (
+                layout != "per-box" and not open_web
+            ):  # it shares parts with the s-boxes, yet keeps its own rules
+                assert narrow.user not in _group_members(kube) and member.user in _group_members(
+                    kube
+                )
+
+
 def test_the_squid_image_is_the_lanes():
     lane = (Path(__file__).parents[2] / "system-lane" / "lane.sh").read_text()
     assert f"squid_image={LANE_SQUID_IMAGE}\n" in lane
@@ -817,7 +866,14 @@ def test_squid_reads_each_layout_and_lets_each_login_reach_its_own_list(
 ):
     assert shutil.which("docker"), "CI runs real squid on every layout: docker is missing"
     monkeypatch.setattr(egress_lists, "sha512_crypt", sha512_crypt)  # squid checks real hashes
-    boxes = every_kind_of_box(open_web, True)
+    # Every kind of box, a split box with an AI provider host among its extras, and a box whose lists are narrower
+    # than its group's (it must stay on its own rules).
+    ai_extras = BoxEgress(
+        "agents-user-k1-aix", ("github",), (AI_HOST, "example.org"), split=True, open_web=open_web,
+        flagged_providers=True,
+    )  # fmt: skip
+    narrow = _NarrowBox("agents-user-k1-narrow", ("github",), split=True, flagged_providers=True)
+    boxes = [*every_kind_of_box(open_web, True), ai_extras, narrow]
     kube = FakeKube(_logins(boxes))
     pw, salt = _fixed()
     if layout == "unsharding":  # the way out of `sharded`: squid reads what it leaves
@@ -854,7 +910,7 @@ def test_squid_reads_each_layout_and_lets_each_login_reach_its_own_list(
                     pytest.fail(f"squid didn't start:\n{logs.stdout}{logs.stderr}")
                 time.sleep(0.5)
         model = squid_of(kube)
-        sample = ["registry.npmjs.org", "github.com", "pypi.org", "api.anthropic.com", "api.githubcopilot.com",
+        sample = ["registry.npmjs.org", "github.com", "pypi.org", AI_HOST, AI_HOST_2, "api.githubcopilot.com",
                   "example.org", "pkg.example.net", "gate.example.org", "elsewhere.example", "blocked.example"]  # fmt: skip
         users = sorted(passwords)
         for user in users:
@@ -863,5 +919,25 @@ def test_squid_reads_each_layout_and_lets_each_login_reach_its_own_list(
                 assert status != 407, (user, host)  # every login is known to squid
                 assert (status != 403) == model.allows(user, host, "CONNECT"), (user, host, status)
         assert _connect_status(port, users[0], "wrong", "registry.npmjs.org") == 407
+
+        # Security's checks, on real squid's own decisions, not only the model's:
+        def reaches(user: str, host: str) -> bool:
+            return _connect_status(port, user, passwords[user], host) != 403
+
+        split = [b for b in boxes if b.split and b.fixed_hosts is None]
+        for box in split:
+            # 1. a split box's agents never reach an AI provider host on the open web, its extras' one included;
+            #    on lists, not one their own lists don't hold.
+            for host in (AI_HOST, AI_HOST_2):
+                if open_web or host not in box.extras:
+                    assert not reaches(box.user, host), (layout, box.namespace, host)
+        # 2. the controller of the box with the AI host among its extras still reaches it.
+        assert reaches(ai_extras.ctl_user, AI_HOST), layout
+        # 3. a box whose lists are narrower than its group's never reaches the group's hosts it doesn't hold, while
+        #    the group's own boxes do.
+        member = next(b for b in boxes if b.namespace == "agents-user-k1-s0")
+        assert reaches(member.user, NARROWED_HOST) and not reaches(narrow.user, NARROWED_HOST), (
+            layout
+        )
     finally:
         subprocess.run(["docker", "rm", "-f", name], capture_output=True)
