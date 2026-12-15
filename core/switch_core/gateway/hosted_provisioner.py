@@ -389,6 +389,12 @@ async def _claim_once(
         row = await hosted_pool_store.get(session, pool_box_id)
         return row is None or row.state != "requested"
 
+    # An owner's update first: its box is asleep with a message perhaps held
+    # (at most 2 minutes) and a 10-minute limit on the move, so a burst of new
+    # boxes must never starve it. It is one quick write, and rare.
+    update_action = await _claim_update(session, capabilities)
+    if update_action is not None:
+        return update_action
     for attempt in range(2):
         try:
             claimed = await claim_provision(
@@ -407,7 +413,7 @@ async def _claim_once(
                 raise
             await session.rollback()
     if claimed is None:
-        return await _claim_update(session, capabilities)
+        return None
     return ProvisionClaim(
         action_id=claimed.action_id,
         machine_id=claimed.machine_id,

@@ -32,6 +32,7 @@ from switch_core.db.models import (
 from switch_core.db.stores.hosted_machine_store import workspace_on
 from switch_core.db.stores.hosted_pool_store import record_operator
 from switch_core.delivery.restart_notice import UPDATE_NOTICE_TEXT
+from switch_core.gateway import hosted_provisioner
 from switch_core.gateway.auth import get_current_user
 from switch_core.gateway.cloud_controllers import (
     set_cloud_enrollment,
@@ -1268,3 +1269,23 @@ async def test_now_leaves_a_days_old_running_turn_alone(app) -> None:  # type: i
         )
     assert statuses == ["running"]
     assert app.posts.calls == []
+
+
+async def test_an_update_action_is_handed_out_before_new_boxes(
+    app, monkeypatch
+) -> None:  # type: ignore[no-untyped-def]
+    """A burst of new boxes can't starve an owner's update into its hold and
+    limit: the claim hands out the update first, and asks for no provision."""
+    asked: list[str] = []
+
+    async def no_provision(*args, **kwargs):  # type: ignore[no-untyped-def]
+        asked.append("provision")
+        return None
+
+    monkeypatch.setattr(hosted_provisioner, "claim_provision", no_provision)
+    await _press(app)
+    await _sweep(app)
+    await _to_action(app)
+    claimed = await _claim(app)
+    assert claimed.status_code == 200 and claimed.json()["kind"] == "update"
+    assert asked == []
