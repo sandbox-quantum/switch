@@ -760,12 +760,12 @@ class FakeZulip:
                     "BAD_REQUEST", f"Invalid channel name '{params['stream']}'"
                 )
             case ("GET", ["streams", stream_id]):
-                shown = self.streams.get(int(stream_id))
+                shown = self._described(int(stream_id))
                 if shown is None:
                     return error("BAD_REQUEST", "Invalid channel ID")
                 return ok(stream={k: v for k, v in shown.items() if k != "subscribers"})
             case ("GET", ["streams", stream_id, "members"]):
-                listed = self.streams.get(int(stream_id))
+                listed = self._described(int(stream_id))
                 if listed is None:
                     return error("BAD_REQUEST", "Invalid channel ID")
                 return ok(subscribers=sorted(listed["subscribers"]))
@@ -860,12 +860,26 @@ class FakeZulip:
         return found
 
     def _readable(self, message: dict[str, Any]) -> bool:
+        """Whether the bot may read a message: a private channel's when it is
+        in the channel, or the message mentions it, which hands it a copy."""
         if message["type"] == "private":
             return any(r["id"] == BOT_ID for r in message["display_recipient"])
         stream = self.streams.get(message["stream_id"])
         return stream is not None and (
-            not stream["invite_only"] or BOT_ID in stream["subscribers"]
+            not stream["invite_only"]
+            or BOT_ID in stream["subscribers"]
+            or self._mentions_bot(str(message["content"]))
         )
+
+    def _described(self, stream_id: int) -> dict[str, Any] | None:
+        """A channel as Zulip describes it to the bot: not a private one the
+        bot isn't in, which Zulip answers as if there were no such channel."""
+        stream = self.streams.get(stream_id)
+        if stream is None or (
+            stream["invite_only"] and BOT_ID not in stream["subscribers"]
+        ):
+            return None
+        return stream
 
     def _matches(self, message: dict[str, Any], term: dict[str, Any]) -> bool:
         operator, operand = term["operator"], term["operand"]

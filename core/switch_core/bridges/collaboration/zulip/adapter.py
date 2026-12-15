@@ -1430,12 +1430,25 @@ class ZulipAdapter(PlatformAdapter):
     ) -> bool:
         """A mention of the bot in a channel it isn't in. A linked member's
         mention in a public channel brings the bot in, and the message is
-        relayed; anyone else is told by DM that the bot isn't there."""
+        relayed; anyone else is told by DM that the bot isn't there.
+
+        Zulip hands a mentioned bot the message even in a private channel it
+        isn't in, but won't describe that channel to it, so its name is read
+        off the message."""
         if "mentioned" not in flags or not self._mentions_bot(str(message["content"])):
             return False
         sender_id = str(message["sender_id"])
-        stream = await self._stream(stream_id)
-        if not stream.private and await self.is_linked_member(sender_id):
+        try:
+            stream: _Stream | None = await self._stream(stream_id)
+        except ZulipError as exc:
+            if transient(exc) or dead_bot(exc):
+                raise
+            stream = None
+        if (
+            stream is not None
+            and not stream.private
+            and await self.is_linked_member(sender_id)
+        ):
             await self._call(
                 "POST",
                 "/api/v1/users/me/subscriptions",
@@ -1445,23 +1458,31 @@ class ZulipAdapter(PlatformAdapter):
             if self._subscribed is not None:
                 self._subscribed.add(stream_id)
             if self._on_app_joined is not None:
-                await self._on_app_joined(
-                    InboundAppJoin(
-                        channel_id=str(stream_id),
-                        channel_type="channel_public",
-                        channel_name=stream.name or None,
-                        added_by_external_user_id=sender_id,
+                try:
+                    await self._on_app_joined(
+                        InboundAppJoin(
+                            channel_id=str(stream_id),
+                            channel_type="channel_public",
+                            channel_name=stream.name or None,
+                            added_by_external_user_id=sender_id,
+                        )
                     )
-                )
+                except Exception as exc:
+                    if _passing(exc):
+                        self._self_subscribed.discard(stream_id)
+                        if self._subscribed is not None:
+                            self._subscribed.discard(stream_id)
+                    raise
             return True
         if self._paced(f"absent:{sender_id}:{stream_id}"):
             return False
+        name = stream.name if stream is not None else str(message["display_recipient"])
         await self._post_message(
             {
                 "type": "direct",
                 "to": json.dumps([int(sender_id)]),
                 "content": (
-                    f"You mentioned me in #**{stream.name}**, but Switch isn't in "
+                    f"You mentioned me in #**{name}**, but Switch isn't in "
                     "that channel, so it didn't see your message. Ask someone who "
                     "can to subscribe the Switch bot to the channel, then mention "
                     "me again."
