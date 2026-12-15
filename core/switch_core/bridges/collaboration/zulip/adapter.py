@@ -1137,18 +1137,29 @@ class ZulipAdapter(PlatformAdapter):
         self, before: set[int], subscriptions: list[dict[str, Any]]
     ) -> None:
         """What a lost queue held about channels: those the bot was added to
-        or taken out of meanwhile are told as their events would have been,
-        then the bridged channels' rooms are lined up with their people, as
-        who joined or left went with the queue."""
-        now = {int(sub["stream_id"]): sub for sub in subscriptions}
+        or taken out of, or that were archived, meanwhile are told as their
+        events would have been, then the bridged channels' rooms are lined up
+        with their people, as who joined or left went with the queue.
+
+        A register names the archived channels the bot is still in too: they
+        are not channels it was added to."""
+        now: dict[int, dict[str, Any]] = {}
+        archived: set[int] = set()
+        for sub in subscriptions:
+            if sub.get("is_archived"):
+                archived.add(int(sub["stream_id"]))
+            else:
+                now[int(sub["stream_id"])] = sub
         added = [sub for stream_id, sub in now.items() if stream_id not in before]
         if added:
             await self._on_subscription({"op": "add", "subscriptions": added})
-        gone = sorted(before - now.keys())
+        gone = sorted(before - now.keys() - archived)
         if gone:
             await self._on_subscription(
                 {"op": "remove", "subscriptions": [{"stream_id": s} for s in gone]}
             )
+        for stream_id in sorted(before & archived):
+            await self.report_channel_removed(str(stream_id), deleted=False)
         self._resync_members(
             sorted(
                 channel_id
@@ -1190,7 +1201,9 @@ class ZulipAdapter(PlatformAdapter):
             self._learn_person(user, system=True)
         self._people_loaded = True
         self._subscribed = {
-            int(sub["stream_id"]) for sub in registered.get("subscriptions", [])
+            int(sub["stream_id"])
+            for sub in registered.get("subscriptions", [])
+            if not sub.get("is_archived")
         }
         self._apply_turn_mode()
 
@@ -1221,7 +1234,9 @@ class ZulipAdapter(PlatformAdapter):
     async def _load_subscriptions(self) -> None:
         answer = await self._call("GET", "/api/v1/users/me/subscriptions")
         self._subscribed = {
-            int(sub["stream_id"]) for sub in answer.get("subscriptions", [])
+            int(sub["stream_id"])
+            for sub in answer.get("subscriptions", [])
+            if not sub.get("is_archived")
         }
 
     def _learn_person(self, user: dict[str, Any], *, system: bool) -> None:

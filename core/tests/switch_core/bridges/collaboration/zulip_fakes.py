@@ -744,11 +744,12 @@ class FakeZulip:
             case ("GET", ["users", "me"]):
                 return ok(**self.users[BOT_ID])
             case ("GET", ["users", "me", "subscriptions"]):
+                # Unlike a register, this leaves archived channels out.
                 return ok(
                     subscriptions=[
                         self._subscription(sid)
                         for sid, s in self.streams.items()
-                        if BOT_ID in s["subscribers"]
+                        if BOT_ID in s["subscribers"] and not s["is_archived"]
                     ]
                 )
             case ("POST", ["users", "me", "subscriptions"]):

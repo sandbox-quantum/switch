@@ -4,6 +4,7 @@ people and the bot joining or leaving channels, and channel changes."""
 from __future__ import annotations
 
 import asyncio
+import logging
 from typing import Any
 
 import httpx
@@ -15,6 +16,7 @@ from switch_core.bridges.collaboration.zulip.adapter import ZulipAdapter
 
 from .zulip_fakes import (
     BOT_ID,
+    CLAIM,
     FakeZulip,
     Heard,
     listened_before,
@@ -330,6 +332,35 @@ async def test_a_queue_lost_while_listening_lines_channels_up_again(
     assert [j.channel_id for j in heard.app_joins] == [str(joining)]
     assert [r.channel_id for r in heard.removed] == [str(leaving)]
     assert synced == [[str(ops)]]
+
+
+async def test_a_channel_archived_while_the_queue_was_lost_unlinks_its_room(
+    zulip: FakeZulip, caplog: pytest.LogCaptureFixture
+) -> None:
+    ops = zulip.add_stream("ops")
+    kept = zulip.add_stream("kept")
+    old = zulip.add_stream("old")
+    zulip.streams[old]["is_archived"] = True
+    state = {"bot": CLAIM, "queue_id": zulip.open_queue(), "last_event_id": -1}
+    adapter, heard = make_adapter(state, listening=True)
+    synced: list[list[str]] = []
+    adapter.set_member_sync_hooks(
+        bridged_channels=lambda: {str(ops), str(kept)}, request_sync=synced.append
+    )
+    await start(adapter, heard)
+    zulip.post(PERSON, ops, "deploys", "the resumed queue is read")
+    await until(lambda: len(heard.messages) == 1)
+    lost = adapter._queue_id
+    zulip.expire_queues()
+    zulip.archive(ops)
+    with caplog.at_level(logging.WARNING):
+        await until(lambda: adapter._queue_id not in (None, lost))
+    await adapter.stop()
+    assert len(zulip.registrations) == 1
+    assert [(r.channel_id, r.deleted) for r in heard.removed] == [(str(ops), False)]
+    assert heard.app_joins == []
+    assert synced == [[str(kept)]]
+    assert "archived Zulip channel" not in caplog.text
 
 
 async def test_a_stored_queue_found_gone_at_start_lines_nothing_up(
