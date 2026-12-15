@@ -557,6 +557,63 @@ async def test_a_turn_is_drawn_as_its_status_not_the_agents_words(
     assert "Here is my long answer." not in content
 
 
+async def test_an_attention_post_mentions_whoever_it_is_for_and_a_redraw_does_not(
+    zulip: FakeZulip,
+) -> None:
+    ops = zulip.add_stream("ops")
+    adapter, _ = await _quiet(zulip)
+    failed = TurnActivity(
+        [],
+        _turn("error"),
+        notify_external_id=str(PERSON),
+        error_summary="The agent stopped with an error.",
+    )
+    try:
+        ref = await adapter.post_rich(str(ops), "deployer", failed)
+        await adapter.update_rich(
+            str(ops),
+            "deployer",
+            ref,
+            TurnActivity([], _turn("error"), error_summary="Fixed, carrying on."),
+            None,
+        )
+    finally:
+        await adapter.stop()
+    posted = zulip.posted()[-1]["content"]
+    assert posted.startswith(f"**deployer:** @**|{PERSON}** ⚠️")
+    assert "@**|" not in zulip.messages[int(ref)]["content"]
+
+
+async def test_a_card_mentions_whoever_it_asks_as_text_and_as_a_poll(
+    zulip: FakeZulip,
+) -> None:
+    ops = zulip.add_stream("ops")
+    adapter, _ = await _quiet(zulip)
+    reference = RequestReference(token="tok-1", handle="R7")
+    try:
+        await adapter.post_rich(
+            str(ops),
+            "deployer",
+            RequestCard(
+                open_request(),
+                reference,
+                notify_external_id=str(PERSON),
+                unavailable_reason="The agent's computer is offline.",
+            ),
+        )
+        await adapter.post_rich(
+            str(ops),
+            "deployer",
+            RequestCard(open_request(), reference, notify_external_id=str(PERSON)),
+        )
+    finally:
+        await adapter.stop()
+    text_card, detail, poll = (p["content"] for p in zulip.posted())
+    assert text_card.startswith(f"**deployer:** @**|{PERSON}**\n")
+    assert detail.startswith(f"**deployer:** @**|{PERSON}**\n")
+    assert poll.startswith("/poll")
+
+
 async def test_an_edit_to_what_a_message_already_says_is_skipped(
     zulip: FakeZulip,
 ) -> None:
@@ -824,6 +881,43 @@ async def test_a_person_or_group_mention_an_agent_wrote_notifies_nobody(
         await adapter.stop()
     content = zulip.posted()[-1]["content"]
     assert "@**Alice**" not in content and "@*ops-team*" not in content
+
+
+async def test_an_agent_naming_a_person_switch_knows_notifies_them(
+    zulip: FakeZulip,
+) -> None:
+    ops = zulip.add_stream("ops")
+    adapter, _ = await _quiet(zulip)
+    adapter.prime_mention_targets({"Test Person": str(PERSON), "Test": "12"})
+    try:
+        await adapter.send_message(
+            str(ops), "deployer", "@test person, the build is done", None
+        )
+    finally:
+        await adapter.stop()
+    assert zulip.posted()[-1]["content"] == (
+        f"**deployer:** @**|{PERSON}**, the build is done"
+    )
+
+
+def test_only_a_known_persons_own_name_outside_code_becomes_a_mention() -> None:
+    adapter = ZulipAdapter(config=ZulipConnectionConfig.model_validate(CONFIG))
+    adapter.prime_mention_targets(
+        {"Ann Lee": "5", "Alex Kim": "6", "alex kim": "7", "Bot": "bot-id"}
+    )
+    assert adapter._render_outbound("@Ann Lee and @Ann Leeds") == (
+        "@**|5** and @Ann Leeds"
+    )
+    assert adapter._render_outbound("@Alex Kim, @Stranger and @Bot") == (
+        "@Alex Kim, @Stranger and @Bot"
+    )
+    assert adapter._render_outbound("`@Ann Lee`\n> @Ann Lee\n```\n@Ann Lee\n```") == (
+        "`@Ann Lee`\n> @Ann Lee\n```\n@Ann Lee\n```"
+    )
+    assert adapter._render_outbound("me@Ann Lee") == "me@Ann Lee"
+    assert adapter._render_outbound("@**|5** @**|9** @**Ann Lee**") == (
+        "@**|5** @​**|9** @​**Ann Lee**"
+    )
 
 
 def test_the_apps_own_mention_in_a_notice_still_reads_as_one() -> None:
