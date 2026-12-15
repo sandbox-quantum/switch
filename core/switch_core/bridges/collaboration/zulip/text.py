@@ -4,6 +4,7 @@ quote-replies, topic names and the length of one message."""
 from __future__ import annotations
 
 import re
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 
 from switch_core.agent_display_name import ZERO_WIDTH_SPACE
@@ -64,8 +65,55 @@ def mentioned_names(content: str) -> list[str]:
 
 
 def translate_inbound(raw: str) -> str:
-    """Zulip's mentions as the `@name` Switch addresses agents by."""
-    return _MENTION.sub(lambda match: f"@{match.group(1)}", raw)
+    """Zulip's mentions as the `@name` Switch addresses agents by, and each
+    link to a file the message attaches (`upload_links`) as the file's name:
+    the file goes with the message, and the link opens only in Zulip."""
+    named = "\n".join(
+        _outside_inline_code(line, _named_uploads) if prose else line
+        for line, prose in _walk(raw)
+    )
+    return _MENTION.sub(lambda match: f"@{match.group(1)}", named)
+
+
+def _named_uploads(text: str) -> str:
+    return _UPLOAD_LINK.sub(
+        lambda match: match.group(1) or match.group(2).rsplit("/", 1)[-1], text
+    )
+
+
+def _outside_inline_code(line: str, change: Callable[[str], str]) -> str:
+    """`line` with `change` applied to all but its inline code."""
+    pieces: list[str] = []
+    at = 0
+    for code in _INLINE_CODE.finditer(line):
+        pieces.append(change(line[at : code.start()]))
+        pieces.append(code.group(0))
+        at = code.end()
+    pieces.append(change(line[at:]))
+    return "".join(pieces)
+
+
+def _walk(content: str) -> Iterator[tuple[str, bool]]:
+    """Each line of `content`, and whether it is the message's own prose:
+    not in a fenced block (quotes are fenced `quote` blocks in Zulip) and not
+    a `>` quoted line."""
+    fence: str | None = None
+    for line in content.split("\n"):
+        opened = _FENCE.match(line)
+        if fence is not None:
+            if (
+                opened
+                and opened.group(1)[0] == fence[0]
+                and len(opened.group(1)) >= len(fence)
+            ):
+                fence = None
+            yield line, False
+            continue
+        if opened:
+            fence = opened.group(1)
+            yield line, False
+            continue
+        yield line, not line.lstrip().startswith(">")
 
 
 def defuse_mentions(content: str, own_mention: str) -> str:
@@ -85,25 +133,9 @@ def defuse_mass_mentions(text: str) -> str:
 def outside_quotes_and_code(content: str) -> str:
     """What `content` says itself: without fenced blocks (quotes are fenced
     `quote` blocks in Zulip), `>` quoted lines or inline code."""
-    kept: list[str] = []
-    fence: str | None = None
-    for line in content.splitlines():
-        opened = _FENCE.match(line)
-        if fence is not None:
-            if (
-                opened
-                and opened.group(1)[0] == fence[0]
-                and len(opened.group(1)) >= len(fence)
-            ):
-                fence = None
-            continue
-        if opened:
-            fence = opened.group(1)
-            continue
-        if line.lstrip().startswith(">"):
-            continue
-        kept.append(_INLINE_CODE.sub("", line))
-    return "\n".join(kept)
+    return "\n".join(
+        _INLINE_CODE.sub("", line) for line, prose in _walk(content) if prose
+    )
 
 
 @dataclass(frozen=True)

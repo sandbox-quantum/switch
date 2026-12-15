@@ -758,6 +758,10 @@ async def test_a_linked_upload_is_relayed_and_a_quoted_one_is_not(
     await adapter.stop()
     attachments = heard.messages[0].attachments
     assert [(a.filename, a.data) for a in attachments] == [("log.txt", b"log body")]
+    assert heard.messages[0].content == (
+        "see log.txt\n```quote\n[old.txt](/user_uploads/2/ab/cd/old.txt)\n```\n"
+        "`[x](/user_uploads/2/ab/cd/old.txt)`"
+    )
 
 
 async def test_a_slow_download_is_reported_not_waited_on(zulip: FakeZulip) -> None:
