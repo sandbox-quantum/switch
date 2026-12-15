@@ -108,6 +108,25 @@ async def test_a_group_dm_gets_one_pointer_per_conversation_in_a_while(
     assert [m.content for m in heard.messages] == ["now just us"]
 
 
+async def test_one_person_opening_group_dms_gets_one_pointer_in_a_while(
+    zulip: FakeZulip,
+) -> None:
+    zulip.add_user(12, "Third Person")
+    zulip.add_user(13, "Fourth Person")
+    adapter, heard = await _listening(zulip)
+    zulip.dm(PERSON, "one", others=(OTHER,))
+    zulip.dm(PERSON, "two", others=(12,))
+    zulip.dm(PERSON, "three", others=(13,))
+    zulip.dm(OTHER, "four", others=(12,))
+    zulip.dm(PERSON, "now just us")
+    await until(lambda: len(heard.messages) == 1)
+    await adapter.stop()
+    pointed = [
+        json.loads(p["to"]) for p in _dms(zulip) if p["content"] == GROUP_DM_POINTER
+    ]
+    assert pointed == [[PERSON, OTHER], [OTHER, 12]]
+
+
 async def test_a_post_to_the_buddy_chat_is_a_direct_message(zulip: FakeZulip) -> None:
     adapter, heard = await _listening(zulip)
     try:

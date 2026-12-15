@@ -379,8 +379,9 @@ class ZulipAdapter(PlatformAdapter):
     #: The longest rate-limit wait a send sits out itself, rather than handing
     #: the message back to be sent later.
     send_throttle_wait_seconds: float = 5.0
-    #: Seconds between pointers to the same group DM, and between notes to one
-    #: person about the same channel the bot isn't in.
+    #: Seconds between pointers to the same group DM, and to any group DM one
+    #: person writes in, and between notes to one person about the same
+    #: channel the bot isn't in.
     pointer_seconds: float = 600.0
 
     def __init__(self, *, config: ZulipConnectionConfig) -> None:
@@ -1358,7 +1359,7 @@ class ZulipAdapter(PlatformAdapter):
         )
         others = ids - {sender_id, self._bot_user_id or -1}
         if others:
-            await self._point_group(sorted(ids - {self._bot_user_id or -1}))
+            await self._point_group(sender_id, sorted(ids - {self._bot_user_id or -1}))
             return
         if self._on_message is None:
             return
@@ -1413,7 +1414,12 @@ class ZulipAdapter(PlatformAdapter):
         self._pointed_at[key] = now
         return False
 
-    async def _point_group(self, user_ids: list[int]) -> None:
+    async def _point_group(self, sender_id: int, user_ids: list[int]) -> None:
+        """Point a group DM elsewhere, once in a while for each group and for
+        each sender whatever the group: every pointer is a post of the bot's,
+        which a person opening new groups must not be able to spend."""
+        if self._paced(f"group-sender:{sender_id}"):
+            return
         if self._paced("group:" + ",".join(map(str, user_ids))):
             return
         await self._post_message(
