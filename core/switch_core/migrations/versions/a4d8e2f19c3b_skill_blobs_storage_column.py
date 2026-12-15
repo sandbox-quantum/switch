@@ -1,9 +1,16 @@
 """Add nullable `data` and `storage` column to `skill_blobs`.
 
-Marked `expand_only`: drops `NOT NULL` on `skill_blobs.data`, adds a `storage`
-column defaulting to `'db'`, and adds a check constraint validated out of
-exclusive lock so older pods can continue reading and writing database-backed
-blobs unchanged.
+Marked `expand_only`: drops `NOT NULL` on `skill_blobs.data` and adds a
+`storage` column defaulting to `'db'`, so older pods can continue reading and
+writing database-backed blobs unchanged.
+
+**On locking.** Both column changes are catalog-only. The check constraint
+`ck_skill_blobs_storage_data` is added `NOT VALID`, skipping the table scan:
+every existing row holds `'db'` with non-null `data`, which satisfies it, and
+Postgres enforces it on every row written from then on. Revisions run in one
+transaction, so running `VALIDATE CONSTRAINT` here would scan under the
+`ACCESS EXCLUSIVE` lock already held by the column changes; validation is left
+to a later release.
 
 `downgrade()` refuses while any `'s3'` row exists so an operator cannot drop
 the column or restore `NOT NULL` until all blobs have been migrated back to
@@ -44,9 +51,6 @@ def upgrade() -> None:
         "CHECK ((storage = 'db' AND data IS NOT NULL) "
         "OR (storage = 's3' AND data IS NULL)) "
         "NOT VALID"
-    )
-    op.execute(
-        "ALTER TABLE skill_blobs VALIDATE CONSTRAINT ck_skill_blobs_storage_data"
     )
 
 

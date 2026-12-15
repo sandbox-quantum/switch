@@ -10,7 +10,7 @@ import tempfile
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, NoReturn
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import JSONResponse
@@ -76,6 +76,14 @@ _user_store = UserStore()
 
 def get_skill_store() -> SkillStore:
     return _skill_store
+
+
+async def _raise_blob_conflict(session: AsyncSession, exc: Exception) -> NoReturn:
+    await session.rollback()
+    raise HTTPException(
+        status_code=409,
+        detail="This skill is being updated by another request. Try again.",
+    ) from exc
 
 
 async def _notify_agent_skills_changed(
@@ -1247,11 +1255,7 @@ async def import_skill(
         await session.commit()
         await session.refresh(created.skill)
     except SkillBlobConflictError as exc:
-        await session.rollback()
-        raise HTTPException(
-            status_code=409,
-            detail="This skill is being updated by another request. Try again.",
-        ) from exc
+        await _raise_blob_conflict(session, exc)
     except IntegrityError as exc:
         await session.rollback()
         if is_duplicate_slug_error(exc):
@@ -1468,11 +1472,7 @@ async def reimport_skill(
             raise _skill_not_found() from exc
         raise
     except SkillBlobConflictError as exc:
-        await session.rollback()
-        raise HTTPException(
-            status_code=409,
-            detail="This skill is being updated by another request. Try again.",
-        ) from exc
+        await _raise_blob_conflict(session, exc)
     except IntegrityError as exc:
         await session.rollback()
         raise HTTPException(
@@ -1572,11 +1572,7 @@ async def create_skill(
         await session.commit()
         await session.refresh(created.skill)
     except SkillBlobConflictError as exc:
-        await session.rollback()
-        raise HTTPException(
-            status_code=409,
-            detail="This skill is being updated by another request. Try again.",
-        ) from exc
+        await _raise_blob_conflict(session, exc)
     except IntegrityError as exc:
         await session.rollback()
         if is_duplicate_slug_error(exc):
@@ -1749,11 +1745,7 @@ async def duplicate_skill(
     except HTTPException:
         raise
     except SkillBlobConflictError as exc:
-        await session.rollback()
-        raise HTTPException(
-            status_code=409,
-            detail="This skill is being updated by another request. Try again.",
-        ) from exc
+        await _raise_blob_conflict(session, exc)
     except DBAPIError as exc:
         await session.rollback()
         if _is_concurrent_write_error(exc):
@@ -2026,11 +2018,7 @@ async def update_skill(
             raise _skill_not_found() from exc
         raise
     except SkillBlobConflictError as exc:
-        await session.rollback()
-        raise HTTPException(
-            status_code=409,
-            detail="This skill is being updated by another request. Try again.",
-        ) from exc
+        await _raise_blob_conflict(session, exc)
     except IntegrityError as exc:
         await session.rollback()
         if is_duplicate_slug_error(exc):
