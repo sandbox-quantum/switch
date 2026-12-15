@@ -366,4 +366,12 @@ describe("ImportSkillDialog", () => {
     pickFile(new File([SKILL_MD], "notes.md", { type: "text/markdown" }));
     expect(importSkillMock).not.toHaveBeenCalled();
   });
+
+  it("asks for a letter or number when the .md's name has none", async () => {
+    render(<ImportSkillDialog open onClose={vi.fn()} />);
+    pickFile(new File(["---\nname: 技能\ndescription: d\n---\n"], "skill.md", { type: "text/markdown" }));
+
+    expect(await screen.findByText("This skill's name needs at least one letter or number.")).toBeTruthy();
+    expect(importSkillMock).not.toHaveBeenCalled();
+  });
 });

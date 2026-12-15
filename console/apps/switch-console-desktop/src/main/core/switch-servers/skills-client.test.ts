@@ -166,6 +166,25 @@ describe('importSkill from a lone .md file', () => {
     expect(sent?.getAll('paths')).toEqual(['SKILL.md']);
     expect(await (sent!.get('files') as File).text()).toBe(text);
 
+    await expect(
+      importSkill(server, {
+        source: { kind: 'mdText', fileName: 'notes.md', text: '# Just notes\n' },
+        preview: true,
+      })
+    ).rejects.toMatchObject({ message: expect.stringMatching(/doesn't have a skill header/) });
+    await expect(
+      importSkill(server, {
+        source: {
+          kind: 'mdText',
+          fileName: 'notes.md',
+          text: '---\nname: 技能\ndescription: d\n---\n',
+        },
+        preview: true,
+      })
+    ).rejects.toMatchObject({
+      message: expect.stringMatching(/needs at least one letter or number/),
+    });
+
     const big =
       '---\nname: big\ndescription: Big\n---\n' + 'x'.repeat(DEFAULT_SKILL_LIMITS.maxSkillBytes);
     await expect(

@@ -6,9 +6,9 @@ import {
   skillFileTooBigMessage,
 } from '@switch-console/chat-ui/model/skill-files';
 import {
-  hasSkillHeader,
   isFallbackSkillName,
   SKILL_HEADER_MISSING_MESSAGE,
+  skillHeaderProblem,
 } from '@switch-console/chat-ui/model/skill-frontmatter';
 import type {
   LibrarySkillChanges,
@@ -362,8 +362,9 @@ async function buildImportFormData(
       throw err;
     });
     const mdText = raw.toString('utf8');
-    if (!hasSkillHeader(mdText)) {
-      throw new SkillFileRefusedError(SKILL_HEADER_MISSING_MESSAGE);
+    const headerProblem = skillHeaderProblem(mdText);
+    if (headerProblem) {
+      throw new SkillFileRefusedError(headerProblem);
     }
     // No folder_name: a SKILL.md with no name of its own must not be named
     // after the file. The server falls back to "imported-skill" instead.
@@ -379,8 +380,9 @@ async function buildImportFormData(
     if (Buffer.byteLength(mdText, 'utf8') > limits.maxSkillBytes) {
       throw new SkillFileRefusedError(skillFileTooBigMessage(limits.maxSkillBytes));
     }
-    if (!hasSkillHeader(mdText)) {
-      throw new SkillFileRefusedError(SKILL_HEADER_MISSING_MESSAGE);
+    const headerProblem = skillHeaderProblem(mdText);
+    if (headerProblem) {
+      throw new SkillFileRefusedError(headerProblem);
     }
     form.append('paths', 'SKILL.md');
     form.append('files', new Blob([mdText], { type: 'text/plain' }), 'SKILL.md');

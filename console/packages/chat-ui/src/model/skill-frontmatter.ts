@@ -204,30 +204,99 @@ const YAML_NON_STRING_PLAIN = [
   /^(?:<<|=)$/,
 ];
 
-const HEADER_KEY_LINE_RE = /^(?:"([^"\\]*)"|'([^']*)'|([^\s:#"'][^:#]*?))[ \t]*:(?:[ \t]+(.*)|)$/;
+const isBlank = (ch: string | undefined) => ch === ' ' || ch === '\t';
 
-/** The text a header value holds as far as YAML is concerned, or null when it
- * isn't text (a number, a boolean, a date, a list, null, an alias…) or can't
- * be read. `rest` is what follows the colon; `more` the indented lines below. */
+/** Split a top-level header line into its key and what follows the colon,
+ * or null when it isn't a `key: value` line. No regex: header lines come from
+ * files people drop, and a backtracking pattern can take seconds on one. */
+function splitHeaderKeyLine(line: string): { key: string; rest: string } | null {
+  let keyEnd: number;
+  let key: string;
+  const q = line[0];
+  if (q === '"' || q === "'") {
+    const close = line.indexOf(q, 1);
+    if (close < 0) return null;
+    key = line.slice(1, close);
+    keyEnd = close + 1;
+    while (isBlank(line[keyEnd])) keyEnd++;
+    if (line[keyEnd] !== ':') return null;
+  } else {
+    // The first colon followed by a blank or the end of the line.
+    keyEnd = -1;
+    for (let i = line.indexOf(':'); i >= 0; i = line.indexOf(':', i + 1)) {
+      if (i + 1 === line.length || isBlank(line[i + 1])) {
+        keyEnd = i;
+        break;
+      }
+    }
+    if (keyEnd <= 0) return null;
+    key = line.slice(0, keyEnd).trimEnd();
+    if (!key || key.startsWith('#')) return null;
+  }
+  return { key, rest: line.slice(keyEnd + 1) };
+}
+
+/** `value` without a trailing ` # comment` (a `#` at the start or after a
+ * blank starts one). */
+function stripYamlComment(value: string): string {
+  for (let i = value.indexOf('#'); i >= 0; i = value.indexOf('#', i + 1)) {
+    if (i === 0 || isBlank(value[i - 1])) return value.slice(0, i);
+  }
+  return value;
+}
+
+/** Where a quoted scalar opened at `from` (on `line[from - 1]`) closes, or -1
+ * when it runs past the end of the line. */
+function quoteCloseIndex(line: string, quote: string, from: number): number {
+  for (let i = from; i < line.length; i++) {
+    if (quote === '"' && line[i] === '\\') {
+      i++;
+    } else if (line[i] === quote) {
+      if (quote === "'" && line[i + 1] === "'") i++;
+      else return i;
+    }
+  }
+  return -1;
+}
+
+// Tags that make a value something other than text.
+const NON_TEXT_TAG_RE =
+  /^!!(?:null|bool|int|float|timestamp|binary|seq|map|omap|pairs|set)(?:[ \t]|$)/;
+
+/** The text a header value holds as far as YAML is concerned, or null when
+ * it is clearly missing or clearly not text (a number, a boolean, a date, a
+ * list, null, an alias…). What this doesn't model (a tag, a quoted value
+ * wrapped over lines) counts as present: the server decides, and the
+ * fallback-name and no-description checks on its preview catch the rest.
+ * `rest` is what follows the colon; `more` the indented lines below it. */
 function headerTextValue(rest: string, more: string[]): string | null {
   const v = rest.trim();
-  if (v.startsWith('"')) {
-    const m = /^"((?:[^"\\]|\\.)*)"[ \t]*(?:#.*)?$/.exec(v);
-    return m ? unquoteYamlScalar(`"${m[1]}"`) : null;
+  const moreText = more
+    .map((l) => l.trim())
+    .filter(Boolean)
+    .join(' ');
+  const q = v[0];
+  if (q === '"' || q === "'") {
+    const m =
+      q === '"'
+        ? /^"((?:[^"\\]|\\.)*)"[ \t]*(?:#.*)?$/.exec(v)
+        : /^'((?:[^']|'')*)'[ \t]*(?:#.*)?$/.exec(v);
+    if (m) {
+      return q === '"' ? unquoteYamlScalar(`"${m[1]}"`) : m[1]!.replace(/''/g, "'");
+    }
+    // A quoted value wrapped over lines: present unless it holds nothing.
+    const inner = `${v.slice(1)} ${moreText}`.replace(/["'\s]/g, '');
+    return inner ? `${v.slice(1)} ${moreText}`.trim() : null;
   }
-  if (v.startsWith("'")) {
-    const m = /^'((?:[^']|'')*)'[ \t]*(?:#.*)?$/.exec(v);
-    return m ? m[1]!.replace(/''/g, "'") : null;
-  }
-  if (/^[|>][-+0-9]*[ \t]*(?:#.*)?$/.test(v)) {
+  if (q === '|' || q === '>') {
     return more.map((l) => l.trim()).join('\n');
   }
-  const plain = [v.replace(/(?:^|[ \t]+)#.*$/, ''), ...more.map((l) => l.trim())]
-    .filter(Boolean)
-    .join(' ')
-    .trim();
+  if (q === '!') {
+    return NON_TEXT_TAG_RE.test(v) ? null : `${v} ${moreText}`.trim();
+  }
+  const plain = [stripYamlComment(v).trim(), moreText].filter(Boolean).join(' ').trim();
   if (!plain) return null;
-  if (/^[[{&*!|>@`%#]/.test(plain) || /^[-?](?:[ \t]|$)/.test(plain)) return null;
+  if (/^[[{&*|>@`%#]/.test(plain) || /^[-?](?:[ \t]|$)/.test(plain)) return null;
   if (/:(?:[ \t]|$)/.test(plain)) return null;
   if (YAML_NON_STRING_PLAIN.some((re) => re.test(plain))) return null;
   return plain;
@@ -241,15 +310,27 @@ export function readSkillHeaderText(
 ): { name: string | null; description: string | null } | null {
   const match = FRONTMATTER_RE.exec(content.replace(/^\uFEFF/, ''));
   if (!match) return null;
-  const lines = (match[2] ?? '').split(/\r?\n/);
+  // YAML also breaks lines at NEL, LS and PS.
+  const lines = (match[2] ?? '').split(/\r\n|[\n\r\u0085\u2028\u2029]/);
   const values = new Map<string, string | null>();
   const seen = new Set<string>();
+  // The quote a value opened and didn't close on its line: lines up to the
+  // closing quote belong to that value, even when they look like keys.
+  let openQuote: string | null = null;
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]!;
+    if (openQuote) {
+      if (quoteCloseIndex(line, openQuote, 0) >= 0) openQuote = null;
+      continue;
+    }
     if (!line.trim() || /^[ \t]/.test(line) || line.trimStart().startsWith('#')) continue;
-    const m = HEADER_KEY_LINE_RE.exec(line);
-    if (!m) continue;
-    const key = (m[1] ?? m[2] ?? m[3] ?? '').trim();
+    const kv = splitHeaderKeyLine(line);
+    if (!kv) continue;
+    const key = kv.key.trim();
+    const value = kv.rest.trim();
+    if ((value[0] === '"' || value[0] === "'") && quoteCloseIndex(value, value[0], 1) < 0) {
+      openQuote = value[0];
+    }
     // The server refuses a header with a key twice, so it has no name at all.
     if (seen.has(key)) return null;
     seen.add(key);
@@ -258,7 +339,7 @@ export function readSkillHeaderText(
     for (let j = i + 1; j < lines.length && (/^[ \t]/.test(lines[j]!) || !lines[j]!.trim()); j++) {
       more.push(lines[j]!);
     }
-    values.set(key, headerTextValue(m[4] ?? '', more));
+    values.set(key, headerTextValue(kv.rest, more));
   }
   const text = (key: string) => values.get(key)?.trim() || null;
   return { name: text('name'), description: text('description') };
@@ -271,6 +352,20 @@ export function readSkillHeaderText(
 export function hasSkillHeader(content: string): boolean {
   const header = readSkillHeaderText(content);
   return Boolean(header?.name && header.description);
+}
+
+export const SKILL_NAME_NEEDS_ALNUM_MESSAGE =
+  "This skill's name needs at least one letter or number.";
+
+/** Why a lone `.md` can't be imported as a skill, as the sentence to show,
+ * or null when its header looks fine. A name with no ASCII letter or digit
+ * (`技能`, an emoji, `!!!`) leaves the server nothing to make a short name
+ * from, so it is refused with its own message. */
+export function skillHeaderProblem(content: string): string | null {
+  const header = readSkillHeaderText(content);
+  if (!header?.name || !header.description) return SKILL_HEADER_MISSING_MESSAGE;
+  if (!/[A-Za-z0-9]/.test(header.name)) return SKILL_NAME_NEEDS_ALNUM_MESSAGE;
+  return null;
 }
 
 /** The name the server gives an upload whose SKILL.md has no name and that

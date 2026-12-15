@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { hasSkillHeader, isFallbackSkillName, setFrontmatterKeyInPlace } from './skill-frontmatter';
+import {
+  hasSkillHeader,
+  isFallbackSkillName,
+  SKILL_NAME_NEEDS_ALNUM_MESSAGE,
+  setFrontmatterKeyInPlace,
+  skillHeaderProblem,
+} from './skill-frontmatter';
 
 describe('setFrontmatterKeyInPlace', () => {
   it('adds a header above a body that starts with blank lines, without keeping them', () => {
@@ -65,5 +71,47 @@ describe('isFallbackSkillName', () => {
     expect(
       isFallbackSkillName('imported-skill', '---\nname: Imported Skill\ndescription: d\n---\n')
     ).toBe(false);
+  });
+});
+
+describe('hasSkillHeader with what it does not model', () => {
+  it('accepts a quoted description wrapped over two lines, as safe_dump writes it', () => {
+    const header =
+      "---\nname: release-checklist\ndescription: 'Use when: the user asks for a release checklist, a deploy plan or anything\n  else that needs many words to say'\n---\n";
+    expect(hasSkillHeader(header)).toBe(true);
+  });
+
+  it('leaves tags to the server, except the ones that clearly are not text', () => {
+    expect(hasSkillHeader('---\nname: !!str 2048\ndescription: Takes notes\n---\n')).toBe(true);
+    expect(hasSkillHeader('---\nname: !!int 2048\ndescription: Takes notes\n---\n')).toBe(false);
+  });
+
+  it('does not read key-like lines inside a wrapped quoted value as keys', () => {
+    const header = '---\nmeta: "a\nname: 2048\nb"\nname: real\ndescription: Takes notes\n---\n';
+    expect(hasSkillHeader(header)).toBe(true);
+  });
+});
+
+describe('skillHeaderProblem', () => {
+  it.each(['技能', '🚀', '"!!!"'])('asks for a letter or number in name: %s', (name) => {
+    expect(skillHeaderProblem(`---\nname: ${name}\ndescription: Takes notes\n---\n`)).toBe(
+      SKILL_NAME_NEEDS_ALNUM_MESSAGE
+    );
+  });
+});
+
+describe('reading a header from a dropped file', () => {
+  // Long runs of blanks once made the header reader take seconds.
+  it.each([
+    [
+      'a key line of spaces',
+      '---\nname: foo\ndescription: bar\na' + ' '.repeat(65_000) + '\n---\n',
+    ],
+    ['a key line of tabs', '---\nname: foo\ndescription: bar\na' + '\t'.repeat(65_000) + '\n---\n'],
+    ['a value with spaces', '---\nname: foo\ndescription: a' + ' '.repeat(65_000) + 'x\n---\n'],
+  ])('reads %s of 64 KB quickly', (_label, content) => {
+    const started = performance.now();
+    hasSkillHeader(content);
+    expect(performance.now() - started).toBeLessThan(200);
   });
 });

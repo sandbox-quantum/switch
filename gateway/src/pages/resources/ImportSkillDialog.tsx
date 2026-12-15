@@ -38,9 +38,9 @@ import {
 } from "../../data/api";
 import {
   SKILL_HEADER_MISSING_MESSAGE,
-  hasSkillHeader,
   isFallbackSkillName,
   isSkillHeaderRejection,
+  skillHeaderProblem,
 } from "@switch-console/chat-ui/model/skill-frontmatter";
 import { MONO_SX } from "../../theme/format";
 import {
@@ -429,8 +429,9 @@ export default function ImportSkillDialog({
     const isMd = picked.kind === "md";
     try {
       const mdText = isMd ? await picked.file.text() : "";
-      if (isMd && !hasSkillHeader(mdText)) {
-        if (!stale()) refuse(SKILL_HEADER_MISSING_MESSAGE, what);
+      const headerProblem = isMd ? skillHeaderProblem(mdText) : null;
+      if (headerProblem) {
+        if (!stale()) refuse(headerProblem, what);
         return;
       }
       if (isReimport && target) {
