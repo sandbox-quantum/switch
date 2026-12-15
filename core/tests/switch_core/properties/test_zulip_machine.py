@@ -81,10 +81,14 @@ def test_a_hand_over_between_two_saves_of_the_position_loses_nothing(
 def test_a_hand_over_before_a_failed_relay_is_read_again_loses_nothing(
     postgres_schema: str,
 ) -> None:
+    COVERAGE.clear()
     machine = machine_on(postgres_schema)()
     try:
         machine.person_posts(general_chat=False, new_topic=True)
         machine.hand_over_before_a_rewalk()
+        assert COVERAGE["handed over before a failed relay was read again"] == 1, (
+            "the holder read the message again before it was shut down"
+        )
         machine.settle()
     finally:
         machine.teardown()

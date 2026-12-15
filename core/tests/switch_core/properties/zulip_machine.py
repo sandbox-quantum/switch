@@ -294,6 +294,9 @@ class ZulipHeardOnce(RuleBasedStateMachine):
         # refusals never exhaust a relay's tries. This is the machine's own
         # state: the fake's queue of failures empties on the adapter's clock.
         self.failure_planted = False
+        # A poison message posted since the last settle: its failures may
+        # have set the holder to read unread messages again any moment.
+        self.poison_unsettled = False
         try:
             self.run(self._set_up())
         except BaseException:
@@ -524,6 +527,7 @@ class ZulipHeardOnce(RuleBasedStateMachine):
         """Someone writes a message the bridge fails on, whatever it does."""
         message = self.zulip.post(PERSON, self.stream, POISON_TOPIC, self._text())
         self.world.poison.append(message)
+        self.poison_unsettled = True
         COVERAGE["a poison message"] += 1
 
     @rule()
@@ -571,17 +575,23 @@ class ZulipHeardOnce(RuleBasedStateMachine):
         COVERAGE["handed the bridge over"] += 1
 
     @precondition(
-        lambda self: self.handovers < MAX_HANDOVERS and not self.failure_planted
+        lambda self: (
+            self.handovers < MAX_HANDOVERS
+            and not self.failure_planted
+            and not self.poison_unsettled
+        )
     )
     @rule()
     def hand_over_before_a_rewalk(self) -> None:
         """Someone writes in a new topic, and the holder fails to relay it for
         a reason Zulip won't repeat. It saves its position past the message,
         leaving it unread to read again later, and is shut down before it
-        does: the next holder relays it."""
+        does: the next holder relays it. Counted only where the message was
+        still unread as the holder shut down."""
         self.world.topics += 1
         topic = f"topic {self.world.topics}"
         text = self._text()
+        unread_at_shutdown = False
 
         async def saved_past(events: dict[str, int]) -> bool:
             stored = await self._stored_position()
@@ -599,6 +609,7 @@ class ZulipHeardOnce(RuleBasedStateMachine):
                 await asyncio.sleep(0.01)
 
         async def go() -> None:
+            nonlocal unread_at_shutdown
             relay_retry_seconds = ZulipAdapter.relay_retry_seconds
             ZulipAdapter.relay_retry_seconds = REWALK_HELD_OFF_SECONDS
             try:
@@ -609,7 +620,7 @@ class ZulipHeardOnce(RuleBasedStateMachine):
                     when=_looks_up(topic),
                 )
                 refusal = self.zulip.failures[-1]
-                self.zulip.post(PERSON, self.stream, topic, text)
+                message = self.zulip.post(PERSON, self.stream, topic, text)
                 self.world.said.append(text)
                 events = {
                     queue_id: queue.next_id - 1
@@ -629,13 +640,15 @@ class ZulipHeardOnce(RuleBasedStateMachine):
                 )
             finally:
                 ZulipAdapter.relay_retry_seconds = relay_retry_seconds
+            unread_at_shutdown = message in self.zulip.unread
             await self._stop_holders()
             await self._start_another()
 
         self.run(go())
         self.handovers += 1
         self.failure_planted = True
-        COVERAGE["handed over before a failed relay was read again"] += 1
+        if unread_at_shutdown:
+            COVERAGE["handed over before a failed relay was read again"] += 1
 
     @precondition(lambda self: self.handovers < MAX_HANDOVERS)
     @rule()
@@ -712,6 +725,7 @@ class ZulipHeardOnce(RuleBasedStateMachine):
         self.run(self._check())
         self.zulip.failures.clear()
         self.failure_planted = False
+        self.poison_unsettled = False
 
     async def _check(self) -> None:
         bodies: Counter[str] = Counter()
