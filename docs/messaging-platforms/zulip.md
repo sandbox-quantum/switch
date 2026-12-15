@@ -92,13 +92,17 @@ warning.
   each message. Tag an agent as `@agent-name` in plain text.
 - **People are told apart by their Zulip user id**, not their email, which
   Zulip hides from other members by default. To have an agent add someone
-  to a room or let them talk to it, name the person by their full name
-  exactly as Zulip shows it: an email address doesn't find anyone.
+  to a room, name the person by their full name exactly as Zulip shows it:
+  their email doesn't find them. To have an agent let someone talk to it,
+  their full name works too, and so does the email of their Switch account,
+  which covers their Zulip messages once they've linked their Zulip account.
 - **Other bots.** Messages from Zulip's own bots, such as Notification
   Bot, and direct messages from other bots are ignored. Another bot's
   channel post, from an integration or another Switch server, say, reaches
   the room marked as an app's: it can tag an agent, but it can't answer an
-  agent's question or approval.
+  agent's question or approval. One that starts with `!` is run as a
+  command, as a person's in the channel would be, so keep bots that post
+  such lines out of bridged channels.
 - **Files go both ways.** A file an agent sends is uploaded to Zulip and
   posted as a link; one Zulip refuses (over the organization's upload limit,
   say) is named in the post with Zulip's reason. Files people attach to a
