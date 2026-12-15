@@ -628,7 +628,7 @@ it('projects and reports target_room_id on cross-room Switch posting tools, and 
         1000 + seqStart * 1000
       )
       .flatMap((body, i) =>
-        lines.reports(event(seqStart + i, body as ServerEvent['body']), originOf, noUsage, noKind)
+        lines.reports(event(seqStart + i, body as ServerEvent['body']), originOf, nothing)
       );
 
   const started = rows(

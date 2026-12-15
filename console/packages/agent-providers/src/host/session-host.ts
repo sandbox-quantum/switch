@@ -2359,7 +2359,7 @@ export function compactedSize(before: ContextFill | null, after: ContextFill | n
 /** A token count as a reader skims it: 950, 12k, 1.2M. */
 export function tokenCount(tokens: number): string {
   if (tokens < 1000) return String(tokens);
-  if (tokens < 1_000_000) return `${Math.round(tokens / 1000)}k`;
+  if (tokens < 999_500) return `${Math.round(tokens / 1000)}k`;
   return `${(tokens / 1_000_000).toFixed(1).replace(/\.0$/, '')}M`;
 }
 
