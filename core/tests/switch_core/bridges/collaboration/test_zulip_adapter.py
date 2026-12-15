@@ -499,6 +499,64 @@ async def test_a_long_post_is_split_at_a_line_and_answers_with_its_first_part(
     assert ref is not None and zulip.messages[int(ref)]["content"] == contents[0]
 
 
+async def test_a_code_block_split_across_parts_is_closed_and_reopened(
+    zulip: FakeZulip,
+) -> None:
+    ops = zulip.add_stream("ops")
+    adapter, _ = await _quiet(zulip)
+    adapter._message_limit = 80
+    code = "\n".join(f"line_{n} = {n}" for n in range(12))
+    try:
+        await adapter.send_message(str(ops), "deployer", f"```python\n{code}\n```")
+    finally:
+        await adapter.stop()
+    contents = [p["content"] for p in zulip.posted()]
+    assert len(contents) > 1
+    for part in contents:
+        assert len(part) <= 80
+        assert part.count("```") == 2
+    assert all(part.split("\n")[0] == "```python" for part in contents[1:])
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        "## Status\nall green",
+        "| a | b |\n|---|---|\n| 1 | 2 |",
+        "- one\n- two",
+        "1. one\n2. two",
+        "> quoted",
+        "```\ncode\n```",
+        "    indented code",
+    ],
+)
+async def test_a_post_that_opens_with_a_block_puts_the_name_on_a_line_of_its_own(
+    zulip: FakeZulip, content: str
+) -> None:
+    ops = zulip.add_stream("ops")
+    adapter, _ = await _quiet(zulip)
+    try:
+        await adapter.send_message(str(ops), "deployer", content)
+    finally:
+        await adapter.stop()
+    assert zulip.posted()[-1]["content"] == f"**deployer:**\n\n{content}"
+
+
+@pytest.mark.parametrize(
+    "content", ["on it", "#123 is fixed", "-1 is the answer", "2026 was a year"]
+)
+async def test_a_post_that_opens_with_prose_keeps_the_name_on_its_line(
+    zulip: FakeZulip, content: str
+) -> None:
+    ops = zulip.add_stream("ops")
+    adapter, _ = await _quiet(zulip)
+    try:
+        await adapter.send_message(str(ops), "deployer", content)
+    finally:
+        await adapter.stop()
+    assert zulip.posted()[-1]["content"] == f"**deployer:** {content}"
+
+
 async def test_a_refusal_part_way_through_a_long_post_says_so_and_raises(
     zulip: FakeZulip,
 ) -> None:

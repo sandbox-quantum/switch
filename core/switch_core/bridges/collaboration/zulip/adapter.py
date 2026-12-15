@@ -59,6 +59,7 @@ from switch_core.bridges.collaboration.adapter import (
     RichContentFailed,
     RichContentThrottled,
 )
+from switch_core.bridges.collaboration.chunking import split_markdown
 from switch_core.bridges.collaboration.models import (
     Attachment,
     AttachmentFailure,
@@ -2106,7 +2107,7 @@ class ZulipAdapter(PlatformAdapter):
         `PlatformThrottled`, and a refusal Zulip would repeat `PlatformRefused`
         with its words."""
         body = await self._labelled(sender_name, content, room_wide_mention)
-        parts = ztext.split(body, self._message_limit)
+        parts = split_markdown(body, self._message_limit)
         topic = await self._topic_for(channel_id, thread_root_id, content)
         first: str | None = None
         for index, part in enumerate(parts):
@@ -2423,7 +2424,8 @@ class ZulipAdapter(PlatformAdapter):
         body = self._render_outbound(content)
         if not room_wide_mention:
             body = self.defuse_mass_mentions(body)
-        return f"**{agent.body_label}:** {body}"
+        separator = "\n\n" if ztext.starts_block(body) else " "
+        return f"**{agent.body_label}:**{separator}{body}"
 
     async def _edit(self, message_ref: str, content: str) -> None:
         """Rewrite a message, cut visibly where it outgrows one message."""
@@ -2544,8 +2546,8 @@ class ZulipAdapter(PlatformAdapter):
 
     def direct_prompt_unavailable(self) -> str | None:
         return (
-            "Switch can't ask on Zulip with a number to tap, so send the code to "
-            "the Switch bot in a direct message instead."
+            "Zulip messages have no buttons to tap, so send the code to the bot "
+            "in a direct message instead."
         )
 
     async def notify_privately(
@@ -2572,7 +2574,7 @@ class ZulipAdapter(PlatformAdapter):
             body = f"About your message in {where}:\n\n{body}"
         if not user_id.isdigit():
             raise PrivateNoticeRefused(f"{user_id} is not a Zulip user id")
-        for part in ztext.split(body, self._message_limit):
+        for part in split_markdown(body, self._message_limit):
             try:
                 await self._post_message(
                     {

@@ -28,6 +28,12 @@ UPLOAD_PATH = re.compile(
 )
 # A line opening or closing a fenced block: ``` or ~~~, with anything after.
 _FENCE = re.compile(r"^\s{0,3}(`{3,}|~{3,})")
+# The start of a line that opens a block: anything after text on the same
+# line reads as part of that text.
+_BLOCK_START = re.compile(
+    r"(?: {0,3}(?:#{1,6}(?:[ \t]|$)|[-*+][ \t]|\d{1,9}[.)][ \t]|>|\||`{3}|~{3}))"
+    r"| {4}|\t"
+)
 _INLINE_CODE = re.compile(r"(`+)(?:(?!\1).)+?\1")
 # `@**name**` and `@_**name**` (silent), each optionally `|user_id`.
 _MENTION = re.compile(r"@_?\*\*([^*|]+)(?:\|\d+)?\*\*")
@@ -140,16 +146,10 @@ def cut(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[: max(1, limit - 1)].rstrip() + "…"
 
 
-def split(text: str, limit: int) -> list[str]:
-    """`text` in parts of at most `limit` characters, cut at a line where one fits."""
-    parts: list[str] = []
-    while len(text) > limit:
-        at = text.rfind("\n", 0, limit)
-        at = at if at > 0 else limit
-        parts.append(text[:at])
-        text = text[at:].lstrip("\n")
-    parts.append(text)
-    return parts
+def starts_block(text: str) -> bool:
+    """Whether `text` opens with a Markdown block (a heading, list, quote,
+    table, fence or indented code) that only renders at the start of a line."""
+    return _BLOCK_START.match(text) is not None
 
 
 def fit_edit(content: str, limit: int) -> str:
