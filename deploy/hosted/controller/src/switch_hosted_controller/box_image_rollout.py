@@ -81,6 +81,9 @@ class Rollout:
     # The boxes the last pass would have moved had they been asleep (not saved): Core only puts those to sleep for
     # the update, so a box waiting its turn isn't stopped and woken again on its old image.
     movable: frozenset[str] = frozenset()
+    # Whether the last pass found the canaries proven on this target (or none configured), and the rollout neither
+    # paused nor stopped (not saved): only then does the operator move a box at its owner's press (`update`).
+    canaries_passed: bool = False
 
 
 def _images(sts: dict) -> list[Any]:
@@ -132,6 +135,7 @@ def rollout_pass(
     if state.image != settings.image:
         state = Rollout(image=settings.image)
     state.movable = frozenset()
+    state.canaries_passed = False
     if settings.paused:
         logger.info("Box image rollout paused.")
         return state
@@ -177,6 +181,7 @@ def rollout_pass(
                 moved.namespace,
             )
             return state
+    state.canaries_passed = not _canary_unproven(state, settings, current)
     waiting = [m for m in state.moved.values() if not m.ready]
     state.blocked = None
     at: str | None = None
@@ -220,6 +225,26 @@ def rollout_pass(
     state.movable = frozenset(movable)
     state.stage = at or ("done" if current else "idle")
     return state
+
+
+def note_moved(state: Rollout, namespace: str, settings: RolloutSettings, now: float) -> None:
+    """A box moved to the target at its owner's press (`update`): counted as moved in the current batch, and watched
+    like any other, so a box that doesn't come ready after its wake stops the rollout."""
+    stage = "critical" if settings.urgency == "critical" else "rest"
+    state.moved[namespace] = Moved(namespace, stage, now)
+
+
+def note_moved_back(state: Rollout, namespace: str) -> None:
+    """A box Core moved back to its previous image because it didn't start on the target: the rollout stops, as for
+    a box that didn't come ready, until the target changes."""
+    state.moved.pop(namespace, None)
+    state.canaries_passed = False
+    if state.stopped is None:
+        state.stopped = namespace
+        logger.error(
+            "Box operator ALERT: a box didn't start on its new image and was moved back; rollout stopped: namespace=%s",
+            namespace,
+        )
 
 
 def _critical_pass(

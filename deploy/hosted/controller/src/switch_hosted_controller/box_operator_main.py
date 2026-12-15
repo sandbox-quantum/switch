@@ -36,6 +36,7 @@ from .box_operator import (
     POOL_MAP_SECRET,
     ROLLOUT_CONFIGMAP,
     ROLLOUT_KEY,
+    UPDATE_FAILURES,
     BoxMapConflict,
     BoxOperator,
     Refused,
@@ -420,7 +421,7 @@ class OperatorCoreApi:
         if not ACTION_ID_RE.fullmatch(action_id) or not CLAIM_TOKEN_RE.fullmatch(claim_token):
             raise ValueError("an action id or claim token out of form")
         if result not in ("done", "failed") or (
-            failed_at is not None and failed_at not in FAILURES + BIND_FAILURES
+            failed_at is not None and failed_at not in FAILURES + BIND_FAILURES + UPDATE_FAILURES
         ):
             raise ValueError("a result or failure code out of form")
         self._call(
