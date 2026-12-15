@@ -593,12 +593,28 @@
       "sha256": "e8a929abc379d25c0284cbaea5d614de0446be328c554513f61f05315e4d1d23"
     },
     {
+      "path": "admission/bad/p5s-a-box-map-shard-given-an-annotation.json",
+      "sha256": "bdb174c2ebad9778296ef6cd25314f3cd6f9dcdf395a3a168f8437e9bd03b741"
+    },
+    {
       "path": "admission/bad/p5s-a-box-map-shard-made-with-an-entry-out-of-form.json",
       "sha256": "20391ea3c6d451dea8cac6805d298d022f865e64c533731bbfb680bfc6772139"
     },
     {
+      "path": "admission/bad/p5s-a-box-owners-shard-given-an-annotation.json",
+      "sha256": "9b2b12d1d32601d86d470fd9230be397a377496a634cefed4a213bb704adf172"
+    },
+    {
       "path": "admission/bad/p5s-a-box-owners-shard-made-with-an-entry-out-of-form.json",
       "sha256": "92637a487b9400b7b95a32d19feed0b7cd6c0acde3bcabd59e271d8337cf89ba"
+    },
+    {
+      "path": "admission/bad/p5s-a-box-removals-shard-given-an-annotation.json",
+      "sha256": "504e8f7ebe13e15b0f4610d2fd874160194f94d31ae51980750928af2eff091f"
+    },
+    {
+      "path": "admission/bad/p5s-a-pool-map-shard-given-an-annotation.json",
+      "sha256": "d82c6dbb8a51f61d4ed8972dd34b5635cd5f6593967db982c60b13ec3a42ed2e"
     },
     {
       "path": "admission/bad/p5s-a-pool-map-shard-made-with-an-entry-out-of-form.json",

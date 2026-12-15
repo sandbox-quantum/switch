@@ -2123,6 +2123,11 @@ BAD: list[Bad] = [
     Bad("p5s-a-shard-given-an-owner", SH_POOL_PUT, _meta("ownerReferences", _OWNER), (P5S,), "a list shard has no annotations, owner references or finalizers"),
     Bad("p5s-a-shard-given-a-finalizer", SH_POOL_PUT, _meta("finalizers", _FINALIZER), (P5S,), "a list shard has no annotations, owner references or finalizers"),
     Bad("p5s-a-shard-given-an-id-the-base-holds", SH_POOL_PUT, _given_an_id_the_base_holds("pool-map"), (P5S,), "an id is held in one shard of its list only"),
+    # One rule for every list's later shards, whichever list: never an annotation, made or later.
+    Bad("p5s-a-box-map-shard-given-an-annotation", SH_MAP_PUT, _meta("annotations", dict(_TOKEN_ANNOTATION)), (P5S,), "a list shard has no annotations, owner references or finalizers"),
+    Bad("p5s-a-box-owners-shard-given-an-annotation", SH_OWNERS_PUT, _meta("annotations", dict(_TOKEN_ANNOTATION)), (P5S,), "a list shard has no annotations, owner references or finalizers"),
+    Bad("p5s-a-box-removals-shard-given-an-annotation", SH_REMOVALS_PUT, _meta("annotations", dict(_TOKEN_ANNOTATION)), (P5S,), "a list shard has no annotations, owner references or finalizers"),
+    Bad("p5s-a-pool-map-shard-given-an-annotation", SH_POOL_PUT, _meta("annotations", {"example.com/note": "x"}), (P5S,), "a list shard has no annotations, owner references or finalizers"),
     Bad("p5-pool-map-shard-given-a-service-account-annotation", SH_POOL_PUT, _meta("annotations", dict(_TOKEN_ANNOTATION)), (P5P,), "the pool-map's labels, annotations and mutability"),
     Bad("reaper-a-box-mapped-in-a-later-shard", REAP, _in_a_later_box_map_shard(box_namespace(_keyed(9))), (REAPER,), "never a box in the box map"),
     Bad("reaper-makes-a-list-shard", SH_REAP, lambda s: _to(s, "POST", f"/api/v1/namespaces/{HOME}/secrets", _strip(_list_secret("pool-map-2", {_machine(4): box_namespace(_keyed(4))}))), rbac=True),
