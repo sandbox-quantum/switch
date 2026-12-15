@@ -17,6 +17,7 @@ from switch_hosted_controller.box_image_rollout import (
 )
 from switch_hosted_controller.box_image_update import BoxChanged
 from switch_hosted_controller.box_operator import (
+    CANARIES_CONFIGURED_KEY,
     CANARIES_KEY,
     MOVABLE_KEY,
     NAMES_KEY,
@@ -35,6 +36,9 @@ MACHINE_B = "22222222-2222-4333-8444-555555555555"
 OLD_DIGEST = "sha256:" + "b" * 64
 TARGET_DIGEST = "sha256:" + "a" * 64
 OTHER = "registry.example/hosted-agents-box@sha256:" + "c" * 64
+# A canary box already awake and ready on the target, so the canaries are proven unless a test says otherwise.
+CANARY = "agents-user-k1-cccccccccccccccc"
+MACHINE_C = "33333333-2222-4333-8444-555555555555"
 
 
 def update_action(**over):  # type: ignore[no-untyped-def]
@@ -57,6 +61,16 @@ def update_action(**over):  # type: ignore[no-untyped-def]
 def operator_with(core: FakeCore, rollout_kube: RolloutKube, clock: Clock, **config):  # type: ignore[no-untyped-def]
     kube = FakeKube()
     kube.boxes = {MACHINE_A: BOX_A, MACHINE_B: BOX_B}
+    rollout = dict(config.pop("rollout", {}))
+    if "canary" not in rollout:
+        rollout["canary"] = [CANARY]
+        kube.boxes[MACHINE_C] = CANARY
+        rollout_kube.sts[CANARY] = {
+            "metadata": {"resourceVersion": "1"},
+            "spec": {"replicas": 1, "template": {"spec": {"containers": [{"image": TARGET}]}}},
+            "status": {"readyReplicas": 1},
+        }
+    config["rollout"] = rollout
     return BoxOperator(
         core,
         kube,
@@ -98,6 +112,7 @@ def test_an_update_action_is_read_in_its_fixed_form():
         {"namespace": "kube-system"},
         {"machine_id": "not-a-machine"},
         {"claim_token": "x"},
+        {"target_image": "latest"},
     ],
 )
 def test_an_update_action_out_of_form_is_refused(bad):  # type: ignore[no-untyped-def]
@@ -307,6 +322,7 @@ def test_the_report_offers_update_with_the_canaries_and_the_release_names():
     report = core.reports[-1]
     assert UPDATE in report["capabilities"]
     assert report[CANARIES_KEY] is True
+    assert report[CANARIES_CONFIGURED_KEY] is True
     assert report[NAMES_KEY] == {TARGET_DIGEST: "0.3.0", OLD_DIGEST: "0.2.9"}
 
 
@@ -323,7 +339,9 @@ def test_a_core_from_before_gets_the_claim_without_the_new_keys():
     class OldCore(FakeCore):
         def claim(self, report=None):  # type: ignore[no-untyped-def]
             self.reports.append(report)
-            if report and {MOVABLE_KEY, CANARIES_KEY, NAMES_KEY} & set(report):
+            if report and {MOVABLE_KEY, CANARIES_KEY, CANARIES_CONFIGURED_KEY, NAMES_KEY} & set(
+                report
+            ):
                 raise _http(422)
             return None
 
@@ -333,8 +351,8 @@ def test_a_core_from_before_gets_the_claim_without_the_new_keys():
     op = operator_with(core, rollout_kube, clock, releases={TARGET: "0.3.0"})
     op.run_once()
     first, kept = core.reports[0], core.reports[1]
-    assert {MOVABLE_KEY, CANARIES_KEY, NAMES_KEY} <= set(first)
-    assert not {MOVABLE_KEY, CANARIES_KEY, NAMES_KEY} & set(kept)
+    assert {MOVABLE_KEY, CANARIES_KEY, CANARIES_CONFIGURED_KEY, NAMES_KEY} <= set(first)
+    assert not {MOVABLE_KEY, CANARIES_KEY, CANARIES_CONFIGURED_KEY, NAMES_KEY} & set(kept)
     assert "rollout" in kept and "boxes" in kept
 
 
@@ -400,9 +418,59 @@ def test_canaries_pass_once_one_has_come_ready_on_the_target():
     assert state.canaries_passed
 
 
-def test_with_no_canaries_they_count_as_passed_but_never_while_paused():
+def test_with_no_canaries_nothing_is_proven_though_the_rollout_goes_ahead():
     kube = RolloutKube([BOX_A])
     settings = RolloutSettings(image=TARGET, allowed=frozenset({TARGET, OLD}))
-    assert rollout_pass(kube, [BOX_A], settings, Rollout(), 0.0).canaries_passed
-    paused = RolloutSettings(image=TARGET, allowed=frozenset({TARGET, OLD}), paused=True)
-    assert not rollout_pass(kube, [BOX_A], paused, Rollout(), 0.0).canaries_passed
+    state = rollout_pass(kube, [BOX_A], settings, Rollout(), 0.0)
+    assert not state.canaries_passed
+    assert kube.written == [(BOX_A, TARGET)]  # the automatic rollout still moves it
+
+
+def test_with_no_canaries_configured_no_press_is_offered_or_taken():
+    rollout_kube = RolloutKube([BOX_A])
+    clock = Clock()
+    core = FakeCore([update_action()])
+    op = operator_with(core, rollout_kube, clock, rollout={"canary": []})
+    _open(op)
+    rollout_kube.written.clear()
+    rollout_kube.sts[BOX_A]["spec"]["template"]["spec"]["containers"][0]["image"] = OLD
+    assert _refused(op, core) == "update_rollout_closed"
+    assert rollout_kube.written == []
+    report = core.reports[-1]
+    assert (report[CANARIES_KEY], report[CANARIES_CONFIGURED_KEY]) == (False, False)
+
+
+def test_forward_finishes_on_the_version_pressed_for_after_the_target_moves_on():
+    """The target moved on after Core began restarting the box: it goes to the version its owner pressed for, still
+    allowed, and isn't counted as moved by the rollout (which offers the newer one after)."""
+    rollout_kube = RolloutKube([BOX_A])
+    clock = Clock()
+    core = FakeCore([update_action(target_image="sha256:" + "b" * 12)])
+    op = operator_with(core, rollout_kube, clock)
+    _open(op)
+    rollout_kube.written.clear()
+    rollout_kube.sts[BOX_A]["spec"]["template"]["spec"]["containers"][0]["image"] = TARGET
+    op._rollout.moved.pop(BOX_A, None)
+    op._rollout_checked = clock.now
+    op.run_once()
+    assert rollout_kube.written == [(BOX_A, OLD)]
+    assert core.calls == [("result", "u1", "done", BOX_A, None)]
+    assert BOX_A not in op._rollout.moved
+
+
+def test_forward_to_a_version_no_longer_allowed_is_refused():
+    rollout_kube = RolloutKube([BOX_A])
+    clock = Clock()
+    core = FakeCore([update_action(target_image="sha256:" + "d" * 12)])
+    op = operator_with(core, rollout_kube, clock)
+    _open(op)
+    rollout_kube.written.clear()
+    assert _refused(op, core) == "update_rollout_closed"
+    assert rollout_kube.written == []
+
+
+def test_forward_naming_the_current_target_moves_as_before():
+    parsed = ProvisionAction.parse(update_action(target_image="sha256:" + "a" * 12))
+    assert parsed.target_image == "sha256:" + "a" * 12
+    with pytest.raises(ActionError):
+        ProvisionAction.parse(update_action(target_image="sha256:" + "a" * 64))

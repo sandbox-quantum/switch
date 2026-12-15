@@ -81,8 +81,8 @@ class Rollout:
     # The boxes the last pass would have moved had they been asleep (not saved): Core only puts those to sleep for
     # the update, so a box waiting its turn isn't stopped and woken again on its old image.
     movable: frozenset[str] = frozenset()
-    # Whether the last pass found the canaries proven on this target (or none configured), and the rollout neither
-    # paused nor stopped (not saved): only then does the operator move a box at its owner's press (`update`).
+    # Whether the last pass found the canaries proven on this target (never with none configured), and the rollout
+    # neither paused nor stopped (not saved): only then does the operator move a box at its owner's press (`update`).
     canaries_passed: bool = False
 
 
@@ -181,7 +181,11 @@ def rollout_pass(
                 moved.namespace,
             )
             return state
-    state.canaries_passed = not _canary_unproven(state, settings, current)
+    # Only a canary that has run the target proves it: with none configured (or none present) nothing is proven, so
+    # an owner's press is never taken even though the rollout itself goes ahead.
+    state.canaries_passed = any(ns in current for ns in settings.canary) and not _canary_unproven(
+        state, settings, current
+    )
     waiting = [m for m in state.moved.values() if not m.ready]
     state.blocked = None
     at: str | None = None

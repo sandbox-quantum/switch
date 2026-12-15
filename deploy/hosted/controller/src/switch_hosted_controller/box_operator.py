@@ -114,6 +114,7 @@ UPDATE_FAILURES = (
     "object_refused",
 )
 DIGEST_RE = re.compile(r"sha256:[0-9a-f]{64}")
+SHORT_DIGEST_RE = re.compile(r"sha256:[0-9a-f]{12}")
 # A release name as the configuration gives it (`releases`): what a person sees as their cloud device's version.
 RELEASE_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,31}")
 POOL_MAP_SECRET = "pool-map"  # in switch-hosted: pool box id -> namespace, add-only (P5-style)
@@ -424,10 +425,13 @@ class ProvisionAction:
     namespace: str = ""
     box_keyed_id: str | None = None
     kind: str = "provision"  # `provision`, `pool` (make a pool box) or `bind` (give a waiting pool box to a person)
-    # An `update` (move an asleep box at its owner's press) only: `forward` to the configured target, which Core never
-    # names, or `back` to `image_digest`, the box's previous image, which must still be allowed.
+    # An `update` (move an asleep box at its owner's press) only: `forward` to the configured target, or `back` to
+    # `image_digest`, the box's previous image, which must still be allowed. With `forward`, `target_image` (a short
+    # digest, from a Core that sends it) is the version the owner pressed for: the configured target when it still is,
+    # or that image if it's still allowed (the target moved on after the box began restarting).
     direction: str | None = None
     image_digest: str | None = None
+    target_image: str | None = None
 
     @classmethod
     def parse(cls, raw: Any) -> ProvisionAction:
@@ -486,6 +490,7 @@ class ProvisionAction:
         action_id, machine_id = raw.get("action_id"), raw.get("machine_id")
         claim_token, namespace = raw.get("claim_token"), raw.get("namespace")
         direction, digest = raw.get("direction"), raw.get("image_digest")
+        target = raw.get("target_image")
         if not isinstance(action_id, str) or not ACTION_ID_RE.fullmatch(action_id):
             raise ActionError("action_id")
         if not isinstance(machine_id, str) or not MACHINE_ID_RE.fullmatch(machine_id):
@@ -497,6 +502,10 @@ class ProvisionAction:
         if direction == "forward":
             if digest is not None:
                 raise ActionError("image_digest")
+            if target is not None and (
+                not isinstance(target, str) or not SHORT_DIGEST_RE.fullmatch(target)
+            ):
+                raise ActionError("target_image")
         elif direction == "back":
             if not isinstance(digest, str) or not DIGEST_RE.fullmatch(digest):
                 raise ActionError("image_digest")
@@ -513,7 +522,13 @@ class ProvisionAction:
             UPDATE,
             direction,
             digest,
+            target if direction == "forward" else None,
         )
+
+
+def _digest_of(image: str) -> str:
+    """An image reference's digest (`sha256:…`), or "" for one pinned by none."""
+    return image.rsplit("@", 1)[1] if "@" in image else ""
 
 
 def namespace_for(user: str) -> str:
@@ -598,6 +613,8 @@ MOVABLE_KEY = "rollout_movable"
 # on, and the configured release names by digest (`image_names`): a Core from before refuses them with the movable
 # list, and they're dropped with it.
 CANARIES_KEY = "rollout_canaries_passed"
+# Whether any canary boxes are configured: Core never offers an owner's update without them.
+CANARIES_CONFIGURED_KEY = "rollout_canaries_configured"
 NAMES_KEY = "image_names"
 # This build moves an asleep box at its owner's press (an `update` action); listed only with an update pass.
 UPDATE_READY = True
@@ -1799,6 +1816,7 @@ class BoxOperator:
                     report["rollout"] = self._rollout_summary
                     report[MOVABLE_KEY] = sorted(self._rollout.movable)
                     report[CANARIES_KEY] = self._update_open()
+                    report[CANARIES_CONFIGURED_KEY] = bool(self._config.rollout.canary)
                     names = self.image_names()
                     if names:
                         report[NAMES_KEY] = names
@@ -1838,7 +1856,9 @@ class BoxOperator:
                 "Core doesn't take the movable boxes or the critical stage; claiming without them for an hour."
             )
             report = {
-                k: v for k, v in report.items() if k not in (MOVABLE_KEY, CANARIES_KEY, NAMES_KEY)
+                k: v
+                for k, v in report.items()
+                if k not in (MOVABLE_KEY, CANARIES_KEY, CANARIES_CONFIGURED_KEY, NAMES_KEY)
             }
             if "rollout" in report:
                 report["rollout"] = summary_for_older_core(report["rollout"])
@@ -2153,9 +2173,11 @@ class BoxOperator:
 
     def _update_open(self) -> bool:
         """Whether a box may be moved at its owner's press now: the last update pass ran on the configured target,
-        found its canaries proven, and the rollout is neither paused, stopped nor held."""
+        found its canaries proven (so never with none configured), and the rollout is neither paused, stopped nor
+        held."""
         return (
             self._rollout_kube is not None
+            and bool(self._config.rollout.canary)
             and not self._rollout_held
             and not self._config.rollout.paused
             and self._rollout.stopped is None
@@ -2189,6 +2211,21 @@ class BoxOperator:
                 )
                 if image is None:
                     raise ProvisionFailed("update_image_not_allowed")
+            elif action.target_image is not None and not _digest_of(self._config.image).startswith(
+                action.target_image
+            ):
+                # The target moved on after Core began restarting the box: it finishes on the version its owner pressed
+                # for, so long as that's still allowed, and the newer one is offered after.
+                image = next(
+                    (
+                        i
+                        for i in sorted(self._config.allowed_images)
+                        if _digest_of(i).startswith(action.target_image)
+                    ),
+                    None,
+                )
+                if image is None:
+                    raise ProvisionFailed("update_rollout_closed")
             else:
                 if not self._update_open():
                     raise ProvisionFailed("update_rollout_closed")
@@ -2214,7 +2251,7 @@ class BoxOperator:
             )
             if action.direction == "back":
                 note_moved_back(self._rollout, namespace)
-            else:
+            elif image == self._config.image:
                 note_moved(self._rollout, namespace, settings, self._clock())
             self._save_rollout(self._clock())
         except ProvisionFailed as failure:
