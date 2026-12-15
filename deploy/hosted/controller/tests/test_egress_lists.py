@@ -314,6 +314,9 @@ class FakeKube:
             raise HTTPError("u", 404, "not found", {}, None)
         return dict(self.shards[n])
 
+    def passwd_shard_or_none(self, n):
+        return None if self.shards[n] is None else dict(self.shards[n])
+
     def patch_passwd_shard(self, n, changes):
         self.writes.append(("shard", n))
         for key, value in changes.items():
@@ -1005,6 +1008,13 @@ def test_set_login_sends_each_old_key_as_null_beside_the_two_urls():
 # ---- the short check: a change reaches squid's files within seconds ----
 
 
+class NoShards:
+    """A cluster that never had the sharded layout: no login shard to read."""
+
+    def passwd_shard_or_none(self, n):
+        return None
+
+
 def _clocked_run(monkeypatch, loads, fail_passes=()):
     """`run` on a fake clock that moves 3 s each check; returns the times full passes ran."""
     from switch_hosted_controller import egress_lists
@@ -1029,7 +1039,12 @@ def _clocked_run(monkeypatch, loads, fail_passes=()):
         clock["now"] += seconds
 
     egress_lists.run(
-        None, load, PROXY, stop=lambda: clock["now"] >= 66, sleep=sleep, clock=lambda: clock["now"]
+        NoShards(),  # type: ignore[arg-type]
+        load,
+        PROXY,
+        stop=lambda: clock["now"] >= 66,
+        sleep=sleep,
+        clock=lambda: clock["now"],
     )
     return passes
 
@@ -1068,7 +1083,12 @@ def test_a_refused_map_is_logged_once_per_interval_not_every_check(monkeypatch, 
 
     monkeypatch.setattr(egress_lists, "reconcile_once", lambda *a, **k: pytest.fail("no pass"))
     egress_lists.run(
-        None, load, PROXY, stop=lambda: clock["now"] >= 66, sleep=sleep, clock=lambda: clock["now"]
+        NoShards(),  # type: ignore[arg-type]
+        load,
+        PROXY,
+        stop=lambda: clock["now"] >= 66,
+        sleep=sleep,
+        clock=lambda: clock["now"],
     )
     assert caplog.text.count("refused, nothing changed") == 3  # at 0, 30 and 60 s
 

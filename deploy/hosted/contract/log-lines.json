@@ -23,6 +23,12 @@
   },
   {
     "pages": true,
+    "service": "switch-egress-lists",
+    "source": "egress_lists.py",
+    "words": "Egress ALERT"
+  },
+  {
+    "pages": true,
     "service": "switch-hosted-provisioner",
     "source": "box_operator.py",
     "words": "Box operator ALERT: a pool box being bound already has another owner"

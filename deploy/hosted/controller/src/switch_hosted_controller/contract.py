@@ -2000,6 +2000,8 @@ LOG_LINES: list[dict[str, Any]] = [
     {"service": "switch-hosted-provisioner", "words": "Box operator ALERT", "source": "box_operator.py",
      "pages": True, "only_with_any_of": ["removal", "retired"]},
     {"service": "switch-egress-lists", "words": "egress-held ALERT", "source": "egress_lists.py", "pages": True},
+    # The egress layouts: leaving `sharded` any way but `unsharding`, with the login shards still holding logins.
+    {"service": "switch-egress-lists", "words": "Egress ALERT", "source": "egress_lists.py", "pages": True},
     {"service": "switch-hosted-provisioner", "words": "Box operator ALERT: a pool box being bound already has another owner",
      "source": "box_operator.py", "pages": True},
     {"service": "switch-hosted-provisioner", "words": "Box operator ALERT: an existing box runs an image that isn't pinned or allowed",
