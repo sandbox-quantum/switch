@@ -23,6 +23,7 @@ import {
   modelProviderLabel,
   parseModelKeyLogin,
 } from '../model-key-login';
+import { MUSE_BASE_URL_ENV } from '../muse/muse-adapter';
 import { PI_BASE_URL_ENV } from '../pi/extension';
 import { PI_LOGIN_MODEL } from '../pi/sign-in';
 import { parseVertexLogin, VERTEX_CREDENTIALS_FILE, vertexEnvironment } from '../vertex-login';
@@ -956,6 +957,7 @@ export const MUSE_SUPPORT: ProviderSupport = {
   browserSignIn: { account: 'Meta' },
   box: {
     login: 'kept',
+    loginModes: { 'api-key': 'gateway' },
     browserSignIn: true,
     loginKinds: ['api-key'],
     signInProxyHost: 'auth.meta.com',
@@ -1070,6 +1072,7 @@ export const GIVEN_LOGIN_VARIABLES: readonly string[] = [
   'JUNIE_OPENROUTER_API_KEY',
   'KIRO_API_KEY',
   'META_API_KEY',
+  MUSE_BASE_URL_ENV,
   'MISTRAL_API_KEY',
   'OPENAI_API_KEY',
   'OPENAI_BASE_PATH',

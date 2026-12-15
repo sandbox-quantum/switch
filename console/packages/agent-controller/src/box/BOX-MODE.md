@@ -118,18 +118,24 @@ Each item below is gated on box mode, with a test for box on and one showing box
     Any other refusal, or a proxy it can't reach, fails the sign-in at once.
   - Claude Code and Codex: the setup token or ChatGPT sign-in it ends with is kept sealed and goes through the
     provider gateway like a pasted one.
-  - Cursor and Antigravity: their CLIs read a login only from their own files, so the gateway can't front it. The
-    sign-in runs with a home of its own and their file store, and the files it writes (Cursor's
+  - Cursor, Antigravity and Muse Code: their browser sign-ins read a login from their own files, so the gateway can't front
+    those. The sign-in runs with a home of its own and their file store, and the files it writes (Cursor's
     `~/.config/cursor/auth.json`, agy's `~/.gemini/antigravity-cli/antigravity-oauth-token` and
-    `~/.config/antigravity/credential-user-scope`) are put in the agents' home (`kept-logins.ts`): `/data/home` on an
+    `~/.config/antigravity/credential-user-scope`, Muse Code's `~/.config/muse/auth.json`) are put in the agents' home (`kept-logins.ts`): `/data/home` on an
     unsplit box, and on a split box `/data/agents/home`, written by the launcher (`keep-login` order). Both are on
     the box's data volume, so the login outlives a restart and an automatic image update (which changes only the
     box's images, never its volumes). Switch holds nothing of it, so it is not a given login:
     the provider's check reads it like a login made on the machine (`auth_source: local`), and when it reads none
-    the status says what that check said, never that no login was given. **These two deliberately
+    the status says what that check said, never that no login was given. **These kept browser sign-ins deliberately
     relax the gateway's rule**: every agent on the box can read the real login, so a prompt-injected agent could
     take it. Accepted because a box is one person's. Withdrawing it from Switch is not possible, as Switch holds
     nothing to withdraw; a new sign-in replaces it.
+  - Muse Code also takes a Meta API key (`META_API_KEY`, `api-key` login) with `additional_agent_providers` on.
+    Unlike its browser sign-in, that key is fronted by the provider gateway (`loginModes: { 'api-key': 'gateway' }`):
+    `login-check.ts` checks it against `api.meta.ai/muse-code/models` through the proxy before accepting it, the
+    gateway holds the real key and forwards only Muse's inference and catalog routes to `api.meta.ai`, and
+    `muse serve` is pointed at the gateway via `SWITCH_MUSE_BASE_URL` (`-c endpoint_transport.base_url=<url>`) with
+    the agent's opaque token in `META_API_KEY`, so the real key never enters the agents container.
 - OpenCode signs in with an OpenCode Go API key (OpenCode's subscription, provider `opencode-go`), given like any
   pasted key. The box checks it before it is used by asking opencode.ai for its usage (`login-check.ts`): a 401 says
   the key is wrong, a 403 that its account has no OpenCode Go subscription, each in words of its own. The gateway

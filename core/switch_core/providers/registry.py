@@ -899,6 +899,7 @@ AGENT_PROVIDERS: tuple[AgentProvider, ...] = (
             login="kept",
             browser_sign_in=True,
             login_kinds=("api-key",),
+            login_modes=(("api-key", "gateway"),),
             egress_hosts=("api.meta.ai", "auth.meta.com", "dev.meta.ai"),
         ),
         local_sign_in=True,

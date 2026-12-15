@@ -78,6 +78,25 @@ describe('MuseAdapter', () => {
     vi.restoreAllMocks();
   });
 
+  it('passes SWITCH_MUSE_BASE_URL to muse serve via -c endpoint_transport.base_url', async () => {
+    const adapter = createMuseAdapter({ binaryPath: '/usr/local/bin/muse' });
+    await adapter.startSession(
+      baseStartInput({
+        env: {
+          PATH: '/usr/bin',
+          HOME: '/tmp/home',
+          SWITCH_MUSE_BASE_URL: 'http://127.0.0.1:41000/v1',
+        },
+      })
+    );
+    expect(spawnArgs[0]).toEqual([
+      'serve',
+      '--trust-workspace',
+      '-c',
+      'endpoint_transport.base_url="http://127.0.0.1:41000/v1"',
+    ]);
+  });
+
   it('starts a session, passes runtimeMode flags, streams a turn and ignores internal items', async () => {
     const adapter = createMuseAdapter({ binaryPath: '/usr/local/bin/muse' });
     const events: ProviderRuntimeEvent[] = [];

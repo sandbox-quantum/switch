@@ -102,6 +102,7 @@ describe('the CLI never gets the login', () => {
       'an OpenCode ChatGPT sign-in',
       login({ provider: 'opencode', kind: 'auth-json', credential: OPENCODE_SIGN_IN }),
     ],
+    ['a Muse API key', login({ provider: 'muse', kind: 'api-key', credential: 'LLM-REAL-MUSE' })],
   ] as const) {
     it(`${name}: the environment holds the gateway and its token only`, () => {
       const plan = gatewayPlanFor(given, quietCache())!;
@@ -150,6 +151,24 @@ describe('a browser sign-in on a box', () => {
 });
 
 describe('each login', () => {
+  it('a Muse API key: the gateway holds META_API_KEY and points muse serve at the gateway', async () => {
+    const plan = gatewayPlanFor(
+      login({ provider: 'muse', kind: 'api-key', credential: 'LLM-REAL-MUSE' }),
+      quietCache()
+    )!;
+    expect(plan).not.toBeNull();
+    expect(plan.route.provider).toBe('muse');
+    expect(plan.route.upstream).toBe('https://api.meta.ai');
+    expect(await plan.route.credential()).toEqual({
+      header: 'authorization',
+      value: 'LLM-REAL-MUSE',
+    });
+    expect(plan.env(ENDPOINT, TOKEN)).toEqual({
+      META_API_KEY: TOKEN,
+      SWITCH_MUSE_BASE_URL: `${ENDPOINT}/v1`,
+    });
+  });
+
   it('a Claude API key: the gateway adds x-api-key, the CLI uses ANTHROPIC_API_KEY', async () => {
     const plan = gatewayPlanFor(
       login({ kind: 'api-key', credential: 'sk-ant-api03-REAL' }),

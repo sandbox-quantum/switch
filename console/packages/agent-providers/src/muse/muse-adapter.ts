@@ -75,6 +75,13 @@ import {
 } from './protocol';
 
 const PROVIDER = 'muse';
+/**
+ * Environment variable naming a custom Meta Model API base URL for `muse serve`
+ * (passed through `-c endpoint_transport.base_url=<url>`). On Switch Cloud, the
+ * provider gateway sets this to its own address so `META_API_KEY` stays with
+ * the gateway.
+ */
+export const MUSE_BASE_URL_ENV = 'SWITCH_MUSE_BASE_URL';
 const CLIENT_NAME = 'switch_console';
 const CLIENT_TITLE = 'Switch Console';
 const CLIENT_VERSION = '0.1.0';
@@ -134,6 +141,10 @@ function serveArgsFor(input: ProviderSessionStartInput): string[] {
   }
   if (input.model?.id) {
     args.push('--model', input.model.id);
+  }
+  const baseUrl = input.env?.[MUSE_BASE_URL_ENV]?.trim();
+  if (baseUrl) {
+    args.push('-c', `endpoint_transport.base_url=${JSON.stringify(baseUrl)}`);
   }
   return args;
 }

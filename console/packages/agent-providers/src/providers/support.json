@@ -334,6 +334,9 @@
     },
     "cloud": {
       "login": "kept",
+      "login_modes": {
+        "api-key": "gateway"
+      },
       "browser_sign_in": true,
       "login_kinds": ["api-key"],
       "model_providers": [],
