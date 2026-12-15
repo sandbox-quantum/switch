@@ -2,6 +2,7 @@ import { useQuery } from '@tanstack/react-query';
 import { observer } from 'mobx-react-lite';
 import { type ComponentProps, type ReactNode, useEffect, useState } from 'react';
 import type { ChatActivityItem, ChatApproval } from '../contracts/activity';
+import { interruptedLabel } from '../contracts/chats';
 import { reasoningLabel } from '../contracts/reasoning';
 import { AgentAvatar } from '../host';
 import {
@@ -455,8 +456,12 @@ export const ChatActivityBlock = observer(function ChatActivityBlock({
       {ended && (
         <div role="status">
           <TurnEndRow
-            label={turn.status === 'interrupted' ? 'Stopped' : 'The turn ended with an error'}
-            reason={endReason}
+            label={
+              turn.status === 'interrupted'
+                ? interruptedLabel(turn.stopReason ?? endReason)
+                : 'The turn ended with an error'
+            }
+            reason={turn.status === 'interrupted' ? null : endReason}
             tone="failed"
           />
           {turn.status === 'error' && turn.messageId && (

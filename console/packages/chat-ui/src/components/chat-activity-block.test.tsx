@@ -1,6 +1,13 @@
 import { act, render } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ChatActivityItem } from '../contracts/activity';
+import {
+  type ChatMessage,
+  DEVICE_UPDATE_REASON,
+  DEVICE_UPDATE_STOP_TEXT,
+  interruptedLabel,
+  turnEndNotice,
+} from '../contracts/chats';
 import { groupTurns, type TurnActivity } from '../model/activity-join';
 import type { AgentActivity } from '../stores/chat-activity-store';
 import { withChatHost } from '../testing';
@@ -235,5 +242,38 @@ describe('withInlineCode', () => {
     const { container } = render(<p>{withInlineCode('Use `!reset` to start again.')}</p>);
     expect(container.querySelector('code')?.textContent).toBe('!reset');
     expect(container.textContent).toBe('Use !reset to start again.');
+  });
+});
+
+describe('a turn stopped by an update to its cloud device', () => {
+  it('says why in plain words, where a turn stopped any other way says Stopped', () => {
+    const updated = show(
+      turnOf([{ ...row('turn', 'interrupted', { from: 0 }), reason: DEVICE_UPDATE_REASON }])
+    );
+    expect(updated.container.textContent).toContain(DEVICE_UPDATE_STOP_TEXT);
+    expect(updated.container.textContent).not.toContain(DEVICE_UPDATE_REASON);
+    updated.unmount();
+
+    const stopped = show(turnOf([row('turn', 'interrupted', { from: 0 })]));
+    expect(stopped.container.textContent).toContain('Stopped');
+    expect(stopped.container.textContent).not.toContain(DEVICE_UPDATE_STOP_TEXT);
+  });
+
+  it('reads the reason from the host notice too', () => {
+    const notice = {
+      sender: { kind: 'agent' },
+      body: `I finished without replying. The turn was interrupted: ${DEVICE_UPDATE_REASON}`,
+    } as unknown as ChatMessage;
+    expect(turnEndNotice(notice)).toEqual({ outcome: 'interrupted', reason: DEVICE_UPDATE_REASON });
+    expect(interruptedLabel(DEVICE_UPDATE_REASON)).toBe(
+      'This reply was stopped because the cloud device was updated.'
+    );
+    expect(
+      turnEndNotice({
+        ...notice,
+        body: 'I finished without replying. The turn was interrupted: aborted by user',
+      })
+    ).toEqual({ outcome: 'interrupted', reason: null });
+    expect(interruptedLabel(null)).toBe('Stopped');
   });
 });

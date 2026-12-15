@@ -7,6 +7,7 @@ import type { ChatAgent, ChatKickoff, ChatMessage } from '../contracts/chats';
 import {
   awaitingAgentStart,
   chatAgentNaming,
+  interruptedLabel,
   isSessionStartingNotice,
   liveSessionStartingNotices,
   turnEndNotice,
@@ -515,12 +516,12 @@ export const ChatTimelineView = observer(function ChatTimelineView({
                 <TurnEndRow
                   label={
                     ended.outcome === 'interrupted'
-                      ? 'Stopped'
+                      ? interruptedLabel(ended.reason)
                       : ended.outcome === 'failed'
                         ? 'The turn ended with an error'
                         : 'Finished without replying'
                   }
-                  reason={ended.reason}
+                  reason={ended.outcome === 'interrupted' ? null : ended.reason}
                   tone={ended.outcome === 'completed' ? 'passive' : 'failed'}
                 />
               </AgentRow>

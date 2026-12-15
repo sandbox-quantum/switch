@@ -415,13 +415,27 @@ export function liveSessionStartingNotices(
 export const UNPOSTED_REPLY_MESSAGE = 'I finished without replying.';
 export const TURN_FAILED_PHRASE = 'The turn failed';
 export const TURN_INTERRUPTED_PHRASE = 'The turn was interrupted';
+/**
+ * Why Switch stopped a turn when it updated the agent's cloud device: on the
+ * turn's row in the activity feed, or after the interrupted phrase.
+ */
+export const DEVICE_UPDATE_REASON = 'device_update';
+/** What a turn stopped by an update to its cloud device says, in place of "Stopped". */
+export const DEVICE_UPDATE_STOP_TEXT =
+  'This reply was stopped because the cloud device was updated.';
 /** What the host posts for a turn the provider stopped at the account's usage limit, then why. */
 export const USAGE_LIMIT_STOP_PHRASE = 'I stopped before finishing:';
 
 export type TurnEndNotice = {
   outcome: 'completed' | 'failed' | 'interrupted';
+  /** Why it failed; for an interrupted turn, only {@link DEVICE_UPDATE_REASON}, else null. */
   reason: string | null;
 };
+
+/** The label for a turn the host or Switch reports interrupted, for the reason it gives. */
+export function interruptedLabel(reason: string | null): string {
+  return reason === DEVICE_UPDATE_REASON ? DEVICE_UPDATE_STOP_TEXT : 'Stopped';
+}
 
 /** The host's notice of a turn that ended without a reply, or null for any other message. */
 export function turnEndNotice(message: ChatMessage): TurnEndNotice | null {
@@ -437,13 +451,14 @@ export function turnEndNotice(message: ChatMessage): TurnEndNotice | null {
     [TURN_INTERRUPTED_PHRASE, 'interrupted'],
   ] as const) {
     if (rest === `${phrase}.`) return { outcome, reason: null };
-    // An interrupt is the person's Stop; the provider's raw reason for it says nothing more.
+    // An interrupt is the person's Stop; the provider's raw reason for it says nothing more,
+    // unless it is Switch's own for updating the cloud device.
     // The reason follows on the same line, or (the error as it came) on the next.
-    if (rest.startsWith(`${phrase}: `) || rest.startsWith(`${phrase}:\n`))
-      return {
-        outcome,
-        reason: outcome === 'interrupted' ? null : rest.slice(phrase.length + 1).trim(),
-      };
+    if (rest.startsWith(`${phrase}: `) || rest.startsWith(`${phrase}:\n`)) {
+      const reason = rest.slice(phrase.length + 1).trim();
+      if (outcome === 'failed') return { outcome, reason };
+      return { outcome, reason: reason === DEVICE_UPDATE_REASON ? reason : null };
+    }
   }
   return null;
 }
