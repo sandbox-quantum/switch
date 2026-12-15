@@ -50,6 +50,8 @@ _STORE = ExternalUserStore()
 
 
 class _Adapter:
+    lobby_notices_per_day: int | None = None
+
     def __init__(self) -> None:
         self.answers: list[tuple[InboundCommand, str]] = []
         self.dashboard_base_url: str | None = None
