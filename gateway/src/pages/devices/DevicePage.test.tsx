@@ -324,6 +324,21 @@ describe("DevicePage: updating a cloud device", () => {
     expect(await screen.findByText(/^Waiting for .*to finish replying$/)).toBeTruthy();
   });
 
+  it("with agents busy, focuses the safe choice, and Escape sends nothing", async () => {
+    signedInAs("member");
+    const calls = serveCloud(cloudVersion({ busy_agents: 2 }));
+    renderAt("cloud-1");
+
+    fireEvent.click(await screen.findByRole("button", { name: "Update now" }));
+    const dialog = await screen.findByRole("dialog");
+    await waitFor(() =>
+      expect(document.activeElement).toBe(within(dialog).getByRole("button", { name: "Update when agents finish" })),
+    );
+    fireEvent.keyDown(document.activeElement as Element, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(calls.find((call) => call.path === "/hosted-machines/m1/update")).toBeUndefined();
+  });
+
   it.each([
     [403, "not_owner", "Only the person who owns this cloud device can update it."],
     [409, "in_progress", "An update is already in progress."],

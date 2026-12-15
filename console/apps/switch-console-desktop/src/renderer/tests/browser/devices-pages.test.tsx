@@ -527,7 +527,19 @@ it('with agents busy, offers to wait for them or stop them', async () => {
   await expect.poll(() => document.activeElement?.textContent).toBe('Update when agents finish');
   await shot(dialog, 'cloud-update-confirm-busy');
 
-  await act(async () => button(dialog, 'Update when agents finish')!.click());
+  // Escape cancels, sending nothing; opened again, the safe choice has the focus again.
+  await act(async () => {
+    document.activeElement!.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })
+    );
+  });
+  await expect.poll(() => document.querySelector('[data-slot="dialog-content"]')).toBeNull();
+  expect(updateCloudMachine).not.toHaveBeenCalled();
+  await act(async () => button(card, 'Update now')!.click());
+  const again = document.querySelector<HTMLElement>('[data-slot="dialog-content"]')!;
+  await expect.poll(() => document.activeElement?.textContent).toBe('Update when agents finish');
+
+  await act(async () => button(again, 'Update when agents finish')!.click());
   expect(updateCloudMachine).toHaveBeenCalledWith('server', 'm1', {
     mode: 'when_idle',
     seen_busy: true,
