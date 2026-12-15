@@ -131,7 +131,11 @@ def vote_in(submessage: dict[str, Any], options: int) -> Vote | None:
     if not isinstance(key, str) or not key.startswith("canned,"):
         return None
     index = key.removeprefix("canned,")
-    if not index.isdigit() or int(index) >= options:
+    # Zulip matches a vote to its option by the exact key, so `canned,01` or a
+    # digit outside ASCII names no option anyone can see.
+    if not (index.isascii() and index.isdecimal()) or index != str(int(index)):
+        return None
+    if int(index) >= options:
         return None
     return Vote(
         voter_id=int(submessage["sender_id"]),

@@ -16,6 +16,7 @@ from switch_core.bridges.collaboration.session.renderers import (
     PICKS_ACTION,
     RequestReference,
 )
+from switch_core.bridges.collaboration.zulip import polls
 from switch_core.bridges.collaboration.zulip.adapter import ZulipAdapter
 from switch_core.sessions.contract import ApprovalOption, SnapshotRequest
 from switch_core.ui_spec import (
@@ -34,6 +35,7 @@ from .zulip_fakes import (
     form,
     listened_before,
     make_adapter,
+    rate_limited,
     start,
     until,
 )
@@ -145,6 +147,16 @@ async def test_votes_taken_back_on_added_options_or_by_bots_are_ignored(
     await until(lambda: last in adapter._poll_records[ref]["seen"])
     await adapter.stop()
     assert [i.picked for i in heard.interactions] == [["1"]]
+
+
+@pytest.mark.parametrize("key", ["canned,\u00b2", "canned,01", "canned,\u0661"])
+def test_a_vote_key_naming_no_option_anyone_sees_is_no_vote(key: str) -> None:
+    def vote(key: str) -> dict[str, object]:
+        content = json.dumps({"type": "vote", "key": key, "vote": 1})
+        return {"msg_type": "widget", "content": content, "sender_id": PERSON}
+
+    assert polls.vote_in(vote("canned,1"), 2) is not None
+    assert polls.vote_in(vote(key), 2) is None
 
 
 @pytest.mark.parametrize(
@@ -329,6 +341,69 @@ async def test_a_vote_while_no_queue_was_open_is_replayed_once(
     await until(lambda: adapter._queue_id in zulip.queues)
     await adapter.stop()
     assert [i.picked for i in heard.interactions] == [["1"]]
+
+
+async def test_a_vote_that_fails_to_answer_is_not_tried_on_every_new_queue(
+    zulip: FakeZulip, caplog: pytest.LogCaptureFixture
+) -> None:
+    adapter, heard = await _listening(zulip, listened_before())
+    _, _, ref = await _card(zulip, adapter, open_request())
+    pressed: list[InboundInteraction] = []
+
+    async def fail_to_answer(interaction: InboundInteraction) -> None:
+        pressed.append(interaction)
+        raise RuntimeError("the card's request is gone")
+
+    adapter.set_interaction_handler(fail_to_answer)
+    zulip.expire_queues()
+    vote = zulip.vote(PERSON, int(ref), 0)
+    await until(lambda: len(zulip.registrations) == 2)
+    await until(lambda: adapter._queue_id in zulip.queues)
+    zulip.expire_queues()
+    await until(lambda: len(zulip.registrations) == 3)
+    await until(lambda: adapter._queue_id in zulip.queues)
+    await adapter.stop()
+    assert len(pressed) == 1
+    assert vote in heard.saved[-1]["polls"][ref]["seen"]  # type: ignore[index]
+    assert f"Could not answer vote {vote} on Zulip poll {ref}" in caplog.text
+
+
+def _reads_votes(request: httpx.Request) -> bool:
+    """A read of what was voted on a poll, by its id or with others."""
+    return request.method == "GET" and (
+        request.url.path != "/api/v1/messages" or "message_ids" in request.url.params
+    )
+
+
+async def test_a_rate_limit_while_votes_are_replayed_is_waited_out_on_that_queue(
+    zulip: FakeZulip,
+) -> None:
+    adapter, heard = await _listening(zulip, listened_before())
+    _, _, ref = await _card(zulip, adapter, open_request())
+    zulip.fail("GET", "/api/v1/messages", lambda: rate_limited(0.01), when=_reads_votes)
+    zulip.expire_queues()
+    zulip.vote(PERSON, int(ref), 0)
+    await until(lambda: len(heard.interactions) == 1)
+    await until(lambda: adapter._queue_id in zulip.queues)
+    await adapter.stop()
+    assert len(zulip.registrations) == 2
+
+
+async def test_a_poll_zulip_no_longer_has_is_forgotten_and_the_rest_replayed(
+    zulip: FakeZulip,
+) -> None:
+    adapter, heard = await _listening(zulip, listened_before())
+    ops, root, gone = await _card(zulip, adapter, open_request())
+    kept = await adapter.post_rich(
+        str(ops), "deployer", RequestCard(open_request(), REFERENCE), str(root)
+    )
+    zulip.delete(int(gone))
+    zulip.expire_queues()
+    zulip.vote(PERSON, int(kept), 1)
+    await until(lambda: len(heard.interactions) == 1)
+    await adapter.stop()
+    assert heard.interactions[0].message_ref == kept
+    assert set(heard.saved[-1]["polls"]) == {kept}  # type: ignore[call-overload]
 
 
 # ── An agent's card with buttons ─────────────────────────────────────────────

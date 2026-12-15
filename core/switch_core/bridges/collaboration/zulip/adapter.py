@@ -1805,7 +1805,10 @@ class ZulipAdapter(PlatformAdapter):
 
         Each vote is handled once, whatever order votes arrive in: the votes
         handled on a poll are kept with it, as Switch would answer a vote
-        handed over again as a second answer."""
+        handed over again as a second answer. A vote whose failure Zulip or
+        Switch's database may not repeat is raised, to be handled again; one
+        that fails for any other reason is logged and counted as handled, so
+        it can't fail again on every queue Switch registers."""
         submessage_id = int(submessage.get("submessage_id", submessage.get("id", 0)))
         poll = self._poll_records.get(str(message_id))
         if poll is None or submessage_id in poll["seen"]:
@@ -1818,62 +1821,102 @@ class ZulipAdapter(PlatformAdapter):
         )
         if vote is None:
             return
-        voter = await self._person(sender_id)
-        if voter.is_bot or self._on_interaction is None:
-            return
-        card_ref = poll.get("card_ref")
-        await self._on_interaction(
-            InboundInteraction(
-                channel_id=str(poll["channel"]),
-                sender_id=str(sender_id),
-                sender_name=voter.name,
-                sender_display_name=voter.name,
-                action_id=(
-                    PICKS_ACTION
-                    if card_ref is None
-                    else f"{UI_POSITION_PREFIX}{vote.position}"
-                ),
-                value="",
-                picked=[str(vote.position)] if card_ref is None else [],
-                message_ref=str(card_ref or message_id),
-                thread_ref=str(poll.get("thread") or message_id),
-                interaction_id=str(submessage_id),
+        try:
+            voter = await self._person(sender_id)
+            if voter.is_bot or self._on_interaction is None:
+                return
+            card_ref = poll.get("card_ref")
+            await self._on_interaction(
+                InboundInteraction(
+                    channel_id=str(poll["channel"]),
+                    sender_id=str(sender_id),
+                    sender_name=voter.name,
+                    sender_display_name=voter.name,
+                    action_id=(
+                        PICKS_ACTION
+                        if card_ref is None
+                        else f"{UI_POSITION_PREFIX}{vote.position}"
+                    ),
+                    value="",
+                    picked=[str(vote.position)] if card_ref is None else [],
+                    message_ref=str(card_ref or message_id),
+                    thread_ref=str(poll.get("thread") or message_id),
+                    interaction_id=str(submessage_id),
+                )
             )
-        )
+        except Exception as exc:
+            if _passing(exc) or isinstance(exc, _HoldLost):
+                raise
+            logger.exception(
+                "Could not answer vote %d on Zulip poll %d; it is not tried again",
+                submessage_id,
+                message_id,
+            )
         poll["seen"] = [*poll["seen"], submessage_id][-_VOTES_REMEMBERED:]
         await self._save_state()
 
     async def _replay_votes(self) -> None:
         """Votes cast on open polls while no queue was open: they are no
         unread message, so catch-up alone would miss them. Replayed in the
-        order they were cast, skipping those already handled."""
+        order they were cast, skipping those already handled.
+
+        Every open poll is read in one call, held to catch-up's share of the
+        bot's calls, and a failure Zulip may not repeat is waited out there,
+        so a rate limit can't throw the new queue away and start over. A poll
+        Zulip no longer gives back, deleted or out of the bot's reach, is
+        forgotten."""
+        open_polls = [
+            poll_id
+            for poll_id, poll in self._poll_records.items()
+            if not poll.get("settled")
+        ]
+        if not open_polls:
+            return
+        try:
+            answer = await self._persisting(partial(self._read_polls, open_polls))
+        except ZulipError as exc:
+            logger.warning(
+                "Could not read the votes on %d open Zulip polls, so votes cast "
+                "while no queue was open are not answered: %s",
+                len(open_polls),
+                exc,
+            )
+            return
+        found = {str(message["id"]): message for message in answer["messages"]}
+        gone = [poll_id for poll_id in open_polls if poll_id not in found]
+        if gone:
+            logger.warning(
+                "Zulip no longer gives back polls %s (deleted, or out of the bot's "
+                "reach), so Switch forgets them",
+                ", ".join(gone),
+            )
+            for poll_id in gone:
+                self._poll_records.pop(poll_id, None)
+            await self._save_state()
         seen: list[tuple[int, int, dict[str, Any]]] = []
-        for poll_id, poll in list(self._poll_records.items()):
-            if poll.get("settled"):
+        for poll_id, message in found.items():
+            poll = self._poll_records.get(poll_id)
+            if poll is None:
                 continue
-            try:
-                answer = await self._call(
-                    "GET",
-                    f"/api/v1/messages/{poll_id}",
-                    params={
-                        "apply_markdown": "false",
-                        "allow_empty_topic_name": "true",
-                    },
-                )
-            except ZulipError as exc:
-                if transient(exc):
-                    raise
-                logger.warning(
-                    "Could not read the votes on Zulip poll %s: %s", poll_id, exc
-                )
-                continue
-            for sub in answer["message"].get("submessages", []):
+            for sub in message.get("submessages", []):
                 sub_id = int(sub.get("id", sub.get("submessage_id", 0)))
                 if sub_id not in poll["seen"]:
                     seen.append((sub_id, int(poll_id), sub))
         for sub_id, voted_on, sub in sorted(seen, key=lambda found: found[0]):
             self._check_hold()
             await self._vote({**sub, "submessage_id": sub_id}, voted_on)
+
+    async def _read_polls(self, poll_ids: list[str]) -> dict[str, Any]:
+        await self._pace()
+        return await self._call(
+            "GET",
+            "/api/v1/messages",
+            params={
+                "message_ids": json.dumps([int(poll_id) for poll_id in poll_ids]),
+                "apply_markdown": "false",
+                "allow_empty_topic_name": "true",
+            },
+        )
 
     def _pollable(self, card: RequestCard) -> tuple[str, list[str]] | None:
         """The card's detail and its poll's options, or None where the card
