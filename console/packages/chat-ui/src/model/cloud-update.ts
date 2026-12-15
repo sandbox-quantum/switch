@@ -17,6 +17,11 @@ export type CloudUpdateState =
 
 /** An update the owner asked for, as far as it has gone. */
 export type CloudUpdate = {
+  /**
+   * The release it moves the device to; null where Switch has no name for
+   * it. Absent from a server that predates it.
+   */
+  target?: string | null;
   mode: CloudUpdateMode;
   state: CloudUpdateState;
   started_at: string;
@@ -292,7 +297,9 @@ export function updateView(
         return { kind: 'still-busy' };
       case 'restarting':
       case 'starting':
-        if (sleeping && update.state === 'restarting') return { kind: 'asleep-moving' };
+        // Put to sleep for the move is not asleep: only one asleep when asked is moved without waking.
+        if (sleeping && update.was_asleep && update.state === 'restarting')
+          return { kind: 'asleep-moving' };
         return { kind: 'steps', step: update.state };
       case 'done':
         if (sleeping && update.was_asleep && version.target !== null)

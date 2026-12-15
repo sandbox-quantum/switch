@@ -73,7 +73,21 @@ describe('updateView', () => {
     expect(updateView(version(), true, false)).toEqual({ kind: 'asleep', canUpdate: true });
     // Not "ready" until it has been moved.
     expect(updateView(updating('waiting'), true, false)).toEqual({ kind: 'asleep-moving' });
-    expect(updateView(updating('restarting'), true, false)).toEqual({ kind: 'asleep-moving' });
+    expect(
+      updateView(
+        {
+          ...updating('restarting'),
+          update: { ...updating('restarting').update!, was_asleep: true },
+        },
+        true,
+        false
+      )
+    ).toEqual({ kind: 'asleep-moving' });
+    // Put to sleep for the move: its steps, not "while it sleeps".
+    expect(updateView(updating('restarting'), true, false)).toEqual({
+      kind: 'steps',
+      step: 'restarting',
+    });
     expect(
       updateView(
         { ...updating('done'), update: { ...updating('done').update!, was_asleep: true } },

@@ -283,6 +283,18 @@ describe('waiting and progress', () => {
     );
   });
 
+  it('names where it goes mid-start, when the device no longer has a target', () => {
+    show(updating('starting', { target: null, update_available: false }, { target: '0.4.0' }));
+    expect(section()).toHaveTextContent('Starting on 0.4.0');
+    expect(section()).not.toHaveTextContent('a newer version');
+  });
+
+  it('shows the steps, not "while it sleeps", for a device put to sleep for its restart', () => {
+    show(updating('restarting'), { sleeping: true });
+    expect(section()).toHaveTextContent('Restarting, a few minutes');
+    expect(section()).not.toHaveTextContent('while it sleeps');
+  });
+
   it('marks each step as it restarts and starts', () => {
     const { rerender } = show(updating('restarting'));
     expect(screen.getAllByLabelText('Done')).toHaveLength(1);

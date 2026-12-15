@@ -18,6 +18,7 @@ export const cloudVersionSchema = z.object({
   busy_agents: z.number().int().nonnegative(),
   update: z
     .object({
+      target: z.string().nullable().optional(),
       mode: z.enum(['when_idle', 'now']),
       state: z.enum(['waiting', 'still_busy', 'restarting', 'starting', 'done', 'failed']),
       started_at: z.string(),

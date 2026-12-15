@@ -117,7 +117,8 @@ export function CloudUpdateSection({
 
   const view = updateView(shownVersion, sleeping, doneKey !== null && doneOver !== doneKey);
   const current = shownVersion.current;
-  const target = shownVersion.target ?? 'a newer version';
+  // The update names where it's going even once the device's own target has gone (mid-start).
+  const target = update?.target ?? shownVersion.target ?? 'a newer version';
   const versionLine = (tail: string | null) => (
     <p className="text-[13px] text-foreground">
       {current === null ? 'Version: an older version' : `Version ${current}`}
