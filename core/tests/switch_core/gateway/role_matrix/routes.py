@@ -220,6 +220,23 @@ ROUTES: dict[str, Case] = {
         owner(),
         "Skills are private to their owner; others are told 404.",
     ),
+    "GET /gateway/skills/limits": get(
+        f"{G}/skills/limits",
+        anyone(),
+        why="Every authenticated member reads the server-configured skill size and count limits.",
+    ),
+    "POST /gateway/skills/import": post(
+        f"{G}/skills/import",
+        anyone(ok=415),
+        json={"not": "multipart"},
+        why="Import takes multipart/form-data (zip or folder); a JSON body reaches content-type validation (415).",
+    ),
+    "POST /gateway/skills/{skill_id}/reimport": post(
+        f"{G}/skills/{{skill}}/reimport",
+        owner(ok=415),
+        json={"not": "multipart"},
+        why="Skills are private to their owner; others are told 404, while the owner reaches content-type validation (415).",
+    ),
     "POST /gateway/agents/register": post(
         f"{G}/agents/register",
         SELF,

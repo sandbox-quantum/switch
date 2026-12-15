@@ -1,11 +1,25 @@
+import path from 'node:path';
+import {
+  DEFAULT_SKILL_LIMITS,
+  formatSkillBytes,
+  type SkillLimits,
+} from '@switch-console/chat-ui/model/skill-files';
 import type {
   LibrarySkillChanges,
   LibrarySkillDetail,
   LibrarySkillInput,
   LibrarySkillSummary,
+  SkillImportConfirmation,
+  SkillImportOutcome,
+  SkillImportSource,
+  SkillReimportConfirmation,
+  SkillReimportOutcome,
+  SkillReimportResult,
 } from '@shared/core/switch-servers/skills';
 import type { SwitchServer } from '@shared/core/switch-servers/switch-servers';
 import { gatewayFetch } from './gateway-client';
+import { readRegularFileNoFollow, readSkillFolderSafe } from './skill-folder-reader';
+import { confineUserSkillPath } from './skill-fs-picker';
 
 type SkillSummaryJson = {
   id: string;
@@ -16,6 +30,9 @@ type SkillSummaryJson = {
   owner_name?: string | null;
   attached_agents_count?: number;
   file_count?: number;
+  source_kind?: string | null;
+  imported_at?: string | null;
+  delivery_warning?: string | null;
   created_at: string;
   updated_at: string;
 };
@@ -23,12 +40,65 @@ type SkillSummaryJson = {
 type SkillDetailJson = SkillSummaryJson & {
   content: string;
   files?: Record<string, string>;
+  edited_since_import?: boolean;
   attached_agents?: {
     id: string;
     name: string;
     display_name?: string | null;
     controller_supports_skills?: boolean | null;
   }[];
+};
+
+type SkillLimitsJson = {
+  upload_max_bytes: number;
+  max_skill_bytes: number;
+  max_file_bytes: number;
+  max_total_bytes: number;
+  max_extra_files: number;
+  max_skills_per_agent: number;
+};
+
+type ImportConfirmationJson = {
+  requires_confirmation: true;
+  preview_sha256: string;
+  slug: string;
+  suggested_slug: string;
+  existing_skill_id?: string | null;
+  title: string;
+  description: string;
+  source_kind: string;
+  files: { path: string; size_bytes: number; runnable?: boolean }[];
+  total_size_bytes: number;
+  skipped_files?: { path: string; reason: string }[];
+};
+
+type ReimportConfirmationJson = {
+  requires_confirmation: true;
+  preview_sha256: string;
+  skill_id: string;
+  slug: string;
+  title: string;
+  source_kind: string;
+  file_count: number;
+  total_size_bytes: number;
+  files: { path: string; size_bytes: number; runnable?: boolean }[];
+  diff: { changed: number; added: number; removed: number };
+  skipped_files?: { path: string; reason: string }[];
+  renamed_from?: string | null;
+  edited_since_import?: boolean;
+  description_preserved?: boolean;
+  attached_agents?: {
+    id: string;
+    name: string;
+    display_name?: string | null;
+    controller_supports_skills?: boolean | null;
+  }[];
+};
+
+type ReimportResultJson = SkillDetailJson & {
+  diff: { changed: number; added: number; removed: number };
+  renamed_from?: string | null;
+  skipped_files?: { path: string; reason: string }[];
 };
 
 function mapSummary(r: SkillSummaryJson): LibrarySkillSummary {
@@ -41,6 +111,9 @@ function mapSummary(r: SkillSummaryJson): LibrarySkillSummary {
     ownerName: r.owner_name ?? null,
     attachedAgentsCount: r.attached_agents_count ?? 0,
     fileCount: r.file_count ?? 1,
+    sourceKind: r.source_kind ?? null,
+    importedAt: r.imported_at ?? null,
+    deliveryWarning: r.delivery_warning ?? null,
     createdAt: r.created_at,
     updatedAt: r.updated_at,
   };
@@ -51,6 +124,7 @@ function mapDetail(r: SkillDetailJson): LibrarySkillDetail {
     ...mapSummary(r),
     content: r.content,
     files: r.files ?? {},
+    editedSinceImport: r.edited_since_import === true,
     attachedAgents: (r.attached_agents ?? []).map((a) => ({
       id: a.id,
       name: a.name,
@@ -58,6 +132,111 @@ function mapDetail(r: SkillDetailJson): LibrarySkillDetail {
       controllerSupportsSkills: a.controller_supports_skills ?? null,
     })),
   };
+}
+
+function mapImportConfirmation(r: ImportConfirmationJson): SkillImportConfirmation {
+  return {
+    requiresConfirmation: true,
+    previewSha256: r.preview_sha256,
+    slug: r.slug,
+    suggestedSlug: r.suggested_slug,
+    existingSkillId: r.existing_skill_id ?? null,
+    title: r.title,
+    description: r.description,
+    sourceKind: r.source_kind,
+    files: r.files.map((f) => ({
+      path: f.path,
+      sizeBytes: f.size_bytes,
+      runnable: f.runnable === true,
+    })),
+    totalSizeBytes: r.total_size_bytes,
+    skippedFiles: r.skipped_files ?? [],
+  };
+}
+
+function mapReimportConfirmation(r: ReimportConfirmationJson): SkillReimportConfirmation {
+  return {
+    requiresConfirmation: true,
+    previewSha256: r.preview_sha256,
+    skillId: r.skill_id,
+    slug: r.slug,
+    title: r.title,
+    sourceKind: r.source_kind,
+    fileCount: r.file_count,
+    totalSizeBytes: r.total_size_bytes,
+    files: r.files.map((f) => ({
+      path: f.path,
+      sizeBytes: f.size_bytes,
+      runnable: f.runnable === true,
+    })),
+    diff: r.diff,
+    skippedFiles: r.skipped_files ?? [],
+    renamedFrom: r.renamed_from ?? null,
+    editedSinceImport: r.edited_since_import === true,
+    descriptionPreserved: r.description_preserved === true,
+    attachedAgents: (r.attached_agents ?? []).map((a) => ({
+      id: a.id,
+      name: a.name,
+      displayName: a.display_name ?? null,
+      controllerSupportsSkills: a.controller_supports_skills ?? null,
+    })),
+  };
+}
+
+// Hard ceilings so even a misconfigured or malicious server cannot force
+// the main process to read unbounded files into memory.
+const HARD_MAX_UPLOAD_BYTES = 100 * 1024 * 1024;
+const HARD_MAX_FILE_BYTES = 10 * 1024 * 1024;
+const HARD_MAX_TOTAL_BYTES = 50 * 1024 * 1024;
+const HARD_MAX_EXTRA_FILES = 200;
+const HARD_MAX_SKILLS_PER_AGENT = 200;
+
+function clampPositiveInt(value: unknown, fallback: number, ceiling: number): number {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 1) {
+    return fallback;
+  }
+  return Math.min(Math.floor(value), ceiling);
+}
+
+export async function fetchSkillLimits(server: SwitchServer): Promise<SkillLimits> {
+  try {
+    const res = await gatewayFetch(server, '/skills/limits', { authenticated: true });
+    const r = (await res.json()) as SkillLimitsJson;
+    return {
+      uploadMaxBytes: clampPositiveInt(
+        r.upload_max_bytes,
+        DEFAULT_SKILL_LIMITS.uploadMaxBytes,
+        HARD_MAX_UPLOAD_BYTES
+      ),
+      maxSkillBytes: clampPositiveInt(
+        r.max_skill_bytes,
+        DEFAULT_SKILL_LIMITS.maxSkillBytes,
+        HARD_MAX_FILE_BYTES
+      ),
+      maxFileBytes: clampPositiveInt(
+        r.max_file_bytes,
+        DEFAULT_SKILL_LIMITS.maxFileBytes,
+        HARD_MAX_FILE_BYTES
+      ),
+      maxTotalBytes: clampPositiveInt(
+        r.max_total_bytes,
+        DEFAULT_SKILL_LIMITS.maxTotalBytes,
+        HARD_MAX_TOTAL_BYTES
+      ),
+      maxExtraFiles: clampPositiveInt(
+        r.max_extra_files,
+        DEFAULT_SKILL_LIMITS.maxExtraFiles,
+        HARD_MAX_EXTRA_FILES
+      ),
+      maxSkillsPerAgent: clampPositiveInt(
+        r.max_skills_per_agent,
+        DEFAULT_SKILL_LIMITS.maxSkillsPerAgent,
+        HARD_MAX_SKILLS_PER_AGENT
+      ),
+    };
+  } catch {
+    return DEFAULT_SKILL_LIMITS;
+  }
 }
 
 export async function fetchSkills(server: SwitchServer): Promise<LibrarySkillSummary[]> {
@@ -82,11 +261,13 @@ export async function createSkill(
   const res = await gatewayFetch(server, '/skills', {
     method: 'POST',
     authenticated: true,
+    long: true,
     body: {
       slug: input.slug,
       ...(input.title !== undefined ? { title: input.title } : {}),
       ...(input.description !== undefined ? { description: input.description } : {}),
       content: input.content,
+      ...(input.files !== undefined ? { files: input.files } : {}),
     },
   });
   return mapDetail((await res.json()) as SkillDetailJson);
@@ -100,11 +281,13 @@ export async function updateSkill(
   const res = await gatewayFetch(server, `/skills/${encodeURIComponent(skillId)}`, {
     method: 'PATCH',
     authenticated: true,
+    long: true,
     body: {
       ...(changes.slug !== undefined ? { slug: changes.slug } : {}),
       ...(changes.title !== undefined ? { title: changes.title } : {}),
       ...(changes.description !== undefined ? { description: changes.description } : {}),
       ...(changes.content !== undefined ? { content: changes.content } : {}),
+      ...(changes.files !== undefined ? { files: changes.files } : {}),
     },
   });
   return mapDetail((await res.json()) as SkillDetailJson);
@@ -115,6 +298,119 @@ export async function deleteSkill(server: SwitchServer, skillId: string): Promis
     method: 'DELETE',
     authenticated: true,
   });
+}
+
+async function buildImportFormData(
+  source: SkillImportSource,
+  fields: Record<string, string>,
+  limits: SkillLimits
+): Promise<FormData> {
+  const form = new FormData();
+  for (const [k, v] of Object.entries(fields)) {
+    form.append(k, v);
+  }
+  if (source.kind === 'zip') {
+    const confinedZip = await confineUserSkillPath(source.filePath, {
+      kind: 'zip',
+      allowPickedZip: true,
+    });
+    const tooLargeMessage = `That zip is too big to upload (more than ${formatSkillBytes(limits.uploadMaxBytes)}).`;
+    const raw = await readRegularFileNoFollow(confinedZip, {
+      maxBytes: limits.uploadMaxBytes,
+      tooLargeMessage,
+    });
+    const filename = path.basename(confinedZip);
+    form.append('file', new Blob([new Uint8Array(raw)], { type: 'application/zip' }), filename);
+    return form;
+  }
+
+  const folder = await readSkillFolderSafe(source.dirPath, { limits });
+  form.append('folder_name', folder.folderName);
+  if (folder.skippedFiles.length > 0) {
+    form.append('locally_skipped', JSON.stringify(folder.skippedFiles));
+  }
+  for (const entry of folder.entries) {
+    form.append('paths', entry.relativePath);
+    form.append(
+      'files',
+      new Blob([new Uint8Array(entry.data)], { type: 'text/plain' }),
+      path.basename(entry.relativePath)
+    );
+  }
+  return form;
+}
+
+export async function importSkill(
+  server: SwitchServer,
+  params: {
+    source: SkillImportSource;
+    preview?: boolean;
+    confirm?: boolean;
+    confirmSkipped?: boolean;
+    previewSha256?: string;
+  }
+): Promise<SkillImportOutcome> {
+  const limits = await fetchSkillLimits(server);
+  const form = await buildImportFormData(
+    params.source,
+    {
+      ...(params.preview ? { preview: 'true' } : {}),
+      ...(params.confirm ? { confirm: 'true' } : {}),
+      ...(params.confirmSkipped ? { confirm_skipped: 'true' } : {}),
+      ...(params.previewSha256 ? { preview_sha256: params.previewSha256 } : {}),
+    },
+    limits
+  );
+  const res = await gatewayFetch(server, '/skills/import', {
+    method: 'POST',
+    authenticated: true,
+    long: true,
+    formData: form,
+  });
+  const data = (await res.json()) as ImportConfirmationJson | SkillDetailJson;
+  if ('requires_confirmation' in data && data.requires_confirmation) {
+    return { kind: 'confirmation', confirmation: mapImportConfirmation(data) };
+  }
+  return { kind: 'created', skill: mapDetail(data as SkillDetailJson) };
+}
+
+export async function reimportSkill(
+  server: SwitchServer,
+  skillId: string,
+  params: {
+    source: SkillImportSource;
+    confirm?: boolean;
+    previewSha256?: string;
+  }
+): Promise<SkillReimportOutcome> {
+  const limits = await fetchSkillLimits(server);
+  const endpoint = `/skills/${encodeURIComponent(skillId)}/reimport`;
+  const form = await buildImportFormData(
+    params.source,
+    {
+      confirm: params.confirm ? 'true' : 'false',
+      ...(params.previewSha256 ? { preview_sha256: params.previewSha256 } : {}),
+    },
+    limits
+  );
+  const res = await gatewayFetch(server, endpoint, {
+    method: 'POST',
+    authenticated: true,
+    long: true,
+    formData: form,
+  });
+  const data = (await res.json()) as ReimportConfirmationJson | ReimportResultJson;
+  if ('requires_confirmation' in data && data.requires_confirmation) {
+    return { kind: 'confirmation', confirmation: mapReimportConfirmation(data) };
+  }
+  const resultJson = data as ReimportResultJson;
+  const result: SkillReimportResult = {
+    ...mapDetail(resultJson),
+    diff: resultJson.diff,
+    renamedFrom: resultJson.renamed_from ?? null,
+    skippedFiles: resultJson.skipped_files ?? [],
+  };
+  return { kind: 'updated', result };
 }
 
 export async function fetchAgentSkills(

@@ -1079,6 +1079,13 @@
       ]
     },
     {
+      "route": "GET /gateway/skills/limits",
+      "auth": "session",
+      "flags": [
+        "skills"
+      ]
+    },
+    {
       "route": "GET /gateway/skills/{skill_id}",
       "auth": "session",
       "flags": [
@@ -2068,6 +2075,20 @@
     },
     {
       "route": "POST /gateway/skills",
+      "auth": "session",
+      "flags": [
+        "skills"
+      ]
+    },
+    {
+      "route": "POST /gateway/skills/import",
+      "auth": "session",
+      "flags": [
+        "skills"
+      ]
+    },
+    {
+      "route": "POST /gateway/skills/{skill_id}/reimport",
       "auth": "session",
       "flags": [
         "skills"

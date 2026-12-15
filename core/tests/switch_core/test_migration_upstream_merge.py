@@ -144,6 +144,8 @@ _AFTER_SEVENTEENTH = (
     "c3f7e8a1b204",  # purge_expired_organization_audit_history
     "d4e8f9a2c305",  # rooms.bridge_disconnected_at, messages_purge_after
     "e5f9a0b3d406",  # organizations trial lifecycle columns
+    "c2e4a8b1d903",  # skills phase 2 PR 1 provenance columns
+    "d5f1c3a8e204",  # user_skills.imported_at
 )
 _HEAD = _AFTER_SEVENTEENTH[-1]
 _EIGHTH_MAIN_MERGE = "97c1c62e3ca3"

@@ -26,6 +26,9 @@ metadata:
     nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
     nginx.ingress.kubernetes.io/proxy-buffering: "off"
     nginx.ingress.kubernetes.io/proxy-request-buffering: "off"
+    # Match switchCore.skills.uploadMaxBytes + 1 MiB for multipart framing
+    # ("26m" matches the 25 MiB default).
+    nginx.ingress.kubernetes.io/proxy-body-size: "26m"
 spec:
   ingressClassName: nginx
   tls:
