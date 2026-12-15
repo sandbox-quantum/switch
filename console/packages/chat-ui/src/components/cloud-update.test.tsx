@@ -175,6 +175,14 @@ describe('the confirm dialogs', () => {
     const { start } = show(version({ busy_agents: 1 }));
     fireEvent.click(button('Update now'));
     expect(await screen.findByText('1 agent is replying right now.')).toBeInTheDocument();
+    expect(
+      screen.getByText('We wait for its reply to finish, then restart. It takes a few minutes.')
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        'Its reply stops and your cloud device restarts, which takes a few minutes. A stopped reply is marked as interrupted in chat.'
+      )
+    ).toBeInTheDocument();
     const buttons = screen.getAllByRole('button', { name: 'Update now' });
     const now = buttons[buttons.length - 1];
     expect(now.className).toContain('border-foreground-warning');

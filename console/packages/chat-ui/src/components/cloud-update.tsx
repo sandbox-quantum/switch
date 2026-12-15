@@ -420,14 +420,17 @@ function ConfirmUpdate({
               <div>
                 <p className="font-medium text-foreground">Update when agents finish</p>
                 <p className="text-foreground-muted">
-                  We wait for their replies to finish, then restart. It takes a few minutes.
+                  {busyAgents === 1
+                    ? 'We wait for its reply to finish, then restart. It takes a few minutes.'
+                    : 'We wait for their replies to finish, then restart. It takes a few minutes.'}
                 </p>
               </div>
               <div>
                 <p className="font-medium text-foreground-warning">Update now</p>
                 <p className="text-foreground-muted">
-                  Their replies stop and your cloud device restarts, which takes a few minutes.
-                  Stopped replies are marked as interrupted in chat.
+                  {busyAgents === 1
+                    ? 'Its reply stops and your cloud device restarts, which takes a few minutes. A stopped reply is marked as interrupted in chat.'
+                    : 'Their replies stop and your cloud device restarts, which takes a few minutes. Stopped replies are marked as interrupted in chat.'}
                 </p>
               </div>
               <p className="text-[12px] text-[var(--fg-dim)]">
