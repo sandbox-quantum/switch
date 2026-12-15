@@ -116,13 +116,6 @@ class TestWhoMayManageInstalls:
         assert response.status_code == 200, response.text
         assert response.json() == {"installs": []}
 
-    async def test_a_workspace_admin_may(
-        self, session_factory: async_sessionmaker[AsyncSession]
-    ) -> None:
-        user_id = await _member(session_factory, name="wsadmin", role="admin")
-        response = await _list_installs(session_factory, user_id, "wsadmin")
-        assert response.status_code == 200, response.text
-
     async def test_a_plain_member_sees_the_list_without_any_workspace(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:

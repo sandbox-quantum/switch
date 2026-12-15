@@ -90,6 +90,7 @@ dev = [
     "pytest-xdist>=3.6",
     "pytest-split>=0.10",
     "pytest-timeout>=2.3",
+    "pytest-cov>=6",
     "hypothesis>=6.170.15",
     "jsonschema>=4.23",
 ]

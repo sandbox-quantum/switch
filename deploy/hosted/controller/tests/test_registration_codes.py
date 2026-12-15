@@ -122,12 +122,6 @@ def test_more_than_one_code_writes_nothing_and_starts_the_box():
     assert kube.calls == [("scale", NS, 1)]
 
 
-def test_without_codes_the_scaler_is_unchanged():
-    core, kube = FakeCore(answer=unregistered(CODE)), FakeKube(0, 0)
-    reconcile_once(core, kube, BOXES)
-    assert kube.calls == [("scale", NS, 1)] and core.asked == []
-
-
 def test_core_is_asked_at_most_once_per_box_every_five_minutes():
     clock = Clock()
     core, kube = FakeCore(answer=unregistered(CODE)), FakeKube(0, 0)

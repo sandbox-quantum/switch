@@ -165,9 +165,8 @@ class TrialLifecycleService:
                             delivered += 1
                         except Exception:
                             logger.warning(
-                                "Could not send trial-end warning for org %s to %s",
+                                "Could not send trial-end warning for org %s",
                                 org_id,
-                                email,
                                 exc_info=True,
                             )
                     if delivered > 0:

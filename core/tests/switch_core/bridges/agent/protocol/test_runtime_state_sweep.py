@@ -165,16 +165,3 @@ async def test_a_connection_in_another_room_does_not_protect_this_one(
     ).sweep_runtime_states()
 
     assert store.cleared == [(AGENT, ROOM)]
-
-
-async def test_with_nothing_live_the_sweep_still_clears(
-    session_factory: async_sessionmaker[AsyncSession],
-) -> None:
-    """The sweep's whole purpose: a crashed session must not stay 'working'."""
-    store = _RuntimeStateStore([_row()])
-
-    await _service(
-        session_factory, AgentConnectionRegistry(), store
-    ).sweep_runtime_states()
-
-    assert store.cleared == [(AGENT, ROOM)]

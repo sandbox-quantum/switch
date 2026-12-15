@@ -1,5 +1,6 @@
-"""The task protocol is gone from the HTTP surface: its routes, and the
-operations door, answer 404."""
+"""The task protocol and the moderation routes are gone from the HTTP surface:
+their routes answer 404, as do the task operations on the operations door.
+Agents reach the moderation operations through the operations door."""
 
 from __future__ import annotations
 
@@ -55,9 +56,16 @@ def client() -> Iterator[TestClient]:
         ("GET", "tasks"),
         ("GET", "tasks/agents"),
         ("GET", "tasks/t-1"),
+        ("POST", "moderation/rooms"),
+        ("POST", "moderation/rooms/r-1/invite"),
+        ("GET", "moderation/rooms"),
+        ("GET", "moderation/rooms/r-1"),
+        ("GET", "moderation/agents"),
+        ("GET", "moderation/bridges"),
+        ("PATCH", "moderation/rooms/r-1/security"),
     ],
 )
-def test_former_task_routes_are_not_found(
+def test_former_task_and_moderation_routes_are_not_found(
     client: TestClient, method: str, path: str
 ) -> None:
     response = client.request(method, f"/agents/{AGENT_ID}/{path}", json={})

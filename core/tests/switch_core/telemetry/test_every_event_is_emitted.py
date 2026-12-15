@@ -15,6 +15,7 @@ agent half of the funnel, and two of the metrics the business asked for.
 from __future__ import annotations
 
 import ast
+import functools
 from pathlib import Path
 
 import switch_core
@@ -24,7 +25,8 @@ _PACKAGE_ROOT = Path(switch_core.__file__).resolve().parent
 _CATALOGUE = _PACKAGE_ROOT / "telemetry" / "catalogue.py"
 
 
-def _emitted_names() -> set[str]:
+@functools.cache
+def _emitted_names() -> frozenset[str]:
     """Every string literal passed as the first argument to an emit call.
 
     Matched on the call rather than on the bare string, so a name that appears
@@ -72,7 +74,7 @@ def _emitted_names() -> set[str]:
             for arg in node.args[:3]:
                 if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
                     found.add(arg.value)
-    return found
+    return frozenset(found)
 
 
 def test_no_declared_event_is_left_unemitted() -> None:
