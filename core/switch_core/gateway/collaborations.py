@@ -325,8 +325,8 @@ async def _detail(
         attention=(
             _unoffered_attention(unoffered)
             if unoffered is not None
-            else collab_lifecycle.shared_claim_attention(bridge.id)
-            or await _attention(bridge.id, collab_lifecycle)
+            else await _attention(bridge.id, collab_lifecycle)
+            or collab_lifecycle.shared_claim_attention(bridge.id)
         ),
         team_placement_supported=_places_app_in_teams(bridge.id, collab_lifecycle),
         receives_webhooks=collab_lifecycle.receives_webhooks(bridge.type),
@@ -707,6 +707,9 @@ async def update_bridge(
         )
 
     if payload.connection_config is not None:
+        unoffered = collab_lifecycle.unoffered_platform(bridge.type)
+        if unoffered is not None:
+            raise HTTPException(status_code=422, detail=_unoffered_attention(unoffered))
         current = bridge.connection_config or {}
         merged = {**current, **payload.connection_config}
         # How a bridge receives its events is decided by where it came from —

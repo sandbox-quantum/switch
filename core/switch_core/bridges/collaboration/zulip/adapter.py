@@ -123,6 +123,7 @@ from switch_core.bridges.collaboration.zulip.config import (
     ZulipConnectionConfig,
     ZulipServerInfo,
     ZulipSetupCheck,
+    canonical_origin,
     turn_mode,
 )
 from switch_core.bridges.collaboration.zulip.text import (
@@ -219,8 +220,16 @@ _TOPIC_SUFFIXES = 5
 _DM_PREFIX = "dm:"
 
 KEY_NEEDED = (
-    "Changing the Zulip address or the bot's email needs the bot's API key "
-    "too. Paste the bot's zuliprc again."
+    "Changing the bot's email needs the bot's API key too. Paste the bot's "
+    "zuliprc again."
+)
+
+MOVE_REFUSED = (
+    "The Zulip address of a connection can't be changed: Switch knows the "
+    "people and channels it links by the numbers their organization gave "
+    "them, and at another address the same numbers are other people and "
+    "channels. To connect the organization at the new address, add it as a "
+    "new messaging app."
 )
 
 GROUP_DM_POINTER = (
@@ -544,16 +553,26 @@ class ZulipAdapter(PlatformAdapter):
     def edit_needs_credentials(
         cls, current: Mapping[str, object], changes: Mapping[str, object]
     ) -> str | None:
-        """Why an edit (`changes`, as sent) of a connection's settings must
-        carry the API key too, or None. The stored key is never sent to a new
-        address or for another bot, so this is asked before the edited
-        settings are checked against Zulip, which sends the key."""
-        moved = any(
-            key in changes and _same(changes[key]) != _same(current.get(key))
-            for key in ("server_url", "bot_email")
+        """Why an edit (`changes`, as sent) of a connection's settings is
+        refused as sent, or None. Asked before the edited settings are
+        checked against Zulip, which sends the key, and whether the bridge is
+        running or not, which `check_config_edit` is not.
+
+        Another server (`_another_server`) is refused, key or no key: Zulip
+        numbers users and channels per server, and numbers them afresh when
+        an organization is exported and imported, so the bridge's account
+        links and channel bindings would name other people and channels
+        there. Another bot of the same organization needs the API key too,
+        since the stored key is never sent for another bot."""
+        if "server_url" in changes and _another_server(
+            current.get("server_url"), changes["server_url"]
+        ):
+            return MOVE_REFUSED
+        another_bot = "bot_email" in changes and _same(changes["bot_email"]) != _same(
+            current.get("bot_email")
         )
         key = changes.get("api_key")
-        if not moved or (isinstance(key, str) and key.strip()):
+        if not another_bot or (isinstance(key, str) and key.strip()):
             return None
         return KEY_NEEDED
 
@@ -3825,6 +3844,22 @@ class ZulipAdapter(PlatformAdapter):
         ):
             await self._pace()
         return await call(self._http, method, path, **kwargs)
+
+
+def _another_server(current: object, changed: object) -> bool:
+    """Whether the server address `changed` is another origin than
+    `current` once both are made canonical, as the bot's claim names it
+    (`_bot_claim`). An address that is no origin at all is left to the
+    config's own validation, which refuses it; a stored one that is none
+    cannot be shown to be the same server, so it counts as another."""
+    try:
+        wanted = canonical_origin(str(changed))
+    except ValueError:
+        return False
+    try:
+        return wanted != canonical_origin(str(current))
+    except ValueError:
+        return True
 
 
 def _same(value: object) -> str:
