@@ -756,21 +756,26 @@ kubectl exec deploy/<release>-switch-core -- switch-skill-storage check
 ### Turning S3 storage on
 
 1. Upgrade to a release with the `a4d8e2f19c3b` schema migration (expand-only;
-   existing rows remain `storage='db'`).
+   existing rows remain `storage='db'`) and **wait until every pod is running
+   the new release** before continuing — older pods cannot read `storage='s3'`
+   rows.
 2. Attach the bucket and credentials with `mode: database` (so pods can read
    migrated S3 objects while new saves still go to Postgres), roll out, and run
    `switch-skill-storage check`.
-3. Copy existing blobs to S3 (dry-run first, then `--execute`):
+3. **Take a database backup** before migrating: `migrate --to s3 --execute`
+   clears the inline Postgres `data` column as soon as each object is written
+   and verified in S3.
+4. Copy existing blobs to S3 (dry-run first, then `--execute`):
    ```bash
    kubectl exec deploy/<release>-switch-core -- switch-skill-storage migrate --to s3
    kubectl exec deploy/<release>-switch-core -- switch-skill-storage migrate --to s3 --execute
    ```
-4. Verify every S3 blob against its SHA-256 digest:
+5. Verify every S3 blob against its SHA-256 digest:
    ```bash
    kubectl exec deploy/<release>-switch-core -- switch-skill-storage verify --deep
    ```
-5. Switch `switchCore.skills.storage.mode` to `s3` and roll out.
-6. Run `switch-skill-storage migrate --to s3 --execute` once more to move any
+6. Switch `switchCore.skills.storage.mode` to `s3` and roll out.
+7. Run `switch-skill-storage migrate --to s3 --execute` once more to move any
    blobs written while pods were rolling.
 
 ### Rolling back to database storage
@@ -778,13 +783,17 @@ kubectl exec deploy/<release>-switch-core -- switch-skill-storage check
 1. Switch `switchCore.skills.storage.mode` back to `database` (keeping
    `s3.bucket` and credentials attached so pods can still read S3 rows) and roll
    out.
-2. Copy all S3 blobs back into Postgres (this does not delete objects from S3):
+2. Copy all S3 blobs back into Postgres (this **leaves the objects in S3**):
    ```bash
    kubectl exec deploy/<release>-switch-core -- switch-skill-storage migrate --to database --execute
    ```
 3. Confirm `switch-skill-storage status` reports `0` S3 files across all
    workspaces.
-4. Remove `s3.bucket` and credentials and roll out.
+4. Clean up the leftover S3 objects: either run
+   `switch-skill-storage sweep --execute` **before** removing the bucket
+   settings, or remove the bucket settings and empty the bucket/prefix directly
+   afterwards.
+5. Remove `s3.bucket` and credentials and roll out.
 
 **Schema downgrade rule:** Alembic `downgrade` of revision `a4d8e2f19c3b`
 refuses to run while any `skill_blobs` row has `storage='s3'`. Always complete
