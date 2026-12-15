@@ -1625,7 +1625,7 @@ class AgentSessionActivityPublisher:
         if (
             reply is not None
             and anchor == reply.ref
-            and drawing.drawn_on not in (None, anchor, drawing.alone)
+            and drawing.drawn_on not in (None, anchor)
             and not view.ended
             and now - reply.sent_at < MOVE_AFTER
         ):

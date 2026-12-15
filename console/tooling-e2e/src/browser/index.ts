@@ -47,15 +47,15 @@ const everyPage: BrowserScenario = {
   },
 };
 
-/** A room made over the API opens on its own page, where it is managed. */
+/** A room made over the API opens in Chats, under its name, where it is managed. */
 const roomFromList: BrowserScenario = {
   header: browserHeader('gateway-room-from-list', ['GET /gateway/rooms/{room_id}']),
   async run({ ui, fixtures }) {
     const agent = await fixtures.agent('member');
     const room = await fixtures.internalRoom('room', [agent]);
     await ui.signIn();
-    await ui.open(`/rooms/${room.id}/manage`);
-    await expect.poll(() => ui.path()).toBe(`/rooms/${room.id}/manage`);
+    await ui.open(`/chats/rooms/${room.id}`);
+    await expect.poll(() => ui.path()).toBe(`/chats/rooms/${room.id}`);
     await expect
       .poll(() => ui.page.getByRole('heading', { name: room.name }).isVisible())
       .toBe(true);

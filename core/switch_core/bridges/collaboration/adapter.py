@@ -1801,6 +1801,12 @@ class PlatformAdapter(ABC):
         an agent does not reach it in this channel says what does."""
         return greeting
 
+    def invite_may_follow_the_add(self) -> bool:
+        """Whether adding the app to a channel can invite an agent in the same
+        step, with the invite arriving after the join (Telegram's one-tap add).
+        There the notice that a new room has no agents waits to see."""
+        return False
+
     def replies_and_commands_hint(self) -> str:
         """How to get a message to an agent in a channel that hands the bot
         only replies, mentions of it and commands

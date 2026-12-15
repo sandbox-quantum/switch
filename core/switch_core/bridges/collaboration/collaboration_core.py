@@ -507,7 +507,8 @@ _LOBBY_NOTICE_SENDERS_MAX = 4096
 
 
 # How long a channel the app was just added to waits before saying it has no
-# agents: long enough for an invite sent with the add to arrive.
+# agents, on a platform where the add can carry an invite
+# (`invite_may_follow_the_add`): long enough for that invite to arrive.
 NO_AGENTS_NOTICE_GRACE_SECONDS = 10.0
 
 # How many membership events (joins and leaves, `_MEMBERSHIP_EVENTS`) one
@@ -598,8 +599,16 @@ def _buddy_unavailable_notice(
     return text
 
 
-def _no_agents_notice(slash_hint: str | None, replies_and_commands: str | None) -> str:
+def _no_agents_notice(
+    slash_hint: str | None,
+    replies_and_commands: str | None,
+    *,
+    announcing_connection: bool = False,
+) -> str:
     """The agentless-room notice, carrying only the invite forms this bridge has.
+
+    With `announcing_connection` it opens with `CONNECTION_NOTICE`, so a
+    channel owed both is told in one post.
 
     The `!` form works everywhere the bot sees ordinary messages. The slash
     form does not — whether it exists at all, and how an argument is spelled,
@@ -613,25 +622,27 @@ def _no_agents_notice(slash_hint: str | None, replies_and_commands: str | None) 
     offered, and the adapter's sentence says what does reach an agent. With
     no slash command, that sentence says how to add one too.
     """
+    opening = (
+        f"👋 {CONNECTION_NOTICE}\n\n"
+        "There are no agents in that room yet, so no one is here to respond to "
+        "messages."
+        if announcing_connection
+        else "👋 I've linked this channel to a new Switch room, but there are no "
+        "agents in it yet — so no one is here to respond to messages."
+    )
     if replies_and_commands is not None and slash_hint:
         return (
-            "👋 I've linked this channel to a new Switch room, but there are no "
-            "agents in it yet — so no one is here to respond to messages.\n\n"
+            f"{opening}\n\n"
             "**To add an agent**, send the command from the menu (swap in the "
             f"agent you want):\n• {slash_hint}.\n\n"
             f"{replies_and_commands}"
         )
     if replies_and_commands is not None:
-        return (
-            "👋 I've linked this channel to a new Switch room, but there are no "
-            "agents in it yet — so no one is here to respond to messages.\n\n"
-            f"{replies_and_commands}"
-        )
+        return f"{opening}\n\n{replies_and_commands}"
     typed = "• `!invite-agent @agent-name` — type it here in the channel"
     invites = f"{typed}, or\n• {slash_hint}." if slash_hint else f"{typed}."
     return (
-        "👋 I've linked this channel to a new Switch room, but there are no agents "
-        "in it yet — so no one is here to respond to messages.\n\n"
+        f"{opening}\n\n"
         "**To add an agent**, invite one by name (swap in the agent you want):\n"
         f"{invites}\n\n"
         "Once an agent is in the room, @-mention it here and it'll pick up the "
@@ -4659,6 +4670,15 @@ class CollaborationCore:
             added_by_external_user_id, channel_id
         )
 
+        # A new room with no agents says so. Where no invite can be on its way
+        # it says so at once, in the post that tells the channel it is
+        # connected, rather than in a second one.
+        no_agents = not agent_ids and not inviting_an_agent
+        wait_for_an_invite = app_joined and self._adapter.invite_may_follow_the_add()
+        one_first_post = (
+            no_agents and not wait_for_an_invite and channel_type != "direct"
+        )
+
         bridge_name = self._bridge_display_name
         if channel_type == "direct":
             parts = [p for p in (sender_name, agent_name) if p]
@@ -4687,6 +4707,7 @@ class CollaborationCore:
             named_after_channel=(
                 channel_name if channel_type != "direct" and channel_name else None
             ),
+            announce_connection=not one_first_post,
         )
 
         try:
@@ -4726,19 +4747,18 @@ class CollaborationCore:
 
         # Not when the room is being made by an invite: the agent is a moment
         # away, and "no agents in it yet" would be the first thing said there.
-        if not agent_ids and not inviting_an_agent:
-            # create_room invited the bridge client before returning, so posting
-            # now cannot predate its join. admin_message goes straight to the
-            # channel via the platform API (not through the room), so it surfaces
-            # regardless — but the ordering keeps the room consistent.
+        if no_agents:
             logger.warning(
                 "Auto-created room %s for channel %s has no agents", room.id, channel_id
             )
-            if app_joined:
-                # The app is often added by a link that invites an agent in the
-                # same breath (Telegram's startgroup), and the join arrives
-                # first: wait, and say nothing if the agent has come.
+            if wait_for_an_invite:
+                # The join arrives before the invite sent with it: wait, and
+                # say nothing if the agent has come.
                 self._no_agents_notice_soon(
+                    room.id, channel_id, added_by_external_user_id
+                )
+            elif one_first_post:
+                await self._post_first_notice(
                     room.id, channel_id, added_by_external_user_id
                 )
             else:
@@ -4751,8 +4771,56 @@ class CollaborationCore:
         self._sync_members_soon([channel_id])
         return (room.id, room.transport_room_id)
 
-    async def _post_no_agents_notice(
+    async def _post_first_notice(
         self, room_id: str, channel_id: str, added_by: str | None
+    ) -> None:
+        """A new agentless room's first post: that the channel is connected to
+        Switch and that no agent is in its room, together.
+
+        The connection notice is recorded only once the post went out, so one
+        that failed leaves it owed and the channel is still told, by the plain
+        notice. No session is held open across the post."""
+        try:
+            async with tenant_session(
+                self._session_factory, self._bridge_tenant_id
+            ) as session:
+                told = await self._channel_connection_notice_store.get(
+                    session, self._bridge_id, channel_id
+                )
+            await self._post_no_agents_notice(
+                room_id, channel_id, added_by, announcing_connection=told is None
+            )
+            if told is None:
+                async with tenant_session(
+                    self._session_factory, self._bridge_tenant_id
+                ) as session:
+                    await self._channel_connection_notice_store.claim(
+                        session, self._bridge_id, channel_id
+                    )
+                    await session.commit()
+        except Exception:
+            logger.exception(
+                "Could not post the first notice in channel %s; telling it only "
+                "that it is connected",
+                channel_id,
+            )
+            try:
+                await self.announce_connection(channel_id)
+            except Exception:
+                logger.warning(
+                    "Channel %s could not be told it is connected to Switch; the "
+                    "bridge tells it when it next starts",
+                    channel_id,
+                    exc_info=True,
+                )
+
+    async def _post_no_agents_notice(
+        self,
+        room_id: str,
+        channel_id: str,
+        added_by: str | None,
+        *,
+        announcing_connection: bool = False,
     ) -> None:
         """The agentless room's welcome, with an Invite button for each agent
         it suggests (`suggested_invites`). `added_by` is the platform account
@@ -4765,6 +4833,7 @@ class CollaborationCore:
             self._adapter.replies_and_commands_hint()
             if await self._adapter.sees_only_replies_and_commands(channel_id)
             else None,
+            announcing_connection=announcing_connection,
         )
         offers = await self._suggested_invites(room_id, added_by)
         room_ids = self._channel_to_room.get(channel_id)
