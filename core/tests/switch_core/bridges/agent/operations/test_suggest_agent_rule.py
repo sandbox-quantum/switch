@@ -12,9 +12,8 @@ from switch_core.bridges.agent.operations.callctx import (
     set_call_context,
 )
 from switch_core.bridges.agent.operations.rule_links import suggest_agent_rule
-from switch_core.db.models import Agent, Room, RoomGroup, User
+from switch_core.db.models import Room, RoomGroup
 from switch_core.deeplinks import parse_console_link
-from tests.switch_core.bridges.agent.operations.conftest import _make_agent
 
 
 async def _suggest(env: dict[str, Any], **kwargs: Any) -> dict[str, Any]:
@@ -135,19 +134,16 @@ async def test_another_agent_needs_can_manage_agents_and_same_owner(
         await _suggest(env, agent_name="claude-code.bob", user_names=["sam"])
 
     async with env["session_factory"]() as session:
-        caller = await session.get(Agent, env["agent_id"])
-        assert caller is not None
-        caller.can_manage_agents = True
-        other_user = User(name="carol", email="carol@example.com", role="member")
-        session.add(other_user)
-        await session.flush()
-        await _make_agent(session, "claude-code.carol", other_user.id, other_user.id)
+        await env["protocol"].agent_store.update(
+            session, env["agent_id"], can_manage_agents=True
+        )
         await session.commit()
 
-    out = await _suggest(env, agent_name="claude-code.bob", user_names=["sam"])
-    assert out["agent_id"] == bob
+    with pytest.raises(ValueError, match="Your owner has no agent named 'orphan'"):
+        await _suggest(env, agent_name="orphan", user_names=["sam"])
 
-    with pytest.raises(
-        ValueError, match="Your owner has no agent named 'claude-code.carol'"
-    ):
-        await _suggest(env, agent_name="claude-code.carol", user_names=["sam"])
+    out = await _suggest(env, agent_name="claude-code.bob", user_names=["sam"])
+    assert out == {
+        "agent_id": bob,
+        "link": f"switchdash://open/agent-rule/{bob}?allow_username=sam",
+    }

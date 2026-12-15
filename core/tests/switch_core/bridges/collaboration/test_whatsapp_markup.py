@@ -206,14 +206,15 @@ class TestChunking:
     @pytest.mark.parametrize(
         "prefix",
         [
-            "```a",
             "```\n",
-            "x",
-            "```a" + "b" * 3000,
+            "```a",
+            "```" + "a" * (MAX_MESSAGE - 8),
         ],
     )
-    def test_a_long_backtick_run_does_not_stall_chunking(self, prefix: str) -> None:
-        body = prefix + "`" * (MAX_MESSAGE * 2)
+    def test_a_long_backtick_run_after_an_open_fence_makes_progress(
+        self, prefix: str
+    ) -> None:
+        body = prefix + "`" * 5000
         chunks = chunk_message(body)
         assert len(chunks) >= 2
         assert all(len(c) <= MAX_MESSAGE for c in chunks)

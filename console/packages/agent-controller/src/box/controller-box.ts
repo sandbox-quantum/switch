@@ -33,11 +33,12 @@ import {
 } from '../reconcile';
 import type { AgentRuntime } from '../runtime';
 import type { Assignment, OperationResult, Provider } from '../schemas';
-import type { GivenLogin } from '../sealed-logins';
+import type { GivenLogin, SealedLogins } from '../sealed-logins';
 import { noSessionMidTurn, type ProviderStatuses, type StatusCollector } from '../status';
 import { LeftoverWatch } from './agent-removal';
 import { AgentsDisk } from './agents-disk';
 import { readBoxMemory } from './box-memory';
+import { BoxModelLogins } from './box-model-logins';
 import { ChatgptTokenCache, ChatgptTokens, LoginReplaced, type SaveLogin } from './chatgpt-tokens';
 import { valveLimits } from './controller-reserve';
 import { CpuMeter } from './cpu';
@@ -185,6 +186,11 @@ export type BoxContext = {
   failed: (what: string, error: unknown) => void;
   /** True once the controller is stopping. */
   stopping: () => boolean;
+  /**
+   * Whether the server offers what `additional_agent_providers` adds: box
+   * model logins and Claude Code's Bedrock login (as its status answer says).
+   */
+  additionalProviders: () => boolean;
 };
 
 /**
@@ -229,6 +235,7 @@ export class BoxController {
   private hubSocket: HubSocket | null = null;
   private runtime: AgentRuntime | null = null;
   private providers: ProviderStatuses | null = null;
+  private modelLogins: BoxModelLogins | null = null;
   /** Split mode only: true while the controller can't listen for the launcher (fail closed). */
   private launcherUnavailable = false;
   /** A restarted agents container not yet looked at afresh: no admits until it has. */
@@ -622,16 +629,40 @@ export class BoxController {
 
   // -- Providers, status and reconciling -------------------------------------
 
-  /** What the box adds to the provider statuses: only a login the gateway can front, and the given-login check. */
-  providerDeps(): {
+  /**
+   * What the box adds to the provider statuses: only a login the gateway can
+   * front (and Claude Code's Bedrock login only where the server offers it),
+   * the given-login check, and the box's model logins.
+   */
+  providerDeps(sealed: SealedLogins | null): {
     usable?: (login: GivenLogin) => boolean;
     checkLogin?: LoginCheck;
+    boxModelLogins?: BoxModelLogins;
   } {
     const gateway = this.gateway;
+    const offered = () => this.ctx.additionalProviders();
+    this.modelLogins = sealed
+      ? new BoxModelLogins({
+          fetch: (id) => sealed.fetchModelLogin(id),
+          enabled: offered,
+          now: this.ctx.now,
+        })
+      : null;
     return {
-      ...(gateway ? { usable: (login: GivenLogin) => frontable(login, gateway) } : {}),
+      ...(gateway
+        ? {
+            usable: (login: GivenLogin) =>
+              (login.kind !== 'bedrock' || offered()) && frontable(login, gateway),
+          }
+        : {}),
       ...(this.deps.checkGivenLogin ? { checkLogin: this.deps.checkGivenLogin } : {}),
+      ...(this.modelLogins ? { boxModelLogins: this.modelLogins } : {}),
     };
+  }
+
+  /** The box's model logins, once the provider statuses are made; null where no sealing key is kept. */
+  boxModelLogins(): BoxModelLogins | null {
+    return this.modelLogins;
   }
 
   setProviders(providers: ProviderStatuses): void {
@@ -684,7 +715,12 @@ export class BoxController {
                 const env = keptLoginEnvironment(runtime.agentStateRoot(agentId), login);
                 if (env) return { env, codexConfig: null };
               }
-              return gatewayEnvironment(login, credentials?.gateway, gateway);
+              return gatewayEnvironment(
+                login,
+                credentials?.gateway,
+                gateway,
+                runtime.agentStateRoot(agentId)
+              );
             },
           }
         : {}),

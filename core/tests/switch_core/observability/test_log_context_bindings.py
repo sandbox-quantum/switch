@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
@@ -24,7 +25,11 @@ from switch_core.bridges.agent.protocol.agent_connections import (
 )
 from switch_core.bridges.agent.protocol.positions import OWN_EVENTS
 from switch_core.bridges.collaboration.collaboration_core import CollaborationCore
+from switch_core.bridges.collaboration.slack.adapter import SlackAdapter
 from switch_core.logging_context import LogContextFilter, current_log_context
+from switch_core.tenant_context import no_tenant
+from switch_core.transport import InboundMessage as TransportMessage
+from switch_core.transport import RoomRef
 from switch_core.transport.postgres import ExtraRooms, PostgresTransport
 
 
@@ -192,6 +197,161 @@ class TestTheBridgeInboundPathBindsItsRoom:
         assert handled
         assert all(getattr(r, "room_id", None) is None for r in handled)
 
+    async def test_an_inbound_event_names_its_bridge_and_channel(
+        self, captured: _Capture
+    ) -> None:
+        bridge = _collaboration_core("slack", channel_to_room={"C1": ["room-5"]})
+
+        async def handler(event) -> None:
+            logging.getLogger("switch_core.test").info("handling the event")
+
+        with no_tenant():
+            await bridge._traced("message", handler)(_InboundEvent("C1"))
+
+        [handled] = _logged(captured, "handling the event")
+        assert _bridge_fields(handled) == {
+            "tenant_id": "tenant-1",
+            "bridge": "collaboration",
+            "platform": "slack",
+            "bridge_id": "bridge-1",
+            "bridge_name": "Test workspace",
+            "channel_id": "C1",
+            "room_id": "room-5",
+        }
+
+
+class TestTheBridgeOutboundPathNamesItsChannel:
+    """A relay out runs under the transport's delivery loop, which knows the
+    room but not which bridge, workspace or channel the platform call is for."""
+
+    async def test_a_relay_out_names_its_bridge_channel_room_and_tenant(
+        self, captured: _Capture
+    ) -> None:
+        bridge = _collaboration_core("slack", channel_to_room={"C1": ["room-5"]})
+        bridge._adapter = SlackAdapter.__new__(SlackAdapter)  # type: ignore[attr-defined]
+        bridge._workspace_consumer_transport_user_id = "@bridge:test"  # type: ignore[attr-defined]
+
+        async def _not_human(sender: str) -> bool:
+            return False
+
+        async def _channel(room_id: str) -> str:
+            return "C1"
+
+        async def _relay(channel_id: str, event: object) -> None:
+            logging.getLogger("switch_core.test").error("the platform refused it")
+
+        bridge._is_human_sender = _not_human  # type: ignore[method-assign]
+        bridge._channel_for_room = _channel  # type: ignore[method-assign]
+        bridge._relay_outbound_message = _relay  # type: ignore[method-assign]
+
+        with no_tenant():
+            await bridge.handle_outbound_message(
+                RoomRef("!room:test"),
+                TransportMessage(
+                    room_id="!room:test",
+                    event_id="$1",
+                    sender="@agent:test",
+                    timestamp=0,
+                    content={},
+                    body="hi",
+                ),
+            )
+
+        [refused] = _logged(captured, "the platform refused it")
+        assert _bridge_fields(refused) == {
+            "tenant_id": "tenant-1",
+            "bridge": "collaboration",
+            "platform": "slack",
+            "bridge_id": "bridge-1",
+            "bridge_name": "Test workspace",
+            "channel_id": "C1",
+            "room_id": "room-5",
+        }
+
+
+class TestTheBridgeBackgroundReadsNameTheirChannel:
+    """Member listings and read-backs run in the bridge's own tasks, with no
+    request or inbound event around them, so their adapter lines named nothing
+    but the deployment's placeholder tenant."""
+
+    async def test_a_member_listing_names_its_channel_room_and_tenant(
+        self, captured: _Capture
+    ) -> None:
+        bridge = _collaboration_core("slack", channel_to_room={"C1": ["room-5"]})
+        bridge._member_sync_pending = {"C1": None}  # type: ignore[attr-defined]
+        bridge._member_sync_everything = False  # type: ignore[attr-defined]
+        bridge._member_sync_running = True  # type: ignore[attr-defined]
+
+        async def _sync(channel_id: str) -> None:
+            logging.getLogger("switch_core.test").warning("could not list members")
+            raise RuntimeError("the listing failed")
+
+        bridge.sync_channel_members = _sync  # type: ignore[method-assign]
+
+        await bridge._run_member_sync()
+
+        listed = _logged(captured, "could not list members")
+        failed = _logged(captured, "Could not line up")
+        assert listed and failed
+        for record in listed + failed:
+            assert _bridge_fields(record) == {
+                "tenant_id": "tenant-1",
+                "bridge": "collaboration",
+                "platform": "slack",
+                "bridge_id": "bridge-1",
+                "bridge_name": "Test workspace",
+                "channel_id": "C1",
+                "room_id": "room-5",
+            }
+
+    async def test_a_read_back_names_its_bridge_and_tenant(
+        self, captured: _Capture
+    ) -> None:
+        bridge = _collaboration_core("slack", channel_to_room={"C1": ["room-5"]})
+
+        class _Adapter:
+            sends_missed_events_again = True
+
+            def listening(self) -> bool:
+                return True
+
+            async def read_back(self, since: object, channel_ids: object) -> int:
+                logging.getLogger("switch_core.test").warning("could not read C1")
+                return 0
+
+        bridge._adapter = _Adapter()  # type: ignore[attr-defined]
+
+        with no_tenant():
+            await bridge._read_back_now(datetime.now(UTC))
+
+        [unread] = _logged(captured, "could not read C1")
+        assert _bridge_fields(unread) == {
+            "tenant_id": "tenant-1",
+            "bridge": "collaboration",
+            "platform": "slack",
+            "bridge_id": "bridge-1",
+            "bridge_name": "Test workspace",
+            "channel_id": None,
+            "room_id": None,
+        }
+
+
+def _logged(captured: _Capture, text: str) -> list[logging.LogRecord]:
+    return [r for r in captured.records if text in r.getMessage()]
+
+
+def _bridge_fields(record: logging.LogRecord) -> dict[str, Any]:
+    names = (
+        "tenant_id",
+        "bridge",
+        "platform",
+        "bridge_id",
+        "bridge_name",
+        "channel_id",
+        "room_id",
+    )
+    return {name: getattr(record, name, None) for name in names}
+
 
 class _InboundEvent:
     def __init__(self, channel_id: str) -> None:
@@ -206,6 +366,8 @@ def _collaboration_core(bridge_type: str, *, channel_to_room: dict[str, list[str
     """
     core = object.__new__(CollaborationCore)
     core._bridge_type = bridge_type  # type: ignore[attr-defined]
+    core._bridge_id = "bridge-1"  # type: ignore[attr-defined]
+    core._bridge_display_name = "Test workspace"  # type: ignore[attr-defined]
     core._bridge_tenant_id = "tenant-1"  # type: ignore[attr-defined]
     core._channel_to_room = channel_to_room  # type: ignore[attr-defined]
 

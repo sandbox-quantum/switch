@@ -5,11 +5,11 @@ import json
 import logging
 import os
 import signal
-import stat
 import sys
 import tempfile
 import threading
 import uuid
+from contextvars import ContextVar
 from dataclasses import replace
 from pathlib import Path
 from time import time
@@ -21,7 +21,7 @@ from .cloud import Ec2Cloud
 from .config import ConfigError, ControllerConfig
 from .error_report import ErrorReport
 from .gateway import Gateway, GatewayConfig
-from .health import check_health, default_health_path, is_safe_health_dir
+from .health import HEALTH_ENV, check_health, default_health_path, ensure_secure_dir
 from .lock import ControllerAlreadyRunning, ControllerLock
 from .model import DesiredState, Machine
 from .reconciler import Reconciler
@@ -69,11 +69,15 @@ def main(argv: list[str] | None = None) -> int:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     try:
         config = ControllerConfig.load(args.config)
-        if args.command in {"serve", "reconcile-once"}:
-            return _reconcile_command(config, args.command, args.gateway_config)
-        if args.command == "health":
-            return _health(args.max_age, config)
-        return _state_command(config, args)
+        token = _CONFIG_HEALTH_PATH.set(config.lock_path.parent / "health")
+        try:
+            if args.command in {"serve", "reconcile-once"}:
+                return _reconcile_command(config, args.command, args.gateway_config)
+            if args.command == "health":
+                return _health(args.max_age)
+            return _state_command(config, args)
+        finally:
+            _CONFIG_HEALTH_PATH.reset(token)
     except (ConfigError, StoreError, ControllerAlreadyRunning) as exc:
         print(json.dumps({"error": str(exc)}), file=sys.stderr)
         return 2
@@ -184,13 +188,12 @@ def _reconcile_command(config: ControllerConfig, command: str, gateway_path: Pat
                 errors=errors,
             )
             gateway = Gateway(settings, config, store, errors) if settings else None
-            health_path = _health_path(config)
-            _touch_health(health_path)
+            _touch_health()
             if command == "reconcile-once":
                 try:
                     reconciler.reconcile_all()
                 finally:
-                    _touch_health(health_path)
+                    _touch_health()
                 return 0
             stop = threading.Event()
 
@@ -221,65 +224,67 @@ def _reconcile_command(config: ControllerConfig, command: str, gateway_path: Pat
                         logging.error(
                             "Cloud observation reporting failed: %s", type(error).__name__
                         )
-                _touch_health(health_path)
+                _touch_health()
                 stop.wait(config.poll_interval_seconds)
             return 0
         finally:
             store.close()
 
 
-_HEALTH_PATH: Path | None = None
+_DEFAULT_HEALTH_PATH = default_health_path()
+_HEALTH_PATH = _DEFAULT_HEALTH_PATH
+_CONFIG_HEALTH_PATH: ContextVar[Path | None] = ContextVar("_CONFIG_HEALTH_PATH", default=None)
 
 
-def _health_path(config: ControllerConfig | None = None) -> Path:
-    if _HEALTH_PATH is not None:
+def _health_path(path: Path | None = None) -> Path:
+    if path is not None:
+        return path
+    if _HEALTH_PATH != _DEFAULT_HEALTH_PATH:
         return _HEALTH_PATH
-    if config is not None:
-        return config.lock_path.parent / "health"
+    if os.environ.get(HEALTH_ENV):
+        return default_health_path()
+    scoped = _CONFIG_HEALTH_PATH.get()
+    if scoped is not None:
+        return scoped
     return default_health_path()
 
 
 def _touch_health(path: Path | None = None) -> None:
-    target = path if path is not None else _health_path()
+    target = _health_path(path)
+    temp_path: Path | None = None
     try:
-        parent = target.parent
-        parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        if not is_safe_health_dir(parent):
-            logging.warning("Health directory %s is not a valid writable directory", parent)
-            return
-        try:
-            existing = target.lstat()
-        except FileNotFoundError:
-            existing = None
-        if existing is not None and (
-            existing.st_uid != os.geteuid() or stat.S_ISDIR(existing.st_mode)
-        ):
-            logging.warning("Health file %s is not a replaceable user-owned file", target)
-            return
+        ensure_secure_dir(target.parent)
         temp_file = tempfile.NamedTemporaryFile(
             mode="w",
             encoding="utf-8",
-            dir=parent,
+            dir=target.parent,
             prefix=f"{target.name}.",
             delete=False,
         )
-        try:
-            with temp_file as f:
-                f.write(f"{time()}\n")
-            Path(temp_file.name).replace(target)
-        except BaseException:
+        temp_path = Path(temp_file.name)
+        with temp_file as f:
+            os.fchmod(f.fileno(), 0o600)
+            f.write(f"{time()}\n")
+        temp_path.replace(target)
+    except OSError as error:
+        if temp_path is not None:
             try:
-                Path(temp_file.name).unlink(missing_ok=True)
+                temp_path.unlink(missing_ok=True)
             except OSError:
                 pass
-            raise
-    except OSError as error:
-        logging.warning("Health heartbeat update failed: %s", type(error).__name__)
+        logging.warning("Health file update failed: %s", type(error).__name__)
+    except BaseException:
+        if temp_path is not None:
+            try:
+                temp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+        raise
 
 
-def _health(max_age: float, config: ControllerConfig | None = None) -> int:
+def _health(max_age: float, path: Path | None = None) -> int:
     try:
-        return check_health(_health_path(config), max_age)
+        return check_health(_health_path(path), max_age)
     except ValueError as error:
         raise ConfigError(str(error)) from error
 

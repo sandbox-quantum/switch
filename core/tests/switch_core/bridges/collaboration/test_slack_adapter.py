@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import re
 from collections.abc import AsyncIterator, Iterator
 from typing import Any
@@ -24,9 +25,11 @@ from switch_core.bridges.collaboration.models import (
     PendingFile,
 )
 from switch_core.bridges.collaboration.slack.adapter import (
+    _SLACK_FILE_HOST_RE,
     SlackAdapter,
     SlackConnectionConfig,
     SlackUser,
+    _is_slack_file_host,
 )
 
 from .agent_senders import every_sender_an_agent
@@ -262,11 +265,11 @@ def test_a_download_stops_at_the_size_limit(served: list[_Served]) -> None:
     [
         "https://example.com/x",
         "https://attacker-slack.com/x",
-        "https://evil-slack.com/x",
+        "https://attacker-slack.com/files/image.png",
+        "https://evilslack.com/x",
         "https://evil-slack-gov.com/x",
-        "https://attacker-slack-gov.com/x",
+        "https://fake-slack-gov.com/x",
         "https://.slack.com/x",
-        "https://files.slack.com../x",
         "https://attacker.com\\.slack.com/x",
         "https://@files.slack.com/x",
     ],
@@ -285,6 +288,27 @@ def test_a_url_off_slacks_hosts_is_refused(served: list[_Served], url: str) -> N
             )
         )
     assert served[0].requests == []
+
+
+def test_slack_file_host_validation_rejects_lookalike_suffix_domains() -> None:
+    for invalid_host in (
+        "attacker-slack.com",
+        "evilslack.com",
+        "fake-slack-gov.com",
+        "evilslack-gov.com",
+        ".slack.com",
+        "files..slack.com",
+    ):
+        assert _SLACK_FILE_HOST_RE.match(invalid_host) is None
+        assert not _is_slack_file_host(invalid_host)
+    for valid_host in (
+        "slack.com",
+        "files.slack.com",
+        "slack-gov.com",
+        "files.slack-gov.com",
+    ):
+        assert _SLACK_FILE_HOST_RE.fullmatch(valid_host) is not None
+        assert _is_slack_file_host(valid_host)
 
 
 # ── Inbound threading ────────────────────────────────────────────────────────
@@ -831,34 +855,158 @@ def test_a_send_slack_refuses_raises_for_the_caller() -> None:
     assert SlackAdapter.classify_refusal(refused.value) == "transient"
 
 
-def test_a_send_to_an_archived_channel_is_told_apart(
-    caplog: pytest.LogCaptureFixture,
+@pytest.mark.parametrize(
+    "send",
+    [
+        lambda adapter: adapter.post_blocks(
+            "C123", "agent-bot", "hi", [], None, reply_broadcast=False
+        ),
+        lambda adapter: adapter.admin_message("C123", "hi"),
+    ],
+    ids=["card", "system message"],
+)
+def test_a_card_or_system_message_slack_refuses_raises_for_the_caller(
+    send: Any,
+) -> None:
+    """Cards and system messages go through the same retry as an agent's
+    message, which only sees a refusal that is raised."""
+    adapter = _adapter()
+    adapter._web_client = _RefusingWebClient("ratelimited")  # type: ignore[assignment]
+
+    with pytest.raises(SlackApiError) as refused:
+        _run(send(adapter))
+
+    assert SlackAdapter.classify_refusal(refused.value) == "transient"
+
+
+@pytest.mark.parametrize(
+    "send",
+    [
+        lambda adapter: adapter.post_blocks(
+            "C123", "agent-bot", "hi", [], None, reply_broadcast=False
+        ),
+        lambda adapter: adapter.admin_message("C123", "hi"),
+    ],
+    ids=["card", "system message"],
+)
+def test_a_card_or_system_message_with_no_client_raises(send: Any) -> None:
+    adapter = _adapter()
+    adapter._web_client = None
+
+    with pytest.raises(BridgeOperationError):
+        _run(send(adapter))
+
+
+@pytest.mark.parametrize("error", ["is_archived", "channel_not_found"])
+def test_a_send_to_a_channel_gone_is_told_apart(
+    caplog: pytest.LogCaptureFixture, error: str
 ) -> None:
     """The bridge unlinks the room on it, so it is a warning, not an error."""
     adapter = _adapter()
-    adapter._web_client = _RefusingWebClient("is_archived")  # type: ignore[assignment]
+    adapter._web_client = _RefusingWebClient(error)  # type: ignore[assignment]
 
     with pytest.raises(SlackApiError) as refused:
         _run(adapter.send_message("C123", "agent-bot", "hi", thread_root_id=None))
 
-    assert SlackAdapter.refused_as_archived(refused.value)
+    assert SlackAdapter.refused_as_gone(refused.value)
     assert [r.levelname for r in caplog.records if "refused" in r.message] == [
         "WARNING"
     ]
 
 
 @pytest.mark.parametrize(
-    "error", ["channel_not_found", "not_in_channel", "ratelimited"]
+    ("error", "level"), [("not_in_channel", "WARNING"), ("invalid_blocks", "ERROR")]
 )
-def test_only_is_archived_counts_as_archived(error: str) -> None:
-    """channel_not_found is also what a private channel the app was removed
-    from answers, so it does not unlink the room."""
+def test_a_send_to_a_channel_the_app_is_not_in_is_a_warning(
+    caplog: pytest.LogCaptureFixture, error: str, level: str
+) -> None:
+    """Inviting the app fixes it, so it is the channel's setup, not a failure
+    of Switch's; a refusal nobody expects is still an error."""
+    adapter = _adapter()
+    adapter._web_client = _RefusingWebClient(error)  # type: ignore[assignment]
+
+    with pytest.raises(SlackApiError) as refused:
+        _run(adapter.send_message("C123", "agent-bot", "hi", thread_root_id=None))
+
+    assert not SlackAdapter.refused_as_gone(refused.value)
+    assert [r.levelname for r in caplog.records if "refused" in r.message] == [level]
+
+
+@pytest.mark.parametrize("error", ["not_in_channel", "ratelimited", "msg_too_long"])
+def test_only_a_channel_archived_or_not_found_counts_as_gone(error: str) -> None:
     refusal = SlackApiError(error, {"error": error})
     wrapped = RuntimeError("relay failed")
-    wrapped.__cause__ = SlackApiError("is_archived", {"error": "is_archived"})
+    wrapped.__cause__ = SlackApiError(
+        "channel_not_found", {"error": "channel_not_found"}
+    )
 
-    assert not SlackAdapter.refused_as_archived(refusal)
-    assert SlackAdapter.refused_as_archived(wrapped)
+    assert not SlackAdapter.refused_as_gone(refusal)
+    assert SlackAdapter.refused_as_gone(wrapped)
+
+
+def test_only_an_archived_channel_is_gone_for_certain() -> None:
+    """`channel_not_found` is also a private channel the app was never added
+    to, so the bridge unlinks on it only where it had connected."""
+    archived = RuntimeError("relay failed")
+    archived.__cause__ = SlackApiError("is_archived", {"error": "is_archived"})
+    not_found = SlackApiError("channel_not_found", {"error": "channel_not_found"})
+
+    assert SlackAdapter.gone_for_certain(archived)
+    assert not SlackAdapter.gone_for_certain(not_found)
+
+
+class _DescribingWebClient(_FakeWebClient):
+    """Answers `conversations.info` with `info`, or refuses it with `refusal`."""
+
+    def __init__(
+        self, *, info: dict[str, Any] | None = None, refusal: str | None = None
+    ) -> None:
+        super().__init__()
+        self.info = info
+        self.refusal = refusal
+        self.described: list[str] = []
+
+    async def conversations_info(self, channel: str) -> dict[str, Any]:
+        self.described.append(channel)
+        if self.refusal is not None:
+            raise SlackApiError(
+                self.refusal, response={"ok": False, "error": self.refusal}
+            )
+        return {"ok": True, "channel": self.info}
+
+
+_NOT_FOUND = SlackApiError("channel_not_found", {"error": "channel_not_found"})
+
+
+@pytest.mark.parametrize(
+    ("client", "gone"),
+    [
+        (_DescribingWebClient(refusal="channel_not_found"), True),
+        (_DescribingWebClient(info={"id": "C123", "is_archived": True}), True),
+        (_DescribingWebClient(info={"id": "C123", "is_archived": False}), False),
+        (_DescribingWebClient(refusal="ratelimited"), False),
+    ],
+)
+def test_a_channel_not_found_is_gone_only_if_slack_still_says_so(
+    client: _DescribingWebClient, gone: bool
+) -> None:
+    """channel_not_found on a post can be passing, so Slack is asked about the
+    channel again before the bridge unlinks its room."""
+    adapter = _adapter()
+    adapter._web_client = client  # type: ignore[assignment]
+
+    assert _run(adapter.confirm_gone("C123", _NOT_FOUND)) is gone
+    assert client.described == ["C123"]
+
+
+def test_an_archived_channel_needs_no_asking_again() -> None:
+    adapter = _adapter()
+    client = _DescribingWebClient(refusal="ratelimited")
+    adapter._web_client = client  # type: ignore[assignment]
+
+    archived = SlackApiError("is_archived", {"error": "is_archived"})
+    assert _run(adapter.confirm_gone("C123", archived))
+    assert client.described == []
 
 
 def test_a_send_with_no_client_raises() -> None:
@@ -1360,8 +1508,9 @@ async def _accept_invite(**kwargs: Any) -> dict[str, Any]:
 class _FakeSlashWebClient:
     """Serves users_info / conversations_info / chat_postMessage for slash."""
 
-    def __init__(self, *, is_private: bool = False) -> None:
+    def __init__(self, *, is_private: bool = False, refuse: str | None = None) -> None:
         self._is_private = is_private
+        self._refuse = refuse
         self.posts: list[dict[str, Any]] = []
 
     async def users_info(self, **kwargs: Any) -> dict[str, Any]:
@@ -1376,6 +1525,8 @@ class _FakeSlashWebClient:
         return {"channel": {"is_private": self._is_private}}
 
     async def chat_postMessage(self, **kwargs: Any) -> dict[str, str]:
+        if self._refuse is not None:
+            raise SlackApiError("refused", {"ok": False, "error": self._refuse})
         self.posts.append(kwargs)
         return {"ts": "111.1"}
 
@@ -1445,6 +1596,51 @@ def test_slash_command_maps_to_in_room_command() -> None:
     assert "username" not in fake.posts[0]
     assert "/reset @worker" in fake.posts[0]["text"]
     assert cmd.message_ref == "C123:111.1"
+
+
+def test_slash_command_where_the_app_is_not_in_the_channel_asks_to_add_it(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    posted: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        posted.append(request)
+        return httpx.Response(200, text="ok")
+
+    real_client = httpx.AsyncClient
+    monkeypatch.setattr(
+        httpx,
+        "AsyncClient",
+        lambda **kwargs: real_client(transport=httpx.MockTransport(handler), **kwargs),
+    )
+    adapter = _adapter()
+    adapter._bot_user_id = "UBOT"
+    adapter._web_client = _FakeSlashWebClient(refuse="not_in_channel")  # type: ignore[assignment]
+    commands = _capture_commands(adapter)
+    response_url = "https://hooks.slack.com/commands/T123/1/abc"
+
+    with caplog.at_level("INFO"):
+        _run(
+            adapter._handle_slash_command(
+                {
+                    "command": "/reset",
+                    "text": "@worker",
+                    "channel_id": "C123",
+                    "user_id": "U123",
+                    "response_url": response_url,
+                }
+            )
+        )
+
+    assert commands == []
+    [request] = posted
+    assert str(request.url) == response_url
+    body = json.loads(request.read())
+    assert body["response_type"] == "ephemeral"
+    assert body["text"] == "Add <@UBOT> to this channel to use /reset here."
+    assert [r.levelname for r in caplog.records if "is not in" in r.getMessage()] == [
+        "INFO"
+    ]
 
 
 def test_slash_command_private_channel_type_resolved() -> None:
@@ -1749,6 +1945,77 @@ class _FakeUploadWebClient(_FakeWebClient):
         return self._upload_response
 
 
+class _FakeBatchUploadWebClient(_FakeUploadWebClient):
+    """The three upload steps one post of several files takes, counting how
+    many files are between asking for a URL and sending their bytes."""
+
+    def __init__(self, *, upload_status: int) -> None:
+        super().__init__()
+        self.upload_status = upload_status
+        self.in_flight = 0
+        self.most_in_flight = 0
+        self.completed: list[dict[str, Any]] = []
+
+    async def files_getUploadURLExternal(self, **kwargs: Any) -> dict[str, Any]:
+        self.in_flight += 1
+        self.most_in_flight = max(self.most_in_flight, self.in_flight)
+        await asyncio.sleep(0.01)
+        name = kwargs["filename"]
+        return {
+            "file_id": f"F-{name}",
+            "upload_url": f"https://files.example.com/{name}",
+        }
+
+    def upload_bytes(self, request: httpx.Request) -> httpx.Response:
+        self.in_flight -= 1
+        return httpx.Response(self.upload_status)
+
+    async def files_completeUploadExternal(self, **kwargs: Any) -> dict[str, Any]:
+        self.completed.append(kwargs)
+        return {"files": [{"shares": {"public": {"C123": [{"ts": "42.1"}]}}}]}
+
+
+def _batch_adapter(fake: _FakeBatchUploadWebClient) -> SlackAdapter:
+    adapter = _adapter()
+    adapter._web_client = fake  # type: ignore[assignment]
+    adapter._upload_http = lambda: httpx.AsyncClient(
+        transport=httpx.MockTransport(fake.upload_bytes)
+    )
+    return adapter
+
+
+def _files(count: int) -> list[OutboundAttachment]:
+    return [
+        OutboundAttachment(filename=f"{i}.png", mimetype="image/png", data=b"x")
+        for i in range(count)
+    ]
+
+
+def test_many_files_upload_several_at_a_time_as_one_post() -> None:
+    fake = _FakeBatchUploadWebClient(upload_status=200)
+    adapter = _batch_adapter(fake)
+
+    ref = _run(adapter.send_attachments("C123", "agent-a", _files(16), None, None))
+
+    assert 1 < fake.most_in_flight <= 8
+    assert len(fake.completed) == 1
+    post = fake.completed[0]
+    assert [f["id"] for f in post["files"]] == [f"F-{i}.png" for i in range(16)]
+    assert post["channel_id"] == "C123"
+    assert fake.uploads == []
+    assert ref == "C123:42.1"
+
+
+def test_a_failed_byte_upload_falls_back_to_one_post_per_file() -> None:
+    fake = _FakeBatchUploadWebClient(upload_status=500)
+    adapter = _batch_adapter(fake)
+
+    _run(adapter.send_attachments("C123", "agent-a", _files(3), None, None))
+
+    assert fake.completed == []
+    assert [up["filename"] for up in fake.uploads] == ["0.png", "1.png", "2.png"]
+
+
 def test_send_attachment_uploads_file_with_sender_and_caption() -> None:
     adapter = _adapter()
     fake = _FakeUploadWebClient(
@@ -1924,3 +2191,55 @@ def test_backtick_wrapped_command_from_bot_is_not_run() -> None:
 
     # An agent posting a `!command` reference must never trigger it.
     assert commands == []
+
+
+# ── Text translation ─────────────────────────────────────────────────────────
+
+
+def test_an_enterprise_grid_mention_from_slack_reads_as_the_name() -> None:
+    adapter = _adapter()
+    adapter._user_cache["W0CAROL"] = SlackUser(name="carol", display_name="carol")
+
+    assert adapter.translate_inbound("hi <@W0CAROL>") == "hi @carol"
+
+
+@pytest.mark.parametrize("ending", [".", "...", "-", "_"])
+def test_a_mention_ending_a_sentence_is_still_a_mention(ending: str) -> None:
+    adapter = _adapter()
+    adapter._remember_mention_target("alice", "U0ALICE")
+
+    assert adapter.translate_outbound(f"thanks @alice{ending}") == (
+        f"thanks <@U0ALICE>{ending}"
+    )
+
+
+def test_a_name_with_a_dot_inside_is_mentioned_whole() -> None:
+    adapter = _adapter()
+    adapter._remember_mention_target("bob.smith", "U0BOB")
+    adapter._remember_mention_target("bob", "U0OTHER")
+
+    assert adapter.translate_outbound("cc @bob.smith.") == "cc <@U0BOB>."
+
+
+def test_a_link_with_parentheses_in_its_url_is_one_slack_link() -> None:
+    adapter = _adapter()
+
+    assert (
+        adapter.translate_outbound(
+            "see [Mercury](https://en.example.org/wiki/Mercury_(planet))"
+        )
+        == "see <https://en.example.org/wiki/Mercury_(planet)|Mercury>"
+    )
+
+
+def test_slack_markup_written_in_a_body_is_shown_not_parsed() -> None:
+    """Only the translation writes Slack markup: a body that spells out a
+    mention or a link shows it as text."""
+    adapter = _adapter()
+
+    sent = adapter.translate_outbound("try <@U0JANE> or <https://a.example|b> & c")
+
+    assert sent == "try &lt;@U0JANE&gt; or &lt;https://a.example|b&gt; &amp; c"
+    assert adapter.translate_inbound(sent) == (
+        "try <@U0JANE> or <https://a.example|b> & c"
+    )

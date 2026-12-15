@@ -3,6 +3,7 @@ import { serviceConnection } from "../../test/serviceConnection";
 import {
   brokenLine,
   type CardViewer,
+  connectedAsLine,
   connectorCardView,
   prefilledAccess,
   replacedAppWarning,
@@ -71,6 +72,15 @@ describe("a GitHub sign-in through a replaced App", () => {
       "Sign in at Google, through your organization's app",
     );
     expect(signInLabel(google({ sign_in_app: null }))).toBe("Sign in at Google");
+  });
+});
+
+describe("connectedAsLine", () => {
+  it("names no account for a connector that takes no sign-in", () => {
+    const line = connectedAsLine(
+      serviceConnection({ auth_type: "none", status: "active", consent: "write", external_identity: "Deepwiki" }),
+    );
+    expect(line).toBe("Connected · Read and write");
   });
 });
 

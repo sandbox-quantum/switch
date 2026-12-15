@@ -85,12 +85,12 @@ switch-agent-controller enroll \
   [--name build-box] [--description "The build box in the office"] [--data-dir <dir>] \
   [--secret-store keychain|secret-service|file]
 
-switch-agent-controller install-service [--data-dir <dir>] [--env-file <path>]
-switch-agent-controller run [--data-dir <dir>] [--env-file <path>]
-switch-agent-controller status [--data-dir <dir>]
-switch-agent-controller sealing-key [--data-dir <dir>]
-switch-agent-controller set-info [--name <name>] [--description <text>] [--data-dir <dir>]
-switch-agent-controller doctor [--data-dir <dir>] [--env-file <path>]
+switch-agent-controller install-service [--data-dir <dir>] [--workspace <[server/]id or name>] [--env-file <path>]
+switch-agent-controller run [--data-dir <dir>] [--workspace <[server/]id or name>] [--env-file <path>]
+switch-agent-controller status [--data-dir <dir>] [--workspace <[server/]id or name>]
+switch-agent-controller sealing-key [--data-dir <dir>] [--workspace <[server/]id or name>]
+switch-agent-controller set-info [--name <name>] [--description <text>] [--data-dir <dir>] [--workspace <[server/]id or name>]
+switch-agent-controller doctor [--data-dir <dir>] [--workspace <[server/]id or name>] [--env-file <path>]
 switch-agent-controller update [--check]
 ```
 
@@ -110,6 +110,9 @@ switch-agent-controller update [--check]
   controller whose credential is handed over with `--credential-stdin` is
   renamed in the gateway instead. It can run while `run` does.
 - `status` reads only local state. It makes no network call.
+- One machine can be enrolled in several workspaces: run `enroll` again with a
+  code from the other workspace. See
+  [Several workspaces on one machine](#several-workspaces-on-one-machine).
 - Logging goes to stderr. Set the level with `SWITCH_CONTROLLER_LOG_LEVEL`
   (`debug`, `info`, `warn`, `error`; the default is `info`).
 - Outside a box, `SWITCH_MAX_AGENT_HOSTS` and `SWITCH_MAX_LIVE_SESSIONS` set
@@ -370,10 +373,13 @@ it (`Login key:`), and `status` shows it, so it can be checked on the machine.
 
 Switch then queues a `provider.login` operation. The controller fetches the
 login, opens it, checks the provider signs in with it, and reports the result.
-Console shows that result: the operation fails with `provider_login_expired`
-when the provider does not sign in with the login, and `provider_login_missing`
-when there is none. From then on the provider is reported ready with
-`auth_source: "sealed"`.
+Console shows that result: the operation fails with `login_rejected` when the
+provider turns the login down before it ever signed in here (the provider is
+then reported `auth: "missing"`, saying the login was not accepted, and the
+give form in Console and on the web takes it back), `provider_login_expired`
+when a login that signed in no longer does or its check cannot confirm it, and
+`provider_login_missing` when there is none. From then on the provider is
+reported ready with `auth_source: "sealed"`.
 
 On a box, a login can also be checked before it is given: Switch queues a
 `provider.check_login` operation carrying the sealed login, and the controller
@@ -412,7 +418,26 @@ so a key OpenAI turns down never replaces one that works.
   `agy` CLI only, not the retired `antigravity-acp`) gets `AGY_ADC_AUTH=true`,
   `GOOGLE_CLOUD_PROJECT` and `GOOGLE_CLOUD_QUOTA_PROJECT` (the project),
   `GOOGLE_CLOUD_LOCATION` (the region) and the same
-  `GOOGLE_APPLICATION_CREDENTIALS`, with `GEMINI_API_KEY` blanked.
+  `GOOGLE_APPLICATION_CREDENTIALS`, with `GEMINI_API_KEY` blanked. Each agy
+  process also gets `BAICODE_MANAGEMENT_ENDPOINT_URL`, pointing at a loopback
+  relay in the agent host that passes agy's Business AI Code calls to Google
+  unchanged, but answers Google's refusal to bill the model catalog to a
+  project the account may not use (`USER_PROJECT_DENIED`) as the service
+  being turned off, so agy 1.5.30 and later run on their built-in model list
+  rather than none (`agent-providers/src/antigravity/model-catalog-relay.ts`).
+  The relay reaches Google through the proxy agy is set to use
+  (`HTTPS_PROXY`). Node before 22.21 (or 24.5 on Node 24) cannot, so there
+  agy behind a proxy runs without the relay, and the host log says so.
+- Claude can also be given an Amazon Bedrock login, on a server with the
+  `additional_agent_providers` flag on: a Bedrock API key, the AWS region it
+  was made in, and optionally a model (a Bedrock model or inference profile
+  id). The agent's environment gets `CLAUDE_CODE_USE_BEDROCK=1`,
+  `AWS_BEARER_TOKEN_BEDROCK` and `AWS_REGION`, here as on a person's own
+  computer in Console. On a Switch Cloud box the provider gateway holds the
+  key instead (see `src/box/BOX-MODE.md`).
+- On a Switch Cloud box, a model login can also be given to the box once, for
+  every provider there that can use it (box model logins, in
+  `src/box/BOX-MODE.md`).
 - Logins are kept in memory only, and fetched again every ten minutes and on
   each `provider.login` and `provider.recheck`. When Switch cannot be reached,
   the login already held is kept.
@@ -854,7 +879,8 @@ It holds:
 | `releases/` | With `install-service`: the releases the controller installed for itself, each an npm prefix, and `current`, the link the service runs through. |
 
 An agent whose definition names no directory works in
-`~/.switch/agents/<server>/<name>/`, where `<server>` is the server's address
+`~/.switch/agents/<server>/<name>/` (`~/.switch/workspaces/<server>/workspace-<workspace id>/<name>/`
+for a controller that knows its workspace: see below), where `<server>` is the server's address
 (`localhost-8000`, `switch.example.com`). The server fills this path in once the
 controller reports `machine.workspaces_dir`. A missing directory under that folder
 is made; any other must already exist. A directory in the data directory is
@@ -871,6 +897,40 @@ with the user's. A controller Switch Console runs keeps the user's folder, where
 Console reads its sessions, and so does a named data directory that ran agents
 before this version, so its sessions are found again. `SWITCH_SDK_SESSIONS_DIR`
 names the folder outright.
+
+### Several workspaces on one machine
+
+Each workspace's controller has a folder of its own in the data directory,
+`workspace-controllers/<server>/workspace-<workspace id>/`, from the workspace
+Switch says the code belonged to (a workspace's id is unique only on its
+server); `--data-dir` and `SWITCH_CONTROLLER_DATA_DIR` name that data directory,
+as the OS default does. Each controller is a device of its own in its workspace,
+with its own service, keychain entries and relay; the machine is the same device
+in every workspace, so enrolling one again takes over the controller it ran
+there, in its folder.
+
+A data directory from before holds its controller itself. It stays there, and
+any further workspace's controller goes in a folder beside it. A server too
+old to say the workspace gets `controller-<controller id>/` instead.
+
+Without `--workspace`, the other commands act on the controller the data
+directory holds itself, from before; else on the only one in its workspace
+folders; with more than one, they list them and ask for `--workspace`. It takes
+the workspace's id or name, ignoring case, optionally after its server
+(`switch.example.com/Engineering`), and a value naming no controller, or more
+than one, is refused rather than falling back. What the CLI prints and writes
+into a service names a controller beyond doubt: `--data-dir <data dir>
+--workspace <server>/<workspace id>`, or `--data-dir <its folder>` for a
+controller that knows no workspace. `install.sh` and Switch Console's SSH hosts
+follow the folder `enroll` chose.
+
+An agent's working directory may not be in the data directory or any of its
+folders, whichever controller runs it. An agent with no directory of its own
+works in `~/.switch/workspaces/<server>/workspace-<workspace id>/<name>/` when its
+controller knows its workspace, so agents of the same name in two workspaces
+don't share one; the tree is apart from the one below, so an agent's name never
+meets a workspace's folder. A controller enrolled before it knew its workspace keeps
+`~/.switch/agents/<server>/<name>/`, and its agents keep their folders.
 
 ## The file secret store
 

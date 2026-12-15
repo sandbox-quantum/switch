@@ -60,6 +60,7 @@ async function render(props: Partial<React.ComponentProps<typeof GiveMachineLogi
           queryKey={['shots']}
           give={async () => 'op-1'}
           outcome={async () => outcome}
+          withdraw={async () => {}}
           failureText={(_error, fallback) => fallback}
           sealing={null}
           onClose={() => {}}

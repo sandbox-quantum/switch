@@ -59,6 +59,8 @@ class _Bridge:
     def __new__(cls, bridge_type: str):
         core = object.__new__(CollaborationCore)
         core._bridge_type = bridge_type  # type: ignore[attr-defined]
+        core._bridge_id = "bridge-1"  # type: ignore[attr-defined]
+        core._bridge_display_name = "Test workspace"  # type: ignore[attr-defined]
         core._adapter = SlackAdapter.__new__(SlackAdapter)  # type: ignore[attr-defined]
         return core
 

@@ -50,6 +50,19 @@ describe('machineProvider', () => {
     });
   });
 
+  it('keeps the box model login the machine reported the provider runs on', () => {
+    expect(
+      machineProvider({
+        provider: 'goose',
+        installed: true,
+        auth: 'ok',
+        problem: null,
+        loginHelps: true,
+        boxModelLogin: 'amazon-bedrock',
+      }).boxModelLogin
+    ).toBe('amazon-bedrock');
+  });
+
   it('keeps what the machine warns of a ready provider, still ready', () => {
     const warning =
       'Signed in to Kiro CLI with the login stored on this device, which Kiro uses instead of the KIRO_API_KEY it was given. Run kiro-cli logout on this device to use the key.';
@@ -244,6 +257,21 @@ describe('ownedMachines', () => {
       sshHosts: [],
     });
     expect(cloud?.cloud).toBe(true);
+  });
+
+  it('says a box takes model logins only where the server says so', () => {
+    const local = { thisComputer: null, sshHosts: [] };
+    const [box, other, older] = ownedMachines(
+      [
+        controller({ id: 'box', kind: 'ec2', modelLogins: true }),
+        controller({ id: 'other', kind: 'ec2', modelLogins: false }),
+        controller({ id: 'older', kind: 'ec2', modelLogins: null }),
+      ],
+      local
+    );
+    expect(box!.modelLogins).toBe(true);
+    expect(other!.modelLogins).toBe(false);
+    expect(older!.modelLogins).toBeUndefined();
   });
 
   it('shows the cloud machine as Switch Cloud, whatever an older server named it', () => {

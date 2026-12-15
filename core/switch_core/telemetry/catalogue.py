@@ -19,6 +19,7 @@ from dataclasses import dataclass
 from switch_core import messaging_platforms
 from switch_core.connections.loader import CATALOG as SERVICE_CATALOG
 from switch_core.official_templates import official_templates
+from switch_core.providers.box_model_logins import BOX_MODEL_PROVIDERS
 from switch_core.telemetry.models import MODEL_FAMILIES
 from switch_core.telemetry.reactions import REACTIONS, SENTIMENTS
 
@@ -372,6 +373,9 @@ PROVIDER = one_of(
     "hermes",
     "other",
 )
+
+# A model provider a box model login is for (`providers/box_model_logins.py`).
+MODEL_PROVIDER = one_of(*BOX_MODEL_PROVIDERS)
 
 # What a sign-up's address says about who signed up: a domain an organisation
 # controls (`work`), a public mail provider's (`free`), a throwaway one
@@ -1237,6 +1241,14 @@ CATALOGUE: Mapping[str, Mapping[str, PropertyType]] = {
     },
     # A login for an AI provider given to one of the person's devices.
     "provider_login_given": {"provider": PROVIDER, "placement": PLACEMENT},
+    # A model provider's login given to the person's Switch Cloud box once,
+    # for every provider there that can use it, and taken back. `replaced`: it
+    # took the place of one the box already had for that model provider.
+    "box_model_login_given": {"model_provider": MODEL_PROVIDER, "replaced": BOOLEAN},
+    "box_model_login_removed": {"model_provider": MODEL_PROVIDER},
+    # The box's controller fetching a box model login, which it does when a
+    # provider there signs in with it. As the login's giver's.
+    "box_model_login_fetched": {"model_provider": MODEL_PROVIDER},
     # ── Room schedules ───────────────────────────────────────────────────────
     # Messages Switch posts to a room's agents on a timer (`room_schedules.py`).
     # Set up by a person (`set_by` user) or by an agent for its owner; a

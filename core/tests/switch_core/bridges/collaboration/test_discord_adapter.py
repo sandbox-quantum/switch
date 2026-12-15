@@ -701,10 +701,23 @@ def test_a_download_stops_at_the_size_limit(served: list[_Served]) -> None:
     assert served[0].chunks_sent == 3
 
 
-def test_a_url_off_discords_hosts_is_refused(served: list[_Served]) -> None:
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://example.com/f.bin",
+        "https://attackerdiscordapp.com/payload.png",
+        "https://evil-discordapp.com/f.bin",
+        "https://evil-discordapp.net/internal-probe",
+        "https://maliciousdiscordapp.net/f.bin",
+        "https://.discordapp.com/f.bin",
+        "https://attacker.com\\.discordapp.com/f.bin",
+        "https://@cdn.discordapp.com/f.bin",
+    ],
+)
+def test_a_url_off_discords_hosts_is_refused(served: list[_Served], url: str) -> None:
     served.append(_Served(b"x"))
     with pytest.raises(ValueError, match="not a Discord file URL"):
-        _run(_adapter().download_inbound_file(_pending("https://example.com/f.bin")))
+        _run(_adapter().download_inbound_file(_pending(url)))
     assert served[0].requests == []
 
 

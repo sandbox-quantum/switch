@@ -689,6 +689,34 @@ describe('the connect form for a platform with no guided setup', () => {
     expect(el.textContent).not.toContain('needs a public HTTPS address');
   });
 
+  it('brings the server’s refusal into view, at the end of a form that scrolls', async () => {
+    createBridge.mockResolvedValue({
+      kind: 'invalid',
+      message: 'the bot token was not accepted',
+    });
+    const scrolled = vi.spyOn(Element.prototype, 'scrollIntoView');
+    const el = await renderFor('discord');
+
+    for (const input of typedInputs(el).slice(1)) {
+      await act(async () => {
+        const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
+        setter.call(input, 'typed');
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+    }
+    scrolled.mockClear();
+    await act(async () => button(el, 'Connect').click());
+    await settle();
+
+    const refusal = el.querySelector('[role="alert"]');
+    expect(refusal?.textContent).toBe(
+      'The server rejected these details: the bot token was not accepted'
+    );
+    // Pressing Connect must not look like it did nothing.
+    expect(scrolled.mock.contexts).toContain(refusal);
+    scrolled.mockRestore();
+  });
+
   it('names the connection after the platform and focuses its first credential', async () => {
     const token = (key: string, label: string) => ({
       key,

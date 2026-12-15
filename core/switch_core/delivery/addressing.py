@@ -480,15 +480,6 @@ class AddressingResolver:
             return AddressingDecision(allowed=True, refusal="")
 
         principal = await self.resolve_sender(session, sender, content)
-        if (
-            principal is not None
-            and principal.kind == "platform"
-            and principal.on_behalf_of is None
-            and relay_failure_about(content) == agent.id
-        ):
-            # Switch telling the agent its own message went undelivered asks
-            # nothing of it on anyone's authority, so no policy is in the way.
-            return AddressingDecision(allowed=True, refusal="")
         group_id = await self.group_of(session, room_id)
 
         if principal is None:
@@ -505,6 +496,15 @@ class AddressingResolver:
             )
             return AddressingDecision(allowed=False, refusal=ADDRESSING_DENIED_MESSAGE)
 
+        if (
+            principal.kind == "platform"
+            and principal.on_behalf_of is None
+            and relay_failure_about(content) == agent.id
+        ):
+            # Switch telling the agent its own message went undelivered asks
+            # nothing of it on anyone's authority, so no policy is in the way.
+            return AddressingDecision(allowed=True, refusal="")
+
         if principal.kind == "platform" and principal.on_behalf_of is not None:
             allowed = allows_on_behalf_of(
                 policy,
@@ -516,6 +516,10 @@ class AddressingResolver:
                 ),
                 owner_user_id=agent.owner_id,
             )
+        elif principal.kind == "platform" and relay_failure_about(content) == agent.id:
+            # Switch telling the agent its own message went undelivered asks
+            # nothing of it on anyone's authority, so no policy is in the way.
+            allowed = True
         elif policy.is_open() and principal.kind != "platform":
             allowed = True
         else:

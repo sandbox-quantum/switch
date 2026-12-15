@@ -33,6 +33,14 @@ import {
   type BridgeConfigSchema,
   bridgeConfigFields,
 } from '@switch-console/chat-ui/model/connect-messaging-app';
+import type {
+  CustomConnectorAuth,
+  CustomConnectorEdit,
+  CustomInspection,
+  CustomTestResult,
+  CustomTool,
+  NewCustomConnector,
+} from '@switch-console/chat-ui/model/custom-connectors';
 import { policyNamesOwner } from '@switch-console/chat-ui/model/owner-policy';
 import { roomAccessForChannel } from '@switch-console/chat-ui/model/room-access';
 import type {
@@ -72,6 +80,11 @@ import {
   connectionCatalogSchema,
   knownPasteMethods,
   knownUnavailableCode,
+  type ServiceConnectionWire,
+  customInspectionSchema,
+  customTestResultSchema,
+  customToolSchema,
+  serviceConnectionWireSchema,
   serviceConnectionsSchema,
   workspaceServiceChangeSchema,
   workspaceServicesSchema,
@@ -5242,7 +5255,12 @@ export async function getConnectionCatalog(
     if (error instanceof GatewayError && error.status === 404) return getOlderCatalog(server);
     throw error;
   }
-  return serviceConnectionsSchema.parse(await response.json()).connections.map((entry) => ({
+  return serviceConnectionsSchema.parse(await response.json()).connections.map(catalogEntry);
+}
+
+/** One `/service-connections` entry as the screens take it. */
+function catalogEntry(entry: ServiceConnectionWire): ConnectionCatalogEntry {
+  return {
     slug: entry.slug,
     name: entry.name,
     category: entry.category,
@@ -5284,7 +5302,8 @@ export async function getConnectionCatalog(
     app: entry.app,
     workspace_enabled: entry.workspace_enabled,
     organization_locked: entry.organization_locked,
-  }));
+    custom: entry.custom,
+  };
 }
 
 async function getOlderCatalog(server: SwitchServer): Promise<ConnectionCatalogEntry[]> {
@@ -5331,6 +5350,7 @@ async function getOlderCatalog(server: SwitchServer): Promise<ConnectionCatalogE
         app: null,
         workspace_enabled: null,
         organization_locked: false,
+        custom: null,
       }))
   );
 }
@@ -5902,6 +5922,101 @@ export async function connectServiceWithPaste(
   );
   return servicePasteConnectedSchema.parse(await response.json());
 }
+/** Connect a custom connector that takes no credentials (`auth_type: none`) for the signed-in person. */
+export async function connectCustomConnector(server: SwitchServer, service: string) {
+  await gatewayFetch(server, `/custom-connectors/${encodeURIComponent(service)}/connect`, {
+    authenticated: true,
+    method: 'POST',
+  });
+}
+/** What a custom connector's address answers before anything is saved. */
+export async function inspectCustomConnector(
+  server: SwitchServer,
+  url: string
+): Promise<CustomInspection> {
+  const response = await gatewayFetch(server, '/custom-connectors/inspect', {
+    authenticated: true,
+    method: 'POST',
+    body: { url },
+  });
+  return customInspectionSchema.parse(await response.json());
+}
+/** Try a custom connector's server: its tools, or for a sign-in whether it can start. The key is never kept. */
+export async function testCustomConnector(
+  server: SwitchServer,
+  auth: CustomConnectorAuth
+): Promise<CustomTestResult> {
+  const response = await gatewayFetch(server, '/custom-connectors/test', {
+    authenticated: true,
+    method: 'POST',
+    body: auth,
+  });
+  return customTestResultSchema.parse(await response.json());
+}
+/** A server's own icon, fetched by Switch (never a third party), as a `data:` URL; null for none. */
+export async function fetchCustomConnectorIcon(
+  server: SwitchServer,
+  url: string
+): Promise<string | null> {
+  const response = await gatewayFetch(server, '/custom-connectors/icon', {
+    authenticated: true,
+    method: 'POST',
+    body: { url },
+  });
+  return z.object({ icon_data_url: z.string().nullable() }).parse(await response.json())
+    .icon_data_url;
+}
+/** Add a custom connector; with a key or no credentials the person adding it is connected. */
+export async function createCustomConnector(
+  server: SwitchServer,
+  connector: NewCustomConnector
+): Promise<ConnectionCatalogEntry> {
+  const response = await gatewayFetch(server, '/custom-connectors', {
+    authenticated: true,
+    method: 'POST',
+    body: connector,
+  });
+  return catalogEntry(serviceConnectionWireSchema.parse(await response.json()));
+}
+/** Change how a custom connector reads, or (a workspace admin) who can use it. */
+export async function updateCustomConnector(
+  server: SwitchServer,
+  service: string,
+  edit: CustomConnectorEdit
+): Promise<ConnectionCatalogEntry> {
+  const response = await gatewayFetch(server, `/custom-connectors/${encodeURIComponent(service)}`, {
+    authenticated: true,
+    method: 'PATCH',
+    body: edit,
+  });
+  return catalogEntry(serviceConnectionWireSchema.parse(await response.json()));
+}
+/**
+ * Remove a custom connector: everyone's connection and every agent's grant on
+ * it go too. Resolves to what Switch could not revoke at the server.
+ */
+export async function removeCustomConnector(
+  server: SwitchServer,
+  service: string
+): Promise<string[]> {
+  const response = await gatewayFetch(server, `/custom-connectors/${encodeURIComponent(service)}`, {
+    authenticated: true,
+    method: 'DELETE',
+  });
+  return z.object({ warnings: z.array(z.string()) }).parse(await response.json()).warnings;
+}
+/** A custom connector's tools, listed live with the signed-in person's own connection. */
+export async function fetchCustomConnectorTools(
+  server: SwitchServer,
+  service: string
+): Promise<CustomTool[]> {
+  const response = await gatewayFetch(
+    server,
+    `/custom-connectors/${encodeURIComponent(service)}/tools`,
+    { authenticated: true }
+  );
+  return z.object({ tools: z.array(customToolSchema) }).parse(await response.json()).tools;
+}
 /** Disconnect `service`: its grants go with it, and what was issued is revoked. */
 export async function disconnectService(server: SwitchServer, service: string) {
   const response = await gatewayFetch(
@@ -6009,6 +6124,11 @@ export type ManagementController = {
    * server's `browser_sign_in`); null from a server too old to say.
    */
   browserSignIn: boolean | null;
+  /**
+   * It is a Switch Cloud box whose controller takes box model logins (the
+   * server's `model_logins`); null, or absent, from a server too old to say.
+   */
+  modelLogins?: boolean | null;
   /** Its connection as Switch last recorded it: the current one, or the last; null when it never connected. */
   connection: ControllerConnection | null;
   /** The release Switch tells it to run; null when it is told none, as for one Console updates. */
@@ -6127,6 +6247,13 @@ type ManagementControllerJson = {
   public_key?: { alg: string; key: string; key_id: string } | null;
   version?: string | null;
   browser_sign_in?: boolean;
+  model_logins?: boolean;
+  /**
+   * Whether its controller restarts itself when asked: true from one listing
+   * `controller.restart`, false from one listing `controller.unsupervised`,
+   * null from one listing neither (older). Console doesn't ask, so unread.
+   */
+  can_restart?: boolean | null;
   connection?: {
     connected_at: string;
     disconnected_at: string | null;
@@ -6269,6 +6396,7 @@ export async function fetchManagementControllers(
       : null,
     version: json.version ?? null,
     browserSignIn: typeof json.browser_sign_in === 'boolean' ? json.browser_sign_in : null,
+    modelLogins: typeof json.model_logins === 'boolean' ? json.model_logins : null,
     connection: json.connection
       ? {
           connectedAt: json.connection.connected_at,
@@ -6323,6 +6451,33 @@ export async function fetchMachineGivenLogins(
   );
   const body = (await res.json()) as { provider: string }[];
   return body.map((login) => login.provider);
+}
+
+/**
+ * The logins Switch holds for a machine (`GET /controllers/{id}/provider-logins`):
+ * each provider's own and, on a Switch Cloud box, its box model logins
+ * (`model:<model provider>`), with each one's revision and when it was last
+ * given; never what they hold.
+ */
+export async function fetchMachineListedLogins(
+  server: SwitchServer,
+  controllerId: string
+): Promise<{ provider: string; revision: number; updatedAt: string | null }[]> {
+  const res = await managementFetch(
+    server,
+    `/controllers/${encodeURIComponent(controllerId)}/provider-logins`,
+    { authenticated: true }
+  );
+  const body = (await res.json()) as {
+    provider: string;
+    revision: number;
+    updated_at?: string | null;
+  }[];
+  return body.map((login) => ({
+    provider: login.provider,
+    revision: login.revision,
+    updatedAt: login.updated_at ?? null,
+  }));
 }
 
 /** Takes back the provider login given to a machine. */
