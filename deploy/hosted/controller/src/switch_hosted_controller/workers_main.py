@@ -88,6 +88,7 @@ from .box_scaler import (
     KubeApi,
     RoomSignal,
     boxes_from_secret,
+    full_round,
     load_boxes,
     reconcile_once,
     removals_from_secret,
@@ -470,6 +471,10 @@ class Workers:
         target.update(boxes)
 
     def _scale(self) -> None:
+        with full_round(self.kube):
+            self._scale_every_box()
+
+    def _scale_every_box(self) -> None:
         held: set[str] = set()
         steps = reconcile_once(
             self.core,

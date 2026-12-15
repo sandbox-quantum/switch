@@ -518,6 +518,14 @@
         "verb": "list"
       },
       {
+        "group": "apps",
+        "name": "",
+        "namespace": "",
+        "resource": "statefulsets",
+        "subresource": "",
+        "verb": "list"
+      },
+      {
         "group": "",
         "name": "box-0",
         "namespace": "(box)",
@@ -772,6 +780,14 @@
         "name": "",
         "namespace": "",
         "resource": "persistentvolumes",
+        "subresource": "",
+        "verb": "list"
+      },
+      {
+        "group": "apps",
+        "name": "",
+        "namespace": "",
+        "resource": "statefulsets",
         "subresource": "",
         "verb": "list"
       },

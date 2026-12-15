@@ -19,6 +19,7 @@ from collections.abc import Callable
 from typing import Any
 from urllib.error import HTTPError
 
+from .box_listing import BoxLister
 from .box_names import KNOWN_BOX_NAMESPACE_RE
 
 BOX = "box"
@@ -66,6 +67,12 @@ class BoxImageKubeApi:
 
     def __init__(self, call: Callable[..., Any]):
         self._call = call
+        self._lister = BoxLister(call)
+
+    def statefulsets(self) -> dict[str, dict[str, Any]] | None:
+        """Every box's StatefulSet by namespace, in one LIST; None while the cluster doesn't grant it (or the LIST
+        failed), and the update pass reads box by box."""
+        return self._lister.list()
 
     def statefulset(self, namespace: str) -> dict[str, Any] | None:
         """The box's StatefulSet, or None when there's none."""

@@ -23,7 +23,8 @@ import logging
 import ssl
 import threading
 import time
-from collections.abc import Callable, Collection, Mapping
+from collections.abc import Callable, Collection, Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
@@ -32,6 +33,7 @@ from urllib.parse import urlsplit
 from urllib.request import Request
 from uuid import UUID
 
+from .box_listing import PAGE_TIMEOUT_S, BoxLister
 from .box_names import KNOWN_BOX_NAMESPACE_RE, is_box_keyed
 from .cluster_watch import ClusterWatch, RestartCounter, box_image, box_node, template_image
 from .evictions import EvictionWatch, status_document
@@ -598,6 +600,10 @@ def reconcile_once(
             if reported_missing is not None:
                 reported_missing.pop(machine_id, None)  # there again: a later loss is reported anew
             action, observed = decide(desired, replicas, ready)
+            if action and _listed(kube, namespace):
+                # Read at the round's start: the box is read again by name before it's written, as it always was.
+                replicas, ready = kube.scale_now(namespace)  # type: ignore[attr-defined]
+                action, observed = decide(desired, replicas, ready)
             if action == "scale_up":
                 if codes is not None:
                     codes.before_start(machine_id, namespace)
@@ -809,17 +815,18 @@ def run(
     waiting: dict[str, float] = {}
     while not stop():
         try:
-            reconcile_once(
-                core,
-                kube,
-                boxes,
-                waiting,
-                place=place,
-                rebalance=rebalance,
-                codes=codes,
-                watch=watch,
-                box_facts=box_facts,
-            )
+            with full_round(kube):
+                reconcile_once(
+                    core,
+                    kube,
+                    boxes,
+                    waiting,
+                    place=place,
+                    rebalance=rebalance,
+                    codes=codes,
+                    watch=watch,
+                    box_facts=box_facts,
+                )
         except Exception:  # keep going; the next pass retries
             logger.exception("Box scaler pass failed; retrying.")
         if cluster is not None:
@@ -827,6 +834,27 @@ def run(
         if watch is not None and status_file is not None:
             write_status(status_file, status_document(watch, boxes.keys()))
         sleep(interval)
+
+
+def _listed(kube: Any, namespace: str) -> bool:
+    """Whether the client answered this box from a full round's LIST (`KubeApi.from_listing`)."""
+    from_listing = getattr(kube, "from_listing", None)
+    return bool(from_listing is not None and from_listing(namespace))
+
+
+@contextmanager
+def full_round(kube: Any) -> Iterator[None]:
+    """A full round's reads of every box: one LIST at the start where the client can (`begin_round`), dropped at
+    the end, whatever happens in between."""
+    begin = getattr(kube, "begin_round", None)
+    if begin is not None:
+        begin()
+    try:
+        yield
+    finally:
+        end = getattr(kube, "end_round", None)
+        if end is not None:
+            end()
 
 
 def write_status(path: Path, document: dict[str, Any]) -> None:
@@ -869,12 +897,43 @@ class KubeApi:
         with _open(req, self._ctx, timeout) as r:
             return json.load(r)
 
+    def begin_round(self) -> None:
+        """A full round starts: every box's StatefulSet read in one LIST (`box_listing`), which `scale` then answers
+        from. Without the cluster's `list` grant, or if the LIST fails, `scale` reads box by box as before."""
+        lister = getattr(self, "_lister", None)
+        if lister is None:
+            lister = self._lister = BoxLister(self._call, timeout=PAGE_TIMEOUT_S)
+        self._listed: dict[str, dict] | None = lister.list()
+
+    def end_round(self) -> None:
+        """The round is over: `scale` reads each box again (the fast passes look at a few boxes, freshly)."""
+        self._listed = None
+
+    def from_listing(self, namespace: str) -> bool:
+        """Whether `scale` answers this box from the round's LIST, so a write needs a fresh read first."""
+        listed = getattr(self, "_listed", None)
+        return listed is not None and namespace in listed
+
     def scale(self, namespace: str) -> tuple[int, int]:
+        listed = getattr(self, "_listed", None)
+        sts = None if listed is None else listed.get(namespace)
+        if sts is None:  # not listed (no LIST this round, or a box made since): read by name
+            return self.scale_now(namespace)
+        spec = int((sts.get("spec") or {}).get("replicas") or 0)
+        ready = int((sts.get("status") or {}).get("readyReplicas") or 0)
+        self._template_images[namespace] = template_image(sts)
+        return spec, ready
+
+    def scale_now(self, namespace: str) -> tuple[int, int]:
+        """The box's replicas and ready replicas, read by name now: before any write, and for a box not listed."""
         s = self._call("GET", f"/apis/apps/v1/namespaces/{namespace}/statefulsets/{BOX}/scale")
         spec = int(s.get("spec", {}).get("replicas") or 0)
         sts = self._call("GET", f"/apis/apps/v1/namespaces/{namespace}/statefulsets/{BOX}")
         ready = int(sts.get("status", {}).get("readyReplicas") or 0)
         self._template_images[namespace] = template_image(sts)
+        listed = getattr(self, "_listed", None)
+        if listed is not None and namespace in listed:
+            listed[namespace] = sts
         return spec, ready
 
     def last_template_image(self, namespace: str) -> str | None:
@@ -1127,6 +1186,9 @@ def scale_pool_boxes(core: Any, kube: Kube) -> int:
         try:
             replicas, _ = kube.scale(namespace)
             want = 1 if desired == RUNNING else 0
+            if (replicas >= 1) != (want == 1) and _listed(kube, namespace):
+                # Read again by name before the write.
+                replicas, _ = kube.scale_now(namespace)  # type: ignore[attr-defined]
             if (replicas >= 1) != (want == 1):
                 kube.set_replicas(namespace, want)
                 scaled += 1

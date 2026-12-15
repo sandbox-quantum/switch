@@ -41,6 +41,9 @@ class RolloutKube(Protocol):
         self, namespace: str, image: str, sts: dict | None = None
     ) -> Any: ...  # BoxChanged if `sts` is out of date
 
+    # Optional: every box's StatefulSet by namespace in one read, or None to read box by box (`box_listing`).
+    # def statefulsets(self) -> dict[str, dict] | None: ...
+
 
 @dataclass
 class RolloutSettings:
@@ -139,8 +142,14 @@ def rollout_pass(
         return state
     namespaces = sorted(set(boxes))
     current: dict[str, dict] = {}
+    # Every box at once where the client can (one LIST, `box_listing`); box by box otherwise, as before. Either way
+    # each write below reads its box again by name first.
+    listing = getattr(kube, "statefulsets", None)
+    listed = listing() if listing is not None else None
     for namespace in namespaces:
-        sts = kube.statefulset(namespace)
+        sts = listed.get(namespace) if listed is not None else None
+        if sts is None:  # not listed: no LIST this pass, or a box made since it
+            sts = kube.statefulset(namespace)
         if sts is not None:
             current[namespace] = sts
     # How the boxes already moved are doing: ready after their wake, or too slow.
