@@ -107,6 +107,8 @@ def _fake_self(
     ns._sender_handle = AgentRecipient._sender_handle.__get__(ns)
     ns._post_auto_reply = AgentRecipient._post_auto_reply.__get__(ns)
     ns._after_message = AgentRecipient._after_message.__get__(ns)
+    ns._unavailable_now = AgentRecipient._unavailable_now.__get__(ns)
+    ns._post_unavailable = AgentRecipient._post_unavailable.__get__(ns)
     return ns
 
 
