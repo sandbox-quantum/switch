@@ -469,6 +469,8 @@ class ClientLifecycleService:
         In turn with the tenant's re-reads, so one that read the row before
         the rename committed cannot put the old name back after it."""
         async with self._rereading(tenant_id):
+            if self._client_tenants.get(client_id) != tenant_id:
+                return None
             actor = self._clients.get(client_id)
             if actor is not None:
                 await actor.set_display_name(display_name)
