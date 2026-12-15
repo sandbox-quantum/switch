@@ -103,6 +103,36 @@ async def test_a_moved_topic_keeps_its_thread(zulip: FakeZulip) -> None:
     assert reply is not None and zulip.messages[int(reply)]["subject"] == "✔ deploys"
 
 
+async def test_a_topic_moved_to_another_bridged_channel_stays_in_its_room(
+    zulip: FakeZulip,
+) -> None:
+    ops = zulip.add_stream("ops")
+    dev = zulip.add_stream("dev")
+    adapter, heard = await _listening(zulip)
+    root = zulip.post(PERSON, ops, "deploys", "first")
+    second = zulip.post(PERSON, ops, "deploys", "second")
+    await until(lambda: len(heard.messages) == 2)
+    zulip.move_topic_to_channel(ops, "deploys", dev)
+    zulip.edit(PERSON, second, "second, edited")
+    zulip.post(PERSON, dev, "deploys", "after the move")
+    zulip.post(OTHER, dev, "deploys", "and again")
+    await until(lambda: len(heard.messages) == 4 and len(heard.edited) == 1)
+    zulip.delete(second)
+    await until(lambda: len(heard.deleted) == 1)
+    reply = await adapter.send_message(str(ops), "deployer", "noted", str(root))
+    await adapter.stop()
+    assert (heard.edited[0].channel_id, heard.deleted[0].channel_id) == (
+        str(ops),
+        str(ops),
+    )
+    after, again = heard.messages[2:]
+    assert after.channel_id == str(dev) and after.root_id is None
+    assert again.root_id == after.message_ref
+    assert reply is not None
+    landed = zulip.messages[int(reply)]
+    assert (landed["stream_id"], landed["subject"]) == (ops, "deploys")
+
+
 async def test_peoples_reactions_are_counted_and_the_bots_are_not(
     zulip: FakeZulip,
 ) -> None:

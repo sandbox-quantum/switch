@@ -418,6 +418,34 @@ class FakeZulip:
                 },
             )
 
+    def move_topic_to_channel(self, stream_id: int, topic: str, to_stream: int) -> None:
+        """Move a whole topic, under its name, into another channel."""
+        moved = [
+            m["id"]
+            for m in self.messages.values()
+            if m.get("stream_id") == stream_id and m["subject"].lower() == topic.lower()
+        ]
+        for message_id in moved:
+            self.messages[message_id]["stream_id"] = to_stream
+            self.messages[message_id]["display_recipient"] = self.streams[to_stream][
+                "name"
+            ]
+        if moved:
+            self._emit(
+                "update_message",
+                {
+                    "user_id": OWNER_ID,
+                    "message_id": moved[0],
+                    "message_ids": moved,
+                    "rendering_only": False,
+                    "stream_id": stream_id,
+                    "new_stream_id": to_stream,
+                    "orig_subject": topic,
+                    "propagate_mode": "change_all",
+                    "flags": [],
+                },
+            )
+
     def delete(self, message_id: int) -> None:
         message = self.messages.pop(message_id)
         self.unread.discard(message_id)

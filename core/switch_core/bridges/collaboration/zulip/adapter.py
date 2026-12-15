@@ -1301,6 +1301,17 @@ class ZulipAdapter(PlatformAdapter):
         topic = str(message.get("subject", ""))
         channel_id = str(stream_id)
         root = await self._root_of(message_id, stream_id, topic, raw)
+        if root != message_id and self._channels_of.get(root) not in (
+            None,
+            channel_id,
+        ):
+            # The root was relayed into another channel's room and has been
+            # moved here since: the conversation starts again in this room.
+            root = message_id
+            if topic:
+                self._topic_roots.put((stream_id, topic.lower()), message_id)
+            else:
+                self._general_roots.put(message_id, message_id)
         self._places.put(message_id, (stream_id, topic))
         self._channels_of.put(message_id, channel_id)
         stream = await self._stream(stream_id)
@@ -1609,9 +1620,10 @@ class ZulipAdapter(PlatformAdapter):
     # ── Events beyond messages ───────────────────────────────────────────────
 
     async def _on_update_message(self, event: dict[str, Any]) -> None:
-        """An edit reaches the room, unless Zulip only re-rendered the message
-        (a link preview, a thumbnail). A topic moved or renamed is forgotten,
-        so its root is read again; the thread stays with its root message."""
+        """An edit reaches the room the message was relayed into, wherever it
+        has been moved since, unless Zulip only re-rendered the message (a
+        link preview, a thumbnail). A topic moved or renamed is forgotten, so
+        its root is read again; the thread stays with its root message."""
         if event.get("rendering_only"):
             return
         message_id = int(event["message_id"])
@@ -1625,10 +1637,8 @@ class ZulipAdapter(PlatformAdapter):
                         self._topic_roots.drop((stream_id, topic.lower()))
         if "content" not in event or event.get("user_id") == self._bot_user_id:
             return
-        channel_id = (
-            str(stream_id)
-            if isinstance(stream_id, int)
-            else self._channels_of.get(message_id)
+        channel_id = self._channels_of.get(message_id) or (
+            str(stream_id) if isinstance(stream_id, int) else None
         )
         if channel_id is None:
             return
@@ -1637,16 +1647,16 @@ class ZulipAdapter(PlatformAdapter):
         )
 
     async def _on_delete_message(self, event: dict[str, Any]) -> None:
+        """A deletion reaches the room the message was relayed into, wherever
+        it has been moved since."""
         ids = event.get("message_ids") or [event.get("message_id")]
         stream_id = event.get("stream_id")
         for raw in ids:
             if raw is None:
                 continue
             message_id = int(raw)
-            channel_id = (
-                str(stream_id)
-                if isinstance(stream_id, int)
-                else self._channels_of.get(message_id)
+            channel_id = self._channels_of.get(message_id) or (
+                str(stream_id) if isinstance(stream_id, int) else None
             )
             self._places.drop(message_id)
             self._topic_roots.drop_value(message_id)
