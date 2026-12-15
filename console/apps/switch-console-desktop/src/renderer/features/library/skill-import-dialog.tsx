@@ -418,7 +418,16 @@ export function SkillImportDialog({
     if (busy || !hasDraggedFiles(e.dataTransfer)) return;
     const paths = getDraggedFilePaths(e.dataTransfer);
     const droppedPath = paths[0];
-    if (!droppedPath) return;
+    if (!droppedPath) {
+      // Electron gives no path for some drag sources. Say so rather than
+      // leaving the dialog looking as if nothing happened.
+      const dropped = e.dataTransfer.files[0];
+      refuse(
+        "Switch Console couldn't read what was dropped. Use choose a folder or choose a file instead.",
+        dropped ? describePick({ kind: 'file', filePath: dropped.name }, dropped.size) : null
+      );
+      return;
+    }
     const entry = e.dataTransfer.items?.[0]?.webkitGetAsEntry?.() ?? null;
     if (entry?.isFile || (!entry?.isDirectory && classifySkillImportFile(droppedPath))) {
       pickFilePath(droppedPath, e.dataTransfer.files[0]?.size);

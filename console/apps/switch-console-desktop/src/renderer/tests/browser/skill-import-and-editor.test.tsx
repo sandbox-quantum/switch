@@ -235,6 +235,18 @@ describe('Console SkillImportDialog & SkillFilesEditor (interactive)', () => {
     expect(findButton(/^Import 1 file$/i)).toBeTruthy();
   });
 
+  it('says so when a drop gives no path, instead of leaving the dialog empty', async () => {
+    window.electronAPI.getPathForFile = () => '';
+    await mount(<SkillImportDialog workspaceId="ws-1" onClose={vi.fn()} />);
+    await act(async () => {
+      dropFile(new File(['# x'], 'Notes.MD'));
+    });
+
+    expect(document.body.textContent).toContain("Switch Console couldn't read what was dropped.");
+    expect(document.body.textContent).toContain('Notes.MD');
+    expect(rpcMock.importSkill).not.toHaveBeenCalled();
+  });
+
   it.each([
     { flow: 'import', reimport: false },
     { flow: 're-import', reimport: true },
