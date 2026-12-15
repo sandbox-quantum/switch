@@ -3,7 +3,7 @@ import type { AgentSecretRequest } from '@switch-console/chat-ui/contracts/agent
 import type { AnswerSecretRequestProps } from '@switch-console/chat-ui/host';
 import { useEffect, useState } from 'react';
 import type { ManagedAgentView } from '@shared/core/managed-agents/managed-agents';
-import { useAgentSecretRequests, useSecretAnswers } from './agent-secrets-tab';
+import { secretRequestsOwner, useAgentSecretRequests, useSecretAnswers } from './agent-secrets-tab';
 import { seenSecretRequest } from './seen-secret-requests';
 import { useManagedAgents } from './use-managed-agents';
 
@@ -40,7 +40,7 @@ export function ChatSecretRequest(props: AnswerSecretRequestProps) {
       expiresAt={expiresAt}
       state={
         settled
-          ? { kind: 'settled', asked: seenSecretRequest(serverId, requestId) }
+          ? { kind: 'settled', asked: seenSecretRequest(secretRequestsOwner(serverId), requestId) }
           : { kind: 'notice' }
       }
     />

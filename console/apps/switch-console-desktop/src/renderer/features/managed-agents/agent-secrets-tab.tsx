@@ -4,17 +4,28 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { observer } from 'mobx-react-lite';
 import { chatsStore } from '@renderer/features/chats/stores/chats';
 import { SealingKeyNote } from '@renderer/features/locations/components/add-agent-modal/give-machine-login';
+import { switchServersStore } from '@renderer/features/switch-servers/switch-servers-store';
+import { workspacesStore } from '@renderer/features/workspaces/workspaces-store';
 import { rpc } from '@renderer/lib/ipc';
 import { useParams } from '@renderer/lib/layout/navigation-provider';
 import { isCloudMachine, type ManagedAgentView } from '@shared/core/managed-agents/managed-agents';
 import { managedAgentLabel } from './managed-agent-state';
-import { rememberSecretRequests } from './seen-secret-requests';
+import { rememberSecretRequests, requestsOwner } from './seen-secret-requests';
 import { agentSecretsKey, MANAGED_AGENTS_KEY } from './use-managed-agents-key';
 
 // No notice is about secrets: they are reread after the owner's own changes,
 // and what the agent asks for or holds is watched while the section shows.
 const SECRETS_STALE_MS = 60_000;
 const WATCHED_MS = 30_000;
+
+/** Whose requests on `serverId` this Console lists now: the signed-in person, in the workspace in scope. */
+export function secretRequestsOwner(serverId: string): string | null {
+  return requestsOwner(
+    serverId,
+    switchServersStore.statusFor(serverId)?.user?.id ?? null,
+    workspacesStore.idOnServerInScope(serverId)
+  );
+}
 
 /**
  * What the owner's agents asked for on a server; null when it takes no
@@ -26,7 +37,7 @@ export function useAgentSecretRequests(serverId: string, watch: boolean) {
     queryKey: [...agentSecretsKey(serverId), 'requests'],
     queryFn: async () => {
       const requests = await rpc.managedAgents.agentSecretRequests(serverId);
-      if (requests) rememberSecretRequests(serverId, requests);
+      if (requests) rememberSecretRequests(secretRequestsOwner(serverId), requests);
       return requests;
     },
     retry: false,
