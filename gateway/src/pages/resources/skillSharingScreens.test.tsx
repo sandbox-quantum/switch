@@ -135,8 +135,9 @@ describe("a skill's page, for everyone else", () => {
     expect(screen.queryByRole("button", { name: "Delete" })).toBeNull();
     expect(shortName().readOnly).toBe(true);
     screen.getByRole("button", { name: "Attach to agent…" });
-    // They can't fix it, but it is why their agent may not load the skill.
-    screen.getByText(warning);
+    // The server's sentence tells the owner how to fix it. A reader is told who can.
+    screen.getByText("This skill can't reach agents right now. Its owner needs to fix it.");
+    expect(screen.queryByText(warning)).toBeNull();
 
     fireEvent.click(screen.getByRole("button", { name: "Duplicate to my Library" }));
     // The copy is the viewer's own: it opens editable, and says what it gave up.

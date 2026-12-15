@@ -69,6 +69,7 @@ import {
   keptPageText,
   othersAgents,
   othersText,
+  readerDeliveryWarning,
   skillDate,
   skillOwnerName,
   skillOwnerSearchText,
@@ -1119,7 +1120,7 @@ function ReadOnlySkillPage({
         }
         supportsFiles={supportsFiles}
         limits={limits}
-        deliveryWarning={skill.deliveryWarning}
+        deliveryWarning={skill.deliveryWarning ? readerDeliveryWarning(skill) : null}
         initial={{
           slug: skill.slug,
           title: skill.title,

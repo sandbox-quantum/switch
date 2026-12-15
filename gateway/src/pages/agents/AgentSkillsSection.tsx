@@ -64,12 +64,12 @@ function outdatedControllerNotice(
     : "Skills attached here won't reach this agent yet";
   const machine = managedAgent.controller_name ? ` on ${managedAgent.controller_name}` : "";
   if (managedAgent.controller_kind === "console") {
-    return `${lead}: Switch Console${machine} is too old to deliver them. Update Switch Console there, and they'll load from the agent's next session.`;
+    return `${lead}: Switch Console${machine} is too old to deliver them. Update Switch Console there, and they'll reach the agent from its next message after that.`;
   }
   if (managedAgent.controller_kind === "ec2") {
-    return `${lead}: your Switch Cloud device is still on an older version. It updates by itself, and skills will load from the agent's next session once it has. There's nothing you need to do.`;
+    return `${lead}: your Switch Cloud device is still on an older version. It updates by itself, and they'll reach the agent from its next message once it has. There's nothing you need to do.`;
   }
-  return `${lead}: the agent controller${machine} is too old to deliver them. Update it, and they'll load from the agent's next session.`;
+  return `${lead}: the agent controller${machine} is too old to deliver them. Update it, and they'll reach the agent from its next message after that.`;
 }
 
 /** A skill in the picker: one of the same short name can't be attached twice. */
@@ -228,7 +228,7 @@ export default function AgentSkillsSection({ agentId, agentName, managedAgent }:
         managedAgent?.controller_state === "offline" && (
           <Alert severity="info">
             Waiting for {managedAgent.controller_name || "this agent's device"} to come online.
-            Attached skills, and any updates to them, will load from the agent&apos;s next session
+            Attached skills, and any updates to them, will reach the agent from its next message
             once it reconnects.
           </Alert>
         )

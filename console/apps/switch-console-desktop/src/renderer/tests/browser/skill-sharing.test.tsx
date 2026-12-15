@@ -204,7 +204,9 @@ describe('a shared skill', () => {
   });
 
   it("shows someone else's skill to read, attach and duplicate, never to change", async () => {
-    rpcMock.getSkill.mockResolvedValue(theirs({ hasScripts: true, files: { 'run.sh': 'echo' } }));
+    rpcMock.getSkill.mockResolvedValue(
+      theirs({ hasScripts: true, files: { 'run.sh': 'echo' }, deliveryWarning: 'Fix and save.' })
+    );
     await mount(page('sk-ada'));
 
     expect(button(/Save changes/)).toBeUndefined();
@@ -215,6 +217,9 @@ describe('a shared skill', () => {
       "Includes scripts that run on agents it's attached to."
     );
     expect(button(/Duplicate to my Library/)).toBeDefined();
+    // The server's sentence is for the owner. A reader is told who can fix it.
+    expect(container.textContent).toContain('Its owner needs to fix it.');
+    expect(container.textContent).not.toContain('Fix and save.');
 
     await act(async () => button(/Attach to agent/)?.click());
     expect(showModal.mock.lastCall?.[0]).toBe('attachSkillModal');
@@ -243,7 +248,7 @@ describe('a shared skill', () => {
   });
 
   it('leaves a kept copy to duplicate, and leads back to the agent it was opened from', async () => {
-    rpcMock.getSkill.mockResolvedValue(keptCopy());
+    rpcMock.getSkill.mockResolvedValue(keptCopy({ deliveryWarning: 'Fix and save.' }));
     await mount(
       <SkillsPanel
         serverId="srv"
@@ -257,6 +262,9 @@ describe('a shared skill', () => {
 
     expect(container.textContent).toContain('No longer updated.');
     expect(container.textContent).toContain('Ada Lovelace stopped sharing this skill');
+    expect(container.textContent).toContain(
+      "This copy can't reach agents, and nobody can change it. Duplicate it to fix your own."
+    );
     expect(button(/Attach to agent/)).toBeUndefined();
     expect(button(/Duplicate to my Library/)).toBeDefined();
 

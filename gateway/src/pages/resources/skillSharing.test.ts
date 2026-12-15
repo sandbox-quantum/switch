@@ -8,6 +8,7 @@ import {
   keptRowText,
   ownerAndUpdated,
   othersText,
+  readerDeliveryWarning,
   skillRowText,
   stoppedSharingText,
   yourAgentsText,
@@ -69,6 +70,10 @@ describe("skill sharing words", () => {
     );
     expect(keptPageText(kept({ reason: "deleted" }))).toMatch(/^Its owner deleted this skill on /);
     expect(keptPageText(kept({ owner_in_workspace: false }))).toMatch(/^A former member stopped sharing this skill/);
+    // Nobody can fix a kept copy that can't be delivered, so it doesn't point at an owner.
+    expect(readerDeliveryWarning({ kept: kept() })).toBe(
+      "This copy can't reach agents, and nobody can change it. Duplicate it to fix your own.",
+    );
   });
 
   it("says what a copy gives up, unless it was a kept copy already", () => {

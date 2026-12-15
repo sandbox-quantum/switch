@@ -42,6 +42,15 @@ export function skillOwnerName(owner: Owned): string {
 }
 
 /**
+ * Why a skill the viewer can't change isn't reaching agents. The server's own
+ * sentence tells the owner how to fix it, which a reader can't do.
+ */
+export const readerDeliveryWarning = (skill: { kept?: LibrarySkillKept | null }) =>
+  skill.kept
+    ? "This copy can't reach agents, and nobody can change it. Duplicate it to fix your own."
+    : "This skill can't reach agents right now. Its owner needs to fix it.";
+
+/**
  * What a search of the list reads for whose a skill is: "you" for your own, as
  * its card says, and otherwise only the name the card shows.
  */

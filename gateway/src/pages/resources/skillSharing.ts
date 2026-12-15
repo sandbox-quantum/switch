@@ -120,6 +120,15 @@ export function keptPageText(kept: SkillKept): string {
 }
 
 /** Under a kept copy's title: whose it was, and which version this is. */
+/**
+ * Why a skill the viewer can't change isn't reaching agents. The server's own
+ * sentence tells the owner how to fix it, which a reader can't do.
+ */
+export const readerDeliveryWarning = (skill: { kept?: SkillKept | null }) =>
+  skill.kept
+    ? "This copy can't reach agents, and nobody can change it. Duplicate it to fix your own."
+    : "This skill can't reach agents right now. Its owner needs to fix it.";
+
 export function keptVersionText(kept: SkillKept, updatedAt: string): string {
   const version = skillDate(updatedAt);
   return version ? `Owned by ${skillOwnerName(kept)} · version from ${version}` : `Owned by ${skillOwnerName(kept)}`;
