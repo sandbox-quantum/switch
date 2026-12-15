@@ -5,6 +5,8 @@ import {
   type CloudUpdateRequest,
   type CloudVersion,
   DONE_SHOWN_MS,
+  failedText,
+  offersTryAgain,
   REFUSAL_TEXT,
   releaseName,
   UNREACHABLE_TEXT,
@@ -244,33 +246,23 @@ export function CloudUpdateSection({
       body = <div role="status">{versionLine('Up to date')}</div>;
       break;
     case 'failed': {
-      const tryAgain =
-        view.canUpdate && view.reason !== 'rollback_failed' && view.reason !== 'newer_testing';
+      const quiet = view.reason === 'newer_testing';
       body = (
         <>
-          {view.reason !== 'rollback_failed' &&
-            versionLine(view.reason === 'newer_testing' ? null : available)}
+          {view.reason !== 'rollback_failed' && versionLine(quiet ? null : available)}
           <div role="alert" className="flex items-start gap-2">
             <CircleAlert
               aria-hidden
               className={cn(
                 'mt-0.5 size-4 shrink-0',
-                view.reason === 'newer_testing' ? 'text-[var(--fg-dim)]' : 'text-foreground-error'
+                quiet ? 'text-[var(--fg-dim)]' : 'text-foreground-error'
               )}
             />
-            <p className="text-[13px] text-foreground">
-              {view.reason === 'rollback_failed'
-                ? "The update didn't finish. We've been alerted and are looking at it."
-                : view.reason === 'stayed_busy'
-                  ? "Your agents stayed busy, so it didn't update."
-                  : view.reason === 'newer_testing'
-                    ? "A newer version is being tested. You can update once it's ready."
-                    : `The update didn't finish. Your cloud device is back on ${releaseName(current)} and your agents are running.`}
-            </p>
+            <p className="text-[13px] text-foreground">{failedText(view.reason, current)}</p>
           </div>
         </>
       );
-      if (tryAgain)
+      if (view.canUpdate && offersTryAgain(view.reason))
         actions = (
           <Button size="sm" variant="outline" disabled={pending} onClick={press}>
             Try again

@@ -173,19 +173,71 @@ export function anyUpdateUnderway(
 
 /** Why an update didn't finish, as the card words it. */
 export type FailedReason =
-  /** It's back on the version it ran, agents running. */
+  /** It didn't start on the new version, and was seen running on its old one again. */
   | 'back'
-  /** It couldn't be put back either: no version is claimed. */
+  /** It was never moved: it is on the version it ran. */
+  | 'unchanged'
+  /** It was asleep and never moved: it wakes on the version it ran. */
+  | 'unchanged_asleep'
+  /** It ended before it started (the update was withdrawn, or Switch couldn't reach the cloud). */
+  | 'not_started'
+  /** The cloud device was paused, turned off or stopped by an admin meanwhile. */
+  | 'stopped'
+  /** It couldn't be put back either: no version is claimed, and the team is alerted. */
   | 'rollback_failed'
   /** Its agents were still replying 2 hours after the press. */
   | 'stayed_busy'
   /** A newer version came out while it waited, and is still being tested. */
-  | 'newer_testing';
+  | 'newer_testing'
+  /** A reason this app doesn't know: nothing more is claimed. */
+  | 'other';
 
-export function failedReason(error: string | null): FailedReason {
-  if (error === 'rollback_failed' || error === 'stayed_busy' || error === 'newer_testing')
-    return error;
-  return 'back';
+export function failedReason(error: string | null, wasAsleep: boolean): FailedReason {
+  switch (error) {
+    case 'start_failed':
+      return 'back';
+    case 'update_failed':
+      return wasAsleep ? 'unchanged_asleep' : 'unchanged';
+    case 'not_available':
+      return 'not_started';
+    case 'stopped':
+    case 'rollback_failed':
+    case 'stayed_busy':
+    case 'newer_testing':
+      return error;
+    default:
+      return 'other';
+  }
+}
+
+/** What the card says of an update that didn't finish, `current` the version it runs. */
+export function failedText(reason: FailedReason, current: string | null): string {
+  const version = releaseName(current);
+  switch (reason) {
+    case 'back':
+      return `The update didn't finish. Your cloud device is back on ${version} and your agents are running.`;
+    case 'unchanged':
+      return `The update didn't finish. Nothing changed: your cloud device is still on ${version}.`;
+    case 'unchanged_asleep':
+      return `The update didn't finish. Nothing changed: your cloud device is still on ${version} and wakes on it next time.`;
+    case 'not_started':
+      return "The update didn't start. Nothing changed on your cloud device.";
+    case 'stopped':
+      return 'The update stopped because your cloud device was paused or turned off.';
+    case 'rollback_failed':
+      return "The update didn't finish. We've been alerted and are looking at it.";
+    case 'stayed_busy':
+      return "Your agents stayed busy, so it didn't update.";
+    case 'newer_testing':
+      return "A newer version is being tested. You can update once it's ready.";
+    case 'other':
+      return "The update didn't finish.";
+  }
+}
+
+/** Whether a failed update offers Try again (where the person may update). */
+export function offersTryAgain(reason: FailedReason): boolean {
+  return reason !== 'rollback_failed' && reason !== 'newer_testing';
 }
 
 /** What the update section shows. */
@@ -232,7 +284,11 @@ export function updateView(
         if (doneShown) return { kind: 'done' };
         break;
       case 'failed':
-        return { kind: 'failed', reason: failedReason(update.error), canUpdate };
+        return {
+          kind: 'failed',
+          reason: failedReason(update.error, update.was_asleep === true),
+          canUpdate,
+        };
     }
   }
   if (version.up_to_date) return { kind: 'current' };

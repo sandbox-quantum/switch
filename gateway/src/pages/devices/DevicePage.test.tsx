@@ -362,7 +362,7 @@ describe("DevicePage: updating a cloud device", () => {
     signedInAs("member");
     serveCloud(
       cloudVersion({
-        update: { mode: "now", state: "failed", started_at: "2026-12-15T10:00:00Z", wait_until: null, error: "image pull backoff" },
+        update: { mode: "now", state: "failed", started_at: "2026-12-15T10:00:00Z", wait_until: null, error: "start_failed" },
       }),
     );
     renderAt("cloud-1");
@@ -371,7 +371,7 @@ describe("DevicePage: updating a cloud device", () => {
       await screen.findByText("The update didn't finish. Your cloud device is back on 0.3.0 and your agents are running."),
     ).toBeTruthy();
     expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy();
-    expect(screen.queryByText(/image pull/)).toBeNull();
+    expect(screen.queryByText(/start_failed/)).toBeNull();
   });
 
   it("from a server that says nothing of versions, shows the card and the Behind badge as before", async () => {

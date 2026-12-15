@@ -892,9 +892,19 @@ async def test_a_box_that_doesnt_start_on_the_new_image_is_moved_back(app) -> No
     assert back["direction"] == "back"
     assert back["image_digest"] == OLD
     await _sweep(app)
+    # Woken on its old image: not said to be back until it is seen running.
+    request = await _request(app)
+    assert (request.state, request.phase) == ("starting", "back")
+    assert (await _machine(app)).desired_state == "running"
+    await _box(
+        app,
+        image=OLD,
+        state="ready",
+        reported_at=datetime.now(UTC) + timedelta(seconds=1),
+    )
+    await _sweep(app)
     request = await _request(app)
     assert (request.state, request.error) == ("failed", "start_failed")
-    assert (await _machine(app)).desired_state == "running"
     assert (await _presses(app))[-1]["outcome"] == "failed"
     # Try again is a new press.
     await _box(app, image=OLD)
@@ -1172,3 +1182,22 @@ async def test_an_admin_sees_the_version_on_the_device_list_but_no_button(app) -
         True,
     )
     assert view["can_update"] is False
+
+
+async def test_a_box_moved_back_that_doesnt_start_either_is_rollback_failed(
+    app,
+) -> None:  # type: ignore[no-untyped-def]
+    await _press(app)
+    await _sweep(app)
+    await _to_action(app)
+    await _moved(app)
+    await _sweep(app)
+    await _sweep(app, datetime.now(UTC) + START_WITHIN + timedelta(minutes=1))
+    await _to_action(app)
+    await _moved(app)
+    await _sweep(app)
+    assert (await _request(app)).phase == "back"
+    await _box(app, state="error")
+    await _sweep(app)
+    request = await _request(app)
+    assert (request.state, request.error) == ("failed", "rollback_failed")

@@ -3,6 +3,8 @@ import {
   anyUpdateUnderway,
   type CloudVersion,
   failedReason,
+  failedText,
+  offersTryAgain,
   REFUSAL_TEXT,
   refusalCode,
   releaseName,
@@ -87,7 +89,7 @@ describe('updateView', () => {
     });
     expect(updateView(updating('failed'), false, false)).toEqual({
       kind: 'failed',
-      reason: 'back',
+      reason: 'other',
       canUpdate: true,
     });
   });
@@ -154,12 +156,26 @@ describe('refusals', () => {
   });
 });
 
-it('words why an update did not finish', () => {
-  expect(failedReason('rollback_failed')).toBe('rollback_failed');
-  expect(failedReason('stayed_busy')).toBe('stayed_busy');
-  expect(failedReason('newer_testing')).toBe('newer_testing');
-  for (const error of ['start_failed', 'update_failed', 'stopped', 'not_available', null])
-    expect(failedReason(error)).toBe('back');
+it('words why an update did not finish, claiming nothing it does not know', () => {
+  expect(failedReason('start_failed', false)).toBe('back');
+  expect(failedReason('update_failed', false)).toBe('unchanged');
+  expect(failedReason('update_failed', true)).toBe('unchanged_asleep');
+  expect(failedReason('not_available', false)).toBe('not_started');
+  expect(failedReason('stopped', false)).toBe('stopped');
+  expect(failedReason('rollback_failed', false)).toBe('rollback_failed');
+  expect(failedReason('stayed_busy', false)).toBe('stayed_busy');
+  expect(failedReason('newer_testing', false)).toBe('newer_testing');
+  expect(failedReason('something_new', false)).toBe('other');
+  // Only a device seen running its old version again is "back on" it.
+  for (const reason of ['unchanged', 'not_started', 'stopped', 'rollback_failed', 'other'] as const)
+    expect(failedText(reason, '0.3.0')).not.toContain('back on');
+  expect(failedText('back', '0.3.0')).toBe(
+    "The update didn't finish. Your cloud device is back on 0.3.0 and your agents are running."
+  );
+  expect(failedText('rollback_failed', '0.3.0')).not.toContain('0.3.0');
+  expect(offersTryAgain('rollback_failed')).toBe(false);
+  expect(offersTryAgain('newer_testing')).toBe(false);
+  expect(offersTryAgain('stayed_busy')).toBe(true);
 });
 
 it('names a release Switch has no name for', () => {

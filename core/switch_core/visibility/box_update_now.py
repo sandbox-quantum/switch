@@ -997,10 +997,6 @@ async def _step(
                 _wake(store, session, machine, now)
             _finish(session, request, "failed", now, _failed_move(request))
             return False
-        if request.phase == "back":
-            _wake(store, session, machine, now)
-            _finish(session, request, "failed", now, "start_failed")
-            return False
         if request.was_asleep and request.wake_held_at is None:
             _finish(session, request, "done", now)
             return False
@@ -1009,20 +1005,36 @@ async def _step(
         request.woken_at = now
         request.updated_at = now
         return False
-    # starting
+    # starting: on the target (`forward`), or back on its old image (`back`),
+    # which the device list then says only once it is seen to run again.
     reported_since = (
         machine.heartbeat_at is not None
         and request.woken_at is not None
         and machine.heartbeat_at >= request.woken_at
     )
+    started_on = (
+        request.target_image
+        if request.phase == "forward"
+        else request.previous_image or "-"
+    )
     if (
-        _runs(machine, request.target_image)
+        _runs(machine, started_on)
         and reported_since
         and (machine.state == "ready" or machine.desired_state == "stopped")
     ):
-        _finish(session, request, "done", now)
+        if request.phase == "forward":
+            _finish(session, request, "done", now)
+        else:
+            _finish(session, request, "failed", now, "start_failed")
         return False
     late = request.woken_at is not None and now - request.woken_at > START_WITHIN
+    if request.phase == "back" and (machine.state == "error" or late):
+        logger.error(
+            "A box moved back after its owner's update didn't start on its "
+            "old image either"
+        )
+        _finish(session, request, "failed", now, "rollback_failed")
+        return False
     if machine.state == "error" or late:
         if request.previous_image is None:
             _finish(session, request, "failed", now, "rollback_failed")

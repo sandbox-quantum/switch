@@ -302,6 +302,17 @@ describe('someone who may not update it', () => {
 });
 
 describe('when it did not update', () => {
+  it.each([
+    ['update_failed', false, 'Nothing changed: your cloud device is still on 0.3.0.'],
+    ['update_failed', true, 'still on 0.3.0 and wakes on it next time.'],
+    ['not_available', false, "The update didn't start. Nothing changed on your cloud device."],
+    ['stopped', false, 'The update stopped because your cloud device was paused or turned off.'],
+  ] as const)('%s (asleep %s) says only what is known', (error, wasAsleep, text) => {
+    show(updating('failed', {}, { error, was_asleep: wasAsleep }));
+    expect(section()).toHaveTextContent(text);
+    expect(section()).not.toHaveTextContent('back on');
+  });
+
   it('back on its old version: says so, and offers Try again', async () => {
     show(updating('failed', {}, { error: 'start_failed' }));
     expect(
