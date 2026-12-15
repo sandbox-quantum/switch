@@ -1,18 +1,13 @@
 /**
- * Changing a managed agent's AI provider, and moving it to a device that
- * lacks its provider, as Console draws them: the agent settings' provider
- * row beside its device, the Change AI provider dialog, and the Move dialog
- * switching provider with the move or waking a sleeping Switch Cloud box. Each case saves a screenshot under the app's
- * gitignored `build/acceptance/provider-change/`.
+ * Changing a managed agent's device and AI provider, as Console draws it: the
+ * agent settings' Device and AI provider row, and the wizard that picks the
+ * device and then a provider it runs. Each case saves a screenshot under the
+ * app's gitignored `build/acceptance/placement/`.
  */
 import {
-  type ChangeProviderOption,
-  ChangeProviderModal,
-} from '@switch-console/chat-ui/components/change-provider-modal';
-import {
-  type MoveAgentMachine,
-  MoveAgentModal,
-} from '@switch-console/chat-ui/components/move-agent-modal';
+  AgentPlacementModal,
+  type PlacementMachine,
+} from '@switch-console/chat-ui/components/agent-placement-modal';
 import { moveTargetOn, providerReadiness } from '@switch-console/chat-ui/model/provider-placement';
 import { Dialog, DialogContent } from '@switch-console/chat-ui/primitives/dialog';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -74,7 +69,7 @@ vi.mock('@renderer/lib/modal/modal-provider', () => ({
 import '@renderer/index.css';
 import { ManagedAgentPage } from '@renderer/features/managed-agents/managed-agent-page';
 
-const SHOTS = '../../../../build/acceptance/provider-change/new';
+const SHOTS = '../../../../build/acceptance/placement';
 
 const AGENT: ManagedAgentView = {
   serverId: 'server-1',
@@ -154,58 +149,25 @@ function dialog(): HTMLElement {
   return found;
 }
 
-it('agent settings: the AI provider row beside the device', async () => {
+it('agent settings: the Device and AI provider row', async () => {
   managedAgents.machines.mockResolvedValue([LAPTOP]);
   managedAgents.advancedConfigSchema.mockResolvedValue({ claude: [] });
   const el = await mount(<ManagedAgentPage agent={AGENT} serviceGrants={false} />);
-  await vi.waitFor(() => expect(el.textContent).toContain('Runs on laptop'));
+  await vi.waitFor(() => expect(el.textContent).toContain('Claude Code running on this computer'));
   await shot(el, 'settings-page');
 });
 
-it('the Change AI provider dialog', async () => {
-  const reports: Record<string, { ready: boolean; problem: string | null } | undefined> = {
-    claude: { ready: true, problem: null },
-    codex: { ready: true, problem: null },
-    antigravity: { ready: false, problem: 'not logged in' },
-  };
-  const options: ChangeProviderOption[] = PROVIDERS.map((p) => ({
-    ...p,
-    ...providerReadiness(p.name, reports[p.id]),
-  }));
-  await mount(
-    <Dialog open>
-      <DialogContent>
-        <ChangeProviderModal
-          agentName="pm-agent"
-          currentProviderId="claude"
-          currentProviderName="Claude Code"
-          machineName="laptop"
-          options={options}
-          optionsError={null}
-          saving={false}
-          saveError={null}
-          onChange={async () => {}}
-          onClose={() => {}}
-        />
-      </DialogContent>
-    </Dialog>
-  );
-  await act(async () =>
-    [...dialog().querySelectorAll<HTMLElement>('[role="radio"]')]
-      .find((r) => r.textContent?.includes('Codex'))
-      ?.click()
-  );
-  await shot(dialog(), 'change-provider-dialog');
-});
+type Reports = Record<string, { ready: boolean; problem: string | null }>;
 
 function target(
   id: string,
   name: string,
   kind: string,
   state: string,
-  rest: MoveAgentMachine['rest'],
-  reports: Record<string, { ready: boolean; problem: string | null }>
-): MoveAgentMachine {
+  rest: PlacementMachine['rest'],
+  reports: Reports,
+  current = false
+): PlacementMachine {
   const placed = moveTargetOn({
     state,
     rest,
@@ -220,43 +182,70 @@ function target(
     state,
     rest,
     thisComputer: false,
+    current,
     selectable: placed.selectable,
     selectabilityTone: placed.tone,
     selectabilityLine: placed.line,
     namesake: null,
-    otherProviders: placed.otherProviders,
+    providers: PROVIDERS.map((p) => ({ ...p, ...providerReadiness(p.name, reports[p.id]) })),
   };
 }
 
-it('the Move dialog: a device without the provider, and a sleeping Switch Cloud box', async () => {
-  const ready = { ready: true, problem: null };
-  const machines = [
-    target('box', 'Switch Cloud', 'ec2', 'offline', 'asleep', { claude: ready, codex: ready }),
-    target('desk', 'studio-mac', 'console', 'online', null, { codex: ready, antigravity: ready }),
-    target('old', 'old-laptop', 'console', 'offline', null, { claude: ready }),
-  ];
+const ready = { ready: true, problem: null };
+const MACHINES = [
+  target(
+    'laptop',
+    'laptop',
+    'console',
+    'online',
+    null,
+    { claude: ready, codex: ready, antigravity: { ready: false, problem: 'not logged in' } },
+    true
+  ),
+  target('box', 'Switch Cloud', 'ec2', 'offline', 'asleep', { claude: ready, codex: ready }),
+  target('desk', 'studio-mac', 'console', 'online', null, { codex: ready, antigravity: ready }),
+  target('old', 'old-laptop', 'console', 'offline', null, { claude: ready }),
+];
+
+async function wizard(): Promise<void> {
   await mount(
     <Dialog open>
       <DialogContent>
-        <MoveAgentModal
+        <AgentPlacementModal
           agentName="pm-agent"
-          currentMachineName="laptop"
+          currentProviderId="claude"
           workingDirectory="/work/pm"
-          machines={machines}
+          machines={MACHINES}
           machinesError={null}
-          moving={false}
-          moveError={null}
-          onMove={async () => {}}
+          saving={false}
+          saveError={null}
+          onSave={async () => {}}
           onClose={() => {}}
         />
       </DialogContent>
     </Dialog>
   );
-  await shot(dialog(), 'move-dialog');
+}
+
+async function click(role: string, text: string): Promise<void> {
   await act(async () =>
-    [...dialog().querySelectorAll<HTMLElement>('[role="radio"]')]
-      .find((r) => r.textContent?.includes('studio-mac'))
+    [...dialog().querySelectorAll<HTMLElement>(`[role="${role}"], button`)]
+      .find((r) => r.textContent?.includes(text))
       ?.click()
   );
-  await shot(dialog(), 'move-dialog-switching-provider');
+}
+
+it('the wizard: the device, then a provider it runs, switching it with the move', async () => {
+  await wizard();
+  await shot(dialog(), 'wizard-1-device');
+  await click('radio', 'studio-mac');
+  await click('button', 'Next');
+  await shot(dialog(), 'wizard-2-provider-with-move');
+});
+
+it('the wizard: another provider on the device it runs on', async () => {
+  await wizard();
+  await click('button', 'Next');
+  await click('radio', 'Codex');
+  await shot(dialog(), 'wizard-2-provider-same-device');
 });

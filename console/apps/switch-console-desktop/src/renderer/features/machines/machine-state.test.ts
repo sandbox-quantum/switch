@@ -354,7 +354,6 @@ describe('moveTarget', () => {
       selectable: true,
       tone: 'warning',
       line: 'No Claude Code here: runs with Codex instead.',
-      otherProviders: [{ id: 'codex', name: 'Codex' }],
     });
     expect(moveTarget(machine({ id: 'm', providers: [] }), 'claude', null, offered)).toMatchObject({
       selectable: false,

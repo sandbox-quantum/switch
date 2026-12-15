@@ -62,17 +62,8 @@ export function providerChangeNote(agentName: string): string {
   );
 }
 
-/**
- * Where a machine stands as a place to move an agent to, and the line saying
- * so. `otherProviders`: where the agent's own provider cannot run there, the
- * offered ones that can, for the move to switch to.
- */
-export type MoveTarget = {
-  selectable: boolean;
-  tone: PlacementTone;
-  line: string;
-  otherProviders?: { id: string; name: string }[];
-};
+/** Where a machine stands as a place to move an agent to, and the line saying so. */
+export type MoveTarget = { selectable: boolean; tone: PlacementTone; line: string };
 
 /**
  * Whether an agent running `provider` can be moved to a machine, by the rules
@@ -116,6 +107,5 @@ export function moveTargetOn(machine: {
     selectable: true,
     tone: 'warning',
     line: `${waking}No ${provider.name} here: runs with ${others.map((p) => p.name).join(' or ')} instead.`,
-    otherProviders: others,
   };
 }

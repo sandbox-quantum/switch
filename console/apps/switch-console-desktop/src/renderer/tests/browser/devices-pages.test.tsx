@@ -307,7 +307,7 @@ it("draws a device's page: notices, details, its agents and what can be done to 
     name: 'reviewer',
   });
   await act(async () => button(el, 'Move…')!.click());
-  expect(showModal).toHaveBeenCalledWith('moveAgentModal', {
+  expect(showModal).toHaveBeenCalledWith('agentPlacementModal', {
     agent: expect.objectContaining({ agentId: 'reviewer' }),
   });
 });

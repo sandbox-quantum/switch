@@ -217,25 +217,15 @@ it('lays out the agent the way a Console agent’s page does', () => {
   expect(text).not.toContain('Unsaved changes');
 });
 
-it('says which device the agent runs on, and changes it with the move dialog', async () => {
-  expect(container.textContent).toContain('Runs on laptop (this computer).');
-  const device = [...container.querySelectorAll('button')].find(
-    (b) => b.textContent?.trim() === 'Change…' && !b.hasAttribute('aria-label')
-  );
-  await act(async () => device?.click());
-  expect(showModal).toHaveBeenCalledWith(
-    'moveAgentModal',
-    expect.objectContaining({ agent: expect.objectContaining({ agentId: 'agent-1' }) })
-  );
-});
-
-it('says which provider the agent runs with, and changes it with its own dialog', async () => {
-  expect(container.textContent).toContain('Claude Code');
+it('says which provider runs the agent and on which device, and changes both with the wizard', async () => {
+  expect(container.textContent).toContain('Claude Code running on this computer');
   await act(async () =>
-    container.querySelector<HTMLButtonElement>('button[aria-label="Change AI provider…"]')?.click()
+    container
+      .querySelector<HTMLButtonElement>('button[aria-label="Change device or AI provider…"]')
+      ?.click()
   );
   expect(showModal).toHaveBeenCalledWith(
-    'changeProviderModal',
+    'agentPlacementModal',
     expect.objectContaining({ agent: expect.objectContaining({ agentId: 'agent-1' }) })
   );
 });

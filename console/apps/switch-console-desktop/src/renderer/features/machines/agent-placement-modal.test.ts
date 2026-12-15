@@ -5,7 +5,7 @@ import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ManagedAgentView, OwnedMachine } from '@shared/core/managed-agents/managed-agents';
-import { MoveAgentModal, providerChange } from './move-agent-modal';
+import { AgentPlacementModal, providerChange } from './agent-placement-modal';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -17,6 +17,7 @@ vi.mock('@renderer/lib/ipc', () => ({
   rpc: { managedAgents: { update } },
 }));
 vi.mock('@renderer/lib/hooks/useFeatureFlags', () => ({ useFeatureFlags: () => ({}) }));
+vi.mock('@renderer/lib/components/agent-icon', () => ({ AgentIcon: () => null }));
 vi.mock('@renderer/features/managed-agents/use-managed-agents', async (importOriginal) => ({
   ...(await importOriginal<object>()),
   useOwnedMachines: () => ({ data: owned.machines, error: null }),
@@ -77,7 +78,7 @@ async function render(machines: OwnedMachine[], onSuccess = vi.fn()) {
           createElement(
             DialogContent,
             null,
-            createElement(MoveAgentModal, { agent, onSuccess, onClose: vi.fn() })
+            createElement(AgentPlacementModal, { agent, onSuccess, onClose: vi.fn() })
           )
         )
       )
@@ -103,9 +104,10 @@ async function pressConfirm() {
   await act(async () => await Promise.resolve());
 }
 
-describe('the Move dialog', () => {
+describe('the device and AI provider wizard', () => {
   it('labels and draws each device by its kind', async () => {
     const view = await render([
+      device('current'),
       device('box', { local: { kind: 'ssh-host', sshHost: 'box.example.com' } }),
       device('cloudy', { kind: 'ec2', cloud: true }),
       device('desk', { kind: 'console' }),
@@ -126,14 +128,13 @@ describe('the Move dialog', () => {
     }
   });
 
-  it('moves once on the confirm hotkey after a device is picked, and not before', async () => {
+  it('moves on the confirm hotkey once a device is picked and the provider step reached', async () => {
     const onSuccess = vi.fn();
-    const view = await render([device('target')], onSuccess);
-
-    await pressConfirm();
-    expect(update).not.toHaveBeenCalled();
+    const view = await render([device('current'), device('target')], onSuccess);
 
     await act(async () => row(view, 'target').click());
+    await pressConfirm();
+    expect(update).not.toHaveBeenCalled();
     await pressConfirm();
 
     expect(update).toHaveBeenCalledTimes(1);
@@ -145,8 +146,9 @@ describe('the Move dialog', () => {
     expect(onSuccess).toHaveBeenCalledTimes(1);
   });
 
-  it('moves to a device without its provider by switching to one that runs there', async () => {
+  it('moves to a device without its provider by switching to one that runs there, in one save', async () => {
     const view = await render([
+      device('current'),
       device('codex-only', {
         providers: [
           { provider: 'codex', ready: true, problem: null, detail: null, loginHelps: true },
@@ -155,8 +157,8 @@ describe('the Move dialog', () => {
     ] as OwnedMachine[]);
 
     await act(async () => row(view, 'codex-only').click());
-    const select = view.querySelector<HTMLSelectElement>('#move-provider');
-    expect(select?.value).toBe('codex');
+    await pressConfirm();
+    expect(row(view, 'Codex').getAttribute('aria-checked')).toBe('true');
     expect(view.textContent).toContain('starts its conversations afresh');
     await pressConfirm();
 
@@ -172,6 +174,27 @@ describe('the Move dialog', () => {
       provider: 'codex',
       model: null,
       advancedConfig: {},
+    });
+  });
+
+  it('switches the provider on the device it runs on', async () => {
+    const view = await render([
+      device('current', {
+        providers: [
+          { provider: 'claude', ready: true, problem: null, detail: null, loginHelps: true },
+          { provider: 'codex', ready: true, problem: null, detail: null, loginHelps: true },
+        ],
+      }),
+    ] as OwnedMachine[]);
+
+    await pressConfirm();
+    await act(async () => row(view, 'Codex').click());
+    await pressConfirm();
+
+    expect(update).toHaveBeenCalledWith({
+      serverId: 's',
+      agentId: 'a',
+      changes: { definition: providerChange('codex') },
     });
   });
 });

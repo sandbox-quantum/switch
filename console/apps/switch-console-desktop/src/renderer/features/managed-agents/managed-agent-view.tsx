@@ -10,7 +10,7 @@ import {
   DropdownMenuTrigger,
 } from '@switch-console/chat-ui/primitives/dropdown-menu';
 import { UNSAVED_CHAT_NAME } from '@switch-console/chat-ui/stores/direct-chat-starter';
-import { ArrowRightLeft, MoreVertical, Power, PowerOff, Shuffle, Trash2 } from 'lucide-react';
+import { ArrowRightLeft, MoreVertical, Power, PowerOff, Trash2 } from 'lucide-react';
 import { observer } from 'mobx-react-lite';
 import type { ReactNode } from 'react';
 import type { GuardResult, ViewDefinition } from '@renderer/app/view-registry';
@@ -177,8 +177,7 @@ function ManagedAgentActionsMenu({ agent }: { agent: ManagedAgentView }) {
 function ManagedAgentActionItems({ agent }: { agent: ManagedAgentView }) {
   const { busy, setDesiredState, remove } = useManagedAgentActions(agent);
   const chatsOn = useFeatureFlags(agent.serverId).agent_chats;
-  const showMoveModal = useShowModal('moveAgentModal');
-  const showChangeProvider = useShowModal('changeProviderModal');
+  const showPlacement = useShowModal('agentPlacementModal');
 
   return (
     <>
@@ -193,16 +192,10 @@ function ManagedAgentActionItems({ agent }: { agent: ManagedAgentView }) {
           Turn on agent
         </DropdownMenuItem>
       )}
-      <DropdownMenuItem disabled={busy} onClick={() => showMoveModal({ agent })}>
+      <DropdownMenuItem disabled={busy} onClick={() => showPlacement({ agent })}>
         <ArrowRightLeft className="size-4" />
-        Move to another device…
+        Change device or AI provider…
       </DropdownMenuItem>
-      {agent.machine && (
-        <DropdownMenuItem disabled={busy} onClick={() => showChangeProvider({ agent })}>
-          <Shuffle className="size-4" />
-          Change AI provider…
-        </DropdownMenuItem>
-      )}
       {!chatsOn && (
         <>
           <DropdownMenuSeparator />

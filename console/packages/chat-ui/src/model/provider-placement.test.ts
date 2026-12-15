@@ -58,7 +58,6 @@ describe('moveTargetOn', () => {
       selectable: true,
       tone: 'warning',
       line: 'No Claude Code here: runs with Codex instead.',
-      otherProviders: [{ id: 'codex', name: 'Codex' }],
     });
   });
 

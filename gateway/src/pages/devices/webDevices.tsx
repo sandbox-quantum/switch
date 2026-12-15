@@ -470,7 +470,6 @@ export function useWebDevicesHost({
     ownerOf: showOwner ? (machine) => find(machine)?.owner ?? null : null,
     openAgent: (agent) => navigate(agentPath(agent.agentId)),
     moveAgent: null,
-    changeAgentProvider: null,
     newAgent: null,
     AgentAvatar: DeviceAgentPicture,
     Notice: DeviceNoticeBanner,

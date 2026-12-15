@@ -357,7 +357,7 @@ function AgentsCard({
   mine: DeviceAgent[] | null;
   host: DevicesHost;
 }) {
-  const { AgentAvatar, moveAgent, changeAgentProvider } = host;
+  const { AgentAvatar, moveAgent } = host;
   const unlisted =
     mine === null
       ? []
@@ -441,12 +441,7 @@ function AgentsCard({
                           </DropdownMenuItem>
                           {moveAgent && (
                             <DropdownMenuItem onClick={() => moveAgent(agent)}>
-                              Move to another device…
-                            </DropdownMenuItem>
-                          )}
-                          {changeAgentProvider && (
-                            <DropdownMenuItem onClick={() => changeAgentProvider(agent)}>
-                              Change AI provider…
+                              Change device or AI provider…
                             </DropdownMenuItem>
                           )}
                         </DropdownMenuContent>
