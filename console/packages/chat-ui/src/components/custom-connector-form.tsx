@@ -518,6 +518,8 @@ export function AddCustomConnectorForm({
   const [links, setLinks] = useState(NO_LINKS);
 
   const address = url.trim();
+  const latestAddress = useRef(address);
+  latestAddress.current = address;
   const host = serverHost(url);
   const busy = checking || testing || adding;
   useReportBusy(busy, onBusyChange);
@@ -576,8 +578,10 @@ export function AddCustomConnectorForm({
   const check = async () => {
     setChecking(true);
     setError(null);
+    const asked = address;
     try {
-      const found = await checks.inspect(address);
+      const found = await checks.inspect(asked);
+      if (latestAddress.current !== asked) return;
       setChecked(found);
       setSignIn(found.auth_type ?? 'api_key');
       setTested(null);
@@ -586,6 +590,7 @@ export function AddCustomConnectorForm({
         setDescription(found.suggested_description);
       if (!iconChosen && found.icon_data_url) setIcon(found.icon_data_url);
     } catch (err) {
+      if (latestAddress.current !== asked) return;
       setChecked(null);
       setError(errorText(err));
     } finally {

@@ -202,6 +202,32 @@ describe('adding a custom connector', () => {
     expect(screen.queryByRole('button', { name: 'Add connector' })).toBeNull();
   });
 
+  it('drops a check result that comes back after the address changed', async () => {
+    const user = userEvent.setup();
+    let release: () => void = () => {};
+    const inspect = checksWith().inspect;
+    const checks = checksWith({
+      inspect: vi.fn(
+        (url: string) =>
+          new Promise<Awaited<ReturnType<CustomConnectorChecks['inspect']>>>((resolve) => {
+            release = () => void inspect(url).then(resolve);
+          })
+      ),
+    });
+    renderAdd({ checks, admin: false });
+    const url = screen.getByLabelText('Connector URL');
+    await user.type(url, 'https://mcp.acme.example/mcp');
+    await user.click(screen.getByRole('button', { name: 'Check connector' }));
+    await user.clear(url);
+    await user.type(url, 'https://mcp.other.example/mcp');
+    release();
+
+    await waitFor(() => expect(checks.inspect).toHaveBeenCalledTimes(1));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(screen.queryByLabelText('Name')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Test connector' })).toBeNull();
+  });
+
   it('drops a test result that comes back after the address changed', async () => {
     const user = userEvent.setup();
     let release: (result: CustomTestResult) => void = () => {};
