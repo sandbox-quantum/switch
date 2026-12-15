@@ -20,6 +20,7 @@ import { type ReactNode, useCallback, useMemo, useState } from "react";
 import { useNavigate } from "react-router";
 import AgentPicture from "../../components/AgentPicture";
 import ConfirmDialog from "../../components/ConfirmDialog";
+import SuccessSnackbar from "../../components/SuccessSnackbar";
 import { agentPath } from "../../data/agentPaths";
 import { fetchAvatarSettings } from "../../data/api";
 import {
@@ -415,6 +416,7 @@ export function useWebDevicesHost({
   const [removing, setRemoving] = useState<WebDevice | null>(null);
   const [removeOpen, setRemoveOpen] = useState(false);
   const [restarting, setRestarting] = useState<string | null>(null);
+  const [toast, setToast] = useState<string | null>(null);
   const find = (machine: DeviceDetail) => devices?.find((each) => each.detail.id === machine.id);
 
   const words: DeviceWords = useMemo(
@@ -483,6 +485,7 @@ export function useWebDevicesHost({
         sleeping: cloud.sleeping,
         start: (request) => updateCloudMachine(cloud.machine_id, request),
         onChanged: () => void refresh(),
+        notify: setToast,
       };
     },
   };
@@ -494,6 +497,7 @@ export function useWebDevicesHost({
 
   const dialogs = (
     <>
+      <SuccessSnackbar message={toast} onClose={() => setToast(null)} />
       <EditMachineDialog
         machine={editing}
         onClose={() => setEditing(null)}

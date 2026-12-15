@@ -22,8 +22,18 @@ export type CloudUpdate = {
   started_at: string;
   /** How long a `when_idle` update waits for agents before asking again; null otherwise. */
   wait_until: string | null;
-  /** What went wrong, for the logs: never shown as it is. */
+  /**
+   * Why it didn't finish, as a fixed word: never shown as it is. The card
+   * picks its sentence from it (`failedReason`).
+   */
   error: string | null;
+  /**
+   * Switch is waiting for an agent that began replying though the person was
+   * shown none busy. Absent from a server that predates it.
+   */
+  downgraded?: boolean;
+  /** It was moved while asleep, so it starts on the new version next time. */
+  was_asleep?: boolean;
 };
 
 /**
@@ -33,8 +43,12 @@ export type CloudUpdate = {
 export type CloudVersion = {
   /** The release it runs; null when Switch has no name for it. */
   current: string | null;
-  /** The release the rollout is moving devices to; null when there is none. */
+  /** The release the rollout is moving devices to, while it is behind; null otherwise. */
   target: string | null;
+  /** It runs the rollout's target. Absent from a server that predates it. */
+  up_to_date?: boolean;
+  /** The rollout is paused or stopped. Absent from a server that predates it. */
+  on_hold?: boolean;
   update_available: boolean;
   /** Whether the person looking may update it now. */
   can_update: boolean;
@@ -50,14 +64,21 @@ export type CloudUpdateRequest = {
   seen_busy: boolean;
   /** Keep waiting for agents after Switch said they are still busy. */
   keep_waiting?: boolean;
+  /**
+   * The release the page offered: if the server's target has changed since,
+   * it refuses (`target_changed`) and the page shows the new one.
+   */
+  target?: string | null;
 };
 
 /** Why the server would not start an update. */
 export type CloudUpdateRefusal =
   | 'not_owner'
   | 'not_available'
+  | 'target_changed'
   | 'in_progress'
   | 'limit'
+  | 'daily_limit'
   | 'busy'
   | 'unknown';
 
@@ -79,8 +100,10 @@ export const DONE_SHOWN_MS = 15_000;
 const REFUSALS: Record<string, CloudUpdateRefusal> = {
   not_owner: 'not_owner',
   not_available: 'not_available',
+  target_changed: 'target_changed',
   in_progress: 'in_progress',
   limit: 'limit',
+  daily_limit: 'daily_limit',
   busy: 'busy',
 };
 
@@ -112,12 +135,17 @@ export function refusalCode(body: unknown): string | null {
   return null;
 }
 
-export const REFUSAL_TEXT: Record<CloudUpdateRefusal, string> = {
+/**
+ * What each refusal says. `target_changed` says nothing: the page reads the
+ * list again and shows the newer version.
+ */
+export const REFUSAL_TEXT: Record<CloudUpdateRefusal, string | null> = {
   not_owner: 'Only the person who owns this cloud device can update it.',
   not_available: "There's no update to install right now.",
+  target_changed: null,
   in_progress: 'An update is already in progress.',
-  limit:
-    "You've updated this cloud device a few times today. Try again tomorrow, or wait for it to update on its own.",
+  limit: 'Too many update requests. Try again in a minute.',
+  daily_limit: "You've updated this cloud device 5 times today. Try again tomorrow.",
   busy: 'Lots of updates are running. Try again in a few minutes.',
   unknown: "The update couldn't start. Try again in a moment.",
 };
@@ -143,17 +171,36 @@ export function anyUpdateUnderway(
   return (machines ?? []).some((machine) => updateUnderway(machine.version));
 }
 
+/** Why an update didn't finish, as the card words it. */
+export type FailedReason =
+  /** It's back on the version it ran, agents running. */
+  | 'back'
+  /** It couldn't be put back either: no version is claimed. */
+  | 'rollback_failed'
+  /** Its agents were still replying 2 hours after the press. */
+  | 'stayed_busy'
+  /** A newer version came out while it waited, and is still being tested. */
+  | 'newer_testing';
+
+export function failedReason(error: string | null): FailedReason {
+  if (error === 'rollback_failed' || error === 'stayed_busy' || error === 'newer_testing')
+    return error;
+  return 'back';
+}
+
 /** What the update section shows. */
 export type UpdateView =
   | { kind: 'current' }
+  | { kind: 'version' }
+  | { kind: 'on-hold' }
   | { kind: 'available'; canUpdate: boolean }
   | { kind: 'asleep'; canUpdate: boolean }
   | { kind: 'asleep-queued' }
-  | { kind: 'waiting' }
+  | { kind: 'waiting'; downgraded: boolean }
   | { kind: 'still-busy' }
   | { kind: 'steps'; step: 'restarting' | 'starting' }
   | { kind: 'done' }
-  | { kind: 'failed'; canUpdate: boolean };
+  | { kind: 'failed'; reason: FailedReason; canUpdate: boolean };
 
 /**
  * The view for a device's version: `sleeping` while it is asleep, and
@@ -170,19 +217,27 @@ export function updateView(
   if (update) {
     switch (update.state) {
       case 'waiting':
-        return sleeping ? { kind: 'asleep-queued' } : { kind: 'waiting' };
+        return sleeping
+          ? { kind: 'asleep-queued' }
+          : { kind: 'waiting', downgraded: update.downgraded === true };
       case 'still_busy':
         return { kind: 'still-busy' };
       case 'restarting':
       case 'starting':
+        if (sleeping && update.was_asleep) return { kind: 'asleep-queued' };
         return { kind: 'steps', step: update.state };
       case 'done':
+        if (sleeping && update.was_asleep && version.target !== null)
+          return { kind: 'asleep-queued' };
         if (doneShown) return { kind: 'done' };
         break;
       case 'failed':
-        return { kind: 'failed', canUpdate };
+        return { kind: 'failed', reason: failedReason(update.error), canUpdate };
     }
   }
-  if (!offered) return { kind: 'current' };
-  return sleeping ? { kind: 'asleep', canUpdate } : { kind: 'available', canUpdate };
+  if (version.up_to_date) return { kind: 'current' };
+  if (version.on_hold) return { kind: 'on-hold' };
+  if (offered || version.target !== null)
+    return sleeping ? { kind: 'asleep', canUpdate } : { kind: 'available', canUpdate };
+  return { kind: 'version' };
 }

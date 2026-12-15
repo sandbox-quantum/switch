@@ -19,6 +19,8 @@ function version(extra: Partial<CloudVersion> = {}): CloudVersion {
   return {
     current: '0.3.0',
     target: '0.4.0',
+    up_to_date: false,
+    on_hold: false,
     update_available: true,
     can_update: true,
     busy_agents: 0,
@@ -29,7 +31,8 @@ function version(extra: Partial<CloudVersion> = {}): CloudVersion {
 
 function updating(
   state: NonNullable<CloudVersion['update']>['state'],
-  extra: Partial<CloudVersion> = {}
+  extra: Partial<CloudVersion> = {},
+  update: Partial<NonNullable<CloudVersion['update']>> = {}
 ): CloudVersion {
   return version({
     update: {
@@ -38,6 +41,9 @@ function updating(
       started_at: '2026-12-15T10:00:00Z',
       wait_until: null,
       error: null,
+      downgraded: false,
+      was_asleep: false,
+      ...update,
     },
     ...extra,
   });
@@ -55,6 +61,7 @@ function show(
     return outcome;
   });
   const onChanged = vi.fn();
+  const notify = vi.fn();
   const view = render(
     <CloudUpdateSection
       version={shown}
@@ -62,129 +69,201 @@ function show(
       layout="card"
       start={start}
       onChanged={onChanged}
+      notify={notify}
     />
   );
-  return { start, onChanged, view };
+  const rerender = (next: CloudVersion) =>
+    view.rerender(
+      <CloudUpdateSection
+        version={next}
+        sleeping={sleeping}
+        layout="card"
+        start={start}
+        onChanged={onChanged}
+        notify={notify}
+      />
+    );
+  return { start, onChanged, notify, view, rerender };
 }
 
 const button = (name: string) => screen.getByRole('button', { name });
+const section = () => screen.getByTestId('cloud-update');
 
-describe('CloudUpdateSection', () => {
-  it('shows the version and that it is up to date, with nothing to press', () => {
-    show(version({ current: '0.4.0', update_available: false }));
-    expect(screen.getByTestId('cloud-update')).toHaveTextContent('Version 0.4.0 · Up to date');
+describe('the version line', () => {
+  it('says up to date, with nothing to press', () => {
+    show(version({ current: '0.4.0', target: null, up_to_date: true, update_available: false }));
+    expect(section()).toHaveTextContent('Version 0.4.0 · Up to date');
     expect(screen.queryByRole('button')).toBeNull();
   });
 
-  it('offers an update, saying it comes on its own within 2 days', () => {
+  it('offers Update now to the owner once a newer version is out', () => {
     show(version());
-    expect(screen.getByText('Version 0.3.0 · 0.4.0 is available')).toBeInTheDocument();
-    expect(screen.getByText('It updates on its own within 2 days.')).toBeInTheDocument();
-    expect(button('Update')).toBeEnabled();
+    expect(section()).toHaveTextContent('Version 0.3.0 · 0.4.0 is available');
+    expect(button('Update now')).toBeEnabled();
   });
 
-  it('shows only the version line to someone who may not update it', () => {
+  it('shows what is available, without a button, to someone who may not update it', () => {
     show(version({ can_update: false }));
-    expect(screen.getByText('Version 0.3.0')).toBeInTheDocument();
-    expect(screen.queryByText(/is available/)).toBeNull();
+    expect(section()).toHaveTextContent('Version 0.3.0 · 0.4.0 is available');
     expect(screen.queryByRole('button')).toBeNull();
   });
 
-  it('calls a version it has no name for an older one', () => {
-    show(version({ current: null }));
-    expect(screen.getByText('Version an older version · 0.4.0 is available')).toBeInTheDocument();
+  it('shows what is available, without a button, before the update is offered', () => {
+    show(version({ update_available: false, can_update: false }));
+    expect(section()).toHaveTextContent('Version 0.3.0 · 0.4.0 is available');
+    expect(screen.queryByRole('button')).toBeNull();
   });
 
-  it('with no agent busy, asks once and updates now', async () => {
+  it('says an update is on hold while the rollout is paused or stopped', () => {
+    show(version({ on_hold: true, update_available: false, can_update: false }));
+    expect(section()).toHaveTextContent('Version 0.3.0 · An update is on hold');
+    expect(screen.queryByRole('button')).toBeNull();
+  });
+
+  it('calls a version it has no name for an older one, never a digest', () => {
+    show(version({ current: null }));
+    expect(section()).toHaveTextContent('Version: an older version · 0.4.0 is available');
+  });
+});
+
+describe('the confirm dialogs', () => {
+  it('when idle: one Update now, focused, no warning about stopping replies', async () => {
     const { start, onChanged } = show(version());
-    fireEvent.click(button('Update'));
-    expect(await screen.findByText('Update your cloud device?')).toBeInTheDocument();
+    fireEvent.click(button('Update now'));
+    expect(await screen.findByText('Update your cloud device to 0.4.0?')).toBeInTheDocument();
     expect(
-      screen.getByText(/restarts on 0\.4\.0\. This takes about a minute\./)
+      screen.getByText(
+        "It restarts on the new version, which takes about 1 minute. Your agents start again by themselves, and messages sent meanwhile are answered once it's back."
+      )
     ).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Update when agents finish' })).toBeNull();
-    fireEvent.click(button('Update now'));
-    await waitFor(() => expect(start).toHaveBeenCalledWith({ mode: 'now', seen_busy: false }));
+    expect(screen.queryByText(/interrupted/)).toBeNull();
+    const dialogButtons = screen.getAllByRole('button', { name: 'Update now' });
+    const confirm = dialogButtons[dialogButtons.length - 1];
+    await waitFor(() => expect(confirm).toHaveFocus());
+    fireEvent.click(confirm);
+    await waitFor(() =>
+      expect(start).toHaveBeenCalledWith({ mode: 'now', seen_busy: false, target: '0.4.0' })
+    );
     await waitFor(() => expect(onChanged).toHaveBeenCalled());
   });
 
-  it('with agents busy, offers to wait for them or to stop them now', async () => {
+  it('when busy: waiting is the focused choice, and Update now says what it stops', async () => {
     const { start } = show(version({ busy_agents: 2 }));
-    fireEvent.click(button('Update'));
-    expect(await screen.findByText(/2 agents are working right now\./)).toBeInTheDocument();
+    fireEvent.click(button('Update now'));
+    expect(await screen.findByText('2 agents are replying right now.')).toBeInTheDocument();
+    expect(
+      screen.getByText('We wait for their replies to finish, then restart. About 1 minute.')
+    ).toBeInTheDocument();
     expect(
       screen.getByText(
-        /Update now stops replies that are running\. Your cloud device restarts in about a minute, and the chat notes any reply that was stopped\./
+        'Their replies stop and your cloud device restarts, about 1 minute. Stopped replies are marked as interrupted in chat.'
       )
     ).toBeInTheDocument();
-    fireEvent.click(button('Update when agents finish'));
-    await waitFor(() => expect(start).toHaveBeenCalledWith({ mode: 'when_idle', seen_busy: true }));
+    expect(
+      screen.getByText("Messages sent during the restart are answered once it's back.")
+    ).toBeInTheDocument();
+    const wait = button('Update when agents finish');
+    await waitFor(() => expect(wait).toHaveFocus());
+    fireEvent.click(wait);
+    await waitFor(() =>
+      expect(start).toHaveBeenCalledWith({ mode: 'when_idle', seen_busy: true, target: '0.4.0' })
+    );
   });
 
-  it('with agents busy, Update now stops them, having said so', async () => {
+  it('when busy: Update now is outlined in the warning colour and stops them', async () => {
     const { start } = show(version({ busy_agents: 1 }));
-    fireEvent.click(button('Update'));
-    expect(await screen.findByText(/1 agent is working right now\./)).toBeInTheDocument();
     fireEvent.click(button('Update now'));
-    await waitFor(() => expect(start).toHaveBeenCalledWith({ mode: 'now', seen_busy: true }));
+    expect(await screen.findByText('1 agent is replying right now.')).toBeInTheDocument();
+    const buttons = screen.getAllByRole('button', { name: 'Update now' });
+    const now = buttons[buttons.length - 1];
+    expect(now.className).toContain('border-border-warning');
+    expect(now.className).toContain('text-foreground-warning');
+    fireEvent.click(now);
+    await waitFor(() =>
+      expect(start).toHaveBeenCalledWith({ mode: 'now', seen_busy: true, target: '0.4.0' })
+    );
   });
 
+  it('Cancel sends nothing', async () => {
+    const { start } = show(version({ busy_agents: 1 }));
+    fireEvent.click(button('Update now'));
+    fireEvent.click(await screen.findByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(screen.queryByText('1 agent is replying right now.')).toBeNull());
+    expect(start).not.toHaveBeenCalled();
+  });
+});
+
+describe('waiting and progress', () => {
   it('says so when an agent began replying and Switch chose to wait for it', async () => {
     const { start } = show(version(), {
       outcome: { kind: 'started', version: updating('waiting'), downgraded: true },
     });
-    fireEvent.click(button('Update'));
-    fireEvent.click(await screen.findByRole('button', { name: 'Update now' }));
+    fireEvent.click(button('Update now'));
+    const confirms = await screen.findAllByRole('button', { name: 'Update now' });
+    fireEvent.click(confirms[confirms.length - 1]);
     expect(
       await screen.findByText("An agent started replying, so it will update when it's done.")
     ).toBeInTheDocument();
     fireEvent.click(button('Update now instead'));
-    await waitFor(() => expect(start).toHaveBeenLastCalledWith({ mode: 'now', seen_busy: true }));
+    await waitFor(() =>
+      expect(start).toHaveBeenLastCalledWith({ mode: 'now', seen_busy: true, target: '0.4.0' })
+    );
   });
 
-  it('while waiting for agents, offers to update now instead', async () => {
-    const { start } = show(updating('waiting'));
-    expect(screen.getByText('Waiting for agents to finish…')).toBeInTheDocument();
+  it('says the race after a reload too, from the server', () => {
+    show(updating('waiting', {}, { downgraded: true }));
+    expect(
+      screen.getByText("An agent started replying, so it will update when it's done.")
+    ).toBeInTheDocument();
+  });
+
+  it('while waiting, shows the steps and offers Update now instead', async () => {
+    const { start } = show(updating('waiting', { busy_agents: 2 }));
+    const status = screen.getByRole('status');
+    expect(status).toHaveTextContent('Updating to 0.4.0');
+    expect(screen.getByLabelText('In progress').closest('li')).toHaveTextContent(
+      'Waiting for 2 agents to finish replying'
+    );
+    expect(status).toHaveTextContent('Restarting, about 1 minute');
+    expect(status).toHaveTextContent('Starting on 0.4.0');
+    expect(section()).toHaveTextContent('Update now instead · stops their replies');
+    expect(button('Update now instead').className).toContain('text-foreground-warning');
     fireEvent.click(button('Update now instead'));
-    await waitFor(() => expect(start).toHaveBeenCalledWith({ mode: 'now', seen_busy: true }));
+    await waitFor(() =>
+      expect(start).toHaveBeenCalledWith({ mode: 'now', seen_busy: true, target: '0.4.0' })
+    );
   });
 
-  it('when agents are still busy, offers to update now or keep waiting', async () => {
-    const { start } = show(updating('still_busy'), {
+  it('after 30 minutes, offers to keep waiting or update now', async () => {
+    const { start } = show(updating('still_busy', { busy_agents: 1 }), {
       outcome: { kind: 'started', version: updating('still_busy'), downgraded: false },
     });
-    expect(screen.getByText('Agents are still busy')).toBeInTheDocument();
-    expect(button('Update now')).toBeEnabled();
+    expect(section()).toHaveTextContent('Agents are still busy');
+    expect(section()).toHaveTextContent('After 30 minutes. Nothing has changed yet.');
+    expect(button('Update now').className).toContain('border-border-warning');
     fireEvent.click(button('Keep waiting'));
     await waitFor(() =>
       expect(start).toHaveBeenCalledWith({
         mode: 'when_idle',
         seen_busy: true,
         keep_waiting: true,
+        target: '0.4.0',
       })
     );
     fireEvent.click(button('Update now'));
-    await waitFor(() => expect(start).toHaveBeenLastCalledWith({ mode: 'now', seen_busy: true }));
+    await waitFor(() =>
+      expect(start).toHaveBeenLastCalledWith({ mode: 'now', seen_busy: true, target: '0.4.0' })
+    );
   });
 
-  it('lists the steps while it restarts and starts', () => {
-    const { view } = show(updating('restarting'));
-    const status = screen.getByRole('status');
-    expect(status).toHaveTextContent('Updating to 0.4.0… · About a minute');
-    expect(status).toHaveTextContent('Waiting for agents to finish');
-    expect(status).toHaveTextContent('Restarting');
-    expect(status).toHaveTextContent('Starting on 0.4.0');
+  it('marks each step as it restarts and starts', () => {
+    const { rerender } = show(updating('restarting'));
     expect(screen.getAllByLabelText('Done')).toHaveLength(1);
-    expect(screen.getByLabelText('In progress').closest('li')).toHaveTextContent('Restarting');
-    view.rerender(
-      <CloudUpdateSection
-        version={updating('starting')}
-        sleeping={false}
-        layout="card"
-        start={vi.fn()}
-        onChanged={vi.fn()}
-      />
+    expect(screen.getByLabelText('In progress').closest('li')).toHaveTextContent(
+      'Restarting, about 1 minute'
     );
+    rerender(updating('starting'));
     expect(screen.getAllByLabelText('Done')).toHaveLength(2);
     expect(screen.getByLabelText('In progress').closest('li')).toHaveTextContent(
       'Starting on 0.4.0'
@@ -192,64 +271,114 @@ describe('CloudUpdateSection', () => {
     expect(screen.queryByRole('button')).toBeNull();
   });
 
-  it('says it is up to date once done, then shows the usual view', () => {
+  it('once done: up to date, and a toast it followed', () => {
     vi.useFakeTimers();
-    show(updating('done', { current: '0.4.0', update_available: false }));
-    expect(screen.getByText('Up to date · 0.4.0')).toBeInTheDocument();
+    const { rerender, notify } = show(updating('starting'));
+    rerender(
+      updating('done', {
+        current: '0.4.0',
+        target: null,
+        up_to_date: true,
+        update_available: false,
+      })
+    );
+    expect(section()).toHaveTextContent('Version 0.4.0 · Up to date');
+    expect(notify).toHaveBeenCalledWith('Your cloud device is on 0.4.0.');
     act(() => vi.advanceTimersByTime(DONE_SHOWN_MS));
-    expect(screen.queryByText('Up to date · 0.4.0')).toBeNull();
-    expect(screen.getByTestId('cloud-update')).toHaveTextContent('Version 0.4.0 · Up to date');
+    expect(section()).toHaveTextContent('Version 0.4.0 · Up to date');
   });
+});
 
-  it('says a failed update left it as it was, and offers to try again', async () => {
-    show(updating('failed'));
-    expect(screen.getByText("The update didn't finish.")).toBeInTheDocument();
+describe('when it did not update', () => {
+  it('back on its old version: says so, and offers Try again', async () => {
+    show(updating('failed', {}, { error: 'start_failed' }));
     expect(
-      screen.getByText('Your cloud device is back on 0.3.0 and your agents are running.')
+      screen.getByText(
+        "The update didn't finish. Your cloud device is back on 0.3.0 and your agents are running."
+      )
     ).toBeInTheDocument();
     fireEvent.click(button('Try again'));
-    expect(await screen.findByText('Update your cloud device?')).toBeInTheDocument();
+    expect(await screen.findByText('Update your cloud device to 0.4.0?')).toBeInTheDocument();
   });
 
-  it('tells an asleep device it wakes on the new version', async () => {
-    const { start } = show(version(), { sleeping: true });
+  it('never claims a version when it could not be moved back', () => {
+    show(updating('failed', {}, { error: 'rollback_failed' }));
     expect(
-      screen.getByText('Asleep. Update it now and it wakes on 0.4.0 next time.')
+      screen.getByText("The update didn't finish. We've been alerted and are looking at it.")
     ).toBeInTheDocument();
-    fireEvent.click(button('Update'));
-    expect(
-      await screen.findByText('Your cloud device is asleep. It wakes on 0.4.0 next time.')
-    ).toBeInTheDocument();
-    fireEvent.click(button('Update now'));
-    await waitFor(() => expect(start).toHaveBeenCalledWith({ mode: 'now', seen_busy: false }));
-  });
-
-  it('says an asleep device is ready to wake on the new version once asked', () => {
-    show(updating('waiting'), { sleeping: true });
-    expect(screen.getByText('Ready: it wakes on 0.4.0 next time.')).toBeInTheDocument();
+    expect(section()).not.toHaveTextContent('0.3.0');
     expect(screen.queryByRole('button')).toBeNull();
   });
 
+  it('after 2 hours busy: says the agents stayed busy, and offers Try again', () => {
+    show(updating('failed', {}, { error: 'stayed_busy' }));
+    expect(screen.getByText("Your agents stayed busy, so it didn't update.")).toBeInTheDocument();
+    expect(button('Try again')).toBeEnabled();
+  });
+
+  it('a newer version still being tested: says so, with nothing to press', () => {
+    show(
+      updating(
+        'failed',
+        { target: '0.5.0', update_available: false, can_update: false },
+        { error: 'newer_testing' }
+      )
+    );
+    expect(
+      screen.getByText("A newer version is being tested. You can update once it's ready.")
+    ).toBeInTheDocument();
+    expect(screen.queryByRole('button')).toBeNull();
+  });
+});
+
+describe('an asleep device', () => {
+  it('moves without waking or asking which way', async () => {
+    const { start } = show(version(), { sleeping: true });
+    fireEvent.click(button('Update now'));
+    await waitFor(() =>
+      expect(start).toHaveBeenCalledWith({ mode: 'now', seen_busy: false, target: '0.4.0' })
+    );
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('says it is ready to wake on the new version', () => {
+    show(updating('done', {}, { was_asleep: true }), { sleeping: true });
+    expect(screen.getByText('Ready: it wakes on 0.4.0 next time.')).toBeInTheDocument();
+    expect(screen.queryByRole('button')).toBeNull();
+  });
+});
+
+describe('refusals', () => {
   it.each([
     ['not_owner', 'Only the person who owns this cloud device can update it.'],
     ['not_available', "There's no update to install right now."],
     ['in_progress', 'An update is already in progress.'],
-    [
-      'limit',
-      "You've updated this cloud device a few times today. Try again tomorrow, or wait for it to update on its own.",
-    ],
+    ['daily_limit', "You've updated this cloud device 5 times today. Try again tomorrow."],
     ['busy', 'Lots of updates are running. Try again in a few minutes.'],
   ] as const)('says a %s refusal in a sentence', async (refusal, text) => {
     show(version(), { outcome: { kind: 'refused', refusal } });
-    fireEvent.click(button('Update'));
-    fireEvent.click(await screen.findByRole('button', { name: 'Update now' }));
+    fireEvent.click(button('Update now'));
+    const confirms = await screen.findAllByRole('button', { name: 'Update now' });
+    fireEvent.click(confirms[confirms.length - 1]);
     expect(await screen.findByRole('alert')).toHaveTextContent(text);
+  });
+
+  it('a changed target refreshes quietly', async () => {
+    const { onChanged } = show(version(), {
+      outcome: { kind: 'refused', refusal: 'target_changed' },
+    });
+    fireEvent.click(button('Update now'));
+    const confirms = await screen.findAllByRole('button', { name: 'Update now' });
+    fireEvent.click(confirms[confirms.length - 1]);
+    await waitFor(() => expect(onChanged).toHaveBeenCalled());
+    expect(screen.queryByRole('alert')).toBeNull();
   });
 
   it('never shows the error itself when Switch cannot be reached', async () => {
     show(version(), { outcome: new Error('fetch failed: ECONNRESET') });
-    fireEvent.click(button('Update'));
-    fireEvent.click(await screen.findByRole('button', { name: 'Update now' }));
+    fireEvent.click(button('Update now'));
+    const confirms = await screen.findAllByRole('button', { name: 'Update now' });
+    fireEvent.click(confirms[confirms.length - 1]);
     const alert = await screen.findByRole('alert');
     expect(alert).toHaveTextContent(
       "Couldn't reach Switch to start the update. Try again in a moment."
@@ -267,10 +396,11 @@ describe('CloudUpdateSection', () => {
           layout="card"
           start={vi.fn()}
           onChanged={vi.fn()}
+          notify={vi.fn()}
         />
       </div>
     );
-    fireEvent.click(button('Update'));
+    fireEvent.click(button('Update now'));
     expect(opened).not.toHaveBeenCalled();
   });
 });

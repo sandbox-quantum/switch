@@ -254,9 +254,9 @@ describe("DevicePage: updating a cloud device", () => {
     serveCloud(cloudVersion());
     renderAt("cloud-1");
 
-    expect(await screen.findByText("Version 0.3.0 · 0.4.0 is available")).toBeTruthy();
-    expect(screen.getByText("It updates on its own within 2 days.")).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Update" })).toBeTruthy();
+    expect(await screen.findByText(/^Version 0\.3\.0/)).toBeTruthy();
+    expect(screen.getByTestId("cloud-update").textContent).toContain("Version 0.3.0 · 0.4.0 is available");
+    expect(screen.getByRole("button", { name: "Update now" })).toBeTruthy();
     // Said once: no notice above the cards and no badge on the Software card's version.
     expect(screen.queryByText("Controller: behind")).toBeNull();
     expect(screen.queryByText("Behind")).toBeNull();
@@ -279,18 +279,19 @@ describe("DevicePage: updating a cloud device", () => {
     });
     renderAt("cloud-1");
 
-    fireEvent.click(await screen.findByRole("button", { name: "Update" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Update now" }));
     const dialog = await screen.findByRole("dialog");
-    expect(within(dialog).getByText("Update your cloud device?")).toBeTruthy();
+    expect(within(dialog).getByText("Update your cloud device to 0.4.0?")).toBeTruthy();
     fireEvent.click(within(dialog).getByRole("button", { name: "Update now" }));
 
     await waitFor(() =>
       expect(calls.find((call) => call.path === "/hosted-machines/m1/update")?.body).toEqual({
         mode: "now",
         seen_busy: false,
+        target: "0.4.0",
       }),
     );
-    expect(await screen.findByText("Restarting")).toBeTruthy();
+    expect(await screen.findByText("Restarting, about 1 minute")).toBeTruthy();
   });
 
   it("with agents busy, waits for them when asked to", async () => {
@@ -308,24 +309,26 @@ describe("DevicePage: updating a cloud device", () => {
     });
     renderAt("cloud-1");
 
-    fireEvent.click(await screen.findByRole("button", { name: "Update" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Update now" }));
     const dialog = await screen.findByRole("dialog");
-    expect(within(dialog).getByText(/2 agents are working right now\./)).toBeTruthy();
+    expect(within(dialog).getByText("2 agents are replying right now.")).toBeTruthy();
     fireEvent.click(within(dialog).getByRole("button", { name: "Update when agents finish" }));
 
     await waitFor(() =>
       expect(calls.find((call) => call.path === "/hosted-machines/m1/update")?.body).toEqual({
         mode: "when_idle",
         seen_busy: true,
+        target: "0.4.0",
       }),
     );
-    expect(await screen.findByText("Waiting for agents to finish…")).toBeTruthy();
+    expect(await screen.findByText(/^Waiting for .*to finish replying$/)).toBeTruthy();
   });
 
   it.each([
     [403, "not_owner", "Only the person who owns this cloud device can update it."],
     [409, "in_progress", "An update is already in progress."],
-    [429, "limit", "You've updated this cloud device a few times today. Try again tomorrow, or wait for it to update on its own."],
+    [429, "daily_limit", "You've updated this cloud device 5 times today. Try again tomorrow."],
+    [429, "limit", "Too many update requests. Try again in a minute."],
     [429, "busy", "Lots of updates are running. Try again in a few minutes."],
   ])("says a %i %s refusal in a sentence, with no code", async (status, code, text) => {
     signedInAs("member");
@@ -334,7 +337,7 @@ describe("DevicePage: updating a cloud device", () => {
     });
     renderAt("cloud-1");
 
-    fireEvent.click(await screen.findByRole("button", { name: "Update" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Update now" }));
     fireEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Update now" }));
 
     expect(await screen.findByText(text)).toBeTruthy();
@@ -364,8 +367,9 @@ describe("DevicePage: updating a cloud device", () => {
     );
     renderAt("cloud-1");
 
-    expect(await screen.findByText("The update didn't finish.")).toBeTruthy();
-    expect(screen.getByText("Your cloud device is back on 0.3.0 and your agents are running.")).toBeTruthy();
+    expect(
+      await screen.findByText("The update didn't finish. Your cloud device is back on 0.3.0 and your agents are running."),
+    ).toBeTruthy();
     expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy();
     expect(screen.queryByText(/image pull/)).toBeNull();
   });
@@ -386,7 +390,8 @@ describe("DevicePage: updating a cloud device", () => {
     serveCloud(cloudVersion({ can_update: false }));
     renderAt("cloud-1");
 
-    expect(await screen.findByText("Version 0.3.0")).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Update" })).toBeNull();
+    expect(await screen.findByText(/^Version 0\.3\.0/)).toBeTruthy();
+    expect(screen.getByTestId("cloud-update").textContent).toContain("0.4.0 is available");
+    expect(screen.queryByRole("button", { name: "Update now" })).toBeNull();
   });
 });

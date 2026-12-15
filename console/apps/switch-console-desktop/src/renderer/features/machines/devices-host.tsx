@@ -18,6 +18,7 @@ import {
 import type { ManagedTone } from '@renderer/features/switch-servers/managed-server-state';
 import { MessageBox } from '@renderer/features/switch-servers/server-page-ui';
 import { AgentAvatar } from '@renderer/lib/components/agent-avatar';
+import { toast } from '@renderer/lib/hooks/use-toast';
 import { rpc } from '@renderer/lib/ipc';
 import { useNavigate } from '@renderer/lib/layout/navigation-provider';
 import { useShowModal } from '@renderer/lib/modal/modal-provider';
@@ -149,6 +150,7 @@ export function useDevicesHost(
         start: (request) =>
           rpc.switchServers.updateCloudMachine(serverId, hosted.machine_id, request),
         onChanged: () => void queryClient.invalidateQueries({ queryKey: [CLOUD_MACHINES_KEY] }),
+        notify: (text) => toast({ title: text }),
       };
     },
   };

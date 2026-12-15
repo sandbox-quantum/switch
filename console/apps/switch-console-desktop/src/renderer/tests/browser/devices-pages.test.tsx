@@ -323,6 +323,8 @@ function cloudVersion(patch: Partial<CloudVersion> = {}): CloudVersion {
   return {
     current: '0.3.0',
     target: '0.4.0',
+    up_to_date: false,
+    on_hold: false,
     update_available: true,
     can_update: true,
     busy_agents: 0,
@@ -331,7 +333,11 @@ function cloudVersion(patch: Partial<CloudVersion> = {}): CloudVersion {
   };
 }
 
-function updating(state: NonNullable<CloudVersion['update']>['state']): CloudVersion {
+function updating(
+  state: NonNullable<CloudVersion['update']>['state'],
+  patch: Partial<NonNullable<CloudVersion['update']>> = {},
+  version: Partial<CloudVersion> = {}
+): CloudVersion {
   return cloudVersion({
     update: {
       mode: 'when_idle',
@@ -339,7 +345,11 @@ function updating(state: NonNullable<CloudVersion['update']>['state']): CloudVer
       started_at: '2026-12-15T10:00:00Z',
       wait_until: null,
       error: null,
+      downgraded: false,
+      was_asleep: false,
+      ...patch,
     },
+    ...version,
   });
 }
 
@@ -387,31 +397,86 @@ async function cloudCard(
   )!;
 }
 
+const upToDate = { current: '0.4.0', target: null, up_to_date: true, update_available: false };
+
 it.each([
+  ['up-to-date', cloudVersion(upToDate), false, 'Version 0.4.0 · Up to date'],
+  ['update-available', cloudVersion(), false, 'Version 0.3.0 · 0.4.0 is available'],
   [
-    'up-to-date',
-    cloudVersion({ current: '0.4.0', update_available: false }),
+    'older-version',
+    cloudVersion({ current: null }),
     false,
-    'Version 0.4.0 · Up to date',
+    'Version: an older version · 0.4.0 is available',
   ],
-  ['update-available', cloudVersion(), false, 'It updates on its own within 2 days.'],
-  ['waiting', updating('waiting'), false, 'Waiting for agents to finish…'],
-  ['still-busy', updating('still_busy'), false, 'Agents are still busy'],
-  ['updating', updating('restarting'), false, 'Updating to 0.4.0…'],
   [
-    'done',
-    { ...updating('done'), current: '0.4.0', update_available: false },
+    'on-hold',
+    cloudVersion({ on_hold: true, update_available: false, can_update: false }),
     false,
-    'Up to date · 0.4.0',
+    'Version 0.3.0 · An update is on hold',
   ],
-  ['failed', updating('failed'), false, "The update didn't finish."],
-  ['asleep', cloudVersion(), true, 'Asleep. Update it now and it wakes on 0.4.0 next time.'],
-  ['asleep-queued', updating('waiting'), true, 'Ready: it wakes on 0.4.0 next time.'],
+  [
+    'admin-no-button',
+    cloudVersion({ can_update: false }),
+    false,
+    'Version 0.3.0 · 0.4.0 is available',
+  ],
+  [
+    'waiting',
+    updating('waiting', {}, { busy_agents: 2 }),
+    false,
+    'Waiting for 2 agents to finish replying',
+  ],
+  [
+    'race',
+    updating('waiting', { downgraded: true }, { busy_agents: 1 }),
+    false,
+    "An agent started replying, so it will update when it's done.",
+  ],
+  ['still-busy', updating('still_busy', {}, { busy_agents: 1 }), false, 'Agents are still busy'],
+  ['restarting', updating('restarting'), false, 'Restarting, about 1 minute'],
+  ['starting', updating('starting'), false, 'Starting on 0.4.0'],
+  ['done', updating('done', {}, upToDate), false, 'Version 0.4.0 · Up to date'],
+  [
+    'failed',
+    updating('failed', { error: 'start_failed' }),
+    false,
+    'Your cloud device is back on 0.3.0 and your agents are running.',
+  ],
+  [
+    'failed-rollback',
+    updating('failed', { error: 'rollback_failed' }),
+    false,
+    "We've been alerted and are looking at it.",
+  ],
+  [
+    'ended-after-2-hours',
+    updating('failed', { error: 'stayed_busy' }),
+    false,
+    "Your agents stayed busy, so it didn't update.",
+  ],
+  [
+    'newer-being-tested',
+    updating(
+      'failed',
+      { error: 'newer_testing' },
+      { target: '0.5.0', update_available: false, can_update: false }
+    ),
+    false,
+    'A newer version is being tested.',
+  ],
+  ['asleep', cloudVersion(), true, 'Version 0.3.0 · 0.4.0 is available'],
+  [
+    'asleep-ready',
+    updating('done', { was_asleep: true }, { update_available: false, can_update: false }),
+    true,
+    'Ready: it wakes on 0.4.0 next time.',
+  ],
 ] as const)('shows the cloud device %s on its card', async (name, version, sleeping, text) => {
   const card = await cloudCard(version, { sleeping });
   expect(card.textContent).toContain(text);
   // The card's version says it: no controller Behind beside it.
   expect(card.textContent).not.toContain('Behind');
+  if (name === 'admin-no-button') expect(button(card, 'Update now')).toBeUndefined();
   await shot(card, `cloud-update-${name}`);
 });
 
@@ -428,16 +493,18 @@ it('asks before updating the cloud device, and does not open its page', async ()
     downgraded: false,
   });
   const card = await cloudCard(cloudVersion());
-  await act(async () => button(card, 'Update')!.click());
+  await act(async () => button(card, 'Update now')!.click());
   expect(navigate).not.toHaveBeenCalled();
   const dialog = document.querySelector<HTMLElement>('[data-slot="dialog-content"]')!;
-  expect(dialog.textContent).toContain('Update your cloud device?');
+  expect(dialog.textContent).toContain('Update your cloud device to 0.4.0?');
+  expect(dialog.textContent).not.toContain('interrupted');
   await shot(dialog, 'cloud-update-confirm-idle');
 
   await act(async () => button(dialog, 'Update now')!.click());
   expect(updateCloudMachine).toHaveBeenCalledWith('server', 'm1', {
     mode: 'now',
     seen_busy: false,
+    target: '0.4.0',
   });
   expect(navigate).not.toHaveBeenCalled();
 });
@@ -449,14 +516,20 @@ it('with agents busy, offers to wait for them or stop them', async () => {
     downgraded: false,
   });
   const card = await cloudCard(cloudVersion({ busy_agents: 2 }));
-  await act(async () => button(card, 'Update')!.click());
+  await act(async () => button(card, 'Update now')!.click());
   const dialog = document.querySelector<HTMLElement>('[data-slot="dialog-content"]')!;
-  expect(dialog.textContent).toContain('2 agents are working right now.');
+  expect(dialog.textContent).toContain('2 agents are replying right now.');
+  expect(dialog.textContent).toContain(
+    'Their replies stop and your cloud device restarts, about 1 minute. Stopped replies are marked as interrupted in chat.'
+  );
+  // The safe choice has the focus.
+  await expect.poll(() => document.activeElement?.textContent).toBe('Update when agents finish');
   await shot(dialog, 'cloud-update-confirm-busy');
 
   await act(async () => button(dialog, 'Update when agents finish')!.click());
   expect(updateCloudMachine).toHaveBeenCalledWith('server', 'm1', {
     mode: 'when_idle',
     seen_busy: true,
+    target: '0.4.0',
   });
 });

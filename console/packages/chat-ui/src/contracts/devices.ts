@@ -148,6 +148,8 @@ export type DeviceCloudUpdate = {
   sleeping: boolean;
   start: (request: CloudUpdateRequest) => Promise<CloudUpdateOutcome>;
   onChanged: () => void;
+  /** Shows a short toast, as the app shows them: once an update is done. */
+  notify: (text: string) => void;
 };
 
 /**

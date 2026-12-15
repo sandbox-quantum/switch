@@ -11,6 +11,8 @@ const machineCapacitySchema = z
 export const cloudVersionSchema = z.object({
   current: z.string().nullable(),
   target: z.string().nullable(),
+  up_to_date: z.boolean().optional(),
+  on_hold: z.boolean().optional(),
   update_available: z.boolean(),
   can_update: z.boolean(),
   busy_agents: z.number().int().nonnegative(),
@@ -21,6 +23,8 @@ export const cloudVersionSchema = z.object({
       started_at: z.string(),
       wait_until: z.string().nullable(),
       error: z.string().nullable(),
+      downgraded: z.boolean().optional(),
+      was_asleep: z.boolean().optional(),
     })
     .nullable(),
 });
@@ -30,6 +34,7 @@ export const cloudUpdateRequestSchema = z.object({
   mode: z.enum(['when_idle', 'now']),
   seen_busy: z.boolean(),
   keep_waiting: z.boolean().optional(),
+  target: z.string().max(32).nullable().optional(),
 });
 
 /**

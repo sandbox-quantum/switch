@@ -1,5 +1,5 @@
-import { Check, Circle, CircleAlert, CircleCheck, LoaderCircle } from 'lucide-react';
-import { type ReactNode, useEffect, useState } from 'react';
+import { Check, Circle, CircleAlert, LoaderCircle } from 'lucide-react';
+import { type ReactNode, useEffect, useRef, useState } from 'react';
 import {
   type CloudUpdateOutcome,
   type CloudUpdateRequest,
@@ -8,6 +8,7 @@ import {
   REFUSAL_TEXT,
   releaseName,
   UNREACHABLE_TEXT,
+  updateUnderway,
   updateView,
 } from '../model/cloud-update';
 import { cn } from '../model/cn';
@@ -29,10 +30,19 @@ import {
  */
 export type CloudUpdateLayout = 'card' | 'panel';
 
+/** The warning style: an outline and the warning colour, never colour alone. */
+const WARNING_BUTTON =
+  'border-border-warning bg-background text-foreground-warning hover:bg-background-warning hover:text-foreground-warning';
+
+/** What the done toast says. */
+export function doneToastText(release: string): string {
+  return `Your cloud device is on ${release}.`;
+}
+
 /**
  * A Switch Cloud device's version and updating it now, from the version the
  * machines list gives its machine. `start` asks the server; `onChanged` reads
- * the list again once it has answered.
+ * the list again once it has answered; `notify` shows a toast.
  */
 export function CloudUpdateSection({
   version,
@@ -40,12 +50,14 @@ export function CloudUpdateSection({
   layout,
   start,
   onChanged,
+  notify,
 }: {
   version: CloudVersion;
   sleeping: boolean;
   layout: CloudUpdateLayout;
   start: (request: CloudUpdateRequest) => Promise<CloudUpdateOutcome>;
   onChanged: () => void;
+  notify: (text: string) => void;
 }) {
   // The version the server answered with, until the list is read again.
   const [answered, setAnswered] = useState<CloudVersion | null>(null);
@@ -62,7 +74,7 @@ export function CloudUpdateSection({
     if (update?.state !== 'waiting') setDowngraded(false);
   }, [update?.state]);
 
-  // "Updated" shows for a while after an update finishes, then the usual view.
+  // "Up to date" with a toast once an update this page followed finishes.
   const doneKey = update?.state === 'done' ? update.started_at : null;
   const [doneOver, setDoneOver] = useState<string | null>(null);
   useEffect(() => {
@@ -70,12 +82,19 @@ export function CloudUpdateSection({
     const timer = setTimeout(() => setDoneOver(doneKey), DONE_SHOWN_MS);
     return () => clearTimeout(timer);
   }, [doneKey]);
+  const wasUnderway = useRef(updateUnderway(shownVersion));
+  useEffect(() => {
+    const underway = updateUnderway(shownVersion);
+    if (wasUnderway.current && update?.state === 'done' && !update.was_asleep)
+      notify(doneToastText(releaseName(shownVersion.current)));
+    wasUnderway.current = underway;
+  }, [shownVersion, update, notify]);
 
   const send = async (request: CloudUpdateRequest) => {
     setPending(true);
     setProblem(null);
     try {
-      const outcome = await start(request);
+      const outcome = await start({ ...request, target: shownVersion.target });
       if (outcome.kind === 'started') {
         setAnswered(outcome.version);
         setDowngraded(outcome.downgraded);
@@ -92,56 +111,62 @@ export function CloudUpdateSection({
   };
 
   const view = updateView(shownVersion, sleeping, doneKey !== null && doneOver !== doneKey);
-  const current = releaseName(shownVersion.current);
-  const target = shownVersion.target ?? 'a new version';
-  const versionLine = (offered: boolean) => (
+  const current = shownVersion.current;
+  const target = shownVersion.target ?? 'a newer version';
+  const versionLine = (tail: string | null) => (
     <p className="text-[13px] text-foreground">
-      Version {current}
-      {offered && ` · ${target} is available`}
+      {current === null ? 'Version: an older version' : `Version ${current}`}
+      {tail && <span className="text-[var(--fg-dim)]"> · {tail}</span>}
     </p>
   );
+  const available = shownVersion.target !== null ? `${shownVersion.target} is available` : null;
+  // An asleep device has no choice to make: it's moved without waking.
+  const press = () =>
+    sleeping ? void send({ mode: 'now', seen_busy: false }) : setConfirming(true);
   const updateButton = (label: string) => (
-    <Button size="sm" disabled={pending} onClick={() => setConfirming(true)}>
+    <Button size="sm" variant="outline" disabled={pending} onClick={press}>
       {label}
     </Button>
+  );
+  const busyCount = shownVersion.busy_agents;
+  const steps = (step: 'waiting' | 'restarting' | 'starting') => (
+    <div role="status" aria-live="polite" className="space-y-1.5">
+      <p className="text-[13px] font-medium text-foreground">Updating to {target}</p>
+      <ol className="space-y-1 text-[13px]">
+        <Step state={step === 'waiting' ? 'active' : 'done'}>
+          {busyCount > 0
+            ? `Waiting for ${busyCount} ${busyCount === 1 ? 'agent' : 'agents'} to finish replying`
+            : 'Waiting for agents to finish replying'}
+        </Step>
+        <Step state={step === 'restarting' ? 'active' : step === 'starting' ? 'done' : 'todo'}>
+          Restarting, about 1 minute
+        </Step>
+        <Step state={step === 'starting' ? 'active' : 'todo'}>Starting on {target}</Step>
+      </ol>
+    </div>
   );
 
   let body: ReactNode;
   let actions: ReactNode = null;
   switch (view.kind) {
     case 'current':
-      body = (
-        <p className="text-[13px] text-foreground">
-          Version {current} <span className="text-[var(--fg-dim)]">· Up to date</span>
-        </p>
-      );
+      body = versionLine('Up to date');
+      break;
+    case 'version':
+      body = versionLine(null);
+      break;
+    case 'on-hold':
+      body = versionLine('An update is on hold');
       break;
     case 'available':
-      body = view.canUpdate ? (
-        <>
-          {versionLine(true)}
-          <Dim>It updates on its own within 2 days.</Dim>
-        </>
-      ) : (
-        versionLine(false)
-      );
-      if (view.canUpdate) actions = updateButton('Update');
-      break;
     case 'asleep':
-      body = view.canUpdate ? (
-        <>
-          {versionLine(true)}
-          <Dim>Asleep. Update it now and it wakes on {target} next time.</Dim>
-        </>
-      ) : (
-        versionLine(false)
-      );
-      if (view.canUpdate) actions = updateButton('Update');
+      body = versionLine(available);
+      if (view.canUpdate) actions = updateButton('Update now');
       break;
     case 'asleep-queued':
       body = (
         <>
-          {versionLine(true)}
+          {versionLine(null)}
           <p role="status" className="flex items-center gap-2 text-[13px] text-foreground">
             <Check aria-hidden className="size-4 text-foreground-success" />
             Ready: it wakes on {target} next time.
@@ -152,105 +177,101 @@ export function CloudUpdateSection({
     case 'waiting':
       body = (
         <>
-          {versionLine(true)}
-          <p role="status" className="flex items-center gap-2 text-[13px] text-foreground">
-            <LoaderCircle aria-hidden className="size-4 animate-spin text-[var(--fg-dim)]" />
-            {downgraded
-              ? "An agent started replying, so it will update when it's done."
-              : 'Waiting for agents to finish…'}
+          {(view.downgraded || downgraded) && (
+            <p role="status" className="text-[13px] text-foreground">
+              An agent started replying, so it will update when it's done.
+            </p>
+          )}
+          {steps('waiting')}
+          <p className="text-[12px] text-[var(--fg-dim)]">
+            <WarningLink
+              disabled={pending}
+              onClick={() => void send({ mode: 'now', seen_busy: true })}
+            >
+              Update now instead
+            </WarningLink>{' '}
+            · stops their replies
           </p>
         </>
-      );
-      actions = (
-        <TextButton disabled={pending} onClick={() => void send({ mode: 'now', seen_busy: true })}>
-          Update now instead
-        </TextButton>
       );
       break;
     case 'still-busy':
       body = (
         <>
-          {versionLine(true)}
-          <p role="status" className="text-[13px] font-medium text-foreground-warning">
-            Agents are still busy
-          </p>
-          <Dim>Update now to stop their replies, or keep waiting for them to finish.</Dim>
-        </>
-      );
-      actions = (
-        <>
-          <Button
-            size="sm"
-            variant="outline"
-            disabled={pending}
-            onClick={() => void send({ mode: 'when_idle', seen_busy: true, keep_waiting: true })}
-          >
-            Keep waiting
-          </Button>
-          <Button
-            size="sm"
-            variant="destructive"
-            disabled={pending}
-            onClick={() => void send({ mode: 'now', seen_busy: true })}
-          >
-            Update now
-          </Button>
+          {steps('waiting')}
+          <div className="flex flex-wrap items-center gap-3 rounded-md bg-background-warning px-3 py-2">
+            <div role="status" className="min-w-0 flex-1">
+              <p className="text-[13px] font-medium text-foreground">Agents are still busy</p>
+              <p className="text-[12px] text-[var(--fg-dim)]">
+                After 30 minutes. Nothing has changed yet.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={pending}
+                onClick={() =>
+                  void send({ mode: 'when_idle', seen_busy: true, keep_waiting: true })
+                }
+              >
+                Keep waiting
+              </Button>
+              <Button
+                size="sm"
+                variant="outline"
+                className={WARNING_BUTTON}
+                disabled={pending}
+                onClick={() => void send({ mode: 'now', seen_busy: true })}
+              >
+                Update now
+              </Button>
+            </div>
+          </div>
         </>
       );
       break;
     case 'steps':
-      body = (
-        <div role="status" className="space-y-1.5">
-          <p className="text-[13px] font-medium text-foreground">
-            Updating to {target}…
-            <span className="font-normal text-[var(--fg-dim)]"> · About a minute</span>
-          </p>
-          <ol className="space-y-1 text-[13px]">
-            <Step state="done">Waiting for agents to finish</Step>
-            <Step state={view.step === 'restarting' ? 'active' : 'done'}>Restarting</Step>
-            <Step state={view.step === 'starting' ? 'active' : 'todo'}>Starting on {target}</Step>
-          </ol>
-        </div>
-      );
+      body = steps(view.step);
       break;
     case 'done':
-      body = (
-        <>
-          <div role="status" className="flex items-start gap-2">
-            <CircleCheck aria-hidden className="mt-0.5 size-4 shrink-0 text-foreground-success" />
-            <div>
-              <p className="text-[13px] font-medium text-foreground">Up to date · {current}</p>
-              <Dim>Your agents are back.</Dim>
-            </div>
-          </div>
-        </>
-      );
+      body = <div role="status">{versionLine('Up to date')}</div>;
       break;
-    case 'failed':
+    case 'failed': {
+      const tryAgain =
+        view.canUpdate && view.reason !== 'rollback_failed' && view.reason !== 'newer_testing';
       body = (
         <>
-          {versionLine(view.canUpdate)}
+          {view.reason !== 'rollback_failed' &&
+            versionLine(view.reason === 'newer_testing' ? null : available)}
           <div role="alert" className="flex items-start gap-2">
-            <CircleAlert aria-hidden className="mt-0.5 size-4 shrink-0 text-foreground-error" />
-            <div>
-              <p className="text-[13px] text-foreground-error">The update didn't finish.</p>
-              <Dim>Your cloud device is back on {current} and your agents are running.</Dim>
-            </div>
+            <CircleAlert
+              aria-hidden
+              className={cn(
+                'mt-0.5 size-4 shrink-0',
+                view.reason === 'newer_testing' ? 'text-[var(--fg-dim)]' : 'text-foreground-error'
+              )}
+            />
+            <p className="text-[13px] text-foreground">
+              {view.reason === 'rollback_failed'
+                ? "The update didn't finish. We've been alerted and are looking at it."
+                : view.reason === 'stayed_busy'
+                  ? "Your agents stayed busy, so it didn't update."
+                  : view.reason === 'newer_testing'
+                    ? "A newer version is being tested. You can update once it's ready."
+                    : `The update didn't finish. Your cloud device is back on ${releaseName(current)} and your agents are running.`}
+            </p>
           </div>
         </>
       );
-      if (view.canUpdate)
+      if (tryAgain)
         actions = (
-          <Button
-            size="sm"
-            variant="outline"
-            disabled={pending}
-            onClick={() => setConfirming(true)}
-          >
+          <Button size="sm" variant="outline" disabled={pending} onClick={press}>
             Try again
           </Button>
         );
       break;
+    }
   }
 
   return (
@@ -264,7 +285,7 @@ export function CloudUpdateSection({
         layout === 'panel' ? 'flex items-start gap-3' : 'space-y-2'
       )}
     >
-      <div className="min-w-0 flex-1 space-y-1">
+      <div className="min-w-0 flex-1 space-y-1.5">
         {body}
         {problem && (
           <p role="alert" className="text-[12px] text-foreground-error">
@@ -285,8 +306,7 @@ export function CloudUpdateSection({
       <ConfirmUpdate
         open={confirming}
         onOpenChange={setConfirming}
-        busyAgents={shownVersion.busy_agents}
-        sleeping={sleeping}
+        busyAgents={busyCount}
         target={target}
         pending={pending}
         send={(request) => void send(request)}
@@ -295,12 +315,8 @@ export function CloudUpdateSection({
   );
 }
 
-function Dim({ children }: { children: ReactNode }) {
-  return <p className="text-[12px] text-[var(--fg-dim)]">{children}</p>;
-}
-
-/** A button that reads as a link, for the lesser choice beside a line of status. */
-function TextButton({
+/** A button that reads as a link, in the warning colour, for stopping replies. */
+function WarningLink({
   children,
   disabled,
   onClick,
@@ -314,7 +330,7 @@ function TextButton({
       type="button"
       disabled={disabled}
       onClick={onClick}
-      className="cursor-pointer text-[13px] text-foreground underline underline-offset-2 hover:text-foreground-muted disabled:cursor-default disabled:opacity-50"
+      className="cursor-pointer text-[13px] text-foreground-warning underline underline-offset-2 disabled:cursor-default disabled:opacity-50"
     >
       {children}
     </button>
@@ -326,7 +342,7 @@ function Step({ state, children }: { state: 'done' | 'active' | 'todo'; children
     <li
       className={cn(
         'flex items-center gap-2',
-        state === 'active' && 'font-medium text-foreground',
+        state === 'active' && 'text-foreground',
         state === 'done' && 'text-foreground-muted',
         state === 'todo' && 'text-[var(--fg-dim)]'
       )}
@@ -334,7 +350,16 @@ function Step({ state, children }: { state: 'done' | 'active' | 'todo'; children
       {state === 'done' ? (
         <Check aria-label="Done" className="size-4 text-foreground-success" />
       ) : state === 'active' ? (
-        <LoaderCircle aria-label="In progress" className="size-4 animate-spin" />
+        <>
+          <LoaderCircle
+            aria-label="In progress"
+            className="size-4 motion-safe:animate-spin motion-reduce:hidden"
+          />
+          <span
+            aria-hidden
+            className="hidden size-2 rounded-full bg-foreground motion-reduce:inline-block"
+          />
+        </>
       ) : (
         <Circle aria-label="Not started" className="size-3.5" />
       )}
@@ -345,13 +370,13 @@ function Step({ state, children }: { state: 'done' | 'active' | 'todo'; children
 
 /**
  * Asking before an update. With agents mid-reply the person chooses between
- * waiting for them and stopping them; with none, there is one way to go.
+ * waiting for them (the safe choice, focused) and stopping them; with none,
+ * there is one way to go.
  */
 function ConfirmUpdate({
   open,
   onOpenChange,
   busyAgents,
-  sleeping,
   target,
   pending,
   send,
@@ -359,55 +384,63 @@ function ConfirmUpdate({
   open: boolean;
   onOpenChange: (open: boolean) => void;
   busyAgents: number;
-  sleeping: boolean;
   target: string;
   pending: boolean;
   send: (request: CloudUpdateRequest) => void;
 }) {
-  const busy = busyAgents > 0 && !sleeping;
+  const busy = busyAgents > 0;
+  const primary = useRef<HTMLButtonElement>(null);
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent>
+      <DialogContent initialFocus={primary}>
         <DialogHeader>
-          <DialogTitle>Update your cloud device?</DialogTitle>
+          <DialogTitle>Update your cloud device to {target}?</DialogTitle>
         </DialogHeader>
         <DialogContentArea>
           {busy ? (
-            <>
+            <div className="space-y-3 text-[13px]">
               <DialogDescription>
-                {busyAgents === 1 ? '1 agent is' : `${busyAgents} agents are`} working right now.
-                Your cloud device can update to {target} once{' '}
-                {busyAgents === 1 ? 'it finishes' : 'they finish'}.
+                {busyAgents === 1 ? '1 agent is' : `${busyAgents} agents are`} replying right now.
               </DialogDescription>
-              <p className="rounded-md bg-background-warning px-3 py-2 text-[13px] text-foreground-warning">
-                Update now stops replies that are running. Your cloud device restarts in about a
-                minute, and the chat notes any reply that was stopped.
+              <div>
+                <p className="font-medium text-foreground">Update when agents finish</p>
+                <p className="text-foreground-muted">
+                  We wait for their replies to finish, then restart. About 1 minute.
+                </p>
+              </div>
+              <div>
+                <p className="font-medium text-foreground-warning">Update now</p>
+                <p className="text-foreground-muted">
+                  Their replies stop and your cloud device restarts, about 1 minute. Stopped replies
+                  are marked as interrupted in chat.
+                </p>
+              </div>
+              <p className="text-[12px] text-[var(--fg-dim)]">
+                Messages sent during the restart are answered once it's back.
               </p>
-            </>
-          ) : sleeping ? (
-            <DialogDescription>
-              Your cloud device is asleep. It wakes on {target} next time.
-            </DialogDescription>
+            </div>
           ) : (
             <DialogDescription>
-              Your cloud device restarts on {target}. This takes about a minute. Messages sent
-              meanwhile wait and are answered once it's back.
+              It restarts on the new version, which takes about 1 minute. Your agents start again by
+              themselves, and messages sent meanwhile are answered once it's back.
             </DialogDescription>
           )}
         </DialogContentArea>
         <DialogFooter>
-          <DialogClose render={<Button variant="outline" size="sm" />}>Cancel</DialogClose>
+          <DialogClose render={<Button variant="ghost" size="sm" />}>Cancel</DialogClose>
           {busy ? (
             <>
               <Button
                 size="sm"
-                variant="destructive"
+                variant="outline"
+                className={WARNING_BUTTON}
                 disabled={pending}
                 onClick={() => send({ mode: 'now', seen_busy: true })}
               >
                 Update now
               </Button>
               <Button
+                ref={primary}
                 size="sm"
                 disabled={pending}
                 onClick={() => send({ mode: 'when_idle', seen_busy: true })}
@@ -417,6 +450,7 @@ function ConfirmUpdate({
             </>
           ) : (
             <Button
+              ref={primary}
               size="sm"
               disabled={pending}
               onClick={() => send({ mode: 'now', seen_busy: false })}

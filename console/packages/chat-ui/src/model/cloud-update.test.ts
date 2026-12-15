@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   anyUpdateUnderway,
   type CloudVersion,
+  failedReason,
   REFUSAL_TEXT,
   refusalCode,
   releaseName,
@@ -35,10 +36,26 @@ function updating(state: NonNullable<CloudVersion['update']>['state']): CloudVer
 }
 
 describe('updateView', () => {
-  it('says up to date when there is nothing to install', () => {
-    expect(updateView(version({ update_available: false }), false, false)).toEqual({
-      kind: 'current',
+  it('says up to date when it runs the target', () => {
+    expect(
+      updateView(version({ target: null, up_to_date: true, update_available: false }), false, false)
+    ).toEqual({ kind: 'current' });
+  });
+
+  it('says on hold while the rollout is paused or stopped', () => {
+    expect(updateView(version({ on_hold: true, update_available: false }), false, false)).toEqual({
+      kind: 'on-hold',
     });
+  });
+
+  it('shows the version alone when Switch knows no target', () => {
+    expect(
+      updateView(
+        version({ target: null, up_to_date: false, update_available: false }),
+        false,
+        false
+      )
+    ).toEqual({ kind: 'version' });
   });
 
   it('offers the update, and only the version line to someone who may not update', () => {
@@ -55,7 +72,10 @@ describe('updateView', () => {
   });
 
   it('follows each state of an update under way', () => {
-    expect(updateView(updating('waiting'), false, false)).toEqual({ kind: 'waiting' });
+    expect(updateView(updating('waiting'), false, false)).toEqual({
+      kind: 'waiting',
+      downgraded: false,
+    });
     expect(updateView(updating('still_busy'), false, false)).toEqual({ kind: 'still-busy' });
     expect(updateView(updating('restarting'), false, false)).toEqual({
       kind: 'steps',
@@ -67,12 +87,19 @@ describe('updateView', () => {
     });
     expect(updateView(updating('failed'), false, false)).toEqual({
       kind: 'failed',
+      reason: 'back',
       canUpdate: true,
     });
   });
 
   it('says done for a while, then goes back to the usual view', () => {
-    const done = { ...updating('done'), current: '0.4.0', update_available: false };
+    const done = {
+      ...updating('done'),
+      current: '0.4.0',
+      target: null,
+      up_to_date: true,
+      update_available: false,
+    };
     expect(updateView(done, false, true)).toEqual({ kind: 'done' });
     expect(updateView(done, false, false)).toEqual({ kind: 'current' });
   });
@@ -110,6 +137,8 @@ describe('refusals', () => {
     expect(updateRefusal(409, 'in_progress')).toBe('in_progress');
     expect(updateRefusal(429, 'limit')).toBe('limit');
     expect(updateRefusal(429, 'busy')).toBe('busy');
+    expect(updateRefusal(429, 'daily_limit')).toBe('daily_limit');
+    expect(updateRefusal(409, 'target_changed')).toBe('target_changed');
     expect(updateRefusal(403, null)).toBe('not_owner');
     expect(updateRefusal(409, 'something_new')).toBe('unknown');
   });
@@ -119,8 +148,18 @@ describe('refusals', () => {
       'Only the person who owns this cloud device can update it.'
     );
     expect(REFUSAL_TEXT.busy).toBe('Lots of updates are running. Try again in a few minutes.');
-    for (const text of Object.values(REFUSAL_TEXT)) expect(text).not.toMatch(/_|\d{3}/);
+    expect(REFUSAL_TEXT.target_changed).toBeNull();
+    for (const text of Object.values(REFUSAL_TEXT))
+      if (text !== null) expect(text).not.toMatch(/_|\d{3}/);
   });
+});
+
+it('words why an update did not finish', () => {
+  expect(failedReason('rollback_failed')).toBe('rollback_failed');
+  expect(failedReason('stayed_busy')).toBe('stayed_busy');
+  expect(failedReason('newer_testing')).toBe('newer_testing');
+  for (const error of ['start_failed', 'update_failed', 'stopped', 'not_available', null])
+    expect(failedReason(error)).toBe('back');
 });
 
 it('names a release Switch has no name for', () => {
