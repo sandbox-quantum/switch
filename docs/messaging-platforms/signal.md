@@ -55,10 +55,12 @@ Only workspace admins connect messaging apps.
    **Connect with official Switch app**, choose **Connect** beside Signal.
 2. Switch shows a QR code and a countdown. On the phone that holds the team's
    account, open **Signal → Settings → Linked devices → Link new device** and
-   scan the code before the countdown runs out. Each code works once; **Get a
-   new code** makes another. The daemon links one phone at a time, and keeps
-   waiting on a code for up to two minutes after it was made, even one you
-   closed: until then Switch says how long before a new code can be made.
+   scan the code before the countdown runs out. Each code works once; once it
+   has expired, **Get a new code** makes another. The daemon links one phone
+   at a time, for every workspace on the server, and keeps waiting on a code
+   for up to two minutes after it was made, even one you closed: until then
+   Switch says how long before a new code can be made. A workspace can start
+   four links to the official app an hour.
 3. Once the phone has scanned it, Switch shows a six-digit code. **On that same
    phone, send the code to Note to Self** in Signal. When it arrives the
    connection is confirmed and starts relaying.
@@ -79,7 +81,10 @@ Messages typed on the team's phone itself are never relayed: only messages
 sent *to* the account reach Switch.
 
 A Signal account that is already connected on this server can't be linked
-again from another workspace.
+again from another workspace. If its phone removed Switch from its linked
+devices and then scans another workspace's code, Switch refuses the link and
+removes what it made, and the workspace the account was connected to is asked
+to link it again.
 
 ## Connect your own daemon
 
