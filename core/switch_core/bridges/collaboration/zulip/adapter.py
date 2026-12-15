@@ -69,6 +69,7 @@ from switch_core.bridges.collaboration.models import (
     BridgeCredentialError,
     BridgeOperationError,
     ChannelMembers,
+    ChannelNotUsable,
     ChannelRetirement,
     ChannelType,
     CreatedChannel,
@@ -2949,6 +2950,51 @@ class ZulipAdapter(PlatformAdapter):
             raise ChannelNotBindable(
                 "A Zulip direct message is a person's chat with their "
                 "switch-buddy, so a room can't be bound to it."
+            )
+
+    async def check_channel_usable(self, channel_id: str) -> None:
+        """A channel Zulip has, not archived, with the bot subscribed: the bot
+        hears only the channels it is in. The bot is not subscribed here,
+        since its subscription brings the channel into Switch as a room of
+        its own (`_on_subscription`), which would race the one being bound."""
+        if not channel_id.isdigit():
+            raise ChannelNotUsable(
+                f"{channel_id!r} is not a Zulip channel id. A channel's id is "
+                "the number in its link, after #narrow/channel/."
+            )
+        try:
+            stream = await self._fetch_stream(int(channel_id))
+            if stream.archived:
+                raise ChannelNotUsable(
+                    f"Zulip channel #{stream.name} is archived, so a room there "
+                    "could not post. Unarchive it in Zulip first."
+                )
+            if self._bot_user_id is None:
+                raise BridgeOperationError(
+                    "Zulip has not confirmed the Switch bot yet, so whether it "
+                    f"is in channel {channel_id} can't be checked. Try again in "
+                    "a moment."
+                )
+            answer = await self._call(
+                "GET", f"/api/v1/users/{self._bot_user_id}/subscriptions/{channel_id}"
+            )
+        except ZulipError as exc:
+            if transient(exc) or dead_bot(exc):
+                raise BridgeOperationError(
+                    f"Zulip would not describe channel {channel_id}: {exc}"
+                ) from exc
+            raise ChannelNotUsable(
+                f"Zulip has no channel {channel_id} the Switch bot can see: {exc.msg}"
+            ) from exc
+        except httpx.HTTPError as exc:
+            raise BridgeOperationError(
+                f"Zulip would not describe channel {channel_id}: {exc}"
+            ) from exc
+        if not answer.get("is_subscribed"):
+            raise ChannelNotUsable(
+                f"The Switch bot isn't subscribed to Zulip channel #{stream.name}, "
+                "so a room there would hear nothing. Subscribe the bot to the "
+                "channel in Zulip, which brings it into Switch as a room."
             )
 
     # ── Channels ─────────────────────────────────────────────────────────────

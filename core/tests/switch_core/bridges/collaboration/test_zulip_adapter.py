@@ -22,6 +22,7 @@ from switch_core.bridges.collaboration.adapter import (
 from switch_core.bridges.collaboration.models import (
     BridgeCredentialError,
     BridgeOperationError,
+    ChannelNotUsable,
     OutboundAttachment,
 )
 from switch_core.bridges.collaboration.session.renderers import RequestReference
@@ -1222,6 +1223,33 @@ async def test_a_channel_made_whose_id_zulip_wont_give_says_it_was_made(
     finally:
         await adapter.stop()
     assert zulip.streams[int(flaky.id)]["name"] == "flaky"
+
+
+async def test_a_room_binds_only_to_a_live_channel_the_bot_is_in(
+    zulip: FakeZulip,
+) -> None:
+    joined = zulip.add_stream("ops")
+    elsewhere = zulip.add_stream("elsewhere", bot_in=False)
+    archived = zulip.add_stream("old")
+    zulip.streams[archived]["is_archived"] = True
+    adapter, _ = await _quiet(zulip)
+    try:
+        await adapter.check_channel_usable(str(joined))
+        refusals = {}
+        for channel_id in ("general", "404", str(archived), str(elsewhere)):
+            with pytest.raises(ChannelNotUsable) as refused:
+                await adapter.check_channel_usable(channel_id)
+            refusals[channel_id] = str(refused.value)
+        zulip.fail("GET", f"/api/v1/streams/{joined}", lambda: html(502), times=99)
+        with pytest.raises(BridgeOperationError):
+            await adapter.check_channel_usable(str(joined))
+    finally:
+        await adapter.stop()
+    assert "not a Zulip channel id" in refusals["general"]
+    assert "Invalid channel ID" in refusals["404"]
+    assert "#old is archived" in refusals[str(archived)]
+    assert "Subscribe the bot" in refusals[str(elsewhere)]
+    assert BOT_ID not in zulip.streams[elsewhere]["subscribers"]
 
 
 async def test_a_retired_channel_is_left_to_its_people(zulip: FakeZulip) -> None:
