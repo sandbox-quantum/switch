@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from itertools import islice
 
 import httpx
 import pytest
@@ -35,6 +36,8 @@ from switch_core.bridges.collaboration.zulip.adapter import (
     ZulipError,
     ZulipServerInfo,
     ZulipSetupCheck,
+    _causes,
+    _passing,
 )
 from switch_core.bridges.collaboration.zulip.client import zulip_error_in
 from switch_core.bridges.collaboration.zulip.setup import CLIENT_CAPABILITIES, WRONG_KEY
@@ -357,6 +360,22 @@ def test_refusals_are_sorted_so_retries_make_sense(
     exc: BaseException, kind: str
 ) -> None:
     assert ZulipAdapter.classify_refusal(exc) == kind
+
+
+@pytest.mark.timeout(5)
+def test_an_error_raised_from_itself_ends_every_walk_of_its_causes() -> None:
+    """`raise exc from exc` makes `exc` its own cause."""
+    dead = _zulip("USER_DEACTIVATED", "Account is deactivated", status=401)
+    dead.__cause__ = dead
+    assert list(islice(_causes(dead), 3)) == [dead]
+    assert not _passing(dead)
+    assert zulip_error_in(dead) is dead
+    looped = RuntimeError("wrapped")
+    inner = RuntimeError("inner")
+    looped.__cause__, inner.__cause__ = inner, looped
+    assert list(islice(_causes(looped), 5)) == [looped, inner]
+    assert zulip_error_in(looped) is None
+    assert not _passing(looped)
 
 
 def test_a_rich_content_failure_is_sorted_by_its_cause() -> None:

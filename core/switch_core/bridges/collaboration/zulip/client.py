@@ -24,6 +24,9 @@ POLL_TIMEOUT = httpx.Timeout(30.0, read=120.0)
 _MAX_DOWNLOAD_REDIRECTS = 5
 # What Zulip is asked to wait when it names no wait of its own.
 DEFAULT_RETRY_AFTER = 5.0
+# How far down a chain of causes to look: exceptions raised from one another
+# a few times, never this many on purpose.
+_MAX_CAUSES = 32
 
 #: Codes that mean the bot itself can no longer act, whatever it asks.
 DEAD_BOT_CODES = frozenset(
@@ -146,12 +149,15 @@ def _seconds(value: object) -> float | None:
 
 
 def zulip_error_in(exc: BaseException) -> ZulipError | None:
-    """The `ZulipError` in `exc`'s chain of causes, outermost first."""
-    seen: BaseException | None = exc
-    while seen is not None:
-        if isinstance(seen, ZulipError):
-            return seen
-        seen = seen.__cause__
+    """The `ZulipError` in `exc`'s chain of causes, outermost first. Each
+    link is looked at once, so an exception raised from itself ends it."""
+    seen: set[int] = set()
+    link: BaseException | None = exc
+    while link is not None and id(link) not in seen and len(seen) < _MAX_CAUSES:
+        if isinstance(link, ZulipError):
+            return link
+        seen.add(id(link))
+        link = link.__cause__
     return None
 
 

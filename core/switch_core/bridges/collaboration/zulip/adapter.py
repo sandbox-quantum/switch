@@ -299,11 +299,20 @@ def _dm_user(channel_id: str) -> int | None:
     return int(user) if user.isdigit() else None
 
 
+# How far down a chain of causes to look: exceptions raised from one another
+# a few times, never this many on purpose.
+_MAX_CAUSES = 32
+
+
 def _causes(exc: BaseException) -> Iterator[BaseException]:
-    seen: BaseException | None = exc
-    while seen is not None:
-        yield seen
-        seen = seen.__cause__
+    """`exc` and the causes it was raised from, outermost first, each once:
+    an exception raised from itself ends the walk rather than looping."""
+    seen: set[int] = set()
+    link: BaseException | None = exc
+    while link is not None and id(link) not in seen and len(seen) < _MAX_CAUSES:
+        seen.add(id(link))
+        yield link
+        link = link.__cause__
 
 
 def _bot_claim(config: ZulipConnectionConfig) -> str:
