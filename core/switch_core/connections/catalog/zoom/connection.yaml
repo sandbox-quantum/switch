@@ -1,6 +1,7 @@
 slug: zoom
 name: Zoom
 category: Meetings
+keywords: [video, calls, recordings, webinars]
 description: Search and manage Zoom meetings, cloud recordings, notes and docs, as you.
 enabled: true
 publisher: Zoom

@@ -40,6 +40,11 @@ from urllib.parse import urlsplit
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
+from switch_core.connections.taxonomy import (
+    Category,
+    CategoryId,
+    resolve_category_id,
+)
 from switch_core.feature_flags import KNOWN_FEATURE_FLAGS
 
 logger = logging.getLogger(__name__)
@@ -78,26 +83,8 @@ PasteMethodName = Literal["token", "keys"]
 PasteExpiry = Literal["vendor", "never"]
 
 
-# The catalog's categories, one list so no entry can coin a near-duplicate
-# ("Monitoring" beside "Observability").
-Category = Literal[
-    "Source control",
-    "Project management",
-    "Knowledge base",
-    "Productivity",
-    "File storage",
-    "Observability",
-    "Deployment",
-    "Data",
-    "CRM",
-    "Customer support",
-    "Design",
-    "Payments",
-    "Meetings",
-    "Marketing",
-    "Analytics",
-    "E-commerce",
-]
+# `Category` lives in `switch_core.connections.taxonomy`, one controlled list
+# shared by the catalog, custom connectors, and the `/service-connections` API.
 
 
 AdapterName = Literal["github", "oauth", "api_key"]
@@ -1269,6 +1256,14 @@ class ConnectionDefinition(BaseModel):
     slug: str = Field(pattern=SLUG_PATTERN)
     name: str = Field(min_length=1, max_length=64)
     category: Category
+    # Optional secondary browse categories for multi-domain services (e.g.,
+    # Atlassian under Projects + Docs & Files). Max 2 to keep filtering crisp.
+    secondary_categories: list[CategoryId] = Field(default_factory=list, max_length=2)
+    # Optional fine-grained search terms (e.g., "crm", "wiki", "incidents")
+    # indexed by catalog search without cluttering the filter pill bar.
+    keywords: list[
+        Annotated[str, Field(min_length=1, max_length=40, pattern=r"^[^\n]+$")]
+    ] = Field(default_factory=list, max_length=12)
     description: str = Field(min_length=1, max_length=200, pattern=r"^[^\n]+$")
     enabled: bool
     feature_flag: str | None = None
@@ -1308,6 +1303,26 @@ class ConnectionDefinition(BaseModel):
             raise ValueError(
                 f"feature_flag names unknown feature flag {self.feature_flag!r}"
             )
+        primary_category_id = resolve_category_id(self.category)
+        if len(set(self.secondary_categories)) != len(self.secondary_categories):
+            raise ValueError("secondary_categories must not contain duplicates")
+        if (
+            primary_category_id is not None
+            and primary_category_id in self.secondary_categories
+        ):
+            raise ValueError(
+                f"secondary_categories must not repeat primary category {primary_category_id!r}"
+            )
+        seen_keywords: set[str] = set()
+        for keyword in self.keywords:
+            if keyword != keyword.strip():
+                raise ValueError(
+                    f"keyword {keyword!r} must not have leading or trailing spaces"
+                )
+            folded = keyword.lower()
+            if folded in seen_keywords:
+                raise ValueError(f"keywords must not repeat {keyword!r}")
+            seen_keywords.add(folded)
         if self.enabled:
             missing = [
                 name

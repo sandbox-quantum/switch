@@ -276,6 +276,7 @@ export function connectorCardView(
     description: entry.description,
     meta: entry.category ?? '',
     category: entry.category,
+    categories: entry.categories,
     comingSoon: state.kind === 'coming_soon',
     beta: Boolean(entry.beta),
     blocked: BLOCKED.has(state.kind),

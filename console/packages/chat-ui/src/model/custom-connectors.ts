@@ -81,24 +81,20 @@ export const SIGN_IN_LABEL: Record<CustomSignIn, string> = {
   none: 'None',
 };
 
-/** The categories Switch takes, as `Category` in core/switch_core/connections/loader.py lists them. */
+/**
+ * Fallback browse category labels used only when the caller does not pass the
+ * server's live `categories` taxonomy from `GET /service-connections` (for
+ * example, older servers or standalone form tests).
+ */
 export const CATEGORIES = [
-  'Source control',
-  'Project management',
-  'Knowledge base',
-  'Productivity',
-  'File storage',
+  'Docs & Files',
+  'Engineering',
   'Observability',
-  'Deployment',
+  'Projects',
   'Data',
-  'CRM',
-  'Customer support',
-  'Design',
-  'Payments',
+  'Business',
   'Meetings',
-  'Marketing',
-  'Analytics',
-  'E-commerce',
+  'Design',
 ] as const;
 
 /** The links as a form holds them: each "" while not set. */

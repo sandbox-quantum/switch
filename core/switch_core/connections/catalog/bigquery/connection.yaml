@@ -1,6 +1,7 @@
 slug: bigquery
 name: BigQuery
 category: Data
+keywords: [warehouse, sql, analytics]
 description: Explore BigQuery datasets and run SQL on them, including SQL that creates, changes and deletes data, as you.
 enabled: true
 publisher: Google

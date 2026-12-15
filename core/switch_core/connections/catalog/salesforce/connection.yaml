@@ -1,6 +1,7 @@
 slug: salesforce
 name: Salesforce
 category: CRM
+keywords: [crm, sales, leads, accounts, opportunities]
 description: Read, query, create and update Salesforce records, as you. It cannot delete records.
 enabled: true
 publisher: Salesforce

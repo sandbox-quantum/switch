@@ -1,6 +1,7 @@
 slug: intercom
 name: Intercom
 category: Customer support
+keywords: [support, helpdesk, tickets, chat]
 description: Search and manage Intercom conversations, contacts, companies and help articles, as you.
 enabled: true
 publisher: Intercom

@@ -5276,6 +5276,8 @@ function catalogEntry(entry: ServiceConnectionWire): ConnectionCatalogEntry {
     slug: entry.slug,
     name: entry.name,
     category: entry.category,
+    ...(entry.categories !== undefined ? { categories: entry.categories } : {}),
+    ...(entry.keywords !== undefined ? { keywords: entry.keywords } : {}),
     description: entry.description,
     publisher: entry.publisher,
     links: entry.links,

@@ -1,6 +1,7 @@
 slug: marketo
 name: Marketo
 category: Marketing
+keywords: [marketing, campaigns, leads, email]
 description: Read and update Marketo leads, programs and campaigns.
 enabled: true
 feature_flag: beta_connectors

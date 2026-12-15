@@ -3605,6 +3605,8 @@ GOOGLE_PRODUCT_OWN = {
     "slug",
     "name",
     "category",
+    "secondary_categories",
+    "keywords",
     "description",
     "links",
     "access",

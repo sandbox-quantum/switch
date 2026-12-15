@@ -56,6 +56,10 @@ from switch_core.connections.oauth_clients import (
     core_callback,
     is_https_url,
 )
+from switch_core.connections.taxonomy import (
+    resolve_categories,
+    serialize_categories,
+)
 from switch_core.db.models import (
     Agent,
     ServiceConnection,
@@ -215,7 +219,10 @@ async def list_service_connections(
                 connections=connections,
             )
         )
-    return {"connections": entries}
+    return {
+        "categories": serialize_categories(),
+        "connections": entries,
+    }
 
 
 async def custom_items(
@@ -256,6 +263,8 @@ async def custom_items(
         item.update(
             {
                 "category": entry.category,
+                "categories": resolve_categories(entry.category),
+                "keywords": [],
                 "description": entry.description,
                 "publisher": workspace,
                 # Only the links that were given: clients read a missing one as unset.
@@ -307,6 +316,10 @@ async def _listed(
         "slug": definition.slug,
         "name": definition.name,
         "category": definition.category,
+        "categories": resolve_categories(
+            definition.category, definition.secondary_categories
+        ),
+        "keywords": list(definition.keywords),
         "description": definition.description,
         "publisher": definition.publisher,
         "links": None if definition.links is None else definition.links.model_dump(),

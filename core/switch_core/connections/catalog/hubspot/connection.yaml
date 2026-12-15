@@ -1,6 +1,7 @@
 slug: hubspot
 name: HubSpot
 category: CRM
+keywords: [crm, sales, contacts, deals, marketing]
 description: Read and update HubSpot contacts, companies, deals and engagements, as you.
 enabled: true
 publisher: HubSpot

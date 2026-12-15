@@ -1,6 +1,7 @@
 import { ChevronDown, ChevronRight, Eye, EyeOff, PencilLine } from 'lucide-react';
 import { type ReactNode, useEffect, useId, useRef, useState } from 'react';
 import {
+  type CatalogCategory,
   type ConnectorIcon,
   type CustomConnectorFacts,
   audienceLabel,
@@ -243,10 +244,16 @@ function AudienceChoice({
 function CategoryField({
   value,
   onChange,
+  categories,
 }: {
   value: string | null;
   onChange: (category: string | null) => void;
+  categories?: readonly CatalogCategory[];
 }) {
+  const baseLabels =
+    categories && categories.length > 0 ? categories.map((c) => c.label) : [...CATEGORIES];
+  // Keep a legacy saved value (e.g., "CRM") selectable when editing an older custom connector.
+  const options = value && !baseLabels.includes(value) ? [value, ...baseLabels] : baseLabels;
   return (
     <Field>
       <FieldLabel>Category</FieldLabel>
@@ -256,7 +263,7 @@ function CategoryField({
         </SelectTrigger>
         <SelectContent>
           <SelectItem value={null}>None</SelectItem>
-          {CATEGORIES.map((category) => (
+          {options.map((category) => (
             <SelectItem key={category} value={category}>
               {category}
             </SelectItem>
@@ -420,6 +427,7 @@ function MoreInfo({
   onDescription,
   category,
   onCategory,
+  categories,
   links,
   onLinks,
 }: {
@@ -427,6 +435,7 @@ function MoreInfo({
   onDescription: (description: string) => void;
   category: string | null;
   onCategory: (category: string | null) => void;
+  categories?: readonly CatalogCategory[];
   links: Links;
   onLinks: (links: Links) => void;
 }) {
@@ -446,7 +455,7 @@ function MoreInfo({
       {open && (
         <div className="flex flex-col gap-3 pt-3">
           <DescriptionField value={description} onChange={onDescription} />
-          <CategoryField value={category} onChange={onCategory} />
+          <CategoryField value={category} onChange={onCategory} categories={categories} />
           <LinkInputs links={links} onChange={onLinks} />
         </div>
       )}
@@ -478,6 +487,7 @@ export function AddCustomConnectorForm({
   checks,
   admin,
   workspaceName,
+  categories,
   onAdd,
   onClose,
   onBusyChange,
@@ -487,6 +497,8 @@ export function AddCustomConnectorForm({
   /** Whether the person may share it with everyone in the workspace. */
   admin: boolean;
   workspaceName: string;
+  /** Ordered browse taxonomy from the server; falls back to defaults when absent. */
+  categories?: readonly CatalogCategory[];
   onAdd: (connector: NewCustomConnector) => Promise<void>;
   onClose: () => void;
   onBusyChange: (busy: boolean) => void;
@@ -808,6 +820,7 @@ export function AddCustomConnectorForm({
                 }}
                 category={category}
                 onCategory={setCategory}
+                categories={categories}
                 links={links}
                 onLinks={setLinks}
               />
@@ -858,6 +871,7 @@ export function EditCustomConnectorForm({
   Icon,
   connector,
   workspaceName,
+  categories,
   siteIcon,
   onSave,
   onClose,
@@ -866,6 +880,8 @@ export function EditCustomConnectorForm({
   Icon: ConnectorIcon;
   connector: EditableCustomConnector;
   workspaceName: string;
+  /** Ordered browse taxonomy from the server; falls back to defaults when absent. */
+  categories?: readonly CatalogCategory[];
   /** The server's own icon as Switch fetches it; null where it has none. */
   siteIcon: (url: string) => Promise<string | null>;
   onSave: (edit: CustomConnectorEdit) => Promise<void>;
@@ -954,6 +970,7 @@ export function EditCustomConnectorForm({
             onDescription={setDescription}
             category={category}
             onCategory={setCategory}
+            categories={categories}
             links={links}
             onLinks={setLinks}
           />

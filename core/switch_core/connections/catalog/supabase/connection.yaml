@@ -1,6 +1,7 @@
 slug: supabase
 name: Supabase
 category: Data
+keywords: [postgres, sql, database, auth]
 description: Inspect and change the databases and edge functions of your Supabase projects, as you.
 enabled: true
 publisher: Supabase

@@ -8,6 +8,10 @@ export interface CatalogueConnector {
   name: string;
   /** Null for a custom connector filed under none. */
   category: string | null;
+  /** Resolved browse categories (primary first); search matches their labels too. */
+  categories?: readonly { id: string; label: string }[];
+  /** Search-only keywords for this connector. */
+  keywords?: readonly string[];
   description: string;
   /** Who makes it, where the page's list says; search matches it too. */
   publisher?: string | null;

@@ -3,6 +3,7 @@ import {
   type EditableCustomConnector,
   EditCustomConnectorForm,
 } from "@switch-console/chat-ui/components/custom-connector-form";
+import type { CatalogCategory } from "@switch-console/chat-ui/contracts/connectors";
 import type { CustomConnectorChecks } from "@switch-console/chat-ui/model/custom-connectors";
 import { Dialog, DialogContent } from "@switch-console/chat-ui/primitives/dialog";
 import { useState } from "react";
@@ -29,12 +30,14 @@ const CHECKS: CustomConnectorChecks = { inspect: inspectCustomConnector, test: t
 export default function CustomConnectorDialog({
   admin,
   workspaceName,
+  categories,
   onClose,
   onAdded,
 }: {
   /** Whether the person may share it with everyone in the workspace. */
   admin: boolean;
   workspaceName: string;
+  categories?: readonly CatalogCategory[];
   onClose: () => void;
   onAdded: (connection: ServiceConnection) => void;
 }) {
@@ -47,6 +50,7 @@ export default function CustomConnectorDialog({
           checks={CHECKS}
           admin={admin}
           workspaceName={workspaceName}
+          categories={categories}
           onAdd={async (connector) => onAdded(await createCustomConnector(connector))}
           onClose={onClose}
           onBusyChange={setBusy}
@@ -60,11 +64,13 @@ export default function CustomConnectorDialog({
 export function CustomConnectorEditDialog({
   connector,
   workspaceName,
+  categories,
   onClose,
   onSaved,
 }: {
   connector: EditableCustomConnector;
   workspaceName: string;
+  categories?: readonly CatalogCategory[];
   onClose: () => void;
   onSaved: () => void;
 }) {
@@ -76,6 +82,7 @@ export function CustomConnectorEditDialog({
           Icon={ConnectorIcon}
           connector={connector}
           workspaceName={workspaceName}
+          categories={categories}
           siteIcon={siteIcon}
           onSave={async (edit) => {
             await updateCustomConnector(connector.slug, edit);

@@ -1,6 +1,7 @@
 slug: stripe
 name: Stripe
 category: Payments
+keywords: [payments, billing, invoices, subscriptions]
 description: Look up and manage Stripe customers, payments and subscriptions, as you. Try a sandbox first; enable Write and destructive access on each agent's Connectors tab.
 enabled: true
 feature_flag: beta_connectors

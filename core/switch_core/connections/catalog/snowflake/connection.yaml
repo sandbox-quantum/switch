@@ -1,6 +1,7 @@
 slug: snowflake
 name: Snowflake
 category: Data
+keywords: [warehouse, sql, analytics]
 description: Run SQL and the other tools of your Snowflake account's managed MCP server, under the role your administrator chose.
 enabled: true
 feature_flag: beta_connectors
