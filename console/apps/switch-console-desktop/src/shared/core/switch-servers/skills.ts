@@ -30,6 +30,8 @@ export type SkillRemovalResult = {
   agentsCount: number;
   peopleCount: number;
   sourceDeleted: boolean;
+  /** Whose skill it was; null once that account is gone. */
+  ownerName: string | null;
 };
 
 /** A skill a workspace admin removed that the caller owned or had on an agent. */

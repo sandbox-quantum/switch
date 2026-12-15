@@ -410,11 +410,13 @@ export async function removeSkillFromWorkspace(
     agents_count: number;
     people_count: number;
     source_deleted: boolean;
+    owner_name?: string | null;
   };
   return {
     agentsCount: body.agents_count,
     peopleCount: body.people_count,
     sourceDeleted: body.source_deleted,
+    ownerName: body.owner_name ?? null,
   };
 }
 

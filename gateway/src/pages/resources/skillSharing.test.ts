@@ -8,6 +8,7 @@ import {
   keptRowText,
   removalNoticeText,
   removeQuestionText,
+  removedText,
   ownerAndUpdated,
   othersText,
   readerDeliveryWarning,
@@ -143,5 +144,14 @@ describe("skill sharing words", () => {
     expect(
       removalNoticeText({ ...notice, was_owner: false, agents: [{ name: "Scout" }, { name: "Ops" }] }),
     ).toMatch(/\. It was on Scout and Ops\.$/);
+  });
+
+  it("tells the admin when the owner made it private just before the removal", () => {
+    expect(removedText("Triage", { source_deleted: true, owner_name: "Ada" })).toBe(
+      'Removed "Triage" from the workspace.',
+    );
+    expect(removedText("Triage", { source_deleted: false, owner_name: "Ada" })).toBe(
+      'Ada made "Triage" private just before. It\'s been removed from everyone else\'s agents, including frozen copies; Ada still has it as a private skill.',
+    );
   });
 });

@@ -1071,6 +1071,9 @@ class SkillRemovalResult(BaseModel):
     # False when its owner made it private a moment before: only the copies
     # other people kept went, and the owner still has the skill.
     source_deleted: bool
+    # Whose skill it was, for saying who still has it: null once that
+    # account is gone.
+    owner_name: str | None = None
 
 
 class SkillRemovalNoticeResponse(BaseModel):
@@ -1811,10 +1814,18 @@ async def remove_skill_from_workspace(
             ) from exc
         raise
     _nudge_after_commit(revisions)
+    owner_name = (
+        (await _user_store.names_by_id(session, {removed.owner_id})).get(
+            removed.owner_id
+        )
+        if removed.owner_id is not None
+        else None
+    )
     return SkillRemovalResult(
         agents_count=targets.agents_count,
         people_count=targets.people_count,
         source_deleted=targets.source_deleted,
+        owner_name=owner_name,
     )
 
 

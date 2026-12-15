@@ -352,10 +352,12 @@ async def test_a_removal_that_runs_into_an_unshare_takes_only_the_kept_copies(
     held.go.set()
     _, removed = await asyncio.wait_for(asyncio.gather(unshare, remove), 10)
 
+    # The answer says the owner still has it, and whose it is.
     assert removed.model_dump() == {  # type: ignore[attr-defined]
         "agents_count": 1,
         "people_count": 1,
         "source_deleted": False,
+        "owner_name": "ada",
     }
     assert await _on_agent(session_factory, grace_bot) == []
     async with session_factory() as session:
@@ -365,6 +367,30 @@ async def test_a_removal_that_runs_into_an_unshare_takes_only_the_kept_copies(
             select(Skill).where(Skill.kept_from_skill_id == skill_id)
         )
         assert kept.all() == []
+        [details] = (
+            await session.scalars(
+                select(AuditEvent.details).where(
+                    AuditEvent.action == "skill.removed_by_admin"
+                )
+            )
+        ).all()
+    # The audit log records the same: Ada's skill stayed, Grace's copy went.
+    assert {
+        key: details[key]
+        for key in (
+            "owner_user_id",
+            "source_deleted",
+            "kept_copies_deleted",
+            "agents_detached",
+            "people_affected",
+        )
+    } == {
+        "owner_user_id": ada.id,
+        "source_deleted": False,
+        "kept_copies_deleted": 1,
+        "agents_detached": 1,
+        "people_affected": 1,
+    }
 
 
 async def test_an_attach_that_runs_into_a_removal_finds_the_skill_gone(

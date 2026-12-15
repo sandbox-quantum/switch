@@ -112,6 +112,7 @@ async def test_remove_takes_the_skill_and_every_copy_out_and_tells_who_had_it(
             "agents_count": 2,
             "people_count": 2,
             "source_deleted": True,
+            "owner_name": "ada",
         }
 
     # The skill and Grace's copy of it are gone, off every agent; her copy of
