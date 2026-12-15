@@ -84,6 +84,7 @@ from switch_core.db.models import (
     HostedMigration,
     MachineWorkspace,
     ServerAuditEvent,
+    require_tenant_id,
 )
 from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.box_update_request_store import WAKE_HOLD
@@ -279,12 +280,7 @@ async def _migrating(session: AsyncSession, machine_id: str) -> bool:
 async def held(session: AsyncSession, machine: CloudMachine) -> bool:
     """Whether the box is one nothing here acts on: paused, suspended,
     stopped by an administrator, turned off, being moved, or gone."""
-    return (
-        machine.state == "deleted"
-        or machine.desired_state in ("retained", "deleted")
-        or machine.stop_reason in HELD_STOPS
-        or await _migrating(session, machine.id)
-    )
+    return _held_by(machine, await _migrating(session, machine.id))
 
 
 def _asleep(machine: CloudMachine) -> bool:
@@ -336,19 +332,13 @@ async def active_request(
     return found
 
 
-async def _shown_request(
-    session: AsyncSession, machine: CloudMachine, now: datetime
+def _shown_request(
+    machine: CloudMachine, latest: BoxUpdateRequest | None, now: datetime
 ) -> BoxUpdateRequest | None:
-    """The request the device list shows: one under way; one done lately, or
-    done on an asleep box that hasn't woken on its new version yet; one
-    failed lately while the box is still where it was."""
-    latest: BoxUpdateRequest | None = await session.scalar(
-        select(BoxUpdateRequest)
-        .where(BoxUpdateRequest.machine_id == machine.id)
-        .order_by(BoxUpdateRequest.started_at.desc())
-        .limit(1)
-        .execution_options(populate_existing=True)
-    )
+    """Of the box's latest request, the one the device list shows: one under
+    way; one done lately, or done on an asleep box that hasn't woken on its
+    new version yet; one failed lately while the box is still where it
+    was."""
     if latest is None or latest.state in ACTIVE:
         return latest
     finished = latest.finished_at or latest.updated_at
@@ -387,27 +377,105 @@ def request_view(request: BoxUpdateRequest) -> dict[str, Any]:
     }
 
 
-async def version_view(
+@dataclass(frozen=True)
+class _BoxFacts:
+    """What the device list reads of a box besides itself: its latest update
+    request, whether it is being moved, and how many of its agents are busy."""
+
+    latest: BoxUpdateRequest | None
+    migrating: bool
+    busy: int
+
+
+async def _box_facts(
     session: AsyncSession,
+    boxes: Mapping[str, tuple[CloudMachine, MachineWorkspace]],
+    now: datetime,
+) -> dict[str, _BoxFacts]:
+    """`_BoxFacts` for each of `boxes` (by any key), `session` bound to their
+    workspace, in the same few statements however many there are."""
+    if not boxes:
+        return {}
+    machine_ids = [machine.id for machine, _ in boxes.values()]
+    latest = {
+        request.machine_id: request
+        for request in await session.scalars(
+            select(BoxUpdateRequest)
+            .where(BoxUpdateRequest.machine_id.in_(machine_ids))
+            .order_by(BoxUpdateRequest.machine_id, BoxUpdateRequest.started_at.desc())
+            .distinct(BoxUpdateRequest.machine_id)
+            .execution_options(populate_existing=True)
+        )
+    }
+    migrating = set(
+        await session.scalars(
+            select(HostedMigration.machine_id)
+            .where(
+                HostedMigration.machine_id.in_(machine_ids),
+                HostedMigration.step.not_in(MIGRATION_ENDED),
+            )
+            .distinct()
+        )
+    )
+    controllers = [
+        workspace.controller_id
+        for _, workspace in boxes.values()
+        if workspace.controller_id is not None
+    ]
+    busy: dict[str, int] = {}
+    if controllers:
+        rows = await session.execute(
+            select(
+                AgentDefinition.controller_id,
+                func.count(func.distinct(AgentSessionActivityItem.agent_id)),
+            )
+            .join(
+                AgentSessionActivityItem,
+                AgentSessionActivityItem.agent_id == AgentDefinition.agent_id,
+            )
+            .where(
+                AgentDefinition.tenant_id == require_tenant_id(),
+                AgentDefinition.controller_id.in_(controllers),
+                AgentSessionActivityItem.kind == "turn",
+                AgentSessionActivityItem.status.in_(("queued", "running")),
+                AgentSessionActivityItem.updated_at > now - TURN_STALE,
+            )
+            .group_by(AgentDefinition.controller_id)
+        )
+        busy = {controller: count for controller, count in rows.tuples() if controller}
+    return {
+        key: _BoxFacts(
+            latest.get(machine.id),
+            machine.id in migrating,
+            busy.get(workspace.controller_id or "", 0),
+        )
+        for key, (machine, workspace) in boxes.items()
+    }
+
+
+def _held_by(machine: CloudMachine, migrating: bool) -> bool:
+    return (
+        machine.state == "deleted"
+        or machine.desired_state in ("retained", "deleted")
+        or machine.stop_reason in HELD_STOPS
+        or migrating
+    )
+
+
+def _version(
     machine: CloudMachine,
-    workspace: MachineWorkspace,
+    rollout: Rollout,
+    facts: _BoxFacts,
     viewer_id: str,
     now: datetime,
 ) -> dict[str, Any]:
-    """The box's version as Settings › Devices shows it, `session` bound to
-    the box's workspace: what it runs and the rollout's target while it is
-    behind, by release name; whether an update is offered and whether the
-    viewer may press it (only its owner); how many of its agents are busy;
-    and the update under way, or lately finished. `current` is None for a
-    digest the operator gave no release name: "an older version"."""
-    rollout = await read_rollout(session, now)
     current = running_image(machine)
     behind = (
         rollout.target is not None
         and current is not None
         and not current.startswith(rollout.target)
     )
-    request = await _shown_request(session, machine, now)
+    request = _shown_request(machine, facts.latest, now)
     if request is not None and _ready_on_wake(machine, request):
         # Moved already: what it wakes on, and nothing more to press.
         return {
@@ -435,9 +503,46 @@ async def version_view(
         "update_available": available,
         "can_update": available
         and viewer_id == machine.owner_id
-        and not await held(session, machine),
-        "busy_agents": len(await busy_agent_ids(session, workspace.controller_id, now)),
+        and not _held_by(machine, facts.migrating),
+        "busy_agents": facts.busy,
         "update": None if request is None else request_view(request),
+    }
+
+
+async def version_view(
+    session: AsyncSession,
+    machine: CloudMachine,
+    workspace: MachineWorkspace,
+    viewer_id: str,
+    now: datetime,
+) -> dict[str, Any]:
+    """The box's version as Settings › Devices shows it, `session` bound to
+    the box's workspace: what it runs and the rollout's target while it is
+    behind, by release name; whether it is up to date or the rollout on
+    hold; whether an update is offered and whether the viewer may press it
+    (only its owner); how many of its agents are busy; and the update under
+    way, or lately finished. `current` is None for a digest the operator
+    gave no release name: "an older version"."""
+    rollout = await read_rollout(session, now)
+    facts = await _box_facts(session, {machine.id: (machine, workspace)}, now)
+    return _version(machine, rollout, facts[machine.id], viewer_id, now)
+
+
+async def version_views(
+    session: AsyncSession,
+    boxes: Mapping[str, tuple[CloudMachine, MachineWorkspace]],
+    viewer_id: str,
+    now: datetime,
+) -> dict[str, dict[str, Any]]:
+    """`version_view` for each of `boxes`, by the same keys, in the same few
+    statements however many there are."""
+    if not boxes:
+        return {}
+    rollout = await read_rollout(session, now)
+    facts = await _box_facts(session, boxes, now)
+    return {
+        key: _version(machine, rollout, facts[key], viewer_id, now)
+        for key, (machine, _) in boxes.items()
     }
 
 

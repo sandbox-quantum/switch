@@ -1141,3 +1141,23 @@ async def test_switching_choices_never_counts_toward_the_daily_limit(app) -> Non
         kept = await _press(app, "when_idle", True, keep_waiting=True)
         assert kept.status_code == 202, kept.text
     assert len(await _requests(app)) == 1
+
+
+async def test_an_admin_sees_the_version_on_the_device_list_but_no_button(app) -> None:  # type: ignore[no-untyped-def]
+    async with app.factory() as session:
+        machine = await session.get(CloudMachine, app.machine_id)
+        workspace = await workspace_on(session, app.machine_id)
+        assert machine is not None and workspace is not None
+        views = await box_update_now.version_views(
+            session,
+            {app.controller_id: (machine, workspace)},
+            app.admin.id,
+            datetime.now(UTC),
+        )
+    view = views[app.controller_id]
+    assert (view["current"], view["target"], view["update_available"]) == (
+        "0.2.9",
+        "0.3.0",
+        True,
+    )
+    assert view["can_update"] is False
