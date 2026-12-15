@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 import itertools
 import json
+import re
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
@@ -60,6 +61,9 @@ CONFIG: dict[str, object] = {
 
 #: The bot the stored state of a bridge on `CONFIG` is kept under.
 CLAIM = f"Zulip bot {BOT_EMAIL} on {SERVER}"
+
+# A link to an upload, as Zulip finds the ones a message attaches.
+_UPLOAD_LINK = re.compile(r"\]\(/user_uploads/([^)\s]+)\)")
 
 Handler = Callable[[httpx.Request], Awaitable[httpx.Response] | httpx.Response]
 
@@ -152,6 +156,10 @@ class FakeZulip:
         self.overrides: dict[tuple[str, str], Handler] = {}
         self.failures: list[Failure] = []
         self.uploads: dict[str, tuple[bytes, str]] = {}
+        # Uploads Zulip won't attach to anyone's message, as for an upload
+        # its sender can no longer open; and the messages it attached any to.
+        self.withheld_uploads: set[str] = set()
+        self.attached: set[int] = set()
         self.typing: list[dict[str, str]] = []
         self.poll_wait = 0.01
         # Called once, after the next page of unread messages is read: for
@@ -545,6 +553,11 @@ class FakeZulip:
             **fields,
         }
         self.messages[message_id] = message
+        if any(
+            path in self.uploads and path not in self.withheld_uploads
+            for path in _UPLOAD_LINK.findall(content)
+        ):
+            self.attached.add(message_id)
         if content.startswith("/poll"):
             self._add_submessage(
                 sender,
@@ -860,6 +873,10 @@ class FakeZulip:
             return message["id"] in self.unread
         if operator in ("channel", "stream"):
             return message.get("stream_id") == int(operand)
+        if operator == "id":
+            return message["id"] == int(operand)
+        if operator == "has" and operand == "attachment":
+            return message["id"] in self.attached
         if operator == "topic":
             return (
                 message["type"] == "stream"

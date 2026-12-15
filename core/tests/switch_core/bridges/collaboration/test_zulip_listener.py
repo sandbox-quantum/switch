@@ -6,13 +6,16 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from collections.abc import AsyncIterator
 
 import httpx
 import pytest
 from sqlalchemy import exc as sa_exc
 
-from switch_core.bridges.collaboration.models import InboundMessage
+from switch_core.bridges.collaboration.inbound_files import FileTooLarge
+from switch_core.bridges.collaboration.models import InboundMessage, PendingFile
 from switch_core.bridges.collaboration.zulip.adapter import EVENT_TYPES, ZulipAdapter
+from switch_core.bridges.collaboration.zulip.text import UPLOAD_PATH
 
 from .zulip_fakes import (
     BOT_ID,
@@ -741,6 +744,19 @@ async def test_another_bots_channel_message_is_relayed_as_an_apps(
     assert heard.messages[0].sender_is_app
 
 
+def _upload(path: str) -> PendingFile:
+    return PendingFile(
+        filename=path.rsplit("/", 1)[-1],
+        mimetype="application/octet-stream",
+        size=None,
+        source=path,
+    )
+
+
+def _upload_calls(zulip: FakeZulip) -> list[httpx.Request]:
+    return [r for r in zulip.requests if "user_uploads" in r.url.path]
+
+
 async def test_a_linked_upload_is_relayed_and_a_quoted_one_is_not(
     zulip: FakeZulip,
 ) -> None:
@@ -755,17 +771,93 @@ async def test_a_linked_upload_is_relayed_and_a_quoted_one_is_not(
         "see [log.txt](/user_uploads/2/ab/cd/log.txt)\n```quote\n[old.txt](/user_uploads/2/ab/cd/old.txt)\n```\n`[x](/user_uploads/2/ab/cd/old.txt)`",
     )
     await until(lambda: len(heard.messages) == 1)
-    await adapter.stop()
-    attachments = heard.messages[0].attachments
-    assert [(a.filename, a.data) for a in attachments] == [("log.txt", b"log body")]
+    pending = heard.messages[0].pending_files
+    try:
+        assert [(f.filename, f.source) for f in pending] == [
+            ("log.txt", "2/ab/cd/log.txt")
+        ]
+        downloaded = await adapter.download_inbound_file(pending[0])
+    finally:
+        await adapter.stop()
+    assert (downloaded.filename, downloaded.mimetype, downloaded.data) == (
+        "log.txt",
+        "text/plain",
+        b"log body",
+    )
     assert heard.messages[0].content == (
         "see log.txt\n```quote\n[old.txt](/user_uploads/2/ab/cd/old.txt)\n```\n"
         "`[x](/user_uploads/2/ab/cd/old.txt)`"
     )
 
 
-async def test_a_slow_download_is_reported_not_waited_on(zulip: FakeZulip) -> None:
+async def test_a_message_names_each_upload_once_and_fetches_none_itself(
+    zulip: FakeZulip,
+) -> None:
     ops = zulip.add_stream("ops")
+    zulip.uploads["2/ab/cd/big.bin"] = (b"x" * 64, "application/octet-stream")
+    zulip.uploads["2/ab/cd/log.txt"] = (b"log body", "text/plain")
+    adapter, heard = await _listening(zulip, listened_before())
+    big = "[big.bin](/user_uploads/2/ab/cd/big.bin) "
+    zulip.post(
+        PERSON, ops, "deploys", big * 50 + "[log](/user_uploads/2/ab/cd/log.txt)"
+    )
+    zulip.dm(PERSON, big * 50)
+    await until(lambda: len(heard.messages) == 2)
+    await adapter.stop()
+    in_channel, in_dm = heard.messages
+    assert [f.source for f in in_channel.pending_files] == [
+        "2/ab/cd/big.bin",
+        "2/ab/cd/log.txt",
+    ]
+    assert [f.source for f in in_dm.pending_files] == ["2/ab/cd/big.bin"]
+    assert in_channel.attachments == [] and in_dm.attachments == []
+    assert _upload_calls(zulip) == []
+
+
+async def test_links_to_uploads_zulip_attached_none_of_are_not_fetched(
+    zulip: FakeZulip,
+) -> None:
+    zulip.uploads["2/ab/cd/secret.txt"] = (b"secret", "text/plain")
+    zulip.withheld_uploads.add("2/ab/cd/secret.txt")
+    adapter, heard = await _listening(zulip, listened_before())
+    zulip.dm(PERSON, "[secret.txt](/user_uploads/2/ab/cd/secret.txt)")
+    await until(lambda: len(heard.messages) == 1)
+    await adapter.stop()
+    message = heard.messages[0]
+    assert message.pending_files == [] and message.attachments == []
+    assert [f.filename for f in message.attachment_failures] == ["secret.txt"]
+    assert "didn't attach it" in message.attachment_failures[0].reason
+    assert _upload_calls(zulip) == []
+
+
+@pytest.mark.parametrize("declared", [True, False], ids=["declared", "streamed"])
+async def test_an_upload_over_the_size_limit_is_too_large(
+    zulip: FakeZulip, declared: bool
+) -> None:
+    zulip.uploads["2/ab/cd/big.bin"] = (b"x" * 64, "application/octet-stream")
+
+    async def body() -> AsyncIterator[bytes]:
+        assert not declared, "a file declared too large was read"
+        for _ in range(8):
+            yield b"x" * 8
+
+    headers = {"content-length": str(10**9)} if declared else {}
+    zulip.on(
+        "GET",
+        "/user_uploads/temporary/2/ab/cd/big.bin",
+        lambda request: httpx.Response(200, headers=headers, content=body()),
+    )
+    adapter, heard = make_adapter(None, listening=False)
+    await start(adapter, heard)
+    adapter.set_max_attachment_bytes(16)
+    try:
+        with pytest.raises(FileTooLarge):
+            await adapter.download_inbound_file(_upload("2/ab/cd/big.bin"))
+    finally:
+        await adapter.stop()
+
+
+async def test_a_slow_download_is_given_up_not_waited_on(zulip: FakeZulip) -> None:
     zulip.uploads["2/ab/cd/slow.bin"] = (b"x", "application/octet-stream")
 
     async def slow(request: httpx.Request) -> httpx.Response:
@@ -773,13 +865,14 @@ async def test_a_slow_download_is_reported_not_waited_on(zulip: FakeZulip) -> No
         return await zulip._route(request)
 
     zulip.on("GET", "/user_uploads/temporary/2/ab/cd/slow.bin", slow)
-    adapter, heard = await _listening(zulip, listened_before())
+    adapter, heard = make_adapter(None, listening=False)
+    await start(adapter, heard)
     adapter.download_seconds = 0.05
-    zulip.post(PERSON, ops, "deploys", "[slow.bin](/user_uploads/2/ab/cd/slow.bin)")
-    await until(lambda: len(heard.messages) == 1)
-    await adapter.stop()
-    failure = heard.messages[0].attachment_failures[0]
-    assert failure.filename == "slow.bin" and "seconds" in failure.reason
+    try:
+        with pytest.raises(TimeoutError, match="slow.bin took over 0.05s"):
+            await adapter.download_inbound_file(_upload("2/ab/cd/slow.bin"))
+    finally:
+        await adapter.stop()
 
 
 async def test_a_link_that_is_not_a_zulip_upload_is_reported_and_not_fetched(
@@ -789,12 +882,59 @@ async def test_a_link_that_is_not_a_zulip_upload_is_reported_and_not_fetched(
     adapter, heard = await _listening(zulip, listened_before())
     zulip.post(PERSON, ops, "deploys", "[x](/user_uploads/1/../../etc/passwd)")
     await until(lambda: len(heard.messages) == 1)
-    await adapter.stop()
+    try:
+        with pytest.raises(ValueError):
+            await adapter.download_inbound_file(_upload("1/../../etc/passwd"))
+    finally:
+        await adapter.stop()
     assert (
         heard.messages[0].attachment_failures[0].reason
         == "its link is not a Zulip upload"
     )
+    assert heard.messages[0].pending_files == []
     assert not [r for r in zulip.requests if "passwd" in str(r.url)]
+
+
+@pytest.mark.parametrize("name", ["résumé.pdf", "日本.png"])
+async def test_an_upload_named_in_any_script_is_relayed(
+    zulip: FakeZulip, name: str
+) -> None:
+    ops = zulip.add_stream("ops")
+    zulip.uploads[f"2/ab/cd/{name}"] = (b"body", "application/octet-stream")
+    adapter, heard = await _listening(zulip, listened_before())
+    zulip.post(PERSON, ops, "deploys", f"[{name}](/user_uploads/2/ab/cd/{name})")
+    await until(lambda: len(heard.messages) == 1)
+    try:
+        assert heard.messages[0].attachment_failures == []
+        downloaded = await adapter.download_inbound_file(
+            heard.messages[0].pending_files[0]
+        )
+    finally:
+        await adapter.stop()
+    assert (downloaded.filename, downloaded.data) == (name, b"body")
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "2/ab/..",
+        "2/ab/%2e%2e",
+        "2/ab/a\\b",
+        "2/ab/a\uff0fb",
+        "2/ab/a\u2215b",
+        "2/ab/a\x00b",
+    ],
+    ids=[
+        "dot-dot",
+        "encoded dots",
+        "backslash",
+        "fullwidth slash",
+        "division slash",
+        "nul",
+    ],
+)
+def test_an_upload_path_that_could_step_out_is_refused(path: str) -> None:
+    assert UPLOAD_PATH.fullmatch(path) is None
 
 
 async def test_the_position_is_saved_as_events_are_handled(zulip: FakeZulip) -> None:

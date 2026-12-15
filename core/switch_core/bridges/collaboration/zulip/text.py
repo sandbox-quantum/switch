@@ -19,13 +19,17 @@ EDIT_CUT_MARKER = "\n\n_… cut to fit one Zulip message._"
 # A file a person attached, as Zulip writes its link into the message.
 _UPLOAD_LINK = re.compile(r"\[([^\]]*)\]\(/user_uploads/([^)\s]+)\)")
 # What follows `/user_uploads/` in a link Zulip writes: the realm id, one or
-# more random segments, and the file's sanitised, percent-encoded name. The
-# bot fetches it with its own credentials, so nothing that could step out of
-# `/api/v1/user_uploads/` is accepted: no `.` or `..` segment, query or
-# fragment, and no percent-encoded dot, slash, backslash or control character.
+# more random segments, and the file's sanitised name. The web app's uploads
+# name a file in ASCII, percent-encoded; an upload through the API (a mobile
+# or terminal client, a bot, the email gateway) keeps its name's letters in
+# any script, written as they are. The bot fetches it with its own
+# credentials, so nothing that could step out of `/api/v1/user_uploads/` is
+# accepted: no `.` or `..` segment, query or fragment, no slash, backslash or
+# control character, and no percent-encoded dot, slash, backslash or control
+# character.
 UPLOAD_PATH = re.compile(
     r"\d{1,20}/(?:[A-Za-z0-9_-]{1,128}/){1,4}(?!\.{1,2}$)"
-    r"(?:[A-Za-z0-9._~+-]|%(?![01]|2[EeFf]|5[Cc])[0-9A-Fa-f]{2}){1,255}"
+    r"(?:[\w.~+-]|%(?![01]|2[EeFf]|5[Cc])[0-9A-Fa-f]{2}){1,255}"
 )
 # A line opening or closing a fenced block: ``` or ~~~, with anything after.
 _FENCE = re.compile(r"^\s{0,3}(`{3,}|~{3,})")

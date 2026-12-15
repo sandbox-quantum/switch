@@ -62,6 +62,7 @@ from switch_core.bridges.collaboration.adapter import (
     TurnActivity,
 )
 from switch_core.bridges.collaboration.chunking import split_markdown
+from switch_core.bridges.collaboration.inbound_files import read_capped, too_large
 from switch_core.bridges.collaboration.models import (
     Attachment,
     AttachmentFailure,
@@ -81,6 +82,7 @@ from switch_core.bridges.collaboration.models import (
     InboundUserJoin,
     InboundUserLeave,
     OutboundAttachment,
+    PendingFile,
     PrivateNoticeDelivery,
     RetireOutcome,
 )
@@ -1323,7 +1325,7 @@ class ZulipAdapter(PlatformAdapter):
                 )
             )
             return
-        attachments, failures = await self._attachments(raw)
+        pending, failures = await self._uploads(message_id, raw)
         await self._on_message(
             InboundMessage(
                 channel_id=channel_id,
@@ -1334,7 +1336,7 @@ class ZulipAdapter(PlatformAdapter):
                 message_ref=str(message_id),
                 root_id=root_id,
                 channel_name=stream.name or None,
-                attachments=attachments,
+                pending_files=pending,
                 attachment_failures=failures,
                 self_mention_token=(
                     self._bot_name
@@ -1381,7 +1383,7 @@ class ZulipAdapter(PlatformAdapter):
                 )
             )
             return
-        attachments, failures = await self._attachments(raw)
+        pending, failures = await self._uploads(message_id, raw)
         await self._on_message(
             InboundMessage(
                 channel_id=channel_id,
@@ -1391,7 +1393,7 @@ class ZulipAdapter(PlatformAdapter):
                 content=content,
                 message_ref=str(message_id),
                 channel_name=sender_name or None,
-                attachments=attachments,
+                pending_files=pending,
                 attachment_failures=failures,
             )
         )
@@ -1469,89 +1471,108 @@ class ZulipAdapter(PlatformAdapter):
         )
         return False
 
-    async def _attachments(
-        self, content: str
-    ) -> tuple[list[Attachment], list[AttachmentFailure]]:
-        """The files a message attaches itself, fetched through the bot's own
-        access. One too large, too slow or that can't be fetched is reported
-        rather than dropped, so the room says what it is missing."""
-        links = ztext.upload_links(content)
-        if not links:
-            return [], []
-        attachments: list[Attachment] = []
+    async def _uploads(
+        self, message_id: int, content: str
+    ) -> tuple[list[PendingFile], list[AttachmentFailure]]:
+        """The files a message attaches itself, each once however often it
+        links it, for the bridge to download once it admits the message
+        (`download_inbound_file`). A link that is not a Zulip upload, or one
+        Zulip didn't attach, is reported rather than dropped, so the room
+        says what it is missing."""
+        pending: list[PendingFile] = []
         failures: list[AttachmentFailure] = []
-        async with zulip_client.download_client(self.outbound_policy) as download:
-            for link in links:
-                filename = link.name or link.path.rsplit("/", 1)[-1]
-                if not ztext.UPLOAD_PATH.fullmatch(link.path):
-                    failures.append(
-                        AttachmentFailure(
-                            filename=filename, reason="its link is not a Zulip upload"
-                        )
+        seen: set[str] = set()
+        for link in ztext.upload_links(content):
+            if link.path in seen:
+                continue
+            seen.add(link.path)
+            filename = link.name or link.path.rsplit("/", 1)[-1]
+            if not ztext.UPLOAD_PATH.fullmatch(link.path):
+                failures.append(
+                    AttachmentFailure(
+                        filename=filename, reason="its link is not a Zulip upload"
                     )
-                    continue
-                try:
-                    async with asyncio.timeout(self.download_seconds):
-                        grant = await self._call(
-                            "GET", f"/api/v1/user_uploads/{link.path}"
-                        )
-                        fetched = await self._download(
-                            download,
-                            urljoin(self._config.server_url, str(grant["url"])),
-                        )
-                except TimeoutError:
-                    logger.warning(
-                        "Zulip attachment %s took over %gs to download",
-                        filename,
-                        self.download_seconds,
-                    )
-                    failures.append(
-                        AttachmentFailure(
-                            filename=filename,
-                            reason=f"it took over {self.download_seconds:g} seconds to download",
-                        )
-                    )
-                    continue
-                except (ZulipError, httpx.HTTPError, ValueError) as exc:
-                    logger.warning(
-                        "Could not download Zulip attachment %s: %s", filename, exc
-                    )
-                    failures.append(AttachmentFailure.not_downloaded(filename, "Zulip"))
-                    continue
-                if fetched is None:
-                    failures.append(
-                        AttachmentFailure(
-                            filename=filename,
-                            reason=f"larger than the {self._max_attachment_bytes // (1024 * 1024)} MiB Switch relays",
-                        )
-                    )
-                    continue
-                data, mimetype = fetched
-                attachments.append(
-                    Attachment(filename=filename, mimetype=mimetype, data=data)
                 )
-        return attachments, failures
+                continue
+            pending.append(
+                PendingFile(
+                    filename=filename,
+                    mimetype="application/octet-stream",
+                    size=None,
+                    source=link.path,
+                )
+            )
+        if pending and not await self._attached_any(message_id):
+            failures.extend(
+                AttachmentFailure(
+                    filename=file.filename,
+                    reason="Zulip didn't attach it to the message, which it does "
+                    "only for a file the sender can open",
+                )
+                for file in pending
+            )
+            return [], failures
+        return pending, failures
 
-    async def _download(
-        self, client: httpx.AsyncClient, url: str
-    ) -> tuple[bytes, str] | None:
-        """A file's bytes and type, or None once it outgrows what Switch
-        relays. The link Zulip grants is temporary and needs no credentials,
-        so none are sent with it, nor to wherever it redirects."""
+    async def _attached_any(self, message_id: int) -> bool:
+        """Whether Zulip attached any upload to a message. Zulip attaches only
+        the uploads its sender can open, but says only whether it attached
+        any: this keeps out a message whose links it attached none of, not
+        one link the sender can't open beside one they can."""
+        answer = await self._call(
+            "GET",
+            "/api/v1/messages",
+            params={
+                "anchor": str(message_id),
+                "num_before": "0",
+                "num_after": "0",
+                "apply_markdown": "false",
+                "narrow": json.dumps(
+                    [
+                        {"operator": "id", "operand": message_id},
+                        {"operator": "has", "operand": "attachment"},
+                    ]
+                ),
+            },
+        )
+        return bool(answer.get("messages"))
+
+    async def download_inbound_file(self, file: PendingFile) -> Attachment:
+        """An upload a message linked (`_uploads`), through the temporary
+        link Zulip grants the bot for it, read no further than the size limit
+        and for no longer than `download_seconds`. The path was read out of
+        the message, so it is checked again before the bot asks for it with
+        its own credentials."""
+        if not ztext.UPLOAD_PATH.fullmatch(file.source):
+            raise ValueError(f"{file.source!r} is not the path of a Zulip upload")
+        try:
+            async with asyncio.timeout(self.download_seconds):
+                grant = await self._call("GET", f"/api/v1/user_uploads/{file.source}")
+                async with zulip_client.download_client(
+                    self.outbound_policy
+                ) as download:
+                    data, mimetype = await self._download(
+                        download, urljoin(self._config.server_url, str(grant["url"]))
+                    )
+        except TimeoutError as exc:
+            raise TimeoutError(
+                f"Zulip upload {file.filename} took over "
+                f"{self.download_seconds:g}s to download"
+            ) from exc
+        return Attachment(filename=file.filename, mimetype=mimetype, data=data)
+
+    async def _download(self, client: httpx.AsyncClient, url: str) -> tuple[bytes, str]:
+        """A file's bytes and type, raising `FileTooLarge` once it outgrows
+        what Switch relays. The link Zulip grants is temporary and needs no
+        credentials, so none are sent with it, nor to wherever it redirects."""
         async with client.stream("GET", url) as response:
             response.raise_for_status()
             declared = response.headers.get("content-length")
             if declared is not None and int(declared) > self._max_attachment_bytes:
-                return None
-            chunks: list[bytes] = []
-            size = 0
-            async for chunk in response.aiter_bytes():
-                size += len(chunk)
-                if size > self._max_attachment_bytes:
-                    return None
-                chunks.append(chunk)
+                raise too_large(int(declared), self._max_attachment_bytes)
+            data = await read_capped(response.aiter_bytes(), self._max_attachment_bytes)
             mimetype = response.headers.get("content-type", "application/octet-stream")
-        return b"".join(chunks), mimetype
+        return data, mimetype
 
     def _mentions_bot(self, content: str) -> bool:
         if f"|{self._bot_user_id}**" in content:
