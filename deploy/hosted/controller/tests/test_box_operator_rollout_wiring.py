@@ -772,3 +772,15 @@ def test_a_proof_in_progress_carries_on_across_a_restart() -> None:
     restarted.run_once()
     assert restarted._rollout.canary_passed  # 330s: the same soak, finished
     assert (BOX_B, TARGET) in rollout_kube.written
+
+
+def test_a_rollout_block_written_before_the_new_keys_still_loads_with_their_defaults() -> None:
+    read = cfg(
+        rollout={"paused": False, "canary": [BOX_A], "ready_within_s": 900, "urgency": "high"}
+    ).rollout
+    assert (read.soak_s, read.stop_after_failures, read.stop_failure_share, read.resume) == (
+        300.0,
+        3,
+        0.02,
+        None,
+    )

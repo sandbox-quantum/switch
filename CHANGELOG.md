@@ -267,6 +267,20 @@ version of their own to them without also giving them a release of their own.
   and no box sits asleep on its old image waiting for its turn. A box that
   doesn't come ready still stops the rollout, and critical updates are
   unchanged. Progress saved by an older operator carries on the same way.
+- **Box updates check real health, and one slow box no longer stops them.**
+  Every wake of a box on the new image is checked, late wakes and boxes Core
+  gave up on included, and counts as good only after it has stayed ready for
+  a soak (`rollout.soak_s`, 5 minutes) with its controllers connected and no
+  restart (asked of Core, which the operator falls back from when Core is
+  older). The rollout stops on any canary failure, or once 3 wakes or 2% of
+  those checked have failed; `rollout.resume` lifts a stop. Core wakes a canary
+  left asleep on the new image, the operator pages when the canary gate holds
+  for 30 minutes, when no configured canary is live, or when its pass keeps
+  failing, and its progress (the counts, the canary's pass) survives a
+  restart. Core stops nothing while an operator that named its movable boxes
+  goes quiet, counts a high or low deadline from each box's turn, stops at most
+  20 quiet boxes and 50 at a deadline per sweep, and wakes boxes stopped for
+  an update a newer one replaced.
 - **Boxes waiting their turn are left alone.** The operator tells Core which
   boxes it would move now (`rollout_movable` in its claim), and Core only puts
   those to sleep for an update. A box waiting behind the canaries is no longer

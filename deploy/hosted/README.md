@@ -363,8 +363,27 @@ box that never goes quiet is made to take the update by its deadline, set
 per update by its urgency in `HOSTED_BOX_UPDATE`: `critical` at once (a turn
 still running 15 minutes on is cut off), `high` within 4 hours, `low` (the
 default, for a target the operator reports with no setting) within 2 days.
-For `high` and `low` the owner is emailed an hour before. Nothing is stopped
-while the operator holds its rollout.
+For `high` and `low` the owner is emailed an hour before, and the deadline
+counts from when the operator first named the box movable (its turn), if
+that is after publication. Nothing is stopped while the operator holds its
+rollout, nor while an operator that has named its movable boxes before is
+quiet or reports without them (for up to 2 hours of the latter). One sweep
+stops at most `HOSTED_BOX_UPDATE_STOPS_PER_SWEEP` quiet boxes and
+`HOSTED_BOX_UPDATE_DEADLINE_STOPS_PER_SWEEP` at a deadline; the rest wait for
+the next sweep. A box stopped for an update a newer one replaced is woken
+once it runs either image.
+
+The operator checks every wake of a box on the new image: it must come ready
+within `rollout.ready_within_s` (15 minutes) and stay ready for
+`rollout.soak_s` (5 minutes) without a break, with Core reporting its
+controllers connected and no container restart. A canary's failed wake stops
+the rollout; anyone else's count towards `rollout.stop_after_failures` (3) or
+`rollout.stop_failure_share` (2%) of the wakes checked, whichever is more.
+To carry on after a stop, set `rollout.resume` to a new word. Core wakes a
+canary left asleep on the new image so it can prove it. The operator's
+progress is saved in the `box-rollout` ConfigMap: `state` (the moves, in the
+shape older operators read) and `progress` beside it (the counts, the
+canary's pass, the wakes being checked).
 
 A v1 machine installs security updates every day and reboots itself
 within 7 days of one that needs a reboot, a new kernel say, even while sessions
@@ -377,6 +396,8 @@ its controllers stop reporting for the minute or two the reboot takes.
 | `HOSTED_IDLE_STOP_MINUTES` | 120 | Idle minutes before a machine sleeps. 0 disables. At most 1440. |
 | `HOSTED_DISK_RETENTION_DAYS` | 7 | Days a disk is kept after its last agent leaves. 1–90. |
 | `HOSTED_BOX_UPDATE` | unset | JSON `{image, urgency, published_at}` for one box image update (`critical`, `high` or `low`), ignored once the operator's target is another image. Unset: the operator's target, as `low`. |
+| `HOSTED_BOX_UPDATE_STOPS_PER_SWEEP` | 20 | Boxes one sweep (every 15 seconds) puts to sleep for an update at a quiet spell. 1–10000. |
+| `HOSTED_BOX_UPDATE_DEADLINE_STOPS_PER_SWEEP` | 50 | Boxes one sweep puts to sleep at an update's deadline, a budget of its own. 1–10000. |
 
 A machine that does not start, or whose controller does not report, within 10
 minutes goes to error. Use Retry in Switch Console. A box in error whose
