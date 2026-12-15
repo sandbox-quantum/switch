@@ -80,6 +80,7 @@ matrix mode also `tests.csv` and `files.csv`.
 from __future__ import annotations
 
 import argparse
+import ast
 import csv
 import json
 import os
@@ -157,6 +158,9 @@ class Selection:
     coverage: CoverageMap = field(default_factory=CoverageMap)
     _contains: dict[str, bool] = field(default_factory=dict, repr=False)
     _module_users: dict[str, list[str]] = field(default_factory=dict, repr=False)
+    _file_defs: dict[Path, tuple[set[str], dict[str, bool]] | None] = field(
+        default_factory=dict, repr=False
+    )
 
     def config_args(self) -> list[str]:
         args = ["--rootdir", str(self.project_dir), "-p", "no:cacheprovider"]
@@ -177,14 +181,54 @@ class Selection:
                 args.append(f"--ignore={drop}")
         return args
 
+    def _nodeid_exists(self, path: str, rest: str) -> bool:
+        """Whether a coverage node id still exists on disk (skips tests deleted since baseline)."""
+        file_path = self.project_dir / path
+        if file_path not in self._file_defs:
+            if not file_path.is_file():
+                self._file_defs[file_path] = None
+            else:
+                try:
+                    tree = ast.parse(file_path.read_text())
+                except SyntaxError:
+                    self._file_defs[file_path] = None
+                else:
+                    fn_names = {
+                        node.name
+                        for node in ast.walk(tree)
+                        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+                    }
+                    classes = {
+                        node.name: bool(node.bases)
+                        for node in ast.walk(tree)
+                        if isinstance(node, ast.ClassDef)
+                    }
+                    self._file_defs[file_path] = (fn_names, classes)
+        defs = self._file_defs[file_path]
+        if defs is None:
+            return False
+        if not rest:
+            return True
+        fn_names, classes = defs
+        parts = rest.split("::")
+        func_name = parts[-1].split("[", 1)[0]
+        if len(parts) == 1:
+            return func_name in fn_names
+        class_name = parts[0]
+        if class_name not in classes:
+            return False
+        return func_name in fn_names or classes[class_name]
+
     def contains(self, nodeid: str) -> bool:
         """Whether a test (node id relative to the project) is in the selection."""
         known = self._contains.get(nodeid)
         if known is None:
             path, sep, name = nodeid.partition("::")
             absolute = str(self.project_dir / path) + (sep + name if sep else "")
-            known = _under_any(absolute, self.paths) and not _under_any(
-                absolute, self.dropped
+            known = (
+                _under_any(absolute, self.paths)
+                and not _under_any(absolute, self.dropped)
+                and self._nodeid_exists(path, name)
             )
             self._contains[nodeid] = known
         return known
@@ -266,10 +310,18 @@ def _project_relative(name: str, project_dir: Path, raw: str) -> str:
 
 
 def _testcontainer_ids() -> set[str]:
-    """IDs of testcontainers-managed Docker containers currently present, if Docker answers."""
+    """IDs of exited testcontainers-managed Docker containers, if Docker answers."""
     try:
         result = subprocess.run(
-            ["docker", "ps", "-aq", "--filter", "label=org.testcontainers=true"],
+            [
+                "docker",
+                "ps",
+                "-aq",
+                "--filter",
+                "label=org.testcontainers=true",
+                "--filter",
+                "status=exited",
+            ],
             capture_output=True,
             text=True,
             timeout=10,

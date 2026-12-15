@@ -548,3 +548,17 @@ def test_cleanup_leaked_containers_only_removes_new_containers(
     removed = mutation_parity._cleanup_leaked_containers({"preexisting"})
     assert removed == 2
     assert calls == [["docker", "rm", "-f", "leaked-1", "leaked-2"]]
+
+
+def test_contains_skips_stale_deleted_files_and_functions(tmp_path: Path) -> None:
+    tests = tmp_path / "tests"
+    tests.mkdir()
+    (tests / "test_live.py").write_text(
+        "def test_kept():\n    pass\n\nclass TestGroup:\n    def test_member(self):\n        pass\n"
+    )
+    sel = mutation_parity.Selection("new", tmp_path, [str(tests.resolve())], [], [], [])
+    assert sel.contains("tests/test_live.py::test_kept")
+    assert sel.contains("tests/test_live.py::test_kept[param-1]")
+    assert sel.contains("tests/test_live.py::TestGroup::test_member")
+    assert not sel.contains("tests/test_live.py::test_deleted")
+    assert not sel.contains("tests/test_deleted_file.py::test_anything")
