@@ -13,8 +13,10 @@ has moved it, wakes it again on the new image:
   running; a turn still running `CUT_IN` past the deadline is cut off. For
   `high` and `low` the owner is told `STOP_NOTICE` before.
 
-Nothing is stopped while the operator holds its rollout, nor a box the
-operator wouldn't move yet: an operator that reports which boxes it would
+Nothing is stopped while the operator holds its rollout, nor while an
+operator that has named its movable boxes before is quiet or reports
+without them (`MOVABLE_GRACE`), whatever the urgency: no box is known to be
+movable then. Nor is a box the operator wouldn't move yet: an operator that reports which boxes it would
 move now (`movable`, a canary-first rollout still on its canaries, say)
 has only those stopped, so a box waiting its turn isn't stopped and woken
 again on its old image at every quiet spell. An operator that doesn't say
@@ -95,6 +97,12 @@ TURN_STALE = timedelta(minutes=30)
 OPERATOR_FRESH = timedelta(minutes=5)
 #: What the operator says holds its rollout: no box is stopped for it then.
 ROLLOUT_HELD = frozenset({"paused", "stopped_box_not_ready"})
+#: An operator that has named its movable boxes before but reports without
+#: them (it fell back for a Core that refused them, its saved progress is
+#: held, or it was rolled back to a build from before the list) has nothing
+#: stopped for it for this long; past it, it's taken for an operator from
+#: before, which has every box behind stopped.
+MOVABLE_GRACE = timedelta(hours=2)
 
 
 @dataclass(frozen=True)
@@ -424,11 +432,15 @@ class OperatorTarget:
     """What the box operator last reported of its rollout: its target, by its
     short digest (None when it hasn't reported one lately), whether it holds
     the rollout, and the box namespaces it would move now if they were
-    asleep (None from an operator that doesn't say)."""
+    asleep (None from an operator that doesn't say). `silent`: an operator
+    that has named its movable boxes before has stopped reporting, or reports
+    without them, so Core can't tell which boxes it would move; nothing is
+    stopped then, and `target` is its last one, for the wakes still owed."""
 
     target: UpdateTarget | None
     held: bool = False
     movable: frozenset[str] | None = None
+    silent: bool = False
 
 
 async def operator_target(
@@ -439,17 +451,30 @@ async def operator_target(
         async with session_factory() as session:
             report = await operator(session)
             await session.commit()
-    if report is None or now - report.seen_at > OPERATOR_FRESH:
+    if report is None:
         return OperatorTarget(None)
     rollout = report.rollout or {}
     short = rollout.get("image")
-    if not isinstance(short, str):
+    since = report.rollout_target_since or report.seen_at
+    target = (
+        UpdateTarget(f"sha256:{short}", "low", since)
+        if isinstance(short, str)
+        else None
+    )
+    named = report.rollout_movable_seen_at
+    if now - report.seen_at > OPERATOR_FRESH:
+        # Quiet: one that named its movable boxes before is held for (it moves
+        # nothing while away); one that never did, as before.
+        return OperatorTarget(target if named else None, silent=named is not None)
+    movable = rollout.get("movable")
+    if named is not None and (target is None or not isinstance(movable, list)):
+        if now - named <= MOVABLE_GRACE:
+            return OperatorTarget(target, silent=True)
+    if target is None:
         return OperatorTarget(None)
     held = bool(ROLLOUT_HELD & set(rollout.get("blocked") or []))
-    since = report.rollout_target_since or report.seen_at
-    movable = rollout.get("movable")
     return OperatorTarget(
-        UpdateTarget(f"sha256:{short}", "low", since),
+        target,
         held,
         frozenset(ns for ns in movable if isinstance(ns, str))
         if isinstance(movable, list)
@@ -470,6 +495,9 @@ class StoredPendingUpdates:
     # Turns a box's id into its namespace, to match the operator's `movable`;
     # without it every box behind counts, as from an operator that doesn't say.
     key: KeyedIdKey | None = None
+    # Whether the last read found the operator silent, so the change is
+    # logged once rather than every pass.
+    _was_silent: list[bool] = field(default_factory=lambda: [False], compare=False)
 
     async def read(self, now: datetime) -> Pending:
         reported = await operator_target(self.session_factory, now)
@@ -482,6 +510,20 @@ class StoredPendingUpdates:
             or digest_of(self.target.image).startswith(digest_of(target.image))
         ):
             target = self.target
+        if reported.silent != self._was_silent[0]:
+            self._was_silent[0] = reported.silent
+            if reported.silent:
+                logger.warning(
+                    "The box operator isn't saying which boxes it would move"
+                    " (quiet, or reporting without them): no box is stopped for"
+                    " an update until it does."
+                )
+            else:
+                logger.info("The box operator names its movable boxes again.")
+        if reported.silent:
+            # Nothing stopped: no box is known to be movable. Wakes still owed
+            # for the target still go.
+            return Pending(target, [], True)
         if target is None:
             return Pending(None, [], False)
         with no_tenant():

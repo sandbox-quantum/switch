@@ -208,6 +208,7 @@ async def record_operator(
     row = await session.get(HostedOperatorReport, OPERATOR_ROW, populate_existing=True)
     words = sorted(known_capabilities(list(capabilities)))
     target = (rollout or {}).get("image")
+    named_movable = isinstance((rollout or {}).get("movable"), list)
     if row is None:
         session.add(
             HostedOperatorReport(
@@ -219,6 +220,7 @@ async def record_operator(
                 box_ceiling=box_ceiling,
                 rollout=rollout,
                 rollout_target_since=None if target is None else now,
+                rollout_movable_seen_at=now if named_movable else None,
             )
         )
     else:
@@ -234,6 +236,8 @@ async def record_operator(
         row.boxes_live = boxes_live
         row.box_ceiling = box_ceiling
         row.rollout = rollout
+        if named_movable:
+            row.rollout_movable_seen_at = now
     await session.flush()
 
 

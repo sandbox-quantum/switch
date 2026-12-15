@@ -826,6 +826,12 @@ class HostedOperatorReport(Base):
     rollout_target_since: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True)
     )
+    # When a report last carried the boxes its rollout would move now
+    # (`rollout["movable"]`): Core holds update stops while an operator that
+    # has named them before goes quiet or reports without them.
+    rollout_movable_seen_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True)
+    )
 
 
 class CloudMachine(Base):

@@ -22,6 +22,7 @@ from switch_core.visibility.box_identity import box_keyed_id_at
 from switch_core.visibility.box_provision import box_namespace_for
 from switch_core.visibility.box_updates import (
     CUT_IN,
+    MOVABLE_GRACE,
     STOP_NOTICE,
     TURN_QUIET,
     Pending,
@@ -812,3 +813,69 @@ async def test_a_box_stopped_for_a_replaced_target_is_woken_on_either_image(
         session_factory, _Pending(newer, []), _Turns(), _Notices(), later
     )
     assert again.woken == []
+
+
+# ── an operator that named its movable boxes, gone quiet: nothing stopped ──
+
+
+async def test_an_operator_that_named_its_movable_boxes_then_went_quiet_holds_every_stop(
+    session_factory: async_sessionmaker[AsyncSession], caplog: pytest.LogCaptureFixture
+) -> None:
+    """Its report is stale: Core can't tell which boxes it would move, and it
+    moves none while away, so nothing is stopped, not even for a critical
+    update's deadline. Wakes still owed still go."""
+    machine_id = await _box(session_factory)
+    await _reports(session_factory, machine_id, T0)
+    await _operator(session_factory, T0, "b" * 12, movable=[_namespace(machine_id)])
+    later = T0 + timedelta(minutes=10)
+    pending = StoredPendingUpdates(session_factory, _target("critical"), MOVABLE_KEY)
+    caplog.set_level("INFO")
+    found = await pending.read(later)
+    assert found == Pending(_target("critical"), [], True)
+    result = await sweep_box_updates(
+        session_factory, pending, _Turns(), _Notices(), later
+    )
+    assert result.stopped == []
+    await pending.read(later)
+    assert caplog.text.count("isn't saying which boxes it would move") == 1
+    # Back, naming them again: as before.
+    await _operator(session_factory, later, "b" * 12, movable=[_namespace(machine_id)])
+    back = await pending.read(later)
+    assert machine_id in {b.machine_id for b in back.boxes} and not back.held
+    assert "names its movable boxes again" in caplog.text
+
+
+async def test_an_operator_reporting_without_its_movable_boxes_is_held_for_then_taken_for_an_older_one(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    machine_id = await _box(session_factory)
+    await _report(session_factory, machine_id, OLD_DIGEST)
+    await _operator(session_factory, T0, "b" * 12, movable=[])
+    pending = StoredPendingUpdates(session_factory, None, MOVABLE_KEY)
+    # Its summary without the list (it fell back, say), or no summary at all
+    # (its saved progress is held): nothing stopped, within the grace.
+    for short in ("b" * 12, None):
+        at = T0 + timedelta(minutes=30)
+        await _operator(session_factory, at, short)
+        found = await pending.read(at)
+        assert found.held and found.boxes == [], short
+    # Two hours on, still without it: an operator from before (rolled back),
+    # which has every box behind stopped, as today.
+    late = T0 + MOVABLE_GRACE + timedelta(minutes=1)
+    await _operator(session_factory, late, "b" * 12)
+    found = await pending.read(late)
+    assert machine_id in {b.machine_id for b in found.boxes} and not found.held
+
+
+async def test_an_operator_that_never_named_movable_boxes_keeps_todays_behaviour(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """An operator from before goes quiet: Core falls back to the configured
+    target, as it always has."""
+    machine_id = await _box(session_factory)
+    await _reports(session_factory, machine_id, T0)
+    await _operator(session_factory, T0, "b" * 12)
+    found = await StoredPendingUpdates(
+        session_factory, _target("critical"), MOVABLE_KEY
+    ).read(T0 + timedelta(hours=1))
+    assert not found.held and machine_id in {b.machine_id for b in found.boxes}
