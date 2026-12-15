@@ -1,7 +1,7 @@
 """Code-level property tests for Phase 3 Rooms, Visibility, Schedules, and
 Moderation properties:
 
-- `rooms.yaml-reconcile-idempotent`
+- `rooms.yaml-reconcile-idempotent` (currently `proposed`; template parse helper below)
 - `rooms.schedule-fires-once`
 - `rooms.visibility-enforced`
 - `rooms.moderation-and-suspension-enforced`
@@ -18,11 +18,11 @@ import pytest
 import yaml
 from hypothesis import given
 from hypothesis import strategies as st
-from sqlalchemy import select
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.authz import Principal
-from switch_core.db.models import Room, RoomSchedule, User
+from switch_core.db.models import AgentEventRow, Message, Room, RoomSchedule, User
 from switch_core.db.stores.room_schedule_store import RoomScheduleStore
 from switch_core.room_policy import (
     RoomCaller,
@@ -34,12 +34,18 @@ from switch_core.room_read_only import (
     RoomReadOnly,
     read_only_state,
     require_postable,
-    written_regardless,
 )
 from switch_core.room_schedules import next_cron_run
 from switch_core.rooms_yaml import ParamSpec, RoomSpec, interpolate, resolve_params
+from tests.switch_core.delivery.test_conversation_journeys import ON, Journey
+from tests.switch_core.delivery.world import World, make_world
 
 NOW = datetime(2026, 11, 4, 9, 0, tzinfo=UTC)
+
+
+@pytest.fixture
+async def world(session_factory: async_sessionmaker[AsyncSession]) -> World:
+    return await make_world(session_factory)
 
 
 @dataclass
@@ -52,7 +58,6 @@ class _RoomFacts:
     external_channel_id: str | None = None
 
 
-@pytest.mark.property("rooms.yaml-reconcile-idempotent")
 @given(
     room_name=st.from_regex(r"[a-z][a-z0-9-]{2,14}", fullmatch=True),
     description=st.text(
@@ -73,13 +78,13 @@ def test_rooms_yaml_parse_and_resolve_is_idempotent(
     room_name: str, description: str, agents: list[str]
 ) -> None:
     """Parsing, resolving parameters, interpolating, and serializing a
-    `rooms.yaml` spec repeatedly converges to the exact same normalized
-    `RoomSpec` with no duplicate agents or drift."""
+    `rooms.yaml` spec repeatedly converges to the same normalized `RoomSpec`
+    with `{env}` substituted cleanly."""
     declared = {
         "env": ParamSpec(type="string", default="prod"),
     }
     raw = {
-        "name": f"{room_name}-${{env}}",
+        "name": f"{room_name}-{{env}}",
         "description": description,
         "agents": list(agents),
     }
@@ -94,6 +99,7 @@ def test_rooms_yaml_parse_and_resolve_is_idempotent(
     first = _reconcile_once(raw)
     second = _reconcile_once(first)
     third = _reconcile_once(second)
+    assert first["name"] == f"{room_name}-prod"
     assert first == second == third
     assert len(first["agents"]) == len(set(first["agents"])) == len(agents)
 
@@ -187,14 +193,12 @@ def test_room_visibility_rules_enforce_private_and_direct_boundaries(
         external_channel_id="ext-chan-1",
     )
 
-    # Outsider visibility: private/direct rooms are hidden from non-owners, even admins.
     outside = visible_from_outside(principal, room)
     if vis == "private" and not is_owner:
         assert outside is False
     elif vis == "public":
         assert outside is True
 
-    # Read action: requires membership, ownership, or public visibility.
     caller = RoomCaller(principal=principal, in_room=is_member, room_admin=False)
     can_read = allows(caller, room, "read")
     if vis == "private" and not is_member and not is_owner:
@@ -208,10 +212,12 @@ def test_room_visibility_rules_enforce_private_and_direct_boundaries(
     frozen=st.booleans(),
     archived=st.booleans(),
 )
-def test_frozen_and_archived_rooms_refuse_posting(frozen: bool, archived: bool) -> None:
-    """A room with `frozen_at` or `archived_at` set is read-only: `require_postable`
-    raises `RoomReadOnly` and ordinary `m.room.message` rows are never
-    `written_regardless`."""
+def test_frozen_takes_precedence_over_archived_in_read_only_state(
+    frozen: bool, archived: bool
+) -> None:
+    """`read_only_state` reports `'frozen'` whenever `frozen_at` is set (even
+    if `archived_at` is also set), `'archived'` when only `archived_at` is set,
+    and `None` otherwise."""
     room = Room(
         transport_room_id="!mod:test",
         name="moderated-room",
@@ -220,11 +226,59 @@ def test_frozen_and_archived_rooms_refuse_posting(frozen: bool, archived: bool) 
         archived_at=NOW if archived else None,
     )
     state = read_only_state(room)
-    if frozen or archived:
-        assert state in {"frozen", "archived"}
+    if frozen:
+        assert state == "frozen"
         with pytest.raises(RoomReadOnly):
             require_postable(room)
-        assert written_regardless("m.room.message") is False
+    elif archived:
+        assert state == "archived"
+        with pytest.raises(RoomReadOnly):
+            require_postable(room)
     else:
         assert state is None
         require_postable(room)
+
+
+@pytest.mark.property("rooms.moderation-and-suspension-enforced")
+@pytest.mark.parametrize("mode", ["frozen", "archived"])
+async def test_router_refuses_writes_to_frozen_and_archived_rooms(
+    world: World, mode: str
+) -> None:
+    """Writing a message through the real delivery router (`MessageRouter.store`)
+    to a frozen or archived room raises `RoomReadOnly` and adds zero rows to
+    `messages` or `agent_events`."""
+    journey = await Journey(world, ON).start()
+
+    async with world.session_factory() as session:
+        field = {"frozen_at": NOW} if mode == "frozen" else {"archived_at": NOW}
+        await session.execute(
+            update(Room).where(Room.id == world.room_id).values(**field)
+        )
+        await session.commit()
+        msgs_before = await session.scalar(
+            select(func.count())
+            .select_from(Message)
+            .where(Message.room_id == world.room_id)
+        )
+        events_before = await session.scalar(
+            select(func.count())
+            .select_from(AgentEventRow)
+            .where(AgentEventRow.room_id == world.room_id)
+        )
+
+    with pytest.raises(RoomReadOnly):
+        await journey.say("bob", "Hey @reviewer wake up", at=10)
+
+    async with world.session_factory() as session:
+        msgs_after = await session.scalar(
+            select(func.count())
+            .select_from(Message)
+            .where(Message.room_id == world.room_id)
+        )
+        events_after = await session.scalar(
+            select(func.count())
+            .select_from(AgentEventRow)
+            .where(AgentEventRow.room_id == world.room_id)
+        )
+    assert msgs_after == msgs_before
+    assert events_after == events_before

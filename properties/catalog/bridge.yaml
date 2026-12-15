@@ -82,19 +82,19 @@ properties:
     owner: platform
     status: checked
     notes: >
-      Checked at the code level by `test_bridge_domain.py` and
-      `bridge_machine.py` (outbound agent posts claimed via
-      `bridge_message_map_store` and echoed back by the platform are suppressed
-      and never stored as new room rows). Checked at the system level by
-      `console/tooling-e2e/src/fast/mattermost-roundtrip.ts`: an agent reply
-      lands in the Mattermost channel without echoing back to the agent stream.
+      Checked at the code level by `test_bridge_machine.py` (`bridge_machine.py`
+      runs two real `CollaborationCore` processes sharing Postgres and asserts
+      that nothing written to the platform is posted back as inbound). Checked
+      at the system level by `console/tooling-e2e/src/fast/mattermost-roundtrip.ts`,
+      which posts an agent reply to Mattermost and asserts that the reply does
+      not echo back onto the agent's notification stream.
   - id: bridge.thread-map-bijective
-    title: Bridge message mappings preserve thread identity bijectively
+    title: Bridge message mappings preserve identity bijectively
     statement: >
-      Thread roots and replies mapped through `bridge_message_map_store`
-      preserve one-to-one mapping between Switch `transport_event_id` and
-      platform `external_post_id` across retries and concurrent threads without
-      cross-threading.
+      Messages mapped through `bridge_message_map_store` preserve one-to-one
+      mapping between Switch `transport_event_id` and platform
+      `external_post_id` across channels and duplicate claim retries without
+      cross-wiring.
     kind: safety
     formality: semi-formal
     levels: [code]
@@ -102,41 +102,44 @@ properties:
     status: checked
     notes: >
       Checked at the code level by `test_bridge_domain.py` against Postgres
-      `BridgeMessageMapStore`: generated multi-thread claim/fill/retry sequences
-      preserve bijection in both directions (`get_by_transport_event_id` and
-      `get_by_external_post_id`) and never cross-wire thread roots or replies.
+      `BridgeMessageMapStore`: multi-channel `claim`/`fill` pairs and duplicate
+      `claim` retries preserve bijection in both directions
+      (`get_by_transport_event_id` and `get_by_external_post_id`) with matching
+      `external_channel_id`.
   - id: bridge.delete-and-edit-propagated
-    title: Platform edits and deletes propagate idempotently without resurrection
+    title: Edits and deletes propagate idempotently without resurrection
     statement: >
-      Edits and deletes propagate idempotently to the mapped Switch message,
-      and a deleted message is never recreated by a duplicate delete or late
-      edit.
+      Edits and deletes on mapped messages converge idempotently in storage,
+      and a deleted message and its mapping are never recreated by duplicate
+      deletes.
     kind: safety
     formality: semi-formal
     levels: [code]
     owner: platform
     status: checked
     notes: >
-      Checked at the code level by `test_bridge_domain.py` against Postgres
-      `MessageStore` and `BridgeMessageMapStore`: repeated edits converge to
-      the latest body and timestamp, deleting removes both the message row and
-      its mapping idempotently, and a subsequent edit on the deleted id is a
-      no-op that never resurrects the row.
+      Checked at the code level by `test_bridge_domain.py` directly against
+      Postgres `MessageStore` (`replace_body`, `delete_posts`) and
+      `BridgeMessageMapStore`: repeated edits keep the original `seq` and
+      converge to the latest body/timestamp, and deleting removes both the
+      message row and mapping idempotently without resurrection.
   - id: bridge.platform-format-parity
     title: Formatting, splitting, and attachment limits hold across all five platforms
     statement: >
       Message splitting and platform inbound/outbound formatting preserve
       content within each platform's character limit across Slack, Mattermost,
       Discord, Microsoft Teams, and Telegram, and attachment count/size limits
-      are enforced uniformly.
+      are enforced.
     kind: safety
     formality: semi-formal
     levels: [code]
     owner: platform
     status: checked
     notes: >
-      Checked at the code level by `test_bridge_domain.py` using Hypothesis:
-      `split_markdown` respects every platform's message length cap without
-      dropping text or leaving fenced code open, Mattermost/Discord/Teams/Telegram
-      adapters preserve text across outbound/inbound translation, and
-      `InboundLimits` enforces file count caps.
+      Checked at the code level by `test_bridge_domain.py`: Hypothesis checks
+      that `split_markdown` fits every platform's length limit, balances fenced
+      code blocks, and preserves all non-whitespace content in order; all five
+      adapters (Slack, Mattermost, Discord, Teams, Telegram) preserve text
+      across `translate_outbound`/`translate_inbound`; `read_capped` enforces
+      attachment byte limits (`FileTooLarge`); and `CollaborationCore._with_downloads`
+      refuses files beyond `files_per_message`.

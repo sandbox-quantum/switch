@@ -27,10 +27,10 @@ properties:
       mapping, and a detached direct room of a former participant keeps their
       name.
   - id: retention.window-records-drops
-    title: Retention message deletion records agent_event_drops atomically
+    title: Event retention records agent_event_drops atomically
     statement: >
-      Deleting expired messages and their `agent_events` during a retention
-      window pass always records `agent_event_drops` in the same transaction so
+      Deleting expired `agent_events` during event retention (`EventBuffer.expire`)
+      always records `agent_event_drops` in the same transaction so
       `delivery.no-silent-loss` continues to hold.
     kind: safety
     formality: semi-formal
@@ -39,9 +39,10 @@ properties:
     status: checked
     notes: >
       Checked at the code level by `test_retention_domain.py` against Postgres
-      `RetentionService.apply`: after deleting aged messages and agent copies,
-      `agent_event_drops` advances through the deleted events and the
-      `delivery.no-silent-loss` history check reports zero violations.
+      `EventBuffer.expire`: after expiring aged `agent_events`,
+      `agent_event_drops` advances through the deleted sequence numbers in the
+      same transaction and `properties/history/delivery.py`'s `no_silent_loss`
+      check reports zero violations on the resulting state.
   - id: retention.orphan-sweep-safe
     title: Orphan file cleanup never deletes a referenced file
     statement: >
@@ -54,14 +55,14 @@ properties:
     status: checked
     notes: >
       Checked at the code level by `test_retention_domain.py` against Postgres
-      `RetentionStore.delete_unreferenced_files`: live files referenced by
-      `messages` or `message_attachments` always survive while unreferenced
-      files are removed.
+      `RetentionService.apply`: live `MediaBlob` rows referenced by
+      `messages` or `message_attachments` survive while unreferenced aged
+      blobs are removed.
   - id: retention.org-purge-complete
     title: Organization purge removes all tenant-scoped rows cleanly
     statement: >
-      Purging an organization removes all of its tenant-scoped rows, rooms,
-      messages, agents, and credentials with no dangling foreign keys while
+      Purging an organization removes all of its workspaces, rooms, messages,
+      agents, API keys, audit events, and exclusive user accounts cleanly while
       leaving other organizations untouched.
     kind: safety
     formality: semi-formal
@@ -70,6 +71,8 @@ properties:
     status: checked
     notes: >
       Checked at the code level by `test_retention_domain.py` against Postgres
-      `purge_organization`: after purging a populated organization, zero rows
-      belonging to its tenant remain across tenant-scoped tables and a sibling
-      organization's data is intact.
+      `OrganizationPurge`: after purging a populated organization, zero
+      `Tenant`, `Room`, `Message`, `Agent`, `ApiKey`, `Organization`,
+      `OrganizationAuditEvent`, exclusive `User`, or `OidcIdentity` rows
+      remain for the purged organization, while a sibling organization's rows
+      remain intact.

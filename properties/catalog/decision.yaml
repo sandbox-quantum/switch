@@ -11,10 +11,12 @@ properties:
     owner: platform
     status: checked
     notes: >
-      Checked at the code level by `test_decision_domain.py` using Hypothesis:
-      messages containing explicit mentions always bypass `pending_decisions`
-      and policy-restricted agents are never delivered messages from disallowed
-      senders through auto-routing.
+      Checked at the code level by `test_decision_domain.py` end to end through
+      `Journey` and `DecisionService` against Postgres: an explicitly
+      `@mentioned` message is delivered directly with zero `PendingDecision`
+      rows and zero calls to the decision service, and an owner-only agent
+      picked by the decision service for another sender is not delivered the
+      message.
   - id: decision.unavailable-fails-visibly
     title: An unreachable decision service falls back or warns visibly
     statement: >
@@ -27,7 +29,9 @@ properties:
     owner: platform
     status: checked
     notes: >
-      Checked at the code level by `test_decision_domain.py` (unreachable
-      decision service routes to fallback agent with `routed_reason="fallback"`
-      when set, or posts the unavailability notice when unset) and at the
-      system level by `console/tooling-e2e/src/fast/decision-settings.ts`.
+      Checked at the code level by `test_decision_domain.py` end to end through
+      `Journey` and a failing `DecisionService` (HTTP 500): without a fallback
+      agent, `DECISION_NOTICE` is posted to the room; with a fallback agent
+      configured, it receives the message with `routed_reason="fallback"`.
+      Checked at the system level by
+      `console/tooling-e2e/src/fast/decision-settings.ts`.

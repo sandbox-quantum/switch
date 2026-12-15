@@ -7,8 +7,10 @@
 from __future__ import annotations
 
 import pytest
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from switch_core.db.models import PendingDecision
 from switch_core.delivery.decision import DECISION_NOTICE
 from tests.switch_core.delivery.test_conversation_journeys import ON, Journey
 from tests.switch_core.delivery.test_decision_routing import (
@@ -37,11 +39,18 @@ async def test_explicit_mentions_bypass_decision_and_policy_holds_under_auto_rou
     reply = await room.command("alice", "auto-route", "on", at=0)
     assert reply.startswith("Routing here is now **Auto-route**")
 
-    # Explicit @mention bypasses the decision service completely.
+    # Explicit @mention bypasses both pending_decisions and the decision service.
     service.pick = "helper"
     explicit = await room.say("bob", "Hey @reviewer please check this", at=10)
     assert await room.reached(explicit) == {"reviewer"}
     assert service.requests == []
+    async with world.session_factory() as session:
+        pending_count = await session.scalar(
+            select(func.count())
+            .select_from(PendingDecision)
+            .where(PendingDecision.message_key == explicit)
+        )
+    assert pending_count == 0
 
     # Addressing policy still constrains auto-routing: reviewer is owner-only (alice),
     # so bob's untagged message picked for reviewer is not delivered to reviewer.

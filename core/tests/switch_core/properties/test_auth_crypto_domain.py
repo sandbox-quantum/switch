@@ -53,43 +53,43 @@ def test_key_rotation_decrypts_all_active_keys_and_rejects_retired_loudly(
     """Every active key in `SECRET_KEYS` decrypts cleanly across rotation,
     new encryptions always use the primary key, and retiring an old key
     raises `UndecryptableError` loudly rather than returning garbage."""
-    old_primary_id, old_primary_secret = key_pairs[0]
+    # Encrypt a ciphertext under EVERY key in key_pairs individually.
+    ciphertexts_by_key: dict[str, str] = {}
+    for kid, secret in key_pairs:
+        single_ring = Keyring.parse(f"{kid}:{secret}", legacy_secret=None)
+        ct = single_ring.encrypt(plaintext)
+        assert ct.startswith(f"k1${kid}$")
+        assert single_ring.decrypt(ct) == plaintext
+        ciphertexts_by_key[kid] = ct
+
+    # Rotate key_pairs[1] to the front as the new primary while keeping ALL keys.
     new_primary_id, new_primary_secret = key_pairs[1]
-
-    # Phase A: encrypt under old primary.
-    ring_before = Keyring.parse(
-        f"{old_primary_id}:{old_primary_secret}", legacy_secret=None
-    )
-    ct_old = ring_before.encrypt(plaintext)
-    assert ct_old.startswith(f"k1${old_primary_id}$")
-    assert ring_before.decrypt(ct_old) == plaintext
-
-    # Phase B: rotate new primary to the front while keeping all older keys.
-    rotated_spec = ",".join(
-        [
-            f"{new_primary_id}:{new_primary_secret}",
-            f"{old_primary_id}:{old_primary_secret}",
-        ]
-        + [f"{kid}:{sec}" for kid, sec in key_pairs[2:]]
-    )
+    old_primary_id = key_pairs[0][0]
+    rotated_order = [key_pairs[1], key_pairs[0], *key_pairs[2:]]
+    rotated_spec = ",".join(f"{kid}:{sec}" for kid, sec in rotated_order)
     ring_rotated = Keyring.parse(rotated_spec, legacy_secret=None)
+
+    # New encryptions use the new primary key.
     ct_new = ring_rotated.encrypt(plaintext)
     assert ct_new.startswith(f"k1${new_primary_id}$")
-    assert ring_rotated.decrypt(ct_old) == plaintext
     assert ring_rotated.decrypt(ct_new) == plaintext
+
+    # Every ciphertext from every active key in the ring decrypts cleanly.
+    for kid, ct in ciphertexts_by_key.items():
+        assert ring_rotated.decrypt(ct) == plaintext, kid
 
     # Distinct purposes always derive distinct 32-byte keys for the same key id.
     derived = {ring_rotated.derive(p, new_primary_id) for p in Purpose}
     assert len(derived) == len(Purpose)
     assert all(len(d) == 32 for d in derived)
 
-    # Phase C: retire old_primary -> decrypting ct_old fails loudly with UndecryptableError.
+    # Retiring old_primary -> decrypting its ciphertext fails loudly with UndecryptableError.
     ring_retired = Keyring.parse(
         f"{new_primary_id}:{new_primary_secret}", legacy_secret=None
     )
     assert ring_retired.decrypt(ct_new) == plaintext
     with pytest.raises(UndecryptableError):
-        ring_retired.decrypt(ct_old)
+        ring_retired.decrypt(ciphertexts_by_key[old_primary_id])
 
 
 @pytest.mark.property("auth.rbac-matrix-enforced")
@@ -99,6 +99,7 @@ def test_key_rotation_decrypts_all_active_keys_and_rejects_retired_loudly(
     is_operator=st.booleans(),
     is_default_workspace=st.booleans(),
     is_last_open=st.booleans(),
+    target_is_org_admin=st.booleans(),
 )
 def test_rbac_matrix_enforces_workspace_and_org_permissions(
     tenant_role: str | None,
@@ -106,63 +107,53 @@ def test_rbac_matrix_enforces_workspace_and_org_permissions(
     is_operator: bool,
     is_default_workspace: bool,
     is_last_open: bool,
+    target_is_org_admin: bool,
 ) -> None:
-    """Workspace and organization role permissions hold across all role
-    combinations: plain members never administer a tenant, cannot mutate other
-    members, and cannot delete a workspace."""
+    """Exact positive and negative permission assertions across the full
+    workspace (`admin`, `member`, `None`) x organization (`org_admin`,
+    `member`, `None`) x operator matrix."""
     is_org_admin = org_role == "org_admin"
+    expected_admin = (tenant_role == "admin") or is_org_admin or is_operator
     is_tenant_admin = administers_tenant(
         is_operator=is_operator,
         tenant_role=tenant_role,
         organization_role=org_role,
     )
-    effective = effective_tenant_role(
-        tenant_role=tenant_role,
-        organization_role=org_role,
+    assert is_tenant_admin is expected_admin
+
+    expected_effective = (
+        "admin" if (tenant_role == "admin" or is_org_admin) else tenant_role
+    )
+    assert (
+        effective_tenant_role(tenant_role=tenant_role, organization_role=org_role)
+        == expected_effective
     )
 
-    if tenant_role == "admin" or is_org_admin or is_operator:
-        assert is_tenant_admin is True
-    else:
-        assert is_tenant_admin is False
-
-    if tenant_role == "admin" or is_org_admin:
-        assert effective == "admin"
-    else:
-        assert effective != "admin"
-
-    # Non-admins can never change a workspace member; nobody can change an org_admin's row.
-    if not is_tenant_admin:
-        assert (
-            can_change_workspace_member(
-                administers=is_tenant_admin,
-                member_is_organization_admin=False,
-            )
-            is False
-        )
+    # Both positive (admin can change non-org-admin member) and negative cases.
+    expected_change = expected_admin and not target_is_org_admin
     assert (
         can_change_workspace_member(
             administers=is_tenant_admin,
-            member_is_organization_admin=True,
+            member_is_organization_admin=target_is_org_admin,
         )
-        is False
+        is expected_change
     )
 
-    # Default or last-open workspaces can never be deleted; plain members can never delete any workspace.
-    if (
-        is_default_workspace
-        or is_last_open
-        or (tenant_role != "admin" and not is_org_admin)
-    ):
-        assert (
-            can_delete_workspace(
-                tenant_role=tenant_role,
-                linked_org_admin=is_org_admin,
-                is_default=is_default_workspace,
-                is_last_open=is_last_open,
-            )
-            is False
+    # Both positive (eligible workspace admin / linked org_admin can delete) and negative cases.
+    expected_delete = (
+        ((tenant_role == "admin") or is_org_admin)
+        and not is_default_workspace
+        and not is_last_open
+    )
+    assert (
+        can_delete_workspace(
+            tenant_role=tenant_role,
+            linked_org_admin=is_org_admin,
+            is_default=is_default_workspace,
+            is_last_open=is_last_open,
         )
+        is expected_delete
+    )
 
 
 @pytest.mark.no_ambient_tenant
@@ -179,7 +170,6 @@ async def test_workos_mirror_sync_converges_idempotently_and_revokes_removed(
     bob = await _person(rls_harness.owner, "sub-bob")
     mirror = await _mirror(rls_harness, workos)
 
-    # Additions and role update.
     workos.change("sub-alice", workos_org_id, "org_admin")
     workos.change("sub-bob", workos_org_id, "member")
     await mirror.poll_once()
@@ -187,13 +177,11 @@ async def test_workos_mirror_sync_converges_idempotently_and_revokes_removed(
     first = await _roles(rls_harness.owner, org_id)
     assert first == {alice: "org_admin", bob: "member"}
 
-    # Repeated reconciliation passes are completely idempotent.
     await mirror.poll_once()
     await mirror.check_once()
     await mirror.check_once()
     assert await _roles(rls_harness.owner, org_id) == first
 
-    # Removal revokes Bob's organization membership and converges idempotently.
     workos.change("sub-bob", workos_org_id, None)
     await mirror.poll_once()
     after_remove = await _roles(rls_harness.owner, org_id)

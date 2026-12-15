@@ -1,38 +1,24 @@
 properties:
-  - id: crypto.key-rotation-zero-downtime
-    title: Key rotation decrypts every active key and rejects retired keys loudly
-    statement: >
-      Ciphertexts encrypted with any key in `SECRET_KEYS` decrypt cleanly, new
-      encryptions always use the primary key, and removing a retired key raises
-      `UndecryptableError` rather than returning garbage.
-    kind: safety
-    formality: semi-formal
-    levels: [code]
-    owner: platform
-    status: checked
-    notes: >
-      Checked at the code level by `test_auth_crypto_domain.py` using
-      Hypothesis over generated `SECRET_KEYS` keyrings and plaintexts:
-      rotating a new primary key preserves decryption of all older active keys,
-      new writes carry the new primary key id, and retiring a key fails loudly
-      with `UndecryptableError`.
   - id: auth.rbac-matrix-enforced
     title: Workspace and organization role permissions hold across operations
     statement: >
-      Workspace and organization role permissions (owner, admin, member, guest)
-      are enforced consistently so non-admins cannot perform admin-only reads
-      or mutations and role revocation takes effect immediately.
+      Workspace (`admin`, `member`, none) and organization (`org_admin`,
+      `member`, none) role permissions and operator privileges are enforced
+      consistently across both allowed and refused operations.
     kind: safety
     formality: semi-formal
     levels: [code, system]
     owner: platform
     status: checked
     notes: >
-      Checked at the code level by `test_auth_crypto_domain.py` over the role
-      matrix (owner, admin, member, guest) and at the system level by
-      `console/tooling-e2e/src/fast/organization-members.ts` (granting and
-      revoking organization admin immediately grants and revokes member-list
-      access).
+      Checked at the code level by `test_auth_crypto_domain.py` using
+      Hypothesis over the full matrix of workspace roles, organization roles,
+      and operator flags (`administers_tenant`, `effective_tenant_role`,
+      `can_change_workspace_member`, `can_delete_workspace`), asserting exact
+      expected booleans for both positive and negative cases. Checked at the
+      system level by `console/tooling-e2e/src/fast/organization-members.ts`
+      (granting and revoking `org_admin` immediately grants and revokes
+      organization member-list access).
   - id: auth.workos-sync-idempotent
     title: WorkOS directory sync converges idempotently and revokes removed members
     statement: >
@@ -46,6 +32,6 @@ properties:
     status: checked
     notes: >
       Checked at the code level by `test_auth_crypto_domain.py` against
-      Postgres `workos_mirror`: repeated directory sync passes with additions,
-      role updates, and removals converge idempotently and revoke removed
-      memberships.
+      Postgres `WorkOSMirror` (`poll_once` and `check_once`): repeated
+      directory sync passes with additions and removals converge idempotently
+      and revoke removed memberships.
