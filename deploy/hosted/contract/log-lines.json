@@ -43,6 +43,12 @@
     "pages": true,
     "service": "switch-hosted-provisioner",
     "source": "box_image_rollout.py",
+    "words": "Box operator ALERT: a box didn't start on its new image at its owner's press and was moved back"
+  },
+  {
+    "pages": true,
+    "service": "switch-hosted-provisioner",
+    "source": "box_image_rollout.py",
     "words": "Box operator ALERT: the box image rollout stage is stalled"
   },
   {

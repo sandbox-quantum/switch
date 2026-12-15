@@ -123,7 +123,7 @@ def test_an_update_action_out_of_form_is_refused(bad):  # type: ignore[no-untype
 # ── moving the box ──────────────────────────────────────────────────────────
 
 
-def test_forward_moves_the_asleep_box_to_the_configured_target_and_counts_it_moved():
+def test_forward_moves_the_asleep_box_to_the_configured_target_outside_the_rollouts_watch():
     rollout_kube = RolloutKube([BOX_A, BOX_B])
     clock = Clock()
     core = FakeCore([update_action()])
@@ -137,7 +137,8 @@ def test_forward_moves_the_asleep_box_to_the_configured_target_and_counts_it_mov
     assert op.run_once() is True
     assert rollout_kube.written == [(BOX_A, TARGET)]
     assert core.calls == [("result", "u1", "done", BOX_A, None)]
-    assert BOX_A in op._rollout.moved and op._rollout.moved[BOX_A].stage == "rest"
+    # Not the rollout's move: a press that fails never stops every other box's update.
+    assert BOX_A not in op._rollout.moved
 
 
 def test_a_box_already_on_the_target_is_done_without_a_write():
@@ -271,7 +272,7 @@ def test_nothing_moves_forward_before_a_pass_on_the_current_target():
     assert _refused(op, core) == "update_rollout_closed"
 
 
-def test_back_moves_to_an_allowed_previous_image_and_stops_the_rollout():
+def test_back_moves_to_an_allowed_previous_image_and_alerts_without_stopping_the_rollout(caplog):  # type: ignore[no-untyped-def]
     rollout_kube = RolloutKube([BOX_A])
     rollout_kube.sts[BOX_A]["spec"]["template"]["spec"]["containers"][0]["image"] = TARGET
     clock = Clock()
@@ -282,9 +283,13 @@ def test_back_moves_to_an_allowed_previous_image_and_stops_the_rollout():
     op.run_once()
     assert rollout_kube.written == [(BOX_A, OLD)]
     assert core.calls == [("result", "u1", "done", BOX_A, None)]
-    assert op._rollout.stopped == BOX_A
+    assert op._rollout.stopped is None  # one press failing doesn't stop the fleet's rollout
     assert BOX_A not in op._rollout.moved
-    assert op.report()[CANARIES_KEY] is False  # no press is offered once the rollout stopped
+    assert op.report()[CANARIES_KEY] is True
+    assert (
+        "Box operator ALERT: a box didn't start on its new image at its owner's press"
+        in caplog.text
+    )
 
 
 @pytest.mark.parametrize("digest", ["sha256:" + "c" * 64, TARGET_DIGEST])

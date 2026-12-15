@@ -231,24 +231,20 @@ def rollout_pass(
     return state
 
 
-def note_moved(state: Rollout, namespace: str, settings: RolloutSettings, now: float) -> None:
-    """A box moved to the target at its owner's press (`update`): counted as moved in the current batch, and watched
-    like any other, so a box that doesn't come ready after its wake stops the rollout."""
-    stage = "critical" if settings.urgency == "critical" else "rest"
-    state.moved[namespace] = Moved(namespace, stage, now)
-
-
 def note_moved_back(state: Rollout, namespace: str) -> None:
-    """A box Core moved back to its previous image because it didn't start on the target: the rollout stops, as for
-    a box that didn't come ready, until the target changes."""
+    """A box Core moved back to its previous image because it didn't start on the target after its owner's press.
+
+    The automatic rollout goes on: one press failing, perhaps for the cluster's own reasons (no room, a slow pull),
+    says too little about the image to stop every other box's update. It is raised to the team instead (this ALERT
+    line pages, and Core raises its own alert for the box), and the rollout's own watch of the boxes it moves still
+    stops it if the image doesn't come ready for them. A press's box is never in that watch: it isn't the rollout's
+    move. (A rollout with a failure threshold, as `max(3, 2%)` failed wakes, would count this as one.)"""
     state.moved.pop(namespace, None)
-    state.canaries_passed = False
-    if state.stopped is None:
-        state.stopped = namespace
-        logger.error(
-            "Box operator ALERT: a box didn't start on its new image and was moved back; rollout stopped: namespace=%s",
-            namespace,
-        )
+    logger.error(
+        "Box operator ALERT: a box didn't start on its new image at its owner's press and was moved back: "
+        "namespace=%s",
+        namespace,
+    )
 
 
 def _critical_pass(

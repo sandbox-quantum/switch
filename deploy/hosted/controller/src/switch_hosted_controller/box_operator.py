@@ -39,7 +39,6 @@ from .box_image_rollout import (
     Rollout,
     RolloutKube,
     RolloutSettings,
-    note_moved,
     note_moved_back,
     rollout_pass,
     rollout_summary,
@@ -2243,16 +2242,8 @@ class BoxOperator:
                     raise ProvisionFailed("update_box_changed") from None
                 except HTTPError:
                     raise ProvisionFailed("object_refused") from None
-            settings = RolloutSettings(
-                image=self._config.image,
-                allowed=self._config.allowed_images,
-                canary=self._config.rollout.canary,
-                urgency=self._config.rollout.urgency,
-            )
             if action.direction == "back":
                 note_moved_back(self._rollout, namespace)
-            elif image == self._config.image:
-                note_moved(self._rollout, namespace, settings, self._clock())
             self._save_rollout(self._clock())
         except ProvisionFailed as failure:
             failed_at = failure.code
