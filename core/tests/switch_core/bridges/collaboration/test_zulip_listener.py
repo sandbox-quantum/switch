@@ -178,6 +178,32 @@ async def test_catch_up_stops_at_seven_days(zulip: FakeZulip) -> None:
     assert zulip.unread == set()
 
 
+async def test_every_call_catch_up_makes_is_paced(
+    zulip: FakeZulip, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ops = zulip.add_stream("ops")
+    for n in range(3):
+        zulip.post(PERSON, ops, f"topic {n}", f"message {n}")
+    adapter, heard = make_adapter(listened_before(), listening=True)
+    paced = 0
+    pace = adapter._pace
+
+    async def counted() -> None:
+        nonlocal paced
+        paced += 1
+        await pace()
+
+    monkeypatch.setattr(adapter, "_pace", counted)
+    await start(adapter, heard)
+    await until(lambda: adapter._queue_id in zulip.queues)
+    await adapter.stop()
+    paths = [r.url.path for r in zulip.requests]
+    registered = paths.index("/api/v1/register")
+    polled = paths.index("/api/v1/events", registered)
+    assert len(heard.messages) == 3
+    assert paced == polled - registered - 1 > 3
+
+
 @pytest.mark.parametrize(
     ("feature_level", "warned"),
     [(450, True), (530, False)],

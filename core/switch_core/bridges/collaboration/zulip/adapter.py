@@ -368,7 +368,8 @@ class ZulipAdapter(PlatformAdapter):
     dead_bot_retry_seconds: float = 60.0
     #: Seconds between checks of a Zulip too old to listen to (D6).
     version_recheck_seconds: float = 600.0
-    #: Catch-up's share of Zulip's 200 calls a minute per bot.
+    #: Catch-up's share of Zulip's 200 calls a minute per bot: every call it
+    #: makes, reading pages and relaying what they hold.
     catch_up_calls_per_minute: float = 100.0
     #: How far back catch-up relays; older unread is marked read and counted.
     #: Core keeps a message's receipt for as long, so nothing older can be
@@ -432,6 +433,8 @@ class ZulipAdapter(PlatformAdapter):
         # question, whether it is settled, and the votes handled on it.
         self._poll_records: dict[str, dict[str, Any]] = {}
         self._next_catch_up_call = 0.0
+        # The task catching up, whose every call to Zulip is paced.
+        self._catching_up: asyncio.Task[Any] | None = None
         # Messages whose relay failed, by id: how many times.
         self._relay_failures: _Recent[int, int] = _Recent(_REMEMBERED)
         self._rewalk_at: float | None = None
@@ -1116,7 +1119,8 @@ class ZulipAdapter(PlatformAdapter):
         return self._people[user_id]
 
     async def _pace(self) -> None:
-        """Hold catch-up to its share of the bot's calls."""
+        """Hold catch-up to its share of the bot's calls: each of its calls
+        to Zulip waits here (`_call`)."""
         interval = 60.0 / self.catch_up_calls_per_minute
         now = time.monotonic()
         if self._next_catch_up_call > now:
@@ -1135,6 +1139,15 @@ class ZulipAdapter(PlatformAdapter):
         was there. A failure that may not happen again is waited out and the
         same page or message asked for again, so the walk never starts over;
         one that fails for any other reason is left unread and walked past."""
+        self._catching_up = asyncio.current_task()
+        try:
+            await self._catch_up_paced(up_to, max_age_seconds, first=first)
+        finally:
+            self._catching_up = None
+
+    async def _catch_up_paced(
+        self, up_to: int, max_age_seconds: float, *, first: bool
+    ) -> None:
         anchor: str = "oldest"
         include_anchor = True
         cutoff = time.time() - max_age_seconds
@@ -1186,7 +1199,6 @@ class ZulipAdapter(PlatformAdapter):
             )
 
     async def _unread_page(self, anchor: str, include_anchor: bool) -> dict[str, Any]:
-        await self._pace()
         return await self._call(
             "GET",
             "/api/v1/messages",
@@ -3235,6 +3247,11 @@ class ZulipAdapter(PlatformAdapter):
     async def _call(self, method: str, path: str, **kwargs: Any) -> dict[str, Any]:
         if self._http is None:
             raise RuntimeError("The Zulip adapter called its API before it started")
+        if (
+            self._catching_up is not None
+            and self._catching_up is asyncio.current_task()
+        ):
+            await self._pace()
         return await call(self._http, method, path, **kwargs)
 
 
