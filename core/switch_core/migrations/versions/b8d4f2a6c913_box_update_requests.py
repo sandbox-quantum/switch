@@ -52,6 +52,7 @@ def upgrade() -> None:
         sa.Column("previous_image", sa.Text(), nullable=True),
         sa.Column("was_asleep", sa.Boolean(), nullable=False, server_default="false"),
         sa.Column("downgraded", sa.Boolean(), nullable=False, server_default="false"),
+        sa.Column("notified_at", sa.DateTime(timezone=True), nullable=True),
         sa.Column("wake_held_at", sa.DateTime(timezone=True), nullable=True),
         sa.Column("error", sa.Text(), nullable=True),
         sa.Column("started_at", sa.DateTime(timezone=True), nullable=False),

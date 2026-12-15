@@ -254,6 +254,18 @@ async def read_rollout(session: AsyncSession, now: datetime) -> Rollout:
     )
 
 
+async def release_names(session: AsyncSession) -> Mapping[str, str]:
+    """The release names the operator last gave its images, however long
+    ago: names don't go stale as the rollout does."""
+    report = await operator(session)
+    names = ((report.rollout or {}) if report is not None else {}).get("image_names")
+    return {
+        digest: name
+        for digest, name in (names.items() if isinstance(names, dict) else [])
+        if isinstance(digest, str) and isinstance(name, str)
+    }
+
+
 def named_release(names: Mapping[str, str], digest: str) -> str | None:
     """A digest's release name, as the operator named it; None for one it
     gave no name (shown as "an older version", never a digest)."""
@@ -816,6 +828,20 @@ async def press(
 
 #: Posting a line in a room as an agent (`MessageRouter.post_as_agent`).
 PostAsAgent = Callable[..., Awaitable[str | None]]
+#: Emailing an owner that their update didn't finish
+#: (`box_update_notice.notify_update_now_ended`, the session factory and
+#: mailer bound): owner, workspace, error, whether it was asleep, the
+#: release it runs.
+NotifyEnded = Callable[..., Awaitable[None]]
+
+
+@dataclass(frozen=True)
+class _Ending:
+    owner_id: str
+    tenant_id: str
+    error: str | None
+    was_asleep: bool
+    version: str | None
 
 
 @dataclass(frozen=True)
@@ -1093,6 +1119,7 @@ async def advance(
     session_factory: async_sessionmaker[AsyncSession],
     request_id: str,
     post_as_agent: PostAsAgent,
+    notify: NotifyEnded | None,
     key: KeyedIdKey | None,
     now: datetime,
 ) -> str | None:
@@ -1128,7 +1155,38 @@ async def advance(
             tenant_id = None if machine is None else machine.tenant_id
             error = request.error
             box = None if key is None or machine is None else box_keyed_id(key, machine)
+            ending = None
+            if (
+                state == "failed"
+                and request.notified_at is None
+                and machine is not None
+            ):
+                # Marked in the same commit: its owner is told at most once.
+                request.notified_at = now
+                names = await release_names(session)
+                image = running_image(machine)
+                ending = _Ending(
+                    machine.owner_id,
+                    machine.tenant_id or "",
+                    error,
+                    request.was_asleep,
+                    None if image is None else named_release(names, image),
+                )
             await session.commit()
+    if ending is not None and notify is not None and ending.tenant_id:
+        try:
+            await notify(
+                owner_id=ending.owner_id,
+                tenant_id=ending.tenant_id,
+                error=ending.error,
+                was_asleep=ending.was_asleep,
+                version=ending.version,
+            )
+        except Exception as exc:
+            logger.warning(
+                "An owner wasn't told their update didn't finish (%s)",
+                type(exc).__name__,
+            )
     if box is not None and state in ("done", "failed"):
         await _alert_outcome(session_factory, box, state, error, now)
     if interrupt and tenant_id is not None:
@@ -1278,6 +1336,7 @@ async def interrupt_turns(
 async def sweep_update_requests(
     session_factory: async_sessionmaker[AsyncSession],
     post_as_agent: PostAsAgent,
+    notify: NotifyEnded | None,
     key: KeyedIdKey | None,
     now: datetime,
 ) -> dict[str, str | None]:
@@ -1298,7 +1357,7 @@ async def sweep_update_requests(
     for request_id in ids:
         try:
             after[request_id] = await advance(
-                session_factory, request_id, post_as_agent, key, now
+                session_factory, request_id, post_as_agent, notify, key, now
             )
         except Exception as exc:
             logger.error(
@@ -1312,12 +1371,16 @@ async def sweep_update_requests(
 def update_now_pass(
     session_factory: async_sessionmaker[AsyncSession],
     post_as_agent: PostAsAgent,
+    notify: NotifyEnded | None,
     key: KeyedIdKey | None,
 ) -> Callable[[datetime], Awaitable[dict[str, str | None]]]:
-    """The owners' updates as one step of the hosted sweep's pass."""
+    """The owners' updates as one step of the hosted sweep's pass. `notify`
+    emails an owner whose update didn't finish."""
 
     async def run(now: datetime) -> dict[str, str | None]:
-        return await sweep_update_requests(session_factory, post_as_agent, key, now)
+        return await sweep_update_requests(
+            session_factory, post_as_agent, notify, key, now
+        )
 
     return run
 

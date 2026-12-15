@@ -1102,6 +1102,8 @@ class BoxUpdateRequest(Base):
     downgraded: Mapped[bool] = mapped_column(
         Boolean, nullable=False, server_default="false"
     )
+    # When its owner was emailed that it didn't finish: at most once.
+    notified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     # A wake held while the box was being moved, owed once it's moved.
     wake_held_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     error: Mapped[str | None] = mapped_column(Text)

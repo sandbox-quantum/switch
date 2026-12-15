@@ -49,6 +49,7 @@ from switch_core.providers.hosted import HostedControllerSettings
 from switch_core.visibility import box_update_now
 from switch_core.visibility.alerts import open_alerts as box_update_now_alerts
 from switch_core.visibility.box_identity import box_keyed_id_at
+from switch_core.visibility.box_update_notice import update_now_ended_text
 from switch_core.visibility.box_update_now import (
     DAILY_LIMIT,
     START_WITHIN,
@@ -73,6 +74,16 @@ KEY = KeyedIdKey(b"a-made-up-test-key-of-thirty-two-bytes-or-more", "k1")
 OLD = "sha256:" + "b" * 64
 NEW = "sha256:" + "a" * 64
 NEW_SHORT = "a" * 12
+
+
+class Notices:
+    """The owner emails the sweep sends, by what it says."""
+
+    def __init__(self) -> None:
+        self.calls: list[dict] = []
+
+    async def __call__(self, **ending) -> None:  # type: ignore[no-untyped-def]
+        self.calls.append(ending)
 
 
 class Posts:
@@ -169,6 +180,7 @@ async def app(session_factory, monkeypatch):  # type: ignore[no-untyped-def]
                 admin=admin,
                 viewer=viewer,
                 posts=Posts(),
+                notices=Notices(),
             )
             await _operator(state)
             await _box(state, image=OLD)
@@ -301,7 +313,9 @@ async def _press(app, mode: str = "when_idle", seen_busy: bool = False, **extra)
 
 
 async def _sweep(app, at: datetime | None = None) -> None:  # type: ignore[no-untyped-def]
-    await sweep_update_requests(app.factory, app.posts, KEY, at or datetime.now(UTC))
+    await sweep_update_requests(
+        app.factory, app.posts, app.notices, KEY, at or datetime.now(UTC)
+    )
 
 
 async def _version(app) -> dict:  # type: ignore[no-untyped-def]
@@ -1289,3 +1303,56 @@ async def test_an_update_action_is_handed_out_before_new_boxes(
     claimed = await _claim(app)
     assert claimed.status_code == 200 and claimed.json()["kind"] == "update"
     assert asked == []
+
+
+async def test_an_owner_is_emailed_once_when_their_update_doesnt_finish(app) -> None:  # type: ignore[no-untyped-def]
+    later = datetime.now(UTC) + timedelta(hours=2, minutes=1)
+    await _turn(app, at=later + timedelta(minutes=1))
+    await _press(app, "when_idle", True)
+    await _sweep(app, later)
+    await _sweep(app, later + timedelta(minutes=1))
+    (notice,) = app.notices.calls
+    assert notice == {
+        "owner_id": app.owner.id,
+        "tenant_id": TENANT_ZERO_ID,
+        "error": "stayed_busy",
+        "was_asleep": False,
+        "version": "0.2.9",
+    }
+
+
+async def test_a_finished_update_sends_no_email(app) -> None:  # type: ignore[no-untyped-def]
+    await _press(app)
+    await _sweep(app)
+    await _to_action(app)
+    await _moved(app)
+    await _sweep(app)
+    await _box(
+        app,
+        image=NEW,
+        state="ready",
+        reported_at=datetime.now(UTC) + timedelta(seconds=1),
+    )
+    await _sweep(app)
+    assert (await _request(app)).state == "done"
+    assert app.notices.calls == []
+
+
+@pytest.mark.parametrize(
+    ("error", "was_asleep", "says"),
+    [
+        ("start_failed", False, "is back on 0.3.0 and your agents are running"),
+        ("update_failed", True, "still on 0.3.0 and wakes on it next time"),
+        ("not_available", False, "didn't start. Nothing changed"),
+        ("rollback_failed", False, "We've been alerted"),
+        ("stayed_busy", False, "stayed busy for 2 hours"),
+        ("newer_testing", False, "still being tested"),
+    ],
+)
+def test_the_email_says_what_the_card_says(error, was_asleep, says) -> None:  # type: ignore[no-untyped-def]
+    text = update_now_ended_text(error, was_asleep, "0.3.0", "Acme")
+    assert says in text and "Acme" in text
+    if error != "start_failed":
+        assert "back on" not in text
+    if error == "rollback_failed":
+        assert "0.3.0" not in text
