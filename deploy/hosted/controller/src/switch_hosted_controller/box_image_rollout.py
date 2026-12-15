@@ -15,8 +15,10 @@ Either way a box never waits for the boxes moved before it to wake, so a box tha
 pass, and Core is told every box whose turn has come (`movable`) so it can put any quiet one to sleep for the update.
 
 Whatever the urgency, every wake of a box on the target image is checked from the live boxes, whether this rollout
-moved it or not and however long it slept first (`_check_wakes`): one that doesn't come ready within `ready_within_s`
-of its wake, or goes back to sleep after `ASLEEP_FAILURE_AFTER_S` awake without coming ready, stops the rollout (an
+moved it or not and however long it slept first (`_check_wakes`). A wake is proven once the box has been ready for
+`soak_s` without a break and Core, where it says (`Health`), has its controllers connected on the image with no
+container restart. One that doesn't come ready within `ready_within_s` of its wake (or isn't proven by `soak_s` after
+that), or goes back to sleep after `ASLEEP_FAILURE_AFTER_S` awake without coming ready, stops the rollout (an
 alert) until the target changes. `paused` stops it at the next pass.
 """
 
@@ -35,6 +37,11 @@ DEFAULT_READY_WITHIN_S = 15 * 60.0
 # A box on the target that is seen awake this long without coming ready and then goes back to sleep (Core stops a box
 # whose start failed) fails its wake; one asleep again sooner is checked at its next wake.
 ASLEEP_FAILURE_AFTER_S = 3 * 60.0
+# A box ready on the target must stay ready this long, without a break, before its wake counts as proven.
+DEFAULT_SOAK_S = 5 * 60.0
+# Core's word on the boxes' health (`Health`) is used for this long after it was given; older, the pass goes on the
+# StatefulSet's readiness and the soak alone.
+HEALTH_FRESH_S = 5 * 60.0
 STAGES = ("dropped", "canary", "rest", "critical")
 URGENCIES = ("critical", "high", "low")
 # A stage the operator once had, as kept in a saved rollout from before: what it stands for now.
@@ -62,6 +69,19 @@ class RolloutSettings:
     paused: bool = False
     ready_within_s: float = DEFAULT_READY_WITHIN_S
     urgency: str = "low"  # `URGENCIES`: `critical` skips the canary gate
+    soak_s: float = DEFAULT_SOAK_S  # ready this long without a break proves a wake
+
+
+@dataclass(frozen=True)
+class Health:
+    """What Core said of the boxes the operator asked about (`asked`), at `at`: which run the target image with
+    their controllers connected since their last start and no container restart since (`healthy`), and which Core
+    knows but aren't (`not_healthy`). A box in neither is one Core can't say for (no machine of its own yet)."""
+
+    asked: frozenset[str]
+    healthy: frozenset[str]
+    not_healthy: frozenset[str]
+    at: float
 
 
 @dataclass
@@ -82,6 +102,7 @@ class Check:
     awake_since: float
     last_awake: float
     was_ready: bool = False
+    ready_since: float | None = None  # ready, without a break, since
 
 
 @dataclass
@@ -104,6 +125,8 @@ class Rollout:
     proven: set[str] = field(default_factory=set)
     # This operator's first pass has run: boxes awake and ready then were checked by the one before it.
     baseline_done: bool = False
+    # The boxes to ask Core about after this pass (not saved): those whose wake is being checked.
+    ask: frozenset[str] = frozenset()
     # What the last pass found, for `rollout_summary` (not saved): the stage it's at (`STAGES`, `done` or `idle`;
     # None before a pass has got that far) and what held it up, if anything (`no_boxes_asleep`,
     # `waiting_on_canaries`).
@@ -150,18 +173,36 @@ def _on(sts: dict, image: str) -> bool:
     return all(found == image for found in _images(sts))
 
 
+def _core_says(ns: str, health: Health | None, now: float) -> str:
+    """Core's word on one box: `healthy`, `not_healthy`, `pending` (Core answers, but wasn't asked about it yet) or
+    `unknown` (no fresh answer from Core, or a box it can't say for)."""
+    if health is None or now - health.at > HEALTH_FRESH_S:
+        return "unknown"
+    if ns not in health.asked:
+        return "pending"
+    if ns in health.healthy:
+        return "healthy"
+    if ns in health.not_healthy:
+        return "not_healthy"
+    return "unknown"
+
+
 def _check_wakes(
     current: dict[str, dict],
     unreadable: set[str],
     settings: RolloutSettings,
     state: Rollout,
     now: float,
+    health: Health | None,
 ) -> str | None:
     """Every wake of a box on the target image is checked, whether this rollout moved it, it was moved before the
-    operator restarted, or it was made on the target: ready within `ready_within_s` of the wake (a pass seeing it
-    awake), or it fails. One that goes back to sleep after `ASLEEP_FAILURE_AFTER_S` awake without coming ready fails
-    too (Core stopped it as failed); one asleep sooner is checked again at its next wake. Each box fails at most once
-    per target. The box that stops the rollout, or None."""
+    operator restarted, or it was made on the target. It's proven once it has been ready for `soak_s` without a
+    break and Core, where it says, has it healthy (`Health`): ready containers alone can be a crash loop between
+    restarts. A readiness that breaks starts the soak again. It fails if it isn't ready within `ready_within_s` of
+    the wake (a pass seeing it awake), or isn't proven by `soak_s` after that. One that goes back to sleep after
+    `ASLEEP_FAILURE_AFTER_S` awake without coming ready fails too (Core stopped it as failed); one asleep sooner is
+    checked again at its next wake. Each box fails at most once per target. The box that stops the rollout, or
+    None."""
     first = not state.baseline_done
     state.baseline_done = True
     for ns in list(state.checks):
@@ -202,11 +243,26 @@ def _check_wakes(
                 continue
             check = state.checks[ns] = Check(awake_since=now, last_awake=now)
         check.last_awake = now
+        says = _core_says(ns, health, now)
+        soaking = False
         if _ready(sts):
-            _prove(ns, settings, state)
-        elif now - check.awake_since > settings.ready_within_s:
-            if _fail(ns, "not ready within the wait", settings, state):
+            check.was_ready = True
+            if check.ready_since is None:
+                check.ready_since = now
+            if now - check.ready_since >= settings.soak_s and says in ("healthy", "unknown"):
+                _prove(ns, settings, state)
+                continue
+            soaking = says != "not_healthy"
+        else:
+            check.ready_since = None  # a break: the soak starts again
+        awake_for = now - check.awake_since
+        if (awake_for > settings.ready_within_s and not soaking) or (
+            awake_for > settings.ready_within_s + settings.soak_s
+        ):
+            why = "not healthy within the wait" if check.was_ready else "not ready within the wait"
+            if _fail(ns, why, settings, state):
                 return ns
+    state.ask = frozenset(state.checks)
     return None
 
 
@@ -247,8 +303,10 @@ def rollout_pass(
     settings: RolloutSettings,
     state: Rollout,
     now: float,
+    health: Health | None = None,
 ) -> Rollout:
-    """One pass over the live boxes. Returns the state to keep."""
+    """One pass over the live boxes, with Core's word on their health when it gives one (`Health`; None from a Core
+    from before, and the StatefulSets' readiness and the soak decide alone). Returns the state to keep."""
     if state.image != settings.image:
         state = Rollout(image=settings.image)
     if settings.paused:
@@ -299,7 +357,7 @@ def rollout_pass(
             continue
         if moved.woke_at is None:
             moved.woke_at = now
-    failed = _check_wakes(current, unreadable, settings, state, now)
+    failed = _check_wakes(current, unreadable, settings, state, now, health)
     if failed is not None:
         state.stopped = failed
         state.movable = frozenset()

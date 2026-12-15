@@ -1,0 +1,131 @@
+"""Core's word on how boxes on the operator's target are doing: ready, every
+controller connected since the last start, and no restart since. Against
+Postgres for the route; the rule itself without."""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime, timedelta
+
+from switch_core.db.models import CloudMachine
+from switch_core.visibility.box_identity import box_keyed_id_at
+from switch_core.visibility.box_provision import box_namespace_for
+from switch_core.visibility.box_updates import runs_healthy
+from tests.switch_core.gateway.test_hosted_controller import TOKEN
+from tests.switch_core.gateway.test_hosted_provisioner import (  # noqa: F401
+    KEY,
+    PROVISIONER,
+    _bearer,
+    provisioner_app,
+)
+
+SHORT = "b" * 12
+ON_TARGET = "sha256:" + "b" * 64
+NOW = datetime(2026, 12, 15, 12, tzinfo=UTC)
+STARTED = NOW - timedelta(minutes=10)
+
+
+def _machine(
+    *,
+    state: str = "ready",
+    image: str = ON_TARGET,
+    reported: datetime | None = NOW - timedelta(seconds=30),
+    restarts: tuple[datetime, ...] = (),
+) -> CloudMachine:
+    controllers = {} if reported is None else {"w": {"at": reported.isoformat()}}
+    return CloudMachine(
+        state=state,
+        desired_state="running",
+        running_observed_at=STARTED,
+        heartbeat={
+            "box": {"image": image, "restart_times": [t.isoformat() for t in restarts]},
+            "controllers": controllers,
+        },
+    )
+
+
+def test_a_box_ready_on_the_target_with_its_controller_connected_is_healthy() -> None:
+    assert runs_healthy(_machine(), SHORT, NOW)
+
+
+def test_anything_short_of_that_is_not() -> None:
+    assert not runs_healthy(_machine(state="provisioning"), SHORT, NOW)
+    assert not runs_healthy(_machine(image="sha256:" + "a" * 64), SHORT, NOW)
+    assert not runs_healthy(_machine(reported=None), SHORT, NOW)
+    # Its controller last reported before this start, or not lately.
+    assert not runs_healthy(
+        _machine(reported=STARTED - timedelta(seconds=1)), SHORT, NOW
+    )
+    assert not runs_healthy(_machine(reported=NOW - timedelta(minutes=6)), SHORT, NOW)
+    # A container restart since it started: a crash loop between restarts.
+    assert not runs_healthy(
+        _machine(restarts=(NOW - timedelta(minutes=2),)), SHORT, NOW
+    )
+    # One before this start doesn't count.
+    assert runs_healthy(
+        _machine(restarts=(STARTED - timedelta(minutes=1),)), SHORT, NOW
+    )
+    broken = _machine()
+    broken.heartbeat["controllers"]["w"]["at"] = "not a time"  # type: ignore[index]
+    assert not runs_healthy(broken, SHORT, NOW)
+
+
+def _namespace(machine_id: str) -> str:
+    return box_namespace_for(box_keyed_id_at(KEY, machine_id, 0))
+
+
+async def _set(app, **fields) -> None:  # type: ignore[no-untyped-def]
+    async with app.factory() as session:
+        machine = await session.get(CloudMachine, app.machine_id)
+        for name, value in fields.items():
+            setattr(machine, name, value)
+        await session.commit()
+
+
+async def _ask(app, check: list[str], bearer: str = PROVISIONER):  # type: ignore[no-untyped-def]
+    return await app.client.post(
+        "/hosted-provisioner/rollout/health",
+        json={"image": SHORT, "check": check},
+        headers=_bearer(bearer),
+    )
+
+
+async def test_the_operator_hears_which_boxes_are_healthy_on_its_target(
+    provisioner_app,  # noqa: F811
+) -> None:
+    app = provisioner_app
+    now = datetime.now(UTC)
+    mine, stranger = _namespace(app.machine_id), "agents-box-k1-00000000000000ff"
+    await _set(
+        app,
+        state="ready",
+        running_observed_at=now - timedelta(minutes=5),
+        heartbeat={
+            "box": {"image": ON_TARGET},
+            "controllers": {"w": {"at": now.isoformat()}},
+        },
+    )
+    answer = await _ask(app, [mine, stranger])
+    assert answer.status_code == 200, answer.text
+    # A namespace with no machine of its own is in neither list: Core can't say.
+    assert answer.json() == {"image": SHORT, "healthy": [mine], "not_healthy": []}
+
+    await _set(
+        app,
+        heartbeat={
+            "box": {"image": ON_TARGET, "restart_times": [now.isoformat()]},
+            "controllers": {"w": {"at": now.isoformat()}},
+        },
+    )
+    answer = await _ask(app, [mine])
+    assert answer.json() == {"image": SHORT, "healthy": [], "not_healthy": [mine]}
+
+
+async def test_only_the_provisioner_may_ask(provisioner_app) -> None:  # noqa: F811
+    refused = await _ask(provisioner_app, [], bearer=TOKEN)
+    assert refused.status_code == 401
+    bad = await provisioner_app.client.post(
+        "/hosted-provisioner/rollout/health",
+        json={"image": SHORT, "check": ["not-a-namespace"]},
+        headers=_bearer(PROVISIONER),
+    )
+    assert bad.status_code == 422

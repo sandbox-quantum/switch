@@ -93,6 +93,14 @@ class FakeCore:
         assert claim_token == TOKEN
         self.calls.append(("result", action_id, result, namespace, failed_at))
 
+    # Core's word on box health: a Core from before (404) unless a test sets `health` (a function of the report).
+    def rollout_health(self, report):  # type: ignore[no-untyped-def]
+        self.__dict__.setdefault("health_asked", []).append(report)
+        answer = self.__dict__.get("health")
+        if answer is None:
+            raise HTTPError("/rollout/health", 404, "not found", {}, None)  # type: ignore[arg-type]
+        return answer(report)
+
     # Removals (box-removals): none waiting unless a test queues some.
     def removal_claim(self):  # type: ignore[no-untyped-def]
         queue = self.__dict__.setdefault("removals", [])

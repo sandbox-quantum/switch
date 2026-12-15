@@ -65,6 +65,8 @@ from switch_core.visibility.box_removal import (
     removal_verdict,
     unjustified_entries,
 )
+from switch_core.visibility.box_updates import box_health
+from switch_core.visibility.dependencies import process_keyed_id_key
 
 logger = logging.getLogger(__name__)
 
@@ -107,6 +109,8 @@ class ProvisionClaim(BaseModel):
     box_keyed_id: str
     namespace: str
 
+
+_NAMESPACE_RE = r"^agents-(user|box)-k[0-9]{1,3}-[0-9a-f]{16}$"
 
 # The rollout summary's fixed words: `observability.hosted.ROLLOUT_*`.
 # `ten_percent` is an older operator's batch between the canaries and the
@@ -212,6 +216,28 @@ def _stored_rollout(report: ClaimRequest) -> dict | None:
     return stored
 
 
+class RolloutHealthRequest(BaseModel):
+    """The operator's question with each update pass: how are these boxes,
+    whose wake on its target it is checking, doing on it? Box namespaces
+    and a short digest only."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    image: str = Field(pattern=r"^[0-9a-f]{12}$")
+    check: list[Annotated[str, Field(pattern=_NAMESPACE_RE)]] = Field(
+        default_factory=list, max_length=20_000
+    )
+
+
+class RolloutHealthAnswer(BaseModel):
+    image: str
+    # Ready on the image, its controllers connected since its last start,
+    # and no container restart since (`box_updates.runs_healthy`).
+    healthy: list[str]
+    # Boxes Core knows that aren't. One in neither list Core can't say for.
+    not_healthy: list[str]
+
+
 class StepReport(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -282,6 +308,27 @@ async def claim(
         if found is not None or time.monotonic() >= deadline:
             return found if found is not None else Response(status_code=204)
         await asyncio.sleep(_POLL_S)
+
+
+@router.post("/rollout/health")
+async def rollout_health(
+    session: Annotated[AsyncSession, Depends(provisioner_session)],
+    body: RolloutHealthRequest,
+) -> RolloutHealthAnswer:
+    """How the boxes the operator's update pass is checking are doing on its
+    target (`box_updates.box_health`). Without the keyed-id key Core can't
+    name a box's namespace, and says nothing of any (the operator then goes
+    on the boxes' readiness alone, as with a Core from before)."""
+    key = process_keyed_id_key()
+    if key is None:
+        return RolloutHealthAnswer(image=body.image, healthy=[], not_healthy=[])
+    health = await box_health(
+        session, key, body.image, frozenset(body.check), datetime.now(UTC)
+    )
+    await session.commit()
+    return RolloutHealthAnswer(
+        image=body.image, healthy=health.healthy, not_healthy=health.not_healthy
+    )
 
 
 # The near-ceiling alert's two levels, as a share of the operator's ceiling.
@@ -538,7 +585,7 @@ async def pool_gone(
 
 _MACHINE_ID = PathParam(pattern=r"^[0-9a-f-]{36}$")
 # A box namespace of either shape: person-keyed or box-keyed, each a keyed id.
-_NAMESPACE = r"^agents-(user|box)-k[0-9]{1,3}-[0-9a-f]{16}$"
+_NAMESPACE = _NAMESPACE_RE
 
 
 class RemovalClaim(BaseModel):

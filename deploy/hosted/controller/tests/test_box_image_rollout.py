@@ -55,7 +55,13 @@ class Kube:
 
 def settings(**over):  # type: ignore[no-untyped-def]
     return RolloutSettings(
-        **{"image": NEW, "allowed": frozenset({OLD}), "canary": frozenset({ns(1)}), **over}
+        **{
+            "image": NEW,
+            "allowed": frozenset({OLD}),
+            "canary": frozenset({ns(1)}),
+            "soak_s": 0,
+            **over,
+        }
     )
 
 
@@ -711,3 +717,97 @@ def test_moves_are_summed_up_in_one_line_per_pass(caplog):  # type: ignore[no-un
     assert [r.message for r in lines] == [
         "Box image update pass moved 6 box(es) to the target image: dropped=1 rest=5"
     ]
+
+
+# --- Health: ready for the soak without a break, and Core's word where it gives one. ---
+
+
+def _health(asked, healthy=(), not_healthy=(), at=0.0):  # type: ignore[no-untyped-def]
+    from switch_hosted_controller.box_image_rollout import Health
+
+    return Health(frozenset(asked), frozenset(healthy), frozenset(not_healthy), at)
+
+
+def test_a_canary_proves_the_image_only_after_the_soak_without_a_break():
+    kube = Kube({ns(i): OLD for i in range(1, 5)})
+    s = settings(soak_s=300, ready_within_s=900)
+    state = rollout_pass(kube, kube.sts, s, Rollout(), 0)
+    kube.wake(ns(1))
+    state = rollout_pass(kube, kube.sts, s, state, 60)
+    state = rollout_pass(kube, kube.sts, s, state, 300)
+    assert kube.updated == [ns(1)] and not state.canary_passed
+    kube.wake(ns(1), ready=False)  # a break: the soak starts again
+    state = rollout_pass(kube, kube.sts, s, state, 360)
+    kube.wake(ns(1))
+    state = rollout_pass(kube, kube.sts, s, state, 420)
+    state = rollout_pass(kube, kube.sts, s, state, 700)
+    assert kube.updated == [ns(1)]
+    state = rollout_pass(kube, kube.sts, s, state, 720)
+    assert state.canary_passed and len(kube.updated) == 4
+
+
+def test_a_crash_loop_that_flashes_ready_never_proves_the_image_and_fails():
+    kube = Kube({ns(1): OLD, ns(2): OLD})
+    s = settings(soak_s=300, ready_within_s=600)
+    state = rollout_pass(kube, kube.sts, s, Rollout(), 0)
+    now = 0
+    for i in range(20):
+        now += 60
+        kube.wake(ns(1), ready=bool(i % 2))
+        state = rollout_pass(kube, kube.sts, s, state, now)
+        if state.stopped:
+            break
+    assert state.stopped == ns(1) and not state.canary_passed
+    assert now <= 60 + 600 + 300 + 60
+
+
+def test_core_saying_not_healthy_keeps_a_ready_box_unproven_until_it_fails():
+    kube = Kube({ns(1): OLD, ns(2): OLD})
+    s = settings(soak_s=60, ready_within_s=600)
+    state = rollout_pass(kube, kube.sts, s, Rollout(), 0)
+    kube.wake(ns(1))
+    state = rollout_pass(kube, kube.sts, s, state, 10)
+    assert state.ask == {ns(1)}
+    for now in range(70, 611, 60):
+        state = rollout_pass(
+            kube, kube.sts, s, state, now, _health([ns(1)], not_healthy=[ns(1)], at=now)
+        )
+        assert not state.canary_passed
+    state = rollout_pass(
+        kube, kube.sts, s, state, 700, _health([ns(1)], not_healthy=[ns(1)], at=700)
+    )
+    assert state.stopped == ns(1)
+
+
+def test_core_saying_healthy_proves_it_after_the_soak():
+    kube = Kube({ns(1): OLD, ns(2): OLD})
+    s = settings(soak_s=60)
+    state = rollout_pass(kube, kube.sts, s, Rollout(), 0)
+    kube.wake(ns(1))
+    state = rollout_pass(kube, kube.sts, s, state, 10)
+    # Core answers but wasn't asked about it yet: wait for its word.
+    state = rollout_pass(kube, kube.sts, s, state, 80, _health([], at=80))
+    assert not state.canary_passed
+    state = rollout_pass(kube, kube.sts, s, state, 90, _health([ns(1)], healthy=[ns(1)], at=85))
+    assert state.canary_passed
+
+
+def test_a_box_core_can_t_say_for_or_a_stale_answer_goes_on_readiness_and_the_soak():
+    for health in (_health([ns(1)], at=80), _health([], at=-1000)):
+        kube = Kube({ns(1): OLD, ns(2): OLD})
+        s = settings(soak_s=60)
+        state = rollout_pass(kube, kube.sts, s, Rollout(), 0)
+        kube.wake(ns(1))
+        state = rollout_pass(kube, kube.sts, s, state, 10)
+        state = rollout_pass(kube, kube.sts, s, state, 80, health)
+        assert state.canary_passed
+
+
+def test_a_brand_new_canary_made_on_the_target_soaks_before_it_proves_anything():
+    kube = Kube({ns(1): NEW, ns(2): OLD}, awake={ns(1)})
+    kube.wake(ns(1))
+    s = settings(soak_s=300)
+    state = rollout_pass(kube, kube.sts, s, Rollout(), 0)
+    assert not state.canary_passed and kube.updated == []
+    state = rollout_pass(kube, kube.sts, s, state, 300)
+    assert state.canary_passed and kube.updated == [ns(2)]

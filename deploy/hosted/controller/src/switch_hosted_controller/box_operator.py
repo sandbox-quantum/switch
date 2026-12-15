@@ -32,15 +32,18 @@ from uuid import UUID
 from . import server_endpoint as endpoint
 from .box_image_rollout import (
     DEFAULT_READY_WITHIN_S,
+    DEFAULT_SOAK_S,
     OLD_STAGES,
     STAGES,
     URGENCIES,
+    Health,
     Moved,
     Rollout,
     RolloutKube,
     RolloutSettings,
     rollout_pass,
     rollout_summary,
+    short_digest,
     summary_for_older_core,
 )
 from .box_names import (
@@ -155,6 +158,8 @@ class RolloutConfig:
     canary: frozenset[str] = frozenset()
     ready_within_s: float = DEFAULT_READY_WITHIN_S
     urgency: str = "low"
+    # How long a box ready on the target must stay ready, without a break, before its wake is proven.
+    soak_s: float = DEFAULT_SOAK_S
 
 
 def rollout_config_from(raw: Any) -> RolloutConfig:
@@ -163,7 +168,7 @@ def rollout_config_from(raw: Any) -> RolloutConfig:
         return RolloutConfig()
     if not isinstance(raw, dict):
         raise ConfigError("rollout must be an object")
-    unknown = set(raw) - {"paused", "canary", "ready_within_s", "urgency"}
+    unknown = set(raw) - {"paused", "canary", "ready_within_s", "urgency", "soak_s"}
     if unknown:
         raise ConfigError(f"unknown rollout keys: {sorted(unknown)}")
     paused = raw.get("paused", False)
@@ -191,8 +196,17 @@ def rollout_config_from(raw: Any) -> RolloutConfig:
     urgency = raw.get("urgency", "low")
     if urgency not in URGENCIES:
         raise ConfigError(f"rollout.urgency must be one of {list(URGENCIES)}")
+    soak = raw.get("soak_s", min(DEFAULT_SOAK_S, ready / 2))
+    if not isinstance(soak, (int, float)) or isinstance(soak, bool) or not 0 <= soak < ready:
+        raise ConfigError(
+            "rollout.soak_s must be a number of seconds from 0 to below rollout.ready_within_s"
+        )
     return RolloutConfig(
-        paused=paused, canary=frozenset(canary), ready_within_s=float(ready), urgency=urgency
+        paused=paused,
+        canary=frozenset(canary),
+        ready_within_s=float(ready),
+        urgency=urgency,
+        soak_s=float(soak),
     )
 
 
@@ -551,6 +565,10 @@ AGENT_EGRESS = "agent-egress"
 EGRESS_RECHECK_S = 300.0
 # How often the update pass runs: it reads every live box's StatefulSet, so not on every claim round.
 ROLLOUT_RECHECK_S = 60.0
+# Core's word on the health of the boxes whose wake is being checked (`Health`): asked after each pass. A Core from
+# before has no such route (404): asked again only after INVENTORY_RETRY_S, and meanwhile the pass goes on readiness
+# and the soak alone.
+MAX_HEALTH_ASKED = 20_000
 # This many update passes in a row that fail (the box map or every box unreadable, say) raise an ALERT: meanwhile Core
 # keeps the last good pass's movable boxes, and nothing moves.
 ROLLOUT_FAILED_PASSES_ALERT = 5
@@ -1562,6 +1580,11 @@ class OperatorCore(Protocol):
         namespace: str | None,
         failed_at: str | None,
     ) -> None: ...
+    def rollout_health(
+        self, report: dict
+    ) -> (
+        dict | None
+    ): ...  # Core's word on the boxes asked about; HTTPError 404 from a Core from before
     def removal_claim(self) -> dict | None: ...  # the next box named for removal, or None
     def removal_gone(self, machine_id: str, claim_token: str) -> bool: ...  # False on Core's 409
 
@@ -1662,6 +1685,9 @@ class BoxOperator:
         self._rollout_saved: str | None = None
         self._rollout_version: str | None = None
         self._rollout_failed_passes = 0
+        self._health: Health | None = None
+        self._health_for: str | None = None  # the target image Core's word on health is about
+        self._health_refused_until = 0.0
         self._clock = clock
         self._sleep = sleep
         self._names_admitted = False
@@ -2152,9 +2178,14 @@ class BoxOperator:
                 paused=rollout.paused,
                 ready_within_s=rollout.ready_within_s,
                 urgency=rollout.urgency,
+                soak_s=rollout.soak_s,
             )
-            self._rollout = rollout_pass(self._rollout_kube, live, settings, self._rollout, now)
+            health = self._health if self._health_for == self._config.image else None
+            self._rollout = rollout_pass(
+                self._rollout_kube, live, settings, self._rollout, now, health
+            )
             self._rollout_summary = rollout_summary(self._rollout, rollout.paused)
+            self._ask_core(now)
         except Exception as error:
             # The last good pass's summary and movable boxes stand: Core is never told an empty list for a pass that
             # didn't run.
@@ -2178,6 +2209,44 @@ class BoxOperator:
                 )
             self._rollout_failed_passes = 0
         self._save_rollout(now)
+
+    def _ask_core(self, now: float) -> None:
+        """Asks Core about the boxes whose wake the pass is checking (`Rollout.ask`), for the next pass. Never raises:
+        without an answer the pass goes on readiness and the soak alone."""
+        short = short_digest(self._config.image)
+        ask = sorted(self._rollout.ask)[:MAX_HEALTH_ASKED]
+        if short is None or not ask or now < self._health_refused_until:
+            return
+        try:
+            answer = self._core.rollout_health({"image": short, "check": ask})
+        except HTTPError as error:
+            if error.code in (404, 405):
+                self._health_refused_until = now + INVENTORY_RETRY_S
+                logger.info(
+                    "Core doesn't say how boxes are doing; the update pass goes on readiness alone for an hour."
+                )
+                return
+            logger.warning("Box health not read from Core (HTTP %s).", error.code)
+            return
+        except Exception as error:
+            logger.warning("Box health not read from Core (%s).", type(error).__name__)
+            return
+        asked = frozenset(ask)
+        if (
+            not isinstance(answer, dict)
+            or answer.get("image") != short
+            or not isinstance(answer.get("healthy"), list)
+            or not isinstance(answer.get("not_healthy"), list)
+        ):
+            logger.warning("Box health from Core not understood; not used.")
+            return
+        self._health_for = self._config.image
+        self._health = Health(
+            asked=asked,
+            healthy=asked & {ns for ns in answer["healthy"] if isinstance(ns, str)},
+            not_healthy=asked & {ns for ns in answer["not_healthy"] if isinstance(ns, str)},
+            at=now,
+        )
 
     def _load_rollout(self, now: float) -> None:
         """The progress a previous operator saved, read at the first pass. Progress that can't be read fails closed:

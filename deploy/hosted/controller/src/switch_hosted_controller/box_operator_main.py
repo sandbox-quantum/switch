@@ -391,6 +391,12 @@ class OperatorCoreApi:
                 return False
             raise
 
+    def rollout_health(self, report: dict) -> dict | None:
+        """Core's word on the health of the boxes the update pass is checking (box namespaces, never a person).
+        HTTPError 404 from a Core from before."""
+        answer = self._call("/rollout/health", report)
+        return answer if isinstance(answer, dict) else None
+
     def removal_claim(self) -> dict | None:
         """The next box named for removal, claimed for its lease, or None (204)."""
         answer = self._call("/removals/claim", {})

@@ -260,6 +260,87 @@ async def wake_after_update(
     return True
 
 
+# ── How boxes on the target are doing, for the operator ──────────────────────
+
+
+def runs_healthy(machine: CloudMachine, short: str, now: datetime) -> bool:
+    """Whether a box runs the image whose short digest is `short` (12 hex
+    characters) and is healthy on it: ready, every controller on it
+    reporting (`FRESH_HEARTBEAT`) and reported since the box was last seen
+    starting, and no container restart since then. Ready containers alone
+    can be a crash loop between restarts; this is the box doing its work."""
+    facts = (machine.heartbeat or {}).get(BOX_KEY) or {}
+    image = facts.get("image")
+    if (
+        machine.state != "ready"
+        or machine.desired_state != "running"
+        or not isinstance(image, str)
+        or not image.startswith(f"sha256:{short}")
+    ):
+        return False
+    reports = controller_reports(machine).values()
+    if not reports:
+        return False
+    since = machine.running_observed_at
+    try:
+        for report in reports:
+            at = datetime.fromisoformat(report["at"])
+            if now - at > FRESH_HEARTBEAT or (since is not None and at < since):
+                return False
+        restarts = facts.get("restart_times") or []
+        for value in restarts if isinstance(restarts, list) else []:
+            if since is None or datetime.fromisoformat(value) >= since:
+                return False
+    except (KeyError, TypeError, ValueError):
+        return False
+    return True
+
+
+@dataclass(frozen=True)
+class BoxHealth:
+    """Of the box namespaces asked about: those healthy on the image, and
+    those Core knows (a box machine of its own) that aren't. A namespace in
+    neither is one Core can't say for."""
+
+    healthy: list[str]
+    not_healthy: list[str]
+
+
+async def box_namespaces(
+    session: AsyncSession, key: KeyedIdKey, namespaces: frozenset[str]
+) -> dict[str, CloudMachine]:
+    """The live box machines whose current namespace is among `namespaces`."""
+    rows = await session.scalars(
+        select(CloudMachine).where(
+            CloudMachine.backend == "box", CloudMachine.state != "deleted"
+        )
+    )
+    found: dict[str, CloudMachine] = {}
+    for machine in rows:
+        namespace = box_namespace_for(
+            box_keyed_id_at(key, machine.id, machine.box_generation or 0)
+        )
+        if namespace in namespaces:
+            found[namespace] = machine
+    return found
+
+
+async def box_health(
+    session: AsyncSession,
+    key: KeyedIdKey,
+    short: str,
+    namespaces: frozenset[str],
+    now: datetime,
+) -> BoxHealth:
+    """How the boxes the operator asked about are doing on its target
+    (`runs_healthy`), by namespace."""
+    machines = await box_namespaces(session, key, namespaces)
+    healthy = sorted(
+        ns for ns, machine in machines.items() if runs_healthy(machine, short, now)
+    )
+    return BoxHealth(healthy, sorted(set(machines) - set(healthy)))
+
+
 # ── The sweep ────────────────────────────────────────────────────────────────
 
 
