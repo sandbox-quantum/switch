@@ -10,7 +10,7 @@ import pytest
 
 from switch_core.connections.adapters import ServiceAdapterError
 from switch_core.connections.adapters.oauth import OAuthAdapter
-from switch_core.connections.broker import ServiceBroker, ServiceError
+from switch_core.connections.broker import ServiceBroker
 from switch_core.connections.loader import CATALOG
 from switch_core.connections.oauth_clients import CimdClient, cimd_client_id
 from switch_core.db.stores.service_connection_store import ServiceConnectionStore
@@ -44,22 +44,16 @@ def _broker(flag_on: bool) -> ServiceBroker:
 def test_vercel_catalog_gating_and_minimal_scopes() -> None:
     defn = CATALOG["vercel"].definition
     assert defn.enabled is True
-    assert defn.feature_flag == BETA_CONNECTORS
+    assert defn.feature_flag is None
     assert defn.auth.oauth is not None and defn.auth.oauth.registration == "cimd"
     assert defn.tools is not None and defn.tools.mode == "classified"
     assert defn.access is not None and defn.access.write is not None
     assert "ema_issuer:manage" not in defn.access.write.scopes
     assert "offline_access" in defn.access.write.scopes
 
-    broker_off = _broker(False)
-    assert broker_off.is_enabled("vercel") is False
-    with pytest.raises(ServiceError) as exc:
-        broker_off._entry("vercel")
-    assert exc.value.status_code == 404
-
-    broker_on = _broker(True)
-    assert broker_on.is_enabled("vercel") is True
-    assert broker_on.is_beta("vercel") is True
+    broker = _broker(False)
+    assert broker.is_enabled("vercel") is True
+    assert broker.is_beta("vercel") is False
 
 
 async def test_vercel_oauth_discovery_pkce_refresh_and_revocation() -> None:

@@ -23,7 +23,7 @@ from switch_core.connections.adapters.oauth import (
     OAuthClientCredentials,
     StaticClient,
 )
-from switch_core.connections.broker import TOKEN_LEEWAY, ServiceBroker, ServiceError
+from switch_core.connections.broker import TOKEN_LEEWAY, ServiceBroker
 from switch_core.connections.flows import (
     FlowError,
     ServiceFlow,
@@ -170,7 +170,7 @@ def test_box_catalog_gating_scopes_lifetime_and_skill() -> None:
     assert defn.enabled is True
     assert defn.category == "File storage"
     assert defn.publisher == "Box"
-    assert defn.feature_flag == BETA_CONNECTORS
+    assert defn.feature_flag is None
     assert defn.adapter == "oauth"
     assert defn.auth.refresh == "rotating"
     assert defn.auth.oauth is not None
@@ -228,15 +228,9 @@ def test_box_catalog_gating_scopes_lifetime_and_skill() -> None:
     for forbidden in SKILL_FORBIDDEN:
         assert forbidden.lower() not in skill.lower()
 
-    broker_off = _broker(False)
-    assert broker_off.is_enabled("box") is False
-    with pytest.raises(ServiceError) as exc:
-        broker_off._entry("box")
-    assert exc.value.status_code == 404
-
-    broker_on = _broker(True)
-    assert broker_on.is_enabled("box") is True
-    assert broker_on.is_beta("box") is True
+    broker = _broker(False)
+    assert broker.is_enabled("box") is True
+    assert broker.is_beta("box") is False
 
 
 async def test_box_discovery_pkce_connect_ceiling_padded_lifetime_identity_and_revocation() -> (

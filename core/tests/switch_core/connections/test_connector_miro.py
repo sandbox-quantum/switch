@@ -20,7 +20,7 @@ from switch_core.connections.adapters.oauth import (
     OAuthClientCredentials,
     StaticClient,
 )
-from switch_core.connections.broker import ServiceBroker, ServiceError
+from switch_core.connections.broker import ServiceBroker
 from switch_core.connections.flows import connect_levels
 from switch_core.connections.loader import CATALOG, SKILL_FORBIDDEN
 from switch_core.connections.oauth_clients import (
@@ -62,7 +62,7 @@ def test_miro_catalog_gating_pick_level_and_classification() -> None:
     entry = CATALOG["miro"]
     defn = entry.definition
     assert defn.enabled is True
-    assert defn.feature_flag == BETA_CONNECTORS
+    assert defn.feature_flag is None
     assert defn.adapter == "oauth"
     assert defn.category == "Design"
     assert defn.publisher == "Miro"
@@ -153,16 +153,10 @@ def test_miro_catalog_gating_pick_level_and_classification() -> None:
     for forbidden in SKILL_FORBIDDEN:
         assert forbidden.lower() not in lower_skill
 
-    # Beta feature flag gating
-    broker_off = _broker(False)
-    assert broker_off.is_enabled("miro") is False
-    with pytest.raises(ServiceError) as exc:
-        broker_off._entry("miro")
-    assert exc.value.status_code == 404
-
-    broker_on = _broker(True)
-    assert broker_on.is_enabled("miro") is True
-    assert broker_on.is_beta("miro") is True
+    # GA connector: available without beta_connectors
+    broker = _broker(False)
+    assert broker.is_enabled("miro") is True
+    assert broker.is_beta("miro") is False
 
 
 async def test_miro_trailing_slash_discovery_dcr_pkce_identity_refresh_and_disconnect() -> (

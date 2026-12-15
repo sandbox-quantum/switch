@@ -102,9 +102,21 @@ async def test_catalog_lists_the_enabled_services_and_placeholders(catalog_app):
     assert result.pop("salesforce") == "not_connected"
     assert result.pop("supabase") == "not_connected"
     assert result.pop("trello") == "not_connected"
-    # Disabled placeholders (8) plus beta-flagged connectors (14) report coming_soon
+    for graduated in (
+        "box",
+        "calendly",
+        "canva",
+        "hubspot",
+        "intercom",
+        "miro",
+        "pagerduty",
+        "vercel",
+        "zoom",
+    ):
+        assert result.pop(graduated) == "not_connected"
+    # Disabled placeholders (8) plus beta-flagged connectors (5) report coming_soon
     # when beta_connectors is off.
-    assert len(result) == 22
+    assert len(result) == 13
     assert set(result.values()) == {"coming_soon"}
     github = next(
         entry for entry in response.json()["connections"] if entry["slug"] == "github"

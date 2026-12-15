@@ -14,7 +14,7 @@ from switch_core.connections.adapters.oauth import (
     OAuthClientCredentials,
     StaticClient,
 )
-from switch_core.connections.broker import ServiceBroker, ServiceError
+from switch_core.connections.broker import ServiceBroker
 from switch_core.connections.loader import CATALOG
 from switch_core.db.stores.service_connection_store import ServiceConnectionStore
 from switch_core.db.stores.workspace_service_store import WorkspaceServiceStore
@@ -47,7 +47,7 @@ def _broker(flag_on: bool) -> ServiceBroker:
 def test_pagerduty_catalog_gating_and_excluded_admin_scopes() -> None:
     defn = CATALOG["pagerduty"].definition
     assert defn.enabled is True
-    assert defn.feature_flag == BETA_CONNECTORS
+    assert defn.feature_flag is None
     assert defn.auth.oauth is not None
     assert defn.auth.oauth.registration == "static"
     assert defn.auth.oauth.client_settings == "PAGERDUTY"
@@ -63,15 +63,9 @@ def test_pagerduty_catalog_gating_and_excluded_admin_scopes() -> None:
     ):
         assert forbidden not in defn.access.write.scopes
 
-    broker_off = _broker(False)
-    assert broker_off.is_enabled("pagerduty") is False
-    with pytest.raises(ServiceError) as exc:
-        broker_off._entry("pagerduty")
-    assert exc.value.status_code == 404
-
-    broker_on = _broker(True)
-    assert broker_on.is_enabled("pagerduty") is True
-    assert broker_on.is_beta("pagerduty") is True
+    broker = _broker(False)
+    assert broker.is_enabled("pagerduty") is True
+    assert broker.is_beta("pagerduty") is False
 
 
 async def test_pagerduty_oidc_discovery_fallback_pkce_refresh_and_revocation() -> None:
