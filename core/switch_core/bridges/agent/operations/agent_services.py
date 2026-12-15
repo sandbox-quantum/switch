@@ -180,7 +180,6 @@ async def _hold_grant(
         raise ValueError('access must be "read" or "write".')
     broker = _broker()
     protocol = get_protocol()
-    room_id = await require_connected_room()
     if known_agent_for(agent) is None:
         raise ValueError(
             f"{agent.name} runs on its own runtime, not one Switch starts, so "
@@ -204,6 +203,9 @@ async def _hold_grant(
             )
         except ServiceError as error:
             raise ValueError(error.message) from error
+    # After the grant check, so a service the owner has not connected is
+    # refused for that rather than for a missing room.
+    room_id = await require_connected_room()
 
     async def apply() -> None:
         async with tenant_session(protocol.session_factory, tenant_id) as session:
