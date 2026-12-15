@@ -1481,12 +1481,12 @@ def test_a_retired_box_is_dropped_from_every_workers_view(tmp_path: Path) -> Non
             super().__init__()
             self.removals = removals
 
-        def box_removals(self) -> dict[str, str]:
+        def box_removals(self) -> set[str]:
             if isinstance(self.removals, Exception):
                 raise self.removals
             return self.removals
 
-    w = _workers(tmp_path, SCALER, {M1: NS1, M2: NS2}, kube=RemovalsKube({NS2: M2}))
+    w = _workers(tmp_path, SCALER, {M1: NS1, M2: NS2}, kube=RemovalsKube({NS2}))
     w.run_round()
     assert w.boxes == {M1: NS1}  # the scaler, restart worker and eviction watch all hold this map
     w2 = _workers(tmp_path / "b", SCALER, {M1: NS1, M2: NS2}, kube=RemovalsKube(OSError()))
@@ -1510,11 +1510,11 @@ def test_the_removals_list_is_read_by_name_and_a_missing_one_is_empty() -> None:
         return answer
 
     api._call = call  # type: ignore[method-assign]
-    assert api.box_removals() == {NS1: M1}  # a non-box key is skipped
+    assert api.box_removals() == {NS1}  # a non-box key is skipped
     from urllib.error import HTTPError
 
     answers.append(HTTPError("u", 404, "x", None, None))  # type: ignore[arg-type]
-    assert api.box_removals() == {}
+    assert api.box_removals() == set()
 
 
 # ── A full round reports only what changed ───────────────────────────────────

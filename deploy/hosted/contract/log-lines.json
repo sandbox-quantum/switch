@@ -65,6 +65,30 @@
   },
   {
     "pages": true,
+    "service": "switch-hosted-provisioner",
+    "source": "list_shards.py",
+    "words": "List shards ALERT"
+  },
+  {
+    "pages": true,
+    "service": "switch-hosted-reaper",
+    "source": "list_shards.py",
+    "words": "List shards ALERT"
+  },
+  {
+    "pages": true,
+    "service": "switch-hosted-remover",
+    "source": "list_shards.py",
+    "words": "List shards ALERT"
+  },
+  {
+    "pages": true,
+    "service": "switch-egress-lists",
+    "source": "list_shards.py",
+    "words": "List shards ALERT"
+  },
+  {
+    "pages": true,
     "service": "switch-node-gate",
     "source": "node_gate_main.py",
     "words": "Node gate ALERT"

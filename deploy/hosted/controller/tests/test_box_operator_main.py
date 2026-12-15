@@ -71,8 +71,9 @@ def test_the_box_map_is_one_key_per_box_read_and_replaced_with_its_version():
         return base64.b64encode(text.encode()).decode()
 
     api, calls = kube_with([{"data": {"m": b64(NS)}, "metadata": {"resourceVersion": "42"}}, {}])
-    assert api.box_map() == ({"m": NS}, "42")
-    api.write_box_map({"m": NS, "n": NS + "x"}, "42")
+    boxes, read = api.box_map()
+    assert boxes == {"m": NS} and read.shards[0].version == "42"
+    api.write_box_map({"m": NS, "n": NS + "x"}, read)
     method, path, body = calls[1]
     assert (method, path) == ("PUT", "/api/v1/namespaces/switch-hosted/secrets/box-map")
     assert body["metadata"]["resourceVersion"] == "42"
@@ -80,9 +81,10 @@ def test_the_box_map_is_one_key_per_box_read_and_replaced_with_its_version():
 
 
 def test_a_changed_box_map_is_a_conflict():
-    api, _ = kube_with([http_error(409)])
+    api, _ = kube_with([{"metadata": {"resourceVersion": "1"}, "data": {}}, http_error(409)])
+    _, read = api.box_map()
     with pytest.raises(BoxMapConflict):
-        api.write_box_map({}, "1")
+        api.write_box_map({"m": NS}, read)
 
 
 def test_a_box_map_that_isnt_ids_to_namespaces_is_refused():
@@ -335,9 +337,9 @@ def test_an_unlabelled_list_is_written_with_no_labels_as_before():
 
 def test_a_list_write_refused_is_raised_for_the_operator_to_report():
     api, _ = kube_with([{"metadata": {"resourceVersion": "1"}, "data": {}}, http_error(422)])
-    api.read_list("box-owners")
+    _, read = api.read_list("box-owners")
     with pytest.raises(HTTPError):
-        api.write_list("box-owners", {"k": "v"}, "1")
+        api.write_list("box-owners", {"k": "v"}, read)
 
 
 def test_the_start_line_names_the_ceiling_default_size_and_sizes(tmp_path, monkeypatch, caplog):

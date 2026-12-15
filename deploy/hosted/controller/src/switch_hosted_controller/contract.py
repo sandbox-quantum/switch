@@ -53,6 +53,7 @@ from . import (
     cluster_watch,
     drain_actions,
     egress_lists,
+    list_shards,
     migration_runner,
     reaper,
     remover,
@@ -824,7 +825,145 @@ def run_services() -> Cluster:
         kube.rollout_state()
         kube.write_rollout_state('{"image":""}', version)
 
+    # Last of all, so no earlier sample's setup carries a shard: each list's base full, and the next shard made.
+    _lists_past_their_base(cluster, core, op, scaler, egress)
+
     return cluster
+
+
+@contextmanager
+def _small_seals() -> Iterator[None]:
+    """Every base sealed as soon as it holds anything, and no later shard sealed: the services make and use each
+    list's next shard as they will once a real base fills (`list_shards.BASE_SEAL_BYTES`), with samples that stay
+    small. A seal is the services' own choice; the cluster's rules don't depend on it."""
+    real = list_shards.BASE_SEAL_BYTES, list_shards.SHARD_SEAL_BYTES
+    list_shards.BASE_SEAL_BYTES, list_shards.SHARD_SEAL_BYTES = 1, list_shards.HARD_MAX_BYTES
+    try:
+        yield
+    finally:
+        list_shards.BASE_SEAL_BYTES, list_shards.SHARD_SEAL_BYTES = real
+
+
+def _lists_past_their_base(
+    cluster: Cluster,
+    core: _Core,
+    op: box_operator.BoxOperator,
+    scaler: InClusterKubeApi,
+    egress: egress_lists.EgressKubeApi,
+) -> None:
+    """Each list's base sealed: a box made, two pool boxes made and one bound, a box named for removal and removed,
+    and an unclaimed pool box reaped, each list's next shard made and then added to, and every reader reading
+    every shard."""
+
+    def laid_in(raw: dict[str, Any], pool: bool) -> box_operator.ProvisionAction:
+        # The box's own objects laid in as an administrator, so only what changes here (the lists) is recorded.
+        action = box_operator.ProvisionAction.parse(raw)
+        for _step, obj in box_operator.box_objects(action, operator_config()):
+            if not (
+                pool
+                and obj["kind"] == "NetworkPolicy"
+                and obj["metadata"]["name"] == "agent-egress"
+            ):
+                cluster.put(_path_of(obj), obj)
+        return action
+
+    with _small_seals():
+        box = {"action_id": "contract-10", "machine_id": _machine(10), "user_keyed_id": _keyed(10), "size": "base",
+               "claim_token": TOKEN, "box_keyed_id": _keyed(10 + 32), "namespace": box_namespace(_keyed(10 + 32))}  # fmt: skip
+        action = laid_in(box, False)
+        with cluster.acting(
+            ACCOUNT["provisioner"], "provisioner: a box made, the lists past their base"
+        ):
+            op.provision(action)
+        pools = []
+        for n in (8, 13):
+            pool = {"action_id": f"contract-pool-{n}", "machine_id": _machine(n), "user_keyed_id": None,
+                    "kind": "pool", "box_keyed_id": _keyed(n + 32), "namespace": box_namespace(_keyed(n + 32)),
+                    "size": "base", "claim_token": TOKEN}  # fmt: skip
+            action = laid_in(pool, True)
+            with cluster.acting(
+                ACCOUNT["provisioner"], "provisioner: a warm pool box, the lists past their base"
+            ):
+                op.pool(action)
+            pools.append(pool)
+        bind = {
+            **pools[0],
+            "action_id": "contract-bind-8",
+            "kind": "bind",
+            "user_keyed_id": _keyed(8),
+        }
+        with cluster.acting(
+            ACCOUNT["provisioner"], "provisioner: a pool box bound, the lists past their base"
+        ):
+            op.bind(box_operator.ProvisionAction.parse(bind))
+
+        core.removals.append(
+            {
+                "machine_id": _machine(10),
+                "namespace": box_namespace(_keyed(10 + 32)),
+                "claim_token": TOKEN,
+                "lease_seconds": 900,
+            }
+        )
+        with cluster.acting(
+            ACCOUNT["provisioner"],
+            "provisioner: a box named for removal, the lists past their base",
+        ):
+            op.removal_once()
+
+        class RemoverCore:
+            def removable(self, machine_id: str, namespace: str) -> bool:
+                return True
+
+            def listed(self, entries: list[dict[str, str]]) -> None:
+                return None
+
+        with cluster.acting(
+            ACCOUNT["remover"], "remover: a box listed in a later shard, its namespace deleted"
+        ):
+            remover.remove_once(RemoverCore(), _client(RemoverKubeApi, cluster))
+        with cluster.acting(
+            ACCOUNT["provisioner"],
+            "provisioner: a removed box confirmed gone, the lists past their base",
+        ):
+            op.removal_once()
+        # A second removal, added to the shard the first made.
+        core.removals.append(
+            {
+                "machine_id": _machine(8),
+                "namespace": pools[0]["namespace"],
+                "claim_token": TOKEN,
+                "lease_seconds": 900,
+            }
+        )
+        with cluster.acting(
+            ACCOUNT["provisioner"],
+            "provisioner: a second box named for removal, the lists past their base",
+        ):
+            op.removal_once()
+
+        class ReaperCore:
+            def retiring(self) -> list[dict[str, Any]]:
+                return [{"pool_box_id": _machine(13), "namespace": pools[1]["namespace"]}]
+
+            def gone(self, pool_box_id: str) -> bool:
+                return True
+
+        with cluster.acting(
+            ACCOUNT["reaper"],
+            "reaper: an unclaimed pool box in a later shard, its namespace deleted",
+        ):
+            reaper.reap_once(ReaperCore(), _client(ReaperKubeApi, cluster))
+
+        with cluster.acting(ACCOUNT["controller"], "scaler: the lists read, past their base"):
+            scaler.box_map()
+            scaler.box_removals()
+        with cluster.acting(
+            ACCOUNT["egress_lists"], "egress lists: the lists read, past their base"
+        ):
+            egress.box_map()
+            egress.box_owners()
+            egress.box_removals()
 
 
 def _edit_list(cluster: Cluster, name: str, add: dict[str, str]) -> None:
@@ -1345,6 +1484,24 @@ CORDON = G + "drain-worker-an-agents-node-cordoned-patch-node-contract-agents-no
 EVICT = G + "drain-worker-a-box-evicted-post-pod-eviction-box-0.json"
 ROOM = G + "drain-worker-a-placeholder-made-post-pod-drain-room-contract1.json"
 RETRY_MAP = G + "provisioner-a-migration-retry-s-box-takes-over-its-machine-put-secret-box-map.json"
+_SH = G + "provisioner-a-"
+SH_POOL = _SH + "warm-pool-box-the-lists-past-their-base-post-secret-pool-map-1.json"
+SH_POOL_PUT = _SH + "warm-pool-box-the-lists-past-their-base-put-secret-pool-map-1.json"
+SH_MAP = _SH + "box-made-the-lists-past-their-base-post-secret-box-map-1.json"
+SH_MAP_PUT = _SH + "pool-box-bound-the-lists-past-their-base-put-secret-box-map-1.json"
+SH_OWNERS = _SH + "box-made-the-lists-past-their-base-post-secret-box-owners-1.json"
+SH_OWNERS_PUT = _SH + "pool-box-bound-the-lists-past-their-base-put-secret-box-owners-1.json"
+SH_REMOVALS_PUT = (
+    _SH + "second-box-named-for-removal-the-lists-past-their-base-put-secret-box-removals-1.json"
+)
+SH_REAP = (
+    G
+    + "reaper-an-unclaimed-pool-box-in-a-later-shard-its-namespace-deleted-delete-namespace-box-namespace.json"
+)
+SH_REMOVE = (
+    G
+    + "remover-a-box-listed-in-a-later-shard-its-namespace-deleted-delete-namespace-box-namespace.json"
+)
 EGRESS_PUT = (
     G
     + "provisioner-a-box-s-out-of-date-agent-egress-brought-up-to-date-put-networkpolicy-agent-egress.json"
@@ -1358,6 +1515,8 @@ P1, P2, P3C, P3N = (
 )
 P3Q, P3S, P4 = "switch-v0-p3-quota-disks-account", "switch-v0-p3-secrets", "switch-v0-p4-box-pod"
 P5, P5P, P5O = "switch-v0-p5-box-map", "switch-v0-p5-pool-map", "switch-v0-p5-box-owners"
+# A list's next shard made (`list_shards`): what it holds when it's made. The rules for writing to it are its list's.
+P5S = "switch-v0-p5-list-shards"
 ADD_ONLY, REAPER, REMOVER = (
     "switch-pool-lists-add-only",
     "switch-reaper-deletes-unclaimed-pool-boxes",
@@ -1592,6 +1751,26 @@ def _core_range(cidr: str) -> Callable[[dict], None]:
 
     def apply(s: dict) -> None:
         _before_proxy(s)[1]["to"] = [{"ipBlock": {"cidr": cidr}}]
+
+    return apply
+
+
+def _named(name: str) -> Callable[[dict], None]:
+    return lambda s: _body(s)["metadata"].__setitem__("name", name)
+
+
+def _in_a_later_owners_shard(name: str) -> Callable[[dict], None]:
+    """The reap aimed at `name`, whose owner is listed in `box-owners-1` only."""
+
+    def apply(s: dict) -> None:
+        s["setup"].append({"path": f"/api/v1/namespaces/{name}", "object": _ns_obj(name)})
+        s["setup"].append(
+            {
+                "path": f"/api/v1/namespaces/{HOME}/secrets/box-owners-1",
+                "object": _strip(_list_secret("box-owners-1", {name: _keyed(9)})),
+            }
+        )
+        _to(s, "DELETE", f"/api/v1/namespaces/{name}")
 
     return apply
 
@@ -1847,6 +2026,32 @@ BAD: list[Bad] = [
     Bad("add-only-a-removal-entry-value-changed", REMOVALS, _change_old_entry(_machine(10)), (ADD_ONLY,), "an entry in pool-map, box-owners or box-removals never changes or goes"),
     Bad("add-only-a-removal-entry-removed", REMOVALS, _drop_old_entry, (ADD_ONLY,), "an entry in pool-map, box-owners or box-removals never changes or goes"),
     # The reaper and the remover: one namespace delete each.
+    # The lists' later shards (`list_shards`): each is held to its list's rules, a new one is made with its first
+    # entry only, and only the fifteen names of each list's shards may be made at all.
+    Bad("p6-a-shard-past-the-last", SH_POOL, _named("pool-map-16"), (P6,), "the provisioner may only create a box's objects"),
+    Bad("p6-a-shard-named-out-of-form", SH_POOL, _named("pool-map-01"), (P6,), "the provisioner may only create a box's objects"),
+    Bad("p6-another-secret-in-the-home-namespace", SH_POOL, _named("contract-other"), (P6,), "the provisioner may only create a box's objects"),
+    Bad("p5s-a-shard-made-with-two-entries", SH_POOL, lambda s: _secret_data(s, _machine(4), box_namespace(_keyed(4 + 32))), (P5S,), "a new list shard is made with its first entry only"),
+    Bad("p5s-a-shard-made-empty", SH_POOL, lambda s: _body(s).__setitem__("data", {}), (P5S,), "a new list shard is made with its first entry only"),
+    Bad("p5s-a-shard-made-unlabelled", SH_POOL, _set(("metadata", "labels"), {}), (P5S,), "a new list shard is Opaque, labelled as the lists are, and mutable"),
+    Bad("p5s-a-shard-made-immutable", SH_POOL, _set(("immutable",), True), (P5S,), "a new list shard is Opaque, labelled as the lists are, and mutable"),
+    Bad("p5s-a-pool-map-shard-made-with-an-entry-out-of-form", SH_POOL, lambda s: _body(s).__setitem__("data", {_machine(8): base64.b64encode(user_namespace(_keyed(8)).encode()).decode()}), (P5S,), "a new entry is a pool box id (UUID) to its box-keyed namespace"),
+    Bad("p5s-a-box-map-shard-made-with-an-entry-out-of-form", SH_MAP, lambda s: _body(s).__setitem__("data", {"not-a-uuid": base64.b64encode(box_namespace(_keyed(8)).encode()).decode()}), (P5S,), "a new entry is a machine id (UUID) to a box namespace"),
+    Bad("p5s-a-box-owners-shard-made-with-an-entry-out-of-form", SH_OWNERS, lambda s: _body(s).__setitem__("data", {box_namespace(_keyed(8)): base64.b64encode(b"not-a-keyed-id").decode()}), (P5S,), "a new entry is a box-keyed namespace to its owner's keyed id"),
+    Bad("p5-pool-map-shard-deleted", SH_POOL_PUT, lambda s: _to(s, "DELETE", s["request"]["path"]), rbac=True),
+    Bad("p5-pool-map-shard-entry-removed", SH_POOL_PUT, _drop_old_entry, (P5P, ADD_ONLY), "an existing pool-map entry may never change or go"),
+    Bad("p5-pool-map-shard-entry-value-changed", SH_POOL_PUT, _change_old_entry(box_namespace(_keyed(10))), (P5P, ADD_ONLY), "an existing pool-map entry may never change or go"),
+    Bad("p5-pool-map-shard-entry-out-of-form", SH_POOL_PUT, lambda s: _secret_data(s, _machine(4), user_namespace(_keyed(4))), (P5P,), "a new entry is a pool box id (UUID) to its box-keyed namespace"),
+    Bad("p5-pool-map-shard-label-changed", SH_POOL_PUT, _label("example.com/extra", "x"), (P5P,), "the pool-map's labels, annotations and mutability"),
+    Bad("p5-box-map-shard-entry-removed", SH_MAP_PUT, _drop_old_entry, (P5,), "an existing box map entry may never change or go"),
+    Bad("p5-box-map-shard-entry-value-changed", SH_MAP_PUT, _change_old_entry(box_namespace(_keyed(4))), (P5,), "an existing box map entry may never change or go"),
+    Bad("p5-box-owners-shard-entry-removed", SH_OWNERS_PUT, _drop_old_entry, (P5O, ADD_ONLY), "an existing box-owners entry may never change or go"),
+    Bad("p5-box-owners-shard-entry-value-changed", SH_OWNERS_PUT, _change_old_entry(_keyed(4)), (P5O, ADD_ONLY), "an existing box-owners entry may never change or go"),
+    Bad("add-only-a-removal-shard-entry-value-changed", SH_REMOVALS_PUT, _change_old_entry(_machine(4)), (ADD_ONLY,), "an entry in pool-map, box-owners or box-removals never changes or goes"),
+    Bad("add-only-a-removal-shard-entry-removed", SH_REMOVALS_PUT, _drop_old_entry, (ADD_ONLY,), "an entry in pool-map, box-owners or box-removals never changes or goes"),
+    Bad("reaper-makes-a-list-shard", SH_REAP, lambda s: _to(s, "POST", f"/api/v1/namespaces/{HOME}/secrets", _strip(_list_secret("pool-map-2", {_machine(4): box_namespace(_keyed(4))}))), rbac=True),
+    Bad("reaper-a-box-owned-in-a-later-shard", REAP, _in_a_later_owners_shard(box_namespace(_keyed(9))), (REAPER,), "never a box that has an owner"),
+    Bad("remover-a-box-in-no-shard", SH_REMOVE, _remove(box_namespace(_keyed(9)), False), (REMOVER,), "only a namespace listed in box-removals"),
     Bad("reaper-deletes-a-secret", REAP, lambda s: _to(s, "DELETE", f"/api/v1/namespaces/{HOME}/secrets/box-map"), rbac=True),
     Bad("remover-deletes-a-secret", REMOVE, lambda s: _to(s, "DELETE", f"/api/v1/namespaces/{HOME}/secrets/box-removals"), rbac=True),
     Bad("reaper-a-person-keyed-namespace", REAP, _reap(user_namespace(_keyed(9)), False), (REAPER,), "only a box-keyed namespace"),
@@ -2001,6 +2206,12 @@ LOG_LINES: list[dict[str, Any]] = [
      "source": "box_operator.py", "pages": True},
     {"service": "switch-egress-lists", "words": "box-owners ALERT", "source": "egress_lists.py", "pages": True},
     {"service": "switch-hosted-reaper", "words": "Reaper ALERT", "source": "reaper.py", "pages": True},
+    # The add-only lists' shards (`list_shards.py`), read by every service that reads a list: a conflict between
+    # shards, a list full, or the cluster refusing a shard its rules don't name yet.
+    {"service": "switch-hosted-provisioner", "words": "List shards ALERT", "source": "list_shards.py", "pages": True},
+    {"service": "switch-hosted-reaper", "words": "List shards ALERT", "source": "list_shards.py", "pages": True},
+    {"service": "switch-hosted-remover", "words": "List shards ALERT", "source": "list_shards.py", "pages": True},
+    {"service": "switch-egress-lists", "words": "List shards ALERT", "source": "list_shards.py", "pages": True},
     {"service": "switch-node-gate", "words": "Node gate ALERT", "source": "node_gate_main.py", "pages": True},
     # A threat-list hit the network reporter beside squid couldn't have Core halt (squid's pod carries the
     # egress proxy's service tag). Core's own security event pages for every hit it records.
@@ -2114,6 +2325,9 @@ VARYING_NAMES = {
         "persistentvolumes",
         r"pvc-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}",
     ),
+    # An add-only list's later shards (`list_shards`), `<list>-1` to `<list>-15`: RBAC can't grant a pattern, so
+    # the deployment names all fifteen of each.
+    **{f"({base}-shard)": ("secrets", rf"{base}-([1-9]|1[0-5])") for base in list_shards.LISTS},
 }
 
 

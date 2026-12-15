@@ -17,8 +17,9 @@ Where things come from (the Deployment):
   `SWITCH_DRAIN_CORE_CA` is required, and is the only CA trusted for Core.
 - `SWITCH_DRAIN_OWN_NODE`: the node this pod runs on (the Deployment passes `spec.nodeName`), required. The worker
   never drains it.
-- The box map: `SWITCH_DRAIN_BOX_MAP`, the `box-map` Secret mounted as a folder, read with `load_boxes` every pass.
-  A map that fails to read keeps the last good one.
+- The box map: `SWITCH_DRAIN_BOX_MAP`, the `box-map` Secret mounted as a folder, and each of its shards mounted
+  beside it (`<folder>-1`, `<folder>-2`, …, optional), read with `load_box_map` every pass. A map that fails to
+  read keeps the last good one.
 - `SWITCH_DRAIN_PAUSE_IMAGE`: the placeholder's pause image, pinned by digest, the same as the placeholder policy's.
 - `SWITCH_PLACEMENT_POOL`, `SWITCH_PLACEMENT_TARGET` and `SWITCH_PLACEMENT_CEILING`: the same values as the placer's,
   so the drain counts room and picks machines as the placer does.
@@ -39,7 +40,7 @@ from pathlib import Path
 from typing import Any
 
 from .box_operator_main import SA_DIR, read_token
-from .box_scaler import load_boxes
+from .box_scaler import load_box_map
 from .drain_actions import NODE_NAME_RE, PAUSE_IMAGE_RE, DrainCoreApi, DrainKubeApi, DrainWorker
 from .placement import Limits
 from .placer import DEFAULT_POOL, POOL_RE
@@ -175,7 +176,7 @@ class FreshDrainCore:
 class BoxMap:
     """The box map, read each pass; a map that fails to read keeps the last good one, as the workers do."""
 
-    def __init__(self, path: Path, load: Callable[[Path], dict[str, str]] = load_boxes):
+    def __init__(self, path: Path, load: Callable[[Path], dict[str, str]] = load_box_map):
         self._path, self._load = path, load
         self._last: dict[str, str] = {}
 

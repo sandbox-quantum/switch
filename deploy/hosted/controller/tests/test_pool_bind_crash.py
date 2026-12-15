@@ -22,6 +22,7 @@ from __future__ import annotations
 import copy
 
 import pytest
+from fake_cluster import one_shard
 from test_box_operator import (
     POOL_ID,
     POOL_NS,
@@ -35,6 +36,7 @@ from test_box_operator import (
 )
 
 from switch_hosted_controller.box_operator import BoxOperator
+from switch_hosted_controller.list_shards import ShardedList
 from switch_hosted_controller.reaper import reap_once
 
 STEPS = ("B1", "owner_writing", "B2", "B3", "B4")
@@ -183,9 +185,9 @@ class _ReaperView:
         self.kube = kube
         self.deleted: list[str] = []
 
-    def read_list(self, name: str) -> dict[str, str]:
+    def read_list(self, name: str) -> ShardedList:
         data, _ = self.kube.read_list(name)
-        return data
+        return one_shard(name, data)
 
     def namespace_exists(self, name: str) -> bool:
         return name not in self.deleted and self.kube.get_namespace(name) is not None

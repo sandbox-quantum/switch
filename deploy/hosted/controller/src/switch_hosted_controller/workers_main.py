@@ -77,6 +77,7 @@ from typing import Any
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
 
+from . import list_shards
 from .box_names import REMOVALS_SECRET, is_legacy, live_boxes
 from .box_operator_main import BOX_MAP_SECRET, HOME_NAMESPACE, SA_DIR, read_token
 from .box_scaler import (
@@ -87,6 +88,7 @@ from .box_scaler import (
     CoreApi,
     KubeApi,
     RoomSignal,
+    ScalerConfigError,
     boxes_from_secret,
     load_boxes,
     reconcile_once,
@@ -101,6 +103,7 @@ from .cluster_watch import (
     cluster_watch_from_env,
 )
 from .evictions import Eviction, EvictionWatch
+from .list_shards import ShardedList
 from .registration_codes import RegistrationCodes
 from .restart_actions import RestartCoreApi, RestartKubeApi, RestartWorker
 from .start_steps import StartStepWatch
@@ -196,21 +199,31 @@ class InClusterKubeApi(KubeApi):
         self._token = read_token(self._token_file)
         return super()._call(method, path, body, timeout)
 
-    def box_map(self) -> dict[str, str]:
-        """`box-map`, read by name: the account's `get` on that one Secret, never a list."""
-        return boxes_from_secret(
-            self._call("GET", f"/api/v1/namespaces/{HOME_NAMESPACE}/secrets/{BOX_MAP_SECRET}")
+    def _list(self, base: str, decode: Callable[[Any], dict[str, str]]) -> ShardedList:
+        """One of the add-only lists, every shard by name (`list_shards`): the account's `get` on those names,
+        never a list. Any error but a later shard's 404 is raised as it is."""
+        return list_shards.read_list(
+            base,
+            lambda shard: self._call("GET", f"/api/v1/namespaces/{HOME_NAMESPACE}/secrets/{shard}"),
+            decode,
         )
 
-    def box_removals(self) -> dict[str, str]:
-        """`box-removals`, read by name: retired namespace to machine id. A list not made yet is empty."""
+    def box_map(self) -> dict[str, str]:
+        """`box-map`, every shard read by name. A machine id in two shards with different namespaces is left out,
+        so it's served by nobody; a namespace listed twice refuses the map, as within one shard."""
+        boxes = dict(self._list(BOX_MAP_SECRET, boxes_from_secret).entries)
+        if len(set(boxes.values())) != len(boxes):
+            raise ScalerConfigError("a namespace is listed more than once")
+        return boxes
+
+    def box_removals(self) -> set[str]:
+        """`box-removals`, every shard read by name: the retired namespaces, one in two shards (whatever their
+        machine ids) included. A list not made yet is empty."""
         try:
-            return removals_from_secret(
-                self._call("GET", f"/api/v1/namespaces/{HOME_NAMESPACE}/secrets/{REMOVALS_SECRET}")
-            )
+            return self._list(REMOVALS_SECRET, removals_from_secret).keys_anywhere()
         except HTTPError as error:
             if error.code == 404:
-                return {}
+                return set()
             raise
 
     def write_egress_held(self, namespaces: set[str]) -> bool:
