@@ -27,6 +27,8 @@ import { MONO_SX } from "../../theme/format";
 import { statusEdge, statusTone } from "../../theme/theme";
 import { formatSkillApiError } from "../resources/skillFiles";
 import {
+  REMOVED_BY_ADMIN,
+  SHARING_OFF_LINE,
   SKILLS_PATH,
   SKILL_GONE_TEXT,
   type SkillPageState,
@@ -34,11 +36,17 @@ import {
   duplicatedText,
   isSkillGone,
   keptRowText,
+  removedOn,
   ownerAndUpdated,
   skillOwnerName,
   skillPath,
 } from "../resources/skillSharing";
-import { KeptChip, SkillAccessChip, detachKeptQuestion } from "../resources/skillSharingParts";
+import {
+  KeptChip,
+  SkillAccessChip,
+  detachKeptQuestion,
+  useSkillSharingState,
+} from "../resources/skillSharingParts";
 
 interface ManagedAgentSkillsInfo {
   controller_id?: string | null;
@@ -103,6 +111,7 @@ export default function AgentSkillsSection({ agentId, agentName, managedAgent }:
   const [detachOpen, setDetachOpen] = useState(false);
   const [duplicatingId, setDuplicatingId] = useState<string | null>(null);
 
+  const { sharingOff, notices, dismiss } = useSkillSharingState();
   const requestSeqRef = useRef(0);
 
   /** Reload both lists. `notice` is what the reload leaves on screen: why it was needed. */
@@ -183,6 +192,8 @@ export default function AgentSkillsSection({ agentId, agentName, managedAgent }:
   // "none attached" would be a guess.
   const loaded = attached !== null;
   const attachedList = attached ?? [];
+  // Skills a workspace admin removed from this agent: shown where they were.
+  const removedHere = notices.filter((notice) => notice.agents.some((agent) => agent.id === agentId));
   const attachedIds = new Set(attachedList.map((s) => s.id));
   const attachedNames = new Set(attachedList.map((s) => s.slug));
   const available = library.filter((s) => !attachedIds.has(s.id));
@@ -200,6 +211,8 @@ export default function AgentSkillsSection({ agentId, agentName, managedAgent }:
         Skills attached here are installed only for Switch sessions. Changes reach the agent from
         its next message.
       </Typography>
+
+      {sharingOff && <Alert severity="info">{SHARING_OFF_LINE}</Alert>}
 
       {error && (
         <Alert
@@ -291,7 +304,7 @@ export default function AgentSkillsSection({ agentId, agentName, managedAgent }:
             </Typography>
           )}
 
-          {attachedList.length === 0 ? (
+          {attachedList.length === 0 && removedHere.length === 0 ? (
             <Typography variant="body2" sx={{ color: "text.secondary" }}>
               No skills attached.
             </Typography>
@@ -300,6 +313,29 @@ export default function AgentSkillsSection({ agentId, agentName, managedAgent }:
               divider={<Box sx={{ borderBottom: 1, borderColor: "divider" }} />}
               sx={{ border: 1, borderColor: "divider", borderRadius: 1, overflow: "hidden" }}
             >
+              {removedHere.map((notice) => (
+                <Stack
+                  key={notice.id}
+                  data-agent-skill="removed"
+                  direction="row"
+                  spacing={2}
+                  sx={{ alignItems: "center", justifyContent: "space-between", px: 2, py: 1.25 }}
+                >
+                  <Typography variant="body2" sx={{ minWidth: 0 }}>
+                    <Box component="span" sx={{ fontWeight: 500 }}>
+                      {notice.skill_title}
+                    </Box>
+                    <Box component="span" sx={{ color: "text.secondary" }}>
+                      {" · "}
+                      {REMOVED_BY_ADMIN}
+                      {removedOn(notice.removed_at) ? ` · ${removedOn(notice.removed_at)}` : ""}
+                    </Box>
+                  </Typography>
+                  <Button size="small" onClick={() => dismiss(notice)}>
+                    Dismiss
+                  </Button>
+                </Stack>
+              ))}
               {attachedList.map((skill) => {
                 const kept = skill.kept ?? null;
                 const own = canEdit(skill);

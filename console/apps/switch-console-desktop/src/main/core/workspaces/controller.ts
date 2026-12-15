@@ -166,13 +166,18 @@ import {
   createSkill,
   deleteSkill,
   detachSkillFromAgent,
+  dismissSkillRemovalNotice,
   duplicateSkill,
   fetchAgentSkills,
   fetchSkill,
   fetchSkillLimits,
+  fetchSkillRemovalNotices,
+  fetchSkillRemovalPreview,
+  fetchSkillSharingSetting,
   fetchSkills,
   importSkill,
   reimportSkill,
+  removeSkillFromWorkspace,
   shareSkill,
   unshareSkill,
   updateSkill,
@@ -233,7 +238,11 @@ import type {
   SkillImportSource,
   SkillLimits,
   SkillReimportOutcome,
-  SkillScope,
+  SkillListScope,
+  SkillRemovalNotice,
+  SkillRemovalPreview,
+  SkillRemovalResult,
+  SkillSharingSetting,
 } from '@shared/core/switch-servers/skills';
 import type {
   BridgeInstallState,
@@ -1385,7 +1394,7 @@ export const workspacesController = createRPCController({
   listSkills: (params: {
     workspaceId: string;
     /** Only for a server that can share skills; without it, the caller's own. */
-    scope?: SkillScope;
+    scope?: SkillListScope;
   }): Promise<LibrarySkillSummary[]> =>
     withWorkspaceSession(params.workspaceId, (server) => fetchSkills(server, params.scope)),
 
@@ -1427,6 +1436,33 @@ export const workspacesController = createRPCController({
   duplicateSkill: (params: { workspaceId: string; skillId: string }): Promise<LibrarySkillDetail> =>
     withReachableWorkspaceSession(params.workspaceId, (server) =>
       duplicateSkill(server, params.skillId)
+    ),
+
+  getSkillSharingSetting: (params: { workspaceId: string }): Promise<SkillSharingSetting> =>
+    withWorkspaceSession(params.workspaceId, (server) => fetchSkillSharingSetting(server)),
+
+  previewSkillRemoval: (params: {
+    workspaceId: string;
+    skillId: string;
+  }): Promise<SkillRemovalPreview> =>
+    withWorkspaceSession(params.workspaceId, (server) =>
+      fetchSkillRemovalPreview(server, params.skillId)
+    ),
+
+  removeSkillFromWorkspace: (params: {
+    workspaceId: string;
+    skillId: string;
+  }): Promise<SkillRemovalResult> =>
+    withReachableWorkspaceSession(params.workspaceId, (server) =>
+      removeSkillFromWorkspace(server, params.skillId)
+    ),
+
+  listSkillRemovalNotices: (params: { workspaceId: string }): Promise<SkillRemovalNotice[]> =>
+    withWorkspaceSession(params.workspaceId, (server) => fetchSkillRemovalNotices(server)),
+
+  dismissSkillRemovalNotice: (params: { workspaceId: string; noticeId: string }): Promise<void> =>
+    withReachableWorkspaceSession(params.workspaceId, (server) =>
+      dismissSkillRemovalNotice(server, params.noticeId)
     ),
 
   getSkillLimits: (params: { workspaceId: string }): Promise<SkillLimits> =>

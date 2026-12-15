@@ -16,7 +16,11 @@ import type {
   SkillReimportConfirmation,
   SkillReimportOutcome,
   SkillReimportResult,
-  SkillScope,
+  SkillListScope,
+  SkillRemovalNotice,
+  SkillRemovalPreview,
+  SkillRemovalResult,
+  SkillSharingSetting,
 } from '@shared/core/switch-servers/skills';
 import type { SwitchServer } from '@shared/core/switch-servers/switch-servers';
 import { gatewayFetch } from './gateway-client';
@@ -43,6 +47,7 @@ type SkillSummaryJson = {
     kept_at?: string | null;
     reason?: string | null;
   } | null;
+  hidden_by_sharing_off?: boolean;
   file_count?: number;
   source_kind?: string | null;
   imported_at?: string | null;
@@ -147,6 +152,7 @@ function mapSummary(r: SkillSummaryJson): LibrarySkillSummary {
     othersAgentsCount: r.others_agents_count ?? null,
     othersPeopleCount: r.others_people_count ?? null,
     kept: mapKept(r.kept),
+    hiddenBySharingOff: r.hidden_by_sharing_off === true,
     fileCount: r.file_count ?? 1,
     sourceKind: r.source_kind ?? null,
     importedAt: r.imported_at ?? null,
@@ -283,7 +289,7 @@ export async function fetchSkillLimits(server: SwitchServer): Promise<SkillLimit
  */
 export async function fetchSkills(
   server: SwitchServer,
-  scope?: SkillScope
+  scope?: SkillListScope
 ): Promise<LibrarySkillSummary[]> {
   const path = scope ? `/skills?scope=${scope}` : '/skills';
   const res = await gatewayFetch(server, path, { authenticated: true });
@@ -370,6 +376,82 @@ export const unshareSkill = (server: SwitchServer, skillId: string) =>
 /** A private skill of the caller's own with the same files as one they can read. */
 export const duplicateSkill = (server: SwitchServer, skillId: string) =>
   postSkillAction(server, skillId, 'duplicate');
+
+/** Whether the workspace lets members share skills. */
+export async function fetchSkillSharingSetting(server: SwitchServer): Promise<SkillSharingSetting> {
+  const res = await gatewayFetch(server, '/skills/sharing-setting', { authenticated: true });
+  const body = (await res.json()) as { members_can_share_skills: boolean };
+  return { membersCanShareSkills: body.members_can_share_skills };
+}
+
+/** How many agents of how many people removing the skill would take it off. Workspace admins only. */
+export async function fetchSkillRemovalPreview(
+  server: SwitchServer,
+  skillId: string
+): Promise<SkillRemovalPreview> {
+  const res = await gatewayFetch(server, `/skills/${encodeURIComponent(skillId)}/removal-preview`, {
+    authenticated: true,
+  });
+  const body = (await res.json()) as { title: string; agents_count: number; people_count: number };
+  return { title: body.title, agentsCount: body.agents_count, peopleCount: body.people_count };
+}
+
+/** Delete a shared skill and every copy kept of it, off every agent. Workspace admins only. */
+export async function removeSkillFromWorkspace(
+  server: SwitchServer,
+  skillId: string
+): Promise<SkillRemovalResult> {
+  const res = await gatewayFetch(
+    server,
+    `/skills/${encodeURIComponent(skillId)}/remove-from-workspace`,
+    { method: 'POST', authenticated: true, long: true }
+  );
+  const body = (await res.json()) as {
+    agents_count: number;
+    people_count: number;
+    source_deleted: boolean;
+  };
+  return {
+    agentsCount: body.agents_count,
+    peopleCount: body.people_count,
+    sourceDeleted: body.source_deleted,
+  };
+}
+
+/** The caller's notices of skills a workspace admin removed, newest first. */
+export async function fetchSkillRemovalNotices(
+  server: SwitchServer
+): Promise<SkillRemovalNotice[]> {
+  const res = await gatewayFetch(server, '/skills/removal-notices', { authenticated: true });
+  const rows = (await res.json()) as {
+    id: string;
+    skill_id: string;
+    skill_title: string;
+    skill_slug: string;
+    was_owner: boolean;
+    agents: { id: string; name: string }[];
+    removed_at: string;
+  }[];
+  return rows.map((r) => ({
+    id: r.id,
+    skillId: r.skill_id,
+    skillTitle: r.skill_title,
+    skillSlug: r.skill_slug,
+    wasOwner: r.was_owner,
+    agents: r.agents,
+    removedAt: r.removed_at,
+  }));
+}
+
+export async function dismissSkillRemovalNotice(
+  server: SwitchServer,
+  noticeId: string
+): Promise<void> {
+  await gatewayFetch(server, `/skills/removal-notices/${encodeURIComponent(noticeId)}`, {
+    method: 'DELETE',
+    authenticated: true,
+  });
+}
 
 async function buildImportFormData(
   source: SkillImportSource,

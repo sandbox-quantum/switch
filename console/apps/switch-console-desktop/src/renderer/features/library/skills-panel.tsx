@@ -37,7 +37,10 @@ import {
   Users,
 } from 'lucide-react';
 import { type ReactNode, useEffect, useRef, useState } from 'react';
+import { administersWorkspaceInScope } from '@renderer/features/switch-servers/workspace-admin';
+import type { ConfirmActionDialogArgs } from '@renderer/lib/components/confirm-action-dialog';
 import { failureText } from '@renderer/lib/errors/describe-failure';
+import { toast } from '@renderer/lib/hooks/use-toast';
 import { rpc } from '@renderer/lib/ipc';
 import { useNavigate } from '@renderer/lib/layout/navigation-provider';
 import { useShowModal } from '@renderer/lib/modal/modal-provider';
@@ -70,6 +73,16 @@ import {
   othersAgents,
   othersText,
   readerDeliveryWarning,
+  HIDDEN_GROUP_HEADING,
+  HIDDEN_GROUP_TEXT,
+  HIDDEN_PAGE_TEXT,
+  REMOVE_MENU_LABEL,
+  REMOVED_BY_ADMIN,
+  removedPageText,
+  removedText,
+  SHARED_WHILE_OFF_TEXT,
+  SHARING_OFF_LINE,
+  SHARING_OFF_REASON,
   skillDate,
   skillOwnerName,
   skillOwnerSearchText,
@@ -78,7 +91,10 @@ import {
   deleteQuestion,
   duplicateToLibrary,
   makePrivateQuestion,
+  RemovalNoticeLines,
+  removeQuestion,
   shareQuestion,
+  useSharingState,
   SharedBadge,
   SkillAgentChips,
   SkillCallout,
@@ -203,6 +219,16 @@ export function SkillsPanel({
     enabled: workspaceId !== null && ownNone,
   });
 
+  const admin = sharing && administersWorkspaceInScope(serverId);
+  const { sharingOff, notices, dismissNotice } = useSharingState(workspaceId, sharing);
+  // What sharing off hides, for an admin to look at and remove.
+  const hiddenList = useQuery({
+    queryKey: skillsScopeKey(workspaceId ?? '', 'hidden'),
+    queryFn: () =>
+      rpc.workspaces.listSkills({ workspaceId: workspaceId as string, scope: 'hidden' }),
+    enabled: workspaceId !== null && admin && sharingOff,
+  });
+
   const invalidateAll = async () => {
     if (!workspaceId) return;
     await invalidateSkills(queryClient, workspaceId);
@@ -226,6 +252,8 @@ export function SkillsPanel({
         skillId={skillId}
         supportsImport={supportsImport}
         sharing={sharing}
+        admin={admin}
+        sharingOff={sharingOff}
         serverId={serverId}
         fromAgent={fromAgent}
         onBack={() => navigate('library', { serverId, kind: 'skills' })}
@@ -297,6 +325,9 @@ export function SkillsPanel({
     else void run();
   };
 
+  const askRemove = (skill: LibrarySkillSummary) =>
+    void askRemoveFromWorkspace(workspaceId, skill, confirm, setActionError, invalidateAll);
+
   const askDeleteSkill = (skill: LibrarySkillSummary) => {
     if (sharing) {
       confirm({
@@ -366,6 +397,8 @@ export function SkillsPanel({
           {failure}
         </div>
       )}
+      <RemovalNoticeLines notices={notices} now={now} onDismiss={dismissNotice} />
+      {sharingOff && <SkillCallout icon={Lock}>{SHARING_OFF_LINE}</SkillCallout>}
 
       {list.isError ? (
         <div className="flex flex-col items-start gap-2 rounded-[11px] border border-border px-4 py-4">
@@ -420,9 +453,34 @@ export function SkillsPanel({
               onShare={() => askShare(skill)}
               onMakePrivate={() => askMakePrivate(skill)}
               onDelete={() => askDeleteSkill(skill)}
+              shareBlocked={sharingOff}
+              onRemove={admin && isShared(skill) ? () => askRemove(skill) : undefined}
             />
           ))}
         </div>
+      )}
+      {admin && sharingOff && (hiddenList.data?.length ?? 0) > 0 && (
+        <section aria-label={HIDDEN_GROUP_HEADING} className="flex flex-col gap-2">
+          <h3 className="text-sm font-medium text-foreground">{HIDDEN_GROUP_HEADING}</h3>
+          <p className="text-xs text-foreground-muted">{HIDDEN_GROUP_TEXT}</p>
+          <div className="grid grid-cols-[repeat(auto-fill,minmax(280px,1fr))] gap-[14px]">
+            {(hiddenList.data ?? []).map((skill) => (
+              <SkillCard
+                key={skill.id}
+                skill={skill}
+                sharing={sharing}
+                showYours={false}
+                now={now}
+                onOpen={() => navigate('library', { serverId, kind: 'skills', skillId: skill.id })}
+                onShare={() => undefined}
+                onMakePrivate={() => undefined}
+                onDelete={() => undefined}
+                shareBlocked
+                onRemove={() => askRemove(skill)}
+              />
+            ))}
+          </div>
+        </section>
       )}
       {importOpen && (
         <SkillImportDialog
@@ -457,6 +515,8 @@ function SkillCard({
   onShare,
   onMakePrivate,
   onDelete,
+  shareBlocked = false,
+  onRemove,
 }: {
   skill: LibrarySkillSummary;
   sharing: boolean;
@@ -466,6 +526,10 @@ function SkillCard({
   onShare: () => void;
   onMakePrivate: () => void;
   onDelete: () => void;
+  /** The workspace has sharing off: Share is offered greyed out, with why. */
+  shareBlocked?: boolean;
+  /** For a workspace admin on a shared skill: "Remove from workspace…". */
+  onRemove?: () => void;
 }) {
   const mine = skill.canEdit;
   const shared = isShared(skill);
@@ -528,7 +592,7 @@ function SkillCard({
           </span>
         </div>
       </div>
-      {mine && (
+      {(mine || onRemove) && (
         <div className="absolute top-2.5 right-2.5">
           <DropdownMenu>
             <DropdownMenuTrigger
@@ -545,27 +609,80 @@ function SkillCard({
             />
             <DropdownMenuContent align="end" className="w-max whitespace-nowrap">
               {sharing &&
+                mine &&
                 (shared ? (
                   <DropdownMenuItem onClick={onMakePrivate}>
                     <Lock className="size-4" />
                     Make private…
                   </DropdownMenuItem>
                 ) : (
-                  <DropdownMenuItem onClick={onShare}>
+                  <DropdownMenuItem
+                    onClick={onShare}
+                    disabled={shareBlocked}
+                    title={shareBlocked ? SHARING_OFF_REASON : undefined}
+                  >
                     <Users className="size-4" />
-                    Share…
+                    {shareBlocked ? `Share… (${SHARING_OFF_REASON})` : 'Share…'}
                   </DropdownMenuItem>
                 ))}
-              <DropdownMenuItem variant="destructive" onClick={onDelete}>
-                <Trash2 className="size-4" />
-                Delete…
-              </DropdownMenuItem>
+              {onRemove && (
+                <DropdownMenuItem variant="destructive" onClick={onRemove}>
+                  <Trash2 className="size-4" />
+                  {REMOVE_MENU_LABEL}
+                </DropdownMenuItem>
+              )}
+              {mine && (
+                <DropdownMenuItem variant="destructive" onClick={onDelete}>
+                  <Trash2 className="size-4" />
+                  Delete…
+                </DropdownMenuItem>
+              )}
             </DropdownMenuContent>
           </DropdownMenu>
         </div>
       )}
     </div>
   );
+}
+
+/**
+ * Ask a workspace admin before removing a shared skill from the workspace,
+ * with the counts the server gives, then remove it and say what happened.
+ * A failure, a 403 included, is said where `fail` puts it.
+ */
+async function askRemoveFromWorkspace(
+  workspaceId: string,
+  skill: Pick<LibrarySkillSummary, 'id' | 'title'>,
+  confirm: (args: ConfirmActionDialogArgs & { onSuccess?: () => void }) => void,
+  fail: (message: string | null) => void,
+  changed: () => Promise<void>,
+  done?: () => void
+): Promise<void> {
+  fail(null);
+  let preview;
+  try {
+    preview = await rpc.workspaces.previewSkillRemoval({ workspaceId, skillId: skill.id });
+  } catch (err) {
+    fail(failureText(err, 'Could not remove the skill.'));
+    return;
+  }
+  confirm({
+    ...removeQuestion(preview),
+    run: async () => {
+      try {
+        const result = await rpc.workspaces.removeSkillFromWorkspace({
+          workspaceId,
+          skillId: skill.id,
+        });
+        toast({ title: removedText(preview.title, result) });
+        done?.();
+      } catch (err) {
+        fail(failureText(err, 'Could not remove the skill.'));
+      } finally {
+        await changed();
+      }
+    },
+  });
 }
 
 type SkillVisibility = LibrarySkillSummary['readVisibility'];
@@ -579,6 +696,8 @@ function SkillDetailView({
   skillId,
   supportsImport = true,
   sharing = false,
+  admin = false,
+  sharingOff = false,
   fromAgent,
   onBack,
   onChanged,
@@ -588,11 +707,16 @@ function SkillDetailView({
   skillId: string;
   supportsImport?: boolean;
   sharing?: boolean;
+  /** The caller administers the workspace: Remove from workspace on a shared skill. */
+  admin?: boolean;
+  /** The workspace has sharing off. */
+  sharingOff?: boolean;
   fromAgent?: SkillPageOrigin;
   onBack: () => void;
   onChanged: () => Promise<void>;
 }) {
   const queryClient = useQueryClient();
+  const { notices } = useSharingState(workspaceId, sharing);
   const detail = useQuery({
     queryKey: skillDetailKey(workspaceId, skillId),
     queryFn: () => rpc.workspaces.getSkill({ workspaceId, skillId }),
@@ -646,6 +770,8 @@ function SkillDetailView({
   });
 
   if (sharing && (gone || (detail.isError && isSkillNotFound(detail.error)))) {
+    // Removed by an admin says so; anything else may simply be private now.
+    const removed = notices.find((notice) => notice.skillId === skillId);
     return (
       <div className="flex flex-col gap-3">
         <Button variant="ghost" size="sm" className="w-fit" onClick={onBack}>
@@ -653,7 +779,14 @@ function SkillDetailView({
           Back to skills
         </Button>
         <div className="rounded-[11px] border border-dashed border-border px-4 py-5 text-sm text-foreground-muted">
-          This skill isn&apos;t available. Its owner may have stopped sharing it.
+          {removed ? (
+            <>
+              <p className="font-medium text-foreground">{REMOVED_BY_ADMIN}</p>
+              <p className="mt-1">{removedPageText(removed.removedAt, new Date())}</p>
+            </>
+          ) : (
+            "This skill isn't available. Its owner may have stopped sharing it."
+          )}
         </div>
       </div>
     );
@@ -685,6 +818,7 @@ function SkillDetailView({
         limits={limits}
         supportsFiles={supportsImport}
         fromAgent={fromAgent}
+        admin={admin}
         onBack={onBack}
         onGone={() => setGone(true)}
         onChanged={onChanged}
@@ -693,6 +827,11 @@ function SkillDetailView({
   }
 
   const shared = sharing && isShared(skill);
+  const askRemove = () =>
+    void askRemoveFromWorkspace(workspaceId, skill, confirm, setActionError, onChanged, () => {
+      appState.navigation.setLeaveGuard(null);
+      onBack();
+    });
   const now = new Date();
 
   // Sharing is applied on its own, apart from Save: it doesn't touch the
@@ -772,12 +911,18 @@ function SkillDetailView({
           sharing ? (
             <>
               {actionError && <div className={ERROR_BOX}>{actionError}</div>}
-              {shared && (
+              {shared && sharingOff && (
+                <SkillCallout icon={Lock}>{SHARED_WHILE_OFF_TEXT}</SkillCallout>
+              )}
+              {shared && !sharingOff && (
                 <SkillCallout icon={Users}>
                   Everyone in the workspace can see this skill and attach it to their agents. Only
                   you can change it. <strong>Changes you save reach their agents too</strong>
                   {skill.hasScripts ? ', scripts included.' : '.'}
                 </SkillCallout>
+              )}
+              {!shared && sharingOff && (
+                <p className="text-xs text-foreground-muted">{SHARING_OFF_REASON}</p>
               )}
             </>
           ) : undefined
@@ -807,12 +952,20 @@ function SkillDetailView({
                     value: 'public',
                     label: 'Shared',
                     icon: Users,
-                    disabled: switching !== null,
+                    // Off, a private skill can't be shared; one already shared
+                    // can still be made private.
+                    disabled: switching !== null || (sharingOff && !shared),
                     busy: switching === 'public',
                   },
                 ]}
               />
               {reimport}
+              {admin && shared && (
+                <Button type="button" variant="outline" size="sm" onClick={askRemove}>
+                  <Trash2 className="size-3.5" />
+                  {REMOVE_MENU_LABEL}
+                </Button>
+              )}
             </div>
           ) : (
             reimport
@@ -991,6 +1144,7 @@ function ReadOnlySkillPage({
   limits,
   supportsFiles,
   fromAgent,
+  admin = false,
   onBack,
   onGone,
   onChanged,
@@ -1001,6 +1155,8 @@ function ReadOnlySkillPage({
   limits: SkillLimits;
   supportsFiles: boolean;
   fromAgent?: SkillPageOrigin;
+  /** The caller administers the workspace: Remove from workspace on a shared skill. */
+  admin?: boolean;
   onBack: () => void;
   /** The skill turned out to be no longer shared. */
   onGone: () => void;
@@ -1013,8 +1169,13 @@ function ReadOnlySkillPage({
   const [error, setError] = useState<string | null>(null);
   const now = new Date();
   const kept = skill.kept;
+  // Seen only because the caller is an admin and sharing is off: Remove is all.
+  const hidden = skill.hiddenBySharingOff;
   // A kept copy belongs to whoever holds it; the skill it came from was someone else's.
   const owner = skillOwnerName(kept ?? skill);
+  const confirm = useShowModal('confirmActionModal');
+  const askRemove = () =>
+    void askRemoveFromWorkspace(workspaceId, skill, confirm, setError, onChanged, onBack);
 
   const duplicate = async () => {
     setError(null);
@@ -1077,8 +1238,14 @@ function ReadOnlySkillPage({
         }
         headerRight={
           <div className="flex shrink-0 flex-wrap items-center justify-end gap-2">
-            {duplicateButton}
-            {!kept && (
+            {admin && !kept && (
+              <Button type="button" variant="outline" size="sm" onClick={askRemove}>
+                <Trash2 className="size-3.5" />
+                {REMOVE_MENU_LABEL}
+              </Button>
+            )}
+            {!hidden && duplicateButton}
+            {!kept && !hidden && (
               <Button
                 type="button"
                 size="sm"
@@ -1103,7 +1270,9 @@ function ReadOnlySkillPage({
         notice={
           <>
             {error && <div className={ERROR_BOX}>{error}</div>}
-            {kept ? (
+            {hidden ? (
+              <SkillCallout icon={Lock}>{HIDDEN_PAGE_TEXT}</SkillCallout>
+            ) : kept ? (
               <SkillCallout icon={Snowflake} tone="amber">
                 <strong>No longer updated.</strong> {keptPageText(kept, now)}
               </SkillCallout>

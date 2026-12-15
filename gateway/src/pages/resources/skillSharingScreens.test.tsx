@@ -2,10 +2,15 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { MemoryRouter, RouterProvider, createMemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { SkillDetail, SkillSummary } from "../../data/api";
-import { answerFetch as answer } from "../../test/answerFetch";
+import { type Answer, answerFetch as answer } from "../../test/answerFetch";
 import AgentSkillsSection from "../agents/AgentSkillsSection";
 import AttachSkillDialog from "./AttachSkillDialog";
 import SkillDetailPage from "./SkillDetailPage";
+
+const auth = vi.hoisted(() => ({ admin: false }));
+vi.mock("../../data/AuthContext", () => ({
+  useAuth: () => ({ capabilities: { administersWorkspace: auth.admin, features: { skills: true } } }),
+}));
 
 const CONTENT = "---\nname: release-notes\ndescription: Write the release notes.\n---\n\nSteps.\n";
 
@@ -66,6 +71,7 @@ const save = () => screen.getByRole<HTMLButtonElement>("button", { name: "Save c
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+  auth.admin = false;
 });
 
 describe("a skill's page, for its owner", () => {
@@ -291,5 +297,90 @@ describe("an agent's Skills section", () => {
     await screen.findByText("This skill isn't available. Its owner may have stopped sharing it.");
     expect(screen.queryByText("Skill not found")).toBeNull();
     await screen.findByText(/^No skills to attach yet\./);
+  });
+});
+
+describe("with the workspace's skill sharing off", () => {
+  const off: Record<string, Answer> = {
+    "GET /skills/sharing-setting": [200, { members_can_share_skills: false }],
+  };
+
+  it("greys out sharing a private skill, and says why", async () => {
+    answer({ ...off, "GET /skills/s1": [200, skill()] });
+    openSkill();
+    await screen.findByText("Your workspace admin has turned off skill sharing.");
+    expect(accessSelect().getAttribute("aria-disabled")).toBe("true");
+  });
+
+  it("tells the owner of a shared skill that nobody else has it right now", async () => {
+    answer({ ...off, "GET /skills/s1": [200, skill({ read_visibility: "public" })] });
+    openSkill();
+    await screen.findByText(
+      "Skill sharing is off for this workspace, so nobody else can see or use this skill right now.",
+    );
+    // Making it private is still theirs to do.
+    expect(accessSelect().getAttribute("aria-disabled")).toBeNull();
+  });
+
+  it("shows an admin a hidden skill to remove, and nothing to attach or copy", async () => {
+    auth.admin = true;
+    answer({ ...off, "GET /skills/s1": [200, theirs({ hidden_by_sharing_off: true })] });
+    openSkill();
+    await screen.findByText("Hidden while skill sharing is off. Only workspace admins can see this page.");
+    expect(screen.getByRole("button", { name: "Remove from workspace…" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Attach to agent/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Duplicate to my Library/ })).toBeNull();
+  });
+});
+
+describe("Remove from workspace", () => {
+  it("is offered to an admin on a shared skill, asks with the counts, and removes it", async () => {
+    auth.admin = true;
+    const calls = answer({
+      "GET /skills/s1": [200, theirs()],
+      "GET /skills/s1/removal-preview": [200, { title: "Release notes", agents_count: 1, people_count: 1 }],
+      "POST /skills/s1/remove-from-workspace": [200, { agents_count: 1, people_count: 1, source_deleted: true }],
+    });
+    const router = openSkill();
+    fireEvent.click(await screen.findByRole("button", { name: "Remove from workspace…" }));
+    const dialog = await screen.findByRole("dialog", { name: 'Remove "Release notes" from the workspace?' });
+    expect(dialog.textContent).toContain(
+      "It will be deleted for its owner and taken off 1 agent belonging to 1 person, including any frozen copies. This can't be undone.",
+    );
+    fireEvent.click(within(dialog).getByRole("button", { name: "Remove" }));
+    await waitFor(() => expect(router.state.location.pathname).toBe("/resources"));
+    expect(calls.some((call) => call.method === "POST" && call.path === "/skills/s1/remove-from-workspace")).toBe(
+      true,
+    );
+  });
+
+  it("is not offered to a member", async () => {
+    answer({ "GET /skills/s1": [200, theirs()] });
+    openSkill();
+    await screen.findByRole("button", { name: /Attach to agent/ });
+    expect(screen.queryByRole("button", { name: "Remove from workspace…" })).toBeNull();
+  });
+
+  it("leaves a page that says an admin removed the skill", async () => {
+    answer({
+      "GET /skills/s1": [404, { detail: "Skill not found" }],
+      "GET /skills/removal-notices": [
+        200,
+        [
+          {
+            id: "n1",
+            skill_id: "s1",
+            skill_title: "Release notes",
+            skill_slug: "release-notes",
+            was_owner: false,
+            agents: [],
+            removed_at: "2026-12-14T10:00:00+00:00",
+          },
+        ],
+      ],
+    });
+    openSkill();
+    await screen.findByText("Removed by a workspace admin");
+    expect(screen.getByText(/^This skill was removed from the workspace on /)).toBeTruthy();
   });
 });

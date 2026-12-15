@@ -6,6 +6,8 @@ import {
   isSkillGone,
   keptPageText,
   keptRowText,
+  removalNoticeText,
+  removeQuestionText,
   ownerAndUpdated,
   othersText,
   readerDeliveryWarning,
@@ -118,5 +120,28 @@ describe("skill sharing words", () => {
     expect(stoppedSharingText(["Scout", "Triage", "Ops"])).toMatch(
       /^Attached to Scout, Triage and Ops before .* They keep a copy/,
     );
+  });
+
+  it("words removing a skill from the workspace, with one agent and with many", () => {
+    expect(removeQuestionText("Triage", 1, 1).body).toBe(
+      "It will be deleted for its owner and taken off 1 agent belonging to 1 person, including any frozen copies. This can't be undone.",
+    );
+    expect(removeQuestionText("Triage", 5, 3)).toEqual({
+      title: 'Remove "Triage" from the workspace?',
+      body: "It will be deleted for its owner and taken off 5 agents belonging to 3 people, including any frozen copies. This can't be undone.",
+    });
+    expect(removeQuestionText("Triage", 0, 0).body).toBe(
+      "It will be deleted for its owner. No agents have it. This can't be undone.",
+    );
+  });
+
+  it("tells the owner a skill was removed, and anyone else which agents it came off", () => {
+    const notice = { skill_title: "Triage", removed_at: "2026-12-14T10:00:00+00:00" };
+    expect(removalNoticeText({ ...notice, was_owner: true, agents: [] })).toMatch(
+      /^"Triage" was removed by a workspace admin on .+\.$/,
+    );
+    expect(
+      removalNoticeText({ ...notice, was_owner: false, agents: [{ name: "Scout" }, { name: "Ops" }] }),
+    ).toMatch(/\. It was on Scout and Ops\.$/);
   });
 });

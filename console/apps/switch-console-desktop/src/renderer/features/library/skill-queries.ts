@@ -1,5 +1,5 @@
 import type { QueryClient } from '@tanstack/react-query';
-import type { SkillScope } from '@shared/core/switch-servers/skills';
+import type { SkillListScope } from '@shared/core/switch-servers/skills';
 import { RpcError } from '@shared/lib/ipc/rpc-error';
 
 /**
@@ -9,7 +9,7 @@ import { RpcError } from '@shared/lib/ipc/rpc-error';
 export const skillsListKey = (workspaceId: string) => ['library-skills', workspaceId] as const;
 
 /** One scope's list. Each scope has its own, so switching never shows the other's cards. */
-export const skillsScopeKey = (workspaceId: string, scope: SkillScope) =>
+export const skillsScopeKey = (workspaceId: string, scope: SkillListScope) =>
   [...skillsListKey(workspaceId), scope] as const;
 
 export const skillDetailKey = (workspaceId: string, skillId: string) =>
@@ -18,12 +18,22 @@ export const skillDetailKey = (workspaceId: string, skillId: string) =>
 export const agentSkillsKey = (workspaceId: string, agentId: string) =>
   ['agent-skills', workspaceId, agentId] as const;
 
-/** Everything that shows skills reads again: the lists, each skill's page and each agent's section. */
+/** Whether the workspace lets members share skills. */
+export const skillSharingKey = (workspaceId: string) => ['skill-sharing', workspaceId] as const;
+
+/** The caller's notices of skills a workspace admin removed. */
+export const removalNoticesKey = (workspaceId: string) =>
+  ['skill-removal-notices', workspaceId] as const;
+
+/** Everything that shows skills reads again: the lists, each skill's page, each agent's
+ * section, the sharing switch and the removal notices. */
 export async function invalidateSkills(queryClient: QueryClient, workspaceId: string) {
   await Promise.all([
     queryClient.invalidateQueries({ queryKey: skillsListKey(workspaceId) }),
     queryClient.invalidateQueries({ queryKey: ['library-skill', workspaceId] }),
     queryClient.invalidateQueries({ queryKey: ['agent-skills', workspaceId] }),
+    queryClient.invalidateQueries({ queryKey: skillSharingKey(workspaceId) }),
+    queryClient.invalidateQueries({ queryKey: removalNoticesKey(workspaceId) }),
   ]);
 }
 

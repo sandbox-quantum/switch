@@ -3725,6 +3725,9 @@ export interface SkillSummary {
   others_agents_count?: number | null;
   others_people_count?: number | null;
   kept?: SkillKept | null;
+  /** Shown only because the viewer is a workspace admin and sharing is off:
+   * view-only, to remove it. */
+  hidden_by_sharing_off?: boolean;
   file_count: number;
   source_kind?: string | null;
   imported_at?: string | null;
@@ -3835,8 +3838,76 @@ export async function loadSkillLimits(): Promise<SkillLimitsResponse> {
 
 /** The viewer's skills, and with `all` the ones other people in the workspace
  * share. Kept copies are never listed: they show on the agent that has one. */
-export async function loadSkills(scope: "mine" | "all" = "mine"): Promise<SkillSummary[]> {
+export async function loadSkills(scope: "mine" | "all" | "hidden" = "mine"): Promise<SkillSummary[]> {
   return jsonRequest<SkillSummary[]>(`/skills?scope=${scope}`, "GET");
+}
+
+export interface SkillSharingSetting {
+  members_can_share_skills: boolean;
+  /** For an admin asking with `impact`: the agents turning sharing off would
+   * affect. Null otherwise. */
+  agents_affected?: number | null;
+}
+
+/** Whether the workspace lets members share skills; with `impact`, an admin
+ * also learns how many agents turning it off would affect. */
+export async function loadSkillSharingSetting(impact = false): Promise<SkillSharingSetting> {
+  return jsonRequest<SkillSharingSetting>(
+    `/skills/sharing-setting${impact ? "?impact=true" : ""}`,
+    "GET",
+  );
+}
+
+export async function setSkillSharingSetting(on: boolean): Promise<SkillSharingSetting> {
+  return jsonRequest<SkillSharingSetting>("/skills/sharing-setting", "PUT", {
+    members_can_share_skills: on,
+  });
+}
+
+export interface SkillRemovalPreview {
+  title: string;
+  agents_count: number;
+  people_count: number;
+}
+
+export interface SkillRemovalResult {
+  agents_count: number;
+  people_count: number;
+  /** False when its owner made it private a moment before. */
+  source_deleted: boolean;
+}
+
+export interface SkillRemovalNotice {
+  id: string;
+  skill_id: string;
+  skill_title: string;
+  skill_slug: string;
+  was_owner: boolean;
+  agents: { id: string; name: string }[];
+  removed_at: string;
+}
+
+export async function previewSkillRemoval(id: string): Promise<SkillRemovalPreview> {
+  return jsonRequest<SkillRemovalPreview>(`/skills/${encodeURIComponent(id)}/removal-preview`, "GET");
+}
+
+export async function removeSkillFromWorkspace(id: string): Promise<SkillRemovalResult> {
+  return jsonRequest<SkillRemovalResult>(
+    `/skills/${encodeURIComponent(id)}/remove-from-workspace`,
+    "POST",
+  );
+}
+
+export async function loadSkillRemovalNotices(): Promise<SkillRemovalNotice[]> {
+  return jsonRequest<SkillRemovalNotice[]>("/skills/removal-notices", "GET");
+}
+
+export async function dismissSkillRemovalNotice(id: string): Promise<void> {
+  const res = await gatewayFetch(`${BASE}/skills/removal-notices/${encodeURIComponent(id)}`, {
+    method: "DELETE",
+    credentials: "include",
+  });
+  if (!res.ok) throw await failure(res);
 }
 
 export async function shareSkill(id: string): Promise<SkillDetail> {

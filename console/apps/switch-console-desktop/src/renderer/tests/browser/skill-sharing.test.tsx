@@ -34,13 +34,21 @@ const rpcMock = vi.hoisted(() => ({
   duplicateSkill: vi.fn(),
   attachAgentSkill: vi.fn(),
   detachAgentSkill: vi.fn(),
+  getSkillSharingSetting: vi.fn(),
+  listSkillRemovalNotices: vi.fn(),
+  previewSkillRemoval: vi.fn(),
+  removeSkillFromWorkspace: vi.fn(),
 }));
+const workspaceAdmin = vi.hoisted(() => ({ value: false }));
 const showModal = vi.hoisted(() => vi.fn());
 const navigate = vi.hoisted(() => vi.fn());
 
 vi.mock('@renderer/lib/ipc', () => ({
   events: { on: () => () => {} },
   rpc: { workspaces: rpcMock },
+}));
+vi.mock('@renderer/features/switch-servers/workspace-admin', () => ({
+  administersWorkspaceInScope: () => workspaceAdmin.value,
 }));
 vi.mock('@renderer/lib/layout/navigation-provider', () => ({
   useNavigate: () => ({ navigate }),
@@ -75,6 +83,7 @@ function skill(over: Partial<LibrarySkillDetail> = {}): LibrarySkillDetail {
     othersAgentsCount: 0,
     othersPeopleCount: 0,
     kept: null,
+    hiddenBySharingOff: false,
     fileCount: 1,
     sourceKind: null,
     importedAt: null,
@@ -122,6 +131,9 @@ beforeEach(() => {
   vi.clearAllMocks();
   rpcMock.getSkillLimits.mockResolvedValue(DEFAULT_SKILL_LIMITS);
   rpcMock.listSkills.mockResolvedValue([]);
+  rpcMock.getSkillSharingSetting.mockResolvedValue({ membersCanShareSkills: true });
+  rpcMock.listSkillRemovalNotices.mockResolvedValue([]);
+  workspaceAdmin.value = false;
   container = document.createElement('div');
   document.body.appendChild(container);
   root = createRoot(container);
@@ -384,5 +396,64 @@ describe("an agent's Skills section, where skills can be shared", () => {
       agentId: 'a1',
       skillId: 'sk-kept',
     });
+  });
+});
+
+describe('with skill sharing switched off', () => {
+  beforeEach(() => {
+    rpcMock.getSkillSharingSetting.mockResolvedValue({ membersCanShareSkills: false });
+  });
+
+  it('greys out Shared on a private skill, and says why', async () => {
+    rpcMock.getSkill.mockResolvedValue(skill({ readVisibility: 'private' }));
+    await mount(page('sk-1'));
+    expect(button('Shared')?.disabled).toBe(true);
+    expect(container.textContent).toContain('Your workspace admin has turned off skill sharing.');
+  });
+
+  it('shows an admin what it hides, view-only, with Remove as the one thing to do', async () => {
+    workspaceAdmin.value = true;
+    rpcMock.listSkills.mockImplementation(async ({ scope }: { scope?: string }) =>
+      scope === 'hidden' ? [theirs({ id: 'sk-h', title: 'Triage', hiddenBySharingOff: true })] : []
+    );
+    await mount(
+      <SkillsPanel serverId="srv" workspaceId="ws" skillId={null} createNonce={0} sharing />
+    );
+    expect(container.textContent).toContain('Hidden while sharing is off');
+    expect(container.textContent).toContain('Triage');
+
+    rpcMock.getSkill.mockResolvedValue(theirs({ hiddenBySharingOff: true }));
+    await mount(page('sk-2'));
+    expect(container.textContent).toContain(
+      'Hidden while skill sharing is off. Only workspace admins can see this page.'
+    );
+    expect(button('Remove from workspace…')).toBeDefined();
+    expect(button(/Attach to agent/)).toBeUndefined();
+    expect(button(/Duplicate to my Library/)).toBeUndefined();
+  });
+});
+
+describe('Remove from workspace', () => {
+  it('is offered to an admin on a shared skill, and asks with the counts', async () => {
+    workspaceAdmin.value = true;
+    rpcMock.getSkill.mockResolvedValue(theirs());
+    rpcMock.previewSkillRemoval.mockResolvedValue({
+      title: 'Release notes',
+      agentsCount: 2,
+      peopleCount: 1,
+    });
+    await mount(page('sk-2'));
+    await act(async () => button('Remove from workspace…')?.click());
+    expect(asked().title).toBe('Remove "Release notes" from the workspace?');
+    expect(asked().description).toBe(
+      "It will be deleted for its owner and taken off 2 agents belonging to 1 person, including any frozen copies. This can't be undone."
+    );
+  });
+
+  it('is not offered to a member', async () => {
+    rpcMock.getSkill.mockResolvedValue(theirs());
+    await mount(page('sk-2'));
+    expect(button(/Attach to agent/)).toBeDefined();
+    expect(button('Remove from workspace…')).toBeUndefined();
   });
 });

@@ -1,10 +1,11 @@
 import { Badge } from '@switch-console/chat-ui/primitives/badge';
+import { Button } from '@switch-console/chat-ui/primitives/button';
 import {
   Tooltip,
   TooltipContent,
   TooltipTrigger,
 } from '@switch-console/chat-ui/primitives/tooltip';
-import type { QueryClient } from '@tanstack/react-query';
+import { type QueryClient, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Bot, type LucideIcon, Snowflake, Users } from 'lucide-react';
 import type { ReactNode } from 'react';
 import type { ConfirmActionDialogArgs } from '@renderer/lib/components/confirm-action-dialog';
@@ -14,12 +15,16 @@ import type {
   LibrarySkillAttachedAgent,
   LibrarySkillDetail,
   LibrarySkillSummary,
+  SkillRemovalNotice,
+  SkillRemovalPreview,
 } from '@shared/core/switch-servers/skills';
-import { invalidateSkills } from './skill-queries';
+import { invalidateSkills, removalNoticesKey, skillSharingKey } from './skill-queries';
 import {
   agentsText,
   othersAgents,
   othersText,
+  removalNoticeText,
+  removeQuestionText,
   skillOwnerName,
   skillTimestamp,
   skillWhen,
@@ -260,4 +265,79 @@ export async function duplicateToLibrary(
     description: `"${copy.title}" is now yours and private.${updates}`,
   });
   return copy;
+}
+
+/** Asked before a workspace admin removes a shared skill from the workspace. */
+export function removeQuestion(preview: SkillRemovalPreview): Question {
+  const { title, body } = removeQuestionText(
+    preview.title,
+    preview.agentsCount,
+    preview.peopleCount
+  );
+  return {
+    title,
+    description: body,
+    cancelLabel: 'Cancel',
+    confirmLabel: 'Remove',
+    pendingLabel: 'Removing…',
+    variant: 'destructive',
+  };
+}
+
+/** The caller's notices of skills a workspace admin removed, each with Dismiss. */
+export function RemovalNoticeLines({
+  notices,
+  now,
+  onDismiss,
+}: {
+  notices: readonly SkillRemovalNotice[];
+  now: Date;
+  onDismiss: (notice: SkillRemovalNotice) => void;
+}) {
+  if (notices.length === 0) return null;
+  return (
+    <ul aria-label="Removed skills" className="flex flex-col gap-2">
+      {notices.map((notice) => (
+        <li
+          key={notice.id}
+          className="bg-card flex items-start justify-between gap-3 rounded-md border border-border px-3 py-2 text-sm text-foreground-muted"
+        >
+          <span className="min-w-0">{removalNoticeText(notice, now)}</span>
+          <Button type="button" variant="ghost" size="sm" onClick={() => onDismiss(notice)}>
+            Dismiss
+          </Button>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+/**
+ * Whether the workspace has sharing off, and the caller's notices of skills a
+ * workspace admin removed, for a server that can share skills.
+ */
+export function useSharingState(workspaceId: string | null, sharing: boolean) {
+  const queryClient = useQueryClient();
+  const setting = useQuery({
+    queryKey: skillSharingKey(workspaceId ?? ''),
+    queryFn: () => rpc.workspaces.getSkillSharingSetting({ workspaceId: workspaceId as string }),
+    enabled: sharing && workspaceId !== null,
+  });
+  const notices = useQuery({
+    queryKey: removalNoticesKey(workspaceId ?? ''),
+    queryFn: () => rpc.workspaces.listSkillRemovalNotices({ workspaceId: workspaceId as string }),
+    enabled: sharing && workspaceId !== null,
+  });
+  const dismissNotice = (notice: SkillRemovalNotice) => {
+    if (!workspaceId) return;
+    void rpc.workspaces
+      .dismissSkillRemovalNotice({ workspaceId, noticeId: notice.id })
+      .catch(() => undefined)
+      .then(() => queryClient.invalidateQueries({ queryKey: removalNoticesKey(workspaceId) }));
+  };
+  return {
+    sharingOff: sharing && setting.data?.membersCanShareSkills === false,
+    notices: notices.data ?? [],
+    dismissNotice,
+  };
 }

@@ -1,4 +1,4 @@
-import { ArrowLeft, Copy, Plus, Snowflake } from "lucide-react";
+import { ArrowLeft, Copy, Lock, Plus, Snowflake } from "lucide-react";
 import { Alert, Box, Button, Chip, Divider, Stack, TextField, Typography } from "@mui/material";
 import { useMemo, useState } from "react";
 import { useNavigate } from "react-router";
@@ -10,6 +10,7 @@ import { ReadOnlyBanner } from "./detailParts";
 import SkillFilesEditor, { webRowsFromFilesMap } from "./SkillFilesEditor";
 import { formatSkillApiError } from "./skillFiles";
 import {
+  HIDDEN_PAGE_TEXT,
   SKILLS_PATH,
   type SkillPageState,
   duplicatedText,
@@ -21,13 +22,22 @@ import {
   skillOwnerName,
   skillPath,
 } from "./skillSharing";
-import { SkillAccessChip, SkillAgentChips, SkillCallout, SkillWhen, useNarrow } from "./skillSharingParts";
+import {
+  RemoveFromWorkspaceButton,
+  SkillAccessChip,
+  SkillAgentChips,
+  SkillCallout,
+  SkillWhen,
+  useNarrow,
+} from "./skillSharingParts";
 import { useSkillLimits } from "./useSkillLimits";
 
 interface Props {
   skill: SkillDetail;
   /** The agent a kept copy was opened from, to lead back to. */
   fromAgent?: SkillPageState["fromAgent"];
+  /** The viewer administers the workspace: Remove from workspace on a shared skill. */
+  admin?: boolean;
   /** The skill turned out to be deleted or no longer shared. */
   onGone: () => void;
   /** The viewer's agents that have it changed. */
@@ -43,7 +53,7 @@ const noChange = () => {};
  * can attach the first to their agents, and duplicate either into their own
  * Library.
  */
-export default function SkillReadOnlyView({ skill, fromAgent, onGone, onChanged }: Props) {
+export default function SkillReadOnlyView({ skill, fromAgent, admin = false, onGone, onChanged }: Props) {
   const navigate = useNavigate();
   const limits = useSkillLimits();
   const narrow = useNarrow();
@@ -51,6 +61,19 @@ export default function SkillReadOnlyView({ skill, fromAgent, onGone, onChanged 
   const [duplicating, setDuplicating] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const kept = skill.kept ?? null;
+  // Seen only because the viewer is an admin and sharing is off: Remove is all.
+  const hidden = skill.hidden_by_sharing_off === true;
+  const removeButton = admin && !kept && (
+    <RemoveFromWorkspaceButton
+      key="remove"
+      skillId={skill.id}
+      fullWidth={narrow}
+      onRemoved={(message) => {
+        const state: SkillPageState = { notice: message };
+        navigate(SKILLS_PATH, { replace: true, state });
+      }}
+    />
+  );
   const owner = skillOwnerName(kept ?? skill);
   const files = useMemo(() => webRowsFromFilesMap(skill.files ?? {}), [skill.files]);
   const back = kept && fromAgent ? fromAgent : null;
@@ -82,7 +105,7 @@ export default function SkillReadOnlyView({ skill, fromAgent, onGone, onChanged 
       {duplicating ? "Duplicating…" : "Duplicate to my Library"}
     </Button>
   );
-  const attachButton = !kept && (
+  const attachButton = !kept && !hidden && (
     <Button
       key="attach"
       variant="contained"
@@ -124,17 +147,20 @@ export default function SkillReadOnlyView({ skill, fromAgent, onGone, onChanged 
             </Typography>
           }
           // Beside the heading the main action comes last; stacked under it, first.
-          actions={narrow ? undefined : [duplicateButton, attachButton]}
+          actions={narrow ? undefined : [removeButton, hidden ? null : duplicateButton, attachButton]}
         />
         {narrow && (
           <Stack spacing={1} sx={{ mt: 2 }}>
             {attachButton}
-            {duplicateButton}
+            {!hidden && duplicateButton}
+            {removeButton}
           </Stack>
         )}
       </Box>
 
-      {kept ? (
+      {hidden ? (
+        <SkillCallout icon={Lock}>{HIDDEN_PAGE_TEXT}</SkillCallout>
+      ) : kept ? (
         <SkillCallout icon={Snowflake} tone="warning">
           <strong>No longer updated.</strong> {keptPageText(kept)}
         </SkillCallout>

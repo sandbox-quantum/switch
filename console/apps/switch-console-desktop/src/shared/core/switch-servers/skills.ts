@@ -14,6 +14,36 @@ export type LibrarySkillAttachedAgent = {
 /** Which skills a list holds: the caller's own, or theirs plus everything shared. */
 export type SkillScope = 'mine' | 'all';
 
+/** Every list a server that can share answers: `hidden` is a workspace admin's, while sharing is off. */
+export type SkillListScope = SkillScope | 'hidden';
+
+/** Whether the workspace lets members share skills. */
+export type SkillSharingSetting = {
+  membersCanShareSkills: boolean;
+};
+
+/** What "Remove from workspace" would take away: counts only. */
+export type SkillRemovalPreview = { title: string; agentsCount: number; peopleCount: number };
+
+/** What "Remove from workspace" took away. `sourceDeleted` is false when its owner made it private first. */
+export type SkillRemovalResult = {
+  agentsCount: number;
+  peopleCount: number;
+  sourceDeleted: boolean;
+};
+
+/** A skill a workspace admin removed that the caller owned or had on an agent. */
+export type SkillRemovalNotice = {
+  id: string;
+  skillId: string;
+  skillTitle: string;
+  skillSlug: string;
+  wasOwner: boolean;
+  /** The caller's agents it came off. */
+  agents: { id: string; name: string }[];
+  removedAt: string;
+};
+
 /**
  * Why the caller holds a copy of a skill that is no longer shared, and whose
  * it was. Such a copy stays on the agents that had it and gets no updates.
@@ -46,6 +76,8 @@ export type LibrarySkillSummary = {
   othersPeopleCount: number | null;
   /** Set on a copy the caller kept after the skill stopped being shared. */
   kept: LibrarySkillKept | null;
+  /** Shown only because the caller is a workspace admin and sharing is off: view-only, to remove it. */
+  hiddenBySharingOff: boolean;
   fileCount: number;
   sourceKind: string | null;
   importedAt: string | null;

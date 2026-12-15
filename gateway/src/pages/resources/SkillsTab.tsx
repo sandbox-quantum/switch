@@ -1,5 +1,6 @@
 import { Search, Upload } from "lucide-react";
 import {
+  Alert,
   Box,
   Button,
   Chip,
@@ -11,14 +12,27 @@ import {
   Typography,
 } from "@mui/material";
 import { useEffect, useMemo, useState } from "react";
-import { Link as RouterLink, useNavigate } from "react-router";
+import { Link as RouterLink, useLocation, useNavigate } from "react-router";
+import SuccessSnackbar from "../../components/SuccessSnackbar";
 import DataTable, { type FilterOption, type TableColumn, TableEmptyState } from "../../components/DataTable";
 import { type SkillSummary, loadSkills } from "../../data/api";
 import { MONO_SX, formatDateTime } from "../../theme/format";
 import { useLoad } from "../workspace/useLoad";
 import { ListBody, descriptionColumn, useRefetchOnRefresh } from "./resourceList";
-import { canEdit, isShared, skillOwnerName, skillPath, skillRowText, yourAgentsText } from "./skillSharing";
-import { SkillAccessChip, useNarrow } from "./skillSharingParts";
+import { useAuth } from "../../data/AuthContext";
+import {
+  HIDDEN_GROUP_HEADING,
+  HIDDEN_GROUP_TEXT,
+  SHARING_OFF_LINE,
+  type SkillPageState,
+  canEdit,
+  isShared,
+  skillOwnerName,
+  skillPath,
+  skillRowText,
+  yourAgentsText,
+} from "./skillSharing";
+import { RemovalNoticeLines, SkillAccessChip, useNarrow, useSkillSharingState } from "./skillSharingParts";
 
 interface Props {
   refreshKey: number;
@@ -187,12 +201,63 @@ function SkillRows({ rows, onImport }: { rows: SkillSummary[]; onImport?: () => 
   );
 }
 
+const loadHidden = () => loadSkills("hidden");
+
+/** For a workspace admin while sharing is off: the skills other people share
+ * that the switch hides, view-only, each leading to its page to remove it. */
+function HiddenSkills({ refreshKey }: { refreshKey: number }) {
+  const { data, refetch } = useLoad(loadHidden);
+  useRefetchOnRefresh(refreshKey, refetch);
+  if (!data || data.length === 0) return null;
+  return (
+    <Stack spacing={1} component="section" aria-label={HIDDEN_GROUP_HEADING}>
+      <Typography variant="subtitle1" component="h3">
+        {HIDDEN_GROUP_HEADING}
+      </Typography>
+      <Typography variant="body2" sx={{ color: "text.secondary" }}>
+        {HIDDEN_GROUP_TEXT}
+      </Typography>
+      <Stack
+        component="ul"
+        divider={<Box component="li" aria-hidden sx={{ borderBottom: 1, borderColor: "divider", listStyle: "none" }} />}
+        sx={{ m: 0, p: 0, border: 1, borderColor: "divider", borderRadius: "12px", overflow: "hidden" }}
+      >
+        {data.map((row) => (
+          <Box component="li" key={row.id} sx={{ listStyle: "none" }}>
+            <MuiLink
+              component={RouterLink}
+              to={skillPath(row.id)}
+              underline="none"
+              color="inherit"
+              sx={{ display: "block", px: 2, py: 1.25, "&:hover": { bgcolor: "action.hover" } }}
+            >
+              <Typography variant="body2" sx={{ fontWeight: 500 }}>
+                {row.title}
+              </Typography>
+              <Typography variant="caption" sx={{ color: "text.secondary", display: "block" }}>
+                {skillRowText(row)}
+              </Typography>
+            </MuiLink>
+          </Box>
+        ))}
+      </Stack>
+    </Stack>
+  );
+}
+
 export default function SkillsTab({ refreshKey, onImport }: Props) {
   const navigate = useNavigate();
   const { data, error, loading, refetch } = useLoad(loadAll);
   useRefetchOnRefresh(refreshKey, refetch);
   const rows = useMemo(() => data ?? [], [data]);
   const narrow = useNarrow();
+  const admin = useAuth().capabilities.administersWorkspace;
+  const { sharingOff, notices, dismiss } = useSkillSharingState();
+  // What a skill's page said on leaving it, such as after a removal: once.
+  const location = useLocation();
+  const [notice, setNotice] = useState<string | null>(
+    (location.state as SkillPageState | null)?.notice ?? null,
+  );
 
   const columns = useMemo<TableColumn<SkillSummary>[]>(
     () => [
@@ -272,7 +337,10 @@ export default function SkillsTab({ refreshKey, onImport }: Props) {
   );
 
   return (
-    <Box sx={{ display: "flex", flexDirection: "column", flexGrow: 1, minHeight: 0 }}>
+    <Box sx={{ display: "flex", flexDirection: "column", flexGrow: 1, minHeight: 0, gap: 2 }}>
+      <RemovalNoticeLines notices={notices} onDismiss={dismiss} />
+      {sharingOff && <Alert severity="info">{SHARING_OFF_LINE}</Alert>}
+      {admin && sharingOff && <HiddenSkills refreshKey={refreshKey} />}
       <ListBody what="skills" loaded={data !== null} error={error} loading={loading} onRetry={refetch}>
         {narrow ? (
           <SkillRows rows={rows} onImport={onImport} />
@@ -291,6 +359,7 @@ export default function SkillsTab({ refreshKey, onImport }: Props) {
           />
         )}
       </ListBody>
+      <SuccessSnackbar message={notice} onClose={() => setNotice(null)} />
     </Box>
   );
 }

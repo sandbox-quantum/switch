@@ -1,13 +1,36 @@
-import { ArrowLeft, type LucideIcon, Snowflake } from "lucide-react";
+import { ArrowLeft, type LucideIcon, Snowflake, Trash2 } from "lucide-react";
 import { Alert, Box, Button, Chip, Stack, useMediaQuery } from "@mui/material";
 import { useTheme } from "@mui/material/styles";
-import type { ReactNode } from "react";
+import { type ReactNode, useCallback, useEffect, useState } from "react";
 import { Link as RouterLink } from "react-router";
 import { agentPath } from "../../data/agentPaths";
-import type { SkillAttachedAgent, SkillSummary } from "../../data/api";
+import ConfirmDialog from "../../components/ConfirmDialog";
+import {
+  type SkillAttachedAgent,
+  type SkillRemovalNotice,
+  type SkillSummary,
+  dismissSkillRemovalNotice,
+  loadSkillRemovalNotices,
+  loadSkillSharingSetting,
+  previewSkillRemoval,
+  removeSkillFromWorkspace,
+} from "../../data/api";
 import { absoluteTitle } from "../../theme/format";
 import { statusEdge, statusTone } from "../../theme/theme";
-import { SKILLS_PATH, SKILL_GONE_TEXT, agentsText, othersAgents, othersText, skillWhen } from "./skillSharing";
+import {
+  REMOVED_BY_ADMIN,
+  REMOVE_MENU_LABEL,
+  SKILLS_PATH,
+  SKILL_GONE_TEXT,
+  agentsText,
+  othersAgents,
+  othersText,
+  removalNoticeText,
+  removeQuestionText,
+  removedPageText,
+  removedText,
+  skillWhen,
+} from "./skillSharing";
 
 /**
  * The pieces the skill screens share once skills can be shared: the chips,
@@ -129,13 +152,21 @@ export function SkillAgentChips({ agents }: { agents: readonly SkillAttachedAgen
 }
 
 /** Shown in place of a skill that was deleted or is no longer shared with the viewer. */
-export function SkillUnavailable() {
+export function SkillUnavailable({ removedAt }: { removedAt?: string } = {}) {
   return (
     <Stack spacing={2}>
       <Button component={RouterLink} to={SKILLS_PATH} startIcon={<ArrowLeft size="1em" />} sx={{ alignSelf: "flex-start" }}>
         Back to skills
       </Button>
-      <Alert severity="info">{SKILL_GONE_TEXT}</Alert>
+      {removedAt ? (
+        <Alert severity="info">
+          <strong>{REMOVED_BY_ADMIN}</strong>
+          <br />
+          {removedPageText(removedAt)}
+        </Alert>
+      ) : (
+        <Alert severity="info">{SKILL_GONE_TEXT}</Alert>
+      )}
     </Stack>
   );
 }
@@ -243,4 +274,129 @@ export function detachKeptQuestion(skill: Pick<SkillSummary, "title" | "attached
     confirmLabel: "Detach",
     tone: "destructive",
   };
+}
+
+/** Whether the workspace has sharing off, and the viewer's notices of skills a
+ * workspace admin removed. `reload` reads both again. */
+export function useSkillSharingState(): {
+  sharingOff: boolean;
+  notices: SkillRemovalNotice[];
+  dismiss: (notice: SkillRemovalNotice) => void;
+  reload: () => void;
+} {
+  const [sharingOff, setSharingOff] = useState(false);
+  const [notices, setNotices] = useState<SkillRemovalNotice[]>([]);
+  const [round, setRound] = useState(0);
+  useEffect(() => {
+    let current = true;
+    void Promise.all([
+      loadSkillSharingSetting().catch(() => null),
+      loadSkillRemovalNotices().catch(() => []),
+    ]).then(([setting, rows]) => {
+      if (!current) return;
+      setSharingOff(setting?.members_can_share_skills === false);
+      setNotices(rows);
+    });
+    return () => {
+      current = false;
+    };
+  }, [round]);
+  const reload = useCallback(() => setRound((n) => n + 1), []);
+  const dismiss = useCallback((notice: SkillRemovalNotice) => {
+    setNotices((rows) => rows.filter((row) => row.id !== notice.id));
+    void dismissSkillRemovalNotice(notice.id).catch(() => setRound((n) => n + 1));
+  }, []);
+  return { sharingOff, notices, dismiss, reload };
+}
+
+/** The viewer's notices of skills a workspace admin removed, each with Dismiss. */
+export function RemovalNoticeLines({
+  notices,
+  onDismiss,
+}: {
+  notices: readonly SkillRemovalNotice[];
+  onDismiss: (notice: SkillRemovalNotice) => void;
+}) {
+  if (notices.length === 0) return null;
+  return (
+    <Stack spacing={1} component="ul" aria-label="Removed skills" sx={{ m: 0, p: 0 }}>
+      {notices.map((notice) => (
+        <Alert
+          key={notice.id}
+          component="li"
+          severity="info"
+          sx={{ listStyle: "none" }}
+          action={
+            <Button color="inherit" size="small" onClick={() => onDismiss(notice)}>
+              Dismiss
+            </Button>
+          }
+        >
+          {removalNoticeText(notice)}
+        </Alert>
+      ))}
+    </Stack>
+  );
+}
+
+/**
+ * "Remove from workspace…" for a workspace admin: reads the counts, asks with
+ * them, removes, and says what happened. `onRemoved` gets the sentence to show.
+ */
+export function RemoveFromWorkspaceButton({
+  skillId,
+  fullWidth = false,
+  onRemoved,
+}: {
+  skillId: string;
+  fullWidth?: boolean;
+  onRemoved: (message: string) => void;
+}) {
+  const [question, setQuestion] = useState<{ title: string; body: string; name: string } | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(false);
+  const open = async () => {
+    setError(null);
+    setLoading(true);
+    try {
+      const preview = await previewSkillRemoval(skillId);
+      setQuestion({
+        ...removeQuestionText(preview.title, preview.agents_count, preview.people_count),
+        name: preview.title,
+      });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not remove the skill.");
+    } finally {
+      setLoading(false);
+    }
+  };
+  return (
+    <>
+      <Button
+        color="error"
+        variant="outlined"
+        startIcon={<Trash2 size="1em" />}
+        loading={loading}
+        fullWidth={fullWidth}
+        onClick={() => void open()}
+      >
+        {REMOVE_MENU_LABEL}
+      </Button>
+      {error && <Alert severity="error">{error}</Alert>}
+      {question && (
+        <ConfirmDialog
+          open
+          title={question.title}
+          description={question.body}
+          confirmLabel="Remove"
+          tone="destructive"
+          onConfirm={async () => {
+            const result = await removeSkillFromWorkspace(skillId);
+            onRemoved(removedText(question.name, result));
+          }}
+          onClose={() => setQuestion(null)}
+        />
+      )}
+    </>
+  );
 }

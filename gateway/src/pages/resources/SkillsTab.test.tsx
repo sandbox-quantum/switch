@@ -108,4 +108,45 @@ describe("Resources → Skills tab", () => {
     await waitFor(() => expect(screen.getByText(/Skills service unavailable/)).toBeTruthy());
     expect(screen.queryByText("No skills yet")).toBeNull();
   });
+
+  it("shows an admin, while sharing is off, what it hides, and a member only that it is off", async () => {
+    const hidden = skill("triage", {
+      title: "Triage",
+      owner_id: "u2",
+      owner_name: "Grace Hopper",
+      can_edit: false,
+      read_visibility: "public",
+      hidden_by_sharing_off: true,
+    });
+    const tenant = { id: "t1", slug: "acme", name: "Acme", role: "admin" };
+    for (const admin of [true, false]) {
+      vi.mocked(useAuth).mockReturnValue({
+        session: { user: { id: "u1", name: "Ada" }, tenant, tenants: [tenant], state: "ready" } as unknown as Session,
+        capabilities: { administersWorkspace: admin, features: { skills: true } },
+      } as unknown as ReturnType<typeof useAuth>);
+      answer({
+        "GET /skills/sharing-setting": [200, { members_can_share_skills: false }],
+        // The list first, then (for the admin) what sharing off hides.
+        "GET /skills": [
+          [200, [skill("release-checklist", { can_edit: true })]],
+          [200, [hidden]],
+        ],
+      });
+      render(
+        <MemoryRouter initialEntries={["/resources?tab=skills"]}>
+          <ResourcesPage />
+        </MemoryRouter>,
+      );
+      await screen.findByText(/^Skill sharing is off for this workspace\. Skills shared by other people/);
+      if (admin) {
+        const group = await screen.findByRole("region", { name: "Hidden while sharing is off" });
+        expect(within(group).getByText("Triage")).toBeTruthy();
+      } else {
+        await screen.findByText("Release checklist");
+        expect(screen.queryByText("Hidden while sharing is off")).toBeNull();
+      }
+      cleanup();
+      vi.unstubAllGlobals();
+    }
+  });
 });

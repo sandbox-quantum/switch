@@ -6,6 +6,8 @@ import {
   keptPageText,
   keptRowText,
   othersText,
+  removalNoticeText,
+  removeQuestionText,
   skillOwnerName,
   skillOwnerSearchText,
   skillWhen,
@@ -132,5 +134,25 @@ describe('skill sharing words', () => {
     expect(stoppedSharingText(['Scout', 'Triage', 'Ops'])).toMatch(
       /^Attached to Scout, Triage and Ops before .* They keep a copy/
     );
+  });
+
+  it('words removing a skill from the workspace, with one agent and with many', () => {
+    expect(removeQuestionText('Triage', 1, 1).body).toBe(
+      "It will be deleted for its owner and taken off 1 agent belonging to 1 person, including any frozen copies. This can't be undone."
+    );
+    expect(removeQuestionText('Triage', 5, 3).body).toContain('5 agents belonging to 3 people');
+    expect(removeQuestionText('Triage', 0, 0).body).toBe(
+      "It will be deleted for its owner. No agents have it. This can't be undone."
+    );
+  });
+
+  it('tells the owner a skill was removed, and anyone else which agents it came off', () => {
+    const notice = { skillTitle: 'Triage', removedAt: '2026-12-14T10:00:00Z' };
+    expect(removalNoticeText({ ...notice, wasOwner: true, agents: [] }, NOW)).toBe(
+      '"Triage" was removed by a workspace admin on 14 Dec.'
+    );
+    expect(
+      removalNoticeText({ ...notice, wasOwner: false, agents: [{ name: 'Scout' }] }, NOW)
+    ).toBe('"Triage" was removed by a workspace admin on 14 Dec. It was on Scout.');
   });
 });

@@ -14,6 +14,9 @@ import {
 import {
   keptRowText,
   ownerAndUpdated,
+  REMOVED_BY_ADMIN,
+  SHARING_OFF_LINE,
+  skillDate,
   skillOwnerName,
 } from '@renderer/features/library/skill-sharing-model';
 import {
@@ -21,6 +24,7 @@ import {
   duplicateToLibrary,
   KeptBadge,
   SharedBadge,
+  useSharingState,
 } from '@renderer/features/library/skill-sharing-parts';
 import { failureText } from '@renderer/lib/errors/describe-failure';
 import { rpc } from '@renderer/lib/ipc';
@@ -79,6 +83,12 @@ export function AgentSkillsTab({
   const [selectedSkillId, setSelectedSkillId] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [duplicatingId, setDuplicatingId] = useState<string | null>(null);
+
+  const { sharingOff, notices, dismissNotice } = useSharingState(workspaceId, sharing);
+  // Skills a workspace admin removed from this agent: shown where they were.
+  const removedHere = notices.filter((notice) =>
+    notice.agents.some((agent) => agent.id === agentId)
+  );
 
   const attached = useQuery({
     queryKey: agentSkillsKey(workspaceId, agentId),
@@ -180,6 +190,12 @@ export function AgentSkillsTab({
         {error && (
           <div className="rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-sm text-destructive">
             {error}
+          </div>
+        )}
+
+        {sharingOff && (
+          <div className="bg-muted/40 text-muted-foreground rounded-md border border-border px-3 py-2 text-sm">
+            {SHARING_OFF_LINE}
           </div>
         )}
 
@@ -287,13 +303,34 @@ export function AgentSkillsTab({
           </div>
         ) : attached.isLoading ? (
           <div className="text-muted-foreground py-8 text-center text-sm">Loading skills…</div>
-        ) : attachedList.length === 0 ? (
+        ) : attachedList.length === 0 && removedHere.length === 0 ? (
           <ServerTableEmpty>
             No skills attached yet. Attach a skill from your Library above so this agent can load it
             on demand.
           </ServerTableEmpty>
         ) : (
           <div className="bg-card divide-y divide-border overflow-hidden rounded-lg border border-border">
+            {removedHere.map((notice) => (
+              <div
+                key={notice.id}
+                data-agent-skill="removed"
+                className="flex items-start justify-between gap-4 px-4 py-3"
+              >
+                <div className="min-w-0 text-sm">
+                  <span className="font-medium text-foreground">{notice.skillTitle}</span>
+                  <span className="text-muted-foreground">
+                    {' · '}
+                    {REMOVED_BY_ADMIN}
+                    {skillDate(notice.removedAt, now)
+                      ? ` · ${skillDate(notice.removedAt, now)}`
+                      : ''}
+                  </span>
+                </div>
+                <Button variant="ghost" size="sm" onClick={() => dismissNotice(notice)}>
+                  Dismiss
+                </Button>
+              </div>
+            ))}
             {attachedList.map((skill) => {
               const kept = sharing ? skill.kept : null;
               return (

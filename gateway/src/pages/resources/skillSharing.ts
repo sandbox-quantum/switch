@@ -189,3 +189,73 @@ export function stoppedSharingText(names: readonly string[]): string {
   const keep = names.length === 1 ? "It keeps a copy" : "They keep a copy";
   return `Attached to ${listed(names)} before the skill stopped being shared. ${keep}, which won't get updates.`;
 }
+
+/** Why Share can't be used while the workspace has sharing off. */
+export const SHARING_OFF_REASON = "Your workspace admin has turned off skill sharing.";
+
+/** On the owner's own skill, still marked Shared, while sharing is off. */
+export const SHARED_WHILE_OFF_TEXT =
+  "Skill sharing is off for this workspace, so nobody else can see or use this skill right now.";
+
+/** Above the skills list and an agent's skills while sharing is off. */
+export const SHARING_OFF_LINE =
+  "Skill sharing is off for this workspace. Skills shared by other people are hidden and off your agents until an admin turns it back on.";
+
+/** The admin's view of what sharing off hides. */
+export const HIDDEN_GROUP_HEADING = "Hidden while sharing is off";
+export const HIDDEN_GROUP_TEXT =
+  "Only workspace admins see these. No agent has them and nobody can attach them until sharing is turned back on. You can remove one from the workspace.";
+export const HIDDEN_PAGE_TEXT = "Hidden while skill sharing is off. Only workspace admins can see this page.";
+
+export const REMOVE_MENU_LABEL = "Remove from workspace…";
+export const REMOVED_BY_ADMIN = "Removed by a workspace admin";
+
+/** The workspace setting, in workspace settings › General. */
+export const SHARING_SETTING_HELP =
+  "When this is off, nobody can share a skill, and skills shared by other people are hidden and taken off agents. Nothing is deleted: turning it back on restores them.";
+
+/** Asked before turning sharing off, when it affects any agent. */
+export function turnOffQuestionText(agents: number): { title: string; body: string } {
+  return {
+    title: "Turn off skill sharing?",
+    body: `Skills shared by other people will come off ${agentsText(agents)} until you turn this back on. People keep their own skills.`,
+  };
+}
+
+/** The question asked before "Remove from workspace". */
+export function removeQuestionText(title: string, agents: number, people: number): { title: string; body: string } {
+  const body =
+    agents === 0
+      ? "It will be deleted for its owner. No agents have it. This can't be undone."
+      : `It will be deleted for its owner and taken off ${agentsText(agents)} belonging to ${peopleText(people)}, including any frozen copies. This can't be undone.`;
+  return { title: `Remove "${title}" from the workspace?`, body };
+}
+
+/** Said once it is done: the owner may have made it private a moment before. */
+export function removedText(title: string, result: { agents_count: number; source_deleted: boolean }): string {
+  return result.source_deleted
+    ? `Removed "${title}" from the workspace.`
+    : `Removed "${title}" from ${agentsText(result.agents_count)}. Its owner made it private a moment ago, so they still have it.`;
+}
+
+/** A notice in the skills list. The owner is told it went; anyone else, which agents it came off. */
+export function removalNoticeText(notice: {
+  skill_title: string;
+  was_owner: boolean;
+  agents: readonly { name: string }[];
+  removed_at: string;
+}): string {
+  const on = skillDate(notice.removed_at);
+  const lead = `"${notice.skill_title}" was removed by a workspace admin${on ? ` on ${on}` : ""}.`;
+  if (notice.was_owner || notice.agents.length === 0) return lead;
+  return `${lead} It was on ${listed(notice.agents.map((agent) => agent.name))}.`;
+}
+
+/** On the page of a skill that was removed. */
+export function removedPageText(removedAt: string): string {
+  const on = skillDate(removedAt);
+  return `This skill was removed from the workspace${on ? ` on ${on}` : ""}.`;
+}
+
+/** The date a notice shows on an agent's row. */
+export const removedOn = (removedAt: string): string | null => skillDate(removedAt);

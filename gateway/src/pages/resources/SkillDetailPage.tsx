@@ -1,4 +1,4 @@
-import { ArrowLeft, RefreshCw, Trash2, Users } from "lucide-react";
+import { ArrowLeft, Lock, RefreshCw, Trash2, Users } from "lucide-react";
 import {
   Alert,
   Box,
@@ -19,6 +19,7 @@ import { useBlocker, useLocation, useNavigate, useParams } from "react-router";
 import { AccessSelect } from "../../components/AccessControls";
 import ConfirmDialog from "../../components/ConfirmDialog";
 import PageHeader from "../../components/PageHeader";
+import { useAuth } from "../../data/AuthContext";
 import SuccessSnackbar from "../../components/SuccessSnackbar";
 import {
   type SkillDetail,
@@ -54,6 +55,8 @@ import {
   type SkillPageState,
   canEdit,
   isShared,
+  SHARED_WHILE_OFF_TEXT,
+  SHARING_OFF_REASON,
   isSkillGone,
   othersAgents,
   othersText,
@@ -63,10 +66,12 @@ import {
   SkillCallout,
   type SkillQuestion,
   SkillUnavailable,
+  RemoveFromWorkspaceButton,
   SkillWhen,
   deleteQuestion,
   makePrivateQuestion,
   shareQuestion,
+  useSkillSharingState,
 } from "./skillSharingParts";
 import { useSkillLimits } from "./useSkillLimits";
 
@@ -104,6 +109,8 @@ export default function SkillDetailPage() {
   const [error, setError] = useState<string | null>(null);
   // Deleted, or no longer shared with this viewer.
   const [gone, setGone] = useState(false);
+  const admin = useAuth().capabilities.administersWorkspace;
+  const { sharingOff, notices } = useSkillSharingState();
   const [notice, setNotice] = useState<string | null>(null);
 
   const [title, setTitle] = useState("");
@@ -395,7 +402,11 @@ export default function SkillDetailPage() {
     );
   }
 
-  if (gone) return <SkillUnavailable />;
+  if (gone) {
+    // Removed by an admin says so; anything else may simply be private now.
+    const removed = notices.find((notice) => notice.skill_id === id);
+    return <SkillUnavailable removedAt={removed?.removed_at} />;
+  }
 
   if (error || !skill) {
     return (
@@ -417,11 +428,17 @@ export default function SkillDetailPage() {
       <SkillReadOnlyView
         skill={skill}
         fromAgent={pageState?.fromAgent}
+        admin={admin}
         onGone={() => setGone(true)}
         onChanged={() => void refreshAgents()}
       />
     );
   }
+
+  const removed = (message: string) => {
+    setDirty(false);
+    navigate(SKILLS_PATH, { replace: true, state: { notice: message } satisfies SkillPageState });
+  };
 
   const shared = isShared(skill);
 
@@ -461,6 +478,9 @@ export default function SkillDetailPage() {
               >
                 Delete
               </Button>
+              {admin && isShared(skill) && (
+                <RemoveFromWorkspaceButton skillId={skill.id} onRemoved={removed} />
+              )}
             </Stack>
           }
         />
@@ -476,12 +496,15 @@ export default function SkillDetailPage() {
           onChange={(level) => void handleAccessChange(level)}
           levels={ACCESS_LEVELS}
           optionLabels={ACCESS_LABELS}
-          helpers={ACCESS_HELPERS}
-          disabled={accessBusy}
+          helpers={sharingOff && !shared ? { private: SHARING_OFF_REASON } : ACCESS_HELPERS}
+          // Off, a private skill can't be shared; one already shared can
+          // still be made private.
+          disabled={accessBusy || (sharingOff && !shared)}
           sx={{ width: { xs: "100%", sm: 420 } }}
         />
         {accessError && <Alert severity="error">{accessError}</Alert>}
-        {shared && (
+        {shared && sharingOff && <SkillCallout icon={Lock}>{SHARED_WHILE_OFF_TEXT}</SkillCallout>}
+        {shared && !sharingOff && (
           <SkillCallout icon={Users}>
             {/* The Access helper above says who can see and change it; this is the rest. */}
             <strong>Changes you save reach their agents too</strong>
