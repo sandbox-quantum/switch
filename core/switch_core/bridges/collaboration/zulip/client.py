@@ -295,7 +295,7 @@ def dead_bot_attention(exc: BaseException, server_url: str) -> str | None:
         return (
             "Zulip no longer accepts the bot's API key: it was regenerated, or "
             "the bot was reactivated under a new owner, which gives it a new "
-            "key. Paste the new key (the key= line of the bot's zuliprc) "
+            "key. Paste the new key (what follows key= in the bot's zuliprc) "
             f"{_REPLACE_KEY}."
         )
     if code == "USER_DEACTIVATED":
@@ -303,8 +303,8 @@ def dead_bot_attention(exc: BaseException, server_url: str) -> str | None:
             "The Zulip bot is deactivated, so Switch can neither hear nor post. "
             "Zulip deactivates a bot when its owner is deactivated. A Zulip "
             "admin can reactivate it under Organization settings, Bots, which "
-            "makes them its owner and gives it a new key. Paste that key (the "
-            f"key= line of the bot's zuliprc) {_REPLACE_KEY}."
+            "makes them its owner and gives it a new key. Paste that key (what "
+            f"follows key= in the bot's zuliprc) {_REPLACE_KEY}."
         )
     server = server_attention(found, server_url)
     if server is not None:
@@ -312,7 +312,7 @@ def dead_bot_attention(exc: BaseException, server_url: str) -> str | None:
     if found.code in DEAD_BOT_CODES:
         return (
             f"Zulip at {server_url} refused the bot's credentials: {found.msg}. "
-            "If the bot has a new key, paste it (the key= line of the bot's "
+            "If the bot has a new key, paste it (what follows key= in the bot's "
             f"zuliprc) {_REPLACE_KEY}."
         )
     return None

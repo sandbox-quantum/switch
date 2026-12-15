@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import unicodedata
 from collections.abc import Callable
@@ -431,6 +432,32 @@ async def test_an_empty_key_is_refused_before_asking_zulip(zulip: FakeZulip) -> 
     assert zulip.requests == []
 
 
+@pytest.mark.parametrize("pasted", [f"key={API_KEY}", f"  key = {API_KEY}\n"])
+async def test_a_key_pasted_as_its_zuliprc_line_is_the_key(
+    zulip: FakeZulip, pasted: str
+) -> None:
+    """A new key is pasted into Replace token, which shows nothing of it, and
+    the attention sends whoever pastes it to the bot's zuliprc."""
+    config = {**CONFIG, "api_key": pasted}
+    assert ZulipConnectionConfig.model_validate(config).api_key == API_KEY
+    await ZulipAdapter.verify_credentials(
+        config, outbound_policy=OutboundPolicy.parse("")
+    )
+    [asked] = zulip.sent("GET", "/api/v1/users/me")
+    sent = base64.b64encode(f"{BOT_EMAIL}:{API_KEY}".encode()).decode()
+    assert asked.headers["authorization"] == f"Basic {sent}"
+
+
+async def test_a_zuliprc_key_line_with_no_key_is_refused_as_missing(
+    zulip: FakeZulip,
+) -> None:
+    with pytest.raises(BridgeCredentialError, match="API key is missing"):
+        await ZulipAdapter.check_setup(
+            {**CONFIG, "api_key": "key="}, outbound_policy=OutboundPolicy.parse("")
+        )
+    assert zulip.requests == []
+
+
 async def test_an_address_that_does_not_resolve_is_named_as_out_of_reach() -> None:
     with pytest.raises(BridgeCredentialError) as refused:
         await ZulipAdapter.server_info(
@@ -565,7 +592,8 @@ def test_what_zulip_says_of_the_bots_credentials_is_what_the_admin_is_told(
     )
     assert attention is not None and said in attention
     if "key" in said or "bot is deactivated" in said or "credentials" in said:
-        assert "Replace token" in attention and "key=" in attention
+        assert "Replace token" in attention
+        assert "what follows key= in the bot's zuliprc" in attention
     assert "settings." not in attention
 
 
