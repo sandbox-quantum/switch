@@ -7,11 +7,14 @@ import type {
   SecretAnswerResult,
 } from '../contracts/agent-secrets';
 import { UNTOLD } from './agent-secrets-tab';
-import { SecretRequestCard, type SecretRequestState } from './secret-request-card';
+import {
+  type SecretRequestAnswer,
+  SecretRequestCard,
+  type SecretRequestState,
+} from './secret-request-card';
 
 afterEach(cleanup);
 
-const NOTICE = 'Helper asked its owner for a secret. Only Ada can answer, in Switch Console.';
 const VALUE = 'placeholder-not-a-real-key';
 const REQUEST: AgentSecretRequest = {
   request_id: 'request-1',
@@ -23,19 +26,29 @@ const REQUEST: AgentSecretRequest = {
   expires_at: '2099-12-08T00:00:00+00:00',
 };
 
+const OWNER = { name: 'helper', ownerName: 'Ada', ownedByViewer: true };
+const OTHER = { ...OWNER, ownedByViewer: false };
+const GIVEN: SecretRequestAnswer = { state: 'granted', at: '2026-12-01T00:05:00+00:00' };
+
 function renderCard(
   state: SecretRequestState,
-  extra: { outcome?: 'granted' | 'declined' | null; expiresAt?: string | null } = {}
+  extra: {
+    answer?: SecretRequestAnswer | null;
+    expiresAt?: string | null;
+    asker?: typeof OWNER;
+  } = {}
 ) {
   render(
     <SecretRequestCard
-      notice={<p>{NOTICE}</p>}
-      outcome={extra.outcome ?? null}
+      asker={extra.asker ?? OWNER}
+      answer={extra.answer ?? null}
       expiresAt={extra.expiresAt ?? null}
       state={state}
     />
   );
 }
+
+const header = () => screen.getByText(/asked for a secret/);
 
 function waiting(
   extra: {
@@ -63,7 +76,8 @@ describe("a secret request's card in a chat", () => {
   it('gives the owner the request with a masked value, and gives it once', async () => {
     const { state, give } = waiting();
     renderCard(state);
-    expect(screen.getByText(NOTICE)).toBeInTheDocument();
+    expect(header()).toHaveTextContent('helper asked for a secret · your agent');
+    expect(screen.queryByText(/can answer/)).toBeNull();
     expect(screen.getByText('EXAMPLE_TEST_KEY')).toBeInTheDocument();
     expect(screen.getByText('to call the example API')).toBeInTheDocument();
     expect(value()).toHaveClass('[-webkit-text-security:disc]');
@@ -83,7 +97,8 @@ describe("a secret request's card in a chat", () => {
       expiresAt: null,
       delivery: 'env',
     });
-    expect(await screen.findByText('Given')).toBeInTheDocument();
+    expect(await screen.findByText(/Given by Ada/)).toBeInTheDocument();
+    expect(screen.getByText('EXAMPLE_TEST_KEY')).toBeInTheDocument();
     expect(screen.queryByLabelText('Value')).toBeNull();
     expect(screen.queryByText(VALUE)).toBeNull();
     expect(screen.queryByText(UNTOLD)).toBeNull();
@@ -116,39 +131,42 @@ describe("a secret request's card in a chat", () => {
     renderCard(state);
     await userEvent.click(screen.getByRole('button', { name: 'Decline' }));
     expect(decline).toHaveBeenCalledWith('request-1');
-    expect(await screen.findByText('Declined')).toBeInTheDocument();
+    expect(await screen.findByText(/Declined by Ada/)).toBeInTheDocument();
     expect(screen.getByText(UNTOLD)).toBeInTheDocument();
   });
 
   it.each([
-    [{ outcome: 'granted' as const }, 'Given'],
-    [{ outcome: 'declined' as const }, 'Declined'],
-    [{ expiresAt: '2020-01-01T00:00:00+00:00' }, 'Expired'],
-    [{ expiresAt: '2099-01-01T00:00:00+00:00' }, 'Answered'],
+    [{ answer: GIVEN }, /^Given by Ada/],
+    [{ answer: { ...GIVEN, state: 'declined' as const } }, /^Declined by Ada/],
+    [{ expiresAt: '2020-01-01T00:00:00+00:00' }, /^Expired$/],
+    [{ expiresAt: '2099-01-01T00:00:00+00:00' }, /^Answered$/],
   ])('says how an answered request ended, %o', (extra, label) => {
     renderCard({ kind: 'settled' }, extra);
-    expect(screen.getByText(NOTICE)).toBeInTheDocument();
+    expect(header()).toBeInTheDocument();
     expect(screen.getByText(label)).toBeInTheDocument();
     expect(screen.queryByLabelText('Value')).toBeNull();
   });
 
   it("says the outcome Switch's answer names over the open form", () => {
-    renderCard(waiting().state, { outcome: 'granted' });
-    expect(screen.getByText('Given')).toBeInTheDocument();
+    renderCard(waiting().state, { answer: GIVEN });
+    expect(screen.getByText(/Given by Ada/)).toBeInTheDocument();
     expect(screen.queryByLabelText('Value')).toBeNull();
   });
 
-  it('shows anyone else only the notice', () => {
-    renderCard({ kind: 'notice' }, { outcome: 'granted' });
-    expect(screen.getByText(NOTICE)).toBeInTheDocument();
-    expect(screen.queryByText('Given')).toBeNull();
+  it('shows anyone else who asked and how it stands, never the name or purpose', () => {
+    renderCard({ kind: 'notice' }, { asker: OTHER });
+    expect(header()).toHaveTextContent('helper asked for a secret · owned by Ada');
+    expect(screen.getByText('Waiting for Ada')).toBeInTheDocument();
     expect(screen.queryByText('EXAMPLE_TEST_KEY')).toBeNull();
     expect(screen.queryByRole('button')).toBeNull();
+    cleanup();
+    renderCard({ kind: 'notice' }, { asker: OTHER, answer: GIVEN });
+    expect(screen.getByText(/Given by Ada/)).toBeInTheDocument();
   });
 
   it('tells an owner whose Console cannot seal for the machine why, with no form', async () => {
     renderCard(waiting({ ready: false }).state);
-    expect(screen.getByText(NOTICE)).toBeInTheDocument();
+    expect(header()).toBeInTheDocument();
     expect(screen.getByText('build-box cannot open secrets yet.')).toBeInTheDocument();
     expect(screen.queryByLabelText('Value')).toBeNull();
     await waitFor(() => expect(screen.queryByRole('button')).toBeNull());

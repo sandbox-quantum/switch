@@ -1,4 +1,6 @@
 import { createContext, type ComponentType, type ReactNode, useContext } from 'react';
+import type { RequestAsker } from './components/chat-approval-card';
+import type { SecretRequestAnswer } from './components/secret-request-card';
 import type { ChatAgent, ChatAttachment, ChatCommand, ChatSummary } from './contracts/chats';
 import type { AgentActivities } from './stores/chat-activity-store';
 import type { ChatsStore } from './stores/chats-store';
@@ -21,20 +23,18 @@ export type AgentAvatarProps = {
 };
 
 /**
- * Switch's notice that an agent asked for a secret, drawn by an app that can
- * answer one for the agent's owner (`SecretRequestCard`). `agentId` is null on
- * a notice from before Switch said which agent asked; otherwise the chat has
- * already checked the viewer owns it.
+ * Switch's notice that an agent the viewer owns asked for a secret, drawn by
+ * an app that can answer one (`SecretRequestCard`).
  */
 export type AnswerSecretRequestProps = {
   serverId: string;
-  agentId: string | null;
+  agentId: string;
   requestId: string;
   askedAt: string;
   expiresAt: string | null;
   /** How Switch's answer in the chat says it ended; null while none does. */
-  outcome: 'granted' | 'declined' | null;
-  notice: ReactNode;
+  answer: SecretRequestAnswer | null;
+  asker: RequestAsker;
 };
 
 /**

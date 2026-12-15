@@ -7,20 +7,14 @@ import type {
 } from '../contracts/agent-secrets';
 import { failureText } from '../model/failures';
 import { Alert, AlertDescription } from '../primitives/alert';
-import { Badge } from '../primitives/badge';
 import { Button } from '../primitives/button';
+import { RelativeTime } from '../primitives/relative-time';
 import { Spinner } from '../primitives/spinner';
 import { inferDelivery, SecretValueField, UNTOLD } from './agent-secrets-tab';
+import type { RequestAsker } from './chat-approval-card';
 
-/** How a request ended: answered with no word of how (the agent was not told, say), too. */
-export type SecretRequestOutcome = 'granted' | 'declined' | 'expired' | 'answered';
-
-const OUTCOME_LABEL: Record<SecretRequestOutcome, string> = {
-  granted: 'Given',
-  declined: 'Declined',
-  expired: 'Expired',
-  answered: 'Answered',
-};
+/** How Switch's word to the agent says a request was answered, and when. */
+export type SecretRequestAnswer = { state: 'granted' | 'declined'; at: string };
 
 /**
  * What the person reading the chat can do about the request: nothing (it is
@@ -43,70 +37,38 @@ function lapsed(expiresAt: string | null): boolean {
 }
 
 /**
- * Switch's notice that an agent asked its owner for a secret, and for the
- * owner a form to give it right there: the value is sealed by the app as the
- * Secrets section's Give does, kept in this card's state only until `give`
- * settles, and never shown again. Once answered it says how, never the value.
+ * An agent's request for a secret as the chat shows it, from Switch's notice:
+ * who asked, and for its owner while it waits, the name, the purpose and a
+ * form to give it right there. The value is sealed by the app as the Secrets
+ * section's Give does, kept in this card's state only until `give` settles,
+ * and never shown again. Once answered it says how, never the value. Anyone
+ * else sees who asked and how it stands: the name and purpose are the owner's.
  */
 export function SecretRequestCard({
-  notice,
-  outcome,
+  asker,
+  answer,
   expiresAt,
   state,
 }: {
-  notice: ReactNode;
+  asker: RequestAsker;
   /** How Switch's answer in the chat says it ended; null while none does. */
-  outcome: 'granted' | 'declined' | null;
-  /** When the request lapses, as the notice says; null when it does not say. */
+  answer: SecretRequestAnswer | null;
+  /** When the request lapses, as the notice says. */
   expiresAt: string | null;
   state: SecretRequestState;
 }) {
-  const [answered, setAnswered] = useState<'granted' | 'declined' | null>(null);
+  const [answered, setAnswered] = useState<SecretRequestAnswer | null>(null);
   const [untold, setUntold] = useState(false);
   const [value, setValue] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const plain = <div className="text-center text-xs text-foreground-muted">{notice}</div>;
-  if (state.kind === 'notice') return plain;
-  const ended: SecretRequestOutcome | null =
-    answered ??
-    outcome ??
-    (state.kind === 'settled'
-      ? lapsed(expiresAt)
-        ? 'expired'
-        : 'answered'
-      : lapsed(state.request.expires_at)
-        ? 'expired'
-        : null);
-  if (ended !== null || state.kind !== 'waiting')
-    return (
-      <div className="flex flex-col items-center gap-1.5 text-center text-xs text-foreground-muted">
-        {notice}
-        <Badge variant={ended === 'granted' ? 'outline' : 'secondary'}>
-          <KeyRound className="size-3" />
-          {OUTCOME_LABEL[ended ?? 'answered']}
-        </Badge>
-        {untold && (
-          <Alert variant="warning" className="text-left">
-            <TriangleAlert />
-            <AlertDescription>{UNTOLD}</AlertDescription>
-          </Alert>
-        )}
-      </div>
-    );
-
-  const { request, sealing, give, decline } = state;
-  if (!sealing.ready)
-    return (
-      <div className="flex flex-col items-center gap-1.5 text-center text-xs text-foreground-muted">
-        {notice}
-        <div className="text-left">{sealing.note}</div>
-      </div>
-    );
+  const owner = asker.ownerName ?? 'its owner';
+  const ended = answered ?? answer;
+  const request = state.kind === 'waiting' && ended === null ? state : null;
   const run = async (
     action: () => Promise<SecretAnswerResult>,
-    outcomeOf: 'granted' | 'declined',
+    outcome: SecretRequestAnswer['state'],
     fallback: string
   ) => {
     setBusy(true);
@@ -114,7 +76,7 @@ export function SecretRequestCard({
     try {
       const result = await action();
       setUntold(result.agentTold === false);
-      setAnswered(outcomeOf);
+      setAnswered({ state: outcome, at: new Date().toISOString() });
     } catch (failure) {
       setError(failureText(failure, fallback));
     } finally {
@@ -122,49 +84,60 @@ export function SecretRequestCard({
       setBusy(false);
     }
   };
-  const submit = () =>
-    run(
-      () =>
-        give({
-          name: request.name,
-          value,
-          note: request.purpose,
-          expiresAt: null,
-          delivery: inferDelivery(value),
-        }),
-      'granted',
-      `Could not give ${request.name}.`
-    );
 
-  return (
-    <div className="space-y-3 rounded-xl border border-border bg-background-1 px-4 py-3 text-left text-sm">
-      <div className="text-xs text-foreground-muted">{notice}</div>
-      <div className="flex items-start gap-3">
-        <KeyRound className="mt-0.5 size-4 shrink-0 text-foreground-muted" />
-        <div className="min-w-0 flex-1 space-y-0.5">
-          <code className="font-mono">{request.name}</code>
-          <p className="[overflow-wrap:anywhere]">{request.purpose}</p>
-        </div>
-      </div>
+  let body: ReactNode;
+  if (ended)
+    body = (
+      <p className="mt-2 text-xs text-foreground-muted">
+        {ended.state === 'granted' ? 'Given' : 'Declined'} by {owner} ·{' '}
+        <RelativeTime value={ended.at} />
+      </p>
+    );
+  else if (lapsed(request ? request.request.expires_at : expiresAt))
+    body = <p className="mt-2 text-xs text-foreground-muted">Expired</p>;
+  else if (state.kind === 'settled')
+    body = <p className="mt-2 text-xs text-foreground-muted">Answered</p>;
+  else if (!request)
+    body = <p className="mt-2 text-xs text-foreground-muted">Waiting for {owner}</p>;
+  else if (!request.sealing.ready) body = <div className="mt-3">{request.sealing.note}</div>;
+  else {
+    const { request: asked, give, decline } = request;
+    body = (
       <form
-        className="space-y-3"
+        className="mt-3 space-y-3"
         onSubmit={(event) => {
           event.preventDefault();
-          if (value !== '' && !busy) void submit();
+          if (value !== '' && !busy)
+            void run(
+              () =>
+                give({
+                  name: asked.name,
+                  value,
+                  note: asked.purpose,
+                  expiresAt: null,
+                  delivery: inferDelivery(value),
+                }),
+              'granted',
+              `Could not give ${asked.name}.`
+            );
         }}
       >
         <SecretValueField
-          id={`secret-request-${request.request_id}`}
-          name={request.name}
+          id={`secret-request-${asked.request_id}`}
+          name={asked.name}
           value={value}
           onChange={setValue}
         />
         {error && (
-          <p role="alert" className="text-xs text-destructive">
+          <p role="alert" className="text-sm text-foreground-destructive">
             {error}
           </p>
         )}
-        <div className="flex justify-end gap-2">
+        <div className="flex flex-wrap gap-2">
+          <Button type="submit" size="sm" disabled={value === '' || busy}>
+            {busy && <Spinner className="size-3.5" />}
+            Give
+          </Button>
           <Button
             type="button"
             size="sm"
@@ -172,20 +145,43 @@ export function SecretRequestCard({
             disabled={busy}
             onClick={() =>
               void run(
-                () => decline(request.request_id),
+                () => decline(asked.request_id),
                 'declined',
-                `Could not decline ${request.name}.`
+                `Could not decline ${asked.name}.`
               )
             }
           >
             Decline
           </Button>
-          <Button type="submit" size="sm" disabled={value === '' || busy}>
-            {busy && <Spinner className="size-3.5" />}
-            Give
-          </Button>
         </div>
       </form>
-    </div>
+    );
+  }
+
+  return (
+    <section className="rounded-xl border border-border bg-background-1 p-4">
+      <p className="flex items-center gap-1.5 text-xs text-foreground-muted">
+        <KeyRound className="size-3.5 shrink-0" />
+        <span>
+          <span className="font-medium text-foreground">{asker.name}</span> asked for a secret
+          {asker.ownedByViewer ? ' · your agent' : asker.ownerName && ` · owned by ${owner}`}
+        </span>
+      </p>
+      {state.kind === 'waiting' && (
+        <>
+          <code className="mt-2 block font-mono text-sm">{state.request.name}</code>
+          <p className="mt-1 text-sm [overflow-wrap:anywhere] text-foreground-muted">
+            {state.request.purpose}
+          </p>
+        </>
+      )}
+      {body}
+      {untold && (
+        <Alert variant="warning" className="mt-3">
+          <TriangleAlert />
+          <AlertDescription>{UNTOLD}</AlertDescription>
+        </Alert>
+      )}
+    </section>
   );
 }
