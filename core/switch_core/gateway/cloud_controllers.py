@@ -27,6 +27,7 @@ from typing import Any, Literal, Protocol
 from sqlalchemy import Row, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from switch_core.db.id_lists import any_of
 from switch_core.db.models import (
     AgentController,
     AgentControllerEnrollmentCode,
@@ -46,8 +47,10 @@ from switch_core.db.stores.hosted_machine_store import (
     idle_sleeping,
     revoke_box_controllers,
     serves_workspace,
+    tenants_known,
     workspace_on,
     workspaces_on,
+    workspaces_on_many,
 )
 from switch_core.gateway.dependencies import current_telemetry
 from switch_core.keys import Keyring
@@ -1432,6 +1435,74 @@ async def clear_spent_codes(
                 workspace.enrollment_code_encrypted = None
                 workspace.enrollment_code_revision = None
                 cleared += 1
+            await session.commit()
+    return cleared
+
+
+async def clear_spent_codes_of(
+    session_factory: async_sessionmaker[AsyncSession],
+    machines: list[CloudMachine],
+    now: datetime,
+) -> int:
+    """Forget each stored enrolment code of `machines` that can no longer
+    enrol: expired, used, or retired (the encrypted copy lives only as long
+    as the code). A box's workspace from its row (`tenants_known`), any other
+    machine's as `workspaces_on_many` reads them. Each workspace on its own
+    session with it bound, its rows locked first so a `prepare` minting at
+    the same moment can't be undone, then its live codes read in one
+    statement. Returns how many were cleared; commits each workspace."""
+    machines_in: dict[str, list[str]] = {}
+    unknown: list[str] = []
+    for machine in machines:
+        known = tenants_known(machine)
+        if known is None:
+            unknown.append(machine.id)
+            continue
+        for tenant_id in known:
+            machines_in.setdefault(tenant_id, []).append(machine.id)
+    for machine_id, workspaces in (
+        await workspaces_on_many(session_factory, unknown)
+    ).items():
+        for workspace in workspaces:
+            machines_in.setdefault(workspace.tenant_id, []).append(machine_id)
+    cleared = 0
+    for tenant_id, machine_ids in machines_in.items():
+        async with tenant_session(session_factory, tenant_id) as session:
+            rows = list(
+                await session.scalars(
+                    select(MachineWorkspace)
+                    .where(
+                        MachineWorkspace.tenant_id == tenant_id,
+                        any_of(MachineWorkspace.machine_id, machine_ids),
+                        MachineWorkspace.enrollment_code_encrypted.is_not(None),
+                    )
+                    .order_by(MachineWorkspace.id)
+                    .with_for_update()
+                )
+            )
+            if rows:
+                live = set(
+                    await session.scalars(
+                        select(AgentControllerEnrollmentCode.machine_workspace_id)
+                        .where(
+                            AgentControllerEnrollmentCode.tenant_id == tenant_id,
+                            any_of(
+                                AgentControllerEnrollmentCode.machine_workspace_id,
+                                [row.id for row in rows],
+                            ),
+                            AgentControllerEnrollmentCode.api_key_id.is_not(None),
+                            AgentControllerEnrollmentCode.used_at.is_(None),
+                            AgentControllerEnrollmentCode.expires_at > now,
+                        )
+                        .distinct()
+                    )
+                )
+                for row in rows:
+                    if row.id in live:
+                        continue
+                    row.enrollment_code_encrypted = None
+                    row.enrollment_code_revision = None
+                    cleared += 1
             await session.commit()
     return cleared
 

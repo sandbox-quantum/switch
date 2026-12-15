@@ -10,7 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from switch_core.accounts.suspension import owner_is_suspended
+from switch_core.accounts.suspension import owner_is_suspended, suspended_among
 from switch_core.box_cluster import box_cluster_on, require_box_cluster
 from switch_core.bridges.agent.refusals import (
     client_address,
@@ -34,15 +34,18 @@ from switch_core.db.stores.hosted_machine_store import (
     ever_hosted,
     idle_sleeping,
     onboarding,
+    retains,
     retention_expired,
     revoke_box_controllers,
     workspace_on,
+    workspaces_of,
     workspaces_on,
+    workspaces_on_many,
 )
 from switch_core.gateway.cloud_controllers import (
     LATE_GRACE,
     CloudEnrollmentUnavailable,
-    clear_spent_codes,
+    clear_spent_codes_of,
     cloud_enrollment,
     controller_machine_idle,
     controller_reports,
@@ -455,6 +458,87 @@ async def revoke_owned_box_controllers(
             )
 
 
+# The lifecycle change the sweep makes to a machine (`_sweep_step`).
+SweepStep = Literal[
+    "not_scheduled",
+    "never_connected",
+    "never_started",
+    "gave_up",
+    "retention_lapsed",
+    "release",
+    "idle",
+]
+
+
+def _sweep_step(
+    machine: CloudMachine,
+    workspaces: list[WorkspaceOnMachine],
+    idle_minutes: int,
+    now: datetime,
+    owner_suspended: bool,
+    onboarding_grace: timedelta,
+) -> SweepStep | None:
+    """Which lifecycle change the sweep makes to the machine, None for none.
+    A pure read of the machine and what it serves, so the sweep can ask it
+    of every machine before locking only those it will change."""
+    # Its person is still setting up (no agent yet, claimed within the grace):
+    # never retained or removed, and an idle one sleeps instead.
+    setting_up = onboarding(machine, workspaces, onboarding_grace, now)
+    if admin_stopped(machine):
+        return None
+    if machine.state == "queued" and now - machine.updated_at > QUEUED_TIMEOUT:
+        return "not_scheduled"
+    if _connect_timed_out(machine, now):
+        return "never_connected"
+    if _start_timed_out(machine, now):
+        return "never_started"
+    if given_up(machine) and now - machine.updated_at > LATE_GRACE:
+        return "gave_up"
+    if _retention_lapsed(machine, now):
+        return "retention_lapsed"
+    if (
+        _errored_unclaimed(machine, now, idle_minutes)
+        and not ever_hosted(workspaces)
+        and not setting_up
+    ):
+        return "release"
+    if idle_sleeping(machine) and not setting_up:
+        return "release"
+    if (
+        _idle_stops(machine, idle_minutes)
+        and machine.state == "ready"
+        and machine.desired_state == "running"
+        and (
+            controller_machine_idle(machine, timedelta(minutes=idle_minutes), now)
+            # Its controllers are refused while their owner is suspended, so
+            # they report nothing to find it idle by, and its agents are
+            # stopped: it sleeps as an idle machine does, and a message
+            # wakes it once the suspension is lifted.
+            or owner_suspended
+        )
+    ):
+        return "idle"
+    return None
+
+
+def _sweep_changes(
+    machine: CloudMachine,
+    workspaces: list[WorkspaceOnMachine],
+    idle_minutes: int,
+    now: datetime,
+    owner_suspended: bool,
+    onboarding_grace: timedelta,
+) -> bool:
+    """Whether `_sweep` would change the machine: a release changes it only
+    when it retains it (`retains`)."""
+    step = _sweep_step(
+        machine, workspaces, idle_minutes, now, owner_suspended, onboarding_grace
+    )
+    if step == "release":
+        return retains(machine, workspaces)
+    return step is not None
+
+
 async def _sweep(
     session: AsyncSession,
     machine: CloudMachine,
@@ -463,21 +547,20 @@ async def _sweep(
     retention_days: int,
     now: datetime,
     factory: async_sessionmaker[AsyncSession],
+    owner_suspended: bool,
     onboarding_grace: timedelta = timedelta(0),
 ) -> None:
     store = CloudMachineStore()
-    # Its person is still setting up (no agent yet, claimed within the grace):
-    # never retained or removed, and an idle one sleeps instead.
-    setting_up = onboarding(machine, workspaces, onboarding_grace, now)
-    if admin_stopped(machine):
-        return
-    if machine.state == "queued" and now - machine.updated_at > QUEUED_TIMEOUT:
+    step = _sweep_step(
+        machine, workspaces, idle_minutes, now, owner_suspended, onboarding_grace
+    )
+    if step == "not_scheduled":
         machine.state = "error"
         machine.error_code = "machine_connect_timeout"
         machine.error = "The cloud machine was not scheduled within 10 minutes. Retry it in Switch Console, or contact your administrator if it still cannot start."
         machine.updated_at = now
         _report_failure(session, machine, "not_scheduled")
-    elif _connect_timed_out(machine, now):
+    elif step == "never_connected":
         machine.state = "error"
         machine.error_code = "machine_connect_timeout"
         machine.error = "The cloud machine started but did not connect to Switch within 10 minutes. Retry it in Switch Console, or ask your administrator to check the machine's startup logs."
@@ -491,13 +574,13 @@ async def _sweep(
             "never_connected",
             finer="wake_failed" if machine.heartbeat_at is not None else None,
         )
-    elif _start_timed_out(machine, now):
+    elif step == "never_started":
         machine.state = "error"
         machine.error_code = "machine_connect_timeout"
         machine.error = "The cloud machine did not start within 10 minutes. Retry it in Switch Console, or contact your administrator if it still cannot start."
         machine.updated_at = now
         _report_failure(session, machine, "never_started")
-    elif given_up(machine) and now - machine.updated_at > LATE_GRACE:
+    elif step == "gave_up":
         # A start given up on and not taken back within the grace period: the
         # box scaler takes the box to 0, so it never runs on, unwatched, with
         # its login. Still `error`, so the person sees why; Retry wants it
@@ -510,36 +593,18 @@ async def _sweep(
             machine.id,
             machine.error_code,
         )
-    elif _retention_lapsed(machine, now):
+    elif step == "retention_lapsed":
         machine.desired_state = "deleted"
         bump_revision(machine, now)
         await _revoke_box_controllers(factory, machine, workspaces)
-    elif (
-        _errored_unclaimed(machine, now, idle_minutes)
-        and not ever_hosted(workspaces)
-        and not setting_up
-    ):
+    elif step == "release":
         await store.release_if_empty(
             machine, workspaces, retention_days=retention_days, now=now
         )
-    elif idle_sleeping(machine) and not setting_up:
-        await store.release_if_empty(
-            machine, workspaces, retention_days=retention_days, now=now
-        )
-    elif (
-        _idle_stops(machine, idle_minutes)
-        and machine.state == "ready"
-        and machine.desired_state == "running"
-        and (
-            controller_machine_idle(machine, timedelta(minutes=idle_minutes), now)
-            # Its controllers are refused while their owner is suspended, so
-            # they report nothing to find it idle by, and its agents are
-            # stopped: it sleeps as an idle machine does, and a message
-            # wakes it once the suspension is lifted.
-            or await owner_is_suspended(session, machine.owner_id)
-        )
-    ):
-        if not setting_up and await store.release_if_empty(
+    elif step == "idle":
+        if not onboarding(
+            machine, workspaces, onboarding_grace, now
+        ) and await store.release_if_empty(
             machine, workspaces, retention_days=retention_days, now=now
         ):
             # Idle with no agents left: released with its disk kept rather
@@ -677,6 +742,84 @@ async def _ask_for_waiting_boxes(
         )
 
 
+def _needs_workspaces(machine: CloudMachine, now: datetime, idle_minutes: int) -> bool:
+    """Whether what the machine serves can change what `_sweep_step` decides
+    for it: only for a machine in error past `ERRORED_UNCLAIMED_AFTER` or one
+    asleep after an idle stop, whose release turns on its agents and its
+    person setting up. Any other's step is the same whatever it serves."""
+    return _errored_unclaimed(machine, now, idle_minutes) or idle_sleeping(machine)
+
+
+async def _sweep_lifecycles(
+    session: AsyncSession,
+    factory: async_sessionmaker[AsyncSession],
+    candidates: list[CloudMachine],
+    being_made: frozenset[str],
+    config: SwitchConfig,
+    now: datetime,
+) -> None:
+    """The lifecycle sweep of `candidates` (`_sweep`), but those whose box is
+    still being made. Each is first decided as the pass read it, so only a
+    machine the sweep will change is locked: from its row alone where what
+    it serves can't matter (an awake box that isn't idle costs nothing),
+    with what it serves read in one statement a workspace otherwise
+    (`workspaces_on_many`), and which owners are suspended in one statement.
+    Locked, the machine, what it serves and its owner's suspension are read
+    again and `_sweep` decides on those: an agent placed, or a suspension
+    lifted, since the pass's first read is never missed."""
+    store = CloudMachineStore()
+    idle_minutes = config.hosted_idle_stop_minutes
+    grace = timedelta(hours=config.hosted_onboarding_grace_hours)
+    due = [
+        candidate
+        for candidate in candidates
+        if candidate.id not in being_made and _needs_sweep(candidate, now, idle_minutes)
+    ]
+    suspended = await suspended_among(
+        session,
+        {
+            candidate.owner_id
+            for candidate in due
+            if _idle_stops(candidate, idle_minutes)
+            and candidate.state == "ready"
+            and candidate.desired_state == "running"
+        },
+    )
+    await session.commit()
+    served = await workspaces_on_many(
+        factory,
+        [
+            candidate.id
+            for candidate in due
+            if _needs_workspaces(candidate, now, idle_minutes)
+        ],
+    )
+    for candidate in due:
+        if not _sweep_changes(
+            candidate,
+            served.get(candidate.id, []),
+            idle_minutes,
+            now,
+            candidate.owner_id in suspended,
+            grace,
+        ):
+            continue
+        machine = await store.locked(session, candidate.id)
+        if machine is not None:
+            await _sweep(
+                session,
+                machine,
+                await workspaces_of(factory, machine),
+                idle_minutes,
+                config.hosted_disk_retention_days,
+                now,
+                factory,
+                await owner_is_suspended(session, machine.owner_id),
+                grace,
+            )
+        await session.commit()
+
+
 async def sweep_hosted_machines(
     session: AsyncSession,
     factory: async_sessionmaker[AsyncSession],
@@ -690,7 +833,6 @@ async def sweep_hosted_machines(
     loop (`hosted_sweep`), one process at a time, so it costs the same however
     many controllers poll and however often, and runs when none does. Returns
     the machines read at the start. The caller commits."""
-    store = CloudMachineStore()
     candidates = list(
         await session.scalars(
             select(CloudMachine)
@@ -714,32 +856,17 @@ async def sweep_hosted_machines(
         # A machine whose box is still being made is left alone: its start
         # clocks run from the box's existence, not the claim.
         being_made = await open_provision_machines(session, now)
-    for candidate in candidates:
-        if candidate.id in being_made:
-            continue
-        if not _needs_sweep(candidate, now, config.hosted_idle_stop_minutes):
-            continue
-        machine = await store.locked(session, candidate.id)
-        if machine is not None:
-            await _sweep(
-                session,
-                machine,
-                await workspaces_on(factory, machine.id),
-                config.hosted_idle_stop_minutes,
-                config.hosted_disk_retention_days,
-                now,
-                factory,
-                timedelta(hours=config.hosted_onboarding_grace_hours),
-            )
-        await session.commit()
+    await _sweep_lifecycles(session, factory, candidates, being_made, config, now)
     if not boxes:
         return candidates
     if _codes_due(now):
         # Stored enrolment codes live no longer than the codes. A box's
         # only: a v1 machine's are kept, as before.
-        for candidate in candidates:
-            if candidate.backend == "box":
-                await clear_spent_codes(factory, candidate.id, now)
+        await clear_spent_codes_of(
+            factory,
+            [candidate for candidate in candidates if candidate.backend == "box"],
+            now,
+        )
     await _ask_for_waiting_boxes(factory, candidates, being_made, config, settings, now)
     # The warm pool: retire what no claim should take, then refill.
     await sweep_pool(factory, config, now)
