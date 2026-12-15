@@ -147,7 +147,8 @@ What it can't do, so don't offer it:
 ## Adding people to a room
 
 `create_room` and `add_users_to_room` name people by their **username on the room's
-messaging app** (or the e-mail address of their account there, except on Discord). Their
+messaging app** (or the e-mail address of their account there, except on Discord and
+Zulip; on Zulip the username is their full name exactly as Zulip shows it). Their
 Switch name, or the name they introduced themselves with, usually does not match and the
 person is left out.
 
