@@ -3045,7 +3045,7 @@ class ZulipAdapter(PlatformAdapter):
                         "principals": json.dumps([int(external_id)]),
                     },
                 )
-            except (ZulipError, ValueError) as exc:
+            except (ZulipError, httpx.HTTPError, ValueError) as exc:
                 logger.warning(
                     "Could not add Zulip user %s to a channel: %s", external_id, exc
                 )

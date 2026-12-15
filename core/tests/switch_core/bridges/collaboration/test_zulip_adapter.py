@@ -1208,6 +1208,32 @@ async def test_people_are_added_by_user_id_and_those_refused_are_named(
     assert PERSON in zulip.streams[ops]["subscribers"]
 
 
+async def test_a_timeout_adding_one_person_leaves_out_only_them(
+    zulip: FakeZulip,
+) -> None:
+    zulip.add_user(11, "Other Person")
+    ops = zulip.add_stream("ops")
+    adapter, _ = await _quiet(zulip)
+
+    def timed_out() -> httpx.Response:
+        raise httpx.ReadTimeout("Zulip took too long")
+
+    zulip.fail(
+        "POST",
+        "/api/v1/users/me/subscriptions",
+        timed_out,
+        when=lambda r: form(r).get("principals") == f"[{PERSON}]",
+    )
+    try:
+        left_out = await adapter.add_users_to_channel(
+            str(ops), ["a", "b"], [str(PERSON), "11"]
+        )
+    finally:
+        await adapter.stop()
+    assert left_out == [str(PERSON)]
+    assert 11 in zulip.streams[ops]["subscribers"]
+
+
 async def test_a_channels_members_are_its_people(zulip: FakeZulip) -> None:
     zulip.add_user(11, "Other Bot", is_bot=True, bot_type=1)
     ops = zulip.add_stream("ops", members=(PERSON, 11))
