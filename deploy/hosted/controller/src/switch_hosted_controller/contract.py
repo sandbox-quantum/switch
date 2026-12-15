@@ -1997,6 +1997,8 @@ LOG_LINES: list[dict[str, Any]] = [
      "source": "box_image_rollout.py", "pages": True},
     {"service": "switch-hosted-provisioner", "words": "Box operator ALERT: the box image rollout stage is stalled",
      "source": "box_image_rollout.py", "pages": True},
+    {"service": "switch-hosted-provisioner", "words": "Box operator ALERT: the box image rollout's progress",
+     "source": "box_operator.py", "pages": True},
     {"service": "switch-hosted-provisioner", "words": "Box operator ALERT: the cluster refused bringing a box's agent-egress up to date",
      "source": "box_operator.py", "pages": True},
     {"service": "switch-egress-lists", "words": "box-owners ALERT", "source": "egress_lists.py", "pages": True},
@@ -2006,6 +2008,12 @@ LOG_LINES: list[dict[str, Any]] = [
     # egress proxy's service tag). Core's own security event pages for every hit it records.
     {"service": "switch-egress-proxy", "words": "Egress threat ALERT", "source": "network_report.py", "pages": True},
 ]  # fmt: skip
+
+
+def _pages(line: dict[str, Any], found: str) -> bool:
+    return not line.get("only_with_any_of") or any(
+        word in found for word in line["only_with_any_of"]
+    )
 
 
 def log_lines_problems(src: Path) -> list[str]:
@@ -2021,7 +2029,8 @@ def log_lines_problems(src: Path) -> list[str]:
             continue
         for found in re.findall(r'"((?:[A-Za-z-]+ ){0,2}[A-Za-z-]+ ALERT[^"%]*)', path.read_text()):
             if not any(
-                found.startswith(line["words"]) or line["words"].startswith(found.rstrip(": "))
+                (found.startswith(line["words"]) and _pages(line, found))
+                or line["words"].startswith(found.rstrip(": "))
                 for line in LOG_LINES
             ):
                 problems.append(f"{path.name}: alert line {found!r} isn't in LOG_LINES")
