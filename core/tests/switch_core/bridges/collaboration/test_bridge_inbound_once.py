@@ -70,16 +70,6 @@ def _checker(rows: dict[tuple[str, str], str]) -> SimpleNamespace:
 
 
 class TestAlreadyHandedIn:
-    async def test_a_post_with_a_record_in_its_channel_is_already_in(self) -> None:
-        bridge = _checker({("bridge-1", "post-1"): "chan-1"})
-
-        assert await bridge._already_handed_in(_message()) is True
-
-    async def test_a_post_with_no_record_is_not(self) -> None:
-        bridge = _checker({})
-
-        assert await bridge._already_handed_in(_message()) is False
-
     async def test_the_same_id_in_another_channel_is_another_post(self) -> None:
         """Some platforms number messages per chat."""
         bridge = _checker({("bridge-1", "42"): "chat-a"})

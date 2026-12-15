@@ -771,10 +771,17 @@ function ConnectorCard({
             </span>
           </>
         )}
-        {card.badge && (
-          <Badge variant={TONE_BADGE[card.badge.tone]} title={card.detail ?? undefined}>
-            {card.badge.label}
-          </Badge>
+        {[card.badge, ...card.tags].map(
+          (tag) =>
+            tag && (
+              <Badge
+                key={tag.label}
+                variant={TONE_BADGE[tag.tone]}
+                title={tag === card.badge ? (card.detail ?? undefined) : undefined}
+              >
+                {tag.label}
+              </Badge>
+            )
         )}
       </span>
       {showDetail && (

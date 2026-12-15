@@ -1,6 +1,6 @@
 import { ArrowLeft, TriangleAlert } from 'lucide-react';
 import type { ReactNode } from 'react';
-import { type ConnectorIcon, type ConnectorTone, TONE_BADGE } from '../contracts/connectors';
+import { type ConnectorIcon, type ConnectorTag, TONE_BADGE } from '../contracts/connectors';
 import { Alert, AlertDescription, AlertTitle } from '../primitives/alert';
 import { Badge } from '../primitives/badge';
 import { Button } from '../primitives/button';
@@ -17,6 +17,7 @@ export function ConnectorProfileHeader({
   iconUrl,
   beta = false,
   badge,
+  tags,
   description,
   back,
   actions,
@@ -29,7 +30,9 @@ export function ConnectorProfileHeader({
   iconUrl: string | null;
   /** Whether the connector is currently in Beta. */
   beta?: boolean;
-  badge: { label: string; tone: ConnectorTone } | null;
+  badge: ConnectorTag | null;
+  /** A custom connector's tags, after the badge; none for the catalogue's. */
+  tags: ConnectorTag[];
   description: string;
   back: { label: string; onBack: () => void };
   actions: ReactNode;
@@ -58,7 +61,14 @@ export function ConnectorProfileHeader({
                   Beta
                 </Badge>
               )}
-              {badge && <Badge variant={TONE_BADGE[badge.tone]}>{badge.label}</Badge>}
+              {[badge, ...tags].map(
+                (tag) =>
+                  tag && (
+                    <Badge key={tag.label} variant={TONE_BADGE[tag.tone]}>
+                      {tag.label}
+                    </Badge>
+                  )
+              )}
             </div>
             <p className="text-sm text-foreground-muted">{description}</p>
             {children}

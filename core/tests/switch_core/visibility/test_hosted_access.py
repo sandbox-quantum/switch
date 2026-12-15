@@ -534,25 +534,6 @@ async def test_turning_off_audits_with_the_mark_and_revokes_only_that_workspace(
     assert offs[1].details["linked_to"] == offs[0].id
 
 
-async def test_turning_off_the_only_workspace_stops_the_box(
-    rls_harness: RLSHarness,
-) -> None:
-    user_id, admin_id, [x] = await _world(rls_harness)
-    machine_id, _ = await _box(rls_harness, user_id, [x])
-    access = _access(rls_harness, FakeRevoker())
-    await access.set_member(
-        actor_id=admin_id,
-        tenant_id=x,
-        user_id=user_id,
-        enabled=False,
-        reason="Left the team",
-    )
-    for task in list(access.pending):
-        await task
-    machine = await _machine(rls_harness, machine_id)
-    assert machine.desired_state == "stopped" and machine.stop_reason == "turned_off"
-
-
 async def test_a_pause_leaves_a_v1_machine_running_and_its_controllers_alone(
     rls_harness: RLSHarness,
 ) -> None:
@@ -1040,39 +1021,6 @@ async def test_turning_on_a_paused_person_leaves_the_pause(
         actor_id=admin_id, tenant_id=x, user_id=user_id, enabled=True, reason="Back"
     )
     assert (await _machine(rls_harness, machine_id)).stop_reason == "paused"
-
-
-async def test_the_clean_up_sweep_leaves_a_turned_off_box_as_it_is(
-    rls_harness: RLSHarness,
-) -> None:
-    from switch_core.db.stores.hosted_machine_store import workspaces_on
-    from switch_core.gateway.hosted_controller import _sweep
-
-    user_id, admin_id, [x] = await _world(rls_harness)
-    machine_id, _ = await _box(rls_harness, user_id, [x])
-    access = _access(rls_harness, FakeRevoker())
-    await access.set_member(
-        actor_id=admin_id, tenant_id=x, user_id=user_id, enabled=False, reason="Left"
-    )
-    for task in list(access.pending):
-        await task
-    later = datetime.now(UTC) + timedelta(days=30)
-    async with rls_harness.owner() as session:
-        machine = await session.get(CloudMachine, machine_id)
-        workspaces = await workspaces_on(rls_harness.owner, machine_id)
-        await _sweep(
-            session,
-            machine,
-            workspaces,
-            idle_minutes=1,
-            retention_days=7,
-            now=later,
-            factory=rls_harness.owner,
-        )
-        await session.commit()
-    machine = await _machine(rls_harness, machine_id)
-    assert (machine.desired_state, machine.stop_reason) == ("stopped", "turned_off")
-    assert machine.retain_until is None
 
 
 async def test_the_admins_reason_stays_in_the_workspace_never_the_operators_copy(

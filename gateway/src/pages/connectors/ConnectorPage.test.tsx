@@ -2017,7 +2017,8 @@ describe("a custom connector's page", () => {
     renderPage("custom-0a1b2c3d");
 
     expect(await screen.findByRole("heading", { name: "Acme CRM" })).toBeTruthy();
-    expect(screen.getAllByText("Your workspace").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("Custom").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("Shared").length).toBeGreaterThan(0);
     const general = screen.getByRole("heading", { name: "General" }).closest("section") as HTMLElement;
     expect(within(general).getByText("Grace Hopper")).toBeTruthy();
     expect(within(general).getByText("Everyone in Acme")).toBeTruthy();
@@ -2040,6 +2041,7 @@ describe("a custom connector's page", () => {
 
     expect(await screen.findByText("Connect Acme CRM to see its tools.")).toBeTruthy();
     expect(screen.getAllByText("Custom").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("Only you").length).toBeGreaterThan(0);
     fireEvent.click(screen.getByRole("button", { name: "Connect Acme CRM" }));
     await waitFor(() =>
       expect(calls).toContainEqual({ method: "POST", path: "/custom-connectors/custom-0a1b2c3d/connect", body: undefined }),

@@ -8,6 +8,7 @@ import {
   generateSealingKeyPair,
   HUB_CLOSE,
   HUB_PROTOCOL,
+  modelKeyLoginCredential,
   providerRuntimeIds,
   sealProviderLogin,
 } from '@switch-console/agent-providers';
@@ -189,6 +190,37 @@ function reportsFor(agentId: string): StatusReport['agents'] {
   return core.statusReports.flatMap((report) =>
     report.agents.filter((entry) => entry.agent_id === agentId)
   );
+}
+
+/** An Anthropic key given to the box as its box model login, sealed to `keys`. */
+function sealedAnthropicLogin(keys: { publicKey: string }) {
+  return {
+    revision: 1,
+    sealed: sealProviderLogin({
+      publicKey: keys.publicKey,
+      controllerId: core.controllerId,
+      provider: 'model:anthropic',
+      login: {
+        kind: 'model-key',
+        credential: modelKeyLoginCredential({
+          provider: 'anthropic',
+          key: 'anthropic-key-placeholder',
+          model: 'claude-sonnet-5',
+        }),
+      },
+    }),
+  };
+}
+
+/** Claude Code as the last status report has it. */
+function claudeReported() {
+  return core.statusReports.at(-1)?.providers.find((each) => each.provider === 'claude');
+}
+
+/** An operation for the box, pending now. */
+function modelLoginOperation(id: string, kind: string, params: Record<string, unknown>) {
+  core.addOperation({ id, kind, agent_id: null, params, created_at: '2026-01-01T00:00:00Z' });
+  core.push('operation.pending', { operation_id: id, kind, agent_id: null });
 }
 
 beforeEach(async () => {
@@ -437,6 +469,221 @@ describe('runController in box mode', () => {
         ),
       'the host restarted without the login'
     );
+    stop.abort();
+    expect(await running).toBe('stopped');
+  });
+
+  it('checks no box model login sent to be checked while the server does not offer them', async () => {
+    const keys = generateSealingKeyPair();
+    await secrets.set(SEALING_KEY, JSON.stringify(keys));
+    core.setAssignment({ revision: 1, agents: [] });
+    running = runController(boxDeps({ checkGivenLogin: async () => 'ok' as const }), stop.signal);
+    await waitFor(() => core.statusReports.length > 0, 'the box reporting');
+    core.addOperation({
+      id: 'op-check',
+      kind: 'provider.check_login',
+      agent_id: null,
+      params: {
+        provider: 'model:anthropic',
+        sealed: sealProviderLogin({
+          publicKey: keys.publicKey,
+          controllerId: core.controllerId,
+          provider: 'model:anthropic',
+          login: {
+            kind: 'model-key',
+            credential: modelKeyLoginCredential({
+              provider: 'anthropic',
+              key: 'anthropic-key-placeholder',
+              model: 'claude-sonnet-5',
+            }),
+          },
+        }),
+      },
+      created_at: '2026-01-01T00:00:00Z',
+    });
+    core.push('operation.pending', {
+      operation_id: 'op-check',
+      kind: 'provider.check_login',
+      agent_id: null,
+    });
+    await waitFor(() => core.results.has('op-check'), 'the check answered');
+    expect(core.results.get('op-check')).toMatchObject({
+      outcome: 'failed',
+      error: {
+        code: 'operation_unsupported',
+        message: expect.stringContaining('additional_agent_providers'),
+      },
+    });
+    stop.abort();
+    expect(await running).toBe('stopped');
+  });
+
+  it('tries a box model login for real when asked to check it again while the box still has it', async () => {
+    const keys = generateSealingKeyPair();
+    await secrets.set(SEALING_KEY, JSON.stringify(keys));
+    core.featureFlags = { additional_agent_providers: true };
+    core.sealedLogins.set('model:anthropic', {
+      revision: 1,
+      sealed: sealProviderLogin({
+        publicKey: keys.publicKey,
+        controllerId: core.controllerId,
+        provider: 'model:anthropic',
+        login: {
+          kind: 'model-key',
+          credential: modelKeyLoginCredential({
+            provider: 'anthropic',
+            key: 'anthropic-key-placeholder',
+            model: 'claude-sonnet-5',
+          }),
+        },
+      }),
+    });
+    runtime.readiness = { status: 'unauthenticated', message: 'Not signed in.', models: [] };
+    core.setAssignment({ revision: 1, agents: [] });
+    running = runController(boxDeps({ checkGivenLogin: async () => 'ok' as const }), stop.signal);
+    await waitFor(() => core.statusReports.length > 0, 'the box reporting');
+    // Given: the box takes it up, and Claude Code signs in with it.
+    const operation = (id: string, kind: string, params: Record<string, unknown>) => {
+      core.addOperation({ id, kind, agent_id: null, params, created_at: '2026-01-01T00:00:00Z' });
+      core.push('operation.pending', { operation_id: id, kind, agent_id: null });
+    };
+    operation('op-take-up', 'provider.login', { provider: 'model:anthropic', method: 'sealed' });
+    await waitFor(() => core.results.has('op-take-up'), 'the login taken up');
+    expect(core.results.get('op-take-up')).toMatchObject({
+      outcome: 'succeeded',
+      output: { model_login: { used_by: expect.arrayContaining(['claude']) } },
+    });
+    const before = runtime.loginProbeVerifies.length;
+    operation('op-recheck-model', 'provider.recheck', { provider: 'model:anthropic' });
+    await waitFor(() => core.results.has('op-recheck-model'), 'the recheck answered');
+    expect(core.results.get('op-recheck-model')).toMatchObject({
+      outcome: 'succeeded',
+      output: {
+        model_login: { provider: 'model:anthropic', used_by: expect.arrayContaining(['claude']) },
+      },
+    });
+    const verifies = runtime.loginProbeVerifies.slice(before);
+    expect(verifies.length).toBeGreaterThan(0);
+    expect(verifies.every(Boolean)).toBe(true);
+    stop.abort();
+    expect(await running).toBe('stopped');
+  });
+
+  it('signs its providers in with a box model login already there when it starts, unasked', async () => {
+    const keys = generateSealingKeyPair();
+    await secrets.set(SEALING_KEY, JSON.stringify(keys));
+    core.featureFlags = { additional_agent_providers: true };
+    core.sealedLogins.set('model:anthropic', sealedAnthropicLogin(keys));
+    runtime.readiness = { status: 'unauthenticated', message: 'Not signed in.', models: [] };
+    core.setAssignment({ revision: 1, agents: [] });
+    running = runController(boxDeps({ checkGivenLogin: async () => 'ok' as const }), stop.signal);
+    // No operation: the first status answer says box model logins are
+    // offered, and Claude Code is checked again with them.
+    await waitFor(
+      () => claudeReported()?.box_model_login === 'anthropic',
+      'Claude Code on the box model login',
+      5_000
+    );
+    expect(claudeReported()).toMatchObject({ auth: 'ok', box_model_login: 'anthropic' });
+    stop.abort();
+    expect(await running).toBe('stopped');
+  });
+
+  it('keeps its agent on the box model login across a restart: same gateway token, no withdrawal', async () => {
+    const keys = generateSealingKeyPair();
+    await secrets.set(SEALING_KEY, JSON.stringify(keys));
+    core.featureFlags = { additional_agent_providers: true };
+    core.sealedLogins.set('model:anthropic', sealedAnthropicLogin(keys));
+    runtime.readiness = { status: 'unauthenticated', message: 'Not signed in.', models: [] };
+    runtime.loginReadiness = { status: 'authenticated', message: 'Signed in.', models: [] };
+    core.setAssignment({ revision: 1, agents: [agent(1)] });
+    const box = () =>
+      boxDeps({ providerGateway: true, checkGivenLogin: async () => 'ok' as const });
+    running = runController(box(), stop.signal);
+    await waitFor(
+      () => runtime.credentials.get('agent-1')?.gateway?.token.startsWith('swpg_') === true,
+      'the agent on the gateway'
+    );
+    const token = runtime.credentials.get('agent-1')!.gateway!.token;
+    expect(runtime.credentials.get('agent-1')?.gateway?.revision).toBe('model:anthropic#1');
+
+    // The controller restarts (a self-update, a crash): its first reconcile
+    // runs before any status answer.
+    stop.abort();
+    expect(await running).toBe('stopped');
+    const calls = runtime.calls.length;
+    stop = new AbortController();
+    running = runController(box(), stop.signal);
+    await waitFor(() => core.statusReports.length > 0, 'the restarted controller reporting');
+    await waitFor(
+      () => claudeReported()?.box_model_login === 'anthropic',
+      'Claude Code on the box model login again'
+    );
+    await delay(500);
+    expect(runtime.credentials.get('agent-1')?.gateway?.token).toBe(token);
+    expect(runtime.calls.slice(calls).map((call) => call.kind)).not.toContain(
+      'forgetProviderLogin'
+    );
+    stop.abort();
+    expect(await running).toBe('stopped');
+  });
+
+  it('moves its providers off a removed box model login when asked to check it again', async () => {
+    const keys = generateSealingKeyPair();
+    await secrets.set(SEALING_KEY, JSON.stringify(keys));
+    core.featureFlags = { additional_agent_providers: true };
+    core.sealedLogins.set('model:anthropic', sealedAnthropicLogin(keys));
+    runtime.readiness = { status: 'unauthenticated', message: 'Not signed in.', models: [] };
+    core.setAssignment({ revision: 1, agents: [] });
+    running = runController(boxDeps({ checkGivenLogin: async () => 'ok' as const }), stop.signal);
+    await waitFor(
+      () => claudeReported()?.box_model_login === 'anthropic',
+      'Claude Code on the box model login'
+    );
+    // Removed: Switch answers 404 for it.
+    core.sealedLogins.delete('model:anthropic');
+    modelLoginOperation('op-removed', 'provider.recheck', { provider: 'model:anthropic' });
+    await waitFor(() => core.results.has('op-removed'), 'the recheck answered');
+    expect(core.results.get('op-removed')).toMatchObject({
+      outcome: 'succeeded',
+      output: { model_login: { provider: 'model:anthropic', used_by: [] } },
+    });
+    await waitFor(() => claudeReported()?.auth === 'missing', 'Claude Code off the login');
+    expect(claudeReported()).not.toHaveProperty('box_model_login');
+    stop.abort();
+    expect(await running).toBe('stopped');
+  });
+
+  it('fails the recheck of a removed box model login it cannot fetch, and moves off it once it can', async () => {
+    const keys = generateSealingKeyPair();
+    await secrets.set(SEALING_KEY, JSON.stringify(keys));
+    core.featureFlags = { additional_agent_providers: true };
+    core.sealedLogins.set('model:anthropic', sealedAnthropicLogin(keys));
+    runtime.readiness = { status: 'unauthenticated', message: 'Not signed in.', models: [] };
+    core.setAssignment({ revision: 1, agents: [] });
+    running = runController(boxDeps({ checkGivenLogin: async () => 'ok' as const }), stop.signal);
+    await waitFor(
+      () => claudeReported()?.box_model_login === 'anthropic',
+      'Claude Code on the box model login'
+    );
+    // Removed, and the box's fetch of it fails once.
+    core.sealedLogins.delete('model:anthropic');
+    core.scripted.push({
+      method: 'GET',
+      path: `/v1/management/controllers/${core.controllerId}/provider-credentials/${encodeURIComponent('model:anthropic')}`,
+      status: 503,
+      body: { detail: { code: 'unavailable', message: 'Try again.' } },
+    });
+    modelLoginOperation('op-unreached', 'provider.recheck', { provider: 'model:anthropic' });
+    await waitFor(() => core.results.has('op-unreached'), 'the recheck answered');
+    expect(core.results.get('op-unreached')).toMatchObject({
+      outcome: 'failed',
+      error: { code: 'switch_unreachable', message: expect.stringContaining('model:anthropic') },
+    });
+    // Its check isn't kept as fresh: the next one asks Switch again, finds it
+    // gone, and Claude Code moves off it without waiting out the check's TTL.
+    await waitFor(() => claudeReported()?.auth === 'missing', 'Claude Code off the login', 5_000);
+    expect(claudeReported()).not.toHaveProperty('box_model_login');
     stop.abort();
     expect(await running).toBe('stopped');
   });
@@ -908,6 +1155,46 @@ describe('runController on a split box with the provider gateway', () => {
     } as never)) as { env: Record<string, string>; done: () => void };
     expect(kept.env).toEqual({ COPILOT_GITHUB_TOKEN: 'github_pat_given' });
     kept.done();
+    // A model provider's key Junie or Cline runs on is checked as an agent runs
+    // it: through the gateway (Junie's Bedrock proxy or model profile, Cline's
+    // settings), every model provider a box offers them, never the key.
+    const modelKey = (provider: string, key: Record<string, string>) =>
+      ({
+        status: 'connected',
+        provider,
+        revision: '1',
+        kind: 'model-key',
+        credential: modelKeyLoginCredential({ key: 'REAL-model-key', ...key } as never),
+      }) as never;
+    const keys: Record<string, string>[] = [
+      { provider: 'amazon-bedrock', region: 'eu-central-1' },
+      { provider: 'xai' },
+      { provider: 'groq' },
+      { provider: 'anthropic' },
+    ];
+    for (const key of keys) {
+      const junie = (await probeEnv!('junie', modelKey('junie', key))) as {
+        env: Record<string, string>;
+        done: () => void;
+      };
+      expect(junie).not.toBeNull();
+      expect(JSON.stringify(junie.env)).not.toContain('REAL');
+      expect(JSON.stringify(junie.env)).toContain('swpg_');
+      expect(junie.env.JUNIE_API_KEY).toBe('');
+      expect(
+        key.provider === 'amazon-bedrock'
+          ? junie.env.SWITCH_JUNIE_BEDROCK_PROXY
+          : junie.env.SWITCH_JUNIE_MODEL_PROFILE
+      ).toBeTruthy();
+      junie.done();
+    }
+    const cline = (await probeEnv!(
+      'cline',
+      modelKey('cline', { provider: 'amazon-bedrock', region: 'eu-central-1' })
+    )) as { env: Record<string, string>; done: () => void };
+    expect(JSON.stringify(cline.env)).not.toContain('REAL');
+    expect(cline.env.CLINE_API_KEY?.startsWith('swpg_')).toBe(true);
+    cline.done();
   });
 });
 

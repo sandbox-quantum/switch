@@ -678,7 +678,11 @@ describe('a custom connector', () => {
   it('shows its own icon, whose it is and who added it on its card', () => {
     expect(connectorCardView(entry({ custom }), MEMBER, false)).toMatchObject({
       iconUrl: custom.icon_data_url,
-      badge: { label: 'Custom', tone: 'muted' },
+      badge: null,
+      tags: [
+        { label: 'Custom', tone: 'muted' },
+        { label: 'Only you', tone: 'good' },
+      ],
       detail: 'Added by Grace',
       quick: 'connect',
     });

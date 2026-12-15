@@ -137,20 +137,25 @@ class SkillStore:
             file_count=len(manifest),
         )
 
-    async def get(self, session: AsyncSession, skill_id: str) -> Skill | None:
+    async def get(
+        self, session: AsyncSession, skill_id: str, *, for_update: bool = False
+    ) -> Skill | None:
         tenant_id = require_tenant_id()
-        result = await session.execute(
+        stmt = (
             select(Skill)
             .where(Skill.id == skill_id, Skill.tenant_id == tenant_id)
             .execution_options(populate_existing=True)
         )
+        if for_update:
+            stmt = stmt.with_for_update()
+        result = await session.execute(stmt)
         return result.scalar_one_or_none()
 
     async def get_bundle(
-        self, session: AsyncSession, skill_id: str
+        self, session: AsyncSession, skill_id: str, *, for_update: bool = False
     ) -> SkillBundle | None:
         tenant_id = require_tenant_id()
-        skill = await self.get(session, skill_id)
+        skill = await self.get(session, skill_id, for_update=for_update)
         if skill is None:
             return None
         manifest_rows = await session.execute(
@@ -197,9 +202,13 @@ class SkillStore:
         description: str | None = None,
         content: str | None = None,
         files: dict[str, str] | None = None,
+        source_kind: str | None = None,
+        imported_content_sha256: str | None = None,
+        imported_at: datetime | None = None,
+        update_source: bool = False,
     ) -> SkillBundle:
         tenant_id = require_tenant_id()
-        bundle = await self.get_bundle(session, skill_id)
+        bundle = await self.get_bundle(session, skill_id, for_update=True)
         if bundle is None:
             raise ValueError(f"Skill not found: {skill_id}")
         skill = bundle.skill
@@ -209,6 +218,10 @@ class SkillStore:
             skill.title = title
         if description is not None:
             skill.description = description
+        if update_source:
+            skill.source_kind = source_kind
+            skill.imported_content_sha256 = imported_content_sha256
+            skill.imported_at = imported_at
 
         next_content = content if content is not None else bundle.content
         next_files = dict(files) if files is not None else dict(bundle.files)
@@ -245,8 +258,22 @@ class SkillStore:
         )
 
     async def delete(self, session: AsyncSession, skill_id: str) -> list[str]:
-        """Delete a skill, prune unreferenced blobs, and return attached agent IDs."""
+        """Delete a skill, prune unreferenced blobs, and return attached agent IDs.
+
+        Locks the ``user_skills`` row first so concurrent PATCH, re-import,
+        attach, and delete transactions acquire locks in the same order and
+        cannot deadlock or leave unreferenced blobs behind.
+        """
         tenant_id = require_tenant_id()
+        locked = (
+            await session.execute(
+                select(Skill.id)
+                .where(Skill.id == skill_id, Skill.tenant_id == tenant_id)
+                .with_for_update()
+            )
+        ).scalar_one_or_none()
+        if locked is None:
+            return []
         rows = await session.execute(
             select(agent_skills.c.agent_id).where(
                 agent_skills.c.skill_id == skill_id,
@@ -446,3 +473,26 @@ class SkillStore:
             .group_by(SkillFile.skill_id)
         )
         return {row[0]: int(row[1]) for row in result.all()}
+
+    async def main_contents(
+        self, session: AsyncSession, skill_ids: list[str]
+    ) -> dict[str, str]:
+        """Return ``{skill_id: SKILL.md text}`` for the requested skills."""
+        if not skill_ids:
+            return {}
+        tenant_id = require_tenant_id()
+        result = await session.execute(
+            select(SkillFile.skill_id, SkillFile.content_sha256).where(
+                SkillFile.tenant_id == tenant_id,
+                SkillFile.skill_id.in_(skill_ids),
+                SkillFile.path == SKILL_MAIN_PATH,
+            )
+        )
+        hash_by_skill = {str(row[0]): str(row[1]) for row in result.all()}
+        blobs = await self._blobs.get_blobs(session, set(hash_by_skill.values()))
+        out: dict[str, str] = {}
+        for sid, digest in hash_by_skill.items():
+            raw = blobs.get(digest)
+            if raw is not None:
+                out[sid] = raw.decode("utf-8", errors="replace")
+        return out

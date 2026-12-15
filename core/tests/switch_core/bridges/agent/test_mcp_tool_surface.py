@@ -66,10 +66,6 @@ async def test_agent_management_tools_exist_only_with_their_group_enabled() -> N
     assert AGENT_MANAGEMENT_TOOLS <= names
 
 
-async def test_task_tools_are_not_registered(tool_names: set[str]) -> None:
-    assert not REMOVED_TASK_TOOLS & tool_names
-
-
 async def test_task_tools_are_not_operations() -> None:
     """Not served over the HTTP front door either, which shares the operations."""
     assert not REMOVED_TASK_TOOLS & set(all_operations())

@@ -1980,6 +1980,8 @@ export interface AuthConfig {
   password_login_enabled: boolean;
   /** Whether this page offers sign-up; absent from older servers. */
   web_signup_enabled?: boolean;
+  /** Whether this server allows self-service account deletion; absent from older servers. */
+  account_deletion_enabled?: boolean;
   /** Whether this is a test server, which offers test tools; absent from older servers. */
   test_account_reset_enabled?: boolean;
   oidc_enabled: boolean;
@@ -3706,6 +3708,9 @@ export interface SkillSummary {
   owner_name?: string | null;
   attached_agents_count: number;
   file_count: number;
+  source_kind?: string | null;
+  imported_at?: string | null;
+  delivery_warning?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -3714,6 +3719,7 @@ export interface SkillDetail extends SkillSummary {
   content: string;
   files: Record<string, string>;
   attached_agents: SkillAttachedAgent[];
+  edited_since_import?: boolean;
 }
 
 export interface SkillCreateInput {
@@ -3721,6 +3727,7 @@ export interface SkillCreateInput {
   title?: string;
   description: string;
   content: string;
+  files?: Record<string, string>;
 }
 
 export interface SkillUpdateInput {
@@ -3728,6 +3735,84 @@ export interface SkillUpdateInput {
   title?: string;
   description?: string;
   content?: string;
+  files?: Record<string, string>;
+}
+
+export interface SkillLimitsResponse {
+  upload_max_bytes: number;
+  max_skill_bytes: number;
+  max_file_bytes: number;
+  max_total_bytes: number;
+  max_extra_files: number;
+  max_skills_per_agent: number;
+}
+
+export interface SkillImportSkippedFile {
+  path: string;
+  reason: string;
+}
+
+export interface SkillImportPreviewFile {
+  path: string;
+  size_bytes: number;
+  runnable?: boolean;
+}
+
+export interface SkillReimportDiff {
+  changed: number;
+  added: number;
+  removed: number;
+}
+
+export interface SkillImportConfirmation {
+  requires_confirmation: true;
+  preview_sha256: string;
+  slug: string;
+  suggested_slug: string;
+  existing_skill_id?: string | null;
+  title: string;
+  description: string;
+  source_kind: string;
+  files: SkillImportPreviewFile[];
+  total_size_bytes: number;
+  skipped_files: SkillImportSkippedFile[];
+}
+
+export interface SkillReimportConfirmation {
+  requires_confirmation: true;
+  preview_sha256: string;
+  skill_id: string;
+  slug: string;
+  title: string;
+  source_kind: string;
+  file_count: number;
+  total_size_bytes: number;
+  files: SkillImportPreviewFile[];
+  diff: SkillReimportDiff;
+  skipped_files: SkillImportSkippedFile[];
+  renamed_from?: string | null;
+  edited_since_import: boolean;
+  description_preserved?: boolean;
+  attached_agents: SkillAttachedAgent[];
+}
+
+export interface SkillReimportResult extends SkillDetail {
+  diff: SkillReimportDiff;
+  renamed_from?: string | null;
+  skipped_files: SkillImportSkippedFile[];
+}
+
+export type WebSkillImportSource =
+  | { kind: "zip"; file: File }
+  | {
+      kind: "folder";
+      folderName: string;
+      entries: { path: string; file: File }[];
+      skippedFiles?: SkillImportSkippedFile[];
+    };
+
+export async function loadSkillLimits(): Promise<SkillLimitsResponse> {
+  return jsonRequest<SkillLimitsResponse>("/skills/limits", "GET");
 }
 
 export async function loadSkills(): Promise<SkillSummary[]> {
@@ -3739,11 +3824,110 @@ export async function loadSkill(id: string): Promise<SkillDetail> {
 }
 
 export async function createSkill(input: SkillCreateInput): Promise<SkillDetail> {
-  return jsonRequest<SkillDetail>("/skills", "POST", input);
+  const res = await gatewayFetch(
+    `${BASE}/skills`,
+    {
+      method: "POST",
+      credentials: "include",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(input),
+    },
+    LONG_REQUEST_TIMEOUT_MS,
+  );
+  if (!res.ok) throw await failure(res);
+  return (await res.json()) as SkillDetail;
 }
 
 export async function updateSkill(id: string, input: SkillUpdateInput): Promise<SkillDetail> {
-  return jsonRequest<SkillDetail>(`/skills/${encodeURIComponent(id)}`, "PATCH", input);
+  const res = await gatewayFetch(
+    `${BASE}/skills/${encodeURIComponent(id)}`,
+    {
+      method: "PATCH",
+      credentials: "include",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(input),
+    },
+    LONG_REQUEST_TIMEOUT_MS,
+  );
+  if (!res.ok) throw await failure(res);
+  return (await res.json()) as SkillDetail;
+}
+
+function buildWebImportFormData(
+  source: WebSkillImportSource,
+  fields: Record<string, string>,
+): FormData {
+  const form = new FormData();
+  for (const [k, v] of Object.entries(fields)) {
+    form.append(k, v);
+  }
+  if (source.kind === "zip") {
+    form.append("file", source.file, source.file.name);
+    return form;
+  }
+  form.append("folder_name", source.folderName);
+  if (source.skippedFiles && source.skippedFiles.length > 0) {
+    form.append("locally_skipped", JSON.stringify(source.skippedFiles));
+  }
+  for (const entry of source.entries) {
+    form.append("paths", entry.path);
+    form.append("files", entry.file, entry.file.name);
+  }
+  return form;
+}
+
+export async function importSkill(
+  source: WebSkillImportSource,
+  opts: {
+    preview?: boolean;
+    confirm?: boolean;
+    confirmSkipped?: boolean;
+    previewSha256?: string;
+    signal?: AbortSignal;
+  } = {},
+): Promise<SkillImportConfirmation | SkillDetail> {
+  const form = buildWebImportFormData(source, {
+    ...(opts.preview ? { preview: "true" } : {}),
+    ...(opts.confirm ? { confirm: "true" } : {}),
+    ...(opts.confirmSkipped ? { confirm_skipped: "true" } : {}),
+    ...(opts.previewSha256 ? { preview_sha256: opts.previewSha256 } : {}),
+  });
+  const res = await gatewayFetch(
+    `${BASE}/skills/import`,
+    {
+      method: "POST",
+      credentials: "include",
+      body: form,
+      signal: opts.signal,
+    },
+    LONG_REQUEST_TIMEOUT_MS,
+  );
+  if (!res.ok) throw await failure(res);
+  return (await res.json()) as SkillImportConfirmation | SkillDetail;
+}
+
+export async function reimportSkill(
+  skillId: string,
+  source: WebSkillImportSource,
+  opts: { confirm?: boolean; previewSha256?: string; signal?: AbortSignal } = {},
+): Promise<SkillReimportConfirmation | SkillReimportResult> {
+  const endpoint = `/skills/${encodeURIComponent(skillId)}/reimport`;
+  const form = buildWebImportFormData(source, {
+    confirm: opts.confirm ? "true" : "false",
+    ...(opts.previewSha256 ? { preview_sha256: opts.previewSha256 } : {}),
+  });
+  const res = await gatewayFetch(
+    `${BASE}${endpoint}`,
+    {
+      method: "POST",
+      credentials: "include",
+      body: form,
+      signal: opts.signal,
+    },
+    LONG_REQUEST_TIMEOUT_MS,
+  );
+  if (!res.ok) throw await failure(res);
+  return (await res.json()) as SkillReimportConfirmation | SkillReimportResult;
 }
 
 export async function deleteSkill(id: string): Promise<void> {

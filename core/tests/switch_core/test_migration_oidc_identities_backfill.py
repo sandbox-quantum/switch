@@ -10,6 +10,8 @@ short of the migration under test, then runs it and inspects what came out.
 
 from __future__ import annotations
 
+import json
+import re
 from pathlib import Path
 from typing import Any
 
@@ -19,6 +21,8 @@ from alembic.runtime.environment import EnvironmentContext
 from alembic.script import ScriptDirectory
 from sqlalchemy import Connection, text
 from sqlalchemy.ext.asyncio import create_async_engine
+
+from tests.migration_templates import database_at
 
 _CORE = Path(__file__).resolve().parents[2]
 _BACKFILL_DB = "migration_oidc_identities_backfill"
@@ -50,15 +54,9 @@ def _upgrade_to(revision: str) -> Any:
 
 @pytest.fixture
 async def backfill_url(postgres_url: str) -> Any:
-    admin = create_async_engine(postgres_url, isolation_level="AUTOCOMMIT")
-    async with admin.connect() as connection:
-        await connection.execute(text(f'DROP DATABASE IF EXISTS "{_BACKFILL_DB}"'))
-        await connection.execute(text(f'CREATE DATABASE "{_BACKFILL_DB}"'))
-    await admin.dispose()
-
-    base, _, _ = postgres_url.rpartition("/")
+    url = await database_at(postgres_url, _BACKFILL_DB, _PRE_MIGRATION_REVISION, ())
     try:
-        yield f"{base}/{_BACKFILL_DB}"
+        yield url
     finally:
         admin = create_async_engine(postgres_url, isolation_level="AUTOCOMMIT")
         async with admin.connect() as connection:
@@ -124,47 +122,6 @@ async def test_backfill_migrates_full_pairs_and_legacy_rows_and_leaves_others_al
     assert by_id["password"] is None
 
 
-async def test_backfill_refuses_when_two_users_share_a_legacy_subject(
-    backfill_url: str,
-) -> None:
-    # Two users with the same oidc_sub and no recorded issuer can't be told
-    # apart by subject alone; UNIQUE(sub) WHERE iss IS NULL would reject the
-    # second INSERT anyway, but the pre-flight check exists to fail with a
-    # message a human can act on instead of a bare constraint violation.
-    engine = create_async_engine(backfill_url)
-    try:
-        async with engine.begin() as connection:
-            await connection.run_sync(_upgrade_to(_PRE_MIGRATION_REVISION))
-
-        async with engine.begin() as connection:
-            await connection.execute(
-                text(
-                    """
-                    INSERT INTO users (id, name, email, role, password_hash, metadata)
-                    VALUES
-                        ('claimant-a', 'A', 'claimant-a@example.com', 'admin', NULL,
-                         '{"oidc_sub": "okta|shared"}'),
-                        ('claimant-b', 'B', 'claimant-b@example.com', 'user', NULL,
-                         '{"oidc_sub": "okta|shared"}')
-                    """
-                )
-            )
-
-        with pytest.raises(RuntimeError, match="okta\\|shared"):
-            async with engine.begin() as connection:
-                await connection.run_sync(_upgrade_to(_MIGRATION_UNDER_TEST))
-
-        async with engine.connect() as connection:
-            table_exists = await connection.execute(
-                text(
-                    "SELECT to_regclass('public.oidc_identities') IS NOT NULL AS exists"
-                )
-            )
-            assert table_exists.scalar() is False
-    finally:
-        await engine.dispose()
-
-
 async def test_backfill_allows_two_distinct_issuers_sharing_a_subject(
     backfill_url: str,
 ) -> None:
@@ -215,13 +172,43 @@ async def test_backfill_allows_two_distinct_issuers_sharing_a_subject(
     ]
 
 
-async def test_backfill_refuses_when_two_users_share_an_identical_full_pair(
+@pytest.mark.parametrize(
+    ("first_metadata", "second_metadata", "shared_sub"),
+    [
+        pytest.param(
+            {"oidc_sub": "okta|shared"},
+            {"oidc_sub": "okta|shared"},
+            "okta|shared",
+            # UNIQUE(sub) WHERE iss IS NULL would reject the second INSERT
+            # anyway; the pre-flight exists to fail with a message a human
+            # can act on instead of a bare constraint violation.
+            id="two-legacy-rows-share-a-subject",
+        ),
+        pytest.param(
+            {"oidc_iss": "https://idp.example", "oidc_sub": "okta|shared-full"},
+            {"oidc_iss": "https://idp.example", "oidc_sub": "okta|shared-full"},
+            "okta|shared-full",
+            # Would otherwise die on UNIQUE(iss, sub) mid-migration with no
+            # indication which users are involved.
+            id="two-users-share-an-identical-full-pair",
+        ),
+        pytest.param(
+            {"oidc_sub": "okta|mixed-shared"},
+            {"oidc_iss": "https://idp.example", "oidc_sub": "okta|mixed-shared"},
+            "okta|mixed-shared",
+            # No constraint stops either insert, and the legacy row would be
+            # permanently unreachable: a later login always matches the full
+            # pair via the exact (iss, sub) lookup first.
+            id="a-legacy-row-shares-a-subject-with-a-full-pair",
+        ),
+    ],
+)
+async def test_backfill_refuses_an_ambiguous_subject(
     backfill_url: str,
+    first_metadata: dict[str, str],
+    second_metadata: dict[str, str],
+    shared_sub: str,
 ) -> None:
-    # Two users with the exact same (iss, sub) would otherwise die on the new
-    # UNIQUE(iss, sub) constraint mid-migration with a bare violation and no
-    # indication which users are involved; the pre-flight check must catch
-    # this case too, not only the no-issuer one.
     engine = create_async_engine(backfill_url)
     try:
         async with engine.begin() as connection:
@@ -230,63 +217,18 @@ async def test_backfill_refuses_when_two_users_share_an_identical_full_pair(
         async with engine.begin() as connection:
             await connection.execute(
                 text(
-                    """
+                    f"""
                     INSERT INTO users (id, name, email, role, password_hash, metadata)
                     VALUES
-                        ('full-a', 'A', 'full-a@example.com', 'admin', NULL,
-                         '{"oidc_iss": "https://idp.example", "oidc_sub": "okta|shared-full"}'),
-                        ('full-b', 'B', 'full-b@example.com', 'user', NULL,
-                         '{"oidc_iss": "https://idp.example", "oidc_sub": "okta|shared-full"}')
+                        ('claimant-a', 'A', 'claimant-a@example.com', 'admin', NULL,
+                         '{json.dumps(first_metadata)}'),
+                        ('claimant-b', 'B', 'claimant-b@example.com', 'user', NULL,
+                         '{json.dumps(second_metadata)}')
                     """
                 )
             )
 
-        with pytest.raises(RuntimeError, match="okta\\|shared-full"):
-            async with engine.begin() as connection:
-                await connection.run_sync(_upgrade_to(_MIGRATION_UNDER_TEST))
-
-        async with engine.connect() as connection:
-            table_exists = await connection.execute(
-                text(
-                    "SELECT to_regclass('public.oidc_identities') IS NOT NULL AS exists"
-                )
-            )
-            assert table_exists.scalar() is False
-    finally:
-        await engine.dispose()
-
-
-async def test_backfill_refuses_when_a_legacy_row_shares_a_subject_with_a_full_pair(
-    backfill_url: str,
-) -> None:
-    # The case that previously failed silently: a legacy (no-issuer) row and
-    # a full-pair row sharing one subject would both migrate cleanly on their
-    # own — no constraint stops either insert — and the legacy row would then
-    # be permanently unreachable, since a later login always matches the
-    # full pair via the exact (iss, sub) lookup first. The pre-flight must
-    # catch this even though neither row alone, nor together, would trip
-    # either unique index at insert time.
-    engine = create_async_engine(backfill_url)
-    try:
-        async with engine.begin() as connection:
-            await connection.run_sync(_upgrade_to(_PRE_MIGRATION_REVISION))
-
-        async with engine.begin() as connection:
-            await connection.execute(
-                text(
-                    """
-                    INSERT INTO users (id, name, email, role, password_hash, metadata)
-                    VALUES
-                        ('orphaned-legacy', 'Legacy', 'orphaned-legacy@example.com',
-                         'admin', NULL, '{"oidc_sub": "okta|mixed-shared"}'),
-                        ('winning-full', 'Full', 'winning-full@example.com', 'user',
-                         NULL,
-                         '{"oidc_iss": "https://idp.example", "oidc_sub": "okta|mixed-shared"}')
-                    """
-                )
-            )
-
-        with pytest.raises(RuntimeError, match="okta\\|mixed-shared"):
+        with pytest.raises(RuntimeError, match=re.escape(shared_sub)):
             async with engine.begin() as connection:
                 await connection.run_sync(_upgrade_to(_MIGRATION_UNDER_TEST))
 

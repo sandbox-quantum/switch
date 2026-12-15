@@ -617,6 +617,7 @@ function ConnectorProfile({ connectorId }: { connectorId: string }) {
         iconUrl={state.iconUrl}
         beta={Boolean(connection.beta)}
         badge={state.badge}
+        tags={state.tags}
         description={state.description}
         back={{ label: back.label, onBack: () => navigate(back.to) }}
         actions={

@@ -1,6 +1,5 @@
 import type { ChildProcess } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { rm } from 'node:fs/promises';
 import { z } from 'zod';
 import { answerFormElicitations, FORM_ELICITATION_CAPABILITIES } from '../acp/elicitation';
 import type { AcpCompactionProgress, AcpProviderHooks } from '../acp/hooks';
@@ -9,7 +8,7 @@ import { ProviderUnavailableError, type ProviderCapabilities } from '../adapter'
 import { spawnProvider } from '../provider-process';
 import { readiness, type ProviderReadiness, type SignInCheckInput } from '../readiness';
 import { mcpConfigFor, permissionConfigFor, type OpencodeConfigFile } from './config';
-import { prepareOpencodeHome } from './home';
+import { prepareOpencodeHome, removeOpencodeHome } from './home';
 import { findFreePort, stopOpencodeProcess, type OpencodeSkill } from './server';
 import { OPENCODE_LOGIN } from './sign-in';
 
@@ -246,7 +245,7 @@ export function opencodeAcpHooks(skills: OpencodeSkill[]): AcpProviderHooks {
         command: binaryPath,
         args: ['acp'],
         env: { ...env, XDG_CONFIG_HOME: configHome },
-        cleanup: () => rm(configHome, { recursive: true, force: true }),
+        cleanup: () => removeOpencodeHome(configHome),
       };
     },
     checkSignIn: checkOpencode2SignIn,

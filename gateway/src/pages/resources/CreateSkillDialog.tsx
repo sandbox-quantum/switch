@@ -18,6 +18,17 @@ import {
   validateSkillDescriptionInput,
   validateSkillNameInput,
 } from "@switch-console/chat-ui/model/skill-frontmatter";
+import SkillFilesEditor, {
+  type EditableCompanionFile,
+  hasWebCompanionFileErrors,
+  webFilesMapFromRows,
+} from "./SkillFilesEditor";
+import {
+  formatSkillApiError,
+  formatSkillBytes,
+  utf8ByteLength,
+} from "./skillFiles";
+import { useSkillLimits } from "./useSkillLimits";
 
 interface Props {
   open: boolean;
@@ -26,22 +37,29 @@ interface Props {
 }
 
 export default function CreateSkillDialog({ open, onClose, onCreated }: Props) {
+  const limits = useSkillLimits(open);
   const [title, setTitle] = useState("");
   const [slug, setSlug] = useState("");
   const [slugTouched, setSlugTouched] = useState(false);
   const [description, setDescription] = useState("");
   const [descTouched, setDescTouched] = useState(false);
   const [content, setContent] = useState("");
+  const [fileRows, setFileRows] = useState<EditableCompanionFile[]>([]);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const nameError = slug || slugTouched ? validateSkillNameInput(slug) : null;
   const descriptionError =
     description || descTouched ? validateSkillDescriptionInput(description) : null;
+  const mainBytes = utf8ByteLength(content);
+  const mainTooBig = mainBytes > limits.maxSkillBytes;
+  const filesHaveErrors = hasWebCompanionFileErrors(fileRows, content, limits);
   const formValid =
     !validateSkillNameInput(slug) &&
     !validateSkillDescriptionInput(description) &&
-    Boolean(content.trim());
+    Boolean(content.trim()) &&
+    !mainTooBig &&
+    !filesHaveErrors;
 
   const handleTitleChange = (next: string) => {
     setTitle(next);
@@ -98,10 +116,11 @@ export default function CreateSkillDialog({ open, onClose, onCreated }: Props) {
         title: title.trim() || slug.trim(),
         description: description.trim(),
         content,
+        files: webFilesMapFromRows(fileRows),
       });
       onCreated(created.id);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to create skill.");
+      setError(formatSkillApiError(err, "Failed to create skill."));
     } finally {
       setSubmitting(false);
     }
@@ -180,29 +199,29 @@ export default function CreateSkillDialog({ open, onClose, onCreated }: Props) {
           <TextField
             label="SKILL.md"
             value={content}
+            disabled={submitting}
             onChange={(e) => handleContentChange(e.target.value)}
+            error={mainTooBig}
+            helperText={
+              mainTooBig
+                ? `SKILL.md is ${formatSkillBytes(mainBytes)}. It can be up to ${formatSkillBytes(limits.maxSkillBytes)}: move some detail into another file.`
+                : `Up to ${formatSkillBytes(limits.maxSkillBytes)}.`
+            }
             placeholder={
               "# Release checklist\n\n1. Check CI is green on main.\n2. Tag the release and post the summary."
             }
             multiline
+            minRows={8}
             required
             fullWidth
-            sx={{
-              flex: 1,
-              minHeight: 160,
-              display: "flex",
-              flexDirection: "column",
-              "& .MuiInputBase-root": {
-                flex: 1,
-                minHeight: 0,
-                alignItems: "stretch",
-              },
-              "& textarea": {
-                ...MONO_SX,
-                height: "100% !important",
-                overflow: "auto !important",
-              },
-            }}
+            sx={{ "& textarea": MONO_SX }}
+          />
+          <SkillFilesEditor
+            rows={fileRows}
+            mainContent={content}
+            limits={limits}
+            disabled={submitting}
+            onChange={setFileRows}
           />
         </Stack>
       </DialogContent>

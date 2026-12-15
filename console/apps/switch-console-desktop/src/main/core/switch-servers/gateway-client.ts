@@ -376,6 +376,12 @@ function parseErrorDetail(body: string): string | undefined {
   try {
     const parsed = JSON.parse(body) as { detail?: unknown };
     if (typeof parsed.detail === 'string') return parsed.detail;
+    if (Array.isArray(parsed.detail) && parsed.detail.length > 0) {
+      const first = parsed.detail[0] as { msg?: unknown } | null | undefined;
+      if (typeof first?.msg === 'string' && first.msg.trim()) {
+        return first.msg.trim().replace(/^Value error,\s*/i, '');
+      }
+    }
     const structured = parsed.detail as { message?: unknown } | null | undefined;
     return typeof structured?.message === 'string' ? structured.message : undefined;
   } catch {
@@ -383,15 +389,19 @@ function parseErrorDetail(body: string): string | undefined {
   }
 }
 
-/** The `code` beside `detail` in a coded refusal, or the `error` inside a
+/** The `code` beside `detail` in a coded refusal, or the `error` / `error_code` inside a
  * structured `detail`; undefined without one. */
 function parseErrorCode(body: string): string | undefined {
   if (!body) return undefined;
   try {
     const parsed = JSON.parse(body) as { code?: unknown; detail?: unknown };
     if (typeof parsed.code === 'string') return parsed.code;
-    const structured = parsed.detail as { error?: unknown } | null | undefined;
-    return typeof structured?.error === 'string' ? structured.error : undefined;
+    const structured = parsed.detail as
+      | { error?: unknown; error_code?: unknown }
+      | null
+      | undefined;
+    if (typeof structured?.error === 'string') return structured.error;
+    return typeof structured?.error_code === 'string' ? structured.error_code : undefined;
   } catch {
     return undefined;
   }
@@ -642,6 +652,7 @@ export async function fetchAuthConfig(server: SwitchServer): Promise<SwitchAuthC
     oidc_enabled: boolean;
     oidc_provider_label: string | null;
     signup_enabled?: boolean;
+    account_deletion_enabled?: boolean;
     test_account_reset_enabled?: boolean;
     oidc_login_options?: { id: string; label: string }[];
     oidc_browser_handoff?: boolean;
@@ -653,6 +664,7 @@ export async function fetchAuthConfig(server: SwitchServer): Promise<SwitchAuthC
     oidcEnabled: json.oidc_enabled,
     oidcProviderLabel: json.oidc_provider_label,
     signupEnabled: json.signup_enabled === true,
+    accountDeletionEnabled: json.account_deletion_enabled === true,
     testAccountResetEnabled: json.test_account_reset_enabled === true,
     // Absent on servers predating them: one button, in the app's own window.
     oidcLoginOptions: (json.oidc_login_options ?? []).map(({ id, label }) => ({ id, label })),
@@ -6143,6 +6155,11 @@ export type ManagementController = {
    * server's `browser_sign_in`); null from a server too old to say.
    */
   browserSignIn: boolean | null;
+  /**
+   * It is a Switch Cloud box whose controller takes box model logins (the
+   * server's `model_logins`); null, or absent, from a server too old to say.
+   */
+  modelLogins?: boolean | null;
   /** Its connection as Switch last recorded it: the current one, or the last; null when it never connected. */
   connection: ControllerConnection | null;
   /** The release Switch tells it to run; null when it is told none, as for one Console updates. */
@@ -6261,6 +6278,7 @@ type ManagementControllerJson = {
   public_key?: { alg: string; key: string; key_id: string } | null;
   version?: string | null;
   browser_sign_in?: boolean;
+  model_logins?: boolean;
   /**
    * Whether its controller restarts itself when asked: true from one listing
    * `controller.restart`, false from one listing `controller.unsupervised`,
@@ -6409,6 +6427,7 @@ export async function fetchManagementControllers(
       : null,
     version: json.version ?? null,
     browserSignIn: typeof json.browser_sign_in === 'boolean' ? json.browser_sign_in : null,
+    modelLogins: typeof json.model_logins === 'boolean' ? json.model_logins : null,
     connection: json.connection
       ? {
           connectedAt: json.connection.connected_at,
@@ -6463,6 +6482,33 @@ export async function fetchMachineGivenLogins(
   );
   const body = (await res.json()) as { provider: string }[];
   return body.map((login) => login.provider);
+}
+
+/**
+ * The logins Switch holds for a machine (`GET /controllers/{id}/provider-logins`):
+ * each provider's own and, on a Switch Cloud box, its box model logins
+ * (`model:<model provider>`), with each one's revision and when it was last
+ * given; never what they hold.
+ */
+export async function fetchMachineListedLogins(
+  server: SwitchServer,
+  controllerId: string
+): Promise<{ provider: string; revision: number; updatedAt: string | null }[]> {
+  const res = await managementFetch(
+    server,
+    `/controllers/${encodeURIComponent(controllerId)}/provider-logins`,
+    { authenticated: true }
+  );
+  const body = (await res.json()) as {
+    provider: string;
+    revision: number;
+    updated_at?: string | null;
+  }[];
+  return body.map((login) => ({
+    provider: login.provider,
+    revision: login.revision,
+    updatedAt: login.updated_at ?? null,
+  }));
 }
 
 /** Takes back the provider login given to a machine. */

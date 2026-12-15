@@ -238,6 +238,9 @@ class RoomCreateConfig(BaseModel):
     # `@<alias>` then addresses that agent in the room like its real name.
     aliases: dict[str, str] | None = None
     acting_user_id: str | None = None
+    # False when the caller tells the channel it is connected itself, in the
+    # same post as something else it has to say there.
+    announce_connection: bool = True
     # Whether the acting person administers the workspace, which filing the
     # room in a group needs, and whether they are the operator, the one
     # standing that reaches what other people keep private: their private
@@ -1782,7 +1785,7 @@ class RoomService:
             if collaboration_core and external_channel_id:
                 collaboration_core.end_provisioning(external_channel_id)
 
-        if collaboration_core and external_channel_id:
+        if collaboration_core and external_channel_id and config.announce_connection:
             await _announce_connection(collaboration_core, external_channel_id, room.id)
 
         # The room row is durably committed above. Everything from here down —

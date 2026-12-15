@@ -109,6 +109,7 @@ vi.mock('@renderer/features/switch-servers/switch-servers-store', () => ({
       oidcProviderLabel: null,
       oidcLoginOptions: [],
       oidcBrowserHandoff: false,
+      accountDeletionEnabled: false,
       testAccountResetEnabled: false,
     }),
     authConfigCheckFailed: () => false,

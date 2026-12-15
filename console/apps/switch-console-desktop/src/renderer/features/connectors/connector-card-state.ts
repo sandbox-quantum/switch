@@ -296,6 +296,7 @@ export function connectorCardView(
     quick: cardQuickAction(entry, state),
     busy,
     iconUrl: null,
+    tags: [],
   };
   return entry.custom ? customCardView(card, entry.custom) : card;
 }

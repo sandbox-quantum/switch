@@ -98,7 +98,7 @@ export function ConnectorProfile({
       try {
         return await rpc.workspaces.getCustomConnectorTools({ workspaceId, service });
       } catch (cause) {
-        throw new DescribedFailure(cause, 'Switch could not reach its server.');
+        throw new DescribedFailure(cause, 'Switch could not reach the connector.');
       }
     },
     [workspaceId]
@@ -176,6 +176,7 @@ export function ConnectorProfile({
         iconUrl={card.iconUrl}
         beta={Boolean(connection.beta)}
         badge={card.badge}
+        tags={card.tags}
         description={card.description}
         back={back}
         actions={

@@ -166,4 +166,28 @@ describe("a server that doesn't answer", () => {
     await expect(pending).resolves.toBeInstanceOf(Response);
     expect(aborted).toBe(false);
   });
+
+  it("forwards caller init.signal abort to the underlying fetch", async () => {
+    let fetchAborted = false;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        (_url: string, init?: RequestInit) =>
+          new Promise<Response>((_resolve, reject) => {
+            init?.signal?.addEventListener("abort", () => {
+              fetchAborted = true;
+              reject(new DOMException("aborted", "AbortError"));
+            });
+          }),
+      ),
+    );
+    const caller = new AbortController();
+    const pending = gatewayFetch("/gateway/skills/import", {
+      method: "POST",
+      signal: caller.signal,
+    });
+    caller.abort();
+    await expect(pending).rejects.toThrow(/aborted/i);
+    expect(fetchAborted).toBe(true);
+  });
 });

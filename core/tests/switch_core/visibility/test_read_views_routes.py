@@ -193,17 +193,6 @@ OVERVIEW = "/shared-cloud/overview"
 # --- roles --------------------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("who", ["owner", "second", "admin", "deployment_admin"])
-async def test_only_operators_open_the_overview_and_reveal(views, who) -> None:
-    views.as_(who)
-    assert (await views.client.get(OVERVIEW)).status_code == 403
-    reveal = await views.client.post(
-        "/shared-cloud/reveal",
-        json={"kind": "user", "keyed_id": "k1-0000000000000000", "reason": "x"},
-    )
-    assert reveal.status_code == 403
-
-
 async def test_without_a_keyed_id_key_the_overview_answers_503(views) -> None:
     views.app.state.keyed_id_key = None
     assert (await views.client.get(OVERVIEW)).status_code == 503

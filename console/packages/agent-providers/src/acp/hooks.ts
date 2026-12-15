@@ -133,6 +133,14 @@ export interface AcpProviderHooks {
    * prompt was still running.
    */
   steersRunningTurn?(binaryPath: string): boolean;
+  /**
+   * Whether every session of the executable at `binaryPath`, run with `env`,
+   * says which models it offers, so one that offers none cannot run the model
+   * it was started with: the session then fails saying so, and
+   * `explainFailure` can say why, instead of asking the agent for a model it
+   * does not know.
+   */
+  listsItsModels?(binaryPath: string, env: Record<string, string>): boolean;
   /** The command, arguments and environment to run the agent with. May prepare the host first. */
   launch(input: AcpLaunchInput): Promise<AcpLaunch> | AcpLaunch;
   /**
@@ -301,6 +309,13 @@ export interface AcpProviderHooks {
    * with, which the room shows. Undefined leaves the message as it is.
    */
   explainFailure?(message: string): string | undefined;
+  /**
+   * The failure a turn's closing reply reports, for an agent that answers a
+   * failed prompt with the error written into its reply and a normal end of
+   * turn (Cursor). The turn then fails with what this returns, so the room is
+   * told why. Undefined is an ordinary reply.
+   */
+  failedReply?(reply: string): string | undefined;
   /**
    * How long stopping a session waits, after cancelling its running turn, for
    * the turn to end before the process is stopped. For an agent whose turns

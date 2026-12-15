@@ -58,10 +58,12 @@
     "remove_users_from_room",
     "request_agent_deletion",
     "request_agent_rule",
+    "request_own_settings",
     "request_room_settings",
     "run_template",
     "save_template",
     "send_targeted_message",
+    "set_agent_room_settings",
     "set_agent_service",
     "suggest_agent_rule",
     "unarchive_room",
@@ -1084,6 +1086,13 @@
       ]
     },
     {
+      "route": "GET /gateway/skills/limits",
+      "auth": "session",
+      "flags": [
+        "skills"
+      ]
+    },
+    {
       "route": "GET /gateway/skills/{skill_id}",
       "auth": "session",
       "flags": [
@@ -2073,6 +2082,20 @@
     },
     {
       "route": "POST /gateway/skills",
+      "auth": "session",
+      "flags": [
+        "skills"
+      ]
+    },
+    {
+      "route": "POST /gateway/skills/import",
+      "auth": "session",
+      "flags": [
+        "skills"
+      ]
+    },
+    {
+      "route": "POST /gateway/skills/{skill_id}/reimport",
       "auth": "session",
       "flags": [
         "skills"

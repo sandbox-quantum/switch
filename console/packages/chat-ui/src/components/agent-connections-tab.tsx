@@ -1,7 +1,7 @@
 import { useMutation } from '@tanstack/react-query';
 import { ArrowRight, ChevronRight, TriangleAlert, X } from 'lucide-react';
 import { type ReactNode, useEffect, useRef, useState } from 'react';
-import { type ConnectorIcon, TONE_BADGE, customBadge } from '../contracts/connectors';
+import { type ConnectorIcon, TONE_BADGE, customTags } from '../contracts/connectors';
 import type {
   DestructiveMode,
   GrantGitHub,
@@ -472,11 +472,12 @@ function ConnectionCard({
       <span className="flex min-w-0 flex-1 flex-col items-start gap-1.5">
         <span className="flex w-full min-w-0 items-center gap-2">
           <span className="min-w-0 flex-1 truncate text-sm font-medium">{card.name}</span>
-          {custom && (
-            <Badge variant={TONE_BADGE[customBadge(custom).tone]}>
-              {customBadge(custom).label}
-            </Badge>
-          )}
+          {custom &&
+            customTags(custom).map((tag) => (
+              <Badge key={tag.label} variant={TONE_BADGE[tag.tone]}>
+                {tag.label}
+              </Badge>
+            ))}
           <CardBadge card={card} />
           <ChevronRight className="size-4 shrink-0 text-foreground-muted" aria-hidden />
         </span>

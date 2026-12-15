@@ -148,7 +148,7 @@ is the name; keep it a plain identifier.
 | `bridge` | The display name of a messaging app set up on the server, or `Switch Console`. | The server checks it exists. |
 | `room` | The name of a room on the server. | The server checks it exists. |
 | `user` | A username on the room's messaging app. | The server looks it up on the app. |
-| `provider` | A coding agent id: `claude`, `codex`, `opencode`, `antigravity` or `cursor`. On a server that turns on its experimental providers (the `additional_agent_providers` flag), also `deepseek-harness`, `pi`, `copilot`, `kiro`, `mistral-vibe`, `goose`, `qwen`, `droid`, `cline`, `junie` or `hermes`; a server without the flag refuses them, naming it. | Read when the agents are created; never in the room document. |
+| `provider` | A coding agent id: `claude`, `codex`, `opencode`, `antigravity` or `cursor`. On a server that turns on its experimental providers (the `additional_agent_providers` flag), also `deepseek-harness`, `pi`, `copilot`, `kiro`, `mistral-vibe`, `goose`, `qwen`, `droid`, `cline`, `junie`, `hermes` or `muse`; a server without the flag refuses them, naming it. | Read when the agents are created; never in the room document. |
 | `location` | Where an agent runs: `local`, or an SSH host name the Console knows. | Switch Console; never in the room document. |
 | `machine` | One of the deployer's machines on the server, by name or id. | Read when the agents are created; never in the room document. |
 | `directory` | An agent's working directory, on the machine it runs on. | Read when the agents are created; never in the room document. |
@@ -277,7 +277,7 @@ agent:
   instructions:   text
   provider:       claude | codex | opencode | antigravity | cursor | "{param}"
                   # with additional_agent_providers on, also: deepseek-harness | pi | copilot
-                  # | kiro | mistral-vibe | goose | qwen | droid | cline | junie | hermes
+                  # | kiro | mistral-vibe | goose | qwen | droid | cline | junie | hermes | muse
   machine:        machine name or id | "{param}"
   location:       local | ssh host | "{param}"
   directory:      path | "{param}"
@@ -313,6 +313,9 @@ be done is refused with every problem and its reason code (such as
 `name_taken`, `connector_not_connected`), and nothing is created. When the
 rooms then fail, the agents the run created are deleted again. An agent
 running a template needs its owner's "can manage agents" capability. On a
+Switch Cloud machine, a model login its owner gave the machine once (with
+the `additional_agent_providers` flag on) signs in every provider there that
+can use that model provider, unless the provider has a login of its own. On a
 server without agent management, Switch Console creates the agents itself,
 on this computer or an SSH host, as before.
 

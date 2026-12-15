@@ -6,7 +6,7 @@ import { grokBuildEnabled } from '@switch-console/shared';
 import { AGY_LOGIN, isLegacyAntigravityRuntime } from '../antigravity/runtime';
 import { refreshCodexAuthentication } from '../codex/home';
 import { providerRuntime } from '../providers/registry';
-import { grokBuildKeyVariable } from '../providers/support';
+import { claudeBedrockEnvironment, grokBuildKeyVariable } from '../providers/support';
 import {
   parseVertexLogin,
   signsInThroughVertex,
@@ -37,6 +37,7 @@ export function applyHostedProvider(
     'CLAUDE_CODE_OAUTH_TOKEN',
     'OPENAI_API_KEY',
     'CURSOR_API_KEY',
+    'META_API_KEY',
     // Grok Build's, where the `cursor` provider is Grok Build.
     ...(grokBuildEnabled() ? ['XAI_API_KEY'] : []),
   ])
@@ -45,6 +46,13 @@ export function applyHostedProvider(
     throw new Error(
       'The provider was disconnected. Reconnect it in Console before resuming this session.'
     );
+  // Claude Code's Bedrock mode, inherited from the host or a Bedrock login
+  // before this one, would win over any other login (a `bedrock` login sets it
+  // again below).
+  if (credential.provider === 'claude') {
+    delete env.CLAUDE_CODE_USE_BEDROCK;
+    delete env.AWS_BEARER_TOKEN_BEDROCK;
+  }
   if (signsInThroughVertex(credential.provider))
     for (const key of VERTEX_VARIABLES[credential.provider]) delete env[key];
   if (credential.kind === 'vertex') {
@@ -61,6 +69,13 @@ export function applyHostedProvider(
     return;
   }
   if (credential.kind === 'auth-json') return;
+  // Claude Code on Amazon Bedrock: its Bedrock mode, with the API key and region.
+  if (credential.kind === 'bedrock') {
+    if (credential.provider !== 'claude')
+      throw new Error('Only Claude Code signs in with an Amazon Bedrock login.');
+    Object.assign(env, claudeBedrockEnvironment(credential.credential));
+    return;
+  }
   // A model provider's key, and maybe its model and endpoint: the variables
   // the provider's CLI reads them from (its runtime's `loginEnvironment`).
   if (credential.kind === 'model-key') {
@@ -142,6 +157,8 @@ const OPENCODE_DATA_HOME = 'provider-data';
 const OPENCODE_LOGIN = 'opencode/auth.json';
 const ANTIGRAVITY_HOME = 'provider-home';
 const ANTIGRAVITY_LOGIN = 'antigravity-acp/acp_token.json';
+const MUSE_CONFIG_HOME = 'provider-config';
+const MUSE_LOGIN_FILE = 'muse/auth.json';
 
 /**
  * Writes the login files of `credential` under `root`, each one of
@@ -209,6 +226,10 @@ export async function materializeHostedProvider(
       );
     env.GEMINI_HOME = join(root, ANTIGRAVITY_HOME);
     await writeAuthentication(env.GEMINI_HOME, ANTIGRAVITY_LOGIN, credential.credential);
+  } else if (credential.provider === 'muse' && credential.kind === 'auth-json') {
+    env.XDG_CONFIG_HOME = join(root, MUSE_CONFIG_HOME);
+    env.META_API_KEY = '';
+    await writeAuthentication(env.XDG_CONFIG_HOME, MUSE_LOGIN_FILE, credential.credential);
   }
 }
 
@@ -218,10 +239,14 @@ const HOSTED_LOGIN_FILES = [
   VERTEX_CREDENTIALS_FILE,
   `${OPENCODE_DATA_HOME}/${OPENCODE_LOGIN}`,
   `${ANTIGRAVITY_HOME}/${ANTIGRAVITY_LOGIN}`,
+  `${MUSE_CONFIG_HOME}/${MUSE_LOGIN_FILE}`,
 ];
 
 /** Directories under the root that hold nothing but a login: removed with it once empty. */
-const HOSTED_LOGIN_DIRECTORIES = [`${ANTIGRAVITY_HOME}/${dirname(ANTIGRAVITY_LOGIN)}`];
+const HOSTED_LOGIN_DIRECTORIES = [
+  `${ANTIGRAVITY_HOME}/${dirname(ANTIGRAVITY_LOGIN)}`,
+  `${MUSE_CONFIG_HOME}/${dirname(MUSE_LOGIN_FILE)}`,
+];
 
 /**
  * Where an OpenCode console login is imported: OpenCode's own database, which
