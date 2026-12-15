@@ -593,12 +593,12 @@ class FakeCluster:
 
     def _shard_update_refusals(self, base: str, name: str, current: dict, body: dict) -> list[str]:
         """What no shard of a list (its base included) may ever take on: owner references or finalizers, or an id
-        another of its shards holds."""
+        another of its shards holds; and a later shard (not the base) never an annotation, whichever list."""
         found: list[str] = []
         meta, before = body.get("metadata") or {}, current.get("metadata") or {}
         if any(
             meta.get(k) and meta.get(k) != before.get(k) for k in ("ownerReferences", "finalizers")
-        ):
+        ) or (name != base and meta.get("annotations")):
             found.append("a list shard has no annotations, owner references or finalizers")
         added = set(_decoded(body)) - set(_decoded(current))
         others = {
