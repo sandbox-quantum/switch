@@ -565,3 +565,83 @@ def test_a_box_left_waiting_by_an_older_operator_holds_no_one_up():
     state = rollout_pass(kube, kube.sts, settings(), state, 10)
     assert kube.updated == [ns(3)]
     assert state.stage == "rest"
+
+
+# --- A pass that can't read everything: decided for what it could read, never an empty movable list. ---
+
+
+def test_one_box_s_failed_read_leaves_the_others_decided_and_never_takes_it_for_gone(caplog):  # type: ignore[no-untyped-def]
+    kube = Kube({ns(i): OLD for i in range(1, 5)})
+    s = settings(canary=frozenset())
+    state = rollout_pass(kube, kube.sts, s, Rollout(), 0)
+    assert len(kube.updated) == 4
+    read = kube.statefulset
+
+    def flaky(namespace):  # type: ignore[no-untyped-def]
+        if namespace == ns(2):
+            raise OSError("timeout")
+        return read(namespace)
+
+    kube.statefulset = flaky  # type: ignore[method-assign]
+    caplog.set_level("WARNING")
+    state = rollout_pass(kube, kube.sts, s, state, 10)
+    assert not state.moved[ns(2)].ready  # not known this pass: still waited for, not "gone"
+    assert "couldn't read 1 box(es) (OSError)" in caplog.text
+
+
+def test_a_pass_that_can_read_no_box_raises_and_keeps_the_last_movable():
+    import pytest
+
+    from switch_hosted_controller.box_image_rollout import PassFailed
+
+    kube = Kube({ns(1): OLD, ns(2): OLD}, awake={ns(1), ns(2)})
+    state = rollout_pass(kube, kube.sts, settings(canary=frozenset()), Rollout(), 0)
+    assert state.movable == {ns(1), ns(2)}
+
+    def broken(namespace):  # type: ignore[no-untyped-def]
+        raise OSError("cluster away")
+
+    kube.statefulset = broken  # type: ignore[method-assign]
+    with pytest.raises(PassFailed):
+        rollout_pass(kube, kube.sts, settings(canary=frozenset()), state, 10)
+    assert state.movable == {ns(1), ns(2)}
+
+
+def test_a_box_the_first_read_found_awake_isn_t_read_again():
+    kube = Kube({ns(i): OLD for i in range(1, 5)}, awake={ns(1), ns(2), ns(3)})
+    reads: list[str] = []
+    read = kube.statefulset
+
+    def counted(namespace):  # type: ignore[no-untyped-def]
+        reads.append(namespace)
+        return read(namespace)
+
+    kube.statefulset = counted  # type: ignore[method-assign]
+    rollout_pass(kube, kube.sts, settings(canary=frozenset()), Rollout(), 0)
+    assert sorted(reads) == sorted([ns(1), ns(2), ns(3), ns(4), ns(4)])  # only the asleep one twice
+
+
+def test_one_box_s_failed_write_leaves_the_others_moved(caplog):  # type: ignore[no-untyped-def]
+    kube = Kube({ns(i): OLD for i in range(1, 4)})
+    write = kube.update_image
+
+    def flaky(namespace, image, sts=None):  # type: ignore[no-untyped-def]
+        if namespace == ns(2):
+            raise OSError("timeout")
+        return write(namespace, image, sts)
+
+    kube.update_image = flaky  # type: ignore[method-assign]
+    caplog.set_level("INFO")
+    state = rollout_pass(kube, kube.sts, settings(canary=frozenset()), Rollout(), 0)
+    assert sorted(state.moved) == [ns(1), ns(3)]
+    assert "Box not moved to the target image (OSError)" in caplog.text
+
+
+def test_moves_are_summed_up_in_one_line_per_pass(caplog):  # type: ignore[no-untyped-def]
+    kube = Kube({ns(i): OLD for i in range(1, 6)} | {ns(9): DROPPED})
+    caplog.set_level("INFO")
+    rollout_pass(kube, kube.sts, settings(canary=frozenset()), Rollout(), 0)
+    lines = [r for r in caplog.records if r.levelname == "INFO" and "moved" in r.message]
+    assert [r.message for r in lines] == [
+        "Box image update pass moved 6 box(es) to the target image: dropped=1 rest=5"
+    ]

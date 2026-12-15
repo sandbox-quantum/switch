@@ -1997,6 +1997,8 @@ LOG_LINES: list[dict[str, Any]] = [
      "source": "box_image_rollout.py", "pages": True},
     {"service": "switch-hosted-provisioner", "words": "Box operator ALERT: the box image rollout stage is stalled",
      "source": "box_image_rollout.py", "pages": True},
+    {"service": "switch-hosted-provisioner", "words": "Box operator ALERT: the box image update pass keeps failing",
+     "source": "box_operator.py", "pages": True},
     {"service": "switch-hosted-provisioner", "words": "Box operator ALERT: the cluster refused bringing a box's agent-egress up to date",
      "source": "box_operator.py", "pages": True},
     {"service": "switch-egress-lists", "words": "box-owners ALERT", "source": "egress_lists.py", "pages": True},

@@ -126,8 +126,39 @@ def test_an_error_in_the_pass_never_stops_a_claim(caplog) -> None:  # type: igno
 
     op = operator(kube, Broken([BOX_A]), Clock())
     op.run_once()  # claims as usual
-    assert "Box image update pass not run (OSError)." in caplog.text
+    assert "Box image update pass not run (PassFailed); 1 in a row." in caplog.text
     assert isinstance(op._rollout, Rollout)
+
+
+def test_a_failed_pass_keeps_the_last_movable_boxes_and_repeated_failures_alert(caplog) -> None:  # type: ignore[no-untyped-def]
+    """Core is never told an empty movable list for a pass that didn't run, and five failed passes in a row page."""
+    kube = FakeKube()
+    kube.boxes = {"m-a": BOX_A, "m-b": BOX_B}
+    rollout_kube = RolloutKube([BOX_A, BOX_B])
+    rollout_kube.sts[BOX_A]["spec"]["replicas"] = 1  # the canary is awake: movable, not moved
+    clock = Clock()
+    op = operator(kube, rollout_kube, clock, rollout={"canary": [BOX_A]})
+    op.run_once()
+    assert op._core.reports[-1]["rollout_movable"] == [BOX_A]
+    good = op._core.reports[-1]["rollout"]
+
+    def broken(namespace: str) -> dict | None:
+        raise OSError("cluster away")
+
+    rollout_kube.statefulset = broken  # type: ignore[method-assign]
+    caplog.set_level("WARNING")
+    for _ in range(6):
+        clock.now += ROLLOUT_RECHECK_S
+        op.run_once()
+        assert op._core.reports[-1]["rollout_movable"] == [BOX_A]
+        assert op._core.reports[-1]["rollout"] == good
+    alerts = [r for r in caplog.records if "the box image update pass keeps failing" in r.message]
+    assert len(alerts) == 1 and alerts[0].levelname == "ERROR"
+    del rollout_kube.statefulset
+    clock.now += ROLLOUT_RECHECK_S
+    op.run_once()
+    assert op._rollout_failed_passes == 0
+    assert "runs again after 6 failed passes" in caplog.text
 
 
 def test_without_its_kube_there_is_no_pass() -> None:

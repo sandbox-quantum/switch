@@ -36,6 +36,10 @@ URGENCIES = ("critical", "high", "low")
 OLD_STAGES = {"tenth": "rest"}
 
 
+class PassFailed(Exception):
+    """No box's StatefulSet could be read this pass: nothing is decided, and the last pass's `movable` stands."""
+
+
 class RolloutKube(Protocol):
     def statefulset(
         self, namespace: str
@@ -132,20 +136,38 @@ def rollout_pass(
     """One pass over the live boxes. Returns the state to keep."""
     if state.image != settings.image:
         state = Rollout(image=settings.image)
-    state.movable = frozenset()
     if settings.paused:
+        state.movable = frozenset()
         logger.info("Box image rollout paused.")
         return state
     if state.stopped is not None:
+        state.movable = frozenset()
         return state
     namespaces = sorted(set(boxes))
     current: dict[str, dict] = {}
+    unreadable: set[str] = set()
+    last_error = ""
     for namespace in namespaces:
-        sts = kube.statefulset(namespace)
+        try:
+            sts = kube.statefulset(namespace)
+        except Exception as error:  # one box's read never decides for the others
+            unreadable.add(namespace)
+            last_error = type(error).__name__
+            continue
         if sts is not None:
             current[namespace] = sts
+    if unreadable:
+        if len(unreadable) == len(namespaces):
+            raise PassFailed(last_error)
+        logger.warning(
+            "Box image update pass couldn't read %d box(es) (%s); they wait for the next pass.",
+            len(unreadable),
+            last_error,
+        )
     # How the boxes already moved are doing: ready after their wake, or too slow.
     for moved in state.moved.values():
+        if moved.namespace in unreadable:
+            continue  # not known this pass: never taken for gone
         sts = current.get(moved.namespace)
         if moved.ready:
             # Done by sleeping past the wait: it still proves the image once it wakes ready.
@@ -173,6 +195,7 @@ def rollout_pass(
             moved.woke_at = now
         if now - moved.woke_at > settings.ready_within_s:
             state.stopped = moved.namespace
+            state.movable = frozenset()
             logger.error(
                 "Box operator ALERT: a box didn't come ready on its new image; rollout stopped: namespace=%s",
                 moved.namespace,
@@ -185,9 +208,9 @@ def rollout_pass(
         if any(image != settings.image for image in _images(sts))
     }
     if settings.urgency == "critical":
-        state.stage = _move_pass(kube, {"critical": sorted(pending)}, settings, state, now) or (
-            "done" if current else "idle"
-        )
+        state.stage = _move_pass(
+            kube, {"critical": sorted(pending)}, current, settings, state, now
+        ) or ("done" if current else "idle")
         return state
     groups: dict[str, list[str]] = {"dropped": [], "canary": [], "rest": []}
     for ns, sts in pending.items():
@@ -198,7 +221,7 @@ def rollout_pass(
     gated = bool(groups["rest"]) and _canary_unproven(state, settings, current)
     if gated:
         del groups["rest"]
-    at = _move_pass(kube, groups, settings, state, now)
+    at = _move_pass(kube, groups, current, settings, state, now)
     if gated:
         at = "canary"
         # Unless the canaries left are all awake (`no_boxes_asleep`), the gate holds it up, once no moved canary is
@@ -219,6 +242,7 @@ def rollout_pass(
 def _move_pass(
     kube: RolloutKube,
     groups: dict[str, list[str]],
+    current: dict[str, dict],
     settings: RolloutSettings,
     state: Rollout,
     now: float,
@@ -226,9 +250,17 @@ def _move_pass(
     """Every box in `groups` (by stage, in order) that's asleep moves now, whatever the boxes moved before it are
     doing; the ones awake are `movable`, for Core to put to sleep. The last stage with boxes left, or None."""
     state.movable = frozenset(ns for boxes in groups.values() for ns in boxes)
-    moved_now = sum(
-        _move_asleep(kube, boxes, stage, settings, state, now) for stage, boxes in groups.items()
-    )
+    by_stage = {
+        stage: _move_asleep(kube, boxes, current, stage, settings, state, now)
+        for stage, boxes in groups.items()
+    }
+    moved_now = sum(by_stage.values())
+    if moved_now:
+        logger.info(
+            "Box image update pass moved %d box(es) to the target image: %s",
+            moved_now,
+            " ".join(f"{stage}={n}" for stage, n in by_stage.items() if n),
+        )
     at = next((stage for stage in reversed(groups) if groups[stage]), None)
     if at is None:
         return None
@@ -240,27 +272,38 @@ def _move_pass(
 def _move_asleep(
     kube: RolloutKube,
     namespaces: list[str],
+    current: dict[str, dict],
     stage: str,
     settings: RolloutSettings,
     state: Rollout,
     now: float,
 ) -> int:
-    """Move each of `namespaces` that is asleep to the target image. How many moved."""
+    """Move each of `namespaces` that is asleep to the target image. How many moved. A box this pass's first read
+    found awake isn't read again: it can't be moved this pass."""
     moved_now = 0
     for ns in namespaces:
-        sts = kube.statefulset(ns)  # again, just before the write
-        if sts is None or not _asleep(sts):
+        if not _asleep(current[ns]):
             continue
         try:
+            sts = kube.statefulset(ns)  # again, just before the write
+            if sts is None or not _asleep(sts):
+                continue
             # At the version just read (replicas 0): a wake since then
             # makes the API server refuse it, and the box waits a pass.
             kube.update_image(ns, settings.image, sts)
         except BoxChanged:
             logger.info("Box changed before its image update; next pass: namespace=%s", ns)
             continue
+        except Exception as error:  # one box's write never stops the others'
+            logger.warning(
+                "Box not moved to the target image (%s); next pass: namespace=%s",
+                type(error).__name__,
+                ns,
+            )
+            continue
         state.moved[ns] = Moved(ns, stage, now)
         moved_now += 1
-        logger.info("Box moved to the target image: namespace=%s stage=%s", ns, stage)
+        logger.debug("Box moved to the target image: namespace=%s stage=%s", ns, stage)
     return moved_now
 
 

@@ -551,6 +551,9 @@ AGENT_EGRESS = "agent-egress"
 EGRESS_RECHECK_S = 300.0
 # How often the update pass runs: it reads every live box's StatefulSet, so not on every claim round.
 ROLLOUT_RECHECK_S = 60.0
+# This many update passes in a row that fail (the box map or every box unreadable, say) raise an ALERT: meanwhile Core
+# keeps the last good pass's movable boxes, and nothing moves.
+ROLLOUT_FAILED_PASSES_ALERT = 5
 # Where the update pass's progress is kept, so a restarted operator carries on: a ConfigMap in the home namespace,
 # never on a box. It holds image digests, box namespaces and ages, nothing about a person.
 ROLLOUT_CONFIGMAP = "box-rollout"
@@ -1658,6 +1661,7 @@ class BoxOperator:
         self._rollout_held = False
         self._rollout_saved: str | None = None
         self._rollout_version: str | None = None
+        self._rollout_failed_passes = 0
         self._clock = clock
         self._sleep = sleep
         self._names_admitted = False
@@ -2152,7 +2156,27 @@ class BoxOperator:
             self._rollout = rollout_pass(self._rollout_kube, live, settings, self._rollout, now)
             self._rollout_summary = rollout_summary(self._rollout, rollout.paused)
         except Exception as error:
-            logger.warning("Box image update pass not run (%s).", type(error).__name__)
+            # The last good pass's summary and movable boxes stand: Core is never told an empty list for a pass that
+            # didn't run.
+            self._rollout_failed_passes += 1
+            logger.warning(
+                "Box image update pass not run (%s); %d in a row.",
+                type(error).__name__,
+                self._rollout_failed_passes,
+            )
+            if self._rollout_failed_passes == ROLLOUT_FAILED_PASSES_ALERT:
+                logger.error(
+                    "Box operator ALERT: the box image update pass keeps failing: %d passes in a row (%s)",
+                    self._rollout_failed_passes,
+                    type(error).__name__,
+                )
+        else:
+            if self._rollout_failed_passes >= ROLLOUT_FAILED_PASSES_ALERT:
+                logger.warning(
+                    "Box image update pass runs again after %d failed passes.",
+                    self._rollout_failed_passes,
+                )
+            self._rollout_failed_passes = 0
         self._save_rollout(now)
 
     def _load_rollout(self, now: float) -> None:
