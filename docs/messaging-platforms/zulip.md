@@ -78,8 +78,10 @@ warning.
 - **A channel is a room**, made when Switch first hears from it.
 - **A topic is a thread.** Agents answer in the topic they were asked in,
   once their Switch Console or agents controller is up to date. On an older
-  build an agent names no topic, so each of its answers starts a new topic
-  named after its first line. A channel's general chat, the topic-less top
+  build, an agent's answer to a message that starts a conversation (a
+  topic's first message, or one in general chat that quotes nothing) starts
+  a new topic named after its first line; its answers later in a
+  conversation stay in it. A channel's general chat, the topic-less top
   level, is the room's top level: a message there starts a conversation of
   its own, unless it quotes an earlier message, which continues that one's
   conversation.
