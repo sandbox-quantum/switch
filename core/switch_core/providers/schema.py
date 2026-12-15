@@ -33,6 +33,7 @@ def capabilities_wire(provider: AgentProvider) -> dict[str, Any]:
             if cloud is None
             else {
                 "login": cloud.login,
+                "login_modes": dict(cloud.login_modes),
                 "browser_sign_in": cloud.browser_sign_in,
                 "login_kinds": list(cloud.login_kinds),
                 "model_providers": list(cloud.model_providers),

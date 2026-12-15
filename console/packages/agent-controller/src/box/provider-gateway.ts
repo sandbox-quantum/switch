@@ -11,6 +11,7 @@ import type { AddressInfo, Socket } from 'node:net';
 import { Transform, type TransformCallback } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import type { Logger } from '../log';
+import { isBedrockRegion, isMantleRegion, isVertexRegion, VERTEX_GLOBAL } from './cloud-regions';
 import { proxiedUpstreamSend } from './proxy-transport';
 
 /**
@@ -43,9 +44,28 @@ export function baseUrlWithToken(endpoint: string, token: string): string {
 
 /**
  * The provider APIs the gateway fronts. `chatgpt` is Codex's ChatGPT backend;
- * `opencode-go` is OpenCode's subscription (OpenCode Go) on opencode.ai.
+ * `opencode-go` is OpenCode's subscription (OpenCode Go) on opencode.ai;
+ * `gemini` is the Gemini API; `bedrock` is Amazon Bedrock's runtime, on a
+ * Bedrock API key, and `bedrock-mantle` its Anthropic-shaped Mantle API on the
+ * same key.
+ *
+ * `xai`, `openrouter`, `groq`, `gemini`, `bedrock` and `bedrock-mantle` take
+ * the login's bare key as their credential's value: each of their routes says
+ * which header it goes in (`keyIn`), since Gemini's native and OpenAI-shaped
+ * routes differ.
  */
-export type GatewayProvider = 'anthropic' | 'openai' | 'vertex' | 'chatgpt' | 'opencode-go';
+export type GatewayProvider =
+  | 'anthropic'
+  | 'openai'
+  | 'vertex'
+  | 'chatgpt'
+  | 'opencode-go'
+  | 'xai'
+  | 'openrouter'
+  | 'groq'
+  | 'gemini'
+  | 'bedrock'
+  | 'bedrock-mantle';
 
 /** The headers a route adds upstream: the credential, and any headers bound to it. Never logged. */
 export type GatewayCredential = { header: string; value: string; extra?: Record<string, string> };
@@ -73,6 +93,8 @@ export type GatewayRoute = {
   rejected?: (value: string) => Promise<void>;
   /** Vertex only: the one project and region this login may call. */
   vertex?: { project: string; region: string };
+  /** Bedrock and Bedrock Mantle only: the one region this login may call. */
+  bedrock?: { region: string };
 };
 
 export type GatewayLimits = {
@@ -111,26 +133,34 @@ export type GatewayDeps = {
 
 /**
  * One route a provider's CLI may call. `to` is the upstream path, when it
- * isn't the path called. `keyIn` is where the route sends the login's key,
- * when the provider takes it in a header of the route's own (the route's
- * credential is then the bare key): `authorization` as a bearer token.
+ * isn't the path called, from the match and the agent's route; null refuses
+ * the call. `keyIn` is where the route sends the login's key, when the
+ * provider takes it in a header of the route's own (the route's credential is
+ * then the bare key): `authorization` as a bearer token. `projectInPath`: the
+ * path's first two groups are a Vertex project and region, held to the
+ * login's.
  */
 type AllowedRoute = {
   method: string;
   path: RegExp;
   name: string;
-  to?: (match: RegExpExecArray) => string;
+  to?: (match: RegExpExecArray, route: GatewayRoute) => string | null;
   keyIn?: 'authorization' | 'x-api-key' | 'x-goog-api-key';
+  projectInPath?: true;
 };
 
 /** OpenCode Go's API on opencode.ai, under which each model's SDK has its own path. */
 const OPENCODE_GO = '/inference/go';
+
+/** A Gemini model's name in a path, as in `models/gemini-2.5-pro:generateContent`. */
+const MODEL_ID = '[A-Za-z0-9][A-Za-z0-9._-]{0,127}';
 
 /** The routes each provider's CLI needs, and nothing else. */
 const ROUTES: Record<GatewayProvider, AllowedRoute[]> = {
   anthropic: [
     { method: 'POST', path: /^\/v1\/messages$/, name: 'messages' },
     { method: 'POST', path: /^\/v1\/messages\/count_tokens$/, name: 'count_tokens' },
+    { method: 'GET', path: /^\/v1\/models$/, name: 'models' },
   ],
   openai: [
     { method: 'POST', path: /^\/v1\/responses$/, name: 'responses' },
@@ -142,6 +172,29 @@ const ROUTES: Record<GatewayProvider, AllowedRoute[]> = {
       method: 'POST',
       path: /^\/v1\/projects\/([^/]+)\/locations\/([^/]+)\/publishers\/anthropic\/models\/[^/]+:(streamRawPredict|rawPredict|countTokens)$/,
       name: 'vertex_predict',
+      projectInPath: true,
+    },
+    // Gemini on Vertex: Google's SDKs call `v1beta1` by default, others `v1`.
+    {
+      method: 'POST',
+      path: new RegExp(
+        `^/v1(?:beta1)?/projects/([^/]+)/locations/([^/]+)/publishers/google/models/${MODEL_ID}:(generateContent|streamGenerateContent|countTokens)$`
+      ),
+      name: 'vertex_generate_content',
+      projectInPath: true,
+    },
+    // Gemini on Vertex as Pi calls it (express mode): no project or region in
+    // the path, so it goes to the login's own.
+    {
+      method: 'POST',
+      path: new RegExp(
+        `^/v1/publishers/google/models/(${MODEL_ID}):(generateContent|streamGenerateContent)$`
+      ),
+      name: 'vertex_express_generate_content',
+      to: (match, route) =>
+        route.vertex
+          ? `/v1/projects/${encodeURIComponent(route.vertex.project)}/locations/${route.vertex.region}/publishers/google/models/${match[1]}:${match[2]}`
+          : null,
     },
   ],
   chatgpt: [
@@ -188,37 +241,168 @@ const ROUTES: Record<GatewayProvider, AllowedRoute[]> = {
       keyIn: 'authorization',
     },
   ],
+  xai: [
+    {
+      method: 'POST',
+      path: /^\/v1\/chat\/completions$/,
+      name: 'chat_completions',
+      keyIn: 'authorization',
+    },
+    { method: 'POST', path: /^\/v1\/responses$/, name: 'responses', keyIn: 'authorization' },
+    { method: 'GET', path: /^\/v1\/models$/, name: 'models', keyIn: 'authorization' },
+  ],
+  openrouter: [
+    {
+      method: 'POST',
+      path: /^\/api\/v1\/chat\/completions$/,
+      name: 'chat_completions',
+      keyIn: 'authorization',
+    },
+    { method: 'GET', path: /^\/api\/v1\/models$/, name: 'models', keyIn: 'authorization' },
+    // OpenRouter's Anthropic-shaped API, which takes the key as a bearer
+    // token. Pi calls it with its one OpenRouter base URL (`…/api/v1`) and
+    // the Anthropic SDK's own `/v1/messages` after it.
+    {
+      method: 'POST',
+      path: /^\/api\/v1\/messages$/,
+      name: 'messages',
+      keyIn: 'authorization',
+    },
+    {
+      method: 'POST',
+      path: /^\/api\/v1\/v1\/messages$/,
+      name: 'messages',
+      to: () => '/api/v1/messages',
+      keyIn: 'authorization',
+    },
+  ],
+  groq: [
+    {
+      method: 'POST',
+      path: /^\/openai\/v1\/chat\/completions$/,
+      name: 'chat_completions',
+      keyIn: 'authorization',
+    },
+    { method: 'GET', path: /^\/openai\/v1\/models$/, name: 'models', keyIn: 'authorization' },
+  ],
+  // The Gemini API: its native routes take the key in `x-goog-api-key`, its
+  // OpenAI-shaped ones as a bearer token.
+  gemini: [
+    {
+      method: 'POST',
+      path: new RegExp(
+        `^/v1beta/models/${MODEL_ID}:(generateContent|streamGenerateContent|countTokens)$`
+      ),
+      name: 'generate_content',
+      keyIn: 'x-goog-api-key',
+    },
+    { method: 'GET', path: /^\/v1beta\/models$/, name: 'models', keyIn: 'x-goog-api-key' },
+    {
+      method: 'POST',
+      path: /^\/v1beta\/openai\/chat\/completions$/,
+      name: 'openai_chat_completions',
+      keyIn: 'authorization',
+    },
+    {
+      method: 'GET',
+      path: /^\/v1beta\/openai\/models$/,
+      name: 'openai_models',
+      keyIn: 'authorization',
+    },
+  ],
+  // Bedrock's runtime on its region's host. A model or inference profile id
+  // (`anthropic.claude-…-v1:0`, `eu.anthropic.claude-…-v1:0`) comes as it is
+  // or percent-encoded (`…-v1%3A0`, as Goose, Pi and Cline send it), is
+  // checked decoded, and goes on encoded. An ARN, with its `/`, isn't
+  // forwarded: an encoded `/` or `\` is refused before any route is matched.
+  bedrock: [
+    {
+      method: 'POST',
+      path: /^\/model\/([^/]{1,768})\/(converse|converse-stream|invoke|invoke-with-response-stream)$/,
+      name: 'bedrock_runtime',
+      to: (match) => {
+        const id = bedrockModelId(match[1]!);
+        return id === null ? null : `/model/${encodeURIComponent(id)}/${match[2]}`;
+      },
+      keyIn: 'authorization',
+    },
+  ],
+  // Bedrock's Mantle API, Anthropic-shaped, on its region's host: for Qwen,
+  // which has no Bedrock client of its own.
+  'bedrock-mantle': [
+    {
+      method: 'POST',
+      path: /^\/anthropic\/v1\/messages$/,
+      name: 'messages',
+      keyIn: 'authorization',
+    },
+  ],
 };
 
-/** The one host each provider's calls may go to. Vertex's depends on the login's region. */
-const PROVIDER_HOSTS: Record<Exclude<GatewayProvider, 'vertex'>, string> = {
+/** A Bedrock model or inference profile id, decoded: letters, digits, `.`, `_`, `-` and `:`. */
+const BEDROCK_MODEL_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$/;
+
+/** The model id in a Bedrock path, decoded once and checked; null if it isn't one. */
+function bedrockModelId(segment: string): string | null {
+  let id: string;
+  try {
+    id = decodeURIComponent(segment);
+  } catch {
+    return null;
+  }
+  return BEDROCK_MODEL_ID.test(id) ? id : null;
+}
+
+/** The one host each provider's calls may go to. Vertex's and Bedrock's depend on the login's region. */
+const PROVIDER_HOSTS: Record<
+  Exclude<GatewayProvider, 'vertex' | 'bedrock' | 'bedrock-mantle'>,
+  string
+> = {
   anthropic: 'api.anthropic.com',
   openai: 'api.openai.com',
   chatgpt: 'chatgpt.com',
   'opencode-go': 'opencode.ai',
+  xai: 'api.x.ai',
+  openrouter: 'openrouter.ai',
+  groq: 'api.groq.com',
+  gemini: 'generativelanguage.googleapis.com',
 };
-
-/** A Vertex region with its own host, e.g. `us-east5`, `europe-west1`, `northamerica-northeast1`. */
-const VERTEX_REGION = /^[a-z]+-[a-z]+[0-9]+$/;
 
 /**
  * The only upstream a provider's route may name: https, on that provider's
  * host, with no port, path or user. For Vertex, the host of the login's own
- * region, and the global host for `global`.
+ * region (`VERTEX_REGIONS`), and the global host for `global`; for Bedrock,
+ * the runtime host of the login's own region (`BEDROCK_REGIONS`), and for
+ * Bedrock Mantle its Mantle host (`MANTLE_REGIONS`).
  */
 export function upstreamFor(
   provider: GatewayProvider,
-  vertex?: { project: string; region: string }
+  where?: { project?: string; region: string }
 ): string {
+  if (provider === 'bedrock') {
+    if (!where) throw new Error('A Bedrock route needs its region.');
+    if (!isBedrockRegion(where.region)) throw new Error('This is not an Amazon Bedrock region.');
+    return `https://bedrock-runtime.${where.region}.amazonaws.com`;
+  }
+  if (provider === 'bedrock-mantle') {
+    if (!where) throw new Error('A Bedrock Mantle route needs its region.');
+    if (!isMantleRegion(where.region))
+      throw new Error('This is not a region where Bedrock Mantle runs.');
+    return `https://bedrock-mantle.${where.region}.api.aws`;
+  }
   if (provider !== 'vertex') return `https://${PROVIDER_HOSTS[provider]}`;
-  if (!vertex) throw new Error('A Vertex route needs its project and region.');
-  if (vertex.region === 'global') return 'https://aiplatform.googleapis.com';
-  if (!VERTEX_REGION.test(vertex.region)) throw new Error('This is not a Vertex AI region.');
-  return `https://${vertex.region}-aiplatform.googleapis.com`;
+  if (!where?.project) throw new Error('A Vertex route needs its project and region.');
+  if (!isVertexRegion(where.region)) throw new Error('This is not a Vertex AI region.');
+  if (where.region === VERTEX_GLOBAL) return 'https://aiplatform.googleapis.com';
+  return `https://${where.region}-aiplatform.googleapis.com`;
 }
 
 function checkRoute(route: GatewayRoute): void {
-  if (route.upstream !== upstreamFor(route.provider, route.vertex))
+  const bedrock = route.provider === 'bedrock' || route.provider === 'bedrock-mantle';
+  if ((route.vertex && route.provider !== 'vertex') || (route.bedrock && !bedrock))
+    throw new Error(`A ${route.provider} route is bound to no project or region.`);
+  const where = bedrock ? route.bedrock : route.vertex;
+  if (route.upstream !== upstreamFor(route.provider, where))
     throw new Error(`The provider gateway sends ${route.provider} calls only to its own API host.`);
 }
 
@@ -255,6 +439,34 @@ const REQUEST_HEADERS: Record<GatewayProvider, ReadonlySet<string>> = {
   ]),
   // The Anthropic SDK's version and features, for OpenCode Go's Anthropic-shaped models.
   'opencode-go': new Set([...COMMON_REQUEST, 'anthropic-version', 'anthropic-beta']),
+  xai: new Set(COMMON_REQUEST),
+  // OpenRouter's app attribution (the app's site, name and categories), nothing
+  // about an account; and the Anthropic SDK's version and features, for its
+  // Anthropic-shaped route.
+  openrouter: new Set([
+    ...COMMON_REQUEST,
+    'http-referer',
+    'x-title',
+    'x-openrouter-categories',
+    'anthropic-version',
+    'anthropic-beta',
+  ]),
+  groq: new Set(COMMON_REQUEST),
+  // Google's SDKs describe themselves in `x-goog-api-client`; `x-goog-user-project` stays out.
+  gemini: new Set([...COMMON_REQUEST, 'x-goog-api-client']),
+  // How the answer is streamed and served, and the AWS SDKs' own request ids;
+  // never a SigV4 header, a session token or a guardrail of the agent's choosing.
+  bedrock: new Set([
+    ...COMMON_REQUEST,
+    'x-amzn-bedrock-accept',
+    'x-amzn-bedrock-trace',
+    'x-amzn-bedrock-performanceconfig-latency',
+    'x-amzn-bedrock-service-tier',
+    'amz-sdk-invocation-id',
+    'amz-sdk-request',
+    'x-amz-user-agent',
+  ]),
+  'bedrock-mantle': new Set([...COMMON_REQUEST, 'anthropic-version', 'anthropic-beta', 'x-app']),
 };
 /** The SDKs' own descriptive headers (language, version, retry count): allowed for every provider. */
 const SDK_HEADER = /^x-stainless-[a-z0-9-]{1,40}$/;
@@ -263,13 +475,24 @@ const CODEX_HEADER = /^x-codex-[a-z0-9-]{1,40}$/;
 /** OpenCode's own request headers (its session, project, request and client): OpenCode Go only. */
 const OPENCODE_HEADER = /^x-opencode-[a-z0-9-]{1,40}$/;
 
-/** The query parameters passed on, for each provider, with their allowed values. All else is dropped. */
-const QUERY: Record<GatewayProvider, Record<string, readonly string[]>> = {
+/**
+ * The query parameters passed on, for each provider, with their allowed
+ * values or the pattern a value must match. All else is dropped: never `key`,
+ * where Google's APIs would take a key of the agent's choosing.
+ */
+const QUERY: Record<GatewayProvider, Record<string, readonly string[] | RegExp>> = {
   anthropic: { beta: ['true'] },
   openai: {},
   vertex: { alt: ['sse', 'json'] },
   chatgpt: {},
   'opencode-go': { alt: ['sse', 'json'] },
+  xai: {},
+  openrouter: { beta: ['true'] },
+  groq: {},
+  // Streaming, and paging through the model list.
+  gemini: { alt: ['sse'], pageSize: /^[0-9]{1,4}$/, pageToken: /^[A-Za-z0-9+/=_.-]{1,1024}$/ },
+  bedrock: {},
+  'bedrock-mantle': {},
 };
 
 /** Response headers never passed back. */
@@ -520,12 +743,14 @@ export class ProviderGateway {
       if (allowed.method !== method) continue;
       const match = allowed.path.exec(path);
       if (!match) continue;
-      if (state.route.provider === 'vertex') {
+      if (allowed.projectInPath) {
         const bound = state.route.vertex;
         if (!bound || match[1] !== bound.project || match[2] !== bound.region)
           throw new Refusal(403, 'vertex_project');
       }
-      return { allowed, upstreamPath: allowed.to ? allowed.to(match) : path };
+      const upstreamPath = allowed.to ? allowed.to(match, state.route) : path;
+      if (upstreamPath === null) throw new Refusal(403, 'route');
+      return { allowed, upstreamPath };
     }
     throw new Refusal(403, 'route');
   }
@@ -791,8 +1016,12 @@ function keyAsRouteSends(allowed: AllowedRoute, credential: GatewayCredential): 
 function keptQuery(provider: GatewayProvider, params: URLSearchParams): string {
   const allowed = QUERY[provider];
   const kept = new URLSearchParams();
-  for (const [name, value] of params)
-    if (Object.hasOwn(allowed, name) && allowed[name]!.includes(value)) kept.append(name, value);
+  for (const [name, value] of params) {
+    if (!Object.hasOwn(allowed, name)) continue;
+    const values = allowed[name]!;
+    if (values instanceof RegExp ? values.test(value) : values.includes(value))
+      kept.append(name, value);
+  }
   const text = kept.toString();
   return text ? `?${text}` : '';
 }

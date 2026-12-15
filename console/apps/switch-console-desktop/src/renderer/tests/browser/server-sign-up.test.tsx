@@ -65,6 +65,7 @@ beforeEach(() => {
     oidcProviderLabel: null,
     oidcLoginOptions: [],
     oidcBrowserHandoff: false,
+    accountDeletionEnabled: false,
     testAccountResetEnabled: false,
     signupEnabled: true,
   });

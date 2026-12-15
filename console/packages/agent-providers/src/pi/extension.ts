@@ -13,21 +13,28 @@ export const PI_SESSION_ENV = 'SWITCH_PI_SESSION';
 export const PI_SESSION_KEY = 'switch.pi.session';
 
 /**
- * The variables naming another endpoint for Pi's built-in Anthropic and
- * OpenAI providers, as their SDKs take a base URL: a `model-key` login's
- * `baseUrl`, or a Switch Cloud box's provider gateway. Pi reads none of its
- * own from the environment (only its `models.json`), so the Switch extension
- * registers each as the provider's `baseUrl`, keeping its models.
+ * The variables naming another endpoint for Pi's built-in providers, by Pi's
+ * provider id, as each provider's SDK takes a base URL: a `model-key` login's
+ * `baseUrl` (Anthropic and OpenAI), or a Switch Cloud box's provider gateway
+ * (every model provider the box fronts for Pi). Pi reads none of its own from
+ * the environment (only its `models.json`), so the Switch extension registers
+ * each as the provider's `baseUrl`, keeping its models and its own auth.
  */
 export const PI_BASE_URL_ENV = {
   anthropic: 'SWITCH_PI_ANTHROPIC_BASE_URL',
   openai: 'SWITCH_PI_OPENAI_BASE_URL',
+  google: 'SWITCH_PI_GOOGLE_BASE_URL',
+  'google-vertex': 'SWITCH_PI_GOOGLE_VERTEX_BASE_URL',
+  'amazon-bedrock': 'SWITCH_PI_AMAZON_BEDROCK_BASE_URL',
+  xai: 'SWITCH_PI_XAI_BASE_URL',
+  openrouter: 'SWITCH_PI_OPENROUTER_BASE_URL',
+  groq: 'SWITCH_PI_GROQ_BASE_URL',
 } as const;
 
 /**
  * The Pi extension every Switch session loads with `-e`, as ESM source. It
- * registers the session's MCP servers, points Pi's Anthropic and OpenAI
- * providers at the endpoints a login names (`PI_BASE_URL_ENV`), and asks the
+ * registers the session's MCP servers, points Pi's providers at the
+ * endpoints a login names (`PI_BASE_URL_ENV`), and asks the
  * adapter about every tool call through an extension dialog, which RPC mode
  * forwards as an `extension_ui_request`. Anything but a yes blocks the call: a dismissed
  * dialog, an aborted turn (the dialog is tied to the turn's signal) and a

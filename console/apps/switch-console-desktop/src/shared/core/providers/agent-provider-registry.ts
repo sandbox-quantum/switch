@@ -1,6 +1,7 @@
 import {
   noProviderSupport,
   type ProviderSupport,
+  supportWithFlag,
 } from '@switch-console/chat-ui/model/provider-catalogue';
 import type { FeatureFlagKey, FeatureFlags } from '@shared/core/feature-flags/feature-flags';
 
@@ -162,12 +163,14 @@ export function providerSupport(id: string): ProviderSupport {
  * What Switch can do for `id` on a server with `flags`: none for a provider
  * the server does not offer. A machine still reports such a provider, and its
  * row stays as it was before logins, browser sign-in and Switch Cloud were
- * offered for it: nothing to give it from here.
+ * offered for it: nothing to give it from here. An offered provider has the
+ * logins only `additional_agent_providers` offers (Claude Code's Amazon
+ * Bedrock key) only with that flag on (`supportWithFlag`).
  */
 export function providerSupportOn(id: string, flags: FeatureFlags): ProviderSupport {
   return isValidProviderId(id) && !providerOffered(id, flags)
     ? noProviderSupport(id)
-    : providerSupport(id);
+    : supportWithFlag(providerSupport(id), flags.additional_agent_providers);
 }
 
 export function providerSupportsAutoMode(id: string): boolean {

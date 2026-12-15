@@ -138,6 +138,7 @@ const {
   revokeManagementController,
   updateManagementController,
   fetchManagementControllers,
+  fetchMachineListedLogins,
   giveMachineLogin,
   recheckMachineProvider,
   fetchMachineOperation,
@@ -2731,6 +2732,7 @@ describe('sign-up support', () => {
       oidcEnabled: false,
       oidcProviderLabel: null,
       signupEnabled: true,
+      accountDeletionEnabled: false,
       testAccountResetEnabled: false,
       oidcLoginOptions: [],
       oidcBrowserHandoff: false,
@@ -2779,6 +2781,11 @@ describe('sign-up support', () => {
     const read = await fetchAuthConfig(SERVER);
     expect(read.oidcLoginOptions).toEqual([{ id: 'google', label: 'Google' }]);
     expect(read.oidcBrowserHandoff).toBe(true);
+  });
+
+  it.each([true, false, undefined])('reads account deletion support: %s', async (enabled) => {
+    fetchMock.mockResolvedValueOnce(jsonResponse({ ...config, account_deletion_enabled: enabled }));
+    expect((await fetchAuthConfig(SERVER)).accountDeletionEnabled).toBe(enabled === true);
   });
 
   it.each([true, false, undefined])('reads test-account reset support: %s', async (enabled) => {
@@ -4933,6 +4940,46 @@ describe('agent management calls', () => {
       ['old-box', false],
       ['old-server', null],
     ]);
+  });
+
+  it('reads whether a box takes model logins, and not knowing from a server that does not say', async () => {
+    const base = {
+      description: null,
+      kind: 'ec2',
+      state: 'online',
+      last_seen_at: null,
+      revoked_at: null,
+    };
+    fetchMock.mockImplementation(async () =>
+      respond(200, [
+        { ...base, id: 'new', name: 'new', model_logins: true },
+        { ...base, id: 'old-box', name: 'old-box', model_logins: false },
+        { ...base, id: 'old-server', name: 'old-server' },
+      ])
+    );
+    const machines = await fetchManagementControllers(SERVER);
+    expect(machines.map((machine) => [machine.id, machine.modelLogins])).toEqual([
+      ['new', true],
+      ['old-box', false],
+      ['old-server', null],
+    ]);
+  });
+
+  it('lists the logins Switch holds for a machine, box model logins with them', async () => {
+    fetchMock.mockImplementation(async () =>
+      respond(200, [
+        { provider: 'claude', revision: 2, key_id: 'k1', updated_at: '2026-12-01T10:00:00Z' },
+        { provider: 'model:anthropic', revision: 1, key_id: 'k1' },
+      ])
+    );
+    expect(await fetchMachineListedLogins(SERVER, 'box-1')).toEqual([
+      { provider: 'claude', revision: 2, updatedAt: '2026-12-01T10:00:00Z' },
+      { provider: 'model:anthropic', revision: 1, updatedAt: null },
+    ]);
+    expect(fetchMock).toHaveBeenCalledWith(
+      expect.stringContaining('/controllers/box-1/provider-logins'),
+      expect.anything()
+    );
   });
 
   it('starts a browser sign-in on a machine, follows it, and sends it the code', async () => {

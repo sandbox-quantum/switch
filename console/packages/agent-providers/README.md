@@ -26,6 +26,12 @@ Every provider here but `opencode`, `claude`, `codex`, `antigravity` and
 `cursor` is experimental: a server offers it only with the
 `additional_agent_providers` feature flag on.
 
+On Switch Cloud a CLI that signs in with a model provider's key (Goose, Pi,
+Qwen Code, Cline, Junie, and Claude Code for Bedrock) is offered only the model
+providers it can be pointed at the box's provider gateway for, which holds the
+key. The table of which those are, and box model logins, is in
+`agent-controller`'s `src/box/BOX-MODE.md`.
+
 | Provider | Transport | Why |
 |---|---|---|
 | `opencode` | `opencode serve` spawned per session, driven with `@opencode-ai/sdk` over HTTP + SSE | Sessions are server-side; permissions and questions are answerable over the API. One server per session because OpenCode stores MCP registrations per directory and Switch registers an MCP server per session. |
@@ -437,8 +443,12 @@ running after a single prompt. On Windows Cline
 starts a stdio server through the shell, so a command or argument with a space
 is quoted. A login Switch gives it is `CLINE_API_KEY`: a Cline API key, or a
 model provider's key (`model-key`) with `CLINE_PROVIDER` naming the provider
-in Cline's words (`anthropic`, `openai-native`, `gemini`, `openrouter`,
-`bedrock`), `CLINE_MODEL` the model and, for Bedrock, `AWS_REGION`. Cline takes
+in Cline's words (`anthropic`, `openai-native`, `gemini`, `bedrock`,
+`xai`, `openrouter`, `groq`; never Vertex AI), `CLINE_MODEL` the model and, for
+Bedrock, `AWS_REGION`. On Switch Cloud `CLINE_API_KEY` holds the agent's
+gateway token, and the gateway's address goes in a provider settings file
+(`CLINE_PROVIDER_SETTINGS_PATH`), since Cline reads no endpoint from its
+environment. Cline takes
 `CLINE_MODEL` only when it lists that model for the provider, and otherwise
 starts on the provider's default without a word. Its sign-in check reads that
 key or the sign-in Cline saved (`providers.json`) and never calls
@@ -496,7 +506,12 @@ sessions) or chooses one of the provider's models for the agent. A given
 model key whose model is `custom:<profile>` names one of the machine's custom
 model profiles (any Anthropic- or OpenAI-compatible endpoint), which reads the
 key from the variable it names; `JUNIE_LLM_PROVIDER` is then left unset, since
-Junie runs no custom model while it names a provider. With only such a
+Junie runs no custom model while it names a provider. On Switch Cloud a
+model key becomes such a profile (for Bedrock, a Bedrock proxy in
+`$JUNIE_HOME/config.json`), pointed at the box's provider gateway with the
+agent's gateway token, and `JUNIE_<PROVIDER>_API_KEY` and
+`JUNIE_LLM_PROVIDER` are never set: with either, Junie's ACP sessions call
+the model provider directly. With only such a
 key (or `JUNIE_LITELLM_URL`), a sign-in check that finds no account reports
 Junie as signed in, naming the variable; the key itself is tried the same way
 when it is given or rechecked. Junie 26.9.7 publishes no `_auth/status_update`

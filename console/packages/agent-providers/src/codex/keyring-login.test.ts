@@ -90,6 +90,10 @@ vi.mock('node:child_process', () => ({
       return { type: 'apiKey' };
     });
     server.replyAlways('thread/start', () => ({ thread: { id: 'thread-1' } }));
+    server.replyAlways('model/list', () => ({
+      data: [{ model: 'gpt-6-astra', isDefault: true }],
+      nextCursor: null,
+    }));
     return server;
   },
 }));
@@ -193,6 +197,7 @@ describe('a Codex session with no login of its own', () => {
       'config/read',
       'account/login/start',
       'account/read',
+      'model/list',
       'thread/start',
     ]);
     expect(started.received.find((m) => m.method === 'config/read')?.params).toEqual({

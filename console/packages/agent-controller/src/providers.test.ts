@@ -1,7 +1,8 @@
 import { providerRuntimeIds } from '@switch-console/agent-providers';
 import { pluginRegistry } from '@switch-console/plugins/agents';
-import { expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import {
+  additionalProvidersOffered,
   BOX_PROVIDERS,
   offeredOnBox,
   PROVIDER_FLAGS,
@@ -58,4 +59,16 @@ it('offers no flagged provider on a box until its server names it, as before the
 it('names a flag for every registered provider but the GA five', () => {
   expect(PROVIDERS.filter((id) => PROVIDER_FLAGS[id] === undefined).sort()).toEqual([...GA].sort());
   for (const id of Object.keys(PROVIDER_FLAGS)) expect(PROVIDERS).toContain(id);
+});
+
+describe('what additional_agent_providers offers on a box', () => {
+  it('follows the flag the server sends, and else the providers it offers', () => {
+    expect(additionalProvidersOffered({ additional_agent_providers: true }, null)).toBe(true);
+    expect(additionalProvidersOffered({ additional_agent_providers: false }, ['goose'])).toBe(
+      false
+    );
+    expect(additionalProvidersOffered({}, ['claude', 'goose'])).toBe(true);
+    expect(additionalProvidersOffered(undefined, ['claude', 'codex'])).toBe(false);
+    expect(additionalProvidersOffered(undefined, null)).toBe(false);
+  });
 });

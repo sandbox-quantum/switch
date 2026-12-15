@@ -915,6 +915,133 @@ class TestInvitationAuthorisation:
         async with tenant_session(session_factory, TENANT_B) as scoped:
             assert await InvitationStore().list_for_tenant(scoped) == []
 
+    async def test_an_admin_of_a_cannot_revoke_an_invitation_belonging_to_b(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        await _make_tenant(session_factory, TENANT_A)
+        await _make_tenant(session_factory, TENANT_B)
+        admin_a = await _make_member(
+            session_factory, name="a-admin", tenant_id=TENANT_A, role="admin"
+        )
+        admin_b = await _make_member(
+            session_factory, name="b-admin", tenant_id=TENANT_B, role="admin"
+        )
+        invitation_b, _token_b = await TestInvitationLifecycle._mint(
+            TestInvitationLifecycle(),
+            session_factory,
+            tenant_id=TENANT_B,
+            admin_id=admin_b,
+            email="secret@example.invalid",
+        )
+        token_a = _token(admin_a, "a-admin@example.invalid", TENANT_A)
+
+        async with _client(_app(session_factory), token_a) as client:
+            response = await client.delete(
+                f"/tenants/{TENANT_A}/invitations/{invitation_b}"
+            )
+
+        assert response.status_code == 404
+        assert "secret@example.invalid" not in response.text
+        async with tenant_session(session_factory, TENANT_B) as scoped:
+            still_live = await scoped.get(Invitation, invitation_b)
+            assert still_live is not None
+            assert still_live.revoked_at is None
+
+    async def test_revoke_invitation_refuses_cross_tenant_and_revokes_own_tenant(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import switch_core.gateway.tenants as tenants_mod
+        from switch_core.gateway.auth import require_tenant_admin
+        from switch_core.tenant_context import tenant_scope
+
+        monkeypatch.setattr(tenants_mod, "record_audit_event", AsyncMock())
+        now = datetime.now(UTC)
+        inv_a = Invitation(
+            id="inv-a",
+            tenant_id=TENANT_A,
+            role="member",
+            email="a@example.invalid",
+            token_hash="hash-a",
+            expires_at=now + timedelta(days=1),
+            uses_remaining=1,
+            revoked_at=None,
+            created_by="admin-a",
+            created_at=now,
+            organization_link=False,
+        )
+        inv_b = Invitation(
+            id="inv-b",
+            tenant_id=TENANT_B,
+            role="admin",
+            email="b-secret@example.invalid",
+            token_hash="hash-b",
+            expires_at=now + timedelta(days=1),
+            uses_remaining=1,
+            revoked_at=None,
+            created_by="admin-b",
+            created_at=now,
+            organization_link=False,
+        )
+        rows = {inv_a.id: inv_a, inv_b.id: inv_b}
+
+        class _FakeStore(InvitationStore):
+            async def get_in_tenant(
+                self, session: AsyncSession, tenant_id: str, invitation_id: str
+            ) -> Invitation | None:
+                row = rows.get(invitation_id)
+                return row if row is not None and row.tenant_id == tenant_id else None
+
+            async def revoke(
+                self, session: AsyncSession, invitation_id: str
+            ) -> Invitation:
+                from switch_core.db.models import require_tenant_id
+
+                bound = require_tenant_id()
+                row = rows.get(invitation_id)
+                if row is None or row.tenant_id != bound:
+                    raise ValueError(f"Invitation not found: {invitation_id}")
+                row.revoked_at = datetime.now(UTC)
+                return row
+
+        session = AsyncMock(spec=AsyncSession)
+        admin_user = User(
+            id="admin-a", name="Admin A", email="a-admin@example.invalid", role="user"
+        )
+        store = _FakeStore()
+
+        with tenant_scope(TENANT_A):
+            app = FastAPI()
+            app.include_router(tenants_router)
+            app.dependency_overrides[gw_deps.get_session] = lambda: session
+            app.dependency_overrides[gw_deps.get_invitation_store] = lambda: store
+            app.dependency_overrides[require_tenant_admin] = lambda: admin_user
+
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app), base_url="http://test"
+            ) as client:
+                cross = await client.delete(
+                    f"/tenants/{TENANT_A}/invitations/{inv_b.id}"
+                )
+                own = await client.delete(f"/tenants/{TENANT_A}/invitations/{inv_a.id}")
+
+        assert cross.status_code == 404
+        assert "b-secret@example.invalid" not in cross.text
+        assert inv_b.revoked_at is None
+        assert own.status_code == 200
+        assert own.json()["id"] == inv_a.id
+        assert inv_a.revoked_at is not None
+
+        # Also verify the real InvitationStore.revoke rejects a cross-tenant row
+        real_store = InvitationStore()
+        mock_session = AsyncMock(spec=AsyncSession)
+        mock_session.scalar = AsyncMock(return_value=inv_b)
+        with (
+            tenant_scope(TENANT_A),
+            pytest.raises(ValueError, match="Invitation not found"),
+        ):
+            await real_store.revoke(mock_session, inv_b.id)
+        assert inv_b.revoked_at is None
+
     async def test_an_admin_can_mint_an_invitation_to_their_own_tenant(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:

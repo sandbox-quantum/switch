@@ -4,7 +4,12 @@ import type { ChatActivityItem } from '../contracts/activity';
 import { groupTurns, type TurnActivity } from '../model/activity-join';
 import type { AgentActivity } from '../stores/chat-activity-store';
 import { withChatHost } from '../testing';
-import { ChatActivityBlock } from './chat-activity-block';
+import {
+  ChatActivityBlock,
+  detailParts,
+  splitEndReason,
+  withInlineCode,
+} from './chat-activity-block';
 
 const at = (second: number) => new Date(Date.UTC(2026, 0, 1, 0, 0, second)).toISOString();
 const NOW = Date.parse(at(30));
@@ -200,5 +205,35 @@ describe('the folded tool calls', () => {
     const group = rowWith(container, 'tool call');
     expect(has(group, 'done-mark')).toBe(false);
     expect(group.textContent).not.toContain('Failed');
+  });
+});
+
+describe('a failed turn’s reason', () => {
+  it('splits the headline from the details, and the details into words, quotes and code', () => {
+    const reason =
+      'Claude is overloaded.\n\nClaude said:\n> Busy.\n> Try later.\n\n```\nAPI Error: 529 {"x":1}\n```';
+    const { headline, details } = splitEndReason(reason);
+    expect(headline).toBe('Claude is overloaded.');
+    expect(detailParts(details!)).toEqual([
+      { kind: 'text', text: 'Claude said:' },
+      { kind: 'quote', text: 'Busy.\nTry later.' },
+      { kind: 'code', text: 'API Error: 529 {"x":1}' },
+    ]);
+    expect(splitEndReason('Not signed in.')).toEqual({ headline: 'Not signed in.', details: null });
+  });
+
+  it('heads an error that came as it was with its own text', () => {
+    expect(splitEndReason('> Tool runner crashed')).toEqual({
+      headline: 'Tool runner crashed',
+      details: '> Tool runner crashed',
+    });
+  });
+});
+
+describe('withInlineCode', () => {
+  it('sets backticked spans as code', () => {
+    const { container } = render(<p>{withInlineCode('Use `!reset` to start again.')}</p>);
+    expect(container.querySelector('code')?.textContent).toBe('!reset');
+    expect(container.textContent).toBe('Use !reset to start again.');
   });
 });
