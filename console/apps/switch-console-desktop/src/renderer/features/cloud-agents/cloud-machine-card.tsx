@@ -35,6 +35,12 @@ export function CloudMachineCard({
 }) {
   const now = Date.now();
   const shown = machinePresentation(machine, now);
+  // While it restarts onto a new version it is neither stopped nor started by hand, as on the web.
+  const updateState = update?.version.update?.state;
+  const restarting = updateState === 'restarting' || updateState === 'starting';
+  const updatingTitle = restarting
+    ? 'Your cloud device is updating. This takes a few minutes.'
+    : undefined;
   // From the box's own start time, so leaving the card and coming back keeps the wait.
   const notice = gettingReadyNotice(machine, now, firstSeenStarts);
   const wait = notice && boxWait(notice);
@@ -71,7 +77,7 @@ export function CloudMachineCard({
     <div className="mb-[14px] rounded-[11px] bg-[var(--surface-2)] p-[14px]">
       <div className="text-sm font-medium">Cloud machine</div>
       <div className="text-xs text-foreground-muted">
-        {wait ? wait.line : shown.label}
+        {restarting ? 'Updating' : wait ? wait.line : shown.label}
         {machine.instance_type && ` · ${machine.instance_type}`} · {agentCount}{' '}
         {agentCount === 1 ? 'agent' : 'agents'}
       </div>
@@ -143,7 +149,8 @@ export function CloudMachineCard({
             <Button
               variant="outline"
               size="sm"
-              disabled={pending}
+              disabled={pending || restarting}
+              title={updatingTitle}
               onClick={() => void run('start')}
             >
               Start machine
@@ -153,7 +160,8 @@ export function CloudMachineCard({
             <Button
               variant="ghost"
               size="sm"
-              disabled={pending}
+              disabled={pending || restarting}
+              title={updatingTitle}
               onClick={() => setConfirmStop(true)}
             >
               Stop machine
@@ -163,7 +171,8 @@ export function CloudMachineCard({
             <Button
               variant="outline"
               size="sm"
-              disabled={pending}
+              disabled={pending || restarting}
+              title={updatingTitle}
               onClick={() => void run('retry')}
             >
               Retry

@@ -202,3 +202,38 @@ it('leaves the cloud machine off Your Agents', async () => {
   expect(button(el, /machine/i)).toBeUndefined();
   expect(switchServers.cloudMachines).not.toHaveBeenCalled();
 });
+
+it('says Updating and holds Stop while its cloud device restarts for an update, as the web does', async () => {
+  const machine = {
+    ...sleepingMachine(),
+    state: 'ready',
+    desired_state: 'running',
+    stop_reason: null,
+    sleeping: false,
+  } satisfies CloudMachine;
+  const update = {
+    version: {
+      current: '0.3.0',
+      target: '0.4.0',
+      up_to_date: false,
+      on_hold: false,
+      update_available: true,
+      can_update: true,
+      busy_agents: 0,
+      update: {
+        mode: 'now' as const,
+        state: 'restarting' as const,
+        started_at: '2026-12-15T10:00:00Z',
+        wait_until: null,
+        error: null,
+      },
+    },
+    sleeping: false,
+    start: vi.fn(),
+    onChanged: vi.fn(),
+    notify: vi.fn(),
+  };
+  const el = await render(<CloudMachineCard machine={machine} serverId="server" update={update} />);
+  expect(el.textContent).toMatch(/Updating/);
+  expect((button(el, /stop machine/i) as HTMLButtonElement).disabled).toBe(true);
+});
