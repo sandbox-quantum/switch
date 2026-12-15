@@ -25,6 +25,7 @@ const listMessagingApps = vi.hoisted(() => vi.fn());
 const beginMessagingAppInstall = vi.hoisted(() => vi.fn());
 const beginChatClaim = vi.hoisted(() => vi.fn());
 const listBridges = vi.hoisted(() => vi.fn());
+const messagingAppInstalled = vi.hoisted(() => vi.fn(() => Promise.resolve()));
 const createBridge = vi.hoisted(() => vi.fn());
 const openExternalUrl = vi.hoisted(() => vi.fn());
 const showModal = vi.hoisted(() => vi.fn());
@@ -46,6 +47,7 @@ vi.mock('@renderer/lib/ipc', () => ({
       beginMessagingAppInstall,
       beginChatClaim,
       listBridges,
+      messagingAppInstalled,
       createBridge,
       slackOwnAppSetup: () =>
         Promise.resolve({ createUrl: 'https://api.slack.com/apps?x', manifestJson: null }),
@@ -73,12 +75,12 @@ vi.mock('@renderer/features/switch-servers/switch-servers-store', () => ({
   switchServersStore: { activeServerId: 'srv-1', servers: [{ id: 'srv-1', name: 'Dev' }] },
 }));
 vi.mock('@renderer/features/switch-servers/workspace-admin', () => ({
-  administersWorkspaceInScope: () => true,
+  mayConnectMessagingApp: () => true,
 }));
 
+import { Dialog } from '@switch-console/chat-ui/primitives/dialog';
 import { ConnectMessagingAppModal } from '@renderer/features/switch-servers/ConnectMessagingAppModal';
 import { switchServersStore } from '@renderer/features/switch-servers/switch-servers-store';
-import { Dialog } from '@renderer/lib/ui/dialog';
 
 const onSuccess = vi.fn();
 const onClose = vi.fn();
@@ -107,6 +109,7 @@ beforeEach(() => {
     ]);
   listMessagingApps.mockReset().mockResolvedValue({ installable: ['slack'], claimable: [] });
   beginMessagingAppInstall.mockReset().mockResolvedValue('https://slack.example/oauth?state=s');
+  messagingAppInstalled.mockClear();
   beginChatClaim.mockReset().mockResolvedValue({
     url: 'https://t.me/example_bot?startgroup=abc',
     code: 'abc',
@@ -166,9 +169,9 @@ describe('the connect-messaging-app dialog', () => {
   it('leads with installing the server’s own app, with no token form', async () => {
     const el = await render();
 
-    expect(findButton(el, 'Add to Slack')).toBeDefined();
+    expect(findButton(el, 'Connect Slack')).toBeDefined();
     expect(el.textContent).not.toContain('Choose a platform');
-    expect(findButton(el, 'Connect')).toBeUndefined();
+    expect(el.querySelector('input')).toBeNull();
   });
 
   it('opens the consent page and hands back the connection it creates', async () => {
@@ -177,7 +180,7 @@ describe('the connect-messaging-app dialog', () => {
       .mockResolvedValueOnce([bridge('b-old', 'slack')])
       .mockResolvedValue([bridge('b-old', 'slack'), bridge('b-new', 'slack')]);
 
-    await act(async () => button(el, 'Add to Slack').click());
+    await act(async () => button(el, 'Connect Slack').click());
     await settle();
 
     expect(beginMessagingAppInstall).toHaveBeenCalledWith({
@@ -193,34 +196,37 @@ describe('the connect-messaging-app dialog', () => {
       displayName: 'slack b-new',
       directorySearchSupported: true,
     });
+    // The install finished in the browser: this is where it is counted.
+    expect(messagingAppInstalled).toHaveBeenCalledWith({ workspaceId: 'ws-1', bridgeId: 'b-new' });
   });
 
   it('keeps waiting while only connections that already existed are listed', async () => {
     const el = await render();
 
-    await act(async () => button(el, 'Add to Slack').click());
+    await act(async () => button(el, 'Connect Slack').click());
     await settle();
 
     expect(el.textContent).toContain('Waiting for Slack');
     expect(onSuccess).not.toHaveBeenCalled();
+    expect(messagingAppInstalled).not.toHaveBeenCalled();
   });
 
   it('stays put when the browser could not be opened', async () => {
     openExternalUrl.mockResolvedValue(false);
     const el = await render();
 
-    await act(async () => button(el, 'Add to Slack').click());
+    await act(async () => button(el, 'Connect Slack').click());
     await settle();
 
     expect(el.textContent).not.toContain('Waiting for Slack');
-    expect(findButton(el, 'Add to Slack')).toBeDefined();
+    expect(findButton(el, 'Connect Slack')).toBeDefined();
   });
 
   it('says so when the install could not be started', async () => {
     beginMessagingAppInstall.mockRejectedValue(new Error('install refused'));
     const el = await render();
 
-    await act(async () => button(el, 'Add to Slack').click());
+    await act(async () => button(el, 'Connect Slack').click());
     await settle();
 
     expect(el.textContent).toContain('Could not start adding Slack');
@@ -234,7 +240,7 @@ describe('the connect-messaging-app dialog', () => {
     await settle();
 
     expect(el.textContent).toContain('Choose a platform');
-    expect(findButton(el, 'Add to Slack')).toBeUndefined();
+    expect(findButton(el, 'Connect Slack')).toBeUndefined();
   });
 
   it('shows only the token form when the server has no app of its own', async () => {
@@ -242,7 +248,7 @@ describe('the connect-messaging-app dialog', () => {
     const el = await render();
 
     expect(el.textContent).toContain('Choose a platform');
-    expect(findButton(el, 'Add to Slack')).toBeUndefined();
+    expect(findButton(el, 'Connect Slack')).toBeUndefined();
   });
 
   it('falls back to the token form, and says why, when the check fails', async () => {
@@ -266,7 +272,7 @@ describe('connecting a Telegram chat from the dialog', () => {
     listMessagingApps.mockResolvedValue(telegram(false));
     const el = await render();
 
-    expect(findButton(el, 'Add to Telegram')).toBeDefined();
+    expect(findButton(el, 'Connect Telegram')).toBeDefined();
     expect(el.textContent).not.toContain('Choose a platform');
   });
 
@@ -274,7 +280,7 @@ describe('connecting a Telegram chat from the dialog', () => {
     listMessagingApps.mockResolvedValue(telegram(false, false));
     const el = await render();
 
-    expect(findButton(el, 'Add to Telegram')).toBeUndefined();
+    expect(findButton(el, 'Connect Telegram')).toBeUndefined();
     expect(el.textContent).toContain('Choose a platform');
   });
 
@@ -285,7 +291,7 @@ describe('connecting a Telegram chat from the dialog', () => {
       .mockResolvedValueOnce([bridge('b-old', 'slack')])
       .mockResolvedValue([bridge('b-old', 'slack'), bridge('b-tg', 'telegram')]);
 
-    await act(async () => button(el, 'Add to Telegram').click());
+    await act(async () => button(el, 'Connect Telegram').click());
     await settle();
 
     expect(beginChatClaim).toHaveBeenCalledWith({ workspaceId: 'ws-1', platform: 'telegram' });
@@ -305,12 +311,12 @@ describe('connecting a Telegram chat from the dialog', () => {
       claimable: [{ platform: 'telegram', connected: true, canAddChat: true }],
     });
     const el = await render();
-    expect(findButton(el, 'Add to Slack')).toBeDefined();
+    expect(findButton(el, 'Connect Slack')).toBeDefined();
 
-    await act(async () => button(el, 'Add to Telegram').click());
+    await act(async () => button(el, 'Connect Telegram').click());
     await settle();
 
-    expect(findButton(el, 'Add to Slack')).toBeUndefined();
+    expect(findButton(el, 'Connect Slack')).toBeUndefined();
     expect(findButton(el, 'Use your own app instead')).toBeUndefined();
     expect(el.textContent).toContain('Add to Telegram');
     expect(findButton(el, 'Close')).toBeDefined();
@@ -320,7 +326,7 @@ describe('connecting a Telegram chat from the dialog', () => {
     listMessagingApps.mockResolvedValue(telegram(true));
     const el = await render();
 
-    await act(async () => button(el, 'Add to Telegram').click());
+    await act(async () => button(el, 'Connect Telegram').click());
     await settle();
     await act(async () => button(el, 'Add to a Telegram group').click());
 
@@ -334,7 +340,7 @@ describe('connecting a Telegram chat from the dialog', () => {
     listMessagingApps.mockResolvedValue(telegram(true));
     const el = await render();
 
-    await act(async () => button(el, 'Add to Telegram').click());
+    await act(async () => button(el, 'Connect Telegram').click());
     await settle();
 
     expect(el.textContent).toContain('/connect abc');
@@ -347,11 +353,11 @@ describe('connecting a Telegram chat from the dialog', () => {
     beginChatClaim.mockRejectedValue(new Error('claim refused'));
     const el = await render();
 
-    await act(async () => button(el, 'Add to Telegram').click());
+    await act(async () => button(el, 'Connect Telegram').click());
     await settle();
 
     expect(el.textContent).toContain('Could not start connecting a Telegram chat');
-    expect(findButton(el, 'Add to Telegram')).toBeDefined();
+    expect(findButton(el, 'Connect Telegram')).toBeDefined();
   });
 });
 
@@ -387,12 +393,13 @@ describe('linking your account once an app is added', () => {
       .mockResolvedValueOnce([bridge('b-old', 'slack')])
       .mockResolvedValue([bridge('b-old', 'slack'), bridge('b-new', 'slack')]);
 
-    await act(async () => button(el, 'Add to Slack').click());
+    await act(async () => button(el, 'Connect Slack').click());
     await settle();
 
     expect(showModal).toHaveBeenCalledWith('claimIdentityModal', {
       workspaceId: 'ws-1',
       bridgeId: 'b-new',
+      offerBuddy: true,
     });
     expect(toast).not.toHaveBeenCalled();
   });
@@ -461,6 +468,7 @@ describe('linking your account once an app is added', () => {
     expect(showModal).toHaveBeenCalledWith('claimIdentityModal', {
       workspaceId: 'ws-1',
       bridgeId: 'b-own',
+      offerBuddy: true,
     });
   });
 
@@ -483,7 +491,7 @@ describe('linking your account once an app is added', () => {
       .mockResolvedValueOnce([bridge('b-old', 'slack')])
       .mockResolvedValue([bridge('b-old', 'slack'), bridge('b-tg', 'telegram')]);
 
-    await act(async () => button(el, 'Add to Telegram').click());
+    await act(async () => button(el, 'Connect Telegram').click());
     await settle();
 
     expect(showModal).not.toHaveBeenCalledWith('claimIdentityModal', expect.anything());
@@ -509,12 +517,16 @@ describe('the connect form for a platform with no guided setup', () => {
       fields: [field('bot_token', 'Bot Token', true), field('guild_id', 'Guild Id')],
       channelCreationSupported: true,
       directorySearchSupported: true,
+      receivesWebhooks: false,
+      publicAddress: null,
     },
     {
       key: 'telegram',
       fields: [field('bot_token', 'Bot Token', true), field('bot_username', 'Bot Username')],
       channelCreationSupported: false,
       directorySearchSupported: false,
+      receivesWebhooks: false,
+      publicAddress: null,
     },
     {
       key: 'teams',
@@ -527,6 +539,17 @@ describe('the connect form for a platform with no guided setup', () => {
       ],
       channelCreationSupported: true,
       directorySearchSupported: true,
+      receivesWebhooks: false,
+      publicAddress: null,
+    },
+    {
+      key: 'whatsapp',
+      displayName: 'WhatsApp',
+      fields: [field('access_token', 'Access Token', true)],
+      channelCreationSupported: false,
+      directorySearchSupported: false,
+      receivesWebhooks: true,
+      publicAddress: null,
     },
   ];
   const servers = switchServersStore.servers as unknown as Array<Record<string, unknown>>;
@@ -598,8 +621,10 @@ describe('the connect form for a platform with no guided setup', () => {
     const el = await renderFor('teams');
 
     const note = el.querySelector('[role="note"]');
-    expect(note?.textContent).toContain('needs a public HTTPS address that Microsoft can reach');
-    expect(findButton(el, 'Teams setup guide')).toBeDefined();
+    expect(note?.textContent).toContain(
+      'needs a public HTTPS address that Microsoft Teams can reach'
+    );
+    expect(findButton(el, 'Microsoft Teams setup guide')).toBeDefined();
     // Before the first thing it asks for.
     expect(
       note!.compareDocumentPosition(typedInputs(el)[0]!) & Node.DOCUMENT_POSITION_FOLLOWING
@@ -614,6 +639,44 @@ describe('the connect form for a platform with no guided setup', () => {
     ]);
   });
 
+  it('says the same of any platform that receives webhooks, naming it', async () => {
+    servers[0] = { ...dev, url: 'http://127.0.0.1:8123', managed: true, managementKind: 'local' };
+    const el = await renderFor('whatsapp');
+
+    const note = el.querySelector('[role="note"]');
+    expect(note?.textContent).toContain('WhatsApp sends every message to');
+    expect(note?.textContent).toContain('needs a public HTTPS address that WhatsApp can reach');
+    expect(findButton(el, 'WhatsApp setup guide')).toBeDefined();
+  });
+
+  it('goes by the server where it says whether it has a public address', async () => {
+    servers[0] = { ...dev, url: 'http://127.0.0.1:8123', managed: true, managementKind: 'local' };
+    listBridgeTypes.mockResolvedValue(
+      TYPES.map((t) => (t.key === 'whatsapp' ? { ...t, publicAddress: true } : t))
+    );
+    const el = await renderFor('whatsapp');
+
+    expect(el.textContent).not.toContain('needs a public HTTPS address');
+  });
+
+  it('says to set the address where the server has none, wherever it runs', async () => {
+    servers[0] = {
+      ...dev,
+      url: 'https://switch.example.com',
+      managed: false,
+      managementKind: null,
+    };
+    listBridgeTypes.mockResolvedValue(
+      TYPES.map((t) => (t.key === 'whatsapp' ? { ...t, publicAddress: false } : t))
+    );
+    const el = await renderFor('whatsapp');
+
+    const note = el.querySelector('[role="note"]');
+    expect(note?.textContent).toContain('needs a public HTTPS address that WhatsApp can reach');
+    expect(note?.textContent).toContain('This server has none configured');
+    expect(note?.textContent).toContain('Set MESSAGING_PUBLIC_URL on the server first');
+  });
+
   it('says nothing of the kind for a server at a public address', async () => {
     servers[0] = {
       ...dev,
@@ -624,6 +687,34 @@ describe('the connect form for a platform with no guided setup', () => {
     const el = await renderFor('teams');
 
     expect(el.textContent).not.toContain('needs a public HTTPS address');
+  });
+
+  it('brings the server’s refusal into view, at the end of a form that scrolls', async () => {
+    createBridge.mockResolvedValue({
+      kind: 'invalid',
+      message: 'the bot token was not accepted',
+    });
+    const scrolled = vi.spyOn(Element.prototype, 'scrollIntoView');
+    const el = await renderFor('discord');
+
+    for (const input of typedInputs(el).slice(1)) {
+      await act(async () => {
+        const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
+        setter.call(input, 'typed');
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+    }
+    scrolled.mockClear();
+    await act(async () => button(el, 'Connect').click());
+    await settle();
+
+    const refusal = el.querySelector('[role="alert"]');
+    expect(refusal?.textContent).toBe(
+      'The server rejected these details: the bot token was not accepted'
+    );
+    // Pressing Connect must not look like it did nothing.
+    expect(scrolled.mock.contexts).toContain(refusal);
+    scrolled.mockRestore();
   });
 
   it('names the connection after the platform and focuses its first credential', async () => {

@@ -1,7 +1,7 @@
+import { InfoTooltip } from '@switch-console/chat-ui/primitives/info-tooltip';
+import { Switch } from '@switch-console/chat-ui/primitives/switch';
 import React from 'react';
 import { useSessionSettings } from '@renderer/features/sessions/hooks/useSessionSettings';
-import { InfoTooltip } from '@renderer/lib/components/info-tooltip';
-import { Switch } from '@renderer/lib/ui/switch';
 import { ResetToDefaultButton } from './ResetToDefaultButton';
 import { SettingRow } from './SettingRow';
 
@@ -41,7 +41,7 @@ export const AutoTrustWorktreesRow: React.FC = () => {
           Auto-trust worktree directories
           <InfoTooltip
             label="More info about auto-trust worktrees"
-            content="Applies to Claude Code, Codex, Cursor and GitHub Copilot. Writes trust entries before launching."
+            content="Applies to Claude Code, Codex and Cursor. Writes trust entries before launching. GitHub Copilot asks no trust of a folder in Switch's sessions."
           />
         </div>
       }

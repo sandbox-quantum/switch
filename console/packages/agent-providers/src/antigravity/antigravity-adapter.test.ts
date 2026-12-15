@@ -1,8 +1,11 @@
 import type * as fs from 'node:fs/promises';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { elicitationAnswer, elicitationQuestions } from '../acp/elicitation';
 import { FakeAppServer } from '../codex/fake-app-server';
 import type { ProviderRuntimeEvent } from '../events';
+import * as providerProcess from '../provider-process';
+import { loginWontHelp, readiness } from '../readiness';
+import * as catalogRelay from './model-catalog-relay';
 
 vi.mock('node:fs/promises', async (original) => ({
   ...(await original<typeof fs>()),
@@ -17,10 +20,15 @@ const acp = {
   signedOut: false,
   listSignedOut: false,
   newError: 'Authentication required',
+  /** Whether `session/new` comes back with no models, as agy 1.5.30 does when Google refuses its catalog. */
+  noModels: false,
+  /** Whether starting the process throws at once, as spawning can for a bad argument. */
+  spawnThrows: false,
 };
 const spawned: Array<{ command: string; args: string[] }> = [];
 vi.mock('node:child_process', () => ({
   spawn: (command: string, args: string[]) => {
+    if (acp.spawnThrows) throw new Error('spawn refused its arguments');
     spawned.push({ command, args });
     const server = new FakeAppServer();
     server.replyAlways('initialize', () => ({
@@ -47,9 +55,15 @@ vi.mock('node:child_process', () => ({
               id: message.id,
               result: {
                 sessionId: 'native',
-                configOptions: [
-                  { id: 'model', type: 'select', options: [{ value: 'model-a', name: 'Model A' }] },
-                ],
+                configOptions: acp.noModels
+                  ? []
+                  : [
+                      {
+                        id: 'model',
+                        type: 'select',
+                        options: [{ value: 'model-a', name: 'Model A' }],
+                      },
+                    ],
               },
             }
       );
@@ -57,11 +71,13 @@ vi.mock('node:child_process', () => ({
     server.replyAlways('session/resume', () => ({}));
     server.replyAlways('session/set_mode', () => ({}));
     server.replyAlways('session/set_config_option', () => ({}));
+    server.replyAlways('session/set_model', () => ({}));
     servers.push(server);
     return server;
   },
 }));
-const { antigravityAcp, createAntigravityAdapter } = await import('./antigravity-adapter');
+const { ANTIGRAVITY_VERTEX_NO_MODELS, antigravityAcp, createAntigravityAdapter } =
+  await import('./antigravity-adapter');
 beforeEach(() => {
   servers.length = 0;
   spawned.length = 0;
@@ -69,6 +85,9 @@ beforeEach(() => {
   acp.listSignedOut = false;
   acp.newError = 'Authentication required';
   acp.http = true;
+  acp.noModels = false;
+  acp.spawnThrows = false;
+  vi.restoreAllMocks();
 });
 async function setup(
   resume = false,
@@ -187,7 +206,6 @@ it('answers the offered permission ID and excludes persistent permissions', asyn
 it('interrupts the native turn, cancels pending approvals and waits for cancellation before draining', async () => {
   const { adapter, events, server } = await setup();
   await adapter.sendTurn({ sessionId: 's', turnId: 'one', text: 'first' });
-  await adapter.sendTurn({ sessionId: 's', turnId: 'two', text: 'second' });
   const prompt = await server.waitFor('session/prompt');
   server.send({
     id: 98,
@@ -198,6 +216,9 @@ it('interrupts the native turn, cancels pending approvals and waits for cancella
       options: [],
     },
   });
+  await flush();
+  // Waiting on an approval, the turn cannot be steered, so this one queues.
+  await adapter.sendTurn({ sessionId: 's', turnId: 'two', text: 'second' });
   await adapter.interruptTurn('s');
   await flush();
   expect(server.received.find((m) => m.method === 'session/cancel')?.params).toEqual({
@@ -219,6 +240,18 @@ it('interrupts the native turn, cancels pending approvals and waits for cancella
 it('settles active and queued turns on process exit without starting another prompt', async () => {
   const { adapter, events, server } = await setup();
   await adapter.sendTurn({ sessionId: 's', turnId: 'one', text: 'first' });
+  await server.waitFor('session/prompt');
+  server.send({
+    id: 98,
+    method: 'session/request_permission',
+    params: {
+      sessionId: 'native',
+      toolCall: { title: 'Run', kind: 'execute', toolCallId: 'tool' },
+      options: [],
+    },
+  });
+  await flush();
+  // Waiting on an approval, the turn cannot be steered, so this one queues.
   await adapter.sendTurn({ sessionId: 's', turnId: 'two', text: 'second' });
   server.kill('SIGKILL');
   await flush();
@@ -352,7 +385,7 @@ it('tells a signed-out agy session how to sign in', async () => {
       mcpServers: {},
       connectorMcpServers: [],
     })
-  ).rejects.toThrow('Sign in on the execution machine with agy acp --login.');
+  ).rejects.toThrow('Run agy acp --login on this device to sign in.');
 });
 it('does not send someone to sign in for an MCP server’s or tool’s authorization failing', async () => {
   acp.signedOut = true;
@@ -379,7 +412,7 @@ it('points a signed-out legacy session at the legacy sign-in command', async () 
       mcpServers: {},
       connectorMcpServers: [],
     })
-  ).rejects.toThrow('Sign in on the execution machine with antigravity-acp --login.');
+  ).rejects.toThrow('Run antigravity-acp --login on this device to sign in.');
 });
 it('refuses legacy CLI conversation IDs before starting a process', async () => {
   await expect(
@@ -814,4 +847,201 @@ it('auto-approves calls to any MCP server the session registered, not only Switc
     outcome: { outcome: 'selected', optionId: 'once' },
   });
   expect(events.filter((e) => e.type === 'request.opened')).toHaveLength(0);
+});
+
+it('fails a Vertex AI session agy offered no models, saying why, rather than ask for a model agy does not know', async () => {
+  acp.noModels = true;
+  const start = createAntigravityAdapter().startSession({
+    sessionId: 'no-models',
+    cwd: '/work',
+    runtimeMode: 'approval-required',
+    env: { AGY_ADC_AUTH: 'true', GOOGLE_CLOUD_PROJECT: 'p' },
+    mcpServers: {},
+    connectorMcpServers: [],
+    model: { id: 'gemini-4-carbon-medium' },
+  });
+  await expect(start).rejects.toThrow(
+    'Antigravity offered no models for this session, so it cannot run gemini-4-carbon-medium.'
+  );
+  await expect(start).rejects.toThrow(ANTIGRAVITY_VERTEX_NO_MODELS);
+  expect(servers.at(-1)!.received.some((m) => m.method === 'session/set_config_option')).toBe(
+    false
+  );
+});
+
+it('closes the relay when agy cannot even be started', async () => {
+  acp.spawnThrows = true;
+  const close = vi.fn(async () => {});
+  vi.spyOn(catalogRelay, 'startModelCatalogRelay').mockResolvedValue({
+    url: 'http://127.0.0.1:1',
+    close,
+  });
+  await expect(
+    createAntigravityAdapter().startSession({
+      sessionId: 'no-spawn',
+      cwd: '/work',
+      runtimeMode: 'approval-required',
+      env: { AGY_ADC_AUTH: 'true', GOOGLE_CLOUD_PROJECT: 'p' },
+      mcpServers: {},
+      connectorMcpServers: [],
+    })
+  ).rejects.toThrow('spawn refused its arguments');
+  expect(close).toHaveBeenCalledOnce();
+});
+
+it('asks for the model as before when agy signed in any other way offered no models', async () => {
+  acp.noModels = true;
+  const adapter = createAntigravityAdapter();
+  await adapter.startSession({
+    sessionId: 'google-sign-in',
+    cwd: '/work',
+    runtimeMode: 'approval-required',
+    env: {},
+    mcpServers: {},
+    connectorMcpServers: [],
+    model: { id: 'gemini-4-carbon-medium' },
+  });
+  expect(servers.at(-1)!.received.find((m) => m.method === 'session/set_model')?.params).toEqual({
+    sessionId: 'native',
+    modelId: 'gemini-4-carbon-medium',
+  });
+});
+
+it('starts a session agy offered no models when no model was asked for', async () => {
+  acp.noModels = true;
+  const { adapter } = await setup(false, false);
+  expect(await adapter.listModels('s')).toEqual([]);
+});
+
+it('explains agy’s own words for a model list Google refused', () => {
+  expect(
+    antigravityAcp.explainFailure!(
+      'Failed to send user message: fetching BAIC default config: PERMISSION_DENIED (code 403)'
+    )
+  ).toBe(ANTIGRAVITY_VERTEX_NO_MODELS);
+  // agy says this for any sign-in that could not list models, so it is not taken for Vertex AI.
+  expect(
+    antigravityAcp.explainFailure!('Error: timed out waiting for available models')
+  ).toBeUndefined();
+  expect(antigravityAcp.explainFailure!('Quota exceeded')).toBeUndefined();
+});
+
+describe('trying a Vertex AI login', () => {
+  const vertex = { AGY_ADC_AUTH: 'true', GOOGLE_CLOUD_PROJECT: 'p' };
+  const check = (env: Record<string, string>, binaryPath = 'agy') => ({
+    binaryPath,
+    cwd: '/work',
+    env,
+  });
+
+  it('lists agy’s models through the relay a session gets', async () => {
+    const exec = vi.spyOn(providerProcess, 'execProvider').mockResolvedValue({
+      stdout:
+        'gemini-4-carbon-medium\tGemini 4 Carbon (Medium)\ngemini-4-neon-high\tGemini 4 Neon (High)\n',
+      stderr: 'Fetching available models...\n',
+    });
+    expect(await antigravityAcp.verifySignIn!(check(vertex))).toEqual(
+      readiness('authenticated', 'Signed in to Antigravity through Vertex AI, with 2 models.')
+    );
+    expect(exec).toHaveBeenCalledWith(
+      'agy',
+      ['models'],
+      expect.objectContaining({
+        cwd: '/work',
+        env: expect.objectContaining({
+          ...vertex,
+          BAICODE_MANAGEMENT_ENDPOINT_URL: expect.stringMatching(/^http:\/\/127\.0\.0\.1:\d+$/),
+        }),
+      })
+    );
+  });
+
+  it('says agy runs on its built-in model list when Google refused the live one', async () => {
+    let reportRefusal = () => {};
+    const close = vi.fn(async () => {});
+    vi.spyOn(catalogRelay, 'startModelCatalogRelay').mockImplementation(async (options) => {
+      reportRefusal = options.onRefused;
+      return { url: 'http://127.0.0.1:1', close };
+    });
+    vi.spyOn(providerProcess, 'execProvider').mockImplementation(async () => {
+      reportRefusal();
+      return { stdout: 'gemini-4-carbon-medium\tGemini 4 Carbon (Medium)\n', stderr: '' };
+    });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const { message, status } = (await antigravityAcp.verifySignIn!(check(vertex)))!;
+    expect(status).toBe('authenticated');
+    expect(message).toContain('with 1 model.');
+    expect(message).toContain('agy uses the one built into it');
+    expect(message).toContain('roles/serviceusage.serviceUsageConsumer');
+    expect(warn).not.toHaveBeenCalled();
+    expect(close).toHaveBeenCalledOnce();
+  });
+
+  it('keeps its answer when the relay fails to close', async () => {
+    vi.spyOn(catalogRelay, 'startModelCatalogRelay').mockResolvedValue({
+      url: 'http://127.0.0.1:1',
+      close: async () => {
+        throw new Error('close failed');
+      },
+    });
+    vi.spyOn(providerProcess, 'execProvider').mockResolvedValue({
+      stdout: 'gemini-4-carbon-medium\tGemini 4 Carbon (Medium)\n',
+      stderr: '',
+    });
+    expect(await antigravityAcp.verifySignIn!(check(vertex))).toEqual(
+      readiness('authenticated', 'Signed in to Antigravity through Vertex AI, with 1 model.')
+    );
+  });
+
+  it('says what to do when agy still gets no model list', async () => {
+    vi.spyOn(providerProcess, 'execProvider').mockRejectedValue(
+      Object.assign(new Error('Command failed: agy models'), {
+        stderr: 'Fetching available models...\nError: timed out waiting for available models\n',
+      })
+    );
+    expect(await antigravityAcp.verifySignIn!(check(vertex))).toEqual(
+      loginWontHelp(
+        readiness(
+          'unknown',
+          `agy could not list its models with the Vertex AI login (Error: timed out waiting for available models). ${ANTIGRAVITY_VERTEX_NO_MODELS}`
+        )
+      )
+    );
+  });
+
+  it('says the login was not accepted when Google turns its credentials down, as agy 1.5.30 says', async () => {
+    vi.spyOn(providerProcess, 'execProvider').mockRejectedValue(
+      Object.assign(new Error('Command failed: agy models'), {
+        stderr:
+          'Fetching available models...\nError: Please sign in to view available models. Launch the CLI without arguments to sign in.\n',
+      })
+    );
+    expect(await antigravityAcp.verifySignIn!(check(vertex))).toEqual(
+      readiness(
+        'unauthenticated',
+        "agy could not sign in to Vertex AI with the login's Google credentials (Error: Please sign in to view available models. Launch the CLI without arguments to sign in.)."
+      )
+    );
+  });
+
+  it('leaves any other sign-in to the check', async () => {
+    const exec = vi.spyOn(providerProcess, 'execProvider');
+    expect(await antigravityAcp.verifySignIn!(check({}))).toBeNull();
+    expect(
+      await antigravityAcp.verifySignIn!(check(vertex, '/home/u/.local/bin/antigravity-acp'))
+    ).toBeNull();
+    expect(exec).not.toHaveBeenCalled();
+  });
+});
+
+it('reads the error agy writes into the reply of a failed turn', async () => {
+  const { antigravityFailedReply } = await import('./antigravity-adapter');
+  expect(antigravityFailedReply('\n⚠ You have exhausted your quota on this model.\n')).toBe(
+    'You have exhausted your quota on this model.'
+  );
+  expect(antigravityFailedReply('Done.\n⚠ Authentication expired. Please log back in.\n')).toBe(
+    'Authentication expired. Please log back in.'
+  );
+  expect(antigravityFailedReply('⚠ Careful: this deletes the folder.')).toBeUndefined();
+  expect(antigravityFailedReply('All done.')).toBeUndefined();
 });

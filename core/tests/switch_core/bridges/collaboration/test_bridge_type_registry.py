@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
@@ -28,8 +29,17 @@ from switch_core.bridges.collaboration.telegram.adapter import (
     TelegramAdapter,
     TelegramConnectionConfig,
 )
+from switch_core.bridges.collaboration.whatsapp.adapter import (
+    WhatsAppAdapter,
+    WhatsAppConnectionConfig,
+)
+from switch_core.gateway.collaborations import list_bridge_types
 from switch_core.keys import Keyring
 from tests.ownership import SoleOwner
+from tests.switch_core.bridges.collaboration.test_lifecycle_tenant_binding import (
+    _StubAdapter,
+    _StubConfig,
+)
 
 
 def _service() -> CollaborationBridgeLifecycleService:
@@ -131,6 +141,36 @@ def test_get_config_schema_exposes_required_fields() -> None:
     assert set(schema["required"]) == {"bot_token", "workspace_id"}
 
 
+@pytest.mark.parametrize(
+    "flag",
+    [
+        "redraws_for_elapsed_time",
+        "removes_finished_status",
+        "removes_cleared_attention",
+        "removes_answered_cards",
+    ],
+)
+def test_an_adapter_that_cannot_edit_but_asks_for_edits_is_refused(flag: str) -> None:
+    contradictory = type(
+        "Contradictory", (_StubAdapter,), {"edits_messages": False, flag: True}
+    )
+    service = _service()
+
+    with pytest.raises(ValueError, match=flag):
+        service.register_adapter("contradictory", contradictory, _StubConfig)
+
+    assert service.get_registered_types() == []
+
+
+def test_an_adapter_that_cannot_edit_registers_on_its_own() -> None:
+    uneditable = type("Uneditable", (_StubAdapter,), {"edits_messages": False})
+    service = _service()
+
+    service.register_adapter("uneditable", uneditable, _StubConfig)
+
+    assert service.get_registered_types() == ["uneditable"]
+
+
 def test_get_config_schema_unknown_type_raises() -> None:
     service = _service()
     with pytest.raises(ValueError, match="Unknown bridge type"):
@@ -183,6 +223,19 @@ def test_a_public_channel_puts_its_creator_in_except_on_teams() -> None:
     assert service.adds_creator_to_public_channel("slack") is True
     assert service.adds_creator_to_public_channel("teams") is False
     assert service.adds_creator_to_public_channel("telegram") is False
+
+
+def test_a_platform_that_takes_no_files_is_named_for_the_agent() -> None:
+    """Teams shows a notice naming an agent's files, so a send there is told
+    which platform did not get them; Slack uploads them, and a type nobody
+    registered is not claimed to fall short."""
+    service = _service()
+    service.register_adapter("slack", SlackAdapter, SlackConnectionConfig)
+    service.register_adapter("teams", TeamsAdapter, TeamsConnectionConfig)
+
+    assert service.file_relay_gap("teams") == "Microsoft Teams"
+    assert service.file_relay_gap("slack") is None
+    assert service.file_relay_gap("unregistered") is None
 
 
 def test_a_teams_connection_with_no_default_team_cannot_create_a_channel_yet() -> None:
@@ -293,3 +346,24 @@ def test_validate_connection_config_unknown_type_raises() -> None:
     service = _service()
     with pytest.raises(ValueError, match="Unknown bridge type"):
         service.validate_connection_config("does-not-exist", {})
+
+
+@pytest.mark.parametrize(
+    ("public_url", "expected"),
+    [("https://switch.example.com", True), (None, False)],
+)
+async def test_a_webhook_platform_says_whether_the_server_has_a_public_address(
+    public_url: str | None, expected: bool
+) -> None:
+    service = _service()
+    service.register_adapter("slack", SlackAdapter, SlackConnectionConfig)
+    service.register_adapter("whatsapp", WhatsAppAdapter, WhatsAppConnectionConfig)
+
+    types = await list_bridge_types(
+        collab_lifecycle=service,
+        config=SimpleNamespace(messaging_public_url=public_url),  # type: ignore[arg-type]
+        _user=None,  # type: ignore[arg-type]
+    )
+
+    public = {t.key: t.public_address for t in types}
+    assert public == {"slack": None, "whatsapp": expected}

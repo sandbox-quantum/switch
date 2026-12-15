@@ -31,7 +31,6 @@ from switch_core.connections.broker import (
 )
 from switch_core.connections.flows import ServiceFlows
 from switch_core.connections.loader import (
-    CATALOG,
     Connection,
     with_access_profiles,
 )
@@ -54,6 +53,7 @@ from tests.switch_core.connections.fake_vendor import (
     STATIC_CLIENT_SECRET,
     FakeGoogle,
 )
+from tests.switch_core.connections.service_harness import BEFORE_SPLIT_CATALOG
 from tests.switch_core.gateway.agent_route_harness import add_agent
 from tests.switch_core.management.harness import (
     Harness,
@@ -93,8 +93,9 @@ def _world(
     *,
     client_settings: bool = True,
     disabled: dict[str, str] | None = None,
-    catalog: dict[str, Connection] = CATALOG,
+    catalog: dict[str, Connection] = BEFORE_SPLIT_CATALOG,
     workspace_gate: bool = False,
+    apps_in_review: frozenset[str] = frozenset(),
 ) -> World:
     google = FakeGoogle()
     adapters = build_adapters(
@@ -103,7 +104,10 @@ def _world(
         oauth_clients=(
             {
                 SERVICE: OAuthClientCredentials(
-                    STATIC_CLIENT_ID, STATIC_CLIENT_SECRET, authentication=None
+                    STATIC_CLIENT_ID,
+                    STATIC_CLIENT_SECRET,
+                    authentication=None,
+                    pinned_choices={},
                 )
             }
             if client_settings
@@ -115,7 +119,6 @@ def _world(
             keyring=TEST_KEYRING,
             public_url=PUBLIC,
             server_name="switch.example.com",
-            redirects={},
         ),
     )
     broker = ServiceBroker(
@@ -135,7 +138,11 @@ def _world(
     harness = build_harness(session_factory)
     harness.gateway_app.state.service_broker = broker
     harness.gateway_app.state.service_flows = ServiceFlows(
-        PUBLIC, {}, SignInFlows(harness.session_factory, TEST_KEYRING)
+        PUBLIC,
+        {},
+        SignInFlows(harness.session_factory, TEST_KEYRING),
+        "auto",
+        apps_in_review,
     )
     harness.gateway_app.include_router(service_connections_router)
     harness.gateway_app.include_router(service_flows_router)
@@ -200,11 +207,14 @@ async def _connection(
 
 def _another_client(world: World, session_factory) -> OAuthAdapter:
     adapter = build_adapters(
-        CATALOG,
+        BEFORE_SPLIT_CATALOG,
         github_app=None,
         oauth_clients={
             SERVICE: OAuthClientCredentials(
-                "other-client-id", "example-secret-1111", authentication=None
+                "other-client-id",
+                "example-secret-1111",
+                authentication=None,
+                pinned_choices={},
             )
         },
         http=world.google.client(),
@@ -213,7 +223,6 @@ def _another_client(world: World, session_factory) -> OAuthAdapter:
             keyring=TEST_KEYRING,
             public_url=PUBLIC,
             server_name="switch.example.com",
-            redirects={},
         ),
     )[SERVICE]
     assert isinstance(adapter, OAuthAdapter)
@@ -284,6 +293,47 @@ class TestFromTheWeb:
             )
         [google] = [c for c in listed.json()["connections"] if c["slug"] == SERVICE]
         assert (google["connectable"], google["web_sign_in"]) == (True, True)
+
+    async def test_says_it_signs_in_through_the_servers_app(
+        self, session_factory
+    ) -> None:
+        world = _world(session_factory)
+        ada = await add_member(session_factory, "ada")
+        async with world.harness.client() as client:
+            listed = await client.get(
+                "/gateway/service-connections", cookies=cookies_for(ada)
+            )
+        [google] = [c for c in listed.json()["connections"] if c["slug"] == SERVICE]
+        assert (google["sign_in_app"], google["app_in_review"]) == ("server", False)
+
+    async def test_says_when_the_servers_app_awaits_googles_review(
+        self, session_factory
+    ) -> None:
+        world = _world(session_factory, apps_in_review=frozenset({SERVICE}))
+        ada = await add_member(session_factory, "ada")
+        async with world.harness.client() as client:
+            listed = await client.get(
+                "/gateway/service-connections", cookies=cookies_for(ada)
+            )
+        by_slug = {c["slug"]: c for c in listed.json()["connections"]}
+        assert by_slug[SERVICE]["app_in_review"] is True
+        # Only the services named, and none without a registered app.
+        assert by_slug["github"]["sign_in_app"] is None
+
+    async def test_says_nothing_of_an_app_in_review_that_is_not_set_up(
+        self, session_factory
+    ) -> None:
+        world = _world(session_factory, apps_in_review=frozenset({"bigquery"}))
+        ada = await add_member(session_factory, "ada")
+        async with world.harness.client() as client:
+            listed = await client.get(
+                "/gateway/service-connections", cookies=cookies_for(ada)
+            )
+        [bigquery] = [
+            c for c in listed.json()["connections"] if c["slug"] == "bigquery"
+        ]
+        assert bigquery["unavailable_code"] == "app_not_set_up"
+        assert (bigquery["sign_in_app"], bigquery["app_in_review"]) == (None, False)
 
     async def test_connects_from_the_browser_with_offline_access(
         self, session_factory
@@ -360,7 +410,7 @@ class TestSignIn:
         assert not WRITE_ONLY & set(connection.granted_scopes)
 
 
-DRIVE_FILE = with_access_profiles(CATALOG, {SERVICE: "drive-file"})
+DRIVE_FILE = with_access_profiles(BEFORE_SPLIT_CATALOG, {SERVICE: "drive-file"})
 WRITE_ONLY_DRIVE_FILE = (WRITE_ONLY - {GOOGLE_SCOPE + "drive"}) | {
     GOOGLE_SCOPE + "drive.file"
 }
@@ -414,8 +464,11 @@ class TestTheDriveFileProfile:
                 tool_mode="deny",
                 tools=[],
                 resources={},
+                chosen_resources={},
                 account_id=connection.account_id,
                 created_by=ada.id,
+                destructive_mode="off",
+                allowed_destructive_tools=[],
             )
             await session.commit()
             [grant] = await world.broker.grants_for(
@@ -423,7 +476,7 @@ class TestTheDriveFileProfile:
             )
         assert (
             grant["skill"]["content"]
-            == CATALOG[SERVICE].skill_files["drive-file/SKILL.md"]
+            == BEFORE_SPLIT_CATALOG[SERVICE].skill_files["drive-file/SKILL.md"]
         )
 
 
@@ -441,11 +494,11 @@ class TestTheProfileChanging:
     @pytest.mark.parametrize(
         ("before", "after", "unticked"),
         [
-            (CATALOG, DRIVE_FILE, set()),
+            (BEFORE_SPLIT_CATALOG, DRIVE_FILE, set()),
             # Still holds drive.readonly, which drive-file avoids.
-            (CATALOG, DRIVE_FILE, WRITE_ONLY),
-            (DRIVE_FILE, CATALOG, set()),
-            (DRIVE_FILE, CATALOG, WRITE_ONLY_DRIVE_FILE),
+            (BEFORE_SPLIT_CATALOG, DRIVE_FILE, WRITE_ONLY),
+            (DRIVE_FILE, BEFORE_SPLIT_CATALOG, set()),
+            (DRIVE_FILE, BEFORE_SPLIT_CATALOG, WRITE_ONLY_DRIVE_FILE),
         ],
         ids=[
             "full-write-to-drive-file",
@@ -474,8 +527,11 @@ class TestTheProfileChanging:
                 tool_mode="deny",
                 tools=[],
                 resources={},
+                chosen_resources={},
                 account_id=connection.account_id,
                 created_by=ada.id,
+                destructive_mode="off",
+                allowed_destructive_tools=[],
             )
             await session.commit()
 
@@ -515,7 +571,7 @@ class TestTheProfileChanging:
     ) -> None:
         """`get_my_context` tells an agent what its owner's Connections page
         says, so it does not offer a service that will refuse it."""
-        world = _world(session_factory, catalog=CATALOG)
+        world = _world(session_factory, catalog=BEFORE_SPLIT_CATALOG)
         ada = await add_member(session_factory, "ada")
         async with world.harness.client() as client:
             await _connect(world, client, ada)
@@ -526,6 +582,7 @@ class TestTheProfileChanging:
             services = await my_context_services(
                 session,
                 SimpleNamespace(service_broker=later.broker),
+                ada.id,
                 {SERVICE: connection},
                 [],
                 {},
@@ -537,8 +594,8 @@ class TestTheProfileChanging:
     @pytest.mark.parametrize(
         ("catalog", "unticked"),
         [
-            (CATALOG, set()),
-            (CATALOG, WRITE_ONLY),
+            (BEFORE_SPLIT_CATALOG, set()),
+            (BEFORE_SPLIT_CATALOG, WRITE_ONLY),
             (DRIVE_FILE, set()),
             (DRIVE_FILE, WRITE_ONLY_DRIVE_FILE),
         ],
@@ -582,8 +639,11 @@ class TestAgents:
                 tool_mode="deny",
                 tools=[],
                 resources={},
+                chosen_resources={},
                 account_id=connection.account_id,
                 created_by=ada.id,
+                destructive_mode="off",
+                allowed_destructive_tools=[],
             )
             await session.commit()
             [grant] = await world.broker.grants_for(
@@ -743,7 +803,7 @@ class TestAvailability:
             (
                 False,
                 {},
-                "Google Workspace's connector app isn't set up on this server "
+                "Google's connector app isn't set up on this server "
                 "yet. Whoever runs Switch can set it up.",
                 "app_not_set_up",
             ),

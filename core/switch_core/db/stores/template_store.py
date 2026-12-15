@@ -9,6 +9,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from switch_core.authz import Principal
 from switch_core.db.models import (
     HiddenOfficialTemplate,
     Template,
@@ -116,15 +117,15 @@ class TemplateStore:
         self,
         session: AsyncSession,
         *,
-        viewer_id: str,
-        is_admin: bool,
+        viewer: Principal,
         query: str | None = None,
         kind: str | None = None,
         owner_id: str | None = None,
     ) -> list[TemplateListing]:
-        """The catalogue as ``viewer_id`` may see it, newest first, without
-        the documents: every shared template, plus the viewer's own private
-        ones, and everything for an admin.
+        """The catalogue as `viewer` may see it, newest first, without the
+        documents: every shared template, plus the viewer's own private ones,
+        and everything for the operator. Administering the workspace adds
+        nothing.
 
         The tenant boundary is the database's to enforce, not this query's:
         row-level security filters it, so a filter here would be a second
@@ -132,10 +133,10 @@ class TemplateStore:
         if the two disagreed.
         """
         conditions: list[ColumnElement[bool]] = []
-        if not is_admin:
+        if not viewer.is_operator:
             conditions.append(
                 or_(
-                    Template.read_visibility == "public", Template.owner_id == viewer_id
+                    Template.read_visibility == "public", Template.owner_id == viewer.id
                 )
             )
         if query:

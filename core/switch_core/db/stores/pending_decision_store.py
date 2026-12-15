@@ -24,6 +24,10 @@ class Pending:
     room_id: str
     room_seq: int
     message_key: str
+    # For a post of several files: its group and the room row its files are
+    # counted from; None for a message or a post of one file.
+    group_id: str | None
+    from_seq: int | None
     # How long the message had waited when the row was read, on the database's
     # clock, which stamped it; and when it was read, on this process's
     # monotonic clock. A settled message's wait (`switch.decision.wait`) adds
@@ -73,6 +77,8 @@ class PendingDecisionStore:
         room_id: str,
         room_seq: int,
         message_key: str,
+        group_id: str | None,
+        from_seq: int | None,
     ) -> None:
         session.add(
             PendingDecision(
@@ -80,6 +86,8 @@ class PendingDecisionStore:
                 room_id=room_id,
                 room_seq=room_seq,
                 message_key=message_key,
+                group_id=group_id,
+                from_seq=from_seq,
             )
         )
         await session.flush()
@@ -100,13 +108,23 @@ class PendingDecisionStore:
                 PendingDecision.room_id,
                 PendingDecision.room_seq,
                 PendingDecision.message_key,
+                PendingDecision.group_id,
+                PendingDecision.from_seq,
                 func.extract("epoch", func.now() - PendingDecision.created_at),
             )
         )
         read_at = time.monotonic()
         return [
-            Pending(room_id, room_seq, message_key, max(0.0, float(age)), read_at)
-            for room_id, room_seq, message_key, age in rows.all()
+            Pending(
+                room_id,
+                room_seq,
+                message_key,
+                group_id,
+                from_seq,
+                max(0.0, float(age)),
+                read_at,
+            )
+            for room_id, room_seq, message_key, group_id, from_seq, age in rows.all()
         ]
 
     async def claim(
@@ -154,14 +172,24 @@ class PendingDecisionStore:
                 PendingDecision.room_id,
                 PendingDecision.room_seq,
                 PendingDecision.message_key,
+                PendingDecision.group_id,
+                PendingDecision.from_seq,
                 func.extract("epoch", func.now() - PendingDecision.created_at),
             )
             .execution_options(synchronize_session=False)
         )
         read_at = time.monotonic()
         return [
-            Pending(room_id, room_seq, message_key, max(0.0, float(age)), read_at)
-            for room_id, room_seq, message_key, age in rows.all()
+            Pending(
+                room_id,
+                room_seq,
+                message_key,
+                group_id,
+                from_seq,
+                max(0.0, float(age)),
+                read_at,
+            )
+            for room_id, room_seq, message_key, group_id, from_seq, age in rows.all()
         ]
 
     async def finish(

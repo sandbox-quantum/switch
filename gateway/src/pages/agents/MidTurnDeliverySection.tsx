@@ -62,14 +62,13 @@ export default function MidTurnDeliverySection({
           }
           label="Steer into the running turn"
         />
-        <Typography variant="body2" color="text.secondary">
+        <Typography variant="body2" sx={{ color: "text.secondary" }}>
           A message sent while the agent is working reaches the running
           turn instead of waiting for it to end, whoever sent it and from
           wherever. The agent reads it at its next step: Claude Code after the
           tool call or answer in progress. Agents whose CLI cannot steer always
           queue. Off: messages from rooms wait for the turn to end.
-          {!canEdit &&
-            " Only the agent's owner or a workspace admin can change this."}
+          {!canEdit && " Only the agent's owner can change this."}
         </Typography>
       </Stack>
     </>

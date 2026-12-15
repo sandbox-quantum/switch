@@ -1,6 +1,17 @@
 import { describe, expect, it } from 'vitest';
 import type { CloudMachine } from '@shared/core/cloud-agents/cloud-agents';
-import { isMachineAsleep, machinePresentation } from './cloud-machine-state';
+import {
+  boxWait,
+  FirstSeenStarts,
+  formatElapsed,
+  GETTING_READY_LABEL,
+  FRESH_BOX_SLOW_MS,
+  GETTING_READY_SLOW_MS,
+  gettingReadyNotice,
+  START_TARGET_MS,
+  isMachineAsleep,
+  machinePresentation,
+} from './cloud-machine-state';
 
 const sleepingMachine: CloudMachine = {
   machine_id: '3f1c2b4a-0000-4000-8000-000000000001',
@@ -320,5 +331,244 @@ describe('a machine an administrator stopped', () => {
     expect(shown.actions).toEqual([]);
     expect(shown.retainUntil).toBeNull();
     expect(isMachineAsleep(input, NOW)).toBe(false);
+  });
+});
+
+describe('a Switch Cloud box put away or getting ready (10a)', () => {
+  const retainedBox = machine({
+    backend: 'box',
+    state: 'retained',
+    desired_state: 'retained',
+    sleeping: false,
+    stop_reason: null,
+    agents: [],
+    retain_until: '2026-01-20T00:00:00Z',
+  });
+
+  it('offers Start on a box that was put away, and never says "retained"', () => {
+    const shown = present(retainedBox);
+    expect(shown.actions).toEqual(['start']);
+    expect(shown.label).toBe('Sleeping');
+    expect(shown.retainUntil).toBeNull();
+    expect(shown.gettingReady).toBe(false);
+  });
+
+  it('says it is getting ready while a box comes back, with no error', () => {
+    const shown = present(
+      machine({
+        backend: 'box',
+        state: 'provisioning',
+        desired_state: 'running',
+        sleeping: false,
+        stop_reason: null,
+      })
+    );
+    expect(shown.label).toBe(GETTING_READY_LABEL);
+    expect(shown.gettingReady).toBe(true);
+    expect(shown.problem).toBeNull();
+  });
+
+  it('keeps a v1 machine as it was: retained, no Start', () => {
+    const shown = present({ ...retainedBox, backend: 'vm' });
+    expect(shown.actions).toEqual([]);
+    expect(shown.label).toBe('Retained');
+  });
+
+  it('does not offer Start on a box whose disk is being deleted', () => {
+    const shown = present({ ...retainedBox, retain_until: '2026-01-01T00:00:00Z' });
+    expect(shown.actions).toEqual([]);
+  });
+});
+
+describe('gettingReadyNotice: the wait under a box getting ready', () => {
+  const starting = (since: string | null, extra: Partial<CloudMachine> = {}) =>
+    machine({
+      backend: 'box',
+      state: 'provisioning',
+      desired_state: 'running',
+      sleeping: false,
+      stop_reason: null,
+      start: { kind: 'wake', since, waiting_for_room: false },
+      ...extra,
+    });
+  const ago = (ms: number) => new Date(NOW - ms).toISOString();
+
+  it('is null for a box that is not getting ready', () => {
+    expect(gettingReadyNotice(machine({}), NOW, new FirstSeenStarts())).toBeNull();
+  });
+
+  it('times the wait from the start the server reports, not from when it was first shown', () => {
+    const seen = new FirstSeenStarts();
+    const begunLongAgo = starting(ago(GETTING_READY_SLOW_MS + 1000));
+    // A card drawn for the first time, long into the start, says it is slow at once.
+    expect(gettingReadyNotice(begunLongAgo, NOW, seen)).toEqual({
+      kind: 'slow',
+      retry: true,
+      elapsedMs: GETTING_READY_SLOW_MS + 1000,
+    });
+    expect(gettingReadyNotice(starting(ago(12_000)), NOW, seen)).toEqual({
+      kind: 'starting',
+      elapsedMs: 12_000,
+    });
+  });
+
+  it('starts the wait again once the start is started over', () => {
+    const seen = new FirstSeenStarts();
+    const slow = starting(ago(GETTING_READY_SLOW_MS));
+    expect(gettingReadyNotice(slow, NOW, seen)?.kind).toBe('slow');
+    const startedOver = {
+      ...slow,
+      revision: slow.revision + 1,
+      start: { ...slow.start!, since: ago(0) },
+    };
+    expect(gettingReadyNotice(startedOver, NOW, seen)).toEqual({ kind: 'starting', elapsedMs: 0 });
+  });
+
+  it('gives a box made from scratch longer before calling its first start slow', () => {
+    const since = ago(GETTING_READY_SLOW_MS + 1000);
+    const fresh = starting(since, {
+      start: { kind: 'first', since, waiting_for_room: false, from_pool: false },
+    });
+    expect(gettingReadyNotice(fresh, NOW, new FirstSeenStarts())?.kind).toBe('longer');
+
+    const longer = ago(FRESH_BOX_SLOW_MS);
+    const freshAndSlow = starting(longer, {
+      start: { kind: 'first', since: longer, waiting_for_room: false, from_pool: false },
+    });
+    expect(gettingReadyNotice(freshAndSlow, NOW, new FirstSeenStarts())).toEqual({
+      kind: 'slow',
+      retry: true,
+      elapsedMs: FRESH_BOX_SLOW_MS,
+    });
+
+    const pooled = starting(since, {
+      start: { kind: 'first', since, waiting_for_room: false, from_pool: true },
+    });
+    expect(gettingReadyNotice(pooled, NOW, new FirstSeenStarts())?.kind).toBe('slow');
+  });
+
+  it('says it is waiting for room, with nothing to retry', () => {
+    const waiting = starting(ago(GETTING_READY_SLOW_MS * 3), {
+      start: { kind: 'first', since: ago(GETTING_READY_SLOW_MS * 3), waiting_for_room: true },
+    });
+    expect(gettingReadyNotice(waiting, NOW, new FirstSeenStarts())).toEqual({
+      kind: 'waiting_for_room',
+    });
+  });
+
+  it('without a clock from the server, times it from when this Console first saw it, for the run', () => {
+    const seen = new FirstSeenStarts();
+    const noClock = starting(null);
+    expect(gettingReadyNotice(noClock, NOW, seen)).toEqual({ kind: 'starting', elapsedMs: 0 });
+    // Drawn again later (another card, or the same one after navigating away): the same wait.
+    expect(gettingReadyNotice(noClock, NOW + GETTING_READY_SLOW_MS, seen)).toEqual({
+      kind: 'slow',
+      retry: true,
+      elapsedMs: GETTING_READY_SLOW_MS,
+    });
+  });
+
+  it('offers no Try again where the server does not report the start', () => {
+    const seen = new FirstSeenStarts();
+    const older = starting(null, { start: undefined });
+    gettingReadyNotice(older, NOW, seen);
+    expect(gettingReadyNotice(older, NOW + GETTING_READY_SLOW_MS, seen)).toEqual({
+      kind: 'slow',
+      retry: false,
+      elapsedMs: GETTING_READY_SLOW_MS,
+    });
+    // Waking from stopped: the server does not count it as starting yet.
+    const waking = starting(null, { state: 'stopped', start: null });
+    gettingReadyNotice(waking, NOW, seen);
+    expect(gettingReadyNotice(waking, NOW + GETTING_READY_SLOW_MS, seen)).toEqual({
+      kind: 'slow',
+      retry: false,
+      elapsedMs: GETTING_READY_SLOW_MS,
+    });
+  });
+});
+
+describe('boxWait: the wait the card and the new agent form show', () => {
+  const starting = (sinceMs: number, start: Partial<NonNullable<CloudMachine['start']>> = {}) =>
+    machine({
+      backend: 'box',
+      state: 'provisioning',
+      desired_state: 'running',
+      sleeping: false,
+      stop_reason: null,
+      start: {
+        kind: 'wake',
+        since: new Date(NOW - sinceMs).toISOString(),
+        waiting_for_room: false,
+        ...start,
+      },
+    });
+  const waitAt = (sinceMs: number, start: Partial<NonNullable<CloudMachine['start']>> = {}) => {
+    const notice = gettingReadyNotice(starting(sinceMs, start), NOW, new FirstSeenStarts());
+    return notice && boxWait(notice);
+  };
+
+  it('is neutral at the start, with the usual time', () => {
+    expect(waitAt(0)).toEqual({
+      line: `${GETTING_READY_LABEL} · 0s`,
+      helper: 'Usually about 15 seconds.',
+      attention: false,
+    });
+  });
+
+  it('is still neutral at 19 seconds', () => {
+    expect(waitAt(19_000)).toEqual({
+      line: `${GETTING_READY_LABEL} · 19s`,
+      helper: 'Usually about 15 seconds.',
+      attention: false,
+    });
+  });
+
+  it('asks for a bit longer once past the start target, the clock still going', () => {
+    expect(START_TARGET_MS).toBe(20_000);
+    expect(waitAt(20_000)).toEqual({
+      line: `${GETTING_READY_LABEL} · 20s`,
+      helper: 'Just a bit longer…',
+      attention: true,
+    });
+    expect(waitAt(65_000)?.line).toBe(`${GETTING_READY_LABEL} · 1m 05s`);
+  });
+
+  it('says it is taking longer than usual at two minutes', () => {
+    expect(waitAt(GETTING_READY_SLOW_MS)).toEqual({
+      line: `${GETTING_READY_LABEL} · 2m 00s`,
+      helper: 'Still getting ready. This is taking longer than usual.',
+      attention: true,
+    });
+  });
+
+  it('waits until eight minutes for a box made from scratch', () => {
+    const fresh = { kind: 'first', from_pool: false } as const;
+    expect(waitAt(GETTING_READY_SLOW_MS, fresh)?.helper).toBe('Just a bit longer…');
+    expect(waitAt(FRESH_BOX_SLOW_MS - 1000, fresh)?.helper).toBe('Just a bit longer…');
+    expect(waitAt(FRESH_BOX_SLOW_MS, fresh)).toEqual({
+      line: `${GETTING_READY_LABEL} · 8m 00s`,
+      helper: 'Still getting ready. This is taking longer than usual.',
+      attention: true,
+    });
+  });
+
+  it('has no clock while it waits for room', () => {
+    expect(waitAt(30_000, { waiting_for_room: true })).toBeNull();
+  });
+});
+
+describe('formatElapsed', () => {
+  it.each([
+    [0, '0s'],
+    [999, '0s'],
+    [12_400, '12s'],
+    [59_999, '59s'],
+    [60_000, '1m 00s'],
+    [65_000, '1m 05s'],
+    [125_000, '2m 05s'],
+    [-5_000, '0s'],
+  ])('%i ms reads %s', (ms, text) => {
+    expect(formatElapsed(ms)).toBe(text);
   });
 });

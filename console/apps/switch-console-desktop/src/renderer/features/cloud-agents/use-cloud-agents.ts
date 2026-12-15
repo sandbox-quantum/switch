@@ -23,7 +23,7 @@ function serverNotSignedIn(serverId: string | null): boolean {
  * its session changes, which is when it may have gained them.
  */
 export function useCloudMachines(serverId: string | null) {
-  const signedOut = serverNotSignedIn(serverId);
+  const signedOut = serverId !== null && serverNotSignedIn(serverId);
   const user = serverId === null ? null : (switchServersStore.statusFor(serverId)?.user ?? null);
   return useQuery({
     queryKey: [CLOUD_MACHINES_KEY, serverId, user?.id ?? null],

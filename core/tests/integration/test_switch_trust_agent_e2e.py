@@ -12,12 +12,7 @@ from __future__ import annotations
 
 import pytest
 
-from switch_core.bridges.agent.protocol.agent_connections import AgentConnectionRegistry
-from switch_core.clients.actor import SystemActor
-from switch_core.clients.command_consumer import CommandConsumer
 from switch_core.db.models import Message
-from switch_core.db.stores.decision_settings_store import DecisionSettingsStore
-from switch_core.decision.settings import DecisionAvailability, ServerDefault
 from switch_core.room_service import RoomCreateConfig
 from switch_core.trust.client import (
     GuardrailBlockedError,
@@ -26,7 +21,7 @@ from switch_core.trust.client import (
     TrustFinding,
 )
 from switch_core.trust.identity import TrustAgent
-from tests.integration.conftest import Harness, SessionEnv
+from tests.integration.conftest import Harness, SessionEnv, wire_admin_client
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio(loop_scope="session")]
 
@@ -87,50 +82,13 @@ async def _timeline_messages(
     return [row for row in rows if row.event_type == "m.room.message"]
 
 
-async def _wire_admin_client(harness: Harness, session_env: SessionEnv) -> None:
-    """Registers and starts Switch's own SystemActor, the way `main.py` does.
-
-    Not part of the shared `harness` fixture: most integration tests don't
-    want a running admin client, since one silently joins every room they
-    create (`Harness.client_factory`'s docstring) which changes what
-    room_join-watching tests see. Only the Switch Trust blocked-notice case
-    here needs it, to read the `TRUST_BLOCKED` admin row back.
-    """
-    harness.client_factory.register(
-        "admin",
-        SystemActor,
-        CommandConsumer,
-        agent_store=session_env.agent_store,
-        room_store=session_env.room_store,
-        room_role_store=session_env.room_role_store,
-        external_user_store=session_env.external_user_store,
-        document_store=session_env.document_store,
-        reference_store=session_env.reference_store,
-        package_store=session_env.package_store,
-        agent_session_store=session_env.agent_session_store,
-        room_service=harness.room_service,
-        connections=AgentConnectionRegistry(),
-        frontend_base_url=session_env.config.dashboard_base_url,
-        follow_the_conversation_enabled=False,
-        feature_flags={},
-        decision_availability=DecisionAvailability(
-            enabled=False,
-            server=ServerDefault(
-                endpoint_url=None, api_key=None, bedrock_enabled=False
-            ),
-            store=DecisionSettingsStore(),
-        ),
-    )
-    await harness.client_lifecycle.ensure_system_client("admin")
-
-
 async def _setup_room(
     harness: Harness, session_env: SessionEnv, agent_name: str, *, with_admin: bool
 ) -> tuple[str, str]:
     """Registers an agent, starts it, and returns (agent_id, room_id) for a
     room it has already joined."""
     if with_admin:
-        await _wire_admin_client(harness, session_env)
+        await wire_admin_client(harness, session_env)
     agent = await harness.register_agent(agent_name)
     await harness.start_clients()
     client = harness.client_for(agent.agent_id)

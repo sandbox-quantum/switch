@@ -25,7 +25,7 @@ init-env:
     deploy/local/generate-env-secrets.sh .env local
     echo "✅ Wrote .env with freshly generated secrets."
     echo "   Gateway admin login: $(grep '^GATEWAY_ADMIN_EMAIL=' .env | cut -d= -f2-) / $(grep '^GATEWAY_ADMIN_PASSWORD=' .env | cut -d= -f2-)"
-    echo "   The stack binds to 127.0.0.1 only (set SWITCH_BIND_ADDR to expose it)."
+    echo "   The stack binds to 127.0.0.1 only (set SWITCH_BIND_ADDR to expose Switch; Postgres stays on loopback)."
 
 # ── Dev infrastructure ─────────────────────────────────────────────────────────
 # Refuses an `.env` written before the two-role split, rather than starting a
@@ -101,7 +101,8 @@ run:
 # For testing Switch Console against this checkout instead of whatever a shared
 # deployment runs. Needs `just up` first. Invitation e-mails go to the Mailpit
 # catcher, and their links point at :8000 so that pasting one into the Console
-# matches the stand-in. docs/old/LOCAL_DEVELOPMENT.md, "A local Switch Cloud".
+# matches the stand-in. `just gateway-dev` on :5173 can sign in to it too.
+# docs/old/LOCAL_DEVELOPMENT.md, "A local Switch Cloud".
 # Run switch-core as Switch Cloud, with invitation e-mail caught at :8025
 local-cloud:
     docker compose -f deploy/local/docker-compose.yml --project-directory . --profile mail up -d mailpit
@@ -109,6 +110,7 @@ local-cloud:
     GATEWAY_SMTP_USERNAME= GATEWAY_SMTP_PASSWORD= \
     GATEWAY_SMTP_FROM="Switch <invites@switch.local>" \
     FRONTEND_BASE_URL=http://localhost:8000 GATEWAY_COOKIE_SECURE=false \
+    GATEWAY_EXTRA_ORIGINS='["http://localhost:5173"]' \
     uv run --project core python -m switch_core.main
 
 # Run Switch Console with "Switch Cloud" pointing at `just local-cloud`, in
@@ -182,8 +184,67 @@ migration msg:
     uv run --project core alembic -c core/alembic.ini revision --autogenerate -m "{{ msg }}"
 
 # ── Run tests ──────────────────────────────────────────────────────────────────
+# Six workers by default, each with a Postgres container of its own: on a
+# 10-core machine more workers only wait on the databases sharing the cores
+# (13.7k tests took 9 min at 6, 10 at 10 and 14 at 14). `worksteal` lets an
+# idle worker take tests queued behind a slow one. SWITCH_TEST_WORKERS sets
+# the count, `0` runs in one process.
+test_workers := env("SWITCH_TEST_WORKERS", "6")
+
 test *args:
-    uv run --project core pytest -c core/pyproject.toml core/tests/ {{ args }}
+    uv run --project core pytest -c core/pyproject.toml core/tests/ -n {{ test_workers }} --dist worksteal {{ args }}
+
+# ── Test suite consolidation (docs/design/test-suite-consolidation.md) ───────
+# `test-baseline` runs both core suites once under coverage with per-test
+# contexts and JUnit timings, into build/test-suite/. It takes longer than
+# `just test`. `test-inventory` reads that run, if there is one, and writes one
+# row per test file. `mutation-parity` checks that a smaller selection of tests
+# still kills every mutant the old one killed. None of their output is committed.
+
+# Measure both core suites under coverage, with per-test contexts and timings
+test-baseline:
+    mkdir -p build/test-suite
+    COVERAGE_FILE=build/test-suite/core.coverage uv run --frozen --project core pytest -c core/pyproject.toml core/tests/ -n {{ test_workers }} --dist worksteal --timeout 300 -p no:cacheprovider --junitxml build/test-suite/core.junit.xml --cov core/switch_core --cov deploy/hosted/controller/src --cov-context=test --cov-report=
+    cd deploy/hosted/controller && COVERAGE_FILE=../../../build/test-suite/controller.coverage uv run --frozen --extra test pytest -p no:cacheprovider --junitxml ../../../build/test-suite/controller.junit.xml --cov src --cov-context=test --cov-report=
+
+# One row per test file: cost, database use, mocks, unique coverage
+test-inventory *args:
+    uv run --frozen --project core scripts/test_suite/inventory.py {{ args }}
+
+# Check that a smaller test selection kills every mutant the old one killed
+mutation-parity *args:
+    uv run --frozen --project core scripts/test_suite/mutation_parity.py {{ args }}
+
+# ── Property catalog ───────────────────────────────────────────────────────────
+# `just properties` checks the catalog in properties/catalog against the checkers'
+# tags (nothing runs); `just properties table` prints each property by level.
+properties command="check":
+    uv run --no-project --with 'pyyaml>=6,<7' --with 'pydantic>=2,<3' python properties/gate/gate.py {{ command }}
+
+# `just properties-machine` runs the Hypothesis state machines over the real router
+# and event buffer (`nightly` for the long search) and checks the assertions the
+# server logged while they ran.
+properties-machine profile="ci":
+    properties/run-machine.sh {{ profile }}
+
+# `just properties-model` has TLC search every state the Quint models in
+# properties/specs can reach in their bounds, and checks each invariant in all of
+# them (`--deep` adds the bounds that take minutes); `just properties-mutants`
+# checks that each invariant fails on the bug it is there for. Both need quint
+# (`npm install --global @informalsystems/quint`) and Java.
+properties-model *args:
+    python3 properties/specs/run.py verify {{ args }}
+
+properties-mutants:
+    python3 properties/specs/run.py mutants
+
+# `just properties-http` fuzzes the gateway from its OpenAPI schema with
+# Schemathesis, as people in two workspaces (minutes; needs Docker). The
+# failures accepted for now are in properties/http/baseline.json.
+properties-http *args:
+    uv run --project core --group schemathesis pytest -c core/pyproject.toml \
+      core/tests/switch_core/properties/test_http_surface.py -m schemathesis \
+      -p no:cacheprovider {{ args }}
 
 # ── End-to-end proof for "follow the conversation" ─────────────────────────────
 # Plays every journey as two people in a fresh local Mattermost against
@@ -197,8 +258,9 @@ e2e-follow-ups *args:
 # ── End-to-end harness, fast lane, on a throwaway stack ────────────────────────
 # Fresh Postgres and Mattermost, switch-core from this checkout, then the
 # provider-free scenarios in console/tooling-e2e, then teardown. Needs Docker
-# and your local stack stopped. `--keep` leaves it running; arguments after
-# `--` go to vitest. Output: build/e2e/ephemeral.
+# and your local stack stopped. `--keep` leaves it running; `--replicas 2` runs
+# two switch-core processes behind HAProxy; arguments after `--` go to vitest.
+# Output: build/e2e/ephemeral.
 e2e-fast *args:
     console/tooling-e2e/scripts/ephemeral-stack.sh {{ args }}
 
@@ -292,13 +354,9 @@ standalone-reset:
     docker compose -f deploy/local/standalone-docker-compose.yml --profile gateway --project-directory . down -v
 
 # ── Documentation ──────────────────────────────────────────────────────────────
-# Clones the docs repository unless --source names a checkout of it:
-#     just sync-docs --source ../docs
-# Everything under docs/official is rewritten, so edit the source pages instead.
-# Convert the published Switch pages into docs/official as Markdown
-sync-docs *args:
-    python3 scripts/sync_docs.py {{ args }}
-
-# Fail when docs/official differs from the published docs (writes nothing)
-check-docs *args:
-    python3 scripts/sync_docs.py --check {{ args }}
+# The docs are published at https://docs.switchagents.ai; read them there.
+# Download the whole site as one Markdown file (docs/llms-full.txt, gitignored) for offline use
+docs:
+    curl -fsSL https://docs.switchagents.ai/llms-full.txt -o docs/llms-full.txt.tmp || { rm -f docs/llms-full.txt.tmp; exit 1; }
+    mv docs/llms-full.txt.tmp docs/llms-full.txt
+    @echo "Wrote docs/llms-full.txt"

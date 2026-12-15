@@ -62,7 +62,7 @@ export const CONTROLLER_INSTALL_SCRIPT_URL =
 /** One word for a POSIX shell: as it is when nothing in it is special, else single-quoted. */
 export function shellQuote(value: string): string {
   if (/^[A-Za-z0-9_@%+=:,./-]+$/.test(value)) return value;
-  return `'${value.replace(/'/g, `'\\''`)}'`;
+  return `'${value.replaceAll("'", "'\\''")}'`;
 }
 
 /** The enroll options for a name and description, when given: blank is left out, so the name defaults to the host name. */

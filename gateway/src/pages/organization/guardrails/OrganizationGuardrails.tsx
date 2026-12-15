@@ -1,5 +1,4 @@
-import LinkOffOutlined from "@mui/icons-material/LinkOffOutlined";
-import SwapHoriz from "@mui/icons-material/SwapHoriz";
+import { ArrowRightLeft, Unlink } from "lucide-react";
 import {
   Alert,
   Box,
@@ -93,7 +92,7 @@ export default function OrganizationGuardrails({ organizationName }: { organizat
         <Typography variant="h5">Guardrails</Typography>
         {subtitle !== null && (
           <Stack direction="row" spacing={0.5} sx={{ alignItems: "center" }}>
-            <Typography variant="body2" color="text.secondary">
+            <Typography variant="body2" sx={{ color: "text.secondary" }}>
               {subtitle}
             </Typography>
             <InfoTip>{EVERYWHERE}</InfoTip>
@@ -122,12 +121,12 @@ export default function OrganizationGuardrails({ organizationName }: { organizat
                 actions={[
                   {
                     label: "Connect another policy",
-                    icon: <SwapHoriz fontSize="small" />,
+                    icon: <ArrowRightLeft size={18} />,
                     onClick: () => setSetting(true),
                   },
                   {
                     label: "Disconnect",
-                    icon: <LinkOffOutlined fontSize="small" />,
+                    icon: <Unlink size={18} />,
                     onClick: () => setDisconnecting(true),
                     destructive: true,
                   },
@@ -135,7 +134,7 @@ export default function OrganizationGuardrails({ organizationName }: { organizat
               />
             }
           />
-          <Typography variant="caption" color="text.secondary">
+          <Typography variant="caption" sx={{ color: "text.secondary" }}>
             {data.api_key_last4 !== null ? (
               <>
                 API key ending{" "}

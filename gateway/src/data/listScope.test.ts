@@ -32,6 +32,7 @@ function capabilities(administers: boolean, isOperator = false) {
     administers,
     can_delete: false,
     can_manage_data_protection: false,
+    members_from_directory: false,
   };
   return capabilitiesOf(session, current, ALL_OFF);
 }

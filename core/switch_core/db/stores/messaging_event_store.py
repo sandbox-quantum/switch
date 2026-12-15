@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import delete, update
+from sqlalchemy import delete, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -57,6 +57,18 @@ class MessagingEventReceiptStore:
             return None
         return receipt
 
+    async def find(
+        self, session: AsyncSession, *, platform: str, external_event_id: str
+    ) -> MessagingEventReceipt | None:
+        """The receipt an event was claimed under, if it was."""
+        result = await session.execute(
+            select(MessagingEventReceipt).where(
+                MessagingEventReceipt.platform == platform,
+                MessagingEventReceipt.external_event_id == external_event_id,
+            )
+        )
+        return result.scalar_one_or_none()
+
     async def mark_handled(self, session: AsyncSession, *, receipt_id: str) -> None:
         """Record that the claimed event was seen all the way through.
 
@@ -69,6 +81,13 @@ class MessagingEventReceiptStore:
             update(MessagingEventReceipt)
             .where(MessagingEventReceipt.id == receipt_id)
             .values(handled_at=datetime.now(UTC))
+        )
+
+    async def release(self, session: AsyncSession, *, receipt_id: str) -> None:
+        """Give back a claim whose work didn't happen, so the next delivery of
+        the event is handled rather than taken for a duplicate."""
+        await session.execute(
+            delete(MessagingEventReceipt).where(MessagingEventReceipt.id == receipt_id)
         )
 
     async def prune(self, session: AsyncSession) -> int:

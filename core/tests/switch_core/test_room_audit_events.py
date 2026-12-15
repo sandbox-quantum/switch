@@ -161,9 +161,9 @@ class TestArchive:
         service = _room_service(session_factory)
 
         with log_context(user_id=owner):
-            await service.set_room_archived(room_id, True)
-            await service.set_room_archived(room_id, True)
-            await service.set_room_archived(room_id, False)
+            await service.set_room_archived(room_id, True, acting_user_id=None)
+            await service.set_room_archived(room_id, True, acting_user_id=None)
+            await service.set_room_archived(room_id, False, acting_user_id=None)
 
         [archived] = await _events(session_factory, AuditAction.ROOM_ARCHIVED)
         assert archived.target_id == room_id

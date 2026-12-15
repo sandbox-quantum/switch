@@ -12,6 +12,7 @@ import {
   type ProviderSessionStartInput,
 } from '../adapter';
 import { isProviderRuntime, providerRuntime, providerRuntimeIds } from '../providers/registry';
+import type { ManagedSkill } from './managed-skills';
 import { replaceFile } from './replace-file';
 import type { ServiceSkill } from './service-access';
 import { HostedSession } from './session-host';
@@ -81,13 +82,15 @@ export function adapterFor(
   provider: Session['provider'],
   binaryPath: string | undefined,
   skill: string,
-  serviceSkills: ServiceSkill[]
+  serviceSkills: ServiceSkill[],
+  agentSkills: readonly ManagedSkill[] = []
 ): ProviderAdapter {
   return providerRuntime(provider).createAdapter({
     binaryPath,
     logger: undefined,
     skill,
     serviceSkills,
+    agentSkills,
   });
 }
 

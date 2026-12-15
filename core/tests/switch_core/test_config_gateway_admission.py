@@ -26,8 +26,18 @@ def _config(**overrides: object) -> SwitchConfig:
 def test_gateway_requests_leave_ten_connections_to_the_process_by_default() -> None:
     config = _config()
     assert config.gateway_requests_at_once == 30
-    assert config.gateway_requests_per_caller == 8
+    assert config.gateway_requests_per_caller == 4
+    assert config.gateway_anonymous_requests_at_once == 7
+    assert config.gateway_request_body_timeout_s == 60.0
     assert config.gateway_read_statement_timeout == "10s"
+
+
+def test_the_anonymous_budget_follows_the_share() -> None:
+    assert _config(gateway_anonymous_share=0.5).gateway_anonymous_requests_at_once == 15
+    assert (
+        _config(db_pool_size=1, db_max_overflow=0).gateway_anonymous_requests_at_once
+        == 1
+    )
 
 
 def test_the_share_follows_the_pool_and_never_leaves_requests_none() -> None:
@@ -37,15 +47,22 @@ def test_the_share_follows_the_pool_and_never_leaves_requests_none() -> None:
     assert _config(gateway_pool_share=1).gateway_requests_at_once == 40
 
 
-@pytest.mark.parametrize("share", [0, 1.5])
-def test_a_share_outside_the_pool_is_refused(share: float) -> None:
-    with pytest.raises(ValueError):
-        _config(gateway_pool_share=share)
-
-
-def test_a_caller_may_run_at_least_one_request() -> None:
-    with pytest.raises(ValueError):
-        _config(gateway_requests_per_caller=0)
+@pytest.mark.parametrize(
+    ("setting", "value"),
+    [
+        pytest.param("gateway_anonymous_share", 0, id="anonymous-share-of-none"),
+        pytest.param("gateway_anonymous_share", 1, id="anonymous-share-of-all"),
+        pytest.param("gateway_request_body_timeout_s", 0, id="body-timeout-of-zero"),
+        pytest.param("gateway_pool_share", 0, id="pool-share-of-none"),
+        pytest.param("gateway_pool_share", 1.5, id="pool-share-over-the-pool"),
+        pytest.param("gateway_requests_per_caller", 0, id="no-requests-per-caller"),
+    ],
+)
+def test_an_admission_setting_out_of_range_is_refused(
+    setting: str, value: float
+) -> None:
+    with pytest.raises(ValueError, match=setting):
+        _config(**{setting: value})
 
 
 @pytest.mark.parametrize("value", ["10s", "500ms", "2000", "1min"])
@@ -56,3 +73,13 @@ def test_the_read_timeout_takes_a_postgres_interval(value: str) -> None:
 def test_a_read_timeout_that_is_not_an_interval_is_refused() -> None:
     with pytest.raises(ValueError, match="GATEWAY_READ_STATEMENT_TIMEOUT"):
         _config(gateway_read_statement_timeout="ten seconds")
+
+
+def test_a_caller_alone_may_run_half_the_gateways_requests() -> None:
+    config = _config()
+    assert config.gateway_requests_at_once == 30
+    assert config.gateway_requests_per_caller_burst == 15
+    # Never below the share every caller gets anyway.
+    assert (
+        _config(gateway_caller_burst_share=0.1).gateway_requests_per_caller_burst == 4
+    )

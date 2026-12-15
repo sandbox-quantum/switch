@@ -15,6 +15,7 @@ routed once, by the process that wrote it.
 
 from __future__ import annotations
 
+import time
 import uuid
 from dataclasses import dataclass, field
 from types import SimpleNamespace
@@ -29,6 +30,7 @@ from switch_core.bridges.agent.protocol.event_buffer import (
     RoomAnnouncements,
 )
 from switch_core.clients.client_factory import ClientFactory
+from switch_core.config import SwitchConfig
 from switch_core.db.models import (
     TENANT_ZERO_ID,
     Agent,
@@ -56,9 +58,14 @@ from switch_core.db.stores.room_role_store import RoomRoleStore
 from switch_core.db.stores.room_store import RoomStore
 from switch_core.db.stores.usage_store import UsageStore
 from switch_core.decision.client import DynamicDecisionClient
+from switch_core.decision.gate import DecisionGate
+from switch_core.decision.routing import RoutingMode
 from switch_core.delivery.conversation import ConversationRules, ConversationSettings
+from switch_core.delivery.fan_out import FanOutLimits
+from switch_core.delivery.media_limits import MediaLimits
 from switch_core.delivery.recipient import RecipientServices
 from switch_core.delivery.router import MessageRouter
+from switch_core.delivery.send_limits import SendLimits
 from switch_core.messages.notify import MessageListener
 from switch_core.provisioning.postgres import PostgresProvisioning
 from switch_core.transport.ephemeral import EphemeralBus
@@ -203,11 +210,16 @@ def router_on(
     conversation: ConversationSettings | None = None,
     announcer: Announcer | None = None,
     decisions: DynamicDecisionClient | None = None,
+    decision_gate: DecisionGate | None = None,
+    send_limits: SendLimits | None = None,
+    media_limits: MediaLimits | None = None,
+    fan_out: FanOutLimits | None = None,
 ) -> MessageRouter:
     """A router on the test database with real stores. A test that has no
     agent in its rooms can write through it with nothing else set up.
     Following the conversation is off unless `conversation` turns it on, and
-    routing by decision unless `decisions` is the decision service.
+    routing by decision unless `decisions` is the decision service, whose
+    gate always allows decisions unless `decision_gate` is another.
     With `announcer`, it announces its rows after their commits, as the
     server's does; without, the triggers announce them."""
     return MessageRouter(
@@ -231,6 +243,7 @@ def router_on(
             message_telemetry=telemetry  # type: ignore[arg-type]
             if telemetry is not None
             else RecordedTelemetry(),
+            telemetry=None,
             announcer=announcer,
         ),
         message_store=MessageStore(),
@@ -239,14 +252,57 @@ def router_on(
         conversation=ConversationRules(
             settings=conversation
             if conversation is not None
-            else ConversationSettings(enabled=False, window_seconds=300),
+            else ConversationSettings(
+                window_seconds=300,
+                default_routing=RoutingMode.MENTIONS_ONLY,
+            ),
             message_store=MessageStore(),
             room_store=RoomStore(),
             agent_store=AgentStore(),
             room_role_store=RoomRoleStore(),
         ),
         decisions=decisions,
+        decision_gate=decision_gate if decision_gate is not None else open_gate(),
         decision_max_age_seconds=120,
+        send_limits=send_limits if send_limits is not None else unlimited_sends(),
+        media_limits=media_limits if media_limits is not None else unlimited_media(),
+        fan_out=fan_out if fan_out is not None else default_fan_out(),
+    )
+
+
+def open_gate() -> DecisionGate:
+    """A decision gate with the kill switch never turned off and the
+    server's breaker defaults: closed until a test fails decisions in a row."""
+    return DecisionGate(
+        breaker_failures=5, breaker_cooloff_seconds=300.0, clock=time.monotonic
+    )
+
+
+def unlimited_media() -> MediaLimits:
+    """File limits no test reaches: a test of them makes its own."""
+    return MediaLimits(
+        files_per_post=1_000,
+        bytes_per_post=2**40,
+        sender_bytes_burst=2**40,
+        sender_bytes_per_second=2.0**40,
+        workspace_quota_bytes=2**40,
+        clock=time.monotonic,
+    )
+
+
+def default_fan_out() -> FanOutLimits:
+    """How far a message may reach, as the server sets it by default."""
+    return FanOutLimits.from_config(SwitchConfig.model_construct())
+
+
+def unlimited_sends() -> SendLimits:
+    """The server's message length limit, and a rate no test reaches: a test
+    of the rate makes its own."""
+    return SendLimits(
+        max_message_chars=64 * 1024,
+        burst=1_000_000,
+        per_second=1_000_000.0,
+        clock=time.monotonic,
     )
 
 
@@ -258,6 +314,8 @@ def process_on(
     conversation: ConversationSettings | None = None,
     announcer: Announcer | None = None,
     decisions: DynamicDecisionClient | None = None,
+    fan_out: FanOutLimits | None = None,
+    decision_gate: DecisionGate | None = None,
 ) -> Process:
     """A process's routing on the test database: real stores, its own
     registry and buffer, telemetry that records. A test of presence across
@@ -278,12 +336,14 @@ def process_on(
         conversation=conversation,
         announcer=announcer,
         decisions=decisions,
+        fan_out=fan_out,
+        decision_gate=decision_gate,
     )
     invites = InviteBus()
     factory = ClientFactory(
         client_store=client_store,
         session_factory=session_factory,
-        config=SimpleNamespace(),  # type: ignore[arg-type]
+        config=SimpleNamespace(extra_rooms_at_once=4),  # type: ignore[arg-type]
         room_store=room_store,
         message_store=message_store,
         usage_store=UsageStore(),

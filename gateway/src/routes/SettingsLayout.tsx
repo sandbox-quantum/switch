@@ -1,4 +1,4 @@
-import ChevronRight from "@mui/icons-material/ChevronRight";
+import { ChevronRight } from "lucide-react";
 import {
   Box,
   Divider,
@@ -107,7 +107,7 @@ export function SettingsLayout({ area }: { area: SettingsArea }) {
                 {menuRow(
                   { label: "Organization settings", path: "/settings/org" },
                   pathname,
-                  <ChevronRight fontSize="small" sx={{ color: "text.secondary" }} />,
+                  <ChevronRight size={18} style={{ color: "var(--mui-palette-text-secondary)" }} />,
                 )}
               </List>
             </>

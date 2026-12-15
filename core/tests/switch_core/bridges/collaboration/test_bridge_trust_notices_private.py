@@ -12,6 +12,7 @@ from collections import OrderedDict
 from types import SimpleNamespace
 from typing import Any
 
+import discord
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from telegram.error import Forbidden
@@ -91,6 +92,7 @@ def _slack(web: _SlackWeb) -> SlackAdapter:
     adapter = SlackAdapter.__new__(SlackAdapter)
     adapter._web_client = web  # type: ignore[assignment]
     adapter._gateway_public_url = None
+    adapter._bot_user_id = "U-switch"
     return adapter
 
 
@@ -184,7 +186,7 @@ async def test_discord_block_notice_is_a_direct_message_naming_the_channel(
     users = {4242: _User()}
     client = SimpleNamespace(get_user=users.get)
     adapter = DiscordAdapter.__new__(DiscordAdapter)
-    adapter._connection = SimpleNamespace(client=client)  # type: ignore[assignment]
+    adapter._connection = SimpleNamespace(client=client, bot_user_id=0)  # type: ignore[assignment]
     adapter._gateway_public_url = None
     human_actor = _FakeHumanActor()
     bridge = _bridge(session_factory, human_actor, adapter, _FixedTrustClient(_BLOCKED))  # type: ignore[arg-type]
@@ -238,6 +240,56 @@ async def test_telegrams_refusal_is_raised_as_expected() -> None:
         )
 
 
+class _DiscordResponse:
+    def __init__(self, status: int) -> None:
+        self.status = status
+        self.reason = "refused"
+        self.headers: dict[str, str] = {}
+
+
+async def test_a_discord_notice_with_dms_closed_sits_beside_the_message(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """The fallback for closed DMs opens no thread under the person's channel
+    message: it goes in the channel beside it, since no thread hangs there."""
+
+    class _ClosedDms:
+        async def send(self, content: str, **kwargs: Any) -> None:
+            raise discord.Forbidden(
+                _DiscordResponse(403),  # type: ignore[arg-type]
+                "Cannot send messages to this user",
+            )
+
+    async def fetch_channel(_channel_id: int) -> Any:
+        raise discord.NotFound(_DiscordResponse(404), "unknown channel")  # type: ignore[arg-type]
+
+    client = SimpleNamespace(
+        get_user={4242: _ClosedDms()}.get,
+        get_channel=lambda _channel_id: None,
+        fetch_channel=fetch_channel,
+    )
+    adapter = DiscordAdapter.__new__(DiscordAdapter)
+    adapter._connection = SimpleNamespace(client=client, bot_user_id=0)  # type: ignore[assignment]
+    adapter._gateway_public_url = None
+    posted: list[tuple[str, str | None]] = []
+
+    async def admin_message(
+        channel_id: str, content: str, thread_root_id: str | None = None, **_: Any
+    ) -> None:
+        posted.append((channel_id, thread_root_id))
+
+    adapter.admin_message = admin_message  # type: ignore[method-assign]
+    bridge = _bridge(
+        session_factory, _FakeHumanActor(), adapter, _FixedTrustClient(_BLOCKED)
+    )  # type: ignore[arg-type]
+
+    await CollaborationCore._handle_inbound_message(
+        bridge, _message(sender_id="4242", message_ref="chan-1:2")
+    )
+
+    assert posted == [("chan-1", None)]
+
+
 async def test_a_long_discord_notice_is_split_to_fit() -> None:
     sent: list[str] = []
 
@@ -247,7 +299,7 @@ async def test_a_long_discord_notice_is_split_to_fit() -> None:
 
     client = SimpleNamespace(get_user={4242: _User()}.get)
     adapter = DiscordAdapter.__new__(DiscordAdapter)
-    adapter._connection = SimpleNamespace(client=client)  # type: ignore[assignment]
+    adapter._connection = SimpleNamespace(client=client, bot_user_id=0)  # type: ignore[assignment]
     adapter._gateway_public_url = None
 
     await adapter.notify_privately(
@@ -282,6 +334,10 @@ class _NoticeAdapter:
 
     def unlinkable_account_reason(self, external_user_id: str) -> str | None:
         return "a stand-in" if external_user_id == "stand-in" else None
+
+    async def answer_thread(self, channel_id: str, root_ref: str) -> str | None:
+        # A platform that threads answers to a channel message, as Slack does.
+        return root_ref
 
     async def notify_privately(self, **kwargs: Any) -> None:
         if self._refused:

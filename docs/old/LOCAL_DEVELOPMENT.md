@@ -3,7 +3,7 @@
 This covers the local-development path only: everything runs on your own
 machine, with hot-reload on the backend and the frontend. It's a different
 shape from the two paths the published docs cover —
-[`standalone`](../official/deploy/self-host.md) (single Docker Compose stack,
+[`standalone`](https://docs.switchagents.ai/switch-rooms/deploy/self-host) (single Docker Compose stack,
 built images, no host toolchain) and the Helm chart — so don't reach for
 those commands here; `just standalone-up` runs a whole different set of
 containers and none of what follows applies to it.
@@ -138,6 +138,13 @@ them. That's also why cookie-based gateway auth (including OIDC login, see
 any CORS configuration: as far as the browser can tell, it never left
 `:5173`.
 
+To sign in through WorkOS AuthKit locally (`GATEWAY_SIGN_IN_PROVIDER=workos`,
+see `.env.example`), use an AuthKit application in a WorkOS environment meant
+for development, not one a shared deployment signs in through, and register
+`http://localhost:5173/gateway/auth/oidc/callback` as its redirect URI and
+`http://localhost:5173/login` as its sign-out URI. Password sign-in needs
+none of it.
+
 ### Viewing the dashboard as each role
 
 To check what each permission level sees, run `just seed-dev-roles` once the
@@ -170,6 +177,10 @@ never has the switcher.
 | `http://localhost:8000` | switch-core: the Agent Bridge API, the MCP server, and the gateway management API under `/gateway/*`. Also the dashboard when `GATEWAY_UI_DIR` points at a build; otherwise JSON, not a UI. | `just run` |
 | `http://localhost:8081` | switch-core's collaboration callback listener — where Mattermost delivers a button press. Bound only once a bridge asks to be called back, so it is often not there at all. | `just run` |
 | `http://localhost:5432` | PostgreSQL. | `just up` |
+
+Every port `just up` publishes is on loopback only. `POSTGRES_BIND_ADDR` in
+`.env` moves Postgres to another interface; `SWITCH_BIND_ADDR` does not, as it
+opens only Switch's own ports in the standalone stack.
 
 `FRONTEND_BASE_URL` in `.env` (default `http://localhost:5173`) tells
 switch-core where to send the browser back to after a flow that leaves the
@@ -305,3 +316,12 @@ out, not for judging its latency. Another model is `DECISION_MODEL_URL`,
 | `just migration "message"` | Autogenerate a new Alembic migration |
 | `just gateway-build` | Build the gateway frontend's production bundle |
 | `just seed-dev-roles` | Create the test accounts the dashboard's dev role switcher signs in as (see above) |
+
+## Reading a database error
+
+switch-core's engines are built with SQLAlchemy's `hide_parameters=True`, so
+a logged database error shows the SQL statement and
+`[SQL parameters hidden due to hide_parameters=True]` instead of the values
+bound into it. That keeps emails, message text and tokens out of the logs. When
+you need the values while debugging, they are still on the exception object as
+`error.params`, next to `error.statement`.

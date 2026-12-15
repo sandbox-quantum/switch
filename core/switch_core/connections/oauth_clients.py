@@ -20,6 +20,8 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
+from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -51,6 +53,85 @@ def core_callback(public_url: str, service: str) -> str:
     return (
         f"{public_url.rstrip('/')}/gateway/service-connections/{service}/flows/callback"
     )
+
+
+def is_https_url(url: str | None) -> bool:
+    """Whether `url` is a valid https:// URL with a hostname and no userinfo."""
+    if not url:
+        return False
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return False
+    return (
+        parts.scheme == "https"
+        and bool(parts.hostname)
+        and parts.username is None
+        and parts.password is None
+    )
+
+
+def cimd_client_id(public_url: str, service: str) -> str:
+    """Core's HTTPS Client ID Metadata Document URL for `service`."""
+    return (
+        f"{public_url.rstrip('/')}/gateway/service-connections/"
+        f"{service}/client-metadata.json"
+    )
+
+
+def cimd_document(
+    *,
+    public_url: str,
+    server_name: str,
+    service: str,
+    modes: list[RedirectMode],
+    loopback_ports: list[int] | None,
+) -> dict[str, Any]:
+    """Static Client ID Metadata Document (MCP CIMD) served for `service`.
+
+    Constructed strictly from server configuration (`public_url` and
+    `server_name`), never from request headers, carrying no secrets or
+    per-tenant state.
+    """
+    origin = public_url.rstrip("/")
+    return {
+        "client_id": cimd_client_id(origin, service),
+        "client_name": client_name(origin, server_name),
+        "client_uri": origin,
+        "redirect_uris": redirect_uris(service, modes, origin, loopback_ports),
+        "grant_types": ["authorization_code", "refresh_token"],
+        "response_types": ["code"],
+        "token_endpoint_auth_method": "none",
+    }
+
+
+@dataclass(frozen=True)
+class CimdClient:
+    """A public OAuth client identified by Core's HTTPS Client ID Metadata
+    Document URL (MCP CIMD). Uses PKCE S256 with no client secret."""
+
+    service: str
+    name: str
+    metadata_url: str
+
+    def known_client_id(self, choice: str) -> str | None:
+        return self.metadata_url
+
+    async def credentials(
+        self, endpoints: AuthorizationEndpoints, choice: str
+    ) -> OAuthClientCredentials:
+        if not endpoints.cimd_supported:
+            raise ServiceAdapterError(
+                f"{self.name}'s authorization server does not advertise "
+                "Client ID Metadata Document support "
+                "(client_id_metadata_document_supported)."
+            )
+        return OAuthClientCredentials(
+            client_id=self.metadata_url,
+            client_secret=None,
+            authentication=None,
+            pinned_choices={},
+        )
 
 
 def loopback_redirect(port: int) -> str:
@@ -137,31 +218,36 @@ def sign_in_redirect_warnings(
 def redirect_uris(
     service: str,
     modes: list[RedirectMode],
-    named: RedirectMode | None,
     public_url: str | None,
     loopback_ports: list[int] | None,
 ) -> list[str]:
     """Every redirect a client lists for `service` on this server: Switch
     Console's listener where the entry lists loopback, one per loopback port
     where the vendor matches the port too, or one with no port, which RFC 8252
-    lets a native client use on any; and Core's callback only where sign-ins
-    come back through it. A vendor whose admin must allow-list the callback
-    is never sent it until the server names `core`."""
+    lets a native client use on any; and Core's callback where the entry lists
+    core and the server has a public URL, whichever way Console's sign-ins
+    come back, since sign-ins started on the web always come back there."""
     uris = []
     if "loopback" in modes:
         if loopback_ports is None:
             uris.append(LOOPBACK_REDIRECT_URI)
         else:
             uris.extend(loopback_redirect(port) for port in loopback_ports)
-    if public_url is not None and sign_in_mode(modes, named, public_url) == "core":
+    if public_url is not None and "core" in modes:
         uris.append(core_callback(public_url, service))
     return uris
 
 
-def client_name(public_url: str | None, server_name: str) -> str:
+def client_name(
+    public_url: str | None, server_name: str, *, plain: bool = False
+) -> str:
     """What the vendor's consent screen calls Switch: it and its host."""
     host = urlsplit(public_url).hostname if public_url else None
-    return f"Switch ({host or server_name})"
+    target = host or server_name
+    if plain:
+        cleaned = re.sub(r"[^A-Za-z0-9 -]+", "-", target).strip(" -")
+        return f"Switch - {cleaned}" if cleaned else "Switch"
+    return f"Switch ({target})"
 
 
 class RegisteredClient:
@@ -318,7 +404,9 @@ def _credentials(answer: dict[str, Any]) -> OAuthClientCredentials:
     method = answer.get("token_endpoint_auth_method", "client_secret_basic")
     secret = answer.get("client_secret")
     if method == "none" or not isinstance(secret, str) or not secret:
-        return OAuthClientCredentials(client_id, None, authentication=None)
+        return OAuthClientCredentials(
+            client_id, None, authentication=None, pinned_choices={}
+        )
     if method not in ("client_secret_basic", "client_secret_post"):
         # The method is the vendor's text, so only the log names it.
         logger.warning("Unsupported client authentication method: %r", method)
@@ -326,4 +414,6 @@ def _credentials(answer: dict[str, Any]) -> OAuthClientCredentials:
             "The vendor registered Switch with a client authentication method "
             "that Switch does not support."
         )
-    return OAuthClientCredentials(client_id, secret, authentication=method)
+    return OAuthClientCredentials(
+        client_id, secret, authentication=method, pinned_choices={}
+    )

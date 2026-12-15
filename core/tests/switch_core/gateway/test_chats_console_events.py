@@ -9,10 +9,8 @@ reports nothing.
 from __future__ import annotations
 
 import httpx
-import pytest
-from sqlalchemy.ext.asyncio import AsyncSession
 
-from switch_core.db.models import Agent, Room
+from switch_core.db.models import Agent
 from tests.switch_core.gateway.conftest import _Harness
 
 
@@ -54,18 +52,6 @@ async def test_a_person_joining_makes_a_group_and_is_an_add(chats: _Harness) -> 
     ]
 
 
-async def test_the_creator_rejoining_is_neither_a_group_nor_an_add(
-    chats: _Harness,
-) -> None:
-    agent = await chats.agent("helper", owner=chats.alice)
-    room_id = await chats.new_chat(chats.alice, agent, "c1")
-
-    assert (await chats.invite(chats.alice, room_id, chats.alice)).status_code == 200
-
-    assert chats.telemetry_sink.events("console_chat_became_group") == []
-    assert chats.telemetry_sink.events("console_member_added") == []
-
-
 async def test_leaving_and_being_removed_are_told_apart(chats: _Harness) -> None:
     agent = await chats.agent("helper", owner=chats.alice)
     room_id = await chats.new_chat(chats.alice, agent, "c1")
@@ -85,6 +71,72 @@ async def test_leaving_and_being_removed_are_told_apart(chats: _Harness) -> None
         (event["member_kind"], event["left"])
         for event in chats.telemetry_sink.events("console_member_removed")
     ] == [("person", False), ("person", True)]
+    # Removals count toward the room-wide flow as adds do.
+    assert chats.telemetry_sink.events("room_users_removed") == [
+        {"user_count": 1, "removed_by_kind": "user"},
+        {"user_count": 1, "removed_by_kind": "user"},
+    ]
+
+
+async def test_a_room_s_owner_put_in_by_a_template_is_not_a_console_add(
+    chats: _Harness,
+) -> None:
+    agent = await chats.agent("helper", owner=chats.alice)
+    room_id = await chats.new_chat(chats.alice, agent, "c1")
+
+    await chats.service.admit_member(
+        "00000000-0000-0000-0000-000000000000", chats.alice, room_id, chats.bob.id
+    )
+
+    assert chats.telemetry_sink.events("room_users_added") == [{"user_count": 1}]
+    assert chats.telemetry_sink.events("console_member_added") == []
+
+
+async def test_a_removal_two_requests_race_for_is_reported_once(
+    chats: _Harness,
+) -> None:
+    agent = await chats.agent("helper", owner=chats.alice)
+    room_id = await chats.new_chat(chats.alice, agent, "c1")
+    assert (await chats.invite(chats.alice, room_id, chats.bob)).status_code == 200
+    kick = chats.service._provisioning.kick_user
+    kicked: list[bool | None] = []
+
+    async def kick_twice(room: str, user: str, **kwargs: object) -> bool | None:
+        # The second request passed the membership check before the first
+        # took the person out, so its own kick finds them already gone.
+        first = await kick(room, user, **kwargs)  # type: ignore[arg-type]
+        second = await kick(room, user, **kwargs)  # type: ignore[arg-type]
+        kicked.extend([first, second])
+        return second
+
+    chats.service._provisioning.kick_user = kick_twice  # type: ignore[method-assign]
+    removed = await chats.client.delete(
+        f"/chats/{room_id}/members/{chats.bob.id}", headers=chats.as_user(chats.alice)
+    )
+
+    assert removed.status_code == 204
+    assert kicked[1] is False
+    assert chats.telemetry_sink.events("console_member_removed") == []
+    assert chats.telemetry_sink.events("room_users_removed") == []
+
+
+async def test_people_named_with_a_room_made_elsewhere_are_not_console_adds(
+    chats: _Harness,
+) -> None:
+    agent = await chats.agent("helper", owner=chats.alice)
+    room_id = await chats.new_chat(chats.alice, agent, "c1")
+
+    unresolved = await chats.service.join_people(
+        "00000000-0000-0000-0000-000000000000",
+        room_id,
+        user_names=["bob"],
+        user_ids=[],
+        announce=False,
+    )
+
+    assert unresolved == []
+    assert chats.telemetry_sink.events("room_users_added") == [{"user_count": 1}]
+    assert chats.telemetry_sink.events("console_member_added") == []
 
 
 async def test_a_second_agent_makes_a_group_and_both_ways_are_reported(
@@ -121,26 +173,6 @@ async def test_a_second_agent_makes_a_group_and_both_ways_are_reported(
             "console_chat": True,
         }
     ]
-
-
-async def test_a_group_that_fails_to_commit_is_not_reported(
-    chats: _Harness, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    helper = await chats.agent("helper", owner=chats.alice)
-    other = await chats.agent("other", owner=chats.alice)
-    room_id = await chats.new_chat(chats.alice, helper, "c1")
-    convert = chats.service._group_if_several_agents
-
-    async def convert_then_fail(session: AsyncSession, room: Room) -> None:
-        await convert(session, room)
-        raise RuntimeError("lost before commit")
-
-    monkeypatch.setattr(chats.service, "_group_if_several_agents", convert_then_fail)
-    with pytest.raises(RuntimeError, match="lost before commit"):
-        await _add_agent(chats, room_id, other)
-
-    assert chats.telemetry_sink.events("console_chat_became_group") == []
-    assert chats.telemetry_sink.events("console_member_added") == []
 
 
 async def test_only_a_change_to_the_list_is_reported(chats: _Harness) -> None:

@@ -1,5 +1,5 @@
 {
-  "revision": 7,
+  "revision": 18,
   "bodies": {
     "switch_core.gateway.agent_sessions.AnswerBody": [
       "answer",
@@ -58,11 +58,58 @@
     "switch_core.gateway.browser_handoff.MintHandoffBody": [
       "next"
     ],
+    "switch_core.gateway.connector_apps.ConvertManifest": [
+      "code",
+      "replace"
+    ],
     "switch_core.gateway.connector_apps.SaveApp": [
+      "choices",
       "client_id",
       "client_secret",
       "private_key",
       "replace"
+    ],
+    "switch_core.gateway.connector_apps.StartManifest": [
+      "name_tag",
+      "only_owner",
+      "organization",
+      "redirect_url"
+    ],
+    "switch_core.gateway.custom_connectors.AddressBody": [
+      "url"
+    ],
+    "switch_core.gateway.custom_connectors.CreateBody": [
+      "api_key",
+      "audience",
+      "auth_type",
+      "category",
+      "description",
+      "header_name",
+      "header_prefix",
+      "icon_data_url",
+      "links",
+      "name",
+      "url"
+    ],
+    "switch_core.gateway.custom_connectors.Links": [
+      "documentation",
+      "privacy",
+      "support"
+    ],
+    "switch_core.gateway.custom_connectors.PatchBody": [
+      "audience",
+      "category",
+      "description",
+      "icon_data_url",
+      "links",
+      "name"
+    ],
+    "switch_core.gateway.custom_connectors.TestBody": [
+      "api_key",
+      "auth_type",
+      "header_name",
+      "header_prefix",
+      "url"
     ],
     "switch_core.gateway.github_connections.CompleteFlow": [
       "code",
@@ -159,8 +206,13 @@
     "switch_core.gateway.schemas.UpdateMeRequest": [
       "name"
     ],
+    "switch_core.gateway.service_connections.DropBody": [
+      "repository_ids"
+    ],
     "switch_core.gateway.service_connections.GrantBody": [
       "access",
+      "allowed_destructive_tools",
+      "destructive_mode",
       "resources",
       "tool_mode",
       "tools"
@@ -185,11 +237,33 @@
     "switch_core.gateway.service_flows.FlowSecret": [
       "completion_secret"
     ],
+    "switch_core.gateway.service_flows.PastedAddress": [
+      "address"
+    ],
     "switch_core.gateway.service_flows.StartFlow": [
       "choices",
       "completion_secret",
+      "level",
       "port",
       "state"
+    ],
+    "switch_core.gateway.service_flows.StartWebFlow": [
+      "choices",
+      "level"
+    ],
+    "switch_core.gateway.skills.SkillCreateRequest": [
+      "content",
+      "description",
+      "files",
+      "slug",
+      "title"
+    ],
+    "switch_core.gateway.skills.SkillUpdateRequest": [
+      "content",
+      "description",
+      "files",
+      "slug",
+      "title"
     ],
     "switch_core.gateway.workspace_services.SwitchBody": [
       "enabled"
@@ -226,7 +300,8 @@
       "instructions",
       "isolation",
       "model",
-      "provider"
+      "provider",
+      "skills"
     ],
     "switch_core.management.schemas.PatchManagedAgentRequest": [
       "controller_id",
@@ -237,6 +312,11 @@
       "controller_id",
       "definition",
       "desired_state"
+    ],
+    "switch_core.management.schemas.SkillV1": [
+      "content",
+      "files",
+      "name"
     ],
     "switch_core.management.schemas.UpdateControllerRequest": [
       "description",

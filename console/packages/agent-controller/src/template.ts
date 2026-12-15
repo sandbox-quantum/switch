@@ -7,26 +7,29 @@ import {
   runtimeModeFor,
   sessionInput,
   type ProviderCapabilities,
+  type RoomDefinition,
   type SharedHostConfig,
   sharedConfigSchema,
-  withManagedCodexSandbox,
 } from '@switch-console/agent-providers';
 import { advancedConfigProblem, sessionLaunchConfig } from '@switch-console/plugins/agents';
+import { MODEL_LOGIN_FIELD } from './model-logins';
 import type { AgentDefinition, Provider } from './schemas';
 
-const capabilityCache = new Map<Provider, ProviderCapabilities>();
+/** By provider and executable: whether a session can steer can follow the executable. */
+const capabilityCache = new Map<string, ProviderCapabilities>();
 
 /** What the provider's adapter says it can do; the session record advertises the same. */
-function adapterCapabilities(provider: Provider): ProviderCapabilities {
-  const cached = capabilityCache.get(provider);
+function adapterCapabilities(provider: Provider, binaryPath: string | null): ProviderCapabilities {
+  const key = `${provider}\u0000${binaryPath ?? ''}`;
+  const cached = capabilityCache.get(key);
   if (cached) return cached;
   const adapter = providerRuntime(provider).createAdapter({
-    binaryPath: undefined,
+    binaryPath: binaryPath ?? undefined,
     logger: undefined,
     skill: '',
     serviceSkills: [],
   });
-  capabilityCache.set(provider, adapter.capabilities);
+  capabilityCache.set(key, adapter.capabilities);
   return adapter.capabilities;
 }
 
@@ -47,7 +50,7 @@ export function advancedConfigDefinitionProblem(
   provider: Provider,
   definition: Pick<AgentDefinition, 'name' | 'model' | 'advanced_config' | 'instructions'>
 ): string | null {
-  const problem = advancedConfigProblem(provider, definition.advanced_config);
+  const problem = advancedConfigProblem(provider, providerSettings(definition.advanced_config));
   if (problem) return problem;
   const agent = launchFor(provider, definition, '').agent;
   if (!agent) return null;
@@ -57,6 +60,15 @@ export function advancedConfigDefinitionProblem(
     .map((issue) => `${issue.path.join('.') || 'definition'}: ${issue.message}`)
     .join('; ');
   return `The advanced configuration has settings a session cannot start with (${problems}).`;
+}
+
+/** The permission mode the agent definition a session of this agent runs as names; null for none. */
+export function launchPermissionMode(
+  provider: Provider,
+  definition: Pick<AgentDefinition, 'name' | 'model' | 'advanced_config' | 'instructions'>
+): string | null {
+  const mode = launchFor(provider, definition, '').agent?.definition.permissionMode;
+  return typeof mode === 'string' ? mode : null;
 }
 
 function launchFor(
@@ -70,9 +82,62 @@ function launchFor(
     description: '',
     cwd,
     model: definition.model,
-    advancedConfig: definition.advanced_config,
+    advancedConfig: providerSettings(definition.advanced_config),
     instructions: definition.instructions,
   });
+}
+
+type RoomSettings = NonNullable<AgentDefinition['room_settings']>[string];
+
+/**
+ * The agent's definition as it stands in a room where it has settings of its
+ * own: the room's model in place of the agent's, the room's advanced
+ * configuration merged over the agent's, and the room's instructions after
+ * the agent's.
+ */
+export function definitionInRoom<
+  D extends Pick<AgentDefinition, 'name' | 'model' | 'advanced_config' | 'instructions'>,
+>(definition: D, room: RoomSettings): D {
+  const extra = room.instructions?.trim();
+  return {
+    ...definition,
+    model: room.model ?? definition.model,
+    advanced_config: { ...definition.advanced_config, ...room.advanced_config },
+    instructions: extra
+      ? definition.instructions.trim()
+        ? `${definition.instructions.trimEnd()}\n\n${extra}`
+        : extra
+      : definition.instructions,
+  };
+}
+
+/** What the watcher's template carries for one room: its launch, as `buildWatcherTemplate` lays one out. */
+function roomDefinition(launch: ReturnType<typeof launchFor>): RoomDefinition {
+  return {
+    ...(launch.model ? { model: launch.model } : {}),
+    ...(launch.agent
+      ? {
+          agentName: launch.agent.name,
+          agentDefinition: agentLaunchDefinitionSchema.parse(launch.agent.definition),
+        }
+      : {}),
+    codexConfig: launch.codexConfig,
+    skill: launch.skill,
+    context: launch.context,
+    instructions: launch.instructions,
+  };
+}
+
+/**
+ * An agent's advanced configuration but the box model login it picks
+ * (`modelLogin`), which the controller reads to choose its login
+ * (`modelLoginOf`) and no provider's session applies.
+ */
+function providerSettings(
+  config: AgentDefinition['advanced_config']
+): AgentDefinition['advanced_config'] {
+  const { [MODEL_LOGIN_FIELD]: _picked, ...rest } = config;
+  return rest;
 }
 
 /**
@@ -92,16 +157,29 @@ export function buildWatcherTemplate(input: {
   provider: Provider;
   definition: Pick<
     AgentDefinition,
-    'name' | 'model' | 'advanced_config' | 'instructions' | 'auto_approve' | 'auto_mode'
+    | 'name'
+    | 'model'
+    | 'advanced_config'
+    | 'instructions'
+    | 'skills'
+    | 'auto_approve'
+    | 'auto_mode'
+    | 'room_settings'
   >;
   cwd: string;
   credentialsPath: string;
   binaryPath: string | null;
 }): SharedHostConfig {
   const { provider } = input;
-  const capabilities = adapterCapabilities(provider);
+  const capabilities = adapterCapabilities(provider, input.binaryPath);
   const sessionId = watcherSessionId(input.agentId);
   const launch = launchFor(provider, input.definition, input.cwd);
+  const rooms = Object.fromEntries(
+    Object.entries(input.definition.room_settings ?? {}).map(([roomId, room]) => [
+      roomId,
+      roomDefinition(launchFor(provider, definitionInRoom(input.definition, room), input.cwd)),
+    ])
+  );
   const runtimeMode = runtimeModeFor({
     autoApprove: input.definition.auto_approve,
     autoMode: input.definition.auto_mode,
@@ -145,15 +223,15 @@ export function buildWatcherTemplate(input: {
       },
     },
     roomConnection: { connectionId: controllerConnectionId(input.agentId) },
+    ...(Object.keys(rooms).length ? { rooms } : {}),
     execution: {
       credentialsPath: input.credentialsPath,
       inheritEnv: [...EXECUTION_INHERIT_ENV],
       ...(input.binaryPath ? { binaryPath: input.binaryPath } : {}),
-      codexConfig:
-        provider === 'codex'
-          ? withManagedCodexSandbox(launch.codexConfig, runtimeMode)
-          : launch.codexConfig,
+      codexConfig: launch.codexConfig,
+      ...(provider === 'codex' ? { defaultCodexSandbox: true } : {}),
       skill: launch.skill,
+      ...(input.definition.skills?.length ? { skills: input.definition.skills } : {}),
       context: launch.context,
       instructions: launch.instructions,
     },

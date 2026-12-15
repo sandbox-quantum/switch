@@ -14,6 +14,8 @@ from __future__ import annotations
 
 import time
 import uuid
+from collections.abc import Callable
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -33,7 +35,7 @@ from switch_core.db.stores.switch_core_process_store import (
     SwitchCoreProcessStore,
 )
 from switch_core.management.connection_ledger import ControllerConnectionLedger
-from switch_core.process_lease import LEASE_TTL, ProcessLeases
+from switch_core.process_lease import LEASE_TTL, MOVE_GRACE, ProcessLeases
 from tests.switch_core.management.harness import (
     EnrolledController,
     Harness,
@@ -97,6 +99,20 @@ async def _age_lease(harness: Harness, seconds: float) -> None:
         await session.commit()
 
 
+async def _age_stop(harness: Harness, seconds: float) -> None:
+    """Set this harness's process's stop `seconds` in the past."""
+    async with harness.session_factory() as session:
+        await session.execute(
+            text(
+                "UPDATE switch_core_processes "
+                "SET stopped_at = now() - make_interval(secs => :seconds) "
+                "WHERE id = :id"
+            ),
+            {"seconds": seconds, "id": harness.management.lease.process_id},
+        )
+        await session.commit()
+
+
 def _current(harness: Harness, controller: EnrolledController) -> ControllerConnection:
     conn = harness.protocol.connections.controllers.current_connection(
         controller.controller_id
@@ -135,18 +151,22 @@ class TestLeases:
     now = datetime(2026, 1, 1, tzinfo=UTC)
 
     def _leases(self, **rows: ProcessLeaseRow) -> ProcessLeases:
-        return ProcessLeases(read_at=self.now, leases=rows)
+        return ProcessLeases(read_at=self.now, leases=rows, read_mono=0.0)
 
     def test_a_fresh_lease_holds(self) -> None:
         leases = self._leases(
-            p=ProcessLeaseRow(beat_at=self.now, stopped_at=None, key_ids=None)
+            p=ProcessLeaseRow(
+                beat_at=self.now, stopped_at=None, key_ids=None, booting=False
+            )
         )
         assert leases.holds("p")
 
     def test_a_lease_older_than_the_ttl_does_not(self) -> None:
         beat_at = self.now - LEASE_TTL
         leases = self._leases(
-            p=ProcessLeaseRow(beat_at=beat_at, stopped_at=None, key_ids=None)
+            p=ProcessLeaseRow(
+                beat_at=beat_at, stopped_at=None, key_ids=None, booting=False
+            )
         )
         assert not leases.holds("p")
         assert leases.ended("p") == (beat_at, "server_lost")
@@ -154,7 +174,9 @@ class TestLeases:
     def test_a_stopped_lease_does_not(self) -> None:
         stopped_at = self.now - timedelta(seconds=1)
         leases = self._leases(
-            p=ProcessLeaseRow(beat_at=self.now, stopped_at=stopped_at, key_ids=None)
+            p=ProcessLeaseRow(
+                beat_at=self.now, stopped_at=stopped_at, key_ids=None, booting=False
+            )
         )
         assert not leases.holds("p")
         assert leases.ended("p") == (stopped_at, "server_shutdown")
@@ -164,6 +186,37 @@ class TestLeases:
         assert not leases.holds("p")
         assert not leases.holds(None)
         assert leases.ended("p") == (None, "server_lost")
+
+    def test_a_lease_stopped_moments_ago_is_moving(self) -> None:
+        stopped_at = self.now - MOVE_GRACE + timedelta(seconds=1)
+        leases = self._leases(
+            p=ProcessLeaseRow(
+                beat_at=stopped_at, stopped_at=stopped_at, key_ids=None, booting=False
+            )
+        )
+        assert leases.moving("p")
+        assert leases.move_ends("p") == pytest.approx(1.0)
+
+    def test_only_a_lease_stopped_moments_ago_is_moving(self) -> None:
+        long_ago = self.now - MOVE_GRACE
+        leases = self._leases(
+            stopped=ProcessLeaseRow(
+                beat_at=long_ago, stopped_at=long_ago, key_ids=None, booting=False
+            ),
+            lost=ProcessLeaseRow(
+                beat_at=self.now - LEASE_TTL,
+                stopped_at=None,
+                key_ids=None,
+                booting=False,
+            ),
+            live=ProcessLeaseRow(
+                beat_at=self.now, stopped_at=None, key_ids=None, booting=False
+            ),
+        )
+        assert not any(
+            leases.moving(process) for process in ("stopped", "lost", "live", "gone")
+        )
+        assert not leases.moving(None)
 
 
 class TestTheMachineState:
@@ -283,6 +336,8 @@ class TestTheMachineState:
         assert queued_by_beats == 0
         assert after_beats == (1, 0)
         assert swept == [conn]
+        assert conn.id == opened["connection_id"]
+        assert controller.controller_id not in presence._connections
         assert (store.connected, store.disconnected) == (1, 1)
         row = await _row(harness, controller.controller_id)
         assert row.disconnect_reason == "socket_closed"
@@ -446,9 +501,12 @@ class TestTheProcessLease:
         }
         assert row.disconnected_at is None
 
-    async def test_a_process_that_stops_takes_its_machines_offline(
+    async def test_a_process_that_stops_leaves_its_machines_online_while_they_move(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
+        """A release stops every process in turn, and each of its machines
+        reattaches to another within seconds. A machine not back once the
+        grace is over reads offline from when its server shut down."""
         holder = build_harness(session_factory)
         other = build_harness(session_factory)
         owner = await add_member(session_factory, "ada")
@@ -457,10 +515,39 @@ class TestTheProcessLease:
             await connect(client, controller)
             await holder.management.flush()
             await holder.management.lease.stop()
+            moving = await _listed(elsewhere, controller)
+            presence = holder.protocol.connections.controllers
+            presence.begin_shutdown()
+            conn = _current(holder, controller)
+            presence.detach_stream(conn, conn.stream_token)
+            await _flush(holder)
+            closed = await _listed(elsewhere, controller)
+            await _age_stop(holder, MOVE_GRACE.total_seconds() + 1)
+            gone = await _listed(elsewhere, controller)
+        assert moving["state"] == "online"
+        assert closed["state"] == "online"
+        assert gone["state"] == "offline"
+        assert gone["connection"]["disconnect_reason"] == "server_shutdown"
+        assert gone["connection"]["disconnected_at"] is not None
+
+    async def test_a_machine_that_went_before_its_process_stopped_is_not_moving(
+        self, session_factory: async_sessionmaker[AsyncSession]
+    ) -> None:
+        holder = build_harness(session_factory)
+        other = build_harness(session_factory)
+        owner = await add_member(session_factory, "ada")
+        async with holder.client() as client, other.client() as elsewhere:
+            controller = await enroll_console(holder, client, owner)
+            await connect(client, controller)
+            conn = _current(holder, controller)
+            holder.protocol.connections.controllers.detach_stream(
+                conn, conn.stream_token
+            )
+            await holder.management.flush()
+            await holder.management.lease.stop()
             listed = await _listed(elsewhere, controller)
         assert listed["state"] == "offline"
-        assert listed["connection"]["disconnect_reason"] == "server_shutdown"
-        assert listed["connection"]["disconnected_at"] is not None
+        assert listed["connection"]["disconnect_reason"] == "socket_closed"
 
     async def test_long_dead_leases_are_pruned(self, harness: Harness) -> None:
         dead = str(uuid.uuid4())
@@ -480,6 +567,40 @@ class TestTheProcessLease:
             )
         assert dead not in ids
         assert harness.management.lease.process_id in ids
+
+
+class _ArrivesDuringAFailure(AgentControllerStore):
+    """Records the connections written connected, in order. The first write
+    runs `arrive` and fails, as a transition queued while a write is in
+    flight and that write failing."""
+
+    def __init__(self) -> None:
+        self.arrive: Callable[[], None] | None = None
+        self.written: list[str] = []
+
+    async def record_connected(
+        self,
+        session: AsyncSession,
+        tenant_id: str,
+        controller_id: str,
+        *,
+        connection_id: str,
+        process_id: str,
+        connected_at: datetime,
+    ) -> bool:
+        if self.arrive is not None:
+            arrive, self.arrive = self.arrive, None
+            arrive()
+            raise ConnectionError("the database went away")
+        self.written.append(connection_id)
+        return await super().record_connected(
+            session,
+            tenant_id,
+            controller_id,
+            connection_id=connection_id,
+            process_id=process_id,
+            connected_at=connected_at,
+        )
 
 
 class TestTheLedger:
@@ -532,6 +653,56 @@ class TestTheLedger:
         row = await _row(harness, controller.controller_id)
         assert (store.connected, store.disconnected) == (1, 0)
         assert row.disconnected_at is None
+
+    async def test_a_closing_queued_behind_a_newer_connection_is_still_written(
+        self, harness: Harness
+    ) -> None:
+        """The first connection is taken over, the second attaches and is
+        taken over in turn, all before the ledger writes. The second's writes
+        are refused, as the row never named it, so the first's closing must
+        not have been dropped for them: the machine is offline."""
+        owner = await add_member(harness.session_factory, "ada")
+        presence = harness.protocol.connections.controllers
+        async with harness.client() as client:
+            controller = await enroll_console(harness, client, owner)
+            await connect(client, controller)
+            first = _current(harness, controller)
+            await open_connection(client, controller)
+            presence.attach_stream(_current(harness, controller))
+            await open_connection(client, controller)
+            await _flush(harness)
+            listed = await _listed(client, controller)
+        row = await _row(harness, controller.controller_id)
+        assert row.connection_id == first.id
+        assert row.disconnect_reason == "taken_over"
+        assert listed["state"] == "offline"
+
+    async def test_a_failed_write_is_retried_before_what_arrived_meanwhile(
+        self, harness: Harness
+    ) -> None:
+        """A connection's write fails while its replacement attaches: the
+        retry writes them in the order they happened, so on a row that names
+        no opened connection the replacement is the one left standing."""
+        store = _ArrivesDuringAFailure()
+        ledger = ControllerConnectionLedger(
+            process_id=harness.management.lease.process_id,
+            session_factory=harness.session_factory,
+            controllers=store,
+            clock=harness.clock,
+            announce=lambda tenant_id, controller_id: None,
+        )
+        owner = await add_member(harness.session_factory, "ada")
+        async with harness.client() as client:
+            controller = await enroll_console(harness, client, owner)
+            await connect(client, controller)
+            first = _current(harness, controller)
+        replacement = replace(first, id=str(uuid.uuid4()))
+        store.arrive = lambda: ledger.connected(replacement)
+        ledger.connected(first)
+        with pytest.raises(ConnectionError):
+            await ledger.flush_all()
+        await ledger.flush_all()
+        assert store.written == [first.id, replacement.id]
 
     async def test_a_failed_write_is_kept_for_the_next_flush(
         self, harness: Harness

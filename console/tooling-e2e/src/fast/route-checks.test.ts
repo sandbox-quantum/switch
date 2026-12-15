@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import type { AgentRef, RoomDetail } from '../clients/switch-client.ts';
 import { crossTenantPath, probeOrder, type OtherTenant } from './cross-tenant.ts';
-import { isHtml } from './session-required.ts';
+import { isHtml, probeSessionRoutes } from './session-required.ts';
+import type { SwitchClient } from '../clients/switch-client.ts';
+import type { ServerSurface } from '../gate/gate.ts';
 
 const OTHER: OtherTenant = {
   tenantId: 't-1',
@@ -60,5 +62,36 @@ describe('isHtml', () => {
     expect(isHtml('Text/HTML')).toBe(true);
     expect(isHtml('application/json')).toBe(false);
     expect(isHtml('')).toBe(false);
+  });
+});
+
+describe('probeSessionRoutes', () => {
+  // A box route answers 404 on a server with no box cluster configured, before any
+  // session check, as a route that doesn't exist. `box_cluster` is the snapshot's
+  // label for it; `/feature-flags` never lists it.
+  const surface = {
+    operations: [],
+    gatewayRoutes: [
+      { route: 'GET /gateway/rooms', auth: 'session', flags: [] },
+      { route: 'GET /gateway/shared-cloud/overview', auth: 'session', flags: ['box_cluster'] },
+    ],
+  } as unknown as ServerSurface;
+
+  function client(flags: string[]): SwitchClient {
+    return {
+      enabledFeatureFlags: async () => new Set(flags),
+      statusWithoutCredentials: async (_method: string, path: string) =>
+        path.includes('shared-cloud')
+          ? { status: 404, contentType: 'application/json' }
+          : { status: 401, contentType: 'application/json' },
+    } as unknown as SwitchClient;
+  }
+
+  it('never probes a box route: it counts as not mounted', async () => {
+    expect(await probeSessionRoutes(client([]), surface)).toEqual({
+      probed: 1,
+      notMounted: 1,
+      wrong: [],
+    });
   });
 });

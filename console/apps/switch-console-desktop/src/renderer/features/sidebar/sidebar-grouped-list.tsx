@@ -27,16 +27,9 @@ import {
   agentsInActiveScope,
   refreshSidebarOnRoomChanges,
   refreshSidebarRoomState,
+  ROOM_STATE_RECONCILE_MS,
+  roomStateReconcileDue,
 } from './sidebar-tree-data';
-
-/**
- * How often the room state is reconciled against the servers while the window
- * is visible. A safety net for changes made outside this app, not the primary
- * path — mutations made here refresh immediately. Kept short enough that a
- * change nothing here initiated (a bridge adopting a channel, an agent joining
- * a room server-side) does not sit invisible for a noticeable stretch.
- */
-const ROOM_STATE_RECONCILE_MS = 20_000;
 
 /** @see refreshSidebarRoomState — shared so every trigger, including the
  * mutations in other components, refreshes the same set. */
@@ -85,12 +78,13 @@ export const SidebarGroupedList = observer(function SidebarGroupedList() {
       { equals: (a, b) => a.active === b.active && a.connected === b.connected }
     );
 
-    // Nothing pushes room state to the app: a membership changed from Slack,
-    // the gateway or another install is invisible until something asks again.
-    // Focus is not enough on its own — a window left in the foreground never
-    // refocuses — so reconcile on a slow timer as well.
+    // A server without room notices, or with its socket down, leaves a
+    // membership changed from Slack, the gateway or another install invisible
+    // until something asks again, and a notice can be lost even while it is up.
+    // Focus is not enough on its own (a window left in the foreground never
+    // refocuses), so reconcile on a timer as well, rarely while rooms are pushed.
     const reconcile = setInterval(() => {
-      if (document.hidden) return;
+      if (document.hidden || !roomStateReconcileDue(Date.now())) return;
       void loadSidebarState(true);
     }, ROOM_STATE_RECONCILE_MS);
 

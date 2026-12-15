@@ -29,3 +29,18 @@ it('refuses a machine in a state it does not know', () => {
     cloudMachineSchema.parse({ ...(idleSleeping as object), state: 'hibernating' })
   ).toThrow();
 });
+
+it('reads when a starting box began its start, and whether it waits for room', () => {
+  const starting = {
+    ...(idleSleeping as object),
+    state: 'provisioning',
+    desired_state: 'running',
+    stop_reason: null,
+    sleeping: false,
+    backend: 'box',
+    start: { kind: 'wake', since: '2026-01-01T00:00:00+00:00', waiting_for_room: false },
+  };
+  expect(cloudMachineSchema.parse(starting).start).toEqual(starting.start);
+  expect(cloudMachineSchema.parse({ ...starting, start: null }).start).toBeNull();
+  expect(cloudMachineSchema.parse(idleSleeping).start).toBeUndefined();
+});

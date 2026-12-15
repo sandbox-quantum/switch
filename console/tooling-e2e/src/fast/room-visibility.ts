@@ -13,9 +13,15 @@ async function status(call: () => Promise<unknown>): Promise<[number, string]> {
 }
 
 /**
- * A workspace admin finds a Public room on a private Mattermost channel in
- * the review of such rooms, and makes it Private; a room it cannot find is
- * skipped and said so. A plain member may not see the review.
+ * A room on a private Mattermost channel cannot be made Public, and the
+ * review of Public rooms on private channels leaves it out: a workspace admin
+ * can open the review, and asking it to make the room Private skips it as
+ * already Private and a room it cannot find as not found. A plain member may
+ * not see the review.
+ *
+ * Nothing the product does any more puts a Public room on a Mattermost
+ * private channel, so a room the review lists is covered by the core tests
+ * of the review (`test_private_channel_rooms.py`), which seed one directly.
  *
  * The room is made for the run and deleted afterwards. Only it is changed:
  * other rooms the review lists are left alone.
@@ -49,23 +55,23 @@ export const privateChannelRooms: FastScenario = {
       const [code, detail] = await status(() => switchClient.deleteRoom(room.id));
       if (code !== 200 && code !== 404) throw new Error(`${code}: ${detail}`);
     });
-    // A new room on a private channel can no longer be made Public, so make
-    // it Private and then open it up, the way older rooms ended up Public.
-    await switchClient.setRoomReadVisibility(room.id, "public");
+    const [opened, openedDetail] = await status(() =>
+      switchClient.setRoomReadVisibility(room.id, "public"),
+    );
+    expect([opened, openedDetail], "making a room on a private channel Public").toEqual([
+      400,
+      expect.stringContaining("cannot be public"),
+    ]);
 
     expect(
       await switchClient.countPrivateChannelRooms(workspace),
-      "the count, with the run's room in it",
-    ).toBeGreaterThanOrEqual(1);
-    const listed = (await switchClient.previewPrivateChannelRooms(workspace)).find(
-      (r) => r.room_id === room.id,
-    );
-    expect(listed, "the run's room in the review").toMatchObject({
-      channel_type: "channel_private",
-      members_listed: true,
-      cautions: [],
-      recommended: true,
-    });
+      "the count of Public rooms on private channels",
+    ).toBeGreaterThanOrEqual(0);
+    const listed = await switchClient.previewPrivateChannelRooms(workspace);
+    expect(
+      listed.some((r) => r.room_id === room.id),
+      "the run's Private room in the review",
+    ).toBe(false);
 
     // Its type is recorded, so there is nothing to ask the app about it.
     const asked = await switchClient.askPlatformAboutRooms(workspace, [room.id]);
@@ -83,13 +89,11 @@ export const privateChannelRooms: FastScenario = {
 
     const result = await switchClient.makeRoomsPrivate(workspace, [room.id, "no-such-room"]);
     expect(result, "making the run's room Private").toEqual({
-      changed: [room.id],
-      skipped: [{ room_id: "no-such-room", reason: "not_found" }],
+      changed: [],
+      skipped: [
+        { room_id: room.id, reason: "already_private" },
+        { room_id: "no-such-room", reason: "not_found" },
+      ],
     });
-    const after = await switchClient.previewPrivateChannelRooms(workspace);
-    expect(
-      after.some((r) => r.room_id === room.id),
-      "the run's room in the review afterwards",
-    ).toBe(false);
   },
 };

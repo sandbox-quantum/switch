@@ -1,7 +1,8 @@
 /**
  * Connecting from a Connectors profile, in the profile's workspace: the modal
  * opens the step the catalog entry calls for, a key form for a key service,
- * GitHub's own step for GitHub, and the generic sign-in otherwise. A service
+ * GitHub's own step for GitHub, one confirmation for a custom connector that
+ * takes no credentials, and the generic sign-in otherwise. A service
  * whose agents are added from its page closes the dialog as soon as the server
  * has kept the sign-in, handing the warning on; a refusal keeps the dialog open
  * with the reason.
@@ -21,6 +22,7 @@ const workspaces = vi.hoisted(() => ({
   startServiceConnection: vi.fn(),
   getServiceFlow: vi.fn(),
   connectServiceWithPaste: vi.fn(),
+  connectCustomConnector: vi.fn(),
 }));
 
 vi.mock('@renderer/lib/ipc', () => ({
@@ -32,8 +34,8 @@ vi.mock('@renderer/lib/modal/modal-provider', () => ({
   useModalContext: () => ({ setCloseGuard: () => {} }),
 }));
 
+import { Dialog, DialogContent } from '@switch-console/chat-ui/primitives/dialog';
 import { ConnectServiceModal } from '@renderer/features/connectors/connect-service-modal';
-import { Dialog, DialogContent } from '@renderer/lib/ui/dialog';
 
 function entry(overrides: Partial<ConnectionCatalogEntry>): ConnectionCatalogEntry {
   return {
@@ -41,14 +43,20 @@ function entry(overrides: Partial<ConnectionCatalogEntry>): ConnectionCatalogEnt
     name: 'Example',
     category: 'Development',
     description: 'Example access',
+    publisher: null,
+    links: null,
     enabled: true,
     auth_type: 'oauth',
     connectable: true,
     status: 'not_connected',
     unavailable_reason: null,
     unavailable_code: null,
+    sign_in_unavailable_reason: null,
+    server_setup_needed: false,
     read_only_reason: null,
     pass_through: true,
+    grant_levels: false,
+    levels_from_vendor: false,
     token_lifetime: 3600,
     agent_access_note: null,
     loopback_ports: null,
@@ -62,8 +70,13 @@ function entry(overrides: Partial<ConnectionCatalogEntry>): ConnectionCatalogEnt
     external_identity: null,
     choices: null,
     consent: null,
+    connect_levels: [],
+    replaced_by: [],
+    access_limit: null,
+    app: null,
     workspace_enabled: true,
     organization_locked: false,
+    custom: null,
     ...overrides,
   };
 }
@@ -151,18 +164,75 @@ it('opens GitHub on its own step', async () => {
   expect(switchServers.getGitHubConnection).toHaveBeenCalledWith('server');
 });
 
-it('opens any other service on the sign-in', async () => {
+it('goes straight to the sign-in for a service that asks nothing first', async () => {
+  signsIn();
+  workspaces.getServiceFlow.mockResolvedValue({
+    status: 'pending',
+    account: null,
+    error: null,
+    warning: null,
+  });
   const modal = await render(entry({}));
 
-  expect(button(/^connect example/i, modal)).toBeDefined();
+  await vi.waitFor(() =>
+    expect(workspaces.startServiceConnection).toHaveBeenCalledWith(
+      expect.objectContaining({ service: 'example' })
+    )
+  );
+  expect(workspaces.startServiceConnection).toHaveBeenCalledOnce();
+  expect(modal.querySelector('[role="alert"]')).toBeNull();
   expect(modal.querySelector('[aria-label="Example key"]')).toBeNull();
   expect(switchServers.getGitHubConnection).not.toHaveBeenCalled();
 });
 
-/** Signs in through the browser; the flow then reads whatever `getServiceFlow` answers. */
-async function signIn(modal: HTMLElement): Promise<void> {
+it('connects a custom connector that takes no credentials in one step, then closes', async () => {
+  workspaces.connectCustomConnector.mockResolvedValue(undefined);
+  const onConnected = vi.fn();
+  const onClose = vi.fn();
+  const modal = await render(
+    entry({ slug: 'custom-0a1b2c3d', name: 'Acme CRM', auth_type: 'none' }),
+    onConnected,
+    onClose
+  );
+
+  expect(workspaces.startServiceConnection).not.toHaveBeenCalled();
+  await act(async () => button(/^connect acme crm/i, modal)!.click());
+  expect(workspaces.connectCustomConnector).toHaveBeenCalledWith({
+    workspaceId: 'workspace',
+    service: 'custom-0a1b2c3d',
+  });
+  expect(onConnected).toHaveBeenCalledWith(null);
+  expect(onClose).toHaveBeenCalledOnce();
+});
+
+it('asks which level to sign in at where the entry offers more than one', async () => {
+  const modal = await render(entry({ connect_levels: ['read', 'write'] }));
+  await vi.waitFor(() =>
+    expect(modal.querySelector('[data-testid="connect-level-choice"]')).not.toBeNull()
+  );
+});
+
+it('asks no level where the entry offers none', async () => {
+  signsIn();
+  workspaces.getServiceFlow.mockResolvedValue({
+    status: 'pending',
+    account: null,
+    error: null,
+    warning: null,
+  });
+  const modal = await render(entry({}));
+  await vi.waitFor(() => expect(workspaces.startServiceConnection).toHaveBeenCalledOnce());
+  expect(modal.querySelector('[data-testid="connect-level-choice"]')).toBeNull();
+  expect(modal.querySelector('[role="alert"]')).toBeNull();
+});
+
+/**
+ * A sign-in through the browser starts: a service that asks nothing first
+ * starts it as the step opens, and the flow then reads whatever
+ * `getServiceFlow` answers. Called before `render`.
+ */
+function signsIn(): void {
   workspaces.startServiceConnection.mockResolvedValue({ id: 'flow-1', callbackUrl: null });
-  await act(async () => button(/^connect example/i, modal)!.click());
 }
 
 it('closes as soon as the server has kept the sign-in, handing the warning on', async () => {
@@ -174,8 +244,8 @@ it('closes as soon as the server has kept the sign-in, handing the warning on', 
   });
   const onConnected = vi.fn();
   const onClose = vi.fn();
-  const modal = await render(entry({}), onConnected, onClose);
-  await signIn(modal);
+  signsIn();
+  await render(entry({}), onConnected, onClose);
 
   await vi.waitFor(() => expect(onConnected).toHaveBeenCalledWith('Access stays a while.'));
   expect(onClose).toHaveBeenCalledOnce();
@@ -191,6 +261,8 @@ const PASTABLE = entry({
         { name: 'pat', label: 'Personal access token', secret: true, help: null, choices: null },
       ],
       help_url: null,
+      create_url: null,
+      tip: null,
       expires: 'vendor',
       access_note: 'Reaches what your token allows.',
     },
@@ -215,9 +287,14 @@ it('closes as soon as the server has kept a pasted token, handing the warning on
   const onConnected = vi.fn();
   const onClose = vi.fn();
   const modal = await render(PASTABLE, onConnected, onClose);
-  await act(async () => button(/^use a token instead$/i, modal)!.click());
+  await act(async () =>
+    [...modal.querySelectorAll<HTMLButtonElement>('[role="radio"]')]
+      .find((row) => row.textContent?.includes('Personal access token'))!
+      .click()
+  );
+  await act(async () => button(/^continue$/i, modal)!.click());
   await type(modal.querySelector<HTMLInputElement>('input[type="password"]')!, 'SYNTHETIC');
-  await act(async () => button(/^connect example/i, modal)!.click());
+  await act(async () => button(/^(connect|continue to) example/i, modal)!.click());
 
   await vi.waitFor(() => expect(onConnected).toHaveBeenCalledWith('Some access may remain.'));
   expect(workspaces.connectServiceWithPaste).toHaveBeenCalledWith({
@@ -240,8 +317,8 @@ it('stays open with the reason when the server refuses the sign-in', async () =>
   });
   const onConnected = vi.fn();
   const onClose = vi.fn();
+  signsIn();
   const modal = await render(entry({}), onConnected, onClose);
-  await signIn(modal);
 
   await vi.waitFor(() =>
     expect(modal.querySelector('[role="alert"]')?.textContent).toContain(

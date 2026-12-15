@@ -63,6 +63,7 @@ from switch_core.db.stores.ownership_lease_store import OwnershipLeaseStore
 from switch_core.db.stores.switch_core_process_store import SwitchCoreProcessStore
 from switch_core.db.stores.tenant_store import TenantStore
 from switch_core.db.stores.usage_store import UsageStore
+from switch_core.decision.gate import DecisionGate
 from switch_core.delivery.conversation import ConversationRules, ConversationSettings
 from switch_core.delivery.recipient import RecipientServices
 from switch_core.delivery.router import MessageRouter
@@ -84,6 +85,7 @@ from switch_core.session_activity.service import AgentSessionActivityService, Sw
 from switch_core.sessions.contract import ApprovalResult
 from switch_core.signals import SignalBus
 from switch_core.telemetry.messages import MessageTelemetry
+from switch_core.telemetry.pseudonyms import Pseudonyms
 from switch_core.telemetry.service import TelemetryService
 from switch_core.telemetry.sink import NullSink
 from switch_core.tenant_context import bind_tenant_id, tenant_scope
@@ -107,6 +109,7 @@ from tests.integration.conftest import (
     _truncate_all,
 )
 from tests.ownership import process_lease_on
+from tests.routing import default_fan_out, unlimited_media, unlimited_sends
 
 # Agents driven by a host process, which is what the benchmark spawns. The
 # profile has to say so: `session_passive` would suppress the addressed
@@ -282,7 +285,7 @@ class BenchServer:
 
     async def _await_client(self, agent_id: str, deadline: float) -> AgentActor:
         while asyncio.get_event_loop().time() < deadline:
-            client = self.client_lifecycle.get_by_agent_id(agent_id)
+            client = self.client_lifecycle.get_tenant_agent(agent_id, TENANT_ZERO_ID)
             if client is not None:
                 return client  # type: ignore[return-value]
             await asyncio.sleep(0.05)
@@ -468,7 +471,9 @@ async def _serve(
     # production. The events themselves are rows and outlive the restart.
     async with session_env.engine.begin() as connection:
         event_boot = await connection.scalar(agent_event_boot_sequence.next_value())
-    message_listener = MessageListener(lambda: create_unpooled_engine(config))
+    message_listener = MessageListener(
+        lambda: create_unpooled_engine(config, "benchmark-server")
+    )
     await message_listener.start()
     event_buffer = EventBuffer(
         session_factory,
@@ -478,17 +483,17 @@ async def _serve(
         session_slots=session_slots_for(config.db_pool_size, config.db_max_overflow),
     )
     agent_event_listener = AgentEventListener(
-        lambda: create_unpooled_engine(config), event_buffer
+        lambda: create_unpooled_engine(config, "benchmark-server"), event_buffer
     )
     connections = AgentConnectionRegistry()
     collab_lifecycle = _NoBridges()
 
     await agent_event_listener.start()
     activity_listener = AgentSessionActivityListener(
-        lambda: create_unpooled_engine(config)
+        lambda: create_unpooled_engine(config, "benchmark-server")
     )
     await activity_listener.start()
-    activity = AgentSessionActivityService(session_factory)
+    activity = AgentSessionActivityService(session_factory, None)
     invites = InviteBus()
     ephemeral = EphemeralBus()
 
@@ -512,6 +517,7 @@ async def _serve(
             telemetry_environment="dev",
             telemetry_internal=True,
             deployment_kind="self_hosted",
+            pseudonyms=Pseudonyms(bytes(32)),
         ),
         session_factory=session_factory,
     )
@@ -531,6 +537,7 @@ async def _serve(
             connections=connections,
             frontend_base_url=config.dashboard_base_url,
             message_telemetry=message_telemetry,
+            telemetry=None,
         ),
         message_store=session_env.message_store,
         client_store=session_env.client_store,
@@ -543,7 +550,11 @@ async def _serve(
             room_role_store=session_env.room_role_store,
         ),
         decisions=None,
+        decision_gate=DecisionGate.from_config(config),
         decision_max_age_seconds=120,
+        send_limits=unlimited_sends(),
+        media_limits=unlimited_media(),
+        fan_out=default_fan_out(),
     )
 
     provisioning: Provisioning = PostgresProvisioning(
@@ -601,7 +612,7 @@ async def _serve(
             session_factory=session_factory,
             bus=SignalBus(
                 session_factory,
-                lambda: create_unpooled_engine(config),
+                lambda: create_unpooled_engine(config, "benchmark-server"),
                 process_id=lease.process_id,
             ),
             store=OwnershipLeaseStore(),

@@ -83,7 +83,13 @@ function startLoopbackServer(opts: LoopbackOptions): Promise<{ code: string }> {
         return;
       }
 
-      const url = new URL(req.url, `http://${req.headers.host}`);
+      let url: URL;
+      try {
+        url = new URL(req.url, 'http://127.0.0.1');
+      } catch {
+        res.writeHead(400).end();
+        return;
+      }
       if (url.pathname !== '/callback') {
         res.writeHead(404).end();
         return;
@@ -92,9 +98,17 @@ function startLoopbackServer(opts: LoopbackOptions): Promise<{ code: string }> {
       const returnedState = url.searchParams.get('state');
       const code = url.searchParams.get('code');
 
-      if (returnedState !== state || !code) {
+      // Only the provider knows `state`, so a request without it is not the
+      // callback and must not end the flow.
+      if (returnedState !== state) {
+        res.writeHead(400).end();
+        return;
+      }
+
+      if (!code) {
+        const error = url.searchParams.get('error') ?? 'no authorization code';
         res.writeHead(302, { Location: errorRedirectUrl }).end();
-        reject(new Error('State mismatch or missing code in OAuth callback'));
+        reject(new Error(`OAuth authorization failed: ${error}`));
         setTimeout(() => server.close(), 1000);
         return;
       }

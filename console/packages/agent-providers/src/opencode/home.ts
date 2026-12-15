@@ -1,10 +1,41 @@
+import { rmSync } from 'node:fs';
 import { mkdir, mkdtemp, writeFile, rm } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { isAbsolute, join, resolve } from 'node:path';
 import { parse, type ParseError } from 'jsonc-parser/lib/esm/main.js';
+import { writeSkillBundle } from '../host/managed-skills';
 import { linkHomeAsset, linkSkills, optionalText } from '../host/provider-home';
-import type { OpencodeConfigFile } from './config';
+import { onProviderTermination } from '../provider-process';
+import type { OpencodeConfigFile, OpencodePermissionRule } from './config';
 import type { OpencodeSkill } from './server';
+
+export const MANAGED_SKILLS_DIRNAME = 'managed-skills';
+
+const homeCleanups = new Map<string, () => void>();
+
+/**
+ * Removes an isolated OpenCode config home created by `prepareOpencodeHome`
+ * and unregisters its termination-signal cleanup.
+ */
+export async function removeOpencodeHome(configHome: string): Promise<void> {
+  homeCleanups.get(configHome)?.();
+  homeCleanups.delete(configHome);
+  await rm(configHome, { recursive: true, force: true });
+}
+
+/**
+ * Per-session rules allowing OpenCode to read companion files inside the
+ * session's isolated `managed-skills` directory without prompting for
+ * `external_directory`.
+ */
+export function managedSkillsPermissionRules(configHome: string): OpencodePermissionRule[] {
+  const skillRoot = join(configHome, MANAGED_SKILLS_DIRNAME);
+  return [
+    { permission: 'external_directory', pattern: skillRoot, action: 'allow' },
+    { permission: 'external_directory', pattern: `${skillRoot}/*`, action: 'allow' },
+    { permission: 'external_directory', pattern: `${skillRoot}/**`, action: 'allow' },
+  ];
+}
 
 export async function prepareOpencodeHome(
   config: OpencodeConfigFile,
@@ -40,6 +71,13 @@ export async function prepareOpencodeHome(
     });
   }
   const configHome = await mkdtemp(join(tmpdir(), 'switch-opencode-'));
+  homeCleanups.set(
+    configHome,
+    onProviderTermination(() => {
+      homeCleanups.delete(configHome);
+      rmSync(configHome, { recursive: true, force: true });
+    })
+  );
   try {
     const target = join(configHome, 'opencode');
     await mkdir(target, { recursive: true, mode: 0o700 });
@@ -66,22 +104,48 @@ export async function prepareOpencodeHome(
     );
     if (inherited.skills !== undefined) settings.skills = { ...nativeSkills, paths: skillPaths };
     if (skills.length) {
-      const skillRoot = join(configHome, 'managed-skills');
+      const skillRoot = join(configHome, MANAGED_SKILLS_DIRNAME);
       for (const skill of skills) {
         if (!/^[a-zA-Z0-9_-]+$/.test(skill.name)) throw new Error('Invalid managed skill name.');
         const dir = join(skillRoot, skill.name);
-        await mkdir(dir, { recursive: true });
-        await writeFile(join(dir, 'SKILL.md'), skill.content);
+        await writeSkillBundle(dir, skill);
       }
       settings.skills = {
         ...nativeSkills,
         paths: [...skillPaths, skillRoot],
       };
+      // Allow reading companion files under the session's managed-skills folder
+      // without triggering OpenCode's external_directory prompt.
+      const allowManagedSkills = {
+        [skillRoot]: 'allow',
+        [`${skillRoot}/*`]: 'allow',
+        [`${skillRoot}/**`]: 'allow',
+      };
+      if (typeof settings.permission === 'string') {
+        if (settings.permission !== 'allow') {
+          settings.permission = {
+            '*': settings.permission,
+            external_directory: { '*': settings.permission, ...allowManagedSkills },
+          };
+        }
+      } else {
+        const perm = object(settings.permission);
+        const existingExternal = perm.external_directory;
+        if (existingExternal !== 'allow') {
+          perm.external_directory = {
+            ...(typeof existingExternal === 'string'
+              ? { '*': existingExternal }
+              : object(existingExternal)),
+            ...allowManagedSkills,
+          };
+          settings.permission = perm;
+        }
+      }
     }
     await writeFile(join(target, 'opencode.json'), JSON.stringify(settings), { mode: 0o600 });
     return configHome;
   } catch (error) {
-    await rm(configHome, { recursive: true, force: true });
+    await removeOpencodeHome(configHome);
     throw error;
   }
 }

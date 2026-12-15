@@ -16,12 +16,15 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from switch_core.accounts.transfer import TransferRefused, transfer_ownership
-from switch_core.authz import Principal
 from switch_core.bridges.agent.protocol.agent_core import AgentCore
 from switch_core.chats.service import ChatService
 from switch_core.config import SwitchConfig
 from switch_core.db.models import User, require_tenant_id, room_agents
-from switch_core.gateway.auth import get_current_user, get_tenant_is_admin
+from switch_core.gateway.auth import (
+    caller_principal,
+    get_current_user,
+    get_tenant_is_admin,
+)
 from switch_core.gateway.chats import get_chat_service
 from switch_core.gateway.dependencies import get_config, get_protocol, get_session
 
@@ -71,7 +74,7 @@ async def transfer(
             kind=req.kind,
             resource_id=req.id,
             new_owner_id=req.new_owner_id,
-            caller=Principal(user.id, is_admin),
+            caller=caller_principal(user, is_admin),
             keyring=config.keyring,
         )
     except TransferRefused as refused:

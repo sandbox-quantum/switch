@@ -16,6 +16,13 @@ export type {
   TurnAttachment,
 } from './adapter';
 export {
+  BOX_MARKER_PATH,
+  BoxModeMismatch,
+  hostBoxMode,
+  insideBox,
+  resolveControllerBoxMode,
+} from './box-mode';
+export {
   ProviderSessionError,
   ProviderUnavailableError,
   runtimeModeFor,
@@ -44,6 +51,9 @@ export { createOpencodeAdapter, OpencodeAdapter } from './opencode/opencode-adap
 export type { OpencodeSkill } from './opencode/server';
 export type { CodexAdapterOptions } from './codex/codex-adapter';
 export { CodexAdapter, createCodexAdapter } from './codex/codex-adapter';
+export type { MuseAdapterOptions } from './muse/muse-adapter';
+export { createMuseAdapter, MUSE_BASE_URL_ENV, MuseAdapter } from './muse/muse-adapter';
+export { checkMuseSignIn, MUSE_LOGIN, museAuthFilePath, museConfigDir } from './muse/sign-in';
 export type { PiAdapterOptions } from './pi/pi-adapter';
 export { createPiAdapter, PiAdapter } from './pi/pi-adapter';
 export { AcpAdapter, createAcpAdapter } from './acp/acp-adapter';
@@ -71,9 +81,20 @@ export { kiroAcp, createKiroAdapter } from './kiro/kiro-acp';
 export { qwenAcp, createQwenAdapter } from './qwen/qwen-acp';
 export { clineAcp, createClineAdapter } from './cline/cline-adapter';
 export { createJunieAdapter, junieAcp } from './junie/junie-adapter';
+export { createHermesAdapter, hermesAcp } from './hermes/hermes-acp';
 export { ChatProjector } from './session-v1/chat-projector';
 export { EventOutbox } from './session-v1/event-outbox';
 export { HostConnection } from './host/client';
+export {
+  buildFallbackSkillsContext,
+  isSafeSkillFilePath,
+  managedSkillSchema,
+  parseSkillDescription,
+  prepareClaudeSkillsPlugin,
+  removeClaudeSkillsPlugin,
+  writeSkillBundle,
+} from './host/managed-skills';
+export type { ManagedSkill } from './host/managed-skills';
 export { agentLaunchDefinitionSchema } from './host/server';
 export type { HostEndpoint, HostStartRequest } from './host/server';
 export { connectHost } from './host/launcher';
@@ -84,6 +105,8 @@ export {
   ensureSharedProcess,
   inProcessSupervision,
   liveSupervisor,
+  SDK_SESSIONS_DIR_ENV,
+  sessionsBaseIn,
   sharedSessionRoot,
 } from './host/launch';
 export type { Supervision } from './host/launch';
@@ -91,6 +114,12 @@ export { commandLineNames, killProcessTree, processCommandLine } from './host/pr
 export { execProvider, findOnPath, spawnProvider, stopProvider } from './provider-process';
 export { replaceFile } from './host/replace-file';
 export { IS_PROCESS_ALIVE, isProcessAlive, type PidOrigin } from './process-alive';
+export {
+  systemdEnvironment,
+  systemdExecArgument,
+  systemdExecCommand,
+  systemdText,
+} from './systemd-unit';
 export {
   isStopMessage,
   onStopRequest,
@@ -106,7 +135,32 @@ export {
   type ProviderRecheckReply,
   type ProviderRecheckRequest,
 } from './host/provider-recheck';
+export {
+  allowInPolicy,
+  changeDevicePolicy,
+  DEVICE_CONSENT_NEEDED_KIND,
+  DEVICE_POLICY_CHANGED_KIND,
+  DEVICE_POLICY_FILE,
+  type DeviceConsentNeed,
+  type DeviceConsentNeededMessage,
+  type DeviceGrant,
+  type DevicePolicy,
+  type DevicePolicyChangedMessage,
+  disallowInPolicy,
+  emptyDevicePolicy,
+  EVERY_AGENT,
+  isDeviceConsentNeededMessage,
+  isDevicePolicyChangedMessage,
+  isSafeAgentId,
+  policyAllowsBypass,
+  allowedDirectories,
+  policyAllowsDirectory,
+  readDevicePolicy,
+  withinDirectory,
+  writeDevicePolicy,
+} from './host/device-policy';
 export { hostStartSources, type HostStartSource } from './host/session-start';
+export { machineCap, type MachineCap } from './host/session-room';
 export {
   type AgentEventStream,
   type AgentStreamDeps,
@@ -122,8 +176,10 @@ export {
   hubClientMessageSchema,
   type HubServerMessage,
   openHubStream,
+  REFUSED_CLOSE_TIMEOUT_MS,
 } from './host/hub-stream';
 export { clearTakenOver, readTakenOver, type TakenOver } from './host/taken-over';
+export { parseUntrustedJson, readUntrusted } from './host/untrusted-file';
 export {
   bundleIdentity,
   recordWatcherHealth,
@@ -139,14 +195,19 @@ export {
 } from './host/watch-flags';
 export { superviseSharedHost } from './host/supervisor';
 export { controllerConnectionId } from './host/connection-id';
-export { AGENT_ENV_VARS, EXECUTION_INHERIT_ENV, PROVIDER_ENV_VARS } from './host/agent-env';
+export {
+  AGENT_ENV_VARS,
+  ENVIRONMENT_CREDENTIAL,
+  EXECUTION_INHERIT_ENV,
+  PROVIDER_ENV_VARS,
+} from './host/agent-env';
 export { SHARED_GROUP_ENV } from './host/host-permissions';
 export {
   type HostedCredential,
   hostedCredentialSchema,
   providerLoginEnvironment,
 } from './host/provider-login';
-export { materializeHostedProvider } from './host/hosted-provider';
+export { clearHostedProvider, materializeHostedProvider } from './host/hosted-provider';
 export {
   generateSealingKeyPair,
   openProviderLogin,
@@ -155,6 +216,7 @@ export {
   SEALED_LOGIN_ALG,
   type SealedLogin,
   sealedLoginSchema,
+  sealingKeyFingerprint,
   sealingKeyId,
   sealProviderLogin,
   type SealingKeyPair,
@@ -171,6 +233,22 @@ export {
   vertexLoginCredential,
   vertexLoginSchema,
 } from './vertex-login';
+export {
+  type BedrockLogin,
+  bedrockLoginCredential,
+  bedrockLoginSchema,
+  parseBedrockLogin,
+} from './bedrock-login';
+export {
+  MODEL_PROVIDERS,
+  type ModelKeyLogin,
+  modelKeyLoginCredential,
+  modelKeyRefusal,
+  type ModelKeySupport,
+  type ModelProvider,
+  modelProviderLabel,
+  parseModelKeyLogin,
+} from './model-key-login';
 export { cliToolsBase, readCliToolStatuses } from './host/cli-binaries';
 export {
   SessionHostFailedError,
@@ -186,11 +264,17 @@ export {
   watcherHealthSchema,
 } from './host/watcher-tools';
 
-export { codexSourceHome, prepareCodexSessionHome, withManagedCodexSandbox } from './codex/home';
+export { codexSourceHome, prepareCodexSessionHome } from './codex/home';
 export { readSharedCredentials, sharedConfigSchema } from './host/shared-config';
-export type { SharedHostConfig } from './host/shared-config';
+export type { RoomDefinition, SharedHostConfig } from './host/shared-config';
 
-export { loginCommandOf, providerReadinessSchema } from './readiness';
+export {
+  consoleLoginCommandOf,
+  loginCommandOf,
+  providerReadinessSchema,
+  worthTrying,
+} from './readiness';
+export { isSafeId, safeId } from './safe-id';
 export {
   cliConversationListSchema,
   deletedCliConversationCopiesSchema,
@@ -204,16 +288,44 @@ export {
   MAX_SESSIONS_PER_REQUEST,
 } from './host/cli-conversations';
 export { verifyClaudeSignIn } from './claude/sign-in';
+export {
+  AI_PROVIDERS_LINK,
+  AI_PROVIDERS_PAGE,
+  notSignedInForRoom,
+  notSignedInOnCloud,
+  providerName,
+  SIGN_IN_ON_CLOUD,
+  withoutTerminalCodes,
+} from './sign-in-guidance';
 export type { ProviderReadiness, SignInCheckInput } from './readiness';
 export {
   acpProviderRuntime,
   isProviderRuntime,
   PROVIDER_RUNTIMES,
+  providerAgentEnvironment,
   providerRuntime,
   providerRuntimeIds,
   providerUnsupportedReason,
+  withSelfUpdateOff,
 } from './providers/registry';
 export type { ProviderRuntime, ProviderRuntimeOptions } from './providers/registry';
+export {
+  boxLoginMode,
+  claudeBedrockEnvironment,
+  keepsSignInFiles,
+  loginVariables,
+  mantleModelId,
+  supportWire,
+  GIVEN_LOGIN_KINDS,
+  GIVEN_LOGIN_VARIABLES,
+  type GatewayModelKey,
+  type GivenLoginKind,
+  type ProviderBox,
+  type ProviderSupport,
+} from './providers/support';
+export { defaultModel } from './providers/default-models';
+export { CLINE_GATEWAY_SETTINGS, writeClineGatewaySettings } from './cline/gateway-settings';
+export { prepareJunieGatewayHome } from './junie/gateway-profile';
 export { CONTROL_FILE, ControlClient, SidecarConnectionClosedError } from './host/control';
 export { hostSessions, hostSessionsByAgent, LIST_SCRIPT } from './host/session-list';
 export { JournalUnavailableError, replayJournal } from './host/journal-snapshot';

@@ -19,6 +19,9 @@ const serverById = vi.hoisted(() => vi.fn());
 const listJoinDomains = vi.hoisted(() => vi.fn());
 const addJoinDomain = vi.hoisted(() => vi.fn());
 const removeJoinDomain = vi.hoisted(() => vi.fn());
+const inviteWay = vi.hoisted(() => vi.fn());
+const inviteToOrganization = vi.hoisted(() => vi.fn());
+const openServerPage = vi.hoisted(() => vi.fn());
 
 vi.hoisted(() => {
   window.electronAPI ??= {
@@ -37,6 +40,8 @@ vi.mock('@renderer/lib/ipc', () => ({
       listJoinDomains,
       addJoinDomain,
       removeJoinDomain,
+      inviteWay,
+      inviteToOrganization,
     },
   },
   events: { on: () => () => {}, emit: () => {} },
@@ -50,10 +55,13 @@ vi.mock('@renderer/features/switch-servers/switch-servers-store', () => ({
   switchServersStore: { serverById },
 }));
 
+vi.mock('@renderer/features/switch-servers/open-server-page', () => ({ openServerPage }));
+
+import { Dialog } from '@switch-console/chat-ui/primitives/dialog';
 import { InvitePeopleModal } from '@renderer/features/workspaces/invite-people-modal';
 import { modalStore } from '@renderer/lib/modal/modal-store';
-import { Dialog } from '@renderer/lib/ui/dialog';
 import { administersWorkspace } from '@shared/core/workspaces/workspaces';
+import { RpcError } from '@shared/lib/ipc/rpc-error';
 
 const onClose = vi.fn();
 
@@ -99,6 +107,9 @@ beforeEach(() => {
   listJoinDomains.mockReset().mockResolvedValue({ kind: 'unsupported' });
   addJoinDomain.mockReset().mockResolvedValue(undefined);
   removeJoinDomain.mockReset().mockResolvedValue(undefined);
+  inviteWay.mockReset().mockResolvedValue({ kind: 'links' });
+  inviteToOrganization.mockReset();
+  openServerPage.mockReset().mockResolvedValue(undefined);
   onClose.mockReset();
   modalStore.closeGuardActive = false;
 });
@@ -114,7 +125,9 @@ async function render(): Promise<HTMLElement> {
   container = document.createElement('div');
   document.body.appendChild(container);
   root = createRoot(container);
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, gcTime: 0 } },
+  });
   await act(async () =>
     root!.render(
       <QueryClientProvider client={client}>
@@ -175,48 +188,104 @@ describe('the invite-people modal', () => {
     expect(el.textContent).not.toContain('People elsewhere can’t reach it');
   });
 
-  it('e-mails an addressed invitation and still shows its link', async () => {
+  it('asks only for e-mails and a role, with no expiry or uses', async () => {
     listInvitations.mockResolvedValue({ invitations: [], emailEnabled: true });
-    createInvitation.mockResolvedValue({
-      invitation: invitation({ email: 'ada@example.com' }),
-      link: 'https://switch.example.com/invite#token=tok-1',
-      emailDelivery: 'sent',
-    });
     const el = await render();
 
-    await type(el.querySelector<HTMLInputElement>('#invite-people-email')!, ' ada@example.com ');
-    await act(async () => button(el, 'Send invitation').click());
-    await settle();
-
-    expect(createInvitation).toHaveBeenCalledWith({
-      workspaceId: 'ws-1',
-      role: 'member',
-      email: 'ada@example.com',
-      expiresInHours: 168,
-      usesRemaining: 1,
-    });
-    expect(el.textContent).toContain('Invitation e-mailed to ada@example.com');
-    expect(el.querySelector<HTMLInputElement>('#invite-people-link')!.value).toBe(
-      'https://switch.example.com/invite#token=tok-1'
-    );
+    expect(el.querySelector('[aria-label="Role"]')!.textContent).toContain('Member');
+    expect(el.querySelector('[aria-label="Link expires after"]')).toBeNull();
+    expect(el.querySelector('#invite-people-uses')).toBeNull();
+    expect(button(el, 'Send invite').disabled).toBe(true);
   });
 
-  it('says no e-mail went out when the server has no mail, and hands over the link', async () => {
-    listInvitations.mockResolvedValue({ invitations: [], emailEnabled: false });
-    createInvitation.mockResolvedValue({
-      invitation: invitation({ email: 'ada@example.com' }),
-      link: 'https://switch.example.com/invite#token=tok-1',
-      emailDelivery: 'not_configured',
-    });
+  it('sends one single-use, week-long invite per address, and says who was e-mailed', async () => {
+    listInvitations.mockResolvedValue({ invitations: [], emailEnabled: true });
+    createInvitation.mockImplementation(async ({ email }: { email: string }) => ({
+      invitation: invitation({ email }),
+      link: `https://switch.example.com/invite#token=tok-${email}`,
+      emailDelivery: 'sent',
+    }));
     const el = await render();
 
-    expect(el.textContent).toContain('This server has no e-mail set up');
-    await type(el.querySelector<HTMLInputElement>('#invite-people-email')!, 'ada@example.com');
-    await act(async () => button(el, 'Create link').click());
+    await type(el.querySelector<HTMLInputElement>('#invite-people-email')!, 'ada@example.com, ');
+    expect(el.querySelectorAll('[data-testid="invite-email-chip"]')).toHaveLength(1);
+    await type(el.querySelector<HTMLInputElement>('#invite-people-email')!, 'bo@example.com');
+    await act(async () => button(el, 'Send invites').click());
     await settle();
 
-    expect(el.textContent).toContain('No e-mail was sent');
-    expect(el.querySelector<HTMLInputElement>('#invite-people-link')!.value).toContain('tok-1');
+    expect(createInvitation.mock.calls.map(([input]) => input)).toEqual([
+      {
+        workspaceId: 'ws-1',
+        role: 'member',
+        email: 'ada@example.com',
+        expiresInHours: 168,
+        usesRemaining: 1,
+      },
+      {
+        workspaceId: 'ws-1',
+        role: 'member',
+        email: 'bo@example.com',
+        expiresInHours: 168,
+        usesRemaining: 1,
+      },
+    ]);
+    expect(el.textContent).toContain(
+      'Invites emailed to 2 people: ada@example.com, bo@example.com'
+    );
+    // Nothing to pass on: each person has their link in their inbox.
+    expect(el.querySelector('#invite-people-link-0')).toBeNull();
+  });
+
+  it("won't send while an entry isn't an e-mail address", async () => {
+    listInvitations.mockResolvedValue({ invitations: [], emailEnabled: true });
+    const el = await render();
+
+    await type(
+      el.querySelector<HTMLInputElement>('#invite-people-email')!,
+      'ada@example.com nope '
+    );
+
+    expect(el.textContent).toContain('Not an email address: nope');
+    expect(button(el, 'Send invites').disabled).toBe(true);
+  });
+
+  it('says up front that a server without mail sends nothing, then gives a link per person', async () => {
+    listInvitations.mockResolvedValue({ invitations: [], emailEnabled: false });
+    createInvitation.mockImplementation(async ({ email }: { email: string }) => ({
+      invitation: invitation({ email }),
+      link: `https://switch.example.com/invite#token=tok-${email}`,
+      emailDelivery: 'not_configured',
+    }));
+    const el = await render();
+
+    expect(el.textContent).toContain('Email isn’t set up on this server, so nothing is sent');
+    await type(
+      el.querySelector<HTMLInputElement>('#invite-people-email')!,
+      'ada@example.com bo@example.com'
+    );
+    await act(async () => button(el, 'Create invites').click());
+    await settle();
+
+    expect(el.textContent).toContain('Email isn’t set up on this server, so nothing was sent');
+    expect(el.querySelector<HTMLInputElement>('#invite-people-link-0')!.value).toContain(
+      'tok-ada@example.com'
+    );
+    expect(el.querySelector<HTMLInputElement>('#invite-people-link-1')!.value).toContain(
+      'tok-bo@example.com'
+    );
+    expect(el.textContent).not.toMatch(/\d+ uses?\b/);
+
+    const writeText = vi.fn(async () => {});
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+    expect(el.textContent).toContain('Join as Member · Expires');
+    expect(el.textContent).toContain('they’re only shown here once');
+    await act(async () => button(el, 'Copy all').click());
+    await settle();
+    expect(button(el, 'Copied')).toBeDefined();
+    expect(writeText).toHaveBeenCalledWith(
+      'ada@example.com - https://switch.example.com/invite#token=tok-ada@example.com\n' +
+        'bo@example.com - https://switch.example.com/invite#token=tok-bo@example.com'
+    );
   });
 
   it('works against a server older than e-mailed invitations', async () => {
@@ -228,44 +297,69 @@ describe('the invite-people modal', () => {
     });
     const el = await render();
 
-    expect(el.textContent).toContain('This server does not e-mail invitations');
+    expect(el.textContent).toContain('This server does not email invitations');
     await type(el.querySelector<HTMLInputElement>('#invite-people-email')!, 'ada@example.com');
-    await act(async () => button(el, 'Create link').click());
+    await act(async () => button(el, 'Create invite').click());
     await settle();
 
-    expect(el.textContent).toContain(
-      'No e-mail was sent — this server does not e-mail invitations'
-    );
-    expect(el.querySelector<HTMLInputElement>('#invite-people-link')!.value).toContain('tok-1');
+    expect(el.querySelector<HTMLInputElement>('#invite-people-link-0')!.value).toContain('tok-1');
   });
 
-  it('makes a link for anyone when no address is given', async () => {
+  it('makes a shareable link with its expiry and uses, defaulting to 7 days and 10 uses', async () => {
     listInvitations.mockResolvedValue({ invitations: [], emailEnabled: true });
     createInvitation.mockResolvedValue({
-      invitation: invitation({}),
+      invitation: invitation({ usesRemaining: 25 }),
       link: 'https://switch.example.com/invite#token=tok-2',
       emailDelivery: 'not_requested',
     });
     const el = await render();
 
+    await act(async () => button(el, 'Get a shareable link').click());
+    expect(el.querySelector('#invite-people-email')).toBeNull();
+    expect(el.querySelector('[aria-label="Link expires after"]')!.textContent).toContain('7 days');
+    expect(el.querySelector<HTMLInputElement>('#invite-people-uses')!.value).toBe('10');
+    await type(el.querySelector<HTMLInputElement>('#invite-people-uses')!, '25');
     await act(async () => button(el, 'Create link').click());
     await settle();
 
-    expect(createInvitation).toHaveBeenCalledWith(expect.objectContaining({ email: null }));
-    expect(el.textContent).toContain('Send this link to the person you are inviting');
+    expect(createInvitation).toHaveBeenCalledWith({
+      workspaceId: 'ws-1',
+      role: 'member',
+      email: null,
+      expiresInHours: 168,
+      usesRemaining: 25,
+    });
+    expect(el.textContent).toContain('Joins as Member · Expires');
+    expect(el.textContent).toContain('25 uses');
+    expect(el.textContent).toContain('Shown once. Copy it before you close this.');
+    expect(button(el, 'Copy link')).toBeDefined();
+    expect(el.querySelector<HTMLInputElement>('#invite-people-link')!.value).toContain('tok-2');
   });
 
-  it("shows the server's refusal and keeps the form", async () => {
+  it('refuses more uses than the server allows, and goes back to e-mail', async () => {
+    listInvitations.mockResolvedValue({ invitations: [], emailEnabled: true });
+    const el = await render();
+
+    await act(async () => button(el, 'Get a shareable link').click());
+    await type(el.querySelector<HTMLInputElement>('#invite-people-uses')!, '500');
+    expect(button(el, 'Create link').disabled).toBe(true);
+
+    await act(async () => button(el, 'Invite by email').click());
+    expect(el.querySelector('#invite-people-email')).not.toBeNull();
+  });
+
+  it('names each address the server refused', async () => {
     listInvitations.mockResolvedValue({ invitations: [], emailEnabled: true });
     createInvitation.mockRejectedValue(new Error('Not an e-mail address'));
     const el = await render();
 
-    await type(el.querySelector<HTMLInputElement>('#invite-people-email')!, 'nope');
-    await act(async () => button(el, 'Send invitation').click());
+    await type(el.querySelector<HTMLInputElement>('#invite-people-email')!, 'ada@example.com');
+    await act(async () => button(el, 'Send invite').click());
     await settle();
 
-    expect(el.querySelector('[role="alert"]')?.textContent).toContain('Not an e-mail address');
-    expect(el.querySelector('#invite-people-email')).not.toBeNull();
+    const alert = el.querySelector('[role="alert"]')?.textContent ?? '';
+    expect(alert).toContain('ada@example.com:');
+    expect(alert).toContain('Not an e-mail address');
   });
 
   it('lists invitations and offers Revoke only on live ones', async () => {
@@ -274,7 +368,10 @@ describe('the invite-people modal', () => {
       invitations: [
         invitation({ id: 'live', email: 'ada@example.com' }),
         invitation({ id: 'gone', revokedAt: new Date().toISOString() }),
-        invitation({ id: 'lapsed', expiresAt: new Date(Date.now() - 1000).toISOString() }),
+        invitation({
+          id: 'lapsed',
+          expiresAt: new Date(Date.now() - 1000).toISOString(),
+        }),
         invitation({ id: 'spent', usesRemaining: 0 }),
       ],
     });
@@ -286,7 +383,7 @@ describe('the invite-people modal', () => {
       expect.stringContaining('Active'),
       expect.stringContaining('Revoked'),
       expect.stringContaining('Expired'),
-      expect.stringContaining('Used'),
+      expect.stringContaining('Used up'),
     ]);
     expect(
       rows.filter((r) => r.textContent?.includes('Revoke') && !r.textContent.includes('Revoked'))
@@ -295,8 +392,76 @@ describe('the invite-people modal', () => {
     await act(async () => button(rows[0]!, 'Revoke').click());
     await settle();
 
-    expect(revokeInvitation).toHaveBeenCalledWith({ workspaceId: 'ws-1', invitationId: 'live' });
+    expect(revokeInvitation).toHaveBeenCalledWith({
+      workspaceId: 'ws-1',
+      invitationId: 'live',
+    });
     expect(listInvitations).toHaveBeenCalledTimes(2);
+  });
+
+  it('resends a live e-mail invite as a fresh one and revokes the old', async () => {
+    listInvitations.mockResolvedValue({
+      emailEnabled: false,
+      invitations: [
+        invitation({ id: 'live', email: 'ada@example.com', role: 'admin' }),
+        invitation({ id: 'link' }),
+        invitation({
+          id: 'lapsed',
+          email: 'bo@example.com',
+          expiresAt: new Date(Date.now() - 1000).toISOString(),
+        }),
+      ],
+    });
+    createInvitation.mockResolvedValue({
+      invitation: invitation({ id: 'fresh', email: 'ada@example.com' }),
+      link: 'https://switch.example.com/invite#token=tok-fresh',
+      emailDelivery: 'not_configured',
+    });
+    revokeInvitation.mockResolvedValue(invitation({ id: 'live' }));
+    const el = await render();
+
+    const rows = [...el.querySelectorAll<HTMLElement>('[data-testid="invitation-row"]')];
+    // E-mail invites, live or lapsed, can be resent; a shareable link can't.
+    expect(rows.map((r) => r.textContent?.includes('Resend'))).toEqual([true, false, true]);
+    await act(async () => button(rows[0]!, 'Resend').click());
+    await settle();
+
+    expect(createInvitation).toHaveBeenCalledWith({
+      workspaceId: 'ws-1',
+      role: 'admin',
+      email: 'ada@example.com',
+      expiresInHours: 168,
+      usesRemaining: 1,
+    });
+    expect(revokeInvitation).toHaveBeenCalledWith({ workspaceId: 'ws-1', invitationId: 'live' });
+    expect(el.querySelector<HTMLInputElement>('#invite-people-link-0')!.value).toContain(
+      'tok-fresh'
+    );
+  });
+
+  it('resends an expired invite without revoking it', async () => {
+    listInvitations.mockResolvedValue({
+      emailEnabled: true,
+      invitations: [
+        invitation({
+          id: 'lapsed',
+          email: 'bo@example.com',
+          expiresAt: new Date(Date.now() - 1000).toISOString(),
+        }),
+      ],
+    });
+    createInvitation.mockResolvedValue({
+      invitation: invitation({ id: 'fresh', email: 'bo@example.com' }),
+      link: 'https://switch.example.com/invite#token=tok-fresh',
+      emailDelivery: 'sent',
+    });
+    const el = await render();
+
+    await act(async () => button(el, 'Resend').click());
+    await settle();
+
+    expect(revokeInvitation).not.toHaveBeenCalled();
+    expect(el.textContent).toContain('Invite emailed to bo@example.com.');
   });
 
   it('offers the two roles there are', async () => {
@@ -338,7 +503,10 @@ describe('joining by e-mail domain', () => {
     await act(async () => button(section()!, 'Allow').click());
     await settle();
 
-    expect(addJoinDomain).toHaveBeenCalledWith({ workspaceId: 'ws-1', domain: 'acme.example' });
+    expect(addJoinDomain).toHaveBeenCalledWith({
+      workspaceId: 'ws-1',
+      domain: 'acme.example',
+    });
     const rows = section()!.querySelectorAll('[data-testid="join-domain-row"]');
     expect(rows).toHaveLength(1);
     expect(section()!.textContent).not.toContain('Allow');
@@ -357,7 +525,10 @@ describe('joining by e-mail domain', () => {
     await act(async () => button(section()!, 'Remove').click());
     await settle();
 
-    expect(removeJoinDomain).toHaveBeenCalledWith({ workspaceId: 'ws-1', domain: 'acme.example' });
+    expect(removeJoinDomain).toHaveBeenCalledWith({
+      workspaceId: 'ws-1',
+      domain: 'acme.example',
+    });
   });
 
   it("shows why a public provider's domain cannot be added", async () => {
@@ -380,5 +551,140 @@ describe('joining by e-mail domain', () => {
     await render();
 
     expect(section()).toBeNull();
+  });
+});
+
+describe('where the organization keeps its members in the shared account', () => {
+  const ORGANIZATION = {
+    id: 'org-1',
+    name: 'Acme Corp',
+    administers: true,
+    directoryTakesChanges: true,
+  };
+
+  function directory(overrides: Partial<typeof ORGANIZATION> = {}) {
+    inviteWay.mockResolvedValue({
+      kind: 'directory',
+      organization: { ...ORGANIZATION, ...overrides },
+    });
+  }
+
+  beforeEach(() => {
+    serverById.mockReturnValue({
+      ...server(false, null),
+      url: 'https://switch.example.com',
+      dashboardUrl: null,
+    });
+  });
+
+  it('invites by e-mail only, to the organization, with no link and none of the links’ list', async () => {
+    directory();
+    const el = await render();
+
+    expect(el.textContent).toContain('Invite users to Acme Corp');
+    expect(el.querySelector('#invite-organization-email')).not.toBeNull();
+    expect(el.textContent).not.toContain('Get a shareable link');
+    expect(el.textContent).not.toContain('Invitations');
+    expect(el.textContent).not.toContain('email domains');
+    expect(listInvitations).not.toHaveBeenCalled();
+    expect(listJoinDomains).not.toHaveBeenCalled();
+    // Named as the dashboard and Switch Trust name them.
+    expect(el.querySelector('[aria-label="Role"]')!.textContent).toContain('Viewer');
+  });
+
+  it('has the shared account e-mail each address, and says who was e-mailed', async () => {
+    directory();
+    inviteToOrganization.mockResolvedValue({});
+    const el = await render();
+
+    await type(
+      el.querySelector<HTMLInputElement>('#invite-organization-email')!,
+      'ada@example.com bo@example.com'
+    );
+    await act(async () => button(el, 'Send invites').click());
+    await settle();
+
+    expect(inviteToOrganization.mock.calls.map(([input]) => input)).toEqual([
+      { workspaceId: 'ws-1', email: 'ada@example.com', role: 'member' },
+      { workspaceId: 'ws-1', email: 'bo@example.com', role: 'member' },
+    ]);
+    expect(el.textContent).toContain(
+      'Invites emailed to 2 people: ada@example.com, bo@example.com'
+    );
+    expect(createInvitation).not.toHaveBeenCalled();
+    expect(el.textContent).not.toContain('Copy link');
+  });
+
+  it('stays on the form, saying why, when nothing was sent', async () => {
+    directory();
+    inviteToOrganization.mockRejectedValue(new Error('That address already has an invitation.'));
+    const el = await render();
+
+    await type(
+      el.querySelector<HTMLInputElement>('#invite-organization-email')!,
+      'ada@example.com'
+    );
+    await act(async () => button(el, 'Send invite').click());
+    await settle();
+
+    expect(el.textContent).toContain('That address already has an invitation.');
+    expect(el.querySelector('#invite-organization-email')).not.toBeNull();
+  });
+
+  it('offers the web dashboard when the shared account asks for a fresh sign-in', async () => {
+    directory();
+    inviteToOrganization.mockRejectedValue(
+      new RpcError({
+        __switchConsoleRpcError: true,
+        message: 'Sign in again to invite people. Nothing was changed.',
+        code: 'DirectorySignInRequiredError',
+      })
+    );
+    const el = await render();
+
+    await type(
+      el.querySelector<HTMLInputElement>('#invite-organization-email')!,
+      'ada@example.com'
+    );
+    await act(async () => button(el, 'Send invite').click());
+    await settle();
+
+    expect(el.textContent).toContain('Sign in again to invite people.');
+    // The address waits in the box for after that sign-in.
+    expect(el.querySelectorAll('[data-testid="invite-email-chip"]')).toHaveLength(1);
+    await act(async () => button(el, 'Invite from the web dashboard').click());
+    expect(openServerPage).toHaveBeenCalledWith(
+      'srv-1',
+      'https://switch.example.com/settings/org/users?workspace=t1'
+    );
+  });
+
+  it('tells anyone but an Org Admin who invites, rather than offering a form', async () => {
+    directory({ administers: false });
+    const el = await render();
+
+    expect(el.textContent).toContain('Ask an admin of your organization to invite them.');
+    expect(el.querySelector('#invite-organization-email')).toBeNull();
+  });
+
+  it('says where people are added when Switch cannot make the change there', async () => {
+    directory({ directoryTakesChanges: false });
+    const el = await render();
+
+    expect(el.textContent).toContain('Add people and make someone an organization admin there');
+    expect(el.querySelector('#invite-organization-email')).toBeNull();
+  });
+
+  it('says so, and offers to ask again, when the server could not be asked', async () => {
+    inviteWay.mockRejectedValueOnce(new Error('Switch is unreachable.'));
+    const el = await render();
+
+    expect(el.textContent).toContain('Switch is unreachable.');
+    inviteWay.mockResolvedValue({ kind: 'links' });
+    listInvitations.mockResolvedValue({ invitations: [], emailEnabled: true });
+    await act(async () => button(el, 'Try again').click());
+    await settle();
+
+    expect(el.querySelector('#invite-people-email')).not.toBeNull();
   });
 });

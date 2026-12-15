@@ -22,6 +22,7 @@ import type {
   RequestType,
   SessionStatus,
   TokenUsage,
+  TurnErrorKind,
   TurnOutcome,
   UserInputAnswers,
   UserInputQuestion,
@@ -537,7 +538,14 @@ export class OpencodeAdapter implements ProviderAdapter {
         }
         const detail = describeSessionError(error);
         if (record.activeTurnId !== undefined) {
-          this.completeTurn(record, record.activeTurnId, 'error', detail);
+          this.completeTurn(
+            record,
+            record.activeTurnId,
+            'error',
+            detail,
+            undefined,
+            opencodeErrorKind(error)
+          );
         }
         this.emit(record, { type: 'runtime.error', message: detail }, undefined, event);
         return;
@@ -840,7 +848,8 @@ export class OpencodeAdapter implements ProviderAdapter {
     turnId: string,
     outcome: TurnOutcome,
     message?: string,
-    raw?: OpencodeEvent
+    raw?: OpencodeEvent,
+    errorKind?: TurnErrorKind | null
   ): void {
     if (record.activeTurnId !== turnId) return;
     if (outcome !== 'completed') {
@@ -862,6 +871,7 @@ export class OpencodeAdapter implements ProviderAdapter {
         type: 'turn.completed',
         outcome,
         ...(message !== undefined ? { message } : {}),
+        ...(errorKind ? { errorKind } : {}),
         usage: this.takeUsage(record),
       },
       turnId,
@@ -910,6 +920,45 @@ function errorMessage(error: unknown): string {
   return String(error);
 }
 
+/**
+ * The kind of failure OpenCode's error names by its class and status, so the
+ * room is told without reading its words (opencode `session/message-v2.ts`).
+ * OpenCode's own Zen service answers credit, spend-limit and model errors with
+ * 401 too, naming each by `error.type` in the body; those are left to the
+ * message, which says which.
+ */
+export function opencodeErrorKind(
+  error: { name?: string; data?: unknown } | undefined
+): TurnErrorKind | null {
+  if (!error) return null;
+  if (error.name === 'ContextOverflowError') return 'too_large';
+  if (error.name === 'ProviderAuthError') return 'auth';
+  if (error.name !== 'APIError' || typeof error.data !== 'object' || error.data === null)
+    return null;
+  const data = error.data as { statusCode?: unknown; responseBody?: unknown };
+  const bodyType = zenErrorType(data.responseBody);
+  if (bodyType === 'AuthError') return 'auth';
+  if (bodyType === 'RateLimitError') return 'rate_limited';
+  if (bodyType !== null) return null;
+  const status = typeof data.statusCode === 'number' ? data.statusCode : null;
+  if (status === 401) return 'auth';
+  if (status === 429) return 'rate_limited';
+  if (status !== null && status >= 500) return 'overloaded';
+  return null;
+}
+
+function zenErrorType(body: unknown): string | null {
+  if (typeof body !== 'string') return null;
+  try {
+    const parsed = JSON.parse(body) as { error?: { type?: unknown } };
+    const type = parsed?.error?.type;
+    // Zen's own types are class names (`CreditsError`); a provider's are not (`rate_limit_error`).
+    return typeof type === 'string' && /^[A-Z]\w*Error$/.test(type) ? type : null;
+  } catch {
+    return null;
+  }
+}
+
 function describeSessionError(error: { name?: string; data?: unknown } | undefined): string {
   if (error === undefined) return 'OpenCode reported an error with no detail';
   const data = error.data;
@@ -942,11 +991,21 @@ export function fromPermissionReply(reply: OpencodePermissionReply): ApprovalDec
   }
 }
 
+export const MAX_QUESTION_ANSWERS = 100;
+
 /** Answers are positional in OpenCode: one `string[]` per question, in order. */
 export function toQuestionAnswers(answers: UserInputAnswers): string[][] {
   const indexes = Object.keys(answers)
-    .map((key) => Number(key))
-    .filter((index) => Number.isInteger(index) && index >= 0);
+    .filter((key) => {
+      const index = Number(key);
+      return (
+        Number.isInteger(index) &&
+        index >= 0 &&
+        index < MAX_QUESTION_ANSWERS &&
+        String(index) === key
+      );
+    })
+    .map((key) => Number(key));
   const size = indexes.length === 0 ? 0 : Math.max(...indexes) + 1;
   const positional: string[][] = [];
   for (let index = 0; index < size; index += 1) {
@@ -1006,6 +1065,15 @@ function toolTitle(
   if (type === 'file_change') return pick('filePath') ?? title;
   if (type === 'subagent') {
     return pick('description') ?? pick('prompt')?.slice(0, 120) ?? title;
+  }
+  if (tool === 'skill') {
+    const name = pick('name') ?? pick('skill');
+    return name ? `Skill: ${name}` : title;
+  }
+  if (tool === 'read_skill' || tool.endsWith('_read_skill')) {
+    const name = pick('name');
+    const path = pick('path');
+    if (name) return path ? `read_skill: ${name}/${path}` : `read_skill: ${name}`;
   }
   return title;
 }

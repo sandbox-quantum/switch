@@ -7,7 +7,7 @@ import type {
   UserInputQuestion,
 } from '../events';
 import type { ProviderReadiness, SignInCheckInput } from '../readiness';
-import type { ProviderLogger, StdioJsonRpcClient } from '../transport/stdio-json-rpc';
+import type { JsonRpcError, ProviderLogger, StdioJsonRpcClient } from '../transport/stdio-json-rpc';
 import type {
   AcpAgentCapabilities,
   AcpConfigOption,
@@ -15,6 +15,7 @@ import type {
   AcpPermissionRequest,
   AcpPromptCapabilities,
   AcpSessionModes,
+  AcpSessionUpdate,
   AcpToolCall,
 } from './protocol';
 
@@ -70,6 +71,8 @@ export interface AcpSelectedAnswer {
 export interface AcpSessionContext {
   /** The running turn, or null when there is none or it was interrupted. */
   readonly turnId: string | null;
+  /** The session's runtime mode. */
+  readonly runtimeMode: RuntimeMode;
   /** Names of the MCP servers this session registered. */
   readonly mcpServerNames: ReadonlySet<string>;
   /**
@@ -115,6 +118,29 @@ export interface AcpProviderHooks {
   /** Executable used when the caller names none. */
   defaultBinary: string;
   capabilities: ProviderCapabilities;
+  /**
+   * With `capabilities.steering`, whether the executable at `binaryPath`
+   * steers: takes a `session/prompt` sent while another runs into the running
+   * turn, rather than refusing or queueing it. ACP leaves a second prompt
+   * undefined, so a provider claims steering only where its CLI documents it.
+   * Omitted, every executable of a steering provider steers. A session that
+   * cannot steer refuses each steer, and the host queues the message.
+   *
+   * The turn ends with the answer to its latest prompt, so a provider that
+   * steers must answer each earlier prompt no later than the latest one (agy
+   * answers it `end_turn` as soon as the later prompt arrives). One that
+   * answered the steered prompt first would end the turn while an earlier
+   * prompt was still running.
+   */
+  steersRunningTurn?(binaryPath: string): boolean;
+  /**
+   * Whether every session of the executable at `binaryPath`, run with `env`,
+   * says which models it offers, so one that offers none cannot run the model
+   * it was started with: the session then fails saying so, and
+   * `explainFailure` can say why, instead of asking the agent for a model it
+   * does not know.
+   */
+  listsItsModels?(binaryPath: string, env: Record<string, string>): boolean;
   /** The command, arguments and environment to run the agent with. May prepare the host first. */
   launch(input: AcpLaunchInput): Promise<AcpLaunch> | AcpLaunch;
   /**
@@ -124,6 +150,16 @@ export interface AcpProviderHooks {
    * MCP-over-HTTP check is skipped: the agent's own MCP client connects.
    */
   mcpServersAtLaunch?: boolean;
+  /**
+   * The agent's `outputTokens` leaves out its `thoughtTokens`, so a turn's
+   * output is the two added. Otherwise `outputTokens` is taken to include them.
+   */
+  thoughtTokensSeparate?: boolean;
+  /**
+   * Model option keys saved by an earlier release of the CLI, each mapped to
+   * the session config option that now takes its value.
+   */
+  modelOptionAliases?: Record<string, string>;
   /** The command a person runs on the execution machine to sign the CLI in. */
   loginCommand: string;
   /**
@@ -132,11 +168,40 @@ export interface AcpProviderHooks {
    */
   loginCommandFor?(binaryPath: string): string;
   /**
+   * A sign-in that works with no terminal: it prints a page and a one-time
+   * code to type there, waits, and exits once the person signed in (a device
+   * flow). Console runs it in place of `loginCommand`, whose terminal app
+   * cannot run without one, and shows the page and the code
+   * (`provider-login.ts`). Omit it where `loginCommand` already does that.
+   */
+  deviceLoginCommand?: string;
+  /** `deviceLoginCommand` for the executable at `binaryPath`, where it depends on which one it is. */
+  deviceLoginCommandFor?(binaryPath: string): string | undefined;
+  /**
+   * `loginCommand` is a terminal app (a wizard, an account screen) that
+   * cannot run without a terminal, so Console does not run it: it offers
+   * the provider's device flow, or a key it gives this computer, and says
+   * to run the command in a terminal.
+   */
+  terminalLogin?: boolean;
+  /**
    * Environment variables the CLI reads (an API key, an endpoint) that a
    * session host should pass through from the machine's environment. The
    * common vendor keys are already passed through for every provider.
    */
   inheritEnv?: readonly string[];
+  /**
+   * What turns the CLI's own updating off, set on every session the host
+   * starts (the runtime's `selfUpdateOffEnv`). Omit for a CLI that never
+   * updates itself.
+   */
+  selfUpdateOffEnv?: Readonly<Record<string, string>>;
+  /**
+   * Where the CLI keeps what one agent must not share with another on the
+   * same machine (Qwen Code's saved memory), as variables naming folders
+   * under the agent's own state root (the runtime's `agentEnvironment`).
+   */
+  agentEnvironment?(agentStateRoot: string): Record<string, string>;
   /** The platforms the agent cannot run on, each with the reason a person is told. */
   unsupportedPlatforms?: Partial<Record<NodeJS.Platform, string>>;
   /**
@@ -148,12 +213,23 @@ export interface AcpProviderHooks {
    */
   checkSignIn?(input: AcpSignInInput): Promise<ProviderReadiness>;
   /**
+   * One small real request with the login `checkSignIn` found, for a CLI
+   * whose check cannot tell whether it works (`ProviderRuntime.verifySignIn`).
+   * Run only when a login is given or rechecked.
+   */
+  verifySignIn?(input: SignInCheckInput): Promise<ProviderReadiness | null>;
+  /**
    * `authenticate` method sent after `initialize` when a session starts with
    * this environment, which may open a browser; undefined sends none (the
    * session environment already signs it in, say). Omit for an agent that
-   * never needs a sign-in call. `binaryPath` is the executable the session runs.
+   * never needs a sign-in call. `binaryPath` is the executable the session runs;
+   * `offered` is the method ids its `initialize` answer lists.
    */
-  authMethodId?(env: Record<string, string>, binaryPath: string): string | undefined;
+  authMethodId?(
+    env: Record<string, string>,
+    binaryPath: string,
+    offered?: readonly string[]
+  ): string | undefined;
   /**
    * Whether the agent is signed in already, asked after `initialize` and
    * before `authenticate` is sent for `authMethodId`; true sends none. For an
@@ -193,11 +269,60 @@ export interface AcpProviderHooks {
    */
   persistentPermissionKinds?: readonly string[];
   /**
+   * The vendor request that adds a message to the running turn rather than
+   * queueing it behind (OpenCode's `_session/steering`), sent with the
+   * session id and the message's prompt content. The agent answers
+   * `{ outcome: 'injected' }` when the turn took it and
+   * `{ outcome: 'promptRequired' }` when no turn was running, in which case
+   * the message is sent as a turn of its own. Omit for an agent that has no
+   * such request: with `capabilities.steering` it is steered with another
+   * `session/prompt` (see {@link AcpProviderHooks.steersRunningTurn}), and
+   * without, it cannot be steered.
+   */
+  steerMethod?: string;
+  /**
+   * How the agent compacts its conversation, for one that can: the prompt
+   * that asks it to (OpenCode's `/compact`), and how a session update reports
+   * a compaction's progress. A compaction the agent runs on its own inside a
+   * turn is reported the same way and shows in that turn. Omit for an agent
+   * Switch cannot compact.
+   */
+  compaction?: {
+    prompt: string;
+    progress(update: AcpSessionUpdate): AcpCompactionProgress | undefined;
+  };
+  /**
    * Native session ids are stored with this prefix, telling them apart from
    * ids an earlier, non-ACP runtime of the same provider stored. A resume id
    * without it starts a fresh conversation with `legacyMessage`.
    */
   nativeSessionIdPrefix?: { prefix: string; legacyMessage: string };
+  /**
+   * Whether the agent's answer to resuming a conversation says it has no such
+   * conversation, so a fresh one can be offered instead of failing the start.
+   */
+  conversationMissing?(error: JsonRpcError): boolean;
+  /**
+   * What a person can do about a failure the agent reported, where its own
+   * words name a cause Switch knows (an organization's policy, say): added
+   * on a line of its own to the message a failed turn or session start ends
+   * with, which the room shows. Undefined leaves the message as it is.
+   */
+  explainFailure?(message: string): string | undefined;
+  /**
+   * The failure a turn's closing reply reports, for an agent that answers a
+   * failed prompt with the error written into its reply and a normal end of
+   * turn (Cursor). The turn then fails with what this returns, so the room is
+   * told why. Undefined is an ordinary reply.
+   */
+  failedReply?(reply: string): string | undefined;
+  /**
+   * How long stopping a session waits, after cancelling its running turn, for
+   * the turn to end before the process is stopped. For an agent whose turns
+   * run in a daemon that outlives the process (Hermes' gateway), where the
+   * cancel is lost, and the turn runs on, if the process stops first.
+   */
+  stopWaitsForCancelMs?: number;
   /**
    * The MCP server a tool call belongs to, when the agent says so. `servers`
    * names the session's registered servers. A permission request is asked
@@ -240,6 +365,11 @@ export interface AcpProviderHooks {
   /** Register vendor-specific requests and notifications for a session. */
   extensions?(context: AcpSessionContext, on: AcpExtensionRegistrar): void;
 }
+
+export type AcpCompactionProgress =
+  | { status: 'started' }
+  | { status: 'completed' }
+  | { status: 'failed'; message: string };
 
 export interface AcpSignedInQuery {
   binaryPath: string;

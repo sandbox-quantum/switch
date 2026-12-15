@@ -74,6 +74,7 @@ describe('placedOn', () => {
             sealingKey: null,
             platform: null,
             version: null,
+            browserSignIn: false,
             connection: null,
             release: null,
             report: null,

@@ -1,4 +1,4 @@
-import MoreHorizOutlined from "@mui/icons-material/MoreHorizOutlined";
+import { Ellipsis } from "lucide-react";
 import { IconButton, ListItemIcon, ListItemText, Menu, MenuItem } from "@mui/material";
 import { type ReactNode, useId, useState } from "react";
 
@@ -62,7 +62,7 @@ export default function RowActionsMenu({
         }}
         sx={{ width: 28, height: 28, color: "var(--sw-foreground)" }}
       >
-        <MoreHorizOutlined sx={{ fontSize: 16 }} />
+        <Ellipsis size={16} />
       </IconButton>
       <Menu
         open={anchor !== null}
@@ -119,7 +119,7 @@ export default function RowActionsMenu({
                 sx={{ my: 0 }}
                 slotProps={{
                   primary: { variant: "body2" },
-                  secondary: { variant: "caption", color: "text.secondary", display: "block", sx: { mt: 0.25 } },
+                  secondary: { variant: "caption", sx: { display: "block", mt: 0.25 } },
                 }}
               />
             </MenuItem>

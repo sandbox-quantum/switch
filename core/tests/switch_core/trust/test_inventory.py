@@ -569,11 +569,13 @@ async def fence(harness: RLSHarness) -> Fence:
                 lease_ttl=LEASE_TTL,
             )
             await session.commit()
+    claim = claimed[SYNC_KEY]
     return Fence(
         kind=SYNC_KIND,
         key=SYNC_KEY,
         process_id=lease.process_id,
-        token=claimed[SYNC_KEY],
+        token=claim.token,
+        unheld_since=claim.unheld_since,
     )
 
 
@@ -871,6 +873,7 @@ class TestInventorySync:
             key=fence.key,
             process_id=fence.process_id,
             token=fence.token - 1,
+            unheld_since=fence.unheld_since,
         )
 
         with pytest.raises(InventoryFenceLost):

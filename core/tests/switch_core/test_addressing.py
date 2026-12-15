@@ -78,6 +78,20 @@ class TestSenderKinds:
         assert _allows(policy, sender_kind="user", sender_id="someone") is False
         assert _allows(policy, sender_kind="agent", sender_id="owner") is False
 
+    def test_a_switch_user_named_in_users_is_admitted_however_they_speak(
+        self,
+    ) -> None:
+        policy = AddressingPolicy(rules=[AddressingRule(users=["ann"], agents=[])])
+        # In a Switch chat, and from a chat account she claimed.
+        assert _allows(policy, sender_id="member-client", sender_user_ids=["ann"])
+        assert _allows(policy, sender_id="slack-account", sender_user_ids=["ann"])
+        assert not _allows(policy, sender_id="other", sender_user_ids=["bob"])
+        assert not _allows(policy, sender_id="unclaimed", sender_user_ids=[])
+        # An agent is never the person: it gets in through `agents` only.
+        assert not _allows(
+            policy, sender_kind="agent", sender_id="a1", sender_owner_user_id="ann"
+        )
+
     def test_agents_only_excludes_users(self) -> None:
         policy = AddressingPolicy(rules=[AddressingRule(users=[], agents=["a1"])])
         assert _allows(policy, sender_kind="agent", sender_id="a1") is True

@@ -15,6 +15,10 @@ name: E2E
 #                explore   the same gateway UI, driven at random by Bombadil
 #                          against the properties in its specification
 #
+#   replicas     1 or 2. With 2, two switch-core processes run behind HAProxy
+#                (round robin, no stickiness), so each scenario's requests are
+#                served by both
+#
 # Runs against the deployed environments are not here: they live with the
 # deployment configuration, which checks out this harness at the commit the
 # environment runs and drives it with SWITCH_E2E_ENVIRONMENT set.
@@ -27,6 +31,14 @@ name: E2E
 #   e2e-provider  secret ANTHROPIC_API_KEY, for the controller's Claude Code
 #                 (and the agentic lane's driver and judge); open to main and
 #                 to the release tags, switch-v*
+#
+# The provider lane runs the other providers too, each on the CLI version
+# console/packages/agent-providers/scripts/install-pinned-cli.sh pins, signed
+# in from the repository secret PROVIDER_ENV_<ID> (PROVIDER_ENV_MISTRAL_VIBE
+# for mistral-vibe): KEY=VALUE lines handed to the agent controller as its
+# --env-file, as provider-conformance.yml describes. Without that secret the
+# lane is not run, and says so; it is not a failure. The agentic lane is
+# Claude Code's only: its driver and judge need the Anthropic key.
 #
 # Runs are strict (SWITCH_E2E_STRICT=1): a scenario that cannot run fails
 # rather than skips.
@@ -45,10 +57,20 @@ on:
         description: Provider for the provider lane
         type: string
         required: true
+      explore_time_limit:
+        description: How long the explore lane explores
+        type: string
+        required: false
+        default: 10m
+      replicas:
+        description: How many switch-core replicas serve the stack
+        type: number
+        required: false
+        default: 1
     outputs:
       summary:
-        description: One line counting the lane's scenarios by outcome
-        value: ${{ jobs.run.outputs.summary }}
+        description: One line counting the lane's scenarios by outcome, or why it did not run
+        value: ${{ jobs.run.outputs.summary || jobs.credentials.outputs.summary }}
   workflow_dispatch:
     inputs:
       lane:
@@ -58,15 +80,82 @@ on:
       agent_type:
         description: Provider for the provider lane
         type: choice
-        options: [claude-code]
+        options:
+          - claude-code
+          - copilot
+          - pi
+          - droid
+          - qwen
+          - cline
+          - goose
+          - junie
+          - mistral-vibe
+          - kiro
+          - deepseek-harness
+          - hermes
+          - muse
         default: claude-code
+      explore_time_limit:
+        description: How long the explore lane explores
+        type: string
+        default: 10m
+      replicas:
+        description: How many switch-core replicas serve the stack
+        type: choice
+        options: ['1', '2']
+        default: '1'
 
 permissions:
   contents: read
 
 jobs:
+  # Whether a provider other than Claude Code has its login here. Claude
+  # Code's key is an environment secret, checked in the run itself.
+  credentials:
+    name: Provider credentials
+    if: ${{ inputs.lane == 'provider' && inputs.agent_type != 'claude-code' }}
+    runs-on: ubuntu-latest
+    outputs:
+      ready: ${{ steps.check.outputs.ready }}
+      summary: ${{ steps.check.outputs.summary }}
+    steps:
+      - name: Look for the provider's secret
+        id: check
+        env:
+          AGENT_TYPE: ${{ inputs.agent_type }}
+          # One line per provider: a secret can only be named in an
+          # expression, never computed in the shell.
+          PROVIDER_ENV: >-
+            ${{
+              inputs.agent_type == 'copilot' && secrets.PROVIDER_ENV_COPILOT ||
+              inputs.agent_type == 'pi' && secrets.PROVIDER_ENV_PI ||
+              inputs.agent_type == 'droid' && secrets.PROVIDER_ENV_DROID ||
+              inputs.agent_type == 'qwen' && secrets.PROVIDER_ENV_QWEN ||
+              inputs.agent_type == 'cline' && secrets.PROVIDER_ENV_CLINE ||
+              inputs.agent_type == 'goose' && secrets.PROVIDER_ENV_GOOSE ||
+              inputs.agent_type == 'junie' && secrets.PROVIDER_ENV_JUNIE ||
+              inputs.agent_type == 'mistral-vibe' && secrets.PROVIDER_ENV_MISTRAL_VIBE ||
+              inputs.agent_type == 'kiro' && secrets.PROVIDER_ENV_KIRO ||
+              inputs.agent_type == 'deepseek-harness' && secrets.PROVIDER_ENV_DEEPSEEK_HARNESS ||
+              inputs.agent_type == 'hermes' && secrets.PROVIDER_ENV_HERMES ||
+              inputs.agent_type == 'muse' && secrets.PROVIDER_ENV_MUSE ||
+              ''
+            }}
+        run: |
+          secret="PROVIDER_ENV_$(tr 'a-z-' 'A-Z_' <<<"$AGENT_TYPE")"
+          if [ -n "$PROVIDER_ENV" ]; then
+            echo "ready=true" >>"$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "ready=false" >>"$GITHUB_OUTPUT"
+          echo "summary=provider lane ($AGENT_TYPE): not run, the repository secret $secret is not set" >>"$GITHUB_OUTPUT"
+          echo "::notice::The $AGENT_TYPE provider lane is not run: the repository secret $secret is not set."
+          echo "Not run: the repository secret \`$secret\` is not set." >>"$GITHUB_STEP_SUMMARY"
+
   run:
-    name: ${{ inputs.lane }} lane
+    name: ${{ inputs.lane }} lane${{ inputs.replicas == 2 && ', two replicas' || '' }}
+    needs: credentials
+    if: ${{ !cancelled() && (needs.credentials.result == 'skipped' || needs.credentials.outputs.ready == 'true') }}
     runs-on: ubuntu-26.04
     timeout-minutes: 45
     environment: ${{ (inputs.lane == 'provider' || inputs.lane == 'agentic') && 'e2e-provider' || '' }}
@@ -80,6 +169,7 @@ jobs:
     env:
       OUT: ${{ github.workspace }}/build/e2e/out
       LANE: ${{ inputs.lane }}
+      REPLICAS: ${{ inputs.replicas }}
     steps:
       - name: Checkout
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
@@ -89,9 +179,9 @@ jobs:
           AGENT_TYPE: ${{ inputs.agent_type }}
         run: |
           case "$LANE" in fast|provider|browser|agentic|explore) ;; *) echo "::error::Unknown lane '$LANE'."; exit 1 ;; esac
-          case "$LANE" in provider|agentic) REAL_SESSION=1 ;; *) REAL_SESSION=0 ;; esac
-          if [ "$REAL_SESSION" = 1 ] && [ "$AGENT_TYPE" != claude-code ]; then
-            echo "::error::CI has credentials for claude-code only, not '$AGENT_TYPE'."; exit 1
+          case "$REPLICAS" in 1|2) ;; *) echo "::error::replicas is 1 or 2, not '$REPLICAS'."; exit 1 ;; esac
+          if [ "$LANE" = agentic ] && [ "$AGENT_TYPE" != claude-code ]; then
+            echo "::error::The agentic lane runs claude-code only, not '$AGENT_TYPE'."; exit 1
           fi
 
       - name: Set up uv
@@ -122,12 +212,20 @@ jobs:
         run: pnpm exec playwright install --with-deps chromium
 
       - name: Install Claude Code
-        if: ${{ inputs.lane == 'provider' || inputs.lane == 'agentic' }}
+        if: ${{ (inputs.lane == 'provider' || inputs.lane == 'agentic') && inputs.agent_type == 'claude-code' }}
         run: npm install -g @anthropic-ai/claude-code@2.1.302
+
+      - name: Install the provider's CLI at its pinned version
+        if: ${{ inputs.lane == 'provider' && inputs.agent_type != 'claude-code' }}
+        # Through the environment, never expanded into the script: a caller's
+        # agent_type is a string the shell must not parse.
+        env:
+          AGENT_TYPE: ${{ inputs.agent_type }}
+        run: console/packages/agent-providers/scripts/install-pinned-cli.sh "$AGENT_TYPE"
 
       # Into the controller's environment through --env-file; never into $OUT.
       - name: Write the provider key file
-        if: ${{ inputs.lane == 'provider' || inputs.lane == 'agentic' }}
+        if: ${{ (inputs.lane == 'provider' || inputs.lane == 'agentic') && inputs.agent_type == 'claude-code' }}
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
         run: |
@@ -136,6 +234,34 @@ jobs:
           fi
           umask 077
           printf 'ANTHROPIC_API_KEY=%s\n' "$ANTHROPIC_API_KEY" >"$RUNNER_TEMP/provider.env"
+          echo "SWITCH_E2E_PROVIDER_ENV_FILE=$RUNNER_TEMP/provider.env" >>"$GITHUB_ENV"
+
+      # The same file, from the provider's own secret. Its keys and tokens are
+      # masked in the log; settings such as a model name are not.
+      - name: Write the provider's login file
+        if: ${{ inputs.lane == 'provider' && inputs.agent_type != 'claude-code' }}
+        env:
+          PROVIDER_ENV: >-
+            ${{
+              inputs.agent_type == 'copilot' && secrets.PROVIDER_ENV_COPILOT ||
+              inputs.agent_type == 'pi' && secrets.PROVIDER_ENV_PI ||
+              inputs.agent_type == 'droid' && secrets.PROVIDER_ENV_DROID ||
+              inputs.agent_type == 'qwen' && secrets.PROVIDER_ENV_QWEN ||
+              inputs.agent_type == 'cline' && secrets.PROVIDER_ENV_CLINE ||
+              inputs.agent_type == 'goose' && secrets.PROVIDER_ENV_GOOSE ||
+              inputs.agent_type == 'junie' && secrets.PROVIDER_ENV_JUNIE ||
+              inputs.agent_type == 'mistral-vibe' && secrets.PROVIDER_ENV_MISTRAL_VIBE ||
+              inputs.agent_type == 'kiro' && secrets.PROVIDER_ENV_KIRO ||
+              inputs.agent_type == 'deepseek-harness' && secrets.PROVIDER_ENV_DEEPSEEK_HARNESS ||
+              inputs.agent_type == 'hermes' && secrets.PROVIDER_ENV_HERMES ||
+              inputs.agent_type == 'muse' && secrets.PROVIDER_ENV_MUSE ||
+              ''
+            }}
+        run: |
+          umask 077
+          : >"$RUNNER_TEMP/provider.env"
+          # The stack script scans its output for the file's keys itself.
+          console/packages/agent-providers/scripts/provider-env.sh "$RUNNER_TEMP/provider.env" /dev/null
           echo "SWITCH_E2E_PROVIDER_ENV_FILE=$RUNNER_TEMP/provider.env" >>"$GITHUB_ENV"
 
       - name: Run the lane on a throwaway stack
@@ -150,15 +276,17 @@ jobs:
           SWITCH_E2E_JUDGE_MODEL: claude-sonnet-5
           SWITCH_E2E_AGENTIC_BUDGET_USD: '2'
           # How long the explore lane explores.
-          SWITCH_E2E_EXPLORE_TIME_LIMIT: 10m
-        run: console/tooling-e2e/scripts/ephemeral-stack.sh
+          SWITCH_E2E_EXPLORE_TIME_LIMIT: ${{ inputs.explore_time_limit }}
+        run: console/tooling-e2e/scripts/ephemeral-stack.sh --replicas "$REPLICAS"
 
       - name: Summarise the run
         id: summary
         if: ${{ always() }}
+        env:
+          TITLE: ${{ inputs.lane }} lane${{ inputs.lane == 'provider' && inputs.agent_type != 'claude-code' && format(' ({0})', inputs.agent_type) || '' }}
         run: |
           node --experimental-strip-types console/tooling-e2e/src/ci-summary.ts \
-            "$OUT/junit.xml" "$LANE" "$LANE lane" >>"$GITHUB_STEP_SUMMARY"
+            "$OUT/junit.xml" "$LANE" "$TITLE" >>"$GITHUB_STEP_SUMMARY"
 
       - name: Scan the output for secrets
         id: scan
@@ -169,13 +297,13 @@ jobs:
           # key file and every credential the server issued the harness, and
           # leaves this file only when none turned up.
           [ -e "$OUT/.secret-scan-passed" ] || { echo "::error::The stack's own secret scan did not pass."; exit 1; }
-          docker run --rm -v "$OUT:/out:ro" zricethezav/gitleaks:v8.30.1 dir /out --redact --no-banner
+          docker run --rm -v "$OUT:/out:ro" zricethezav/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f dir /out --redact --no-banner
 
       - name: Upload the output
         if: ${{ always() && steps.scan.outcome == 'success' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: e2e-${{ inputs.lane }}
+          name: e2e-${{ inputs.lane }}${{ inputs.agent_type != 'claude-code' && format('-{0}', inputs.agent_type) || '' }}${{ inputs.replicas == 2 && '-replicas' || '' }}
           path: ${{ env.OUT }}
           include-hidden-files: true
           retention-days: 14

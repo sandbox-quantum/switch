@@ -51,6 +51,13 @@ from .test_teams_sdk_only import (
 CONVERSATION = f"{CHANNEL};messageid={ROOT}"
 CARD_ID = "MSG1"
 PRESSER = "aad-presser"
+# How Teams is answered for a press nothing more was said about: a body, since
+# a bare 200 can show the presser an error of the client's own.
+PRESS_TAKEN = {
+    "statusCode": 200,
+    "type": "application/vnd.microsoft.activity.message",
+    "value": "Got it.",
+}
 
 
 def _handled() -> tuple[TeamsAdapter, _Connector, list[InboundInteraction]]:
@@ -131,7 +138,9 @@ async def test_a_press_carries_the_card_and_the_place_and_nothing_else() -> None
 
     await adapter.post_rich(CHANNEL, AGENT, await _card(), ROOT)
 
-    for _title, data in _buttons(_posted(connector)):
+    buttons = _buttons(_posted(connector))
+    assert len(buttons) == 2
+    for _title, data in buttons:
         assert set(data) == {"switchAnswer"}
         assert set(data["switchAnswer"]) == {"token", "position"}
     assert "allow-once" not in str(_buttons(_posted(connector)))
@@ -289,8 +298,9 @@ async def test_the_card_and_the_press_agree_on_the_option() -> None:
     card = await _card()
     reference = await adapter.post_rich(CHANNEL, AGENT, card, ROOT)
 
-    assert await adapter._dispatch_activity(_press(2)) is None
+    assert await adapter._dispatch_activity(_press(2)) == PRESS_TAKEN
 
+    assert len(seen) == 1
     interaction = seen[0]
     assert interaction.value == card.reference.token
     assert interaction.message_ref == reference
@@ -325,12 +335,12 @@ async def test_a_press_is_attributed_to_the_account_that_sent_it() -> None:
     assert seen[0].sender_name == "kim"
 
 
-async def test_a_press_taken_without_a_refusal_shows_the_presser_nothing() -> None:
-    """The card's own redraw is what says an answer was taken. Saying so here
-    would be saying it before the redraw that proves it."""
+async def test_a_press_taken_without_a_refusal_is_answered_that_it_arrived() -> None:
+    """The card's own redraw is what says an answer was taken, so the answer
+    to the press says only that it arrived."""
     adapter, _connector, seen = _handled()
 
-    assert await adapter._dispatch_activity(_press(1)) is None
+    assert await adapter._dispatch_activity(_press(1)) == PRESS_TAKEN
     assert len(seen) == 1
 
 

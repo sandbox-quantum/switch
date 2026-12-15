@@ -1,3 +1,9 @@
+import { useArchiveRoomConfirm } from '@switch-console/chat-ui/components/archive-room-confirm';
+import { LIST_PAGE_WIDTH, ListToolbar } from '@switch-console/chat-ui/components/list-toolbar';
+import { ServerPage, ServerTableEmpty } from '@switch-console/chat-ui/components/server-page';
+import { isConsoleGroupChatSummary } from '@switch-console/chat-ui/model/agent-conversations';
+import { Button } from '@switch-console/chat-ui/primitives/button';
+import { SegmentedControl } from '@switch-console/chat-ui/primitives/segmented-control';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { DoorOpen, Plus } from 'lucide-react';
 import { observer } from 'mobx-react-lite';
@@ -5,24 +11,20 @@ import { useEffect, useState } from 'react';
 import type { GuardResult, ViewDefinition } from '@renderer/app/view-registry';
 import { chatsStore } from '@renderer/features/chats/stores/chats';
 import { refreshSidebarRoomState } from '@renderer/features/sidebar/sidebar-tree-data';
-import { useArchiveRoomConfirm } from '@renderer/features/switch-rooms/archive-room-confirm';
 import { openRoom } from '@renderer/features/switch-rooms/open-room';
 import { roomDetailKey } from '@renderer/features/switch-rooms/room-participants';
 import { workspacesStore } from '@renderer/features/workspaces/workspaces-store';
 import { FilterSelect } from '@renderer/lib/components/filter-select';
-import { LIST_PAGE_WIDTH, ListToolbar } from '@renderer/lib/components/list-toolbar';
 import { failureText } from '@renderer/lib/errors/describe-failure';
 import { toast } from '@renderer/lib/hooks/use-toast';
 import { rpc } from '@renderer/lib/ipc';
 import { useParams } from '@renderer/lib/layout/navigation-provider';
 import { useShowModal } from '@renderer/lib/modal/modal-provider';
-import { Button } from '@renderer/lib/ui/button';
 import { SearchInput } from '@renderer/lib/ui/search-input';
-import { SegmentedControl } from '@renderer/lib/ui/segmented-control';
 import type { RemoteRoomSummary } from '@shared/core/switch-servers/switch-servers';
 import { homeRedirect } from './home-target';
 import { AppMark, RoomCard } from './room-card';
-import { allReadableRooms, isConsoleGroupChatSummary, withConsoleGroupChats } from './room-filters';
+import { allReadableRooms, withConsoleGroupChats } from './room-filters';
 import {
   appOptions,
   filterRoomCards,
@@ -33,11 +35,14 @@ import {
   type RoomsFilter,
   roomCard,
 } from './room-list';
-import { ServerPage, ServerTableEmpty } from './server-page';
 import { ServerSectionTitlebar } from './server-section-titlebar';
 import { switchRoomsStore } from './switch-rooms-store';
 import { switchServersStore } from './switch-servers-store';
-import { useListedRoomsInWorkspace, useReadableRoomsInWorkspace } from './use-listed-rooms';
+import {
+  isYourRoom,
+  useListedRoomsInWorkspace,
+  useReadableRoomsInWorkspace,
+} from './use-listed-rooms';
 
 function useServerId(): string {
   return useParams('serverRooms').params.serverId;
@@ -88,14 +93,18 @@ const ServerRoomsPanel = observer(function ServerRoomsPanel() {
   // On a server Console runs, the sidebar lists every room, so only the
   // server's word says which are yours. Elsewhere what the sidebar lists as
   // yours counts too, for a server that does not say.
-  const listedIds = server?.managed ? undefined : new Set(listed.map((room) => room.id));
+  const listedIds = server?.managed
+    ? undefined
+    : new Set(listed.filter((room) => isYourRoom(room.id)).map((room) => room.id));
 
   // Archived rooms in a messaging app come from the server; archived group
   // chats from the chats list, which follows the active workspace.
   const archivedRoomsQuery = useQuery({
     queryKey: ['archived-rooms', workspaceId],
     queryFn: async () => {
-      const found = await rpc.workspaces.listArchivedRooms({ workspaceId: workspaceId as string });
+      const found = await rpc.workspaces.listArchivedRooms({
+        workspaceId: workspaceId as string,
+      });
       switchRoomsStore.noteRooms(workspaceId as string, found);
       return found.filter((room) => !room.isConsoleChat);
     },
@@ -166,7 +175,9 @@ const ServerRoomsPanel = observer(function ServerRoomsPanel() {
         });
         // The room's page reads its detail from the cache: give it the answer, as its own Archive does.
         queryClient.setQueryData(roomDetailKey(workspaceId, card.id), updated);
-        await queryClient.invalidateQueries({ queryKey: ['archived-rooms', workspaceId] });
+        await queryClient.invalidateQueries({
+          queryKey: ['archived-rooms', workspaceId],
+        });
         await switchRoomsStore.refreshRoomState();
       }
       void refreshSidebarRoomState(true);
@@ -250,7 +261,10 @@ const ServerRoomsPanel = observer(function ServerRoomsPanel() {
                   label="Group"
                   anyLabel="Any group"
                   value={filter.groupId}
-                  options={groups.map((group) => ({ value: group.id, label: group.name }))}
+                  options={groups.map((group) => ({
+                    value: group.id,
+                    label: group.name,
+                  }))}
                   onChange={(groupId) => setFilter({ ...filter, groupId })}
                 />
                 <SegmentedControl
@@ -275,7 +289,12 @@ const ServerRoomsPanel = observer(function ServerRoomsPanel() {
               <p className="py-2 text-sm text-foreground-muted">Loading archived rooms…</p>
             ) : archivedError ? null : (
               <p className="py-2 text-sm text-foreground-muted">
-                {emptyText({ rooms: cards.length, scope, state, query: filter.query })}
+                {emptyText({
+                  rooms: cards.length,
+                  scope,
+                  state,
+                  query: filter.query,
+                })}
               </p>
             )
           ) : (

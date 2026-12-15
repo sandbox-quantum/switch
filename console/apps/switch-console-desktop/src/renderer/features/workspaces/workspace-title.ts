@@ -1,5 +1,6 @@
 import type { SwitchServer } from '@shared/core/switch-servers/switch-servers';
 import type { Workspace } from '@shared/core/workspaces/workspaces';
+import { organizationRowName } from './organization-groups';
 import { workspacesStore } from './workspaces-store';
 
 /** The slug of the workspace every self-hosted Switch server is created with. */
@@ -11,6 +12,10 @@ const BUILT_IN_WORKSPACE_NAME = 'Default';
 /**
  * What a workspace is called where the Console says where you are.
  *
+ * The only workspace the account has in its organization goes by the
+ * organization's name, as the switcher names its row: on Switch Cloud each
+ * organization has one workspace, called "Default", which says nothing.
+ *
  * A self-hosted server comes with one workspace of its own, named "Default".
  * When that is the only workspace the account has on the server, the workspace
  * and the server are the same place to the person, and "Default" names
@@ -18,6 +23,8 @@ const BUILT_IN_WORKSPACE_NAME = 'Default';
  * server it keeps its own name, so it is not mistaken for the whole server.
  */
 export function workspaceDisplayName(workspace: Workspace, server: SwitchServer): string {
+  const organization = organizationRowName(workspace, workspacesStore.onServer(server.id));
+  if (organization !== null) return organization;
   if (workspace.slug !== BUILT_IN_WORKSPACE_SLUG || workspace.name !== BUILT_IN_WORKSPACE_NAME) {
     return workspace.name;
   }

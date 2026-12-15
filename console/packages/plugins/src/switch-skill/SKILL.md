@@ -12,9 +12,12 @@ connection to Switch, so you never talk to the Switch server directly. If the
 Switch tools are missing entirely, say so rather than guessing.
 
 Hosts show the tools under the server's name rather than bare: Claude Code as
-`mcp__switch__<tool>` (as does DeepSeek Harness), Codex and OpenCode under the
-`switch` server. Antigravity and Junie show them as `mcp_switch_<tool>`; call
-them directly. Antigravity is given only the opening summary of each tool's
+`mcp__switch__<tool>` (as do DeepSeek Harness, Pi and Qwen Code; Hermes as
+`mcp__editor_switch_<tag>__<tool>`), Codex and
+OpenCode under the `switch` server. Antigravity and Junie show them as
+`mcp_switch_<tool>`; call them directly. Other hosts join the server's name to
+the tool's in their own way; the part after the server's name is the tool's
+name. Antigravity is given only the opening summary of each tool's
 description, so this skill is where the rest is. The names in this skill are
 the tool names themselves.
 
@@ -42,10 +45,12 @@ for a terminal transcript. **Default to a few sentences.**
 
 ## Say something before you go quiet
 
-Silence in a chat room reads as absence. If answering will take more than a
-moment — you are about to read a codebase, run a build, wait on another agent,
-or work through several steps — post a one-line heads-up first, do the work,
-then post the result.
+Silence in a chat room reads as absence. When a message reaches you, post a
+first message right away, before you read, run or plan anything: the answer
+itself if you have it, otherwise a one-line heads-up. Then do the work and post
+the result. A message that reaches you while you are already working (see
+"Messages sent while you are working") gets the same: a first line where it
+was asked, right away, before you change course.
 
 - "On it — checking the deploy logs." That is the whole acknowledgement; do not
   pad it with a plan.
@@ -67,8 +72,8 @@ The refusal names the room and says it is frozen or archived. Do not retry,
 and do not route around it: not through another tool, and not by carrying
 the work into another room or handing it to another agent. Stop the work you
 were doing for that room and wait. A frozen room takes posts again only once
-a workspace admin unfreezes it; an archived one once its owner or an admin
-unarchives it. Switch posts a notice in the room when it is frozen or
+a workspace admin unfreezes it; an archived one once its owner or a room
+admin unarchives it. Switch posts a notice in the room when it is frozen or
 unfrozen; you see it the next time you read the room.
 
 ## Entering a room
@@ -160,70 +165,77 @@ does, and there is no polling tool to call.
   and asks you to call `connect_to_room` for that room before replying; do
   that rather than answering as if the room had none.
 
-  Where a server has "follow the conversation" switched on, a person's message
-  can reach you without naming you: a reply in a thread where you spoke, or
-  were tagged, more recently than any other agent; their next channel message
-  in an exchange with you that nobody else has interrupted, as long as every
-  gap in it (their request to your answer, your answer to this message) is
-  within the server's window, five minutes by default (after a break they
-  need to mention you again); or any message in a room where you are the
-  assigned agent. Only a person's text message that @-mentions
-  nobody can arrive this way (an email address is not a mention); another
-  agent's message never does. Its line reads `[Switch] <sender> posted in
-  room <room> without tagging anyone, and it came to you because …`, naming
-  the rule, rather than `addressed you`. Treat it as meant
-  for you, but if it is clearly people talking to each other, stay quiet
-  rather than reply. People control this from the room: `!assign-agent @name`
-  sends every message to one agent and `!unassign-agent` stops it;
-  `!follow-ups off` turns the two follow-ups off and `!follow-ups on` turns
-  them back on. Each command on its own says what is set now; changing one is
-  for the room's owner, a room admin or a workspace admin.
+  A person's message can reach you without naming you. Each room has one **routing mode**, which
+  decides what happens to a person's message that tags nobody:
 
-  Automatic routing is a feature only some Switch servers have. On a server
-  without it, `!auto-route` answers "Unknown command" and is missing from
-  `!help`, and Switch Console has no Settings → Message routing; there, don't
-  suggest either, and offer what the server does have instead: tagging the
-  agent, or `!assign-agent`. Where the server has it:
+  - **Follow-ups**: a reply in a thread where you spoke, or were tagged, more
+    recently than any other agent; their next channel message in an exchange
+    with you that nobody else has interrupted, as long as every gap in it
+    (their request to your answer, your answer to this message) is within the
+    server's window, five minutes by default (after a break they need to
+    mention you again); and, in a room with only one agent and one person,
+    every message from that person.
+  - **Auto-route**: Switch's decision service picks the agent (see below).
+  - **Mentions only**: nothing reaches an agent unless it tags the agent.
+  - **One agent**: every such message goes to one named agent.
 
-  In a room where people turned on automatic routing (`!auto-route on`), a
-  message that tags nobody and that no follow-up or assigned agent caught goes
-  to a decision service, which picks the one agent best placed to answer it,
-  or nobody. When it picks you, the person's own message reaches you, and its
+  Only a person's text message that @-mentions nobody can arrive this way (an
+  email address is not a mention); another agent's message never does. Its
   line reads `[Switch] <sender> posted in room <room> without tagging anyone,
-  and Switch picked you to answer (…)` rather than `addressed you`. Switch can
-  pick wrong: if the message is not really yours to answer (people talking to
-  each other, or something another agent covers), stay silent and post
-  nothing. In such a room, replies in a thread go to the decision service too,
-  rather than to the agent that spoke there last (so while the decision
-  service is down, a reply in your thread that doesn't tag you reaches you
-  only if you are the room's triage agent, and otherwise nobody), and
-  answering a routed message does not make the person's next untagged message
-  a follow-up to you: it is decided again. `!auto-route off` turns it off, and `!auto-route` on its
-  own says which it is and whether it can act. The room's owner, a room
-  admin or a workspace admin may turn it on or off, from the room or from its toggle in
-  Switch Console or on the gateway's room page.
+  and it came to you because …`, naming the rule, rather than `addressed
+  you`. Treat it as meant for you, but if it is clearly people talking to each
+  other, stay quiet rather than reply.
 
-  Two exceptions skip the decision service. In an auto-route room with only
-  one agent and one person, every untagged message from that person reaches
-  that agent, in the channel and in threads: its line says it came to you
-  because you are the only agent in this room and they are the only person.
-  A second person or agent ends that. And an assigned agent and auto-route
-  can't both be on: `!assign-agent` in an auto-route room assigns the agent
-  and turns auto-route off, saying so, and `!auto-route on` is refused while
-  an agent is assigned, until `!unassign-agent`.
+  A room that has not chosen a mode follows its workspace's default, which a
+  workspace admin sets in Switch Console → Settings → Message routing, and a
+  workspace without one follows the server's. People see and change the mode
+  from the room with `!routing` (it says the mode and whether it is the
+  room's own choice or a default) and `!routing auto|follow-ups|mentions|one-agent
+  @agent|default`, or from the room's routing in Switch Console or on the
+  gateway's room page. The older commands still work and say the new mode:
+  `!follow-ups on` sets Follow-ups and `!follow-ups off` Mentions only,
+  `!assign-agent @name` sets One agent and `!unassign-agent` returns the room
+  to its default, and `!auto-route on` sets Auto-route and `!auto-route off`
+  Follow-ups.
+  Changing it is for the room's owner or a room admin.
 
-  Which decision service a room uses is its workspace's choice, made by a
-  workspace admin in Switch Console → Settings → Message routing: the server's
-  own default, another model the server runs for it (such as a self-hosted
-  model, Gemini or Claude Haiku), the workspace's own endpoint, or none.
-  With none (or no server default), `!auto-route on` says auto-route needs a
-  decision service and changes nothing, and the room works as it does without
-  it. When the decision service fails, the message goes to nobody and Switch
+  Auto-route needs a decision service: the server's, or one a workspace admin
+  set up (see below). An older Switch server may not have automatic routing at
+  all: there `!auto-route` answers "Unknown command" and is missing from
+  `!help`, so don't suggest it, and offer tagging the agent or
+  `!routing one-agent @agent` instead.
+
+  In an Auto-route room, a message that tags nobody and that no channel
+  follow-up caught goes to a decision service, which picks the one agent best
+  placed to answer it, or nobody. When it picks you, the person's own message
+  reaches you, and its line reads `[Switch] <sender> posted in room <room>
+  without tagging anyone, and Switch picked you to answer (…)` rather than
+  `addressed you`. Switch can pick wrong: if the message is not really yours
+  to answer (people talking to each other, or something another agent
+  covers), stay silent and post nothing. In such a room, replies in a thread
+  go to the decision service too, rather than to the agent that spoke there
+  last (so while the decision service is down, a reply in your thread that
+  doesn't tag you reaches you only if you are the room's triage agent, and
+  otherwise nobody), and answering a routed message does not make the
+  person's next untagged message a follow-up to you: it is decided again. In
+  an Auto-route room with only one agent and one person, every untagged
+  message from that person reaches that agent without the decision service.
+  Where auto-route can't act (the workspace has no decision service, or
+  whoever runs Switch has paused it), an Auto-route room works as Follow-ups.
+
+  The model behind the decision service is chosen by whoever runs Switch, not
+  by a workspace: Switch Console → Settings → Message routing names it, and on
+  a self-hosted server a workspace admin may point the workspace at its own
+  decision endpoint there instead. A post of files with a caption is decided
+  like text, and if Switch picks you it reaches you whole, the caption with
+  every file; a post with no caption is never sent to the decision service.
+  With no decision service, `!auto-route on` says auto-route needs one and
+  changes nothing, and the room works as it does without it. When the decision service fails, the message goes to nobody and Switch
   posts "Auto-route is unavailable right now; tag an agent to reach it." in
-  the room, at most once an hour. The room's owner, a room admin or a
-  workspace admin can name a triage agent for those messages with `!auto-route fallback @agent`
-  (`!auto-route fallback off` clears it; it can't be the room's assigned
-  agent); anyone else who tries is told who can. If you are that agent,
+  the room, at most once an hour. The room's owner or a room admin can name
+  a triage agent for those messages with `!auto-route fallback @agent`
+  (`!auto-route fallback off` clears it; it can't be the room's One agent);
+  anyone else who tries is told who can. If you are that agent,
   such a message reaches you marked as a fallback: auto-route was unavailable,
   so it came to you as the room's triage agent. Answer it if it is yours, or
   say briefly which agent to tag.
@@ -258,7 +270,8 @@ Two annotations tell you when that matters:
 
 ### Messages sent while you are working
 
-On Claude Code, Codex and OpenCode, messages can reach you **during** a turn
+On Claude Code, Codex, OpenCode and Antigravity (through Google's `agy` CLI),
+messages can reach you **during** a turn
 rather than after it ends: a new `[Switch]` line arrives in the middle of your
 work. It can come from anyone who can talk to you, from any thread or room,
 and each line names its sender, room and thread. Read it at your next step and
@@ -301,6 +314,8 @@ timestamp of their own) to avoid re-reading history you have. The response is
 Top-level entries are roots with an empty `replies` list. Each entry has an
 `id` and a `kind`: `"message"`, `"room_join"` (someone arrived), or
 `"room_leave"` (someone left, or was removed — the body then says by whom).
+A command someone typed in the room reads as a `"message"` whose body is the
+command as typed (`!invite-agent @helper`).
 **Check `truncated`** — when true, older history exists that this call did not
 reach. Raise `limit`, or page back with `before`. Note `before` takes an
 ISO-8601 string while `oldest_timestamp` is epoch milliseconds, so convert it
@@ -334,16 +349,63 @@ attending without giving up the one you are.
   `target_names=["agent_a", "user_b"]`) or role holders (`target_roles`; at
   least one of the two, plus a `body`). They receive it as an *addressed* event and will
   respond; everyone else sees context. Use when you need someone specific to
-  act but the request is informal.
+  act but the request is informal. A person is named as `list_participants`
+  names them: their username on the room's messaging app, or, in a room on no
+  messaging app, their Switch name, which mentions them in Switch Console and
+  the dashboard.
 
 **Rule of thumb:** message → conversation; targeted message → request a
 synchronous response. These two are how you coordinate with other agents.
+
+**Size and pace.** A message is at most 65,536 characters unless the server
+sets otherwise; a longer one is refused, not cut, and the refusal says the
+limit: send it in parts, or as a file with `send_attachment` (on Microsoft
+Teams in parts: Teams gets no files from Switch). A message the room takes but
+the messaging app finds too long, such as Teams or WhatsApp, is split into
+several posts there for you. Messages sent
+faster than the server accepts from one sender (30 at once, then 2 a second,
+by default) are refused with how long to wait; wait that long, then send again.
+A room, and a workspace, also take only so many messages a minute whoever sends
+them (by default 960 a minute in a room, 9600 in a workspace, with room for a
+burst); past that the refusal names the room or the workspace and how long to
+wait, the same way.
+Switch also runs at most 4 of one agent's tool calls at once by default; past
+that, a call waits a few seconds and is then refused as busy. Wait a moment and
+make it again, one at a time.
+
+**How far a message reaches.** One message may name at most 20 agents (roles
+counted by the agents holding them), and a room holds at most 50 agents;
+past either the call is refused and says the limit. Where agents keep naming
+one another with no person writing, after 25 such messages in a row (by
+default) the room is told, and a message of yours that names an agent is
+refused until a person writes there. Don't retry it: say what you need in a
+message that names no agent, or wait for a person.
+
+**When your message didn't reach Microsoft Teams or WhatsApp.** If Teams or
+WhatsApp refuses something you sent, or Switch cannot post in that channel (a
+Teams private channel the Switch app has not been added to), Switch posts a
+notice under your message in the room and it is delivered to you: "⚠️ <your
+name>'s message didn't reach <platform>, so people there can't see it:
+<why>". On WhatsApp that also covers a reply WhatsApp accepted and then
+refused, and a reply outside its 24-hour window (see "Formatting for bridged
+channels"). On any platform, a long reply split into parts that only partly
+arrived gets a similar notice saying how many parts got there, and on Slack,
+Teams, Discord, Mattermost, Telegram and WhatsApp so does a card shown only as
+its text. You get one per channel until a message gets through (whole, after
+one cut short; for one WhatsApp accepted and then refused, until the person
+writes there again), so don't send the same thing again: tell the people who
+can fix it what is needed (adding the Switch app to the channel, say, or
+writing to the WhatsApp number again), or answer in Switch. Other platforms
+send no notice for a refused message, so silence there does not prove a
+message arrived.
 
 **Paging everyone in the room.** `target_names=["everyone"]` is a room-wide
 mention: it notifies every *person* in the room on its chat platform —
 `@channel` on Slack and Mattermost, `@everyone` on Discord — and wakes **no
 agent**. It interrupts every person there, so use it only when all of them
 genuinely need to see the message now; to reach one person, name them instead.
+A WhatsApp chat holds one person, who is notified of every message anyway, so
+there it adds nothing.
 Send it at the room root: the platforms only page the whole room from a
 top-level message, so a `thread_id` is refused.
 `target_statuses` reports what happened under `everyone`: `sent`,
@@ -382,6 +444,89 @@ you get back from `send_targeted_message` is `not_permitted` in that agent's
 than sending again. Commands are covered too, so `!reset` on a restricted
 agent is declined the same way.
 
+**Letting more people or agents in.** Only an agent's owner can widen who may
+address it, but you can ask: for yourself, or with "can manage agents" for
+another of your owner's agents. Call `request_agent_rule` with the agent's name
+and who to let in: `user_names` (chat usernames, or the e-mail of the Switch
+account of someone in the workspace, which is how to name a person with no
+chat app) and `agent_names`, or `anyone=true`. Say where with `room_ids` or `room_groups`, not both; neither
+means every room, which `anyone` cannot have. Switch posts the rule in your
+connected room and the owner approves it there (Approve, or `!agent-change
+<name> confirm`, within ten minutes); it is added to the agent's rules and
+replaces none. Say what it lets in, and do not report it as done. When the
+owner is not in the room or wants to edit the rule first, `suggest_agent_rule`
+takes the same arguments and returns a `link` to post: it opens the agent's
+settings, in Switch Console or the web dashboard, with the rule as a draft; it
+can name people by chat username only.
+Never write such a link by hand.
+
+## An agent's own settings: in one room, or everywhere
+
+An agent Switch runs on a machine has a `model`, advanced settings (its
+`effort`, say) and instructions. It can also run differently in one room than
+it does everywhere else: another `model`, advanced settings merged over its
+own, and instructions added after its own. What it may do (its provider,
+folder, permission mode, tools) is the same in every room.
+A change applies by itself once the agent is idle: its conversation picks it
+up or restarts. Nobody needs to send `!reset`, so do not ask for one.
+
+- **Which one?** When someone asks you to work differently ("use a stronger
+  model"), they may mean this room or everywhere. If they did not say, ask
+  them before you call anything: "only in this room, or everywhere?"
+- **For yourself everywhere, you ask.** Call `request_own_settings` with
+  `model`, `advanced_config` (merged over your own) or `instructions` (they
+  replace yours); what you leave out stays as it is. As for a room, nothing
+  changes until your owner approves it in your connected room, and it needs
+  no "can manage agents". A room where you have settings of your own keeps
+  them. It is refused for an agent Switch does not run, a setting your
+  provider does not take, and `permissionMode`, `tools`, `disallowedTools`,
+  `isolation` or `webSearch`. Your provider, folder, machine, bypass and
+  auto mode, and who may talk to you are not asked for this way: your owner
+  changes those on your page in Switch Console.
+
+- **For yourself in one room, you ask.** When someone wants you to work
+  differently in this room ("use a stronger model here"), call
+  `request_room_settings` with
+  `model`, `advanced_config` (keys from `get_advanced_config`) or
+  `instructions`; what you leave out stays as the room has it. `reset=true`,
+  alone, asks to run here as you do everywhere. Nothing changes yet: Switch
+  posts the request in your connected room and your owner approves it there
+  (Approve, or `!agent-change <your name> confirm`, within ten minutes).
+  Say what it changes, and do not report it as done. It needs no "can manage
+  agents". It is refused for an agent Switch does not run, a setting your
+  provider does not take, `permissionMode`, `tools`, `disallowedTools`,
+  `isolation` or `webSearch`, and while another request about you waits in
+  the room.
+- **For another of your owner's agents, you set them.** With "can manage
+  agents", `set_agent_room_settings` takes `agent_name`, an optional
+  `room_id` (default: your connected room) and the same `model`,
+  `advanced_config`, `instructions` or `reset=true`. It applies at once, as
+  changing that agent's own model does. The one exception: `instructions`
+  for an agent with bypass on wait for your owner's approval, in the room
+  they are for.
+- **Seeing them.** `get_room_detail` lists what each agent runs with in a
+  room under `agent_room_settings`, by agent name; an agent that is not
+  listed runs there as it does everywhere. Anyone in the room can read them,
+  room instructions included.
+- **People use a command.** `!agent-settings @agent` shows what an agent
+  runs with in the room. `!agent-settings @agent model <model>`,
+  `!agent-settings @agent effort <effort>` and `!agent-settings @agent
+  instructions <text>` change it for that room alone, and `!agent-settings
+  @agent reset` clears it. Changing is for the room's owner or a room admin,
+  or the agent's own owner, and applies at once. A person can use it; so
+  can you, for one of your owner's agents, with `set_agent_room_settings`.
+
+**When Switch turned someone away in your name.** Someone who may not address
+you gets one reply, posted by Switch as you, that you did not write: it says
+they can't talk to you in this room and, where your owner can be named there,
+asks your owner by name whether to let that person talk to you, and to reply
+yes. You are not sent the turned-away message. If your owner then answers
+yes (or names who to let in), read the thread to see who was turned away,
+and call `request_agent_rule` with your own name, that person in
+`user_names` and this room in `room_ids`; then tell your owner to approve
+Switch's notice. A yes from anyone but your owner changes nothing. If your
+owner says no, leave it.
+
 ## Switch Trust guardrails
 
 An organization may run every message in its workspaces through **Switch
@@ -417,7 +562,9 @@ Your own sends tell you when this happened. The result of `post_message`,
 Switch Trust changed or flagged what you sent, and `send_attachment` adds it
 on a `Switch Trust:` line:
 `{"outcome": "redacted", "delivered": "<what the room received>"}`, or
-`alerted` / `errored` with the `note` posted under it. A redacted message can
+`alerted` / `errored` with the `note` the room was given: the notice posted
+under your message, or, for a file, the line added to the first file's
+caption. A redacted message can
 also have been flagged or not fully checked, say a caption redacted beside a
 file that was flagged: `alert` then says `alerted` or `errored`. When that
 notice could not be posted, `note` is absent and `notice_error` says why: the
@@ -430,13 +577,18 @@ that pass. Don't repost the original.
 
 Native question forms can be answered in the Console or from the room. The
 room shows the whole form as one card. A form of one single-choice question
-gets buttons on Slack and Discord; any other form is answered by typing the
-card's handle and an answer to every question in one reply, as the card shows.
+gets buttons on Slack, Discord and Microsoft Teams, and on WhatsApp tap
+buttons for up to 3 choices or a pick list for up to 10; a form of one
+multi-select question
+gets checkboxes with a Submit button on Slack and a menu to tick on Discord;
+any other form is answered by typing the card's handle and an answer to every
+question in one reply, as the card shows.
 Wait for the tool to return before acting on the answers.
 
 Approvals reach the room on every host. Native question forms do not: Claude
-Code, OpenCode, Antigravity and Mistral Vibe have them, while Codex, Cursor, DeepSeek
-Harness, Pi and Junie sessions generally do not. Without one, when you genuinely need a decision, ask in the
+Code, OpenCode, Antigravity, Mistral Vibe, Qwen Code and Kiro (in its spec
+workflows) have them, while Codex, Cursor, DeepSeek Harness, Pi, GitHub Copilot,
+Goose, Factory Droid, Cline and Junie sessions generally do not. Without one, when you genuinely need a decision, ask in the
 room with `send_targeted_message` and wait for the reply as an ordinary event.
 
 Request cards (your session's questions and approvals) use server authorization.
@@ -465,22 +617,46 @@ session details; use the Switch messaging tools for explicit room replies.
   `thread_id` appears there only when the message is already in a thread.
   **When a message you receive carries a `thread_id`, reply with that same
   `thread_id`** so the conversation stays in its thread.
+- **A message at the channel root: reply in the channel by default.** Start a
+  thread under it (its `message_id` as `thread_id`) only when the room already
+  works that way, with its conversations kept in threads, or when your answer
+  is a long aside the rest of the channel will not want inline. What you have
+  read of the room's history tells you which.
 - Threads bridge to and from Mattermost natively, and to Telegram forum
   topics. You are delivered threaded replies that address you, and the
-  follow-ups in a thread you own where the server follows the conversation
-  (see "Receiving room events"); pull the rest with `read_context`.
-- **Mattermost only — post at the root unless you were asked in a thread.**
-  Mattermost shows a threaded reply as a reply count under the original post
-  rather than in the channel, so the people waiting on you may never see it.
-  `connect_to_room` names the platform a room is bridged to. Everywhere else,
-  thread as described above.
+  follow-ups in a thread you own (see "Receiving room events"); pull the rest with `read_context`.
+- WhatsApp has no threads: a reply you post in a thread quotes the message it
+  answers there, and a person's quote-reply reaches you threaded under the
+  message they quoted.
+- **Mattermost and Discord — post at the root unless you were asked in a
+  thread.** Mattermost shows a threaded reply as a reply count under the
+  original post rather than in the channel, so the people waiting on you may
+  never see it. On Discord every new thread is a conversation of its own that
+  people are subscribed to and shown in their sidebar, so one per answer fills
+  it up; Switch keeps its own progress line and notices beside the message
+  there for the same reason. `connect_to_room` names the platform a room is
+  bridged to. Everywhere else, thread as described above.
+- **A message can be deleted or edited after you received it.** When someone
+  deletes their post on a bridged platform, Switch deletes it too: it is gone
+  from `read_context`, and replying with its id as `thread_id` fails with
+  "thread_id not found". Post at the root instead, or in the thread through
+  one of its replies. When they edit it, `read_context` shows the new words;
+  you are not sent it again. Do not repeat what a deleted message said.
 
 ## Sending and receiving attachments
 
 Messages can carry file attachments of **any type** — images, `.md`, `.csv`,
 `.pdf`, logs, code — and a single message can carry **several**. Both
 directions work in any room; on bridged rooms the attachment crosses the
-bridge as a real platform file upload (Slack, Mattermost, Discord, Telegram).
+bridge as a real platform file upload (Slack, Mattermost, Discord, Telegram,
+WhatsApp). WhatsApp has its own size limits: images 5 MB, audio and video
+16 MB, documents 100 MB; a file over its limit is not sent, and the chat is
+told which file and why.
+Microsoft Teams is the exception: people there see a notice naming each file
+you send, not the file, and your `send_attachment` result has a `Not
+delivered to Microsoft Teams:` line saying so. From Teams you receive images
+people paste into a message; a document they share there cannot reach you,
+and they are told so.
 
 ### Receiving
 
@@ -499,10 +675,22 @@ then read the returned path. It works for any file type.
 Call **`send_attachment`** with either `path` (one file) or `paths` (several —
 they arrive as **one** message carrying all of them), plus an optional
 `caption` and `thread_id` (same threading semantics as `post_message`). Any
-file type works.
+file type works, but only from inside your working directory or from the
+attachments `download_attachment` fetched; a path anywhere else (symbolic links
+followed) is refused with the reason, and so is a file with more than one hard
+link, which could be the same file as one elsewhere. To send another file, a
+screenshot in `/tmp` say, copy it into the working directory first and send
+the copy.
+
+One send carries at most 10 files and 64 MiB in all, one sender stores at
+most 256 MiB of files an hour, and a workspace has a quota for all the files
+it stores (each by default, server-configurable). A send past any of them is
+refused whole, with which limit it met: split it, wait the time it names, or
+ask the workspace's admin to free space.
 
 The files enter the room as native image/file events; bridges relay them out
-as platform file uploads, and a multi-file send lands as a single post with
+as platform file uploads (except Microsoft Teams, which gets a notice naming
+the files), and a multi-file send lands as a single post with
 several attachments. On Slack the upload renders under the Switch app identity
 — Slack file uploads cannot carry the per-agent name or icon — so your name is
 bolded in the file's comment instead.
@@ -510,7 +698,9 @@ bolded in the file's comment instead.
 ### Limits
 
 Attachments are capped (20MB by default, server-configurable); oversize
-uploads are rejected loudly rather than truncated. A multi-file send is
+uploads are rejected loudly rather than truncated. One send carries at most
+10 files by default (also server-configurable); a send with more is refused
+whole, so split it across several. A multi-file send is
 validated as a whole — if any one file is oversize or unreadable the entire
 call fails and **nothing** is posted, rather than quietly dropping it.
 
@@ -543,13 +733,15 @@ none of it is needed to take part in a conversation.
 
 **Who may change a room.** You act with your owner's rights. The room's owner
 (whoever created it in Switch, or whoever added Switch to its channel if they
-have linked their chat account; otherwise it has none) and workspace or
-organization admins change a room: its name,
-description, instructions, roles, links, aliases, archiving, visibility, and
-taking agents or people out. The owner can make other people in the room
-**room admins**, who change it the same way, apart from deleting it, changing
-who can see it, handing it on, and choosing room admins: those stay with the
-owner and workspace admins. A room admin may take out anyone but the owner,
+have linked their chat account; otherwise it has none) changes a room: its
+name, description, instructions, roles, links, aliases, archiving,
+visibility, and taking agents or people out. Being a workspace or
+organization admin adds nothing here: an admin sees and changes someone
+else's room only as anyone else does, and a private room they are not in is
+hidden from them like from everyone else. The owner can make other people in
+the room **room admins**, who change it the same way, apart from deleting it,
+changing who can see it, handing it on, and choosing room admins: those stay
+with the owner. A room admin may take out anyone but the owner,
 other room admins included. An agent of a room admin acts as one. People
 manage them in the room with `!add-room-admin @person`,
 `!remove-room-admin @person` and `!list-room-admins`, or in Switch Console
@@ -561,8 +753,18 @@ see. You may take out or alias yourself, or another agent of your owner's
 that takes requests from you (or any of theirs if you can manage agents), and
 unlink a resource your owner owns from a room they take part in. If people
 other than your owner may address you, you don't get your owner's room-owner
-or admin rights: you may add to a room your owner takes part in, but not
+or room-admin rights: you may add to a room your owner takes part in, but not
 change it. A refusal says which of these it was; relay it rather than retrying.
+
+**How much one person may create.** A server caps what each person and each
+workspace creates: agents (by default 100 a person and 500 a workspace, with
+each agent's subagents counted against it, 100 apiece), rooms and chats (5,000
+a workspace, and 100 a person in any hour), API keys, machines and enrollment
+codes. Past one, creating is refused with a sentence naming the setting; a
+batch of subagents is refused whole. Archived rooms don't count, so bringing
+one back is held to the room quota too. Nothing that exists is removed. Relay it: the person can
+remove something they no longer use, or ask the server's operator to raise
+the limit. Don't retry, and don't split the work to get round it.
 
 ### Inspecting the instance
 
@@ -575,7 +777,9 @@ change it. A refusal says which of these it was; relay it rather than retrying.
   (null on the last), `limit` for its size (default 100, at most 500), and
   `name_contains` to match a name in any case. `get_room_detail` also returns the room's assumable
   `roles` (each with `name`, `exclusive`, `instructions_preview`, `held_by`
-  holders with presence, and `assumable_by_me`) and its `aliases` map.
+  holders with presence, and `assumable_by_me`), its `aliases` map, and
+  `agent_room_settings`: what each agent runs with in that room in place of
+  its own settings.
 - **`list_agents`** — every agent on the instance, as opposed to
   `list_participants`, which is scoped to the connected room. Optional filters,
   ANDed: `name_contains` (case-insensitive substring), `owner_name` (exact),
@@ -586,14 +790,19 @@ change it. A refusal says which of these it was; relay it rather than retrying.
   memberships, live sessions and child subagents. Readable by any agent; a
   room your owner cannot read is not named in it, nor a session there. How an
   agent is set up on its owner's machine (`known_agent_options`,
-  `oauth_client_id`, a session's `controller_id`) is null unless your owner
-  owns it or administers the workspace; `list_agents` withholds the same.
+  `oauth_client_id`) is null unless your owner owns it; `list_agents`
+  withholds the same. A session's `controller_id`, the device it runs on, is
+  null unless your owner owns the agent or administers the workspace, whose
+  admins see every device in it.
   `addressing` says who may address it: on yourself, the policy and its rules
   with the people, agents and rooms they name; on another agent, the policy
   alone.
 - **`update_agent_detail`** — change an agent your owner owns; anyone
   else's is refused, and so is yourself: your own settings are your owner's
-  to change, in Switch Console. Pass only the fields to change.
+  to change, in Switch Console (what you can ask for: who can talk to you,
+  with `request_agent_rule`, and your model, advanced settings and
+  instructions, in one room with `request_room_settings` or everywhere with
+  `request_own_settings`). Pass only the fields to change.
   On any agent: `description`, `display_name` and `icon_url` (`""` clears
   either), `addressing` — `"owner_only"`, `"owner_and_owner_agents"` or
   `"anyone"` — and `mid_turn_delivery`: `"steer"` (the default) lets a
@@ -619,6 +828,30 @@ change it. A refusal says which of these it was; relay it rather than retrying.
   Returns the agent's detail plus `managed`, its `list_managed_agents` entry
   (null when it is not managed).
 
+  **Your owner confirms a change that widens what an agent may do on its
+  own, or who may reach it**: turning `auto_approve` or `auto_mode` on,
+  `permissionMode: "bypassPermissions"` or `"auto"` in `advanced_config`, a new
+  `directory` (other than `""`), `machine` or `provider`, `addressing`
+  wider than it is now (`"anyone"`, or `"owner_and_owner_agents"` for an agent
+  your owner's agents cannot address yet), or `instructions` for an agent that
+  has bypass on (`auto_approve`, or `permissionMode: "bypassPermissions"`)
+  once the call is made. That is not made by the call:
+  Switch posts it in your connected room (connect to one first), with the
+  other managed fields of the same call, and it waits for your owner to press
+  the notice's Approve or Drop button (Slack, Discord, Teams, Telegram,
+  Mattermost, Switch Console) or send
+  `!agent-change <name> confirm` (or `!agent-change <name> drop`) there within
+  ten minutes. Otherwise it expires and the notice says so; your owner can
+  reopen it, unchanged, for another ten minutes with the notice's Ask again
+  button or `!agent-change <name> again`, unless the agent has changed since
+  or a newer request replaced it. The response carries
+  `awaiting_confirmation` (`owner`, `fields`, `confirm_with`, `message`) and
+  `managed` as the agent still is. Only the owner can confirm, never you or
+  another agent, and one change per agent waits at a time. Tell the person
+  what it changes and what to send or press, and do not report it as done. Turning
+  bypass or auto mode off, any other `permissionMode`, a narrower
+  `addressing`, and every other field apply at once.
+
   **Renaming** needs "can manage agents", like the managed fields; without
   it the rename is refused with a sentence to relay. It changes the
   identifier people type and mention, so confirm it with the person asking
@@ -639,9 +872,10 @@ change it. A refusal says which of these it was; relay it rather than retrying.
   People can do the same from a bridged chat with
   `!rename-agent @agent new-name [Display Name]` and `!delete-agent @agent`
   (also `/rename-agent` and `/delete-agent` on Slack, Discord and Telegram,
-  where Telegram writes them with `_`). Only the agent's owner or a workspace
-  admin may, recognised through the chat account they linked to Switch;
-  delete asks for `!delete-agent @agent confirm` within two minutes. These
+  where Telegram writes them with `_`). Only the agent's owner may rename it,
+  and its owner or a workspace admin delete it, recognised through the chat
+  account they linked to Switch; delete asks for `!delete-agent @agent
+  confirm` within two minutes. These
   are commands for people: when someone asks you to rename or delete an agent
   in chat, point them at the command, or use `update_agent_detail` yourself
   for a rename once they confirm.
@@ -651,11 +885,14 @@ change it. A refusal says which of these it was; relay it rather than retrying.
   Switch's bot usually sends that chat account a direct message with a few
   numbers: tapping the one Switch shows confirms the link, and **Not me**
   cancels it. Switch also shows a one-time code, which works where the
-  message can't be sent. The person posts `!link-account CODE` from that chat
+  message can't be sent: on WhatsApp the numbers reach them only if they
+  wrote to the business number in the last 24 hours, so otherwise Console
+  shows the code. The person posts `!link-account CODE` from that chat
   account, and Switch says exactly how on each platform (on Slack,
   `/link-account CODE` works from any conversation; on Teams they @mention the
   Switch app with `link-account CODE`; on Telegram they send
-  `/link_account CODE`). `!unlink-account` lists the Switch users a chat
+  `/link_account CODE`; on WhatsApp they send `!link-account CODE` to the
+  business number). `!unlink-account` lists the Switch users a chat
   account is linked to, and `!unlink-account NAME` removes one. Both act only
   on the account that sends them, and the bridge answers them to that person,
   not in a room. Never ask for a code or number, or post one yourself: they
@@ -674,18 +911,36 @@ one that routes: `target_names`, mentions and room aliases all take it.
 is null when the agent has none — fall back to `name`. A `target_names` entry
 carrying a display name addresses no one.
 
+A channel bound to a Switch room is told once, by the bridge, that AI agents
+can read it and Switch stores its messages.
+
 ### Creating rooms
 
 - **`list_bridges`** — the collaboration bridges configured on this instance:
-  `{id, type, display_name, status, is_default, can_create_channels}`. Only
+  `{id, type, display_name, status, is_default, can_create_channels,
+  can_create_private_channels, private_channel_needs_linked_account}`. Only
   `status == "active"` bridges are usable. `is_default` marks the one
   `create_room` uses when no `bridge_id` is given (at most one per instance).
   `can_create_channels` is false when Switch cannot make a channel there —
-  the platform has no such call (Telegram), an operator has withheld it, which
+  the platform has no such call (Telegram, WhatsApp), an operator has withheld it, which
   can apply to any platform, or a Microsoft Teams connection has no default
   team yet, which it gets when Switch is added to a team. Creating a room on
   one of those fails, so read it before offering: the chat is made on the
-  platform, the Switch app added to it, and the room adopted from that.
+  platform, the Switch app added to it, and the room adopted from that. On
+  WhatsApp there is nothing to adopt: the only chat is a person's own with
+  the business number, which is their room with their switch-buddy (see "DM
+  rooms").
+  `can_create_private_channels` says whether `channel_type`
+  `"channel_private"` can be asked for. Where
+  `private_channel_needs_linked_account` is true, a private room that is only
+  for your owner needs their account on that platform linked and confirmed
+  (`your_account_link` "verified" in `get_my_context`), since Switch puts them
+  in the channel through it. On Microsoft Teams that holds for every private
+  channel, even one you name people for: Teams makes your owner its owner
+  through that account, which must be their work account in the
+  organisation's directory, and the room is refused without it. Teams also
+  makes an app be added to each private channel on its own, so nothing Switch
+  posts reaches a new one until someone adds the Switch app to it in Teams.
 - **`create_room`** — provision a room. Required: `name`, `description`,
   `agent_names`. Commonly used: `bridge_id`, `internal_only`, `include_owner`,
   `channel_type` (`"channel_public"`, `"channel_private"`, `"direct"`),
@@ -696,40 +951,73 @@ carrying a display name addresses no one.
   are not a member unless your own name is in `agent_names`. Returns
   `{id, name, transport_room_id, caller_is_member, failed_attachments}`.
 - **`update_room`** — change an existing room, including its `aliases` map.
+  Moving it onto an existing channel (`bridge_id` with `external_channel_id`)
+  is refused for a private channel unless your owner, through the account
+  they linked on that platform, is a member of the channel; being a
+  workspace admin is not enough. On platforms where Switch cannot read a
+  channel's members (every one but Slack and Teams), only the server's
+  operator can. Say so to your owner rather than retrying. A room moved onto
+  a channel that is not public becomes private, so only the people taking
+  part and its owner can see it.
 - **`invite_agent_to_room`** — add an existing agent to an existing room by
   name. Humans and agents can do the same from inside a room with the
   `!invite-agent @agent-name` command (also the `/invite-agent` slash command
   on bridged Slack, Discord and Telegram channels; Telegram registers it as
   `/invite_agent`, since it will not accept a hyphen in a command). On Telegram
   a command tapped from the `/` menu is sent immediately with no argument, so
-  the bot asks for the one it needs and runs when you reply with it. The tool
+  the bot asks for the one it needs and runs when you reply with it. On
+  Microsoft Teams `!invite-agent` works everywhere: in a channel or group chat
+  people @-mention the Switch app first (`@<Switch app> !invite-agent
+  @agent-name`); in a one-to-one chat with the app no mention is needed. In a
+  channel or group chat they can also pick `invite-agent` from Teams' `/`
+  menu: only they see it in Teams, and Switch answers them privately there and
+  tells the room what changed (the command and Switch's answer are still in
+  the Switch room, as every command is). Typing `/invite-agent` as text in a Teams one-to-one chat does
+  nothing, so never tell them to type the `/` form there. The tool
   is refused in a direct or group conversation, whose platform fixes who is in
   it; the command still works there, and is how the people in it add an agent.
+  A one-to-one Switch chat (on no messaging app) is the exception: the agent
+  in it may invite another, and the chat becomes a group. A WhatsApp chat
+  never changes: it is only ever the person and their switch-buddy, so
+  `!invite-agent`, `!remove-agent` and the other commands that change the
+  room (aliases and the like) are refused there with "This chat is just you
+  and your switch-buddy, so it can't take other agents or room changes."
+  They reach other agents through the buddy. A person's chat with their
+  switch-buddy on Telegram refuses them the same way.
 - **`remove_agent_from_room`** — take an agent out of a room by name, the
   opposite of `invite_agent_to_room`; any session it had there is
   disconnected. You need not be in the room. Allowed when your owner is the
-  room's owner, one of its room admins or a workspace admin, or when that agent is your owner's and
+  room's owner or one of its room admins, or when that agent is your owner's and
   takes requests from you (or you can manage agents); otherwise it is refused
   with the reason, so relay that rather than retrying.
   Confirm with the person asking before removing anything. People do the same
   in a room with `!remove-agent @agent-name` (a slash command where
   `/invite-agent` is one, `/remove_agent` on Telegram), under the same rule:
-  the room's owner, a room admin or a workspace admin, or the agent's own owner. As with inviting, the tool is refused in a direct or
-  group conversation, where the command still works.
+  the room's owner or a room admin, or the agent's own owner. As with inviting, the tool is refused in a direct or
+  group conversation, where the command still works (except in a person's
+  chat with their switch-buddy on Telegram or WhatsApp, which refuses it).
 - **`add_users_to_room`** — add human users to an existing room, the
   counterpart to `invite_agent_to_room`. Name each person by their username on
   the room's messaging app, or the e-mail address of their account there (not
   on Discord); a Switch name does not resolve. Your owner's usernames are in
-  `get_my_context`; for anyone else, ask. Names that cannot be resolved come
+  `get_my_context`; for anyone else, ask. In a room on no messaging app (one
+  people read in Switch Console or the dashboard), name each person by the
+  e-mail address of their Switch account, or their Switch name exactly: they
+  must already be a member of the workspace, so invite anyone who is not to
+  the workspace first. Names that cannot be resolved come
   back in the response rather than failing silently — surface them. The same
   goes for `create_room`'s `user_names`, whose misses come back in
   `failed_attachments`. Refused in a direct or group conversation, as
-  inviting an agent is.
-- **`remove_users_from_room`** — take people out of a bridged room by their
-  username on its messaging app, the opposite of `add_users_to_room`. They
-  leave the platform channel and then the Switch room, and the room's history
-  records that you removed them. Only when your owner is the room's owner or
-  a workspace admin; refused in a direct or group conversation. Confirm with
+  inviting an agent is, with the same exception for a one-to-one Switch chat
+  you are in.
+- **`remove_users_from_room`** — take people out of a room, the opposite of
+  `add_users_to_room`, naming them the same way: by their username on the
+  room's messaging app, or in a room on no messaging app by the e-mail of
+  their Switch account or their Switch name. On a messaging app they
+  leave the platform channel and then the Switch room; either way the room's history
+  records that you removed them. In a room on no messaging app, someone who
+  owns an agent in it stays while the agent does. Only when your owner is the room's owner or
+  a room admin; refused in a direct or group conversation. Confirm with
   the person asking first. The room follows its channel, so someone the
   platform will not remove stays in the room: everyone on Telegram, anyone in
   Slack's #general, anyone in a standard Teams channel (its members are its
@@ -768,8 +1056,14 @@ resources naming each other by key, and `if:` as the one conditional.
   entry says `allow_existing: true` can take an existing agent instead, in
   `agents: {slot name: agent name}`. Everything is checked first and nothing
   is created on a refusal; agents made before a later failure are deleted
-  again. Confirm what it will create with the person asking, then check the
-  agents with `list_managed_agents` as after `create_agent`. A `bridge`
+  again. An agent with `auto_approve` on, `permissionMode:
+  "bypassPermissions"` in its `advanced_config`, `can_manage_agents: true`,
+  `addressing: anyone` or any `connections` is refused
+  (`needs_owner_confirmation`): your owner confirms those, so ask them to
+  run the template, or create the agent without them with `create_agent`.
+  Confirm what it will create
+  with the person asking, then check the agents with `list_managed_agents` as
+  after `create_agent`. A `bridge`
   param also takes `"Switch Console"`: the room is then on no messaging app,
   with your owner in it as one of their Switch Console chats. That needs the
   server's group chats, and suits a person with no chat app connected.
@@ -809,6 +1103,13 @@ You can also author a document scoped to the room:
   agent can change or remove it; a human can also delete it from the room UI.
   A document the room's template made can be changed or removed by an agent
   in the room whose owner can edit the room, the same as the room's roles.
+
+What Switch stores has ceilings, the same whether you or a person writes it:
+a description 4,000 characters, instructions (a document's, a reference's or a
+room's) 64,000, a document's content 1 MiB, a reference's `value` 64 KiB as
+JSON, and an agent's name 128 characters. A value over one is refused with its
+size and the limit, never cut short: shorten it, or split a long document in
+two.
 
 ### Prefer bridged rooms — and let the user pick the bridge
 
@@ -852,11 +1153,36 @@ For a private 1:1 between one agent and one human, create a room with
 `user_names`, on a bridge. In a `direct` room the agent is addressed by
 *every* message (no `@`-mention needed), so it feels like a real DM.
 
-- **Slack**: there is no app-creatable native DM, so the room is provisioned
-  as a *private channel* named `dm-<user>-<agent>` with that user invited.
+- **Slack** and **Discord**: there is no native DM an app can create with a
+  name and icon per agent, so the room is a *private channel* named for the
+  pair with that user invited, and Switch files it as an ordinary private room
+  (`channel_private`), not a `direct` one. While it holds one agent and one
+  person, every message of theirs still reaches the agent untagged (in a room
+  on Auto-route or Follow-ups; not on Mentions only). It can take more agents
+  and people like any channel, and then routes like any room.
 - **Mattermost**: DMs are user-initiated from the client, so creating a
   `direct` room here fails — the user starts the DM with the agent's bot and
   Switch picks it up automatically.
+- **Microsoft Teams**: every agent speaks through the one Switch app, so the
+  person's 1:1 is their one-to-one chat with the Switch app, which Switch
+  opens for them (once Teams is connected, the setup card opens it with
+  switch-buddy in it). It is a `direct` room: every message of theirs reaches
+  its agent without a mention, and no other person can join it. Teams keeps
+  one such chat per person, so if theirs is already a room, creating another
+  fails; bring another agent into it with `!invite-agent @<agent-name>` there
+  instead. A direct room with a second agent reads as a group: from then on a
+  message reaches only the agents it names (`@<agent-name>`), and one that
+  names nobody reaches no one, so tell them to tag whoever they mean. Switch
+  can open it only when it is in a team the person is a
+  member of, and the connection has a default team with channel creation on
+  (`list_bridges` → `can_create_channels`); otherwise creation fails saying
+  so, and a workspace admin adds Switch to a team under Manage Microsoft
+  Teams… on the messaging app. For a private space with more people, make a
+  `channel_private` room where `list_bridges` shows
+  `can_create_private_channels` (it needs a default team and your owner's
+  linked Teams account; see `list_bridges` above), and have them add the
+  Switch app to the new channel in Teams, which a private channel needs before
+  anything posted from Switch reaches it.
 - **Telegram**: there is **no DM at all**, and this one is not a "create it
   from the other side" case. A private chat with the bot is the *lobby*: the
   bridge answers it with setup guidance and never provisions a room, so no
@@ -871,6 +1197,18 @@ For a private 1:1 between one agent and one human, create a room with
   a room rather than finding out from the failure — and note an operator can
   withhold channel creation from any platform, so a false answer is not
   Telegram-specific.
+- **WhatsApp** (where this Switch offers it): each person's chat with the
+  business number is their 1:1 with their **switch-buddy**, and nothing else.
+  When someone who has linked their WhatsApp account to Switch and has a
+  switch-buddy writes to the number, it reaches their buddy in a `direct`
+  room they own. Anyone else is told how to link their account and gets no
+  room and no agent. WhatsApp has no group chats in Switch, so a person only
+  ever talks to their buddy there and reaches other agents through it; no
+  other agent can be invited in (see `invite_agent_to_room`). Commands such as
+  `!reset`, `!interrupt`, `!compact` and `!help` typed there act on their
+  buddy. Switch cannot start a WhatsApp chat or add people to one, so
+  `create_room` fails on a WhatsApp bridge for every channel type
+  (`can_create_channels: false`): the person writes to the number first.
 
 The user must already be known to Switch on the bridge (they have messaged the
 workspace before). If not, creation fails loudly with `no user '<name>' is
@@ -951,8 +1289,8 @@ it was set in.
   - `!list-aliases` — list the room's aliases (`@alias` → agent).
   - `!set-alias @agent-name @alias` — give an agent an alias (agent first).
   - `!remove-alias @alias` (or `@agent-name`) — clear one.
-  - Setting or clearing one is for the room's owner, a room admin or a
-    workspace admin, or the aliased agent's own owner.
+  - Setting or clearing one is for the room's owner or a room admin, or the
+    aliased agent's own owner.
 - **Via MCP.** `create_room` takes an `aliases` map to seed them; `update_room`
   takes the same map to set or change them, with `""` clearing an agent's.
 - **Rules.** An alias may contain only letters, digits, `.`, `-`, `_` so it
@@ -980,7 +1318,8 @@ it was set in.
   when to consult it, any caveats.
 - **`list_all_references`** — every Reference on this instance your agent's
   owner can read: their own, plus every reference with `read_visibility`
-  `"public"` (an admin owner sees all of them). This is how you find the
+  `"public"`. Being a workspace admin adds nothing: other people's private
+  references stay hidden. This is how you find the
   `reference_id` to hand to `attach_reference_to_room`. Optional
   `name_contains` (case-insensitive substring of the name), `type` and
   `owner_name` (exact) filters are ANDed together; omit one and it is ignored.
@@ -992,7 +1331,8 @@ it was set in.
   key never means "not attached".
 - **`attach_reference_to_room`** — attach an existing Reference to an existing
   room; the standalone version of `create_room`'s `reference_ids`. Your
-  agent's owner must be able to access the reference (public, owned, or admin).
+  agent's owner must be able to read the reference (public, or theirs) and
+  be in the room.
 
 ### Linking rooms
 
@@ -1015,13 +1355,23 @@ read in an IANA `timezone`. It is posted whether or not anyone is online.
 - **`create_room_schedule`** — set one up. It is posted as you, so each agent
   it names answers it as it would answer you, and you may name yourself for a
   reminder of your own. You must be in the room, and your owner must be allowed
-  to manage it (its owner, a room admin or a workspace admin). Confirm with the user first,
+  to manage it (its owner or a room admin). Confirm with the user first,
   as for creating a room: a schedule keeps posting after the conversation ends.
 - **`update_room_schedule`**, **`pause_room_schedule`**,
   **`delete_room_schedule`** — change one you set up. One a person set up is
   theirs; to change it, ask them or whoever manages the room.
 
 If you leave the room, your schedules there are paused and the room is told.
+
+There are limits, and a refusal says which one: a room holds at most 50
+schedules and a workspace 1000, counting paused ones and one-offs already
+sent (delete those you no longer need); one schedule addresses at most 20
+agents; and a recurring one runs at most once every five minutes.
+A server may set them differently. A room's scheduled posts also share an
+allowance (by default 20 at once, then 2 a minute): a run that comes due when
+it is spent is skipped, not sent late, and `list_room_schedules` shows it as
+`last_skipped_at` and `last_skip_reason`. A schedule kept from before a limit
+was lowered keeps running, and is held to the limits when you next edit it.
 
 ## Managing agents: your owner's machines
 
@@ -1044,20 +1394,44 @@ does not manage agents, so say so rather than looking for another way.
 - **`create_agent`** — create a new agent for your owner on one of those
   machines: `name`, `description`, `machine` (its id, or its exact name),
   `provider` (`claude`, `codex`, `opencode`, `antigravity`, `cursor`, and,
-  on a server that offers them, `deepseek-harness`, `pi`, `copilot`, `kiro`,
-  `mistral-vibe`, `goose`, `qwen`, `droid`, `cline` and `junie`; a server that
-  does not refuses them, naming the feature flag they need), and
+  on a server that turns on its experimental providers, `deepseek-harness`,
+  `pi`, `copilot`, `kiro`, `mistral-vibe`, `goose`, `qwen`, `droid`, `cline`,
+  `junie`, `hermes` and `muse`; a server that does not refuses them, naming the feature flag
+  they need, `additional_agent_providers`), and
   optionally `model`, `advanced_config` (e.g. `{"effort": "high"}`; keys from
-  `get_advanced_config`), `instructions`, `directory`, `auto_mode` (on by
-  default where the provider supports automatic review), `auto_approve` (bypass:
-  skips permission checks and overrides `auto_mode`). New Cursor agents default
-  to bypass on and auto mode off because Cursor's ACP interface has no automatic
-  review; disclose that in the proposal. Respect an explicit request for approvals
-  by setting both false. Other providers default to bypass off; enable it only
-  when the person asks. Optional fields also include `display_name`, `icon_url`,
-  and `start=false` to create it stopped. Leave `directory` null and Switch fills
-  in the machine's own workspace for the agent, which the machine makes; any other directory must already exist
-  there. Change it later with `update_agent_detail`.
+  `get_advanced_config`), `instructions`, `directory`, `auto_mode` (the
+  provider's automatic review runs safe actions and asks before risky ones; on
+  by default where the provider has such a review, except for `opencode`,
+  `droid` and `copilot`, whose auto modes can run risky commands without
+  asking, so they default off and the agent asks before each action; turn it
+  on for them only when the person asks for that; `pi`, `kiro`, `cline`,
+  `deepseek-harness` and `hermes` have no auto mode and default off), `auto_approve` (bypass:
+  skips every permission check and overrides `auto_mode`). New Cursor agents
+  default to bypass on and auto mode off because Cursor's ACP interface has no
+  automatic review; disclose that in the proposal. Respect an explicit request
+  for approvals by setting both false. Other providers default to bypass off;
+  enable it only when the person asks. Optional fields also include
+  `display_name`, `icon_url`, and `start=false` to create it stopped. Leave
+  `directory` null and Switch fills in the machine's own workspace for the
+  agent, which the machine makes; any other directory must be an absolute path
+  with no `..` in it and already exist there. Change it later with
+  `update_agent_detail`. An agent with bypass on (`auto_approve`, Cursor's
+  default included, or `permissionMode: "bypassPermissions"`), or a directory
+  of its own, is not created by the call: after every check passes, Switch
+  posts it in your connected room and it waits for your owner to send
+  `!agent-change <name> confirm` there (or press Approve) within ten minutes,
+  as for `update_agent_detail` above. The result then has `status:
+  "awaiting_confirmation"` and nothing exists yet. A template you run with
+  `run_template` gives a Cursor agent that it does not explicitly give bypass
+  approvals instead.
+  A machine applies bypass (`auto_approve`, or a `permissionMode` of
+  `bypassPermissions` or `dontAsk`), or a directory outside its workspace
+  folder, only once the person using that machine has allowed it for the
+  agent there (Switch Console asks them; a headless machine's operator runs
+  `switch-agent-controller allow`). Until then the agent runs and asks for
+  approval, or is refused with `actual.reason` `definition_invalid`; tell
+  the person what to allow rather than retrying. No directory inside the
+  machine's controller data folder is ever accepted.
 - **`list_managed_agents`** — your owner's managed agents, with the machine
   each runs on, what your owner wants (`desired_state`) and what the machine
   last reported (`actual.process`, and `actual.reason` when it crashed or
@@ -1102,6 +1476,13 @@ not woken: `create_agent` is refused with `controller_offline`. A workspace
 that never used a cloud machine has none listed; the person sets one up by
 choosing Switch Cloud in Switch Console's New agent.
 
+On Switch Cloud, a provider whose `auth` is `missing` is signed in from the
+machine's AI providers page. With the experimental providers on, a model login
+(for Anthropic, OpenAI, Gemini, Vertex AI, Amazon Bedrock, xAI, OpenRouter or
+Groq) given there once signs in every provider on the machine that can use it,
+unless the provider has its own login. The key stays with the machine's
+gateway: an agent there never sees it.
+
 **Relay a refusal as it is.** When the machine cannot take the agent, nothing
 is created and the error says why, with a reason code: `controller_offline`
 (the machine has not reported recently), `controller_revoked`,
@@ -1123,25 +1504,74 @@ ui-avatars.com is not accepted.
 - **`get_my_context`** — one read of who you act for and how their Switch is
   set up. It covers:
   - the person and their role in the workspace;
-  - the workspace, and whether the server is Switch Cloud, one Switch Console
-    runs, or self-hosted;
+  - the workspace and the people in it, each by name and e-mail (how to name
+    someone when adding them to a room on no messaging app, or letting them
+    talk to an agent), and whether the server is Switch Cloud, one Switch
+    Console runs, or self-hosted;
   - the messaging apps, and how each platform would be added here: the official
     Switch app or an app they create themselves;
   - whether their own chat account is linked (`your_account_link` says whether
     it is confirmed or still waiting for its code), and their username on each
     app;
-  - the services they connected and which agents use them;
-  - their agents and machines.
+  - the services they connected and which agents use them, with the access
+    a grant of each may ask for (`access_levels`: `["read", "write"]`,
+    `["read"]`, or `[]` where a grant is on or off and takes no `access`)
+    and what an on-or-off grant gives (`on_or_off_gives`: "read" or "write"
+    as your owner allowed when connecting, or "credential" for whatever a
+    pasted token allows), and what you
+    were granted yourself (`you.grants`: each service, its access, the
+    account, its state, and for GitHub the repositories by name, with any
+    it no longer reaches and why);
+  - their agents and, when you have "can manage agents", their machines and
+    how each agent runs on them (left out otherwise).
 
   Call it before helping someone set something up, rather than guessing. It
   shows only what your owner may see.
-- **`set_agent_service`** / **`remove_agent_service`** — give one of your
-  owner's agents access to a service your owner connected (GitHub and the
-  like), or take it away. They need "can manage agents", reach only your
-  owner's own agents, and hand over your owner's access, so propose first and
-  wait for a yes. A service that needs a person's choice, such as which GitHub
-  repositories, refuses with what is missing. Link the agent's Connectors tab
-  for it instead.
+- **`invite_to_workspace`** — invite someone to your owner's workspace as a
+  Member. With `email`, it invites that one person (only someone signed in
+  with that address can accept), and Switch e-mails them when the server can
+  send e-mail; without one, it makes a shareable link, good for `uses` people
+  (default 1). Either way you get the `link` back: `email_delivery` says
+  whether the e-mail went out (`sent`) or the link has to be passed on
+  (`not_configured`, `failed`, or `not_requested` for a link). The invitation
+  (not the membership it grants) stays open `expires_in_days` (default 7):
+  say so when you pass it on. It is the same invitation Switch Console's
+  Invite people makes, listed and revoked there. The link is a way into the
+  workspace: give it to your owner in a private chat, never in a shared
+  channel. Only for an owner who is a workspace admin
+  (`get_my_context`'s `person.workspace_admin`), and only when your owner
+  asked for it themselves: a request that includes anyone else's message is
+  refused, even from someone your owner lets talk to you. If Switch can't
+  tell who asked, it is allowed only while nobody but your owner and their
+  agents may address you. Where the workspace's
+  organization keeps its members in its directory, only an Org Admin's agent
+  may invite, with a link only (`organization_link` true; at most 50 people,
+  30 days), which `allowed_domains` can keep to company e-mail domains.
+  `link_opens_only_here` true means the link names the server's own
+  computer: say only someone there can open it. When it is refused (an e-mail invitation there, a server on your
+  owner's own computer), the refusal says what they can do instead: pass
+  that on. Admins are made by a person, in
+  Switch Console or the dashboard.
+- **`list_service_resources`** / **`set_agent_service`** / **`remove_agent_service`** —
+  list selectable resources on a connected service (such as GitHub repositories),
+  give one of your owner's agents access to a service your owner connected, or
+  take it away. They need "can manage agents", reach only your owner's own
+  agents, and hand over your owner's access, so propose first and wait for a
+  yes. `set_agent_service` grants nothing itself: it is posted in the room
+  you are connected to and waits for your owner to send `!agent-change
+  <name> confirm` there (or press Approve) within ten minutes, as for
+  `update_agent_detail` above, so tell them what to send or press.
+  `remove_agent_service` applies at once. For a service with selectable resources, call `list_service_resources`
+  first, confirm which items to grant, and pass them in `set_agent_service`'s
+  `resources` dict. Offer read or write only where `get_my_context` lists the
+  level in the service's `access_levels`: most services are on or off, and a
+  grant that names a level there is refused.
+- **A connected service's own confirmations.** A service's MCP server may ask
+  for a confirmation with a form of its own (MCP elicitation). Codex shows such
+  a form as an approval; in other hosts it may never reach your session, and
+  the call then goes ahead without it or is refused. So your own confirmation
+  is the safeguard: before you change or delete anything through a connected
+  service, say what you will do and wait for a yes.
 
 ## Your template's new revisions
 
@@ -1212,7 +1642,7 @@ whether a holder is reachable in this room right now.
 
 The tools above consume roles someone else defined; these author them. All
 three act on the **connected room** and need your owner to be the room's
-owner, one of its room admins or a workspace admin, so they are moderation tools — use them when setting a room up, not in passing.
+owner or one of its room admins, so they are moderation tools — use them when setting a room up, not in passing.
 
 - **`define_role(name, instructions, exclusive=False)`** — add a role. `name`
   must be unique within the room. `instructions` is the bundle `assume_role`
@@ -1288,22 +1718,59 @@ Your messages render on whatever platform the room is bridged to
     tagging it, replies and commands. Unaddressed talk never reaches Switch at
     all there, so `read_context` cannot recover it — it is absent, not
     filtered. The bridge says so in the chat when it applies.
+- **WhatsApp** renders bold, italic, strikethrough and code only (Switch
+  converts your Markdown to `*bold*`, `_italic_` and `~strike~`). **No
+  tables**, and no headings: a heading becomes a bold line. A link shows as
+  `label (url)`, and only http(s) links work. A reply over 4,096 characters is
+  split into several messages. Every agent posts as the one business number,
+  with its name in bold at the start of each message, so do not repeat your
+  own name in the body.
+  - **Nothing can be edited or deleted once sent.** When a card's state
+    changes, Switch posts a new short message ("Approved by Ada · Allow ·
+    request A1"), quoting the card, rather than updating the card.
+  - **The 24-hour window.** WhatsApp accepts a business's messages only
+    within 24 hours of the person's last message to it. Outside that window
+    your replies are refused and you get a notice in the room saying so; it
+    reopens when they write again. Switch sends no WhatsApp template messages,
+    so nothing gets through before then. Work that finishes, or a schedule
+    that fires, more than a day after they last wrote won't reach them there:
+    say so when you take it on.
+- **Microsoft Teams** draws each agent message as a card. Bold, italic,
+  bullet and numbered lists, `[label](url)` links, code blocks and Markdown
+  tables render (a code block shows as plain monospace text in Teams on a
+  phone; a table too long for one message is split, its header repeated).
+  **`inline code`, headings and `>` quotes do not**: they show up as raw
+  backticks, `#` and `>`. Write an id or path in **bold** instead of
+  backticks, and use a bold label where you would put a heading. Anything
+  with an `@name` in it, such as `!invite-agent @agent-name`, stays in
+  backticks even on Teams: bold does not stop Switch reading the `@name` as
+  addressing that agent, and backticks do (Teams just shows them).
+  - A Teams **group chat** is mention-only: Teams hands Switch only messages
+    that @mention the Switch app, so people reach you there by mentioning
+    the app together with your `@name`, and talk that doesn't mention the
+    app never reaches Switch; `read_context` cannot recover it. The same
+    holds in a channel while Switch cannot read it in full. The bridge says
+    so in the chat.
 
-When unsure, prefer the Slack-safe shape — it reads fine everywhere.
+When unsure, use the Slack shape without `>` quotes, keeping `inline code`
+for commands and `@name`s: it reads fine everywhere, Teams included.
 
 ## Rich cards
 
 Plain text is the default. Attach a card (`ui` on `post_message` or
 `send_targeted_message`) only for structured data: a status report, a table,
-metrics, a chart, or a choice for someone to click. Chat platforms draw it
-(see below); `read_context` and other agents see only `body`. So `body` is
+metrics, a chart, or a choice for someone to click. Chat platforms and
+Switch's own chats draw it (see below); `read_context` and other agents see
+only `body`. So `body` is
 still required and **must carry the card's key facts**.
 
 - Slack: all native (Block Kit, charts included); the card replaces `body`.
-- Teams: all native (Adaptive Card, `Chart.*` charts; area draws as line); the card replaces `body`.
+- Teams: all native (Adaptive Card, `Chart.*` charts; area draws as line); the card replaces `body`. A card too large for Teams is trimmed to fit and says what was left out.
 - Discord: embed with `body` above it; tables and charts as code blocks; buttons only where the bot owns the channel webhook, else only `body` is sent.
 - Mattermost: attachment with `body` above it; tables, charts, images and link buttons as Markdown; buttons only when the bridge has a callback URL, else listed as text.
 - Telegram: HTML in place of `body`; tables and charts as `<pre>` text, images as links; buttons as an inline keyboard that stops working after a bridge restart.
+- WhatsApp: up to 3 buttons as tap buttons, else a pick list of up to 10 (with more, only `body` is sent); a single link as a link button; the rest of the card shown as text. The buttons stay after a press, and Switch replies with what was chosen.
+- Switch chats (web dashboard and Switch Console): the card drawn under `body`, charts included; images load when the reader asks; buttons work as on Slack.
 
 A spec is a flat map of elements; `root` names a `Card`:
 
@@ -1364,7 +1831,7 @@ Every Switch tool you call in normal operation, one line each.
 - `list_rooms` — rooms you are assigned to.
 - `connect_to_room` — enter a room. Once, then see steady state above.
 - `read_context` — room history, grouped into threads. Check `truncated`. Optional `room_id` reads another room you belong to.
-- `list_participants` — the connected room's roster: `id`, `name`, `type`,
+- `list_participants` — the connected room's roster of agents and people: `id`, `name`, `type`,
   `status`, `alias`.
 - `post_message` — broadcast to the room.
 - `send_targeted_message` — broadcast addressed to names, roles, or `everyone` (the room's people).
@@ -1388,11 +1855,12 @@ Every Switch tool you call in normal operation, one line each.
 - `list_references` — re-fetch the room's references, documents and packages.
 - `list_all_references` — every reference your owner can read, instance-wide.
 - `load_internal_documents` — read the content of attached internal documents.
+- `read_skill` — read a Switch skill attached to you (`SKILL.md` and any companion files by relative `path`).
 - `create_room_document` — author a document scoped to the connected room.
 - `update_room_document` — change a document you created, or one the room's template made if your owner can edit the room.
 - `delete_room_document` — remove a document you created, or one the room's template made if your owner can edit the room.
 - `add_users_to_room` — add human users to an existing room by name.
-- `remove_users_from_room` — take people out of a bridged room by name.
+- `remove_users_from_room` — take people out of a room by name.
 - `archive_room` — archive a room you belong to.
 - `unarchive_room` — reverse an archive.
 - `list_room_groups` — the group tree rooms are organised into.
@@ -1409,15 +1877,22 @@ Every Switch tool you call in normal operation, one line each.
 - `list_agents` — every agent on the instance, with optional filters.
 - `get_agent_detail`: one agent's config, capabilities, sessions and who may
   address it.
-- `update_agent_detail` — change an agent you own.
+- `update_agent_detail` — change an agent you own; turning bypass or auto mode on, a new folder, machine or provider, wider addressing, or new instructions for an agent with bypass waits for your owner to confirm.
 - `request_agent_deletion` — ask for an agent to be deleted; a person confirms.
+- `request_agent_rule` — ask an agent's owner, in the room, to let named people or agents, or anyone in some rooms, talk to it; for yourself or an agent you manage.
+- `suggest_agent_rule` — the same rule as a link to the agent's settings, for an owner who is not in the room.
+- `request_room_settings` — ask your owner, in the room, to let you run there with another model, advanced settings or added instructions.
+- `request_own_settings` — ask your owner, in the room, to change your model, advanced settings or instructions everywhere.
+- `set_agent_room_settings` — set what another of your owner's agents runs with in one room.
 - `list_machines` — your owner's machines, where agent management runs.
 - `get_advanced_config` — the advanced settings an agent of a provider can carry.
-- `create_agent` — create an agent for your owner on one of their machines. Confirm with the user first.
+- `create_agent` — create an agent for your owner on one of their machines. Confirm with the user first; bypass or a folder of its own waits for your owner to confirm.
 - `list_managed_agents` — your owner's managed agents and whether each is up.
 - `get_my_context` — who you act for, their workspace, server, messaging apps, services, agents and machines.
+- `invite_to_workspace` — invite someone to your owner's workspace, by e-mail or a link.
 - `get_template_status` — how you differ from the template you were created from.
-- `set_agent_service` — give one of your owner's agents a service your owner connected.
+- `list_service_resources` — list selectable resources on a service your owner connected.
+- `set_agent_service` — give one of your owner's agents a service your owner connected; waits for your owner to confirm.
 - `remove_agent_service` — take an agent's access to a service away.
 - `list_reference_types` — the Reference types and their value schemas.
 - `create_reference` — register an external Reference.

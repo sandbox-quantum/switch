@@ -40,6 +40,29 @@ export const installOptionSchema = z.object({
    *  option, so it is updated and uninstalled with this option's commands: an installer that
    *  writes to a folder of its own leaves nothing a package manager could be asked about. */
   installedAt: z.array(z.string()).optional(),
+  /**
+   * An installation older than `below` is on an earlier release line that this option
+   * replaces rather than updates, typically because a renamed package owns the same
+   * command and the package manager will not install over it. Updating such an
+   * installation runs `removeCommand`, then `command`; if that install fails,
+   * `restoreCommand`, with `{version}` replaced by the removed version, puts the
+   * earlier line back, so the host is not left without the dependency. `summary` is
+   * shown to the person before they choose to upgrade: what carries over and what changes.
+   */
+  lineMigration: z
+    .object({
+      below: z.string(),
+      removeCommand: z.string(),
+      restoreCommand: z.string(),
+      summary: z.string(),
+      /**
+       * Run before anything is removed; the migration goes ahead only when it
+       * succeeds, and otherwise stops with `blockedMessage`, changing nothing.
+       * For a platform that cannot replace a program while it runs.
+       */
+      precheck: z.object({ command: z.string(), blockedMessage: z.string() }).optional(),
+    })
+    .optional(),
 });
 export type InstallOption = z.output<typeof installOptionSchema>;
 
@@ -88,6 +111,21 @@ export const hostDependencyDescriptorSchema = z.object({
   binaryNames: z.array(z.string()).min(1),
   /** Args passed when probing for a version string. Defaults to ['--version']. */
   versionArgs: z.array(z.string()).optional(),
+  /**
+   * Environment the version probe runs with: what stops the CLI updating
+   * itself as it starts, so the probe neither updates it nor reports a build
+   * it downloaded for itself. The same as its runtime's `selfUpdateOffEnv`.
+   * Applied on macOS and Linux.
+   */
+  versionEnv: z.record(z.string(), z.string()).optional(),
+  /**
+   * Variables the agent controller's version probe sets, unless its
+   * environment does, to these paths relative to the home the controller
+   * runs in: where a launcher installed into that home finds its builds
+   * (Junie's `JUNIE_DATA`). The controller probes with a home of its own,
+   * under which such a launcher finds nothing.
+   */
+  versionHomeEnv: z.record(z.string(), z.string()).optional(),
   /** Skip executing the CLI after resolving its path.
    *  Use for CLIs whose version command has project-local side effects. */
   skipVersionProbe: z.boolean().optional(),
@@ -101,7 +139,10 @@ export const hostDependencyDescriptorSchema = z.object({
 export type HostDependencyDescriptor = z.output<typeof hostDependencyDescriptorSchema>;
 
 export type IHostDependencyBehavior = {
-  /** Override the generic release-source resolution for unusual version feeds. */
+  /**
+   * Override the generic release-source resolution for unusual version feeds.
+   * Used even where `releaseSource` is `none`: the feed is the vendor's own.
+   */
   resolveLatestVersion?(): Promise<string | null>;
   /**
    * Override the static UpdateStrategy.cli args with a computed command.

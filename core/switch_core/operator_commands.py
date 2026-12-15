@@ -1,6 +1,6 @@
 """What the platform operator's server commands share: `switch-orgs`,
-`switch-accounts`, `switch-connector-apps`, `switch-promote-org-admin` and
-`switch-suspend`.
+`switch-accounts`, `switch-connector-apps`, `switch-promote-org-admin`,
+`switch-suspend` and `switch-auto-route`.
 
 The operator has no pages in the dashboard. What they do across the whole
 deployment they do with these commands, run where switch-core runs, with its
@@ -28,6 +28,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from switch_core.announcer import Announcer
 from switch_core.config import SwitchConfig
 from switch_core.db.engine import (
+    connection_name,
     create_engine_from_config,
     create_session_factory,
     create_unpooled_engine,
@@ -61,7 +62,9 @@ async def database(
     """Sessions on the server's database. With `restricted`, refuses a
     connection the tenant policies don't bind (`RuntimeRoleError`), as a
     command must whose work relies on them to keep to one workspace."""
-    engine = create_engine_from_config(config)
+    engine = create_engine_from_config(
+        config, connection_name(f"operator-command-{uuid.uuid4().hex[:8]}", "pool")
+    )
     try:
         if restricted:
             await verify_restricted_role(engine)
@@ -79,10 +82,11 @@ async def signals(
     """A signal bus that only sends, to tell the running servers what the
     command changed. What was published is sent before this returns."""
     announcer = Announcer(session_factory)
+    process_id = f"{command}-{uuid.uuid4().hex[:8]}"
     bus = SignalBus(
         session_factory,
-        lambda: create_unpooled_engine(config),
-        process_id=f"{command}-{uuid.uuid4().hex[:8]}",
+        lambda: create_unpooled_engine(config, connection_name(process_id, "signals")),
+        process_id=process_id,
         announcer=announcer,
     )
     await announcer.start()
@@ -131,6 +135,21 @@ async def account_by_email(
             user = await UserStore().get_by_email(session, email)
     if user is None:
         raise CommandRefused(f"No account has the email {email}.")
+    return user
+
+
+async def account_by_email_or_id(
+    session_factory: async_sessionmaker[AsyncSession], identifier: str
+) -> User:
+    """The account matching `identifier` by exact user ID or case-insensitive email."""
+    with no_tenant():
+        async with session_factory() as session:
+            store = UserStore()
+            user = await store.get(session, identifier)
+            if user is None:
+                user = await store.get_by_email(session, identifier)
+    if user is None:
+        raise CommandRefused(f"No account matches id or email {identifier}.")
     return user
 
 

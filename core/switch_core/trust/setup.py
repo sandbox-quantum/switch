@@ -33,7 +33,8 @@ async def build_trust_client(
 ) -> tuple[DynamicTrustClient, InventorySync, httpx.AsyncClient]:
     """The trust client, the inventory sync, and the HTTP client both use, so
     `main` can close it."""
-    server_id, _installed_at = await load_deployment_identity(session_factory)
+    identity = await load_deployment_identity(session_factory)
+    server_id = identity.client_id
     http_client = httpx.AsyncClient()
     store = OrganizationTrustSettingsStore()
     client = DynamicTrustClient(

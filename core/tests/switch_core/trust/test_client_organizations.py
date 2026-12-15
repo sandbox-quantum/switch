@@ -75,7 +75,7 @@ async def test_each_message_is_checked_against_its_own_organizations_policy(
         server_id="srv-1",
     )
 
-    for tenant_id in (acme, globex, unchecked):
+    results = [
         await client.check(
             tenant_id=tenant_id,
             role="user",
@@ -83,11 +83,15 @@ async def test_each_message_is_checked_against_its_own_organizations_policy(
             room_id="room-1",
             agent=None,
         )
+        for tenant_id in (acme, globex, unchecked)
+    ]
 
     assert asked == [
         ("pol_acme", "key-for-pol_acme"),
         ("pol_globex", "key-for-pol_globex"),
     ]
+    assert [result.outcome for result in results] == ["ok", "ok", "ok"]
+    assert results[2].policy_id is None
     assert await client.is_active(unchecked) is False
 
 

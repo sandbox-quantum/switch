@@ -1,19 +1,25 @@
 import type { SDKAssistantMessage, SDKResultMessage } from '@anthropic-ai/claude-agent-sdk';
 import { describe, expect, it } from 'vitest';
 import {
+  claudeErrorKind,
   approvalContent,
   isUsageLimitText,
   mcpToolParts,
   rateLimitErrorText,
   rejectedLimit,
   resultHitUsageLimit,
+  toolTitle,
   usageLimitNotice,
 } from './claude-mapping';
 
-function assistant(text: string, error?: SDKAssistantMessage['error']): SDKAssistantMessage {
+function assistant(
+  text: string,
+  error?: SDKAssistantMessage['error'],
+  model = 'claude-sonnet-4-5'
+): SDKAssistantMessage {
   return {
     type: 'assistant',
-    message: { content: [{ type: 'text', text }] },
+    message: { model, content: [{ type: 'text', text }] },
     parent_tool_use_id: null,
     ...(error ? { error } : {}),
   } as unknown as SDKAssistantMessage;
@@ -43,7 +49,20 @@ describe('usage limit detection', () => {
     );
     expect(usageLimitNotice(assistant(THROTTLE, 'rate_limit'))).toBeUndefined();
     expect(usageLimitNotice(assistant('Invalid API key', 'authentication_failed'))).toBeUndefined();
-    expect(usageLimitNotice(assistant("You've hit your 5-hour limit"))).toBeUndefined();
+  });
+
+  it('takes the notice from a synthetic message the CLI wrote, without an error flag', () => {
+    expect(
+      usageLimitNotice(
+        assistant("You've hit your 5-hour limit · resets 8:40am", undefined, '<synthetic>')
+      )
+    ).toBe("You've hit your 5-hour limit · resets 8:40am");
+    expect(
+      usageLimitNotice(assistant("You've hit your 5-hour limit · resets 8:40am"))
+    ).toBeUndefined();
+    expect(
+      usageLimitNotice(assistant('No response requested.', undefined, '<synthetic>'))
+    ).toBeUndefined();
   });
 
   it('keeps the text of a rate_limit message apart, whatever it says', () => {
@@ -154,5 +173,38 @@ describe('approvalContent for an MCP tool', () => {
     expect(cut.detail).toBe(
       `${json.slice(0, 1000)}… (${json.length - 1000} more characters not shown)`
     );
+  });
+});
+
+describe('claudeErrorKind', () => {
+  it.each([
+    ['authentication_failed', null, 'auth'],
+    ['billing_error', null, 'auth'],
+    ['rate_limit', null, 'rate_limited'],
+    ['overloaded', null, 'overloaded'],
+    ['server_error', null, 'overloaded'],
+    [null, 429, 'rate_limited'],
+    [null, 401, 'auth'],
+    [null, 413, 'too_large'],
+    [null, 529, 'overloaded'],
+    ['invalid_request', 400, null],
+    [null, null, null],
+  ] as const)('reads %s with status %s as %s', (flagged, status, kind) => {
+    expect(claudeErrorKind(flagged, status)).toBe(kind);
+  });
+});
+
+describe('toolTitle for skills', () => {
+  it('names the skill for Claude Skill calls and strips the switch-skills prefix', () => {
+    expect(toolTitle('Skill', { skill: 'switch-skills:caveman' })).toBe('Skill: caveman');
+    expect(toolTitle('Skill', { skill: 'release-checklist' })).toBe('Skill: release-checklist');
+    expect(toolTitle('Skill', {})).toBe('Skill');
+  });
+
+  it('names the skill and optional path for mcp__switch__read_skill calls', () => {
+    expect(toolTitle('mcp__switch__read_skill', { name: 'caveman' })).toBe('read_skill: caveman');
+    expect(
+      toolTitle('mcp__switch__read_skill', { name: 'caveman', path: 'references/guide.md' })
+    ).toBe('read_skill: caveman/references/guide.md');
   });
 });

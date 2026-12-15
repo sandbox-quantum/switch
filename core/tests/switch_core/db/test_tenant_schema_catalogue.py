@@ -18,8 +18,10 @@ these tests exist to prevent, so the derivation is inverted: the small set
 of tables with no tenant is hardcoded in `rls_ddl.GLOBAL_TABLES`, and every
 other table in the metadata must be scoped. Adding a table with customer
 data and no tenant column now fails at import — `db/models.py` attaches the
-policies at the bottom and `scoped_tables` refuses — and the two tests below
-pin both halves of the escape hatch so it cannot be widened quietly.
+policies at the bottom and `scoped_tables` refuses. That every other table is
+scoped is checked in `test_row_level_security.py`
+(`TestCatalogueCoverage`); the tests below pin the escape hatch itself so it
+cannot be widened quietly.
 """
 
 from __future__ import annotations
@@ -37,7 +39,6 @@ from switch_core.db.rls_ddl import (
     ORGANIZATION_HISTORY_TABLES,
     organization_scoped_tables,
     scoped_tables,
-    unscoped_tables,
 )
 
 
@@ -77,22 +78,16 @@ async def _unique_column_sets(
 
 
 class TestEveryTableIsScopedUnlessItIsNamedGlobal:
-    """The inverted invariant itself, in two halves.
+    """The exemptions from the inverted invariant, pinned.
 
-    Half one: nothing in the metadata is unaccounted for. Half two: the list
-    of things excused is exactly the list someone signed off on. Without the
-    second, the first is trivially satisfiable by adding the new table to
+    That nothing in the metadata is unaccounted for is checked in
+    `test_row_level_security.py`; here, the list of things excused is exactly
+    the list someone signed off on. Without this, that check is trivially
+    satisfiable by adding the new table to
     `GLOBAL_TABLES` — which is a legitimate thing to do and must simply be
     visible in a diff rather than available as a quick way to get a red suite
     green.
     """
-
-    async def test_no_table_escapes_the_rule(self) -> None:
-        assert unscoped_tables(Base.metadata) == [], (
-            "table(s) hold customer data with no tenant and no exemption; "
-            "inherit TenantScoped, or name them in rls_ddl.GLOBAL_TABLES and "
-            "update the test below"
-        )
 
     async def test_the_global_table_list_is_exactly_these(self) -> None:
         """Hardcoded on purpose, and hardcoded twice on purpose.
@@ -105,8 +100,15 @@ class TestEveryTableIsScopedUnlessItIsNamedGlobal:
         """
         assert set(GLOBAL_TABLES) == {
             "cloud_machines",
+            # What Core did about one box's pending image update: told its
+            # owner, stopped it. Belongs to the box's machine row, as global.
+            "box_update_records",
+            # A person's move from their v1 machine to a v2 box: one row per
+            # person, of that same one machine, naming no workspace.
+            "hosted_migrations",
             "users",
             "oidc_identities",
+            "identity_sessions",
             # Facts about the installation, not about anything in it: which
             # deployment this is to the analytics relay and when it was
             # installed, which once-ever milestones it has reported, and when
@@ -159,6 +161,15 @@ class TestEveryTableIsScopedUnlessItIsNamedGlobal:
             # before any workspace is known, and the workspace a row names is
             # only the claim its session selects.
             "browser_handoffs",
+            # The hosted agents v2 warm pool: boxes owned by no person or
+            # workspace until a claim makes one a person's `cloud_machines`
+            # row, and the box operator's last report about itself.
+            "hosted_pool_boxes",
+            "hosted_operator_reports",
+            # What the operator turns on or off for the whole server while it
+            # runs (auto-route's kill switch): one row per setting, naming no
+            # workspace.
+            "server_settings",
         }
 
     async def test_the_history_tables_are_exactly_these(self) -> None:
@@ -173,17 +184,6 @@ class TestEveryTableIsScopedUnlessItIsNamedGlobal:
             organization_scoped_tables(Base.metadata)[table.name] == "organization_id"
         )
         assert not table.c.organization_id.foreign_keys
-
-    async def test_scoped_is_everything_else(self) -> None:
-        scoped = _scoped_tables()
-        organization_scoped = set(organization_scoped_tables(Base.metadata))
-        assert scoped.isdisjoint(organization_scoped)
-        assert scoped | organization_scoped == set(Base.metadata.tables) - set(
-            GLOBAL_TABLES
-        )
-        # Not vacuous, and the shape is what the design doc describes.
-        assert len(scoped) >= 30, scoped
-        assert {"messages", "agents", "tenants", "tenant_members"} <= scoped
 
 
 class TestScopedTableCatalogue:

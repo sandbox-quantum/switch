@@ -1,3 +1,15 @@
+import { Alert, AlertAction, AlertDescription } from '@switch-console/chat-ui/primitives/alert';
+import { Badge } from '@switch-console/chat-ui/primitives/badge';
+import { Button } from '@switch-console/chat-ui/primitives/button';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuCheckboxItem,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@switch-console/chat-ui/primitives/dropdown-menu';
+import { Spinner } from '@switch-console/chat-ui/primitives/spinner';
 import { useQueries, useQueryClient, useQuery } from '@tanstack/react-query';
 import {
   CircleAlert,
@@ -11,6 +23,7 @@ import {
   MoreVertical,
   Plus,
   PlusCircle,
+  RotateCw,
   ShieldAlert,
   ShieldCheck,
   Trash2,
@@ -30,18 +43,6 @@ import { useFeatureFlags } from '@renderer/lib/hooks/useFeatureFlags';
 import { rpc } from '@renderer/lib/ipc';
 import { useShowModal } from '@renderer/lib/modal/modal-provider';
 import { openExternalUrl, reportOpenAttempt } from '@renderer/lib/open-external';
-import { Alert, AlertAction, AlertDescription } from '@renderer/lib/ui/alert';
-import { Badge } from '@renderer/lib/ui/badge';
-import { Button } from '@renderer/lib/ui/button';
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuCheckboxItem,
-  DropdownMenuItem,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from '@renderer/lib/ui/dropdown-menu';
-import { Spinner } from '@renderer/lib/ui/spinner';
 import { log } from '@renderer/utils/logger';
 import type {
   LinkedIdentity,
@@ -64,7 +65,7 @@ import { switchRoomsStore } from './switch-rooms-store';
 import { switchServersStore } from './switch-servers-store';
 import { unconfirmedLinksQuery } from './unconfirmed-links';
 import { useMyIdentities, useMyPendingIdentities } from './use-my-identities';
-import { administersWorkspaceInScope } from './workspace-admin';
+import { mayConnectMessagingApp } from './workspace-admin';
 
 /**
  * The messaging apps bridged to a server, which account in each one is the
@@ -99,7 +100,7 @@ export const MessagingAppsCard = observer(function MessagingAppsCard({
   const workspaceId = workspacesStore.idOnServerInScope(serverId);
   // Everyone links their own accounts here; the workspace's side (connecting
   // an app, its token, its defaults) is for its admins.
-  const isAdmin = administersWorkspaceInScope(serverId);
+  const isAdmin = workspaceId !== null && mayConnectMessagingApp(workspaceId);
   const flags = useFeatureFlags(serverId);
   // With chats on, Switch Console's own chats and rooms need no messaging app.
   const chatsWithoutApp = flags.agent_chats || flags.group_chats;
@@ -225,6 +226,22 @@ export const MessagingAppsCard = observer(function MessagingAppsCard({
   // A chat connected from either dialog lands in the chat, on no signal
   // Switch Console receives, so the sidebar and the chat list are looked at
   // again when the dialog goes away rather than waited on.
+  const handleRestart = async (bridge: RemoteBridge) => {
+    if (workspaceId === null) return;
+    setToggleError(null);
+    try {
+      const result = await rpc.workspaces.restartBridge({ workspaceId, bridgeId: bridge.id });
+      if (result.kind !== 'updated') {
+        setToggleError(`Could not restart ${bridge.displayName}: ${messageForUpdate(result)}`);
+        return;
+      }
+      showToast({ title: `Restarted ${bridge.displayName}` });
+      await queryClient.invalidateQueries({ queryKey: ['remote-bridges', workspaceId] });
+    } catch (cause) {
+      setToggleError(failureText(cause, `Could not restart ${bridge.displayName}.`));
+    }
+  };
+
   const refreshChats = () => {
     void switchRoomsStore.refreshRoomState();
     void queryClient.invalidateQueries({ queryKey: ['connected-chats', workspaceId] });
@@ -382,6 +399,7 @@ export const MessagingAppsCard = observer(function MessagingAppsCard({
                         })
                     : null
                 }
+                onRestart={() => void handleRestart(bridge)}
                 onDisconnect={() => {
                   if (workspaceId === null) return;
                   showDisconnectMessagingApp({
@@ -435,7 +453,7 @@ export const MessagingAppsCard = observer(function MessagingAppsCard({
  * has exactly one thing worth doing to it, and burying that is what would make
  * the row's warning unactionable. Everything else — changing or dropping the
  * account, requiring older links be confirmed, channel creation, opening the
- * app, replacing its token, disconnecting it —
+ * app, restarting it, replacing its token, disconnecting it —
  * is in the menu.
  */
 export function MessagingAppRow({
@@ -451,6 +469,7 @@ export function MessagingAppRow({
   onToggleChannelCreation,
   onConnectChat,
   onReplaceToken,
+  onRestart,
   onDisconnect,
 }: {
   /** Null while this install has not resolved the server's workspace; the
@@ -474,6 +493,8 @@ export function MessagingAppRow({
   onConnectChat: (() => void) | null;
   /** Set on a connection to the workspace's own bot, for an admin. */
   onReplaceToken: (() => void) | null;
+  /** Stop and start the app, so it learns its platform again. Admin-only. */
+  onRestart: () => void;
   onDisconnect: () => void;
 }) {
   const showClaimIdentity = useShowModal('claimIdentityModal');
@@ -489,7 +510,7 @@ export function MessagingAppRow({
   const platform = bridgePlatformLabel(bridge.type);
   const claim = () => {
     if (workspaceId === null) return;
-    showClaimIdentity({ workspaceId, bridgeId: bridge.id });
+    showClaimIdentity({ workspaceId, bridgeId: bridge.id, offerBuddy: true });
   };
   const confirmLink = (
     target: { id: string; externalUsername: string },
@@ -499,6 +520,7 @@ export function MessagingAppRow({
     showClaimIdentity({
       workspaceId,
       bridgeId: bridge.id,
+      offerBuddy: true,
       confirm: { identityId: target.id, externalUsername: target.externalUsername, kind },
     });
   };
@@ -819,6 +841,10 @@ export function MessagingAppRow({
             {isAdmin && (
               <>
                 <DropdownMenuSeparator />
+                <DropdownMenuItem onClick={onRestart}>
+                  <RotateCw className="size-4" />
+                  Restart
+                </DropdownMenuItem>
                 {onReplaceToken !== null && (
                   <DropdownMenuItem onClick={onReplaceToken}>
                     <Key className="size-4" />
@@ -866,6 +892,39 @@ export function MessagingAppRow({
           )}
         </Alert>
       )}
+
+      {/* A Teams connection Switch is in no team on cannot make a room's
+          channel. Its own alert, since approving again does not fix it; not
+          shown where an admin turned channel creation off on purpose. */}
+      {bridge.teamPlacementSupported &&
+        bridge.canCreateChannels &&
+        bridge.channelCreationBlocker !== null && (
+          <Alert variant="info" className="ml-8">
+            <Users className="size-4" />
+            <AlertDescription className="text-foreground">
+              <p>{bridge.channelCreationBlocker}</p>
+            </AlertDescription>
+            {isAdmin && (
+              <AlertAction>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={workspaceId === null}
+                  onClick={() => {
+                    if (workspaceId === null) return;
+                    showTeamsPlacement({
+                      workspaceId,
+                      bridgeId: bridge.id,
+                      bridgeDisplayName: bridge.displayName,
+                    });
+                  }}
+                >
+                  Manage Microsoft Teams…
+                </Button>
+              </AlertAction>
+            )}
+          </Alert>
+        )}
     </div>
   );
 }

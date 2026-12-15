@@ -49,6 +49,7 @@ from switch_core.config import ControllerRelease, DeploymentKind
 from switch_core.connections.broker import ServiceBroker
 from switch_core.db.models import (
     TENANT_ZERO_ID,
+    AgentController,
     Client,
     Room,
     Tenant,
@@ -60,13 +61,16 @@ from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.agent_session_store import AgentSessionStore
 from switch_core.db.stores.agent_store import AgentStore
 from switch_core.db.stores.api_key_store import ApiKeyStore
+from switch_core.db.stores.external_user_store import ExternalUserStore
+from switch_core.db.stores.hosted_machine_store import _workspace_row
 from switch_core.db.stores.organization_store import OrganizationStore
+from switch_core.db.stores.room_group_store import RoomGroupStore
 from switch_core.db.stores.room_role_store import RoomRoleStore
 from switch_core.db.stores.room_store import RoomStore
 from switch_core.db.stores.switch_core_process_store import SwitchCoreProcessStore
 from switch_core.db.stores.template_store import TemplateStore
 from switch_core.db.stores.user_store import UserStore
-from switch_core.feature_flags import ADDITIONAL_AGENT_PROVIDERS
+from switch_core.feature_flags import ADDITIONAL_AGENT_PROVIDERS, GROK_BUILD, SKILLS
 from switch_core.gateway import dependencies as gw_deps
 from switch_core.gateway.auth import create_jwt
 from switch_core.gateway.providers import router as providers_router
@@ -77,10 +81,13 @@ from switch_core.management.errors import ManagementError
 from switch_core.management.wiring import Management, build_management
 from switch_core.process_lease import ProcessLease
 from switch_core.signals import SignalBus
+from switch_core.telemetry import TelemetryService
 from switch_core.user_changes import LocalUserChanges, SignalUserChanges
 from tests.db_buffer import db_buffer_on
+from tests.route_cache import cached_routes
 from tests.switch_core.connections.fake_vendor import FakeVendor
 from tests.switch_core.connections.github_seed import github_broker
+from tests.switch_core.hosted_machine_helpers import seed_machine
 
 TEST_KEYRING = Keyring.parse("test:" + "x" * 40, legacy_secret=None)
 
@@ -139,11 +146,15 @@ class _FakeClientLifecycle:
     def announce(self, tenant_id: str, client_ids: object = None) -> None:
         return None
 
-    def get_by_agent_id(self, agent_id: str) -> None:
+    def get_tenant_agent(self, agent_id: str, tenant_id: str) -> None:
         """No client is ever started here."""
         return None
 
     def get(self, client_id: str) -> None:
+        """No client is ever started here, so a rename has no actor to tell."""
+        return None
+
+    async def rename(self, tenant_id: str, client_id: str, display_name: str) -> None:
         """No client is ever started here, so a rename has no actor to tell."""
         return None
 
@@ -174,6 +185,8 @@ def protocol_service(
     svc.agent_session_store = AgentSessionStore()
     svc.user_store = UserStore()
     svc.room_role_store = RoomRoleStore()
+    svc.room_group_store = RoomGroupStore()
+    svc.external_user_store = ExternalUserStore()
     return svc
 
 
@@ -225,9 +238,14 @@ def build_harness(
     server_url: str | None = SERVER_URL,
     third_party_avatars: bool = True,
     additional_agent_providers: bool = True,
+    grok_build: bool = False,
+    skills: bool = False,
     controller_release: ControllerRelease | None = None,
     signal_engine: Callable[[], Any] = _no_listening_engine,
+    workspace_allowed: Callable[[str], bool] = lambda _tenant_id: True,
+    workspace_restricted: bool = False,
     deployment_kind: DeploymentKind = "self_hosted",
+    telemetry: TelemetryService | None = None,
 ) -> Harness:
     """The controller-token cache is on, as it is by default in production,
     so every management test runs through it."""
@@ -237,6 +255,7 @@ def build_harness(
         ttl_seconds=controller_auth_ttl_seconds, max_entries=64
     )
     protocol = protocol_service(session_factory, cache)
+    protocol.telemetry = telemetry
     process_id = str(uuid.uuid4())
     signal_bus = SignalBus(session_factory, signal_engine, process_id=process_id)
     user_changes = LocalUserChanges()
@@ -245,7 +264,11 @@ def build_harness(
         status_interval_seconds=STATUS_INTERVAL,
         server_url=server_url,
         third_party_avatars=third_party_avatars,
-        feature_flags={ADDITIONAL_AGENT_PROVIDERS: additional_agent_providers},
+        feature_flags={
+            ADDITIONAL_AGENT_PROVIDERS: additional_agent_providers,
+            GROK_BUILD: grok_build,
+            SKILLS: skills,
+        },
         controller_release=controller_release,
         session_factory=session_factory,
         presence=protocol.connections.controllers,
@@ -259,8 +282,12 @@ def build_harness(
             session_factory=session_factory,
             processes=SwitchCoreProcessStore(),
             key_ids=[key.id for key in TEST_KEYRING.keys],
+            booting=False,
         ),
         user_changes=SignalUserChanges(local=user_changes, bus=signal_bus),
+        workspace_allowed=workspace_allowed,
+        workspace_restricted=workspace_restricted,
+        telemetry=telemetry,
     )
 
     async def _session() -> AsyncIterator[AsyncSession]:
@@ -269,14 +296,18 @@ def build_harness(
 
     agent_app = FastAPI()
     gateway_app = FastAPI()
-    gateway_app.include_router(providers_router)
     vendor = FakeVendor()
     broker = github_broker(session_factory, TEST_KEYRING, vendor)
     agent_app.state.service_broker = broker
     gateway_app.state.service_broker = broker
-    management.install(
-        agent_bridge_app=agent_app, gateway_app=gateway_app, protocol=protocol
-    )
+    with cached_routes():
+        gateway_app.include_router(providers_router)
+        management.install(
+            agent_bridge_app=agent_app, gateway_app=gateway_app, protocol=protocol
+        )
+        agent_app.include_router(activity_router)
+        agent_app.include_router(api_router, prefix="/agents")
+        agent_app.include_router(operations_router)
     # `install` sets management's request dependencies in module state, one
     # per process, and two harnesses in one test are two processes: each app
     # is pointed at its own, or the first's routes record what they do as the
@@ -285,9 +316,6 @@ def build_harness(
         app.dependency_overrides[get_management] = lambda: management.service
         app.dependency_overrides[get_authenticator] = lambda: management.authenticator
 
-    agent_app.include_router(activity_router)
-    agent_app.include_router(api_router, prefix="/agents")
-    agent_app.include_router(operations_router)
     agent_app.dependency_overrides[bridge_deps.get_session] = _session
     agent_app.dependency_overrides[bridge_deps.get_session_factory] = lambda: (
         session_factory
@@ -313,8 +341,9 @@ def build_harness(
         deployment_kind=deployment_kind,
         feature_flags={
             "agent_management": True,
-            "switch_buddy": True,
             ADDITIONAL_AGENT_PROVIDERS: additional_agent_providers,
+            GROK_BUILD: grok_build,
+            SKILLS: skills,
         },
     )
     agent_app.mount("/gateway", gateway_app)
@@ -356,6 +385,24 @@ async def add_member(
         return user
 
 
+async def add_admin(
+    session_factory: async_sessionmaker[AsyncSession], name: str
+) -> User:
+    """A member who is an admin of the default workspace."""
+    user = await add_member(session_factory, name)
+    async with session_factory() as session:
+        await session.execute(
+            update(TenantMember)
+            .where(
+                TenantMember.tenant_id == TENANT_ZERO_ID,
+                TenantMember.user_id == user.id,
+            )
+            .values(role="admin")
+        )
+        await session.commit()
+    return user
+
+
 async def set_archived(harness: Harness, *, archived: bool) -> None:
     """Archive or restore tenant zero, as the route's commit does."""
     async with harness.session_factory() as session:
@@ -386,6 +433,7 @@ def cookies_for(user: User, tenant_id: str = TENANT_ZERO_ID) -> dict[str, str]:
             session_version=0,
             auth_time=datetime.now(UTC),
             session_id=secrets.token_urlsafe(16),
+            identity_session=None,
         )
     }
 
@@ -519,6 +567,44 @@ async def enroll_daemon(
         owner=owner,
         harness=harness,
     )
+
+
+async def enroll_cloud_device(
+    harness: Harness,
+    client: httpx.AsyncClient,
+    owner: User,
+    *,
+    state: str,
+    desired_state: str,
+    stop_reason: str | None,
+    retain_until: datetime | None,
+) -> EnrolledController:
+    """`owner`'s Switch Cloud box in the default workspace, enrolled there as
+    the device named `<owner>-cloud`."""
+    controller = await enroll_console(
+        harness, client, owner, name=f"{owner.name}-cloud"
+    )
+    async with harness.session_factory() as session:
+        await session.execute(
+            update(AgentController)
+            .where(AgentController.id == controller.controller_id)
+            .values(kind="ec2")
+        )
+        machine = await seed_machine(
+            session,
+            owner_id=owner.id,
+            state=state,
+            desired_state=desired_state,
+            stop_reason=stop_reason,
+            revision=1,
+            backend="box",
+        )
+        machine.retain_until = retain_until
+        workspace = await _workspace_row(session, machine.id)
+        assert workspace is not None
+        workspace.controller_id = controller.controller_id
+        await session.commit()
+    return controller
 
 
 async def report_status(

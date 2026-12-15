@@ -2,7 +2,8 @@
 
 Each is made the first time a case asks for it, so a case pays only for what
 its route reads. Everything is private where it has a visibility, so reading,
-changing and deleting it is its owner's and an admin's, and nobody else's.
+changing and deleting it is its owner's and the operator's, and nobody
+else's: administering the workspace does not reach it.
 
 Each persona asks about a world of its own, `tag` keeping its names apart, so
 what one is let do never changes what the next is asked about.
@@ -1082,3 +1083,34 @@ class World:
     async def oauth_install(self) -> str:
         """The workspace's Slack install (`harness.Installs`)."""
         return "s1"
+
+    # ── Skills ───────────────────────────────────────────────────────────
+
+    async def skill_slug(self) -> str:
+        return f"matrix-skill-{self.tag.lower().replace('_', '-')}"
+
+    async def skill(self) -> str:
+        """A skill in the owner's library."""
+        if "skill" not in self._made:
+            created = await self._as_owner(
+                "POST",
+                "/gateway/skills",
+                {
+                    "slug": f"owner-skill-{self.tag.lower().replace('_', '-')}",
+                    "description": "Matrix skill.",
+                    "content": "# Matrix skill",
+                },
+            )
+            self._made["skill"] = created["id"]
+        return str(self._made["skill"])
+
+    async def attached_skill(self) -> str:
+        """A skill in the owner's library attached to the owner's agent."""
+        if "attached_skill" not in self._made:
+            agent_id = await self.agent()
+            skill_id = await self.skill()
+            await self._as_owner(
+                "POST", f"/gateway/agents/{agent_id}/skills/{skill_id}"
+            )
+            self._made["attached_skill"] = skill_id
+        return str(self._made["attached_skill"])

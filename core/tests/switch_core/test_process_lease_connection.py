@@ -59,7 +59,7 @@ async def lease_engine(
         DB_PASSWORD=str(url.password),
         DB_NAME=str(url.database),
     )
-    engine = create_lease_engine(config)
+    engine = create_lease_engine(config, "test lease")
     try:
         yield engine
     finally:
@@ -72,6 +72,7 @@ def _lease(shared: AsyncEngine, renewals: AsyncEngine | None = None) -> ProcessL
         session_factory=create_session_factory(shared),
         processes=SwitchCoreProcessStore(),
         key_ids=[key.id for key in TEST_KEYRING.keys],
+        booting=False,
         renewal_session_factory=(
             create_session_factory(renewals) if renewals is not None else None
         ),

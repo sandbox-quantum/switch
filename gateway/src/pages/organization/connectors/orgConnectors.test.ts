@@ -3,7 +3,6 @@ import { app } from "../../connector-apps/testFixtures";
 import {
   POLICIES,
   type Policy,
-  appRowStatus,
   available,
   needsConfirming,
   offConfirmation,
@@ -120,13 +119,5 @@ describe("what stands before anyone can use a connector", () => {
         app({ source: "none", saved_client_id: null, server_app: false }),
       ),
     ).toBeNull();
-  });
-});
-
-describe("an app's row", () => {
-  it("says the workspaces use Switch's app while the organization has none", () => {
-    expect(appRowStatus(app({ server_app: true }), "not_set_up")).toBe("Using Switch's app");
-    expect(appRowStatus(app({ server_app: false }), "not_set_up")).toBe("Not set up");
-    expect(appRowStatus(app(), "ready")).toBe("Set up");
   });
 });

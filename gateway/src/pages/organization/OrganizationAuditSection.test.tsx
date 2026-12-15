@@ -157,8 +157,8 @@ describe("OrganizationAuditSection", () => {
     render(<OrganizationAuditSection organizationName="Acme" membersFromDirectory={true} />);
 
     const demoted = within(await screen.findByTestId("row-e1"));
-    expect(demoted.getByText("Demoted to Viewer from WorkOS")).toBeTruthy();
-    expect(demoted.getByText("Org Admin → Viewer")).toBeTruthy();
+    expect(demoted.getByText("Demoted to Member from WorkOS")).toBeTruthy();
+    expect(demoted.getByText("Admin → Member")).toBeTruthy();
     // A workspace's roles are Switch Rooms' own, whoever keeps the members.
     const inWorkspace = within(screen.getByTestId("row-e2"));
     expect(inWorkspace.getByText("Core · Workspace admin → Member")).toBeTruthy();

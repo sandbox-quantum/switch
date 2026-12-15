@@ -34,15 +34,20 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from switch_core.accounts.organization_purge import OrganizationPurge
+from switch_core.accounts.own_organizations import OutsideSwitch
 from switch_core.accounts.suspension import SuspensionEffects
 from switch_core.bridges.agent.api_key_cache import ApiKeyCache
 from switch_core.bridges.agent.controller_auth_cache import ControllerAuthCache
 from switch_core.bridges.agent.protocol.agent_connections import AgentConnectionRegistry
 from switch_core.bridges.agent.protocol.agent_core import AgentCore
+from switch_core.bridges.collaboration.install import MessagingInstallerRegistry
 from switch_core.bridges.resource.service import ResourceService
 from switch_core.config import SwitchConfig
 from switch_core.connections.app_credentials import ConnectorApps
+from switch_core.connections.custom import CustomConnectors
 from switch_core.connections.organization_apps import OrganizationApps
+from switch_core.connections.registry import ClientRegistration
 from switch_core.db.models import (
     Organization,
     OrganizationMember,
@@ -79,6 +84,7 @@ from switch_core.decision.settings import DecisionAvailability
 from switch_core.feature_flags import KNOWN_FEATURE_FLAGS
 from switch_core.gateway.app import create_gateway_app
 from switch_core.gateway.auth import create_jwt
+from switch_core.gateway.identity_sessions import IdentitySessions
 from switch_core.management.dependencies import init_management_dependencies
 from switch_core.management.wiring import (
     Management,
@@ -86,13 +92,14 @@ from switch_core.management.wiring import (
     mount_gateway_routes,
 )
 from switch_core.organization_directory import LocalDirectory
-from switch_core.outbound import OutboundPolicy
+from switch_core.outbound import GuardedAsyncClient, OutboundPolicy
 from switch_core.process_lease import ProcessLease
 from switch_core.providers.github import GitHubConnections, GitHubReach
 from switch_core.signals import SignalBus
 from switch_core.tenant_context import tenant_scope
 from switch_core.transport.observer import IgnoreParticipantMessages
 from switch_core.user_changes import LocalUserChanges, SignalUserChanges
+from tests.route_cache import cached_routes
 from tests.switch_core.connections.fake_vendor import FakeVendor
 from tests.switch_core.connections.github_seed import github_broker
 from tests.switch_core.gateway.conftest import (
@@ -323,12 +330,19 @@ def _management(
             session_factory=session_factory,
             processes=SwitchCoreProcessStore(),
             key_ids=[key.id for key in settings.keyring.keys],
+            booting=False,
         ),
         user_changes=SignalUserChanges(local=LocalUserChanges(), bus=signal_bus),
+        telemetry=None,
     )
 
 
+ORIGIN = "https://switch.example.com"
+
+
 def config() -> SwitchConfig:
+    # Its gateway_public_url, https://switch.example.com, is the origin every
+    # request names, as the dashboard's would.
     return SURFACE._config(frozenset(KNOWN_FEATURE_FLAGS))  # type: ignore[no-any-return]
 
 
@@ -362,47 +376,60 @@ def build_gateway(session_factory: async_sessionmaker[AsyncSession]) -> FastAPI:
     )
     protocol.room_service = room_service  # type: ignore[assignment]
     protocol.resource_service = resource_service  # type: ignore[assignment]
-    gateway = create_gateway_app(
-        agent_store=AgentStore(),
-        room_store=RoomStore(),
-        room_group_store=RoomGroupStore(),
-        room_service=room_service,
-        bridge_store=CollaborationBridgeStore(),
-        client_lifecycle=Fake("client_lifecycle"),  # type: ignore[arg-type]
-        collab_lifecycle=_Bridges(),  # type: ignore[arg-type]
-        event_buffer=Fake("event_buffer"),  # type: ignore[arg-type]
-        session_factory=session_factory,
-        user_store=UserStore(),
-        external_user_store=ExternalUserStore(),
-        api_key_store=ApiKeyStore(),
-        invitation_store=InvitationStore(),
-        join_domain_store=JoinDomainStore(),
-        organization_store=OrganizationStore(),
-        organization_directory=LocalDirectory(),
-        template_store=TemplateStore(),
-        usage_store=UsageStore(),
-        budget_store=BudgetStore(),
-        resource_service=resource_service,
-        protocol=protocol,
-        install_service=installs(),
-        invite_mailer=None,
-        user_changes=LocalUserChanges(),
-        chat_service=chat_service,
-        connector_apps=stand_in(
-            ConnectorApps, "connector_apps", github_app=lambda: None
-        ),
-        config=settings,
-        trust_connection_check=_trust_connection_check,  # type: ignore[arg-type]
-    )
-    management = _management(session_factory, protocol, settings)
-    init_management_dependencies(
-        service=management.service,
-        authenticator=management.authenticator,
-        session_factory=session_factory,
-    )
-    mount_gateway_routes(gateway)
+    with cached_routes():
+        gateway = create_gateway_app(
+            agent_store=AgentStore(),
+            room_store=RoomStore(),
+            room_group_store=RoomGroupStore(),
+            room_service=room_service,
+            bridge_store=CollaborationBridgeStore(),
+            client_lifecycle=Fake("client_lifecycle"),  # type: ignore[arg-type]
+            collab_lifecycle=_Bridges(),  # type: ignore[arg-type]
+            event_buffer=Fake("event_buffer"),  # type: ignore[arg-type]
+            session_factory=session_factory,
+            user_store=UserStore(),
+            external_user_store=ExternalUserStore(),
+            api_key_store=ApiKeyStore(),
+            invitation_store=InvitationStore(),
+            join_domain_store=JoinDomainStore(),
+            organization_store=OrganizationStore(),
+            organization_directory=LocalDirectory(),
+            template_store=TemplateStore(),
+            usage_store=UsageStore(),
+            budget_store=BudgetStore(),
+            resource_service=resource_service,
+            protocol=protocol,
+            install_service=installs(),
+            invite_mailer=None,
+            user_changes=LocalUserChanges(),
+            chat_service=chat_service,
+            connector_apps=stand_in(
+                ConnectorApps, "connector_apps", github_app=lambda: None
+            ),
+            config=settings,
+            trust_connection_check=_trust_connection_check,  # type: ignore[arg-type]
+        )
+        management = _management(session_factory, protocol, settings)
+        init_management_dependencies(
+            service=management.service,
+            authenticator=management.authenticator,
+            session_factory=session_factory,
+        )
+        mount_gateway_routes(gateway)
     gateway.state.service_broker = github_broker(
         session_factory, settings.keyring, FakeVendor()
+    )
+    gateway.state.service_broker.use_custom_connectors(
+        CustomConnectors(
+            session_factory=session_factory,
+            http=GuardedAsyncClient(OutboundPolicy.parse(""), verify=True),
+            registration=ClientRegistration(
+                session_factory=session_factory,
+                keyring=settings.keyring,
+                public_url=None,
+                server_name="Switch",
+            ),
+        )
     )
     gateway.state.organization_apps = stand_in(
         OrganizationApps,
@@ -417,7 +444,28 @@ def build_gateway(session_factory: async_sessionmaker[AsyncSession]) -> FastAPI:
         management=management.service,
     )
     gateway.state.controller_revoker = management.service
+    # What account deletion tears a person's machines down through, as
+    # `main.py` wires it.
+    gateway.state.organization_purge = OrganizationPurge(
+        session_factory=session_factory,
+        broker=gateway.state.service_broker,
+        installers=MessagingInstallerRegistry(),
+        keyring=settings.keyring,
+        signals=Fake("signals"),  # type: ignore[arg-type]
+        controller_removed=lambda _controller_id: None,
+        admin_email=settings.gateway_admin_email,
+        sign_in_issuer=None,
+    )
+    gateway.state.outside_switch = OutsideSwitch(
+        session_factory=session_factory,
+        trust=Fake("trust"),  # type: ignore[arg-type]
+        workos=None,
+        sign_in_issuer=None,
+    )
     gateway.state.workspace_archive = Fake("workspace_archive")
+    gateway.state.identity_sessions = IdentitySessions(
+        session_factory, None, settings.keyring
+    )
     # Auto-route's decision client, asking nothing: the decision settings
     # routes read and save the workspace's row, and Test meets a service that
     # is down.
@@ -504,8 +552,12 @@ class People:
             session_version=0,
             auth_time=datetime.now(UTC),
             session_id=secrets.token_urlsafe(16),
+            identity_session=None,
         )
-        return {"cookie": f"switch_auth={token}"}
+        return {
+            "cookie": f"switch_auth={token}",
+            "origin": ORIGIN,
+        }
 
 
 async def seed_people(session_factory: async_sessionmaker[AsyncSession]) -> People:
@@ -532,6 +584,9 @@ async def seed_people(session_factory: async_sessionmaker[AsyncSession]) -> Peop
                     name=persona.value,
                     email=email_of(persona),
                     role="admin" if persona is Persona.OPERATOR else "user",
+                    # Confirmed, so routes that need a confirmed address are
+                    # asked about the role alone.
+                    email_verified_at=datetime.now(UTC),
                 )
                 session.add(user)
                 ids[persona] = user.id
@@ -571,6 +626,7 @@ def client(gateway: FastAPI) -> httpx.AsyncClient:
     return httpx.AsyncClient(
         transport=httpx.ASGITransport(app=root, raise_app_exceptions=False),
         base_url="http://switch.test",
+        headers={"origin": ORIGIN},
     )
 
 

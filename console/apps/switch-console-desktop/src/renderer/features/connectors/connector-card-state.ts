@@ -1,5 +1,12 @@
+import {
+  type ConnectorCardView,
+  type ConnectorFix,
+  type ConnectorTone,
+  customCardView,
+} from '@switch-console/chat-ui/contracts/connectors';
 import type { ConnectionCatalogEntry } from '@shared/core/switch-servers/connection-catalog';
 import type { ConnectorAppsPage } from '@shared/core/switch-servers/dashboard-pages';
+import { cardQuickAction } from './connectors-catalog';
 
 export type ConnectorCardKind =
   | 'coming_soon'
@@ -34,18 +41,15 @@ export type ConnectorViewer = {
  */
 export type ConnectorAppSetUp =
   | { by: 'viewer'; at: 'settings' | ConnectorAppsPage }
-  | { by: 'organization-admin'; at: AnsweredAppsPage }
+  | { by: 'organization-admin' }
   | { by: 'operator' }
   | { by: 'command' };
-
-/** The dashboard pages for connector apps on a server that says who sets them up. */
-type AnsweredAppsPage = Exclude<ConnectorAppsPage, 'platform'>;
 
 /**
  * {@link ConnectorAppSetUp} for the person looking. A server with a
  * dashboard says who may (`canManage`): its operator, or the admin of its one
- * organization, in either layout of the dashboard. To anyone else it says
- * whether its organization's admins set the apps up in the dashboard
+ * organization, in the dashboard. To anyone else it says whether its
+ * organization's admins set the apps up in the dashboard
  * (`inDashboard`) or the operator does with the command. Where it does not
  * say, or there is no dashboard (which leaves Admin › Apps), only the
  * operator may, and anyone else is told what they were before the server
@@ -54,13 +58,11 @@ type AnsweredAppsPage = Exclude<ConnectorAppsPage, 'platform'>;
 export function connectorAppSetUp({
   operator,
   servesDashboard,
-  gatewayV2,
   canManage,
   inDashboard,
 }: {
   operator: boolean;
   servesDashboard: boolean;
-  gatewayV2: boolean;
   /** The server's `can_manage_connector_apps`; null where it does not say. */
   canManage: boolean | null;
   /** The server's `connector_apps_in_dashboard`; null where it does not say. */
@@ -69,23 +71,11 @@ export function connectorAppSetUp({
   const operatorOnly = (at: 'settings' | ConnectorAppsPage): ConnectorAppSetUp =>
     operator ? { by: 'viewer', at } : { by: 'operator' };
   if (!servesDashboard) return operatorOnly('settings');
-  if (canManage === null) return operatorOnly(gatewayV2 ? 'platform' : 'old-layout');
-  const at: AnsweredAppsPage = gatewayV2 ? 'organization-settings' : 'old-layout';
-  if (canManage) return { by: 'viewer', at };
-  if (inDashboard === true) return { by: 'organization-admin', at };
-  if (inDashboard === false) return { by: 'command' };
-  return gatewayV2 ? { by: 'command' } : { by: 'operator' };
+  if (canManage === null) return operatorOnly('platform');
+  if (canManage) return { by: 'viewer', at: 'organization-settings' };
+  if (inDashboard === true) return { by: 'organization-admin' };
+  return { by: 'command' };
 }
-
-/** Where an organization's admin sets the apps up, in words for the person sent to them. */
-const ORGANIZATION_ADMIN_SETS_UP = {
-  'organization-settings':
-    'An admin of your organization sets it up in Organization settings › Connector apps.',
-  'old-layout': 'An admin of your organization sets it up in the dashboard, under Connectors.',
-} as const satisfies Record<AnsweredAppsPage, string>;
-
-/** The one fix a card or profile offers: set the app up, or turn it on for the workspace. */
-export type ConnectorFix = 'set_up' | 'turn_on';
 
 export type ConnectorCardState = {
   kind: ConnectorCardKind;
@@ -93,27 +83,26 @@ export type ConnectorCardState = {
   label: string;
   /** Why, under the badge; null when the badge says it all. */
   detail: string | null;
-  tone: 'muted' | 'problem' | 'good';
+  tone: ConnectorTone;
   /** What the person looking can do about it themselves; null when nothing. */
   fix: ConnectorFix | null;
 };
-
-export const FIX_LABEL = {
-  set_up: 'Set up',
-  turn_on: 'Turn on',
-} as const satisfies Record<ConnectorFix, string>;
 
 /** A service whose app is not set up, as {@link ConnectorAppSetUp} says who sets it up. */
 function appNotSetUpState(
   entry: ConnectionCatalogEntry,
   setUp: ConnectorAppSetUp
 ): ConnectorCardState {
+  // Named where it is another connector's app (Google Docs signs in through
+  // Google Workspace's), so the person knows which one to set up.
+  const app = entry.app === null || entry.app.slug === entry.slug ? null : entry.app.name;
+  const its = app === null ? 'its app' : `the ${app} app`;
   switch (setUp.by) {
     case 'viewer':
       return {
         kind: 'needs_setup',
         label: 'Needs setup',
-        detail: `Set up its app once, and everyone on this server can connect ${entry.name}.`,
+        detail: `Set up ${its} once, and everyone on this server can connect ${entry.name}.`,
         tone: 'muted',
         fix: 'set_up',
       };
@@ -121,7 +110,10 @@ function appNotSetUpState(
       return {
         kind: 'unavailable',
         label: 'Unavailable',
-        detail: ORGANIZATION_ADMIN_SETS_UP[setUp.at],
+        detail:
+          app === null
+            ? 'An admin of your organization sets it up in Organization settings › Connector apps.'
+            : `An admin of your organization sets up ${its} in Organization settings › Connector apps.`,
         tone: 'muted',
         fix: null,
       };
@@ -129,8 +121,7 @@ function appNotSetUpState(
       return {
         kind: 'unavailable',
         label: 'Unavailable',
-        detail:
-          'Whoever runs your Switch server sets up its app with the switch-connector-apps command, where Switch runs.',
+        detail: `Whoever runs your Switch server sets up ${its} with the switch-connector-apps command, where Switch runs.`,
         tone: 'muted',
         fix: null,
       };
@@ -138,7 +129,10 @@ function appNotSetUpState(
       return {
         kind: 'unavailable',
         label: 'Unavailable',
-        detail: 'Ask whoever runs your Switch server to set it up.',
+        detail:
+          app === null
+            ? 'Ask whoever runs your Switch server to set it up.'
+            : `Ask whoever runs your Switch server to set up ${its}.`,
         tone: 'muted',
         fix: null,
       };
@@ -168,6 +162,8 @@ function unavailableState(
             : `${entry.name} needs a server with an https address, or one on this computer, so it can't work on this one.`,
         fix: null,
       };
+    case 'key_never_expires':
+      return { ...unavailable, label: 'Disabled by policy', detail: reason, fix: null };
     case 'needs_public_url':
       return {
         ...unavailable,
@@ -237,12 +233,70 @@ export function connectorCardState(
     };
   if (entry.status === 'connected')
     return { kind: 'connected', label: 'Connected', detail: null, tone: 'good', fix: null };
+  // Connectable without its app (GitHub by pasted token): the operator is
+  // offered to set the app up, so people can sign in too.
+  if (viewer.operator && entry.server_setup_needed)
+    return {
+      kind: 'connect',
+      label: 'Not connected',
+      detail: `Set up its app so people can sign in to ${entry.name}, not only paste a token.`,
+      tone: 'muted',
+      fix: 'set_up',
+    };
   return { kind: 'connect', label: 'Not connected', detail: null, tone: 'muted', fix: null };
 }
 
-/** The badge variant for a card's tone. */
-export const TONE_BADGE = {
-  problem: 'destructive',
-  good: 'outline',
-  muted: 'secondary',
-} as const satisfies Record<ConnectorCardState['tone'], string>;
+const BLOCKED: ReadonlySet<ConnectorCardKind> = new Set([
+  'needs_setup',
+  'unavailable',
+  'workspace_off',
+]);
+
+/**
+ * A catalog entry as the shared catalog draws its card: its one state, with
+ * the badge only where its control does not already say it, and the control
+ * {@link cardQuickAction} picks. A custom connector's says whose it is.
+ */
+export function connectorCardView(
+  entry: ConnectionCatalogEntry,
+  viewer: ConnectorViewer,
+  busy: boolean
+): ConnectorCardView {
+  const state = connectorCardState(entry, viewer);
+  // Listed only while connected, and not connected anew: it says so in
+  // place of its state.
+  const replaced = entry.replaced_by.length > 0;
+  const usable = state.kind === 'connect' || state.kind === 'connected';
+  // Reaches less than the service as a whole (an access profile's limit):
+  // said before connecting and after.
+  const limit = usable && !replaced ? entry.access_limit : null;
+  const card: ConnectorCardView = {
+    slug: entry.slug,
+    name: entry.name,
+    description: entry.description,
+    meta: entry.category ?? '',
+    category: entry.category,
+    comingSoon: state.kind === 'coming_soon',
+    beta: Boolean(entry.beta),
+    blocked: BLOCKED.has(state.kind),
+    badge: replaced
+      ? { label: 'Legacy', tone: 'muted' }
+      : !usable
+        ? { label: state.label, tone: state.tone }
+        : limit !== null
+          ? { label: 'Limited', tone: 'muted' }
+          : null,
+    detail: replaced
+      ? state.kind === 'connected'
+        ? 'Now separate connectors. Yours keeps working.'
+        : state.kind === 'reconnect'
+          ? 'Now separate connectors. Yours stopped working; connect them instead.'
+          : 'Now separate connectors.'
+      : (state.detail ?? limit),
+    quick: cardQuickAction(entry, state),
+    busy,
+    iconUrl: null,
+    tags: [],
+  };
+  return entry.custom ? customCardView(card, entry.custom) : card;
+}

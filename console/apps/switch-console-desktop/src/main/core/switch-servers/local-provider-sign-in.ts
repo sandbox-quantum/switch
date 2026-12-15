@@ -2,7 +2,7 @@ import { open } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { codexSourceHome } from '@switch-console/agent-providers';
+import { codexSourceHome, museAuthFilePath } from '@switch-console/agent-providers';
 import { z } from 'zod';
 import { providerDisplayName } from '@shared/core/providers/agent-provider-registry';
 import { localOpenCodeDatabasePath, readOpenCodeConsole } from './local-opencode-sign-in';
@@ -17,9 +17,12 @@ const subscriptionSchema = z.object({
   }),
 });
 
-export type LocalSignInProvider = 'codex' | 'opencode' | 'antigravity';
-
-export function localProviderAuthPath(provider: LocalSignInProvider): string {
+/**
+ * Where this computer keeps `provider`'s sign-in file, for a provider whose
+ * support says Console can send it (`localSignIn`), which a test holds to
+ * this. Throws for any other.
+ */
+export function localProviderAuthPath(provider: string): string {
   switch (provider) {
     case 'codex':
       return join(codexSourceHome(process.env), 'auth.json');
@@ -35,6 +38,8 @@ export function localProviderAuthPath(provider: LocalSignInProvider): string {
         'antigravity-acp',
         'acp_token.json'
       );
+    case 'muse':
+      return museAuthFilePath(process.env);
     default:
       throw new Error('This provider does not support local sign-in files.');
   }
@@ -42,7 +47,7 @@ export function localProviderAuthPath(provider: LocalSignInProvider): string {
 
 class SignInWritePending extends Error {}
 
-export async function readLocalProviderSignIn(provider: LocalSignInProvider, path: string) {
+export async function readLocalProviderSignIn(provider: string, path: string) {
   try {
     return await readLocalProviderSignInOnce(provider, path);
   } catch (error) {
@@ -52,7 +57,7 @@ export async function readLocalProviderSignIn(provider: LocalSignInProvider, pat
   }
 }
 
-async function readLocalProviderSignInOnce(provider: LocalSignInProvider, path: string) {
+async function readLocalProviderSignInOnce(provider: string, path: string) {
   if (provider === 'opencode') {
     const account = readOpenCodeConsole(localOpenCodeDatabasePath());
     if (account) return account;

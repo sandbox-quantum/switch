@@ -266,7 +266,7 @@ async def test_an_oversized_file_is_refused_without_being_downloaded(
     assert message.attachments == []
     [failure] = message.attachment_failures
     assert failure.filename == "big.bin"
-    assert "exceeds the 4 byte limit" in failure.reason
+    assert failure.reason == "it is larger than 4 bytes, the size limit for files"
     assert not any(c.path.startswith("/file-upload/") for c in fake.calls)
 
 
@@ -279,7 +279,9 @@ async def test_a_file_larger_than_it_said_is_cut_off_at_the_limit(
     await _deliver(
         adapter, _message(msg="", files=[{"_id": "file1", "name": "a.bin", "size": 1}])
     )
-    assert "over the 4 byte limit" in received.messages[0].attachment_failures[0].reason
+    assert received.messages[0].attachment_failures[0].reason == (
+        "it is larger than 4 bytes, the size limit for files"
+    )
 
 
 async def test_a_file_that_cannot_be_downloaded_is_disclosed(
@@ -291,7 +293,9 @@ async def test_a_file_that_cannot_be_downloaded_is_disclosed(
     )
     [message] = received.messages
     assert message.content == "see"
-    assert "download failed" in message.attachment_failures[0].reason
+    assert message.attachment_failures[0].reason == (
+        "Switch couldn't download it from Rocket.Chat"
+    )
 
 
 async def test_a_person_joining_is_reported(

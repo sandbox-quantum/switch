@@ -1,4 +1,4 @@
-import Add from "@mui/icons-material/Add";
+import { Plus } from "lucide-react";
 import { Alert, Box, Button, CircularProgress, Stack, Typography } from "@mui/material";
 import { useCallback, useState } from "react";
 import InfoTip from "../../../components/InfoTip";
@@ -42,7 +42,7 @@ export default function OrganizationWorkspacesSettings() {
         title={<Typography variant="h5">Workspaces</Typography>}
         description={
           <Stack direction="row" spacing={0.5} sx={{ alignItems: "center", mt: 0.5 }}>
-            <Typography variant="body2" color="text.secondary">
+            <Typography variant="body2" sx={{ color: "text.secondary" }}>
               The workspaces in {organization.data?.name ?? "this organization"}.
             </Typography>
             <InfoTip>
@@ -53,7 +53,7 @@ export default function OrganizationWorkspacesSettings() {
         }
         actions={
           session.can_add_workspace && (
-            <Button variant="contained" startIcon={<Add />} onClick={() => setCreateOpen(true)}>
+            <Button variant="contained" startIcon={<Plus size="1em" />} onClick={() => setCreateOpen(true)}>
               Create workspace
             </Button>
           )
@@ -66,6 +66,7 @@ export default function OrganizationWorkspacesSettings() {
       ) : (
         <WorkspacesTable
           administers={organization.data!.administers}
+          membersFromDirectory={organization.data!.members_from_directory}
           organizationName={organization.data!.name}
           currentId={session.tenant?.id ?? null}
           workspaces={workspaces.data!}

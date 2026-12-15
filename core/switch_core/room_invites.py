@@ -36,6 +36,8 @@ from typing import TYPE_CHECKING
 
 from switch_core.addressing import allows_on_behalf_of, can_address, parse_policy
 from switch_core.agent_display_name import agent_label_with_identifier
+from switch_core.bridges.agent.registration_bootstrap import acting_owner_id
+from switch_core.delivery.addressing import ADDRESSING_UNCLAIMED_MESSAGE
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -44,6 +46,7 @@ if TYPE_CHECKING:
     from switch_core.db.stores.agent_store import AgentStore
     from switch_core.db.stores.external_user_store import ExternalUserStore
     from switch_core.db.stores.room_store import RoomStore
+    from switch_core.delivery.addressing import AddressingResolver
 
 
 NOT_IN_ROOM_REFUSAL = (
@@ -71,6 +74,39 @@ def not_addressable_refusal(target: Agent, *, markdown: bool = False) -> str:
         "can't bring it into a room either. Ask its owner to invite it, or to "
         "let you address it."
     )
+
+
+async def chat_invite_refusal(
+    resolver: AddressingResolver,
+    session: AsyncSession,
+    *,
+    target: Agent,
+    room_id: str,
+    sender: str,
+    markdown: bool,
+) -> str | None:
+    """Why the person posting in a bridged room as `sender` may not invite
+    `target`, or None when they may: the rule for `!invite-agent` and for a
+    notice's Invite button alike.
+
+    Whoever posts in the channel is in the room, linked chat account or not,
+    so what is left is whether they may address the agent. An unlinked poster
+    passes only an agent anyone may address, and is told how to link when
+    linking is what stands in the way. `markdown` as for
+    `not_addressable_refusal`.
+    """
+    decision = await resolver.permitted(
+        session, agent=target, room_id=room_id, sender=sender
+    )
+    if decision.allowed:
+        return None
+    refusal = not_addressable_refusal(target, markdown=markdown)
+    if decision.refusal == ADDRESSING_UNCLAIMED_MESSAGE:
+        refusal += (
+            " If it's yours, this chat account isn't linked to your "
+            "Switch user yet: link it in Switch Console and try again."
+        )
+    return refusal
 
 
 class InviteRefused(PermissionError):
@@ -134,7 +170,12 @@ async def _user_may_address(
 
 
 def _admits_agent(
-    target: Agent, *, room_id: str, group_id: str | None, caller: Agent
+    target: Agent,
+    *,
+    room_id: str,
+    group_id: str | None,
+    caller: Agent,
+    caller_owner_id: str | None,
 ) -> bool:
     """Whether the policy admits `caller` itself: by name, or through an
     owner's-agents rule when both share an owner."""
@@ -145,7 +186,7 @@ def _admits_agent(
         sender_kind="agent",
         sender_id=caller.id,
         sender_user_ids=[],
-        sender_owner_user_id=caller.owner_id,
+        sender_owner_user_id=caller_owner_id,
         owner_user_id=target.owner_id,
     )
 
@@ -163,14 +204,21 @@ async def _agent_or_owner_may_address(
     may, or the target trusts that agent itself."""
     if parse_policy(target.addressing_policy).is_open():
         return True
-    if _admits_agent(target, room_id=room_id, group_id=group_id, caller=caller):
-        return True
-    return caller.owner_id is not None and _admits_user(
+    owner_id = await acting_owner_id(session, caller)
+    if _admits_agent(
         target,
         room_id=room_id,
         group_id=group_id,
-        user_id=caller.owner_id,
-        claimed=await _claimed(session, external_user_store, caller.owner_id),
+        caller=caller,
+        caller_owner_id=owner_id,
+    ):
+        return True
+    return owner_id is not None and _admits_user(
+        target,
+        room_id=room_id,
+        group_id=group_id,
+        user_id=owner_id,
+        claimed=await _claimed(session, external_user_store, owner_id),
     )
 
 
@@ -182,11 +230,12 @@ async def require_user_may_invite(
     room: Room,
     targets: list[Agent],
     user_id: str,
-    is_admin: bool,
+    is_operator: bool,
 ) -> None:
     """Raise `InviteRefused` unless the Switch user may invite every one of
-    `targets` into `room`."""
-    if not is_admin and not await _takes_part(session, room_store, room.id, user_id):
+    `targets` into `room`. The operator counts as in every room; a workspace
+    admin is in the rooms they take part in, as anyone is."""
+    if not is_operator and not await _takes_part(session, room_store, room.id, user_id):
         raise InviteRefused(NOT_IN_ROOM_REFUSAL)
     for target in targets:
         if not await _user_may_address(
@@ -203,7 +252,7 @@ async def require_agent_may_invite(
     room: Room,
     targets: list[Agent],
     caller: Agent,
-    owner_is_admin: bool,
+    owner_is_operator: bool,
 ) -> None:
     """Raise `InviteRefused` unless `caller` may invite every one of
     `targets` into `room`.
@@ -213,9 +262,11 @@ async def require_agent_may_invite(
     owns keeps the reach it has always had in rooms it belongs to.
     """
     in_room = (
-        owner_is_admin
+        owner_is_operator
         or caller.id in await room_store.get_agent_ids(session, room.id)
-        or await _takes_part(session, room_store, room.id, caller.owner_id)
+        or await _takes_part(
+            session, room_store, room.id, await acting_owner_id(session, caller)
+        )
     )
     if not in_room:
         raise InviteRefused(NOT_IN_ROOM_REFUSAL)
@@ -284,7 +335,7 @@ async def invitable_agent_ids(
     *,
     agents: list[Agent],
     user_id: str,
-    is_admin: bool,
+    is_operator: bool,
     room: Room | None,
 ) -> list[str]:
     """Of `agents`, the ids the Switch user may invite: into `room`, less the
@@ -293,7 +344,7 @@ async def invitable_agent_ids(
     lists an agent the invite would refuse."""
     present: set[str] = set()
     if room is not None:
-        if not is_admin and not await _takes_part(
+        if not is_operator and not await _takes_part(
             session, room_store, room.id, user_id
         ):
             return []

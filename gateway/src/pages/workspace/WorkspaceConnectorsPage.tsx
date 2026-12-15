@@ -1,9 +1,12 @@
+import "@switch-console/chat-ui/theme.css";
 import { Alert, Box, Button, CircularProgress, Link, Stack, Tooltip, Typography } from "@mui/material";
+import { ConnectorTile } from "@switch-console/chat-ui/components/connector-tile";
+import { SHARED_UI_CLASS } from "@switch-console/chat-ui/model/scope";
 import { useCallback, useState } from "react";
 import { Link as RouterLink, useNavigate } from "react-router";
 import CatalogueGrid from "../../components/connectors/CatalogueGrid";
 import ConnectorAvailability from "../../components/connectors/ConnectorAvailability";
-import ConnectorCard from "../../components/connectors/ConnectorCard";
+import { replacedNote } from "../../components/connectors/replacedNote";
 import ConfirmDialog from "../../components/ConfirmDialog";
 import InfoTip from "../../components/InfoTip";
 import SuccessSnackbar from "../../components/SuccessSnackbar";
@@ -16,23 +19,9 @@ import {
   fetchWorkspaceServices,
   setWorkspaceService,
 } from "../../data/api";
+import ConnectorIcon from "../connectors/ConnectorIcon";
+import { UNAVAILABLE, cardViewer, setUpPath } from "../connectors/connectorProfile";
 import { useLoad } from "./useLoad";
-
-/** What stops anyone here using a connector, in a few words for the card's
- * one line, for every reason the server gives. The server's own sentence is
- * longer; a reason it adds later shows that sentence, or failing that a word
- * that still says it can't be used. */
-export const UNAVAILABLE: Record<UnavailableCode, string> = {
-  coming_soon: "Coming soon",
-  switched_off: "Turned off in Switch's configuration",
-  needs_https: "Can't be set up here",
-  needs_public_url: "Can't be set up here",
-  app_not_set_up: "Switch's app isn't set up",
-  not_set_up: "Not offered here",
-  organization_app_unusable: "Your organization's app isn't working",
-  not_fully_set_up: "Its app isn't fully set up",
-  key_never_expires: "Never handed to agents",
-};
 
 function plural(count: number, one: string, many: string): string {
   return `${count} ${count === 1 ? one : many}`;
@@ -159,6 +148,8 @@ export default function WorkspaceConnectorsPage() {
   const workspace = session?.tenant?.name ?? "this workspace";
   const organization = data?.organization_name ?? "your organization";
   const administers = data?.can_change ?? capabilities.administersWorkspace;
+  const canSetUpApp = Boolean(capabilities.canManageConnectorApps || capabilities.administersOrganization);
+  const viewer = cardViewer(capabilities);
 
   // Rethrows, so the confirmation shows a refusal in place; the page is read
   // again either way. A change that leaves something still usable says so on
@@ -207,7 +198,7 @@ export default function WorkspaceConnectorsPage() {
         Connectors
       </Typography>
       <Stack direction="row" spacing={0.5} useFlexGap sx={{ mb: 3, alignItems: "center", flexWrap: "wrap" }}>
-        <Typography variant="body2" color="text.secondary">
+        <Typography variant="body2" sx={{ color: "text.secondary" }}>
           {administers
             ? `Choose which connectors ${workspace} can use.`
             : `Which connectors ${workspace} can use. Only its admins can change this.`}
@@ -249,53 +240,81 @@ export default function WorkspaceConnectorsPage() {
                       ? defaultOf(service, data)
                       : null;
                   return (
-                    <ConnectorCard
-                      connector={service}
-                      meta={metaText(service, organization)}
-                      onOpen={() =>
-                        navigate(`/connectors/${service.slug}`, {
-                          state: { back: { label: "Settings", to: "/settings/connectors" } },
-                        })
-                      }
-                      trailing={
-                        <Stack spacing={0.5} sx={{ alignItems: "flex-end" }}>
-                          <Stack direction="row" spacing={1} sx={{ alignItems: "center" }}>
-                            {pending === service.slug && (
-                              <CircularProgress size={16} aria-label={`Changing ${service.name}`} />
+                    <div className={`${SHARED_UI_CLASS} h-full`}>
+                      <ConnectorTile
+                        Icon={ConnectorIcon}
+                        slug={service.slug}
+                        name={service.name}
+                        ariaLabel={service.name}
+                        iconUrl={null}
+                        inert={false}
+                        onOpen={() =>
+                          navigate(`/connectors/${service.slug}`, {
+                            state: { back: { label: "Settings", to: "/settings/connectors" } },
+                          })
+                        }
+                        control={
+                          <Stack spacing={0.5} sx={{ alignItems: "flex-end" }}>
+                            <Stack direction="row" spacing={1} sx={{ alignItems: "center" }}>
+                              {pending === service.slug && (
+                                <CircularProgress size={16} aria-label={`Changing ${service.name}`} />
+                              )}
+                              <ConnectorAvailability
+                                available={service.enabled}
+                                connectorName={service.name}
+                                scopeName={workspace}
+                                blocked={blocked}
+                                onChange={
+                                  service.can_change
+                                    ? (enabled) => switchTo(service, enabled)
+                                    : null
+                                }
+                              />
+                            </Stack>
+                            {service.unavailable_code === "app_not_set_up" && canSetUpApp && (
+                              <Link
+                                component={RouterLink}
+                                to={setUpPath(service.slug, viewer)}
+                                variant="caption"
+                                underline="hover"
+                              >
+                                Set up app →
+                              </Link>
                             )}
-                            <ConnectorAvailability
-                              available={service.enabled}
-                              connectorName={service.name}
-                              scopeName={workspace}
-                              blocked={blocked}
-                              onChange={
-                                service.can_change
-                                  ? (enabled) => switchTo(service, enabled)
-                                  : null
-                              }
-                            />
+                            {fallback && (
+                              <Tooltip title={`Use ${fallback.whose} default: ${fallback.enabled ? "on" : "off"}`}>
+                                {/* A disabled button fires no events, so the tooltip listens on this. */}
+                                <span>
+                                  <Button
+                                    size="small"
+                                    variant="text"
+                                    disabled={pending !== null}
+                                    onClick={() => goBackToDefault(service, fallback.enabled)}
+                                    aria-label={`Use ${fallback.whose} default for ${service.name}: ${
+                                      fallback.enabled ? "on" : "off"
+                                    }`}
+                                  >
+                                    Use default
+                                  </Button>
+                                </span>
+                              </Tooltip>
+                            )}
                           </Stack>
-                          {fallback && (
-                            <Tooltip title={`Use ${fallback.whose} default: ${fallback.enabled ? "on" : "off"}`}>
-                              {/* A disabled button fires no events, so the tooltip listens on this. */}
-                              <span>
-                                <Button
-                                  size="small"
-                                  variant="text"
-                                  disabled={pending !== null}
-                                  onClick={() => goBackToDefault(service, fallback.enabled)}
-                                  aria-label={`Use ${fallback.whose} default for ${service.name}: ${
-                                    fallback.enabled ? "on" : "off"
-                                  }`}
-                                >
-                                  Use default
-                                </Button>
-                              </span>
-                            </Tooltip>
-                          )}
-                        </Stack>
-                      }
-                    />
+                        }
+                      >
+                        <span className="mt-1 line-clamp-2 text-sm text-foreground-muted">
+                          {service.description}
+                        </span>
+                        <span className="mt-2 block text-xs text-foreground-muted">
+                          {metaText(service, organization)}
+                        </span>
+                        {replacedNote(service, data.services) && (
+                          <span className="mt-1 block text-xs text-foreground-muted">
+                            {replacedNote(service, data.services)}
+                          </span>
+                        )}
+                      </ConnectorTile>
+                    </div>
                   );
                 }}
               />

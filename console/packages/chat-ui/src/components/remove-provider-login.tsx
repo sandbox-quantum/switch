@@ -1,0 +1,100 @@
+import { CircleAlert } from 'lucide-react';
+import { type ReactNode, useState } from 'react';
+import { Button } from '../primitives/button';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '../primitives/dialog';
+import { Spinner } from '../primitives/spinner';
+
+/**
+ * Asks before a provider's login is taken off a machine: its agents there stop
+ * until the provider is given a login again, and a key still works at the
+ * provider until it is revoked there. The login is removed only once
+ * confirmed; a failure keeps the dialog open, saying so.
+ */
+export function RemoveProviderLoginDialog({
+  open,
+  title,
+  description,
+  remove,
+  onClose,
+}: {
+  open: boolean;
+  title: string;
+  description: ReactNode;
+  /** Takes the login off the machine. */
+  remove: () => Promise<void>;
+  onClose: () => void;
+}) {
+  const [removing, setRemoving] = useState(false);
+  const [failed, setFailed] = useState(false);
+  return (
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        if (!next && !removing) onClose();
+      }}
+    >
+      <DialogContent>
+        <DialogHeader showCloseButton={!removing}>
+          <DialogTitle>{title}</DialogTitle>
+        </DialogHeader>
+        <div className="space-y-2 px-6 pb-6">
+          <DialogDescription>{description}</DialogDescription>
+          <div aria-live="polite">
+            {failed && (
+              <p className="flex items-start gap-1.5 text-xs text-destructive">
+                <CircleAlert className="mt-0.5 size-3.5 shrink-0" aria-hidden />
+                <span>We couldn’t remove the login just now. Try again in a moment.</span>
+              </p>
+            )}
+          </div>
+        </div>
+        <DialogFooter>
+          <Button variant="outline" disabled={removing} onClick={onClose}>
+            Cancel
+          </Button>
+          <Button
+            variant="destructive"
+            disabled={removing}
+            onClick={() => {
+              setRemoving(true);
+              setFailed(false);
+              remove().then(
+                () => {
+                  setRemoving(false);
+                  onClose();
+                },
+                () => {
+                  setRemoving(false);
+                  setFailed(true);
+                }
+              );
+            }}
+          >
+            {removing && <Spinner className="size-3.5" />}
+            Remove login
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+/** What removing `providerName`'s login from `machineName` does, for the dialog above. */
+export function removeLoginDescription(providerName: string, machineName: string): string {
+  return (
+    `${providerName} agents on ${machineName} stop working until you give it a login again. ` +
+    `This doesn’t delete an API key or sign you out at the provider; revoke it there if it may have leaked.`
+  );
+}
+
+/** Why a sign-in made on the machine itself can't be removed through Switch, and how to sign out of it. */
+export function localSignInDetail(machineName: string): string {
+  return `Signed in on ${machineName} itself, so Switch can’t remove it. Sign out with the provider’s own CLI there.`;
+}

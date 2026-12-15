@@ -1,4 +1,11 @@
 import { afterEach, expect, it, vi } from 'vitest';
+import {
+  parseRelayAuthorization,
+  RELAY_PROOF_HEADER,
+  RELAY_REFUSAL_HEADER,
+  relayKey,
+  relayRefusalProof,
+} from './relay-auth';
 import { RoomAdmissionError, SwitchRoomAdmissions } from './room-admission';
 
 /**
@@ -153,6 +160,45 @@ it('says a server it could not reach is worth asking about again', async () => {
   await expect(new SwitchRoomAdmissions(creds).admit(delivery, live())).rejects.toMatchObject({
     code: 'UNREACHABLE',
     retryable: true,
+  });
+});
+
+const relayCreds = { agentId: 'agent-1', apiEndpoint: 'http://127.0.0.1:1234', token: 'swlr_t' };
+
+it('tells a relay that answered without its proof apart from one it could not reach, and asks again', async () => {
+  answering(401, { code: 'agent_not_assigned' });
+
+  await expect(new SwitchRoomAdmissions(relayCreds).admit(delivery, live())).rejects.toMatchObject({
+    code: 'RELAY_NOT_PROVEN',
+    retryable: true,
+  });
+});
+
+it('takes a refusal the relay proved as final', async () => {
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (_url: string, init: RequestInit) => {
+      const { nonce } = parseRelayAuthorization(
+        (init.headers as Record<string, string>).Authorization
+      )!;
+      return new Response(JSON.stringify({ detail: 'no longer assigned' }), {
+        status: 401,
+        headers: {
+          [RELAY_PROOF_HEADER]: relayRefusalProof(
+            relayKey(relayCreds.token),
+            nonce,
+            401,
+            'agent_not_assigned'
+          ),
+          [RELAY_REFUSAL_HEADER]: 'agent_not_assigned',
+        },
+      });
+    })
+  );
+
+  await expect(new SwitchRoomAdmissions(relayCreds).admit(delivery, live())).rejects.toMatchObject({
+    code: 'HTTP_401',
+    retryable: false,
   });
 });
 

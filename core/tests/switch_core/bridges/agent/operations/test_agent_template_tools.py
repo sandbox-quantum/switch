@@ -103,7 +103,6 @@ async def tools(env):
         template_max_bytes=64 * 1024,
         feature_flags={
             "agent_management": False,
-            "switch_buddy": False,
             "additional_agent_providers": True,
         },
     )
@@ -237,7 +236,7 @@ async def test_list_shows_shared_and_the_owners_private_templates(tools):
     rows = await _as(tools["agent_id"], list_templates)
 
     # The ones that come with Switch first, then what the owner can read.
-    assert rows[0]["id"] == "official:switch-expert"
+    assert rows[0]["id"] == "official:switch-buddy"
     assert {r["name"] for r in rows if not r["id"].startswith("official:")} == {
         "mine-private",
         "theirs-shared",
@@ -693,9 +692,7 @@ async def test_the_saver_check_holds_when_the_mark_is_cleared_after_reading(tool
         description="",
         yaml=ROOM_TEMPLATE,
     )
-    templates = AgentTemplates(
-        TemplateStore(), max_bytes=64 * 1024, switch_buddy=False, telemetry=None
-    )
+    templates = AgentTemplates(TemplateStore(), max_bytes=64 * 1024, telemetry=None)
     async with tools["session_factory"]() as session:
         agent = await session.get(Agent, tools["agent_id"])
         owner = await session.get(User, tools["user_id"])
@@ -936,42 +933,29 @@ rooms:
 @pytest.mark.asyncio
 async def test_an_official_template_is_read_and_never_changed(tools, caplog):
     detail = await _as(
-        tools["agent_id"], get_template, template_id="official:switch-expert"
+        tools["agent_id"], get_template, template_id="official:switch-buddy"
     )
     assert detail["saved_by"] == "Switch"
     assert detail["content"].startswith("version: 2")
-    assert "Switch expert" in detail["name"]
+    assert detail["name"] == "switch-buddy"
 
     with pytest.raises(AgentRefused, match="comes with Switch"):
         await _as(
             tools["agent_id"],
             update_template,
-            template_id="official:switch-expert",
+            template_id="official:switch-buddy",
             description="mine now",
         )
     with pytest.raises(AgentRefused, match="comes with Switch"):
         await _as(
-            tools["agent_id"], delete_template, template_id="official:switch-expert"
+            tools["agent_id"], delete_template, template_id="official:switch-buddy"
         )
-
-
-@pytest.mark.asyncio
-async def test_a_server_with_switch_buddy_offers_it_instead_of_the_expert(tools):
-    tools["protocol"].config.feature_flags = {
-        "agent_management": True,
-        "switch_buddy": True,
-        "additional_agent_providers": True,
-    }
-    ids = {r["id"] for r in await _as(tools["agent_id"], list_templates)}
-    assert "official:switch-buddy" in ids
-    assert "official:switch-expert" not in ids
 
 
 @pytest.mark.asyncio
 async def test_an_official_template_the_workspace_removed_is_gone_for_agents(tools):
     tools["protocol"].config.feature_flags = {
         "agent_management": True,
-        "switch_buddy": False,
         "additional_agent_providers": True,
     }
     async with tools["session_factory"]() as session:
@@ -982,7 +966,7 @@ async def test_an_official_template_the_workspace_removed_is_gone_for_agents(too
 
     ids = {r["id"] for r in await _as(tools["agent_id"], list_templates)}
     assert "official:incident-war-room" not in ids
-    assert {"official:deploy-watch-room", "official:switch-expert"} <= ids
+    assert {"official:deploy-watch-room", "official:switch-buddy"} <= ids
     for tool in (get_template, run_template):
         with pytest.raises(AgentRefused) as refused:
             await _as(tools["agent_id"], tool, template_id="official:incident-war-room")
@@ -991,3 +975,57 @@ async def test_an_official_template_the_workspace_removed_is_gone_for_agents(too
         await _as(
             tools["agent_id"], delete_template, template_id="official:deploy-watch-room"
         )
+
+
+LONG_PATTERN_TEMPLATE = ROOM_TEMPLATE.replace(
+    "topic: { type: string, description: What the room is about }",
+    "topic: { type: string, pattern: '" + "a" * 600 + "' }",
+)
+
+
+@pytest.mark.asyncio
+async def test_saving_a_template_with_a_pattern_over_the_cap_is_refused(tools):
+    with pytest.raises(AgentRefused, match="at most 500 are allowed") as e:
+        await _as(
+            tools["agent_id"],
+            save_template,
+            name="long",
+            description="",
+            yaml=LONG_PATTERN_TEMPLATE,
+        )
+    assert e.value.reason == "invalid"
+
+
+@pytest.mark.asyncio
+async def test_updating_a_template_to_a_pattern_over_the_cap_is_refused(tools):
+    saved = await _as(
+        tools["agent_id"],
+        save_template,
+        name="standup",
+        description="",
+        yaml=ROOM_TEMPLATE,
+    )
+    with pytest.raises(AgentRefused, match="at most 500 are allowed"):
+        await _as(
+            tools["agent_id"],
+            update_template,
+            template_id=saved["id"],
+            yaml=LONG_PATTERN_TEMPLATE,
+        )
+
+
+@pytest.mark.asyncio
+async def test_a_stored_template_with_a_pattern_over_the_cap_still_lists_and_reads(
+    tools,
+):
+    template_id = await _stored(
+        tools,
+        tools["user_id"],
+        "old",
+        LONG_PATTERN_TEMPLATE,
+        read_visibility="public",
+    )
+    ids = {r["id"] for r in await _as(tools["agent_id"], list_templates)}
+    assert template_id in ids
+    described = await _as(tools["agent_id"], get_template, template_id=template_id)
+    assert described["name"] == "old"

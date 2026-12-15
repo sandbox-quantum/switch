@@ -17,7 +17,7 @@ Expand only: a release from before this revision never reads the column or
 the tables, and never sends an inventory.
 
 Revision ID: 8c41e7a2d5f3
-Revises: c18f5ebeef66
+Revises: d9e4f1a2b3c4
 Create Date: 2026-11-23 00:00:00.000000
 
 """
@@ -28,7 +28,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = "8c41e7a2d5f3"
-down_revision: str | None = "c18f5ebeef66"
+down_revision: str | None = "d9e4f1a2b3c4"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 expand_only: bool = True

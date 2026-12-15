@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Capabilities } from "../data/capabilities";
 import { featureFlagsFrom } from "../data/featureFlags";
-import { RAIL, ROUTES, accessTo, areaOf, menuOf } from "./routeTable";
+import { RAIL, ROUTES, accessTo, areaOf, menuOf, railFor } from "./routeTable";
 
 /** Every page URL the dashboard had before the settings areas. Links to them
  * live on in older Switch Consoles, the docs and bookmarks. */
@@ -41,9 +41,10 @@ describe("the route table's reach", () => {
 
   it("sends each redirect to a page", () => {
     const pages = new Set(ROUTES.filter((r) => r.kind !== "redirect").map((r) => r.path));
-    const dangling = ROUTES.filter((r) => r.kind === "redirect" && !pages.has(r.to)).map(
-      (r) => r.path,
-    );
+    // A redirect may carry a query for the page it leads to (`/rooms?new=room`).
+    const dangling = ROUTES.filter(
+      (r) => r.kind === "redirect" && !pages.has(r.to.split("?")[0]),
+    ).map((r) => r.path);
     expect(dangling).toEqual([]);
   });
 
@@ -56,6 +57,12 @@ describe("the route table's reach", () => {
   it("keeps only the settings areas at the foot of the rail", () => {
     expect(RAIL.filter((item) => item.bottom).map((item) => item.to)).toEqual(["/settings"]);
   });
+
+  it("provides stable /manage URLs for room and agent detail pages", () => {
+    const answered = new Set(ROUTES.map((route) => route.path));
+    expect(answered.has("/rooms/:roomId/manage")).toBe(true);
+    expect(answered.has("/agents/:agentId/manage")).toBe(true);
+  });
 });
 
 describe("areaOf", () => {
@@ -63,6 +70,10 @@ describe("areaOf", () => {
     expect(areaOf("/settings/org/users")).toBe("organization");
     expect(areaOf("/settings/org")).toBe("organization");
     expect(areaOf("/settings/org/connector-apps")).toBe("organization");
+  });
+
+  it("names the area of a page reached by its own address within it", () => {
+    expect(areaOf("/settings/devices/c1")).toBe("workspace");
   });
 
   it("names none for a page outside them, or a URL that only redirects", () => {
@@ -83,14 +94,10 @@ describe("Connector apps", () => {
       inOrganization: true,
       canDeleteWorkspace: true,
       canManageDataProtection: true,
+      membersFromDirectory: false,
       canManageConnectorApps,
       connectorAppsInDashboard: null,
-      features: featureFlagsFrom(
-        ["agent_management", "service_connections", "organization_connector_apps"].map((key) => ({
-          key,
-          enabled: true,
-        })),
-      ),
+      features: featureFlagsFrom([{ key: "agent_management", enabled: true }]),
     };
   }
 
@@ -160,12 +167,7 @@ describe("Connector apps", () => {
 
 describe("Organization settings for everyone else", () => {
   it("still admits only the organization's admins and the operator to its pages", () => {
-    const flags = featureFlagsFrom(
-      ["agent_management", "service_connections", "organization_connector_apps"].map((key) => ({
-        key,
-        enabled: true,
-      })),
-    );
+    const flags = featureFlagsFrom([{ key: "agent_management", enabled: true }]);
     const member: Capabilities = {
       isOperator: false,
       administersWorkspace: true,
@@ -173,6 +175,7 @@ describe("Organization settings for everyone else", () => {
       inOrganization: true,
       canDeleteWorkspace: true,
       canManageDataProtection: true,
+      membersFromDirectory: false,
       canManageConnectorApps: false,
       connectorAppsInDashboard: true,
       features: flags,
@@ -188,5 +191,64 @@ describe("Organization settings for everyone else", () => {
     for (const path of ["/settings/org/general", "/settings/org/users", "/settings/org/connector-apps"]) {
       expect(accessTo(path, operator)?.allowed).toBe(true);
     }
+  });
+});
+
+describe("Message routing", () => {
+  function caps(administersWorkspace: boolean): Capabilities {
+    return {
+      isOperator: false,
+      administersWorkspace,
+      administersOrganization: false,
+      inOrganization: true,
+      canDeleteWorkspace: false,
+      canManageDataProtection: false,
+      membersFromDirectory: false,
+      canManageConnectorApps: false,
+      connectorAppsInDashboard: null,
+      features: featureFlagsFrom([{ key: "agent_management", enabled: true }]),
+    };
+  }
+
+  it("is accessible to workspace admins", () => {
+    expect(accessTo("/settings/message-routing", caps(true))?.allowed).toBe(true);
+  });
+
+  it("is hidden from non-admins", () => {
+    expect(accessTo("/settings/message-routing", caps(false))).toEqual({
+      allowed: false,
+      reason: "not_permitted",
+      message: "Only this workspace's admins can open this page.",
+    });
+  });
+});
+
+describe("the rail", () => {
+  const member: Capabilities = {
+    isOperator: false,
+    administersWorkspace: false,
+    administersOrganization: false,
+    inOrganization: true,
+    canDeleteWorkspace: false,
+    canManageDataProtection: false,
+    membersFromDirectory: false,
+    canManageConnectorApps: false,
+    connectorAppsInDashboard: null,
+    features: featureFlagsFrom([]),
+  };
+  const item = (label: string) => railFor(member).find((each) => each.label === label);
+
+  it("takes Agents to the agents list Home links to, and lights it only there", () => {
+    expect(item("Agents")).toMatchObject({ to: "/agents", activeFor: ["/agents"] });
+  });
+
+  it("takes Rooms to the rooms list, and lights Chats only on Chats", () => {
+    expect(item("Rooms")).toMatchObject({ to: "/rooms", activeFor: ["/rooms"] });
+    expect(item("Chats")).toMatchObject({ to: "/chats", activeFor: ["/chats"] });
+  });
+
+  it("makes /rooms a page and /rooms/new a redirect", () => {
+    expect(accessTo("/rooms", member)).toEqual({ allowed: true });
+    expect(accessTo("/rooms/new", member)).toBeNull();
   });
 });

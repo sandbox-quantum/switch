@@ -1,11 +1,13 @@
 """Decision routing: the decision service picks who answers a message that no
 rule delivered to anyone.
 
-In a room with automatic routing on (`!auto-route on`, on a server with the
-`decision_routing` feature, in a workspace with a decision backend:
-`decision/settings.py`), a person's text message that names nobody and that
+In a room with automatic routing on (`!auto-route on`, in a workspace with a
+decision service: `decision/settings.py`), a person's text message that names nobody and that
 no follow-up or assigned agent took is marked undecided as it is written
-(`MessageRouter._follow_the_conversation`). It passed the same filters as a
+(`MessageRouter._follow_the_conversation`). So is a post of files with a
+caption on the same terms, the caption being its text
+(`MessageRouter._decide_post`); a post with no caption is not, and is counted
+as skipped. It passed the same filters as a
 follow-up (`may_follow`): a person sent it, it has no `@` in it, it is not
 Switch's own or another app's, it is not in a direct room, and it is not
 thanks or praise (`is_small_talk`). In a workspace with no backend nothing is
@@ -28,7 +30,8 @@ order:
    through. Then, in one transaction, the pending row is deleted and the
    person's own message is stored as the agent's own event, addressed and
    marked routed (`routed_reason: "decided"`), under the message's key and
-   place in the room, so it is never delivered twice. It doesn't count as the
+   place in the room, so it is never delivered twice. A post of files is
+   delivered whole, its caption and every file as one message. It doesn't count as the
    person addressing the agent, so the person's next untagged message is
    decided again rather than followed up.
 
@@ -45,15 +48,18 @@ INFO.
 
 from __future__ import annotations
 
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Literal
 
 from sqlalchemy import select
 
+from switch_core.attachments import parse_attachment_group
 from switch_core.clients.admin_messages import PLATFORM_MARKER, platform_on_behalf_of
 from switch_core.db.models import Client, ClientRoom, ExternalUser
 from switch_core.decision.client import (
     ContextMessage,
     DecisionAgent,
+    DecisionAttachment,
     DecisionMessage,
     DecisionRequest,
     DecisionRoom,
@@ -72,7 +78,7 @@ if TYPE_CHECKING:
     from switch_core.db.models import Message, Room
     from switch_core.delivery.conversation import RoomConversation
     from switch_core.delivery.recipient import AgentRecipient, RoomMember
-    from switch_core.transport.types import InboundMessage
+    from switch_core.transport.types import InboundMedia, InboundMessage
 
 # What the room is told when its decision backend fails, at most once every
 # `DECISION_NOTICE_EVERY_SECONDS` (room metadata `decision_notice_at`), and
@@ -86,6 +92,9 @@ DECISION_NOTICE_EVERY_SECONDS = 3600
 THREAD_CONTEXT = 30
 RECENT_CONTEXT = CHANNEL_LOOKBACK
 
+# A message that carries a file, as `media_content` writes one.
+_MEDIA_MSGTYPES = frozenset({"m.image", "m.file", "m.video", "m.audio"})
+
 
 async def decision_request(
     session: AsyncSession,
@@ -95,14 +104,18 @@ async def decision_request(
     roles: Mapping[str, str],
     conversation: RoomConversation,
     message: InboundMessage,
+    files: list[InboundMedia],
     candidates: list[AgentRecipient],
 ) -> DecisionRequest:
     """What the decision service is sent about `message`.
 
-    `members` are the room's agents and `roles` the role each live-holds
-    here, by agent id. The thread and the recent messages are the ones the
-    follow-up rules read (`conversation`), as they stood when the message was
-    written: anything written after it is left out.
+    `files` are the files of the post `message` anchors (its first file),
+    empty for a text message: the post's text is its caption, and its files
+    go as its attachments. `members` are the room's agents and `roles` the
+    role each live-holds here, by agent id. The thread and the recent
+    messages are the ones the follow-up rules read (`conversation`), as they
+    stood when the message was written: anything written after it is left
+    out, and a file-only message among them goes as its attachments.
     """
     names = _Names(members, roles, await _people(session, room.id))
     thread = await _context(
@@ -115,8 +128,9 @@ async def decision_request(
         room=DecisionRoom(name=room.name, instructions=room.instructions),
         message=DecisionMessage(
             sender=_person_name(message.content, message.sender_name, message.sender),
-            text=message.body,
+            text=conversation.message.body if files else message.body,
             thread_id=message.thread_root_id,
+            attachments=[_attachment_of_file(part) for part in files],
         ),
         agents=[
             DecisionAgent(
@@ -194,8 +208,14 @@ async def _context(
 ) -> list[ContextMessage]:
     """`rows` (newest first) as context for the decision, oldest first: the
     messages people and agents wrote before `message`. Switch's own notices,
-    automatic replies and anything that is not a text message are left out."""
-    context: list[ContextMessage] = []
+    automatic replies and anything that is not a message are left out.
+
+    A message that carries a file goes with it as an attachment, its text
+    being its caption; one with no caption has the file's name as its text
+    and says nothing else. The files of one post, one row each, go as one
+    message carrying them all, in the post's order."""
+    entries: list[_ContextEntry] = []
+    posts: dict[str, _ContextEntry] = {}
     for row in rows:
         if (
             row.seq >= message.seq
@@ -204,20 +224,88 @@ async def _context(
             or is_automatic(row)
         ):
             continue
+        content = row.content or {}
+        attachment = _attachment_of_row(row)
+        group = parse_attachment_group(content) if attachment is not None else None
+        caption = (
+            (row.body or "") if attachment is None or "filename" in content else ""
+        )
+        if group is not None:
+            group_id, index, _ = group
+            post = posts.get(group_id)
+            if post is not None:
+                # An earlier file of the same post: the post sits where its
+                # first file does, and its caption rides on that file.
+                assert attachment is not None
+                post.files.append((index, attachment))
+                post.caption = caption or post.caption
+                entries.remove(post)
+                entries.append(post)
+                continue
         said = await _said_by(session, conversation, names, row)
         if said is None:
             continue
         sender, kind = said
-        context.append(
-            ContextMessage(
-                sender=sender,
-                sender_kind=kind,
-                text=row.body or "",
-                addressed=names.addressed(row.body or ""),
-            )
+        entry = _ContextEntry(sender=sender, kind=kind, caption=caption)
+        if attachment is not None:
+            entry.files.append((group[1] if group is not None else 0, attachment))
+        if group is not None:
+            posts[group[0]] = entry
+        entries.append(entry)
+    entries.reverse()
+    return [entry.message(names) for entry in entries]
+
+
+@dataclass
+class _ContextEntry:
+    """One message of the context as it is gathered: a post's files are
+    added as its rows are read."""
+
+    sender: str
+    kind: Literal["person", "agent"]
+    caption: str
+    files: list[tuple[int, DecisionAttachment]] = field(default_factory=list)
+
+    def message(self, names: _Names) -> ContextMessage:
+        attachments = [file for _, file in sorted(self.files, key=lambda f: f[0])]
+        return ContextMessage(
+            sender=self.sender,
+            sender_kind=self.kind,
+            text=self.caption or (attachments[0].name if attachments else ""),
+            addressed=names.addressed(self.caption),
+            attachments=attachments,
         )
-    context.reverse()
-    return context
+
+
+def _kind(msgtype: str | None, mimetype: object) -> Literal["image", "file"]:
+    if msgtype == "m.image" or (
+        isinstance(mimetype, str) and mimetype.startswith("image/")
+    ):
+        return "image"
+    return "file"
+
+
+def _attachment_of_row(row: Message) -> DecisionAttachment | None:
+    """The file a stored row carries, or None for a text message."""
+    content = row.content or {}
+    if row.msgtype not in _MEDIA_MSGTYPES or "url" not in content:
+        return None
+    info = content.get("info")
+    filename = content.get("filename")
+    return DecisionAttachment(
+        name=filename if isinstance(filename, str) and filename else row.body or "",
+        kind=_kind(
+            row.msgtype, info.get("mimetype") if isinstance(info, dict) else None
+        ),
+    )
+
+
+def _attachment_of_file(file: InboundMedia) -> DecisionAttachment:
+    filename = file.filename or file.content.get("filename")
+    return DecisionAttachment(
+        name=filename if isinstance(filename, str) and filename else file.body,
+        kind=_kind(file.msgtype, file.mimetype),
+    )
 
 
 async def _said_by(

@@ -4,7 +4,9 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends
 
+from switch_core.box_cluster import box_cluster_on
 from switch_core.config import SwitchConfig
+from switch_core.feature_flags import BOX_CLUSTER_ONLY_FLAGS
 from switch_core.gateway.auth import get_authenticated_user_id
 from switch_core.gateway.dependencies import get_config
 from switch_core.gateway.schemas import FeatureFlagsResponse, FeatureFlagState
@@ -23,9 +25,13 @@ async def list_feature_flags(
     read them before choosing a workspace. They are set at deploy time and
     cannot be changed here.
     """
+    boxes = box_cluster_on()
     return FeatureFlagsResponse(
         flags=[
             FeatureFlagState(key=key, enabled=enabled)
             for key, enabled in config.feature_flags.items()
+            # Hosted agents' own flags are left out without a box cluster,
+            # so the list is as before boxes.
+            if boxes or key not in BOX_CLUSTER_ONLY_FLAGS
         ]
     )

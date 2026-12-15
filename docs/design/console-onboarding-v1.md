@@ -110,16 +110,30 @@ where the server allows it. "← Change how you run Switch" goes back.
 Separate Google / GitHub buttons in the system browser are deferred (needs a
 WorkOS change and a browser-to-app handoff).
 
-### 4. Workspace
+### 4. License, organization, team
 
-This exists today (pick, create, invitations, joinable domains). New layout:
+After signing in, Console asks what the web dashboard's sign-up asks, in the
+same order and with the same shared steps: the license, the organization, the
+team questions. Which of them a server asks is its own answer
+(`switchServers.onboardingState`), read again at each step rather than
+remembered by the flow, so picking up after a restart, a second computer or
+an organization made on the dashboard asks only what is still missing. A
+server that onboards nobody, or is older than the questions, asks neither the
+license nor the team questions.
+
+The organization step is the workspace picker as before (pick, invitations,
+joinable domains), plus the organizations the account is in without a
+workspace, each with Leave:
 
 | Situation | Page |
 | --- | --- |
-| No workspaces, no invitations | "Create your workspace": name field. |
+| No workspaces, no invitations | "Set up your organization": organization name, or join with an invite link. |
 | One workspace, nothing else | Skipped, as today. |
 | Own workspace(s) and invitations | List. Invitations are tagged **Invited**; choosing one accepts it. |
-| Only invitations | List, plus "Create your own workspace" below. |
+| Only invitations | List, plus "Set up a new organization" below. |
+
+The team questions come once the account is in a workspace, before meeting
+switch-buddy.
 
 Joining someone else's workspace for the first time also leads to the buddy:
 everyone gets their own.

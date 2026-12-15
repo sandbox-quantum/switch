@@ -1,6 +1,9 @@
 """`ALLOW_NON_EXPIRING_KEYS`: whether a connector offers a pasted credential
 that never expires."""
 
+import pytest
+from pydantic import ValidationError
+
 from switch_core.config import SwitchConfig
 
 _BASE_KWARGS = dict(
@@ -36,3 +39,14 @@ def test_read_from_the_environment(monkeypatch) -> None:
     assert _config().allow_non_expiring_keys is True
     monkeypatch.setenv("ALLOW_NON_EXPIRING_KEYS", "false")
     assert _config().allow_non_expiring_keys is False
+
+
+def test_a_list_allows_them_for_the_connectors_it_names(monkeypatch) -> None:
+    monkeypatch.setenv("ALLOW_NON_EXPIRING_KEYS", " marketo, Datadog ")
+    assert _config().allow_non_expiring_keys == frozenset({"marketo", "datadog"})
+
+
+def test_a_list_names_connectors_by_slug(monkeypatch) -> None:
+    monkeypatch.setenv("ALLOW_NON_EXPIRING_KEYS", "marketo,../x")
+    with pytest.raises(ValidationError, match="comma-separated list of connectors"):
+        _config()

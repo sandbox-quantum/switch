@@ -29,7 +29,13 @@ function routeElement(route: AppRoute): ReactNode {
         />
       );
     case "redirect":
-      return <Route key={key} {...routePath(route.path)} element={<RedirectTo to={route.to} />} />;
+      return (
+        <Route
+          key={key}
+          {...routePath(route.path)}
+          element={<RedirectTo to={route.to} />}
+        />
+      );
   }
 }
 

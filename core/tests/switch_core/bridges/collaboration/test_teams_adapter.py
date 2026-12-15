@@ -19,6 +19,8 @@ from switch_core.bridges.collaboration.teams.cards import (
     agent_message_card,
 )
 
+from .agent_senders import every_sender_an_agent
+
 
 def _config() -> TeamsConnectionConfig:
     return TeamsConnectionConfig(
@@ -33,6 +35,7 @@ def _config() -> TeamsConnectionConfig:
 
 def _adapter() -> TeamsAdapter:
     adapter = TeamsAdapter(config=_config())
+    every_sender_an_agent(adapter)
     adapter.set_third_party_avatars(True)
     return adapter
 
@@ -215,12 +218,12 @@ def test_inbound_bot_mention_carries_self_mention_token() -> None:
 # ── Inbound dispatch ─────────────────────────────────────────────────────────
 
 
-def test_inbound_attachment_is_disclosed_not_dropped() -> None:
-    # Inbound file/image relay is not implemented yet; the message text must
-    # still bridge and the dropped attachment must be disclosed (fail-loud), and
-    # the text/html body attachment must NOT be counted as a dropped file.
+def test_an_inbound_image_is_handed_over_and_the_html_body_is_not_a_file() -> None:
+    # The image is downloaded once the message is admitted; the text/html
+    # attachment carries the message's own body and is not a file.
     adapter = _adapter()
     captured = _capture_messages(adapter)
+    url = "https://smba.trafficmanager.net/amer/v3/attachments/a1/views/original"
 
     activity = {
         "type": "message",
@@ -228,23 +231,20 @@ def test_inbound_attachment_is_disclosed_not_dropped() -> None:
         "serviceUrl": "https://smba.example/amer/",
         "text": "look at this",
         "from": {"aadObjectId": "aad-1", "name": "Alice"},
-        "conversation": {
-            "id": "19:abc@thread.tacv2;messageid=att-1",
-            "conversationType": "channel",
-        },
-        "channelData": {"channel": {"id": "19:abc@thread.tacv2"}},
+        "conversation": {"id": "a:1chat", "conversationType": "personal"},
         "attachments": [
             {"contentType": "text/html", "content": "<p>look at this</p>"},
-            {"contentType": "image/png", "name": "diagram.png"},
+            {"contentType": "image/png", "name": "diagram.png", "contentUrl": url},
         ],
     }
     _run(adapter._dispatch_activity(activity))
 
     assert len(captured) == 1
-    content = captured[0].content
-    assert content.startswith("look at this")
-    assert "diagram.png" in content
-    assert "not relayed" in content
+    assert captured[0].content == "look at this"
+    assert [(f.filename, f.source) for f in captured[0].pending_files] == [
+        ("diagram.png", url)
+    ]
+    assert captured[0].attachment_failures == []
 
 
 class _FakeHttpRequest:
@@ -658,24 +658,6 @@ def test_graph_channel_command_after_bot_mention_routes_to_on_command() -> None:
     assert commands[0].args == "now"
 
 
-def test_inbound_duplicate_activity_is_ignored() -> None:
-    adapter = _adapter()
-    captured = _capture_messages(adapter)
-
-    activity = {
-        "type": "message",
-        "id": "400",
-        "serviceUrl": "https://smba.example/amer/",
-        "text": "hi",
-        "from": {"aadObjectId": "aad-4", "name": "Dan"},
-        "conversation": {"id": "a:1chat", "conversationType": "personal"},
-    }
-    _run(adapter._dispatch_activity(activity))
-    _run(adapter._dispatch_activity(activity))
-
-    assert len(captured) == 1
-
-
 def test_conversation_update_bot_added_fires_app_joined() -> None:
     from switch_core.bridges.collaboration.models import InboundAppJoin
 
@@ -709,6 +691,65 @@ def test_conversation_update_bot_added_fires_app_joined() -> None:
     assert joins[0].channel_name == "Engineering"
     # Who added the bot, by their Entra object id as Teams people are known.
     assert joins[0].added_by_external_user_id == "aad-alice"
+
+
+def _channel_created(channel_id: str) -> dict[str, Any]:
+    return {
+        "type": "conversationUpdate",
+        "serviceUrl": "https://smba.example/amer/",
+        "recipient": {"id": "28:app-123"},
+        "from": {"id": "29:alice", "aadObjectId": "aad-alice"},
+        "conversation": {
+            "id": "19:general@thread.tacv2",
+            "conversationType": "channel",
+        },
+        "channelData": {
+            "eventType": "channelCreated",
+            "channel": {"id": channel_id, "name": "launch"},
+            "team": {"id": "19:general@thread.tacv2", "name": "Engineering"},
+        },
+    }
+
+
+def test_a_new_standard_channel_is_switch_added_there() -> None:
+    """A standard channel shares its team's apps, so Switch is in it from
+    the start, as it would be once added, and the channel gets its room."""
+    from switch_core.bridges.collaboration.models import InboundAppJoin
+
+    adapter = _adapter()
+    joins: list[InboundAppJoin] = []
+
+    async def on_app_joined(join: InboundAppJoin) -> None:
+        joins.append(join)
+
+    adapter._on_app_joined = on_app_joined
+    adapter._channel_type["19:launch@thread.tacv2"] = "channel_public"
+
+    _run(adapter._dispatch_activity(_channel_created("19:launch@thread.tacv2")))
+
+    [join] = joins
+    assert join.channel_id == "19:launch@thread.tacv2"
+    assert join.channel_type == "channel_public"
+    # Whoever created it, by their Entra object id.
+    assert join.added_by_external_user_id == "aad-alice"
+
+
+def test_a_new_private_channel_waits_for_switch_to_be_added() -> None:
+    """A private channel has an app only once someone adds it there."""
+    from switch_core.bridges.collaboration.models import InboundAppJoin
+
+    adapter = _adapter()
+    joins: list[InboundAppJoin] = []
+
+    async def on_app_joined(join: InboundAppJoin) -> None:
+        joins.append(join)
+
+    adapter._on_app_joined = on_app_joined
+    adapter._channel_type["19:secret@thread.tacv2"] = "channel_private"
+
+    _run(adapter._dispatch_activity(_channel_created("19:secret@thread.tacv2")))
+
+    assert joins == []
 
 
 def test_conversation_update_user_added_fires_user_joined() -> None:
@@ -856,6 +897,7 @@ def test_configured_service_url_seeds_outbound_after_restart() -> None:
     config = _config()
     config.service_url = "https://smba.example/amer/"
     adapter = TeamsAdapter(config=config)
+    every_sender_an_agent(adapter)
     fake = _FakeConnector()
     adapter._connector = fake  # type: ignore[assignment]
 
@@ -986,7 +1028,9 @@ def test_typing_false_is_noop() -> None:
 
 
 def _rendering(label: str, icon_url: str) -> AgentRendering:
-    return AgentRendering(field_label=label, body_label=label, icon_url=icon_url)
+    return AgentRendering(
+        field_label=label, body_label=label, icon_url=icon_url, is_agent=True
+    )
 
 
 def test_agent_card_carries_name_and_body() -> None:
@@ -1080,6 +1124,7 @@ def test_a_bring_your_own_bridge_starts_its_own_listener_and_client(
             update={"listen_host": "127.0.0.1", "listen_port": 0}
         )
     )
+    every_sender_an_agent(adapter)
 
     open_listener = adapter._open_listener
     ready_when_listening: list[bool] = []

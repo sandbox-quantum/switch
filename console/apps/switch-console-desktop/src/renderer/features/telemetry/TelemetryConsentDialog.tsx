@@ -1,11 +1,17 @@
+import { Button } from '@switch-console/chat-ui/primitives/button';
+import {
+  Dialog,
+  DialogContent,
+  DialogContentArea,
+  DialogFooter,
+} from '@switch-console/chat-ui/primitives/dialog';
+import { Switch } from '@switch-console/chat-ui/primitives/switch';
 import { ExternalLink } from 'lucide-react';
 import React, { useCallback, useRef, useState } from 'react';
 import { useAppSettingsKey } from '@renderer/features/settings/use-app-settings-key';
 import { openExternalUrl } from '@renderer/lib/open-external';
-import { Button } from '@renderer/lib/ui/button';
-import { Dialog, DialogContent, DialogContentArea, DialogFooter } from '@renderer/lib/ui/dialog';
 import { Shortcut } from '@renderer/lib/ui/shortcut';
-import { Switch } from '@renderer/lib/ui/switch';
+import { SWITCH_PRIVACY_POLICY_URL } from '@shared/urls';
 import {
   TELEMETRY_DETAILS_LABEL,
   TELEMETRY_DETAILS_URL,
@@ -23,9 +29,10 @@ import {
  * the user it is happening and put the off switch in front of them before they
  * go any further.
  *
- * It says the data is anonymous and links to the full account rather than
- * listing fields: the itemised version runs to every event and every field, and
- * a dialog that tries to hold it gets skimmed instead of read.
+ * It states what identifies the data — a random identifier that is replaced
+ * periodically, and nothing about the person — and links to the full account
+ * rather than listing fields: the itemised version runs to every event and
+ * every field, and a dialog that tries to hold it gets skimmed instead of read.
  */
 export function TelemetryConsentDialog({ onAnswered }: { onAnswered: () => void }) {
   const { value, updateAsync } = useAppSettingsKey('telemetry');
@@ -85,16 +92,35 @@ export function TelemetryConsentDialog({ onAnswered }: { onAnswered: () => void 
               className="data-checked:bg-foreground-success [&[data-checked]:not([data-disabled]):hover]:bg-foreground-success/85"
             />
           </div>
-          <button
-            type="button"
-            className="inline-flex w-fit cursor-pointer items-center gap-1.5 text-xs text-foreground-tertiary-passive underline-offset-2 transition-colors hover:text-foreground hover:underline"
-            onClick={() => {
-              void openExternalUrl(TELEMETRY_DETAILS_URL, 'Could not open the telemetry document');
-            }}
-          >
-            {TELEMETRY_DETAILS_LABEL}
-            <ExternalLink aria-hidden className="size-3" />
-          </button>
+          <div className="flex items-center gap-2 text-xs text-foreground-tertiary-passive">
+            <button
+              type="button"
+              className="inline-flex w-fit cursor-pointer items-center gap-1.5 underline-offset-2 transition-colors hover:text-foreground hover:underline"
+              onClick={() => {
+                void openExternalUrl(
+                  TELEMETRY_DETAILS_URL,
+                  'Could not open the telemetry document'
+                );
+              }}
+            >
+              {TELEMETRY_DETAILS_LABEL}
+              <ExternalLink aria-hidden className="size-3" />
+            </button>
+            <span aria-hidden>·</span>
+            <button
+              type="button"
+              className="inline-flex w-fit cursor-pointer items-center gap-1.5 underline-offset-2 transition-colors hover:text-foreground hover:underline"
+              onClick={() => {
+                void openExternalUrl(
+                  SWITCH_PRIVACY_POLICY_URL,
+                  'Could not open the privacy policy'
+                );
+              }}
+            >
+              Privacy Policy
+              <ExternalLink aria-hidden className="size-3" />
+            </button>
+          </div>
         </DialogContentArea>
         <DialogFooter>
           <Button disabled={saving} onClick={confirm}>

@@ -24,7 +24,7 @@ async def _organizations_after(
     postgres_url: str, server_policy: str | None
 ) -> tuple[set[str], dict]:
     """Every organization there is, and what each was given."""
-    engine = await _fixture_engine(postgres_url)
+    engine = await _fixture_engine(postgres_url, _PRE_MIGRATION_REVISION)
     try:
         async with engine.begin() as connection:
             await connection.run_sync(_upgrade_to(_PRE_MIGRATION_REVISION))

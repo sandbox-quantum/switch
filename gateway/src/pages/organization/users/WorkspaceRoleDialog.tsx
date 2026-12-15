@@ -1,4 +1,4 @@
-import CloseOutlined from "@mui/icons-material/CloseOutlined";
+import { X } from "lucide-react";
 import {
   Alert,
   Box,
@@ -95,10 +95,10 @@ export default function WorkspaceRoleDialog({ mode, member, workspaces, onDone, 
         disabled={busy}
         sx={{ position: "absolute", top: 16, right: 16, width: 36, height: 36 }}
       >
-        <CloseOutlined sx={{ fontSize: 18 }} />
+        <X size={18} />
       </IconButton>
       <DialogContent sx={{ pb: 3 }}>
-        <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
+        <Typography variant="body2" sx={{ color: "text.secondary", mb: 2 }}>
           {member.name}
         </Typography>
         {workspaces.length === 0 ? (
@@ -151,7 +151,7 @@ export default function WorkspaceRoleDialog({ mode, member, workspaces, onDone, 
                         <Typography variant="body2" sx={{ fontWeight: 500 }}>
                           {option.label}
                         </Typography>
-                        <Typography variant="caption" color="text.secondary">
+                        <Typography variant="caption" sx={{ color: "text.secondary" }}>
                           {option.description}
                         </Typography>
                       </Box>

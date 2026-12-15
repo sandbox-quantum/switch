@@ -47,7 +47,7 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 
 
-def _effects(request: Request) -> SuspensionEffects:
+def installed_suspension_effects(request: Request) -> SuspensionEffects:
     """Set by the wiring (`switch_core.main`)."""
     effects = getattr(request.app.state, "suspension_effects", None)
     if not isinstance(effects, SuspensionEffects):
@@ -96,7 +96,7 @@ async def _settle_agent(
     changes: SuspensionChanges,
 ) -> AgentSuspensionResponse:
     await session.commit()
-    await _effects(request).committed(changes)
+    await installed_suspension_effects(request).committed(changes)
     return await _agent_response(session, tenant_id, agent_id)
 
 
@@ -210,7 +210,7 @@ async def suspend_person_route(
     except SuspensionRefused as refused:
         raise _refused(refused) from None
     logger.warning("%s (%s) suspended user %s", user.id, by.role, user_id)
-    await _effects(request).committed(done.changes)
+    await installed_suspension_effects(request).committed(done.changes)
     return await _person_response(session_factory, user_id, done)
 
 
@@ -237,5 +237,5 @@ async def unsuspend_person_route(
     logger.warning(
         "%s (%s) lifted the suspension of user %s", user.id, by.role, user_id
     )
-    await _effects(request).committed(done.changes)
+    await installed_suspension_effects(request).committed(done.changes)
     return await _person_response(session_factory, user_id, done)

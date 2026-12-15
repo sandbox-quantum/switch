@@ -30,6 +30,7 @@ from switch_core.db.stores.workspace_service_store import WorkspaceServiceStore
 from tests.conftest import TEST_KEYRING
 from tests.switch_core.connections.fake_vendor import FakeVendor
 from tests.switch_core.connections.service_harness import (
+    BEFORE_SPLIT_CATALOG,
     STORE,
     agent_with_key,
     build_service_harness,
@@ -44,8 +45,8 @@ from tests.switch_core.management.harness import (
 
 KEYS = {"api_key": "api-key-xxxxxxxx", "region": "eu.example.test"}
 NEVER_EXPIRES = (
-    "Example keys do not expire and only Example can revoke them, so Switch "
-    "does not hand them to agents."
+    "Example only issues keys that never expire, and this Switch server "
+    "doesn't allow those."
 )
 
 
@@ -74,13 +75,11 @@ def vendor() -> KeyVendor:
 
 @pytest.fixture
 def catalog(tmp_path: Path, monkeypatch) -> dict[str, Connection]:
-    """The shipped catalog and `example`, connected with a key. The gateway's
-    routes answer the catalog the server loaded at import."""
+    """The shipped catalog and `example`, connected with a key."""
     root = tmp_path / "catalog"
     shutil.copytree(CATALOG_ROOT, root)
     _write_example(root, API_KEY_ENTRY)
     loaded = load_catalog(root)
-    monkeypatch.setattr("switch_core.gateway.service_connections.CATALOG", loaded)
     return loaded
 
 
@@ -92,7 +91,10 @@ def _keyed(
     workspace_gate: bool,
 ) -> tuple[Harness, ServiceBroker]:
     harness, _ = build_service_harness(
-        session_factory, FakeVendor(), workspace_gate=workspace_gate
+        session_factory,
+        FakeVendor(),
+        workspace_gate=workspace_gate,
+        catalog=BEFORE_SPLIT_CATALOG,
     )
     broker = ServiceBroker(
         session_factory=session_factory,
@@ -177,8 +179,11 @@ async def _connected_before(
             tool_mode="deny",
             tools=[],
             resources={},
+            chosen_resources={},
             account_id="acct-1",
             created_by=owner_id,
+            destructive_mode="off",
+            allowed_destructive_tools=[],
         )
         await session.commit()
 

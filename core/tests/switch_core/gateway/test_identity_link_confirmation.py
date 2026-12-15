@@ -11,7 +11,7 @@ from __future__ import annotations
 import re
 import uuid
 from collections.abc import Awaitable, Callable
-from datetime import datetime
+from datetime import UTC, datetime
 from types import SimpleNamespace
 
 import pytest
@@ -39,6 +39,7 @@ from switch_core.db.stores.external_user_store import (
     NoSuchLink,
 )
 from switch_core.db.stores.user_store import UserStore
+from switch_core.gateway import collaborations
 from switch_core.gateway.auth_routes import my_identities, my_pending_identities
 from switch_core.gateway.collaborations import (
     _drop_older_link,
@@ -56,6 +57,10 @@ from switch_core.gateway.schemas import (
     UnconfirmedLinkRef,
     VerifyIdentitySessionRequest,
 )
+from switch_core.telemetry.attribution import chat_account_key
+from switch_core.telemetry.pseudonyms import Pseudonyms
+from tests.buddy_chat_rooms import BuddyChatBridges, bridge_of, chat_room, room_service
+from tests.telemetry_records import recording_telemetry
 
 _STORE = ExternalUserStore()
 _STAND_IN = "stand-in"
@@ -219,6 +224,7 @@ async def _verify(world: _World, caller: User, adapter: _Adapter | None) -> obje
             _Lifecycle(adapter),  # type: ignore[arg-type]
             caller,
             False,
+            CollaborationBridgeStore(),
         )
 
 
@@ -594,6 +600,29 @@ class TestVerifyingWithASession:
             for c in summary.claimed_by  # type: ignore[attr-defined]
         ] == [(world.ada.id, True)]
 
+    async def test_a_confirmed_link_is_reported_with_both_ids(
+        self, world: _World, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """As the person, with the chat account's device beside their account,
+        so Amplitude merges what that chat account did before into it."""
+        telemetry, sink = recording_telemetry()
+        monkeypatch.setattr(collaborations, "current_telemetry", lambda: telemetry)
+        await _claim(world, world.ada)
+
+        await _verify(world, world.ada, _Adapter("U-ada"))
+
+        assert [e["method"] for e in sink.events("chat_account_linked")] == ["session"]
+        (linked,) = [
+            r for r in sink.sent if r.name == "switch_core.chat_account_linked"
+        ]
+        pseudonyms = Pseudonyms(bytes(32))
+        assert linked.identity == {
+            "user_id": pseudonyms.of(world.ada.id).user_id,
+            "switch_trust.client_id": pseudonyms.chat_device_id(
+                chat_account_key(world.bridge_id, "U-ada")
+            ),
+        }
+
     async def test_another_accounts_session_confirms_nothing(
         self, world: _World
     ) -> None:
@@ -667,6 +696,7 @@ class TestVerifyingWithASession:
                     _Lifecycle(_Adapter(_STAND_IN)),  # type: ignore[arg-type]
                     world.ada,
                     False,
+                    CollaborationBridgeStore(),
                 )
 
         assert refused.value.status_code == 409
@@ -699,6 +729,8 @@ class TestCancelling:
                 UserStore(),
                 world.ada,
                 False,
+                CollaborationBridgeStore(),
+                room_service(world.session_factory, BuddyChatBridges()),
             )
 
         async with world.session_factory() as session:
@@ -735,6 +767,7 @@ class TestCancelling:
                 UserStore(),
                 world.ada,
                 False,
+                CollaborationBridgeStore(),
             )
 
         claim = await _claim_of(world, world.ada)
@@ -761,6 +794,7 @@ class TestCancelling:
                     UserStore(),
                     world.ada,
                     False,
+                    CollaborationBridgeStore(),
                 )
         assert refused.value.status_code == 404
 
@@ -777,6 +811,7 @@ class TestCancelling:
                     UserStore(),
                     world.bob,
                     False,
+                    CollaborationBridgeStore(),
                     user_id=world.ada.id,
                 )
         assert refused.value.status_code == 403
@@ -795,6 +830,8 @@ class TestCancelling:
                 UserStore(),
                 world.ada,
                 False,
+                CollaborationBridgeStore(),
+                room_service(world.session_factory, BuddyChatBridges()),
             )
 
         async with world.session_factory() as session:
@@ -819,8 +856,68 @@ class TestCancelling:
                     UserStore(),
                     world.ada,
                     False,
+                    CollaborationBridgeStore(),
+                    room_service(world.session_factory, BuddyChatBridges()),
                 )
         assert refused.value.status_code == 404
+
+
+class TestUnlinkingLetsTheBuddyChatGo:
+    async def _unlink_with_a_buddy_chat(
+        self, world: _World
+    ) -> tuple[str, BuddyChatBridges]:
+        async with world.session_factory() as session:
+            room_id = await chat_room(
+                session,
+                bridge_id=world.bridge_id,
+                owner_id=world.ada.id,
+                chat_client_id=world.account.client_id,
+                channel_type="direct",
+            )
+            await session.commit()
+        bridges = BuddyChatBridges()
+        async with world.session_factory() as session:
+            await release_bridge_identity(
+                world.bridge_id,
+                world.account.id,
+                session,
+                _STORE,
+                UserStore(),
+                world.ada,
+                False,
+                CollaborationBridgeStore(),
+                room_service(world.session_factory, bridges),
+            )
+        return room_id, bridges
+
+    async def test_unlinking_lets_the_chat_go_at_once(self, world: _World) -> None:
+        async with world.session_factory() as session:
+            session.add(
+                ExternalUserClaim(
+                    external_user_id=world.account.id,
+                    user_id=world.ada.id,
+                    verified_at=datetime.now(UTC),
+                )
+            )
+            await session.commit()
+
+        room_id, bridges = await self._unlink_with_a_buddy_chat(world)
+
+        async with world.session_factory() as session:
+            assert await bridge_of(session, room_id) is None
+        assert bridges.unmapped == [room_id]
+        assert bridges.changed == [world.bridge_id]
+
+    async def test_cancelling_a_waiting_link_lets_nothing_go(
+        self, world: _World
+    ) -> None:
+        await _claim(world, world.ada)
+
+        room_id, bridges = await self._unlink_with_a_buddy_chat(world)
+
+        async with world.session_factory() as session:
+            assert await bridge_of(session, room_id) == world.bridge_id
+        assert bridges.changed == []
 
 
 class _NoBridges:

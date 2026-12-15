@@ -58,10 +58,17 @@ class FakeVendor:
         self.grant_error: Exception | None = None
         self.checked: list[tuple[str, dict[str, Any]]] = []
         self.resolved: list[list[str]] = []
+        # The MCP tools it lists, each with whether it is annotated read-only.
+        self.labels: dict[str, bool] = {}
+        self.labels_read: list[tuple[str, str]] = []
         self.client_id: str | None = None
 
     def current_client_id(self, choices: Mapping[str, str]) -> str | None:
         return self.client_id
+
+    async def tool_labels(self, access_token: str, mcp_url: str) -> dict[str, bool]:
+        self.labels_read.append((access_token, mcp_url))
+        return dict(self.labels)
 
     async def refresh(self, secret: ConnectionSecret) -> ConnectionSecret:
         self.refreshes += 1
@@ -165,13 +172,16 @@ class FakeGoogle:
     3,599 s; scopes come back as full URLs (`email` as `userinfo.email`); a
     refresh returns no new refresh token; revoking any token ends every token
     of that account, as Google revokes the whole grant. `account` is who signs
-    in next. `unticked` are the scopes the person unticks at consent.
+    in next. `unticked` are the scopes the person unticks at consent, and
+    `added` the ones Google grants beyond those asked for, as it does for
+    scopes granted earlier with `include_granted_scopes`.
     """
 
     def __init__(self) -> None:
         self.client_id = STATIC_CLIENT_ID
         self.client_secret = STATIC_CLIENT_SECRET
         self.unticked: set[str] = set()
+        self.added: list[str] = []
         self.authorizations: list[dict[str, str]] = []
         self.token_requests: list[dict[str, str]] = []
         self.revoked: list[dict[str, str]] = []
@@ -199,7 +209,7 @@ class FakeGoogle:
             GOOGLE_SCOPE + "userinfo.email" if scope == "email" else scope
             for scope in query["scope"].split()
             if scope not in self.unticked
-        ]
+        ] + self.added
         code = secrets.token_urlsafe(16)
         self.codes[code] = _Code(
             client_id=query["client_id"],
@@ -341,6 +351,9 @@ class FakeOAuthServer:
     ) -> None:
         self.rotating = rotating
         self.lifetime = lifetime
+        # A vendor that revokes only on each customer's own host, as
+        # Salesforce does: tokens name it, and the shared host redirects there.
+        self.instance_url: str | None = None
         # Where it answers: `mcp.<site>`, `auth.<site>` and `api.<site>`.
         self.site = site
         self.mcp_url = f"https://mcp.{site}/v1/mcp"
@@ -403,6 +416,8 @@ class FakeOAuthServer:
         # keys, sent in the example's own headers with the site they are for.
         self.pasted_tokens: dict[str, bool] = {}
         self.pasted_keys: dict[tuple[str, str], bool] = {}
+        # What the account endpoint answers in place of `{"account": account}`.
+        self.identity_answer: Any = None
 
     def client(self) -> httpx.AsyncClient:
         return httpx.AsyncClient(transport=httpx.MockTransport(self.handle))
@@ -447,6 +462,9 @@ class FakeOAuthServer:
             "refresh_token": refresh,
             "scope": " ".join(scopes),
             **self.token_extras,
+            **(
+                {} if self.instance_url is None else {"instance_url": self.instance_url}
+            ),
         }
 
     # ── HTTP ─────────────────────────────────────────────────────────────────
@@ -478,8 +496,17 @@ class FakeOAuthServer:
             return self._token(request)
         if where == f"{self.issuer}/register" and request.method == "POST":
             return self._register(request)
-        if where == f"{self.issuer}/revoke" and request.method == "POST":
+        if self.instance_url is not None and where == f"{self.issuer}/revoke":
+            return httpx.Response(302, headers={"location": self.instance_url})
+        if (
+            where in (f"{self.issuer}/revoke", f"{self.instance_url}/revoke")
+            and request.method == "POST"
+        ):
             form = {k: v[0] for k, v in parse_qs(request.content.decode()).items()}
+            # A token is revoked only for the client it was issued to.
+            issued_to = self.refresh_clients.get(form.get("token", ""))
+            if issued_to is not None and issued_to != form.get("client_id"):
+                return _json(401, {"error": "invalid_client"})
             self.revoked.append(form)
             self.live_refresh.pop(form.get("token", ""), None)
             return httpx.Response(200)
@@ -492,6 +519,8 @@ class FakeOAuthServer:
                     return _json(401, {"error": "invalid_token"})
                 if not reads:
                     return _json(403, {"errors": ["Forbidden"]})
+            if self.identity_answer is not None:
+                return _json(200, self.identity_answer)
             return _json(200, {"account": self.account})
         if where == self.mcp_url:
             return self._mcp(request)

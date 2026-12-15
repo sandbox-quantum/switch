@@ -1,11 +1,10 @@
 import type { ChildProcess } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { rm } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { ProviderUnavailableError } from '../adapter';
 import { spawnProvider, stopProvider } from '../provider-process';
 import type { OpencodeConfigFile } from './config';
-import { prepareOpencodeHome } from './home';
+import { prepareOpencodeHome, removeOpencodeHome } from './home';
 import { opencodeV1DatabaseEnv } from './v1-database';
 
 const READY_PREFIX = 'opencode server listening';
@@ -27,6 +26,7 @@ export interface OpencodeServerHandle {
 export interface OpencodeSkill {
   name: string;
   content: string;
+  files?: Record<string, string>;
 }
 
 export interface StartServerInput {
@@ -41,7 +41,7 @@ export interface StartServerInput {
   skills: OpencodeSkill[];
 }
 
-async function findFreePort(): Promise<number> {
+export async function findFreePort(): Promise<number> {
   return new Promise((resolve, reject) => {
     const probe = createServer();
     probe.on('error', reject);
@@ -142,7 +142,15 @@ export async function startOpencodeServer(input: StartServerInput): Promise<Open
 export async function stopOpencodeServer(
   server: Pick<OpencodeServerHandle, 'process' | 'configHome'>
 ): Promise<void> {
-  const child = server.process;
+  try {
+    await stopOpencodeProcess(server.process);
+  } finally {
+    await removeOpencodeHome(server.configHome);
+  }
+}
+
+/** Stops an OpenCode process, forcing it after two seconds, and releases its pipes. */
+export async function stopOpencodeProcess(child: ChildProcess): Promise<void> {
   if (child.pid && child.exitCode === null && child.signalCode === null) {
     await new Promise<void>((resolve, reject) => {
       const kill = setTimeout(() => stopProvider(child, 'SIGKILL'), 2000);
@@ -167,7 +175,6 @@ export async function stopOpencodeServer(
   // would otherwise hold these pipes open and keep this process alive.
   child.stdout?.destroy();
   child.stderr?.destroy();
-  await rm(server.configHome, { recursive: true, force: true });
 }
 
 async function waitForHealth(url: string, authorization: string, timeoutMs: number): Promise<void> {

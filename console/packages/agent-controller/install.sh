@@ -36,7 +36,7 @@ fail() {
 # line: a copy of src/release-keys.ts, which release-keys.test.ts keeps equal.
 # BEGIN TRUSTED RELEASE KEYS
 TRUSTED_RELEASE_KEYS='
-release-2026-10 MCowBQYDK2VwAyEAaRFfp1Yd/b91KkZs8Vj/OQSdsZS2ifd+rZu24pKTMpU=
+release-2026-11 MCowBQYDK2VwAyEAPbCSqO0QPPDj/XdW1ByZhyLTykNQsaDW25+uI0QCCdY=
 '
 # END TRUSTED RELEASE KEYS
 
@@ -195,7 +195,16 @@ set -- enroll --server "$SERVER" --code "$CODE"
 if [ -n "$NAME" ]; then set -- "$@" --name "$NAME"; fi
 if [ -n "$DESCRIPTION" ]; then set -- "$@" --description "$DESCRIPTION"; fi
 if [ -n "$DATA_DIR" ]; then set -- "$@" --data-dir "$DATA_DIR"; fi
-"$BIN" "$@"
+# enroll puts each workspace's controller in a folder of its own in the data
+# directory. Its "Data:" line says which, and the service and doctor follow it.
+ENROLLED="$(mktemp)"
+STATUS=0
+"$BIN" "$@" >"$ENROLLED" || STATUS=$?
+if [ "$STATUS" -ne 0 ]; then cat "$ENROLLED"; rm -f "$ENROLLED"; exit "$STATUS"; fi
+cat "$ENROLLED"
+PLACED="$(sed -n 's/^Data: //p' "$ENROLLED" | tail -n 1)"
+if [ -n "$PLACED" ]; then DATA_DIR="$PLACED"; fi
+rm -f "$ENROLLED"
 if [ "$SERVICE" = 1 ]; then
   if [ -n "$DATA_DIR" ]; then "$BIN" install-service --data-dir "$DATA_DIR"; else "$BIN" install-service; fi
 fi

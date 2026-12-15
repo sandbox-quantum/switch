@@ -32,6 +32,7 @@ from switch_core.db.session_scope import tenant_session
 from tests.conftest import TEST_KEYRING
 from tests.switch_core.connections.fake_vendor import FakeVendor
 from tests.switch_core.connections.service_harness import (
+    BEFORE_SPLIT_CATALOG,
     STORE,
     agent_with_key,
     build_service_harness,
@@ -54,7 +55,9 @@ def vendor() -> FakeVendor:
 def harness(
     session_factory: async_sessionmaker[AsyncSession], vendor: FakeVendor
 ) -> Harness:
-    return build_service_harness(session_factory, vendor, workspace_gate=True)[0]
+    return build_service_harness(
+        session_factory, vendor, workspace_gate=True, catalog=BEFORE_SPLIT_CATALOG
+    )[0]
 
 
 async def _person(
@@ -131,8 +134,11 @@ async def _granted(
             tool_mode="deny",
             tools=[],
             resources={},
+            chosen_resources={},
             account_id=f"{service}-account",
             created_by=owner.id,
+            destructive_mode="off",
+            allowed_destructive_tools=[],
         )
         await session.commit()
         return grant
@@ -213,7 +219,7 @@ class TestWhoMayCall:
 
 
 class TestRequests:
-    @pytest.mark.parametrize("service", ["nowhere", "asana"])
+    @pytest.mark.parametrize("service", ["nowhere", "clickup"])
     async def test_an_unknown_or_placeholder_service_is_not_found(
         self, harness: Harness, service: str
     ) -> None:
@@ -241,21 +247,30 @@ class TestResults:
     async def test_untouched_services_take_the_workspaces_default_with_nobody_named(
         self, harness: Harness, on_by_default: bool
     ) -> None:
-        if on_by_default:
-            await services_on_by_default(harness.session_factory)
+        await services_on_by_default(harness.session_factory, on_by_default)
         admin = await _person(harness.session_factory, "admin", member_role="admin")
         listed = await _get(harness, admin)
         services = _by_slug(listed)
         assert set(services) == {
             "airtable",
+            "amplitude",
+            "asana",
             "atlassian",
+            "bigquery",
+            "bitbucket",
+            "cloudflare",
             "datadog",
             "github",
             "gitlab",
             "google-workspace",
             "linear",
+            "monday",
             "notion",
+            "pendo",
             "sentry",
+            "salesforce",
+            "supabase",
+            "trello",
         }
         assert services["datadog"] == {
             "slug": "datadog",
@@ -280,6 +295,7 @@ class TestResults:
             "unavailable_code": "not_set_up",
             "connected_members": 0,
             "granted_agents": 0,
+            "replaced_by": [],
         }
         assert listed.json()["on_by_default"] is on_by_default
 
@@ -500,3 +516,185 @@ class TestSwitchingOff:
                 select(ServiceGrant).where(ServiceGrant.id == grant.id)
             )
         assert kept is not None and kept.revision == grant.revision
+
+    async def test_revocation_conditions_scope_to_bound_tenant(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from types import SimpleNamespace
+        from typing import cast
+
+        from switch_core.connections.loader import CATALOG
+        from switch_core.db.stores.workspace_service_store import ServiceSwitch
+        from switch_core.gateway import workspace_services as ws_mod
+        from switch_core.tenant_context import tenant_scope
+
+        queued: list[tuple[object, ...]] = []
+        withdrawn: list[tuple[object, ...]] = []
+
+        async def fake_switches(_session, services, *, organizations):
+            return {s: ServiceSwitch(False, "workspace") for s in services}
+
+        async def fake_set_enabled(_session, _service, _enabled, _user_id):
+            return None
+
+        async def fake_list_settings(_session):
+            return {"github": SimpleNamespace()}
+
+        async def fake_clear(_session, _service):
+            return True
+
+        async def fake_audit(*_args, **_kwargs):
+            return None
+
+        monkeypatch.setattr(ws_mod.STORE, "switches", fake_switches)
+        monkeypatch.setattr(ws_mod.STORE, "set_enabled", fake_set_enabled)
+        monkeypatch.setattr(ws_mod.STORE, "list_settings", fake_list_settings)
+        monkeypatch.setattr(ws_mod.STORE, "clear", fake_clear)
+        monkeypatch.setattr(ws_mod, "record_audit_event", fake_audit)
+
+        async def queue_revocation(_session, *conditions):
+            queued.append(conditions)
+
+        async def revoke_withdrawn(_session, conditions):
+            withdrawn.append(conditions)
+            return None
+
+        async def commit():
+            return None
+
+        broker = cast(
+            ServiceBroker,
+            SimpleNamespace(
+                catalog=CATALOG,
+                is_enabled=lambda slug: (
+                    slug in CATALOG and CATALOG[slug].definition.enabled
+                ),
+                queue_revocation=queue_revocation,
+                revoke_withdrawn=revoke_withdrawn,
+            ),
+        )
+        session = cast(AsyncSession, SimpleNamespace(commit=commit))
+        user = User(id="u-1", name="admin", email="a@example.invalid", role="user")
+
+        with tenant_scope("tenant-isolated-1"):
+            res_off = await ws_mod.set_workspace_service(
+                "github",
+                ws_mod.SwitchBody(enabled=False),
+                user,
+                session,
+                broker,
+                organizations=False,
+            )
+            res_on = await ws_mod.set_workspace_service(
+                "github",
+                ws_mod.SwitchBody(enabled=True),
+                user,
+                session,
+                broker,
+                organizations=False,
+            )
+            res_clear = await ws_mod.clear_workspace_service(
+                "github",
+                user,
+                session,
+                broker,
+                organizations=False,
+            )
+
+        assert res_off == {"slug": "github", "enabled": False, "warning": None}
+        assert res_on == {"slug": "github", "enabled": True, "warning": None}
+        assert res_clear == {"slug": "github", "enabled": False, "warning": None}
+        expected = (
+            ServiceTokenIssuance.tenant_id == "tenant-isolated-1",
+            ServiceTokenIssuance.service == "github",
+        )
+        assert len(queued) == 2
+        assert len(withdrawn) == 2
+        for conds in (*queued, *withdrawn):
+            assert [str(c) for c in conds] == [str(c) for c in expected]
+            assert [c.right.value for c in conds] == ["tenant-isolated-1", "github"]  # type: ignore[attr-defined]
+
+    async def test_clear_workspace_service_revocation_tenant_isolation(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from types import SimpleNamespace
+        from typing import cast
+
+        from switch_core.connections.loader import CATALOG
+        from switch_core.db.stores.workspace_service_store import ServiceSwitch
+        from switch_core.gateway import workspace_services as ws_mod
+        from switch_core.tenant_context import tenant_scope
+
+        queued: list[tuple[object, ...]] = []
+        withdrawn: list[tuple[object, ...]] = []
+        fallback_enabled = False
+
+        async def fake_switches(_session, services, *, organizations):
+            return {
+                s: ServiceSwitch(fallback_enabled, "workspace_default")
+                for s in services
+            }
+
+        async def fake_list_settings(_session):
+            return {"github": SimpleNamespace()}
+
+        async def fake_clear(_session, _service):
+            return True
+
+        async def fake_audit(*_args, **_kwargs):
+            return None
+
+        monkeypatch.setattr(ws_mod.STORE, "switches", fake_switches)
+        monkeypatch.setattr(ws_mod.STORE, "list_settings", fake_list_settings)
+        monkeypatch.setattr(ws_mod.STORE, "clear", fake_clear)
+        monkeypatch.setattr(ws_mod, "record_audit_event", fake_audit)
+
+        async def queue_revocation(_session, *conditions):
+            queued.append(conditions)
+
+        async def revoke_withdrawn(_session, conditions):
+            withdrawn.append(conditions)
+            return None
+
+        async def commit():
+            return None
+
+        broker = cast(
+            ServiceBroker,
+            SimpleNamespace(
+                catalog=CATALOG,
+                is_enabled=lambda slug: (
+                    slug in CATALOG and CATALOG[slug].definition.enabled
+                ),
+                queue_revocation=queue_revocation,
+                revoke_withdrawn=revoke_withdrawn,
+            ),
+        )
+        session = cast(AsyncSession, SimpleNamespace(commit=commit))
+        user = User(id="u-1", name="admin", email="a@example.invalid", role="user")
+
+        with tenant_scope("tenant-1"):
+            res_disabled = await ws_mod.clear_workspace_service(
+                "github",
+                user,
+                session,
+                broker,
+                organizations=False,
+            )
+
+        fallback_enabled = True
+        with tenant_scope("tenant-2"):
+            res_enabled = await ws_mod.clear_workspace_service(
+                "github",
+                user,
+                session,
+                broker,
+                organizations=False,
+            )
+
+        assert res_disabled == {"slug": "github", "enabled": False, "warning": None}
+        assert res_enabled == {"slug": "github", "enabled": True, "warning": None}
+        assert len(queued) == 1
+        assert len(withdrawn) == 1
+        for conds in (*queued, *withdrawn):
+            assert [c.right.value for c in conds] == ["tenant-1", "github"]  # type: ignore[attr-defined]

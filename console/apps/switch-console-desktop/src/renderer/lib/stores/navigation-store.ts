@@ -44,12 +44,19 @@ export class NavigationStore implements Snapshottable<NavigationSnapshot> {
     this._leaveGuard = guard;
   }
 
-  /** Runs `go` now, or once the leave guard lets the navigation through. */
-  whenLeaveAllowed(viewId: ViewId, params: unknown, go: () => void): void {
+  /**
+   * Runs `go` now, or once the leave guard lets the navigation through, and
+   * resolves whether it ran.
+   */
+  whenLeaveAllowed(viewId: ViewId, params: unknown, go: () => void): Promise<boolean> {
     const guard = this._leaveGuard;
-    if (!guard) return go();
-    void guard(viewId, params).then((ok) => {
+    if (!guard) {
+      go();
+      return Promise.resolve(true);
+    }
+    return guard(viewId, params).then((ok) => {
       if (ok) go();
+      return ok;
     });
   }
 
@@ -73,18 +80,25 @@ export class NavigationStore implements Snapshottable<NavigationSnapshot> {
   }
 
   navigate<T extends ViewId>(viewId: T, params?: WrapParams<T>): void {
+    void this.tryNavigate(viewId, params);
+  }
+
+  /**
+   * {@link navigate}, resolving whether the navigation went through: false
+   * where the leave guard kept the window where it was.
+   */
+  tryNavigate<T extends ViewId>(viewId: T, params?: WrapParams<T>): Promise<boolean> {
     if (viewId === 'managedAgent' && params) {
       const agent = params as WrapParams<'managedAgent'>;
       if (!('roomId' in agent || 'room' in agent || 'section' in agent)) {
         const remembered = this._agentParams.get(JSON.stringify([agent.serverId, agent.agentId]));
         const restored = { ...remembered, ...agent };
-        this.whenLeaveAllowed('managedAgent', restored, () =>
+        return this.whenLeaveAllowed('managedAgent', restored, () =>
           this._navigate('managedAgent', restored)
         );
-        return;
       }
     }
-    this.whenLeaveAllowed(viewId, params ?? this.viewParamsStore[viewId], () =>
+    return this.whenLeaveAllowed(viewId, params ?? this.viewParamsStore[viewId], () =>
       this._navigate(viewId, params)
     );
   }
@@ -129,7 +143,7 @@ export class NavigationStore implements Snapshottable<NavigationSnapshot> {
     const next = typeof update === 'function' ? update(current) : { ...current, ...update };
     // Only the current screen's params change what is on screen.
     if (viewId === this.currentViewId)
-      this.whenLeaveAllowed(viewId, next, () => this._setViewParams(viewId, next));
+      void this.whenLeaveAllowed(viewId, next, () => this._setViewParams(viewId, next));
     else this._setViewParams(viewId, next);
   }
 

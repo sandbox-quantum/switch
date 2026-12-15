@@ -75,11 +75,13 @@ def json_log() -> Iterator[JsonLog]:
 
 @dataclass
 class Collector:
-    """A local OTLP/HTTP collector: records what is posted to /v1/logs."""
+    """A local OTLP/HTTP collector: records what is posted to /v1/logs, and
+    to /v1/metrics apart."""
 
     url: str
     mode: str = "ok"
     posts: list[dict] = field(default_factory=list)
+    metric_posts: list[dict] = field(default_factory=list)
     headers: list[dict] = field(default_factory=list)
     release: threading.Event = field(default_factory=threading.Event)
 
@@ -108,7 +110,10 @@ def collector() -> Iterator[Collector]:
                 self.send_response(503)
                 self.end_headers()
                 return
-            c.posts.append(json.loads(body))
+            if self.path.endswith("/v1/metrics"):
+                c.metric_posts.append(json.loads(body))
+            else:
+                c.posts.append(json.loads(body))
             c.headers.append(dict(self.headers))
             self.send_response(200)
             self.send_header("Content-Type", "application/json")

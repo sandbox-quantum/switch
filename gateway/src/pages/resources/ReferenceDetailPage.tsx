@@ -1,4 +1,4 @@
-import ArrowBack from "@mui/icons-material/ArrowBack";
+import { ArrowLeft } from "lucide-react";
 import {
   Box,
   Alert,
@@ -68,13 +68,13 @@ export default function ReferenceDetailPage() {
   return (
     <Box>
       {refreshNotice}
-      <Stack direction="row" alignItems="center" spacing={1} mb={2}>
+      <Stack direction="row" spacing={1} sx={{ alignItems: "center", mb: 2 }}>
         <IconButton
           onClick={() => navigate(LIST_PATH)}
           size="small"
           aria-label="Back to resources"
         >
-          <ArrowBack />
+          <ArrowLeft size="1em" />
         </IconButton>
         <Typography variant="h5" sx={{ flexGrow: 1 }}>
           {ref.name || "Reference"}
@@ -82,7 +82,7 @@ export default function ReferenceDetailPage() {
         <CategoryChip label={referenceTypeLabel(ref)} />
         <AccessChip pair={ref} />
       </Stack>
-      {!ref.can_edit && <ReadOnlyBanner whose={ownerCanChange("reference", ref.owner_id, ref.owner_name)} />}
+      {!ref.can_edit && <ReadOnlyBanner whose={ownerCanChange("reference", ref.owner_id, ref.owner_name, ref.owner_in_workspace)} />}
 
       <Stack spacing={4}>
         <RefInfoSection ref_={ref} />

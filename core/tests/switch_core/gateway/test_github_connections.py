@@ -13,6 +13,7 @@ import pytest
 from fastapi import FastAPI
 from sqlalchemy import select, update
 
+from switch_core.connections.adapters import github as github_adapter
 from switch_core.connections.adapters.github import GitHubAdapter, GitHubApp
 from switch_core.connections.broker import SWITCHED_OFF, ServiceBroker
 from switch_core.connections.loader import CATALOG
@@ -39,7 +40,12 @@ from switch_core.gateway.dependencies import (
 )
 from switch_core.gateway.github_connections import APP_CHANGED, router
 from switch_core.keys import Keyring
-from switch_core.providers.github import GitHubConnections, GitHubError, GitHubReach
+from switch_core.providers.github import (
+    GitHubConnections,
+    GitHubError,
+    GitHubReach,
+    TokenOwner,
+)
 from switch_core.providers.github_installation import GitHubInstallationCredentials
 from switch_core.tenant_context import tenant_scope
 
@@ -129,7 +135,11 @@ def _process(
         catalog=CATALOG,
         adapters={}
         if github is None
-        else {"github": GitHubAdapter(github, AsyncMock(), read_only=False)},
+        else {
+            "github": GitHubAdapter(
+                CATALOG["github"].definition, github, AsyncMock(), read_only=False
+            )
+        },
         organization_apps=organization_apps,
         disabled={},
         store=ServiceConnectionStore(),
@@ -257,6 +267,11 @@ async def test_browser_handoff_completes_through_console_and_saves_encrypted(
     )
     assert status.json()["sso_hidden_organizations"] == []
     assert status.json()["can_revoke"] is True
+    assert status.json()["app"] == {
+        "slug": "example-app",
+        "url": "https://github.com/apps/example-app",
+        "source": "server",
+    }
     assert "SYNTHETIC-ACCESS" not in status.text
     async with factory() as session:
         row = await session.scalar(
@@ -292,6 +307,7 @@ async def _signed_in(factory, user) -> str:
         session_version=0,
         auth_time=datetime.now(UTC),
         session_id=secrets.token_urlsafe(16),
+        identity_session=None,
     )
 
 
@@ -413,6 +429,31 @@ async def test_a_web_sign_in_that_fails_unexpectedly_still_returns_to_the_page(
     )
     assert any(
         record.levelname == "ERROR" and "from the web failed" in record.message
+        for record in caplog.records
+    )
+
+
+async def test_a_console_sign_in_that_fails_unexpectedly_fails_the_flow_and_says_why(
+    github_app, caplog
+):
+    client, github, _, factory = github_app
+    flow_id = await authorize(client)
+    await relay(client, flow_id)
+    github.request.side_effect = RuntimeError("synthetic failure")
+    failed = await complete(client, flow_id)
+    saved = "Switch couldn't save your GitHub connection. Connect again."
+    assert (failed.status_code, failed.json()) == (500, {"detail": saved})
+    status = (await client.get(BASE + f"/flows/{flow_id}")).json()
+    assert (status["status"], status["error"]) == ("failed", saved)
+    async with factory() as session:
+        assert (
+            await session.scalar(
+                select(ServiceConnection).where(ServiceConnection.service == "github")
+            )
+            is None
+        )
+    assert any(
+        record.levelname == "ERROR" and "from Switch Console failed" in record.message
         for record in caplog.records
     )
 
@@ -691,7 +732,7 @@ async def test_loopback_destination_cannot_be_changed(github_app, change):
 
 
 async def test_github_identity_cannot_link_to_another_workspace_user(github_app):
-    client, _, identity, factory = github_app
+    client, github, identity, factory = github_app
     first = await authorize(client)
     await relay(client, first)
     assert (await complete(client, first)).status_code == 200
@@ -706,6 +747,10 @@ async def test_github_identity_cannot_link_to_another_workspace_user(github_app)
         session.add(other)
         await session.commit()
     identity["user"] = other
+    github.exchange.return_value = {
+        **github.exchange.return_value,
+        "access_token": "SYNTHETIC-SECOND-ACCESS",
+    }
     second = await authorize(client)
     await relay(client, second)
     response = await complete(client, second)
@@ -724,6 +769,8 @@ async def test_github_identity_cannot_link_to_another_workspace_user(github_app)
         rows = (await session.scalars(select(ServiceConnection))).all()
         assert len(rows) == 1
         assert rows[0].user_id == "github-user"
+    # Only the second user's token; the first user's sign-in stays live.
+    github.revoke.assert_awaited_once_with("SYNTHETIC-SECOND-ACCESS")
 
 
 async def _sign_in_as_another_user(github_app):
@@ -754,13 +801,6 @@ async def _sign_in_as_another_user(github_app):
     assert response.status_code == 409
     assert response.json()["code"] == "account_linked_elsewhere"
     return response
-
-
-async def test_a_github_sign_in_linked_elsewhere_is_revoked(github_app):
-    _, github, _, _ = github_app
-    await _sign_in_as_another_user(github_app)
-    # Only the second user's token; the first user's sign-in stays live.
-    github.revoke.assert_awaited_once_with("SYNTHETIC-SECOND-ACCESS")
 
 
 async def test_a_github_sign_in_linked_elsewhere_says_when_it_was_not_revoked(
@@ -948,7 +988,7 @@ async def test_disconnect_works_once_the_app_is_removed(github_app):
         ),
     ],
 )
-async def test_with_no_app_every_route_says_why_github_cannot_be_used(
+async def test_with_no_app_every_sign_in_route_says_why_github_cannot_be_used(
     github_app, public_url, reason
 ):
     client, _, _, factory = github_app
@@ -957,10 +997,19 @@ async def test_with_no_app_every_route_says_why_github_cannot_be_used(
     assert started.status_code == 200, started.text
     client._transport.app.state.github_connections = None
     _rebroker(client, factory, adapters={}, disabled={}, public_url=public_url)
-    answers = [await client.get(BASE), await _start(client)]
-    for answer in answers:
-        assert answer.status_code == 503
-        assert answer.json()["detail"] == reason
+    # Where the person stands still reads, with nothing to install: a pasted
+    # token connects GitHub without the App.
+    status = await client.get(BASE)
+    assert status.status_code == 200, status.text
+    assert status.json() == {
+        "status": "not_connected",
+        "install_url": None,
+        "app": None,
+        "can_revoke": False,
+    }
+    answer = await _start(client)
+    assert answer.status_code == 503
+    assert answer.json()["detail"] == reason
     left = await client.get(BASE + "/authorize", params={"state": started.json()["id"]})
     assert left.status_code == 503
     assert html.escape(reason) in left.text
@@ -1105,7 +1154,11 @@ async def test_with_the_flag_off_the_servers_switch_still_refuses_a_sign_in(
     _rebroker(
         client,
         factory,
-        adapters={"github": GitHubAdapter(github, AsyncMock(), read_only=False)},
+        adapters={
+            "github": GitHubAdapter(
+                CATALOG["github"].definition, github, AsyncMock(), read_only=False
+            )
+        },
         disabled={"github": SERVER_REFUSAL["detail"]},
         public_url=None,
     )
@@ -1127,7 +1180,11 @@ async def test_switched_off_on_the_server_mid_flow_the_sign_in_is_revoked(
     _rebroker(
         client,
         factory,
-        adapters={"github": GitHubAdapter(github, AsyncMock(), read_only=False)},
+        adapters={
+            "github": GitHubAdapter(
+                CATALOG["github"].definition, github, AsyncMock(), read_only=False
+            )
+        },
         disabled={"github": SERVER_REFUSAL["detail"]},
         public_url=None,
     )
@@ -1213,7 +1270,9 @@ def _saved(
         organization_id="org-example",
         adapter=None
         if github is None
-        else GitHubAdapter(github, AsyncMock(), read_only=False),
+        else GitHubAdapter(
+            CATALOG["github"].definition, github, AsyncMock(), read_only=False
+        ),
         github_app=None if github is None else GitHubApp(github, None, ()),
         problem=problem,
         changed_at=datetime.now(UTC),
@@ -1238,6 +1297,12 @@ class TestOrganizationsApp:
         app.state.github_connections = None
 
         async with await _client(app) as client:
+            # The Connectors page names whose App it is.
+            assert (await client.get(BASE)).json()["app"] == {
+                "slug": "organization-app",
+                "url": "https://github.com/apps/organization-app",
+                "source": "organization",
+            }
             state = secrets.token_urlsafe(32)
             started = await client.post(
                 BASE + "/flows",
@@ -1290,6 +1355,61 @@ class TestOrganizationsApp:
 
         assert refused.status_code == 503
         assert refused.json()["detail"] == problem
+
+    async def test_a_token_works_where_the_organizations_app_is_unusable(
+        self, github_app, monkeypatch
+    ) -> None:
+        _, server_github, identity, factory = github_app
+        problem = "Your organization's GitHub app can't be used: it is broken."
+        app = _process(
+            server_github,
+            identity,
+            factory,
+            False,
+            _Organizations(_saved(None, problem)),
+        )
+        broker: ServiceBroker = app.state.service_broker
+        monkeypatch.setattr(
+            github_adapter,
+            "token_owner",
+            AsyncMock(return_value=TokenOwner(1001, "ada-gh", expires=True)),
+        )
+
+        async with await _client(app) as client:
+            before = await client.get(BASE)
+            async with factory() as session:
+                standing = await broker.standing(session, "github")
+                checked = await broker.check_paste(
+                    session, "github", "token", {"pat": "github_pat_SYNTHETIC"}, {}
+                )
+            async with factory() as session:
+                await broker.connect(
+                    session,
+                    user_id=identity["user"].id,
+                    service="github",
+                    consent="write",
+                    granted_scopes=[],
+                    account_id=checked.account_id,
+                    external_identity=checked.label,
+                    secret=checked.secret,
+                    oauth_client_id=None,
+                    method="token",
+                    choices={},
+                )
+            after = await client.get(BASE)
+
+        # Signing in is refused with the organization's reason; the token,
+        # which goes through no App, connects GitHub and reads as connected.
+        assert standing.unavailable is None
+        assert standing.sign_in_unavailable is not None
+        assert standing.sign_in_unavailable.reason == problem
+        assert before.status_code == 200, before.text
+        assert before.json()["install_url"] is None
+        assert after.status_code == 200, after.text
+        assert (after.json()["status"], after.json()["method"]) == (
+            "connected",
+            "token",
+        )
 
     async def test_a_sign_in_begun_under_another_app_is_refused_at_authorize(
         self, github_app

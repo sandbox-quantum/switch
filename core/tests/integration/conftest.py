@@ -56,9 +56,10 @@ from switch_core.bridges.collaboration.lifecycle_service import (
     CollaborationBridgeLifecycleService,
 )
 from switch_core.bridges.resource.service import ResourceService
-from switch_core.clients.actor import Actor, AgentActor, HumanActor
+from switch_core.clients.actor import Actor, AgentActor, HumanActor, SystemActor
 from switch_core.clients.client_factory import ClientFactory
 from switch_core.clients.client_lifecycle_service import ClientLifecycleService
+from switch_core.clients.command_consumer import CommandConsumer
 from switch_core.config import SwitchConfig
 from switch_core.db.base import Base
 from switch_core.db.engine import (
@@ -75,6 +76,7 @@ from switch_core.db.stores.bridge_message_map_store import BridgeMessageMapStore
 from switch_core.db.stores.budget_store import BudgetStore
 from switch_core.db.stores.client_store import ClientStore
 from switch_core.db.stores.collaboration_bridge_store import CollaborationBridgeStore
+from switch_core.db.stores.decision_settings_store import DecisionSettingsStore
 from switch_core.db.stores.delivery_cursor_store import DeliveryCursorStore
 from switch_core.db.stores.document_store import DocumentStore
 from switch_core.db.stores.external_user_store import ExternalUserStore
@@ -91,6 +93,9 @@ from switch_core.db.stores.switch_core_process_store import SwitchCoreProcessSto
 from switch_core.db.stores.tenant_store import TenantStore
 from switch_core.db.stores.usage_store import UsageStore
 from switch_core.db.stores.user_store import UserStore
+from switch_core.decision.gate import DecisionGate
+from switch_core.decision.routing import RoutingMode
+from switch_core.decision.settings import DecisionAvailability, ServerDefault
 from switch_core.delivery.conversation import ConversationRules, ConversationSettings
 from switch_core.delivery.recipient import RecipientServices
 from switch_core.delivery.router import MessageRouter
@@ -104,6 +109,7 @@ from switch_core.session_activity.listener import AgentSessionActivityListener
 from switch_core.session_activity.service import AgentSessionActivityService
 from switch_core.signals import SignalBus
 from switch_core.telemetry.messages import MessageTelemetry
+from switch_core.telemetry.pseudonyms import Pseudonyms
 from switch_core.telemetry.service import TelemetryService
 from switch_core.telemetry.sink import NullSink
 from switch_core.tenant_context import tenant_scope
@@ -113,6 +119,7 @@ from switch_core.transport.invites import InviteBus
 from switch_core.transport.room_cache import RoomCacheLimits, RoomDeliveryCache
 from switch_core.trust.client import NullTrustClient
 from tests.ownership import process_lease_on
+from tests.routing import default_fan_out, unlimited_media, unlimited_sends
 
 # ── Mirrors deploy/local/docker-compose.yml — keep in sync ──────────────────────
 POSTGRES_IMAGE = "postgres:16-alpine"
@@ -353,7 +360,7 @@ class Harness:
         """Start every registered agent's client and await readiness.
 
         `start_all` connects each client's actor as a background task; the actor
-        only loads its Agent (so `get_by_agent_id` resolves) once that task has
+        only loads its Agent (so `get_tenant_agent` resolves) once that task has
         run. Poll until each is present and ready before returning.
         """
         await self.client_lifecycle.start_all()
@@ -365,14 +372,14 @@ class Harness:
     async def _await_client(self, agent_id: str, timeout: float) -> AgentActor:
         deadline = asyncio.get_event_loop().time() + timeout
         while asyncio.get_event_loop().time() < deadline:
-            client = self.client_lifecycle.get_by_agent_id(agent_id)
+            client = self.client_lifecycle.get_tenant_agent(agent_id, TENANT_ZERO_ID)
             if client is not None:
                 return client  # type: ignore[return-value]
             await asyncio.sleep(0.1)
         raise AssertionError(f"No running client for agent {agent_id} after {timeout}s")
 
     def client_for(self, agent_id: str) -> AgentActor:
-        client = self.client_lifecycle.get_by_agent_id(agent_id)
+        client = self.client_lifecycle.get_tenant_agent(agent_id, TENANT_ZERO_ID)
         if client is None:
             raise AssertionError(f"No running client for agent {agent_id}")
         return client  # type: ignore[return-value]
@@ -382,6 +389,44 @@ class Harness:
             room = await self.room_store.get(session, room_id)
         assert room is not None
         return room.transport_room_id
+
+
+async def wire_admin_client(harness: Harness, session_env: SessionEnv) -> None:
+    """Registers and starts Switch's own SystemActor, the way `main.py` does.
+
+    Not part of the shared `harness` fixture: most integration tests don't
+    want a running admin client, since one silently joins every room they
+    create (`Harness.client_factory`'s docstring) which changes what
+    room_join-watching tests see. Only a test reading one of Switch's own
+    notices back needs it: a Switch Trust block, or a bridge telling the room
+    a message never reached its platform. One runs in every workspace that
+    exists when it is called.
+    """
+    harness.client_factory.register(
+        "admin",
+        SystemActor,
+        CommandConsumer,
+        agent_store=session_env.agent_store,
+        room_store=session_env.room_store,
+        room_role_store=session_env.room_role_store,
+        external_user_store=session_env.external_user_store,
+        document_store=session_env.document_store,
+        reference_store=session_env.reference_store,
+        package_store=session_env.package_store,
+        agent_session_store=session_env.agent_session_store,
+        room_service=harness.room_service,
+        connections=AgentConnectionRegistry(),
+        frontend_base_url=session_env.config.dashboard_base_url,
+        feature_flags={},
+        decision_availability=DecisionAvailability(
+            server=ServerDefault(
+                endpoint_url=None, api_key=None, endpoint_allowed=True
+            ),
+            store=DecisionSettingsStore(),
+            default_routing=RoutingMode.FOLLOW_UPS,
+        ),
+    )
+    await harness.client_lifecycle.ensure_system_client("admin")
 
 
 async def _admin_dsn(stack: StackInfo) -> str:
@@ -448,7 +493,9 @@ async def session_env(switch_stack: StackInfo) -> AsyncIterator[SessionEnv]:
     await admin_conn.execute(f'CREATE DATABASE "{db_name}"')
     await admin_conn.close()
 
-    owner_engine = create_engine_from_config(_build_config(switch_stack, db_name))
+    owner_engine = create_engine_from_config(
+        _build_config(switch_stack, db_name), "test-integration-owner"
+    )
 
     # Schema is built directly from the SQLAlchemy models (not Alembic). This is
     # fast and always matches the current models, but means the integration suite
@@ -481,7 +528,7 @@ async def session_env(switch_stack: StackInfo) -> AsyncIterator[SessionEnv]:
     config = _build_config(
         switch_stack, db_name, user=runtime_role, password=runtime_password
     )
-    engine = create_engine_from_config(config)
+    engine = create_engine_from_config(config, "test-integration")
     session_factory = create_session_factory(engine)
 
     # The same check `main.run()` makes before it serves a request: not a
@@ -581,7 +628,9 @@ async def harness(
         # wrote, and everything here runs in this one.
         # The transport's wake-up path: rows are announced over LISTEN/NOTIFY, so
         # nothing is delivered to a client until this connection is up.
-        message_listener = MessageListener(lambda: create_unpooled_engine(config))
+        message_listener = MessageListener(
+            lambda: create_unpooled_engine(config, "test-integration")
+        )
         await message_listener.start()
         event_buffer = EventBuffer(
             session_factory,  # type: ignore[arg-type]
@@ -598,7 +647,7 @@ async def harness(
             request.node.get_closest_marker("collaboration_bridges") is not None
         )
         session_activity_listener = AgentSessionActivityListener(
-            lambda: create_unpooled_engine(config)
+            lambda: create_unpooled_engine(config, "test-integration")
         )
 
         invites = InviteBus()
@@ -624,6 +673,7 @@ async def harness(
                 telemetry_environment="dev",
                 telemetry_internal=True,
                 deployment_kind="self_hosted",
+                pseudonyms=Pseudonyms(bytes(32)),
             ),
             session_factory=session_factory,
         )
@@ -643,6 +693,7 @@ async def harness(
                 connections=connections,
                 frontend_base_url=config.dashboard_base_url,
                 message_telemetry=message_telemetry,
+                telemetry=None,
             ),
             message_store=session_env.message_store,
             client_store=session_env.client_store,
@@ -655,7 +706,11 @@ async def harness(
                 room_role_store=session_env.room_role_store,
             ),
             decisions=None,
+            decision_gate=DecisionGate.from_config(config),
             decision_max_age_seconds=120,
+            send_limits=unlimited_sends(),
+            media_limits=unlimited_media(),
+            fan_out=default_fan_out(),
         )
 
         provisioning: Provisioning = PostgresProvisioning(
@@ -704,7 +759,7 @@ async def harness(
             session_factory=session_factory,  # type: ignore[arg-type]
             bus=SignalBus(
                 session_factory,  # type: ignore[arg-type]
-                lambda: create_unpooled_engine(config),
+                lambda: create_unpooled_engine(config, "test-integration"),
                 process_id=lease.process_id,
             ),
             store=OwnershipLeaseStore(),
@@ -745,7 +800,9 @@ async def harness(
                 config=config,
                 client_factory=client_factory,
                 session_activity_listener=session_activity_listener,
-                session_activity_service=AgentSessionActivityService(session_factory),
+                session_activity_service=AgentSessionActivityService(
+                    session_factory, None
+                ),
                 connections=connections,
                 ownership=ownership,
                 cursor_writer=cursor_writer,

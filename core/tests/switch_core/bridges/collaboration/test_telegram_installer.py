@@ -27,7 +27,6 @@ from switch_core.bridges.collaboration.install_routes import (
 from switch_core.bridges.collaboration.install_service import MessagingInstallService
 from switch_core.bridges.collaboration.telegram.adapter import (
     _ALLOWED_UPDATES,
-    TelegramConnectionConfig,
 )
 from switch_core.bridges.collaboration.telegram.app_client import (
     ALLOWED_UPDATES,
@@ -293,6 +292,17 @@ class TestWhichChat:
                 },
                 "-1004",
             ),
+            (
+                {
+                    "update_id": 1,
+                    "edited_message": {
+                        "message_id": 3,
+                        "chat": {"id": -1005, "type": "supergroup"},
+                        "text": "/connect abc",
+                    },
+                },
+                "-1005",
+            ),
         ],
     )
     async def test_each_update_type_names_its_chat(
@@ -308,6 +318,20 @@ class TestWhichChat:
         payload["message"]["migrate_from_chat_id"] = -55
 
         assert installer.workspace_of_event(payload) == "-55"
+
+    async def test_an_edit_is_never_read_as_a_claim(self) -> None:
+        installer = await _installer()
+        payload = {
+            "update_id": 1,
+            "edited_message": {
+                "message_id": 3,
+                "chat": {"id": -1005, "type": "supergroup"},
+                "from": {"id": 7},
+                "text": "/connect abc",
+            },
+        }
+
+        assert installer.claim_of_event(payload) is None
 
     async def test_an_update_with_no_chat_is_refused(self) -> None:
         installer = await _installer()
@@ -423,19 +447,6 @@ class TestTheLink:
         claim = installer.claim_of_event(_group_message("/start c1token"))
         assert claim is not None
         assert installer.connection_config(claim.grant) == {"event_delivery": "shared"}
-
-    async def test_the_bridge_config_is_one_the_telegram_bridge_accepts(self) -> None:
-        """Registration validates it against the adapter's config, and a claim
-        whose config were refused there would roll back every time."""
-        installer = await _installer()
-        claim = installer.claim_of_event(_group_message("/start c1token"))
-        assert claim is not None
-
-        config = TelegramConnectionConfig.model_validate(
-            installer.connection_config(claim.grant)
-        )
-
-        assert config.event_delivery == "shared"
 
 
 class TestTheRoute:

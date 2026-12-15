@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import uuid
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
@@ -13,6 +13,7 @@ from sqlalchemy import insert
 
 from switch_core.bridges.collaboration.adapter import (
     RefusalKind,
+    RequestCard,
     RichContent,
     RichContentFailed,
     RichContentFailedAfterPost,
@@ -81,10 +82,17 @@ class RecordingPlatform:
 
     platform_name: str = "Test"
     draws_session_activity: bool = True
+    draws_status_on_posts: bool = False
     separate_attention_slot: bool = True
     notifies_only_by_mention: bool = False
     broadcasts_thread_replies: bool = False
+    threads_answers_to_root_messages: bool = True
     redraws_for_elapsed_time: bool = False
+    clock_redraw_seconds: float = 60.0
+    clock_redraws_for_seconds: float | None = None
+    removes_cleared_attention: bool = False
+    removes_finished_status: bool = False
+    keeps_stopped_status: bool = False
     # What `activity_closes_in` answers for every message posted.
     closes_in: float | None = None
     supports_activity_reactions: bool = True
@@ -94,6 +102,7 @@ class RecordingPlatform:
     recovers_uncertain_posts: bool = True
     discloses_unconfirmed_posts: bool = False
     removes_answered_cards: bool = False
+    edits_messages: bool = True
     drawn: list[Drawn] = field(default_factory=list)
     marks: list[tuple[str, str, bool]] = field(default_factory=list)
     refuse_posts: bool = False
@@ -109,6 +118,9 @@ class RecordingPlatform:
     open_unfilled: set[str] = field(default_factory=set)
     held_for: float = 0.0
     found_card: str | None = None
+    # Raised by `post_request_outcome`, one per attempt, until none are left.
+    outcome_errors: list[Exception] = field(default_factory=list)
+    outcome_attempts: int = 0
     first_reply: bool = True
     _next: int = 0
 
@@ -158,6 +170,23 @@ class RecordingPlatform:
         self.drawn.append(
             Drawn("update_rich", channel_id, message_ref, thread_root_id, content)
         )
+
+    async def post_request_outcome(
+        self,
+        channel_id: str,
+        agent_name: str,
+        card: RequestCard,
+        card_ref: str,
+        thread_root_id: str | None,
+    ) -> str:
+        """Recorded with `ref` naming the card the outcome is about."""
+        self.outcome_attempts += 1
+        if self.outcome_errors:
+            raise self.outcome_errors.pop(0)
+        self.drawn.append(
+            Drawn("post_request_outcome", channel_id, card_ref, thread_root_id, card)
+        )
+        return self._ref()
 
     def classify_refusal(self, exc: BaseException) -> RefusalKind:
         if isinstance(exc, RefusedForGood):
@@ -257,3 +286,27 @@ class RecordingPlatform:
     async def wait_for(self, count: int) -> list[Drawn]:
         await self.wait_until(lambda: len(self.drawn) >= count)
         return self.drawn
+
+
+async def wait_until_not_none[T](
+    get: Callable[[], Awaitable[T | None]], *, within: float = 5
+) -> T:
+    """Poll an async read until it answers, not None.
+
+    `RecordingPlatform.drawn` records a post the moment `post_rich` returns,
+    the same instant the real platform would first show the message to
+    someone to press a control on — but the row behind it (what a press on
+    that message looks up) is written just after, in its own transaction, not
+    that one. A fixed sleep after `wait_for` can only guess how long that gap
+    is; this polls the actual read a press would make instead, so a slower
+    machine gets more time rather than a flaky answer.
+    """
+    deadline = asyncio.get_running_loop().time() + within
+    while True:
+        value = await get()
+        if value is not None:
+            return value
+        assert asyncio.get_running_loop().time() < deadline, (
+            "timed out waiting for a value"
+        )
+        await asyncio.sleep(0.02)

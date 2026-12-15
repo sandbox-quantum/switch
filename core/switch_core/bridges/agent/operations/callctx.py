@@ -29,6 +29,7 @@ from switch_core.logging_context import (
     restore_unless_finalising,
     unbind_log_context,
 )
+from switch_core.telemetry.attribution import attributed
 
 
 @dataclass(frozen=True)
@@ -63,6 +64,10 @@ class CallContext:
     agent_id: str
     session_key: str | None
     session: CallerSession | None
+    # The sender's key for a room post this call makes (`X-Switch-Client-Txn-Id`):
+    # the agent's host keys every post, so a post resent after Switch restarted
+    # is the one already made, never a second. Set only by the HTTP door.
+    client_txn_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -112,5 +117,8 @@ def call_context(context: CallContext) -> Iterator[None]:
     case instead of raising trying to reset a token from the wrong context.
     """
     token = set_call_context(context)
-    with restore_unless_finalising(lambda: reset_call_context(token)):
+    with (
+        restore_unless_finalising(lambda: reset_call_context(token)),
+        attributed("agent", person=None),
+    ):
         yield

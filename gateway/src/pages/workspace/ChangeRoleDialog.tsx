@@ -1,4 +1,4 @@
-import CloseOutlined from "@mui/icons-material/CloseOutlined";
+import { X } from "lucide-react";
 import {
   Alert,
   Box,
@@ -66,10 +66,10 @@ export default function ChangeRoleDialog({ member, workspaceName, onSave, onClos
         disabled={busy}
         sx={{ position: "absolute", top: 16, right: 16, width: 36, height: 36 }}
       >
-        <CloseOutlined sx={{ fontSize: 18 }} />
+        <X size={18} />
       </IconButton>
       <DialogContent sx={{ pb: 3 }}>
-        <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
+        <Typography variant="body2" sx={{ color: "text.secondary", mb: 2 }}>
           {member.name}
         </Typography>
         <RadioGroup
@@ -107,7 +107,7 @@ export default function ChangeRoleDialog({ member, workspaceName, onSave, onClos
                     <Typography variant="body2" sx={{ fontWeight: 500 }}>
                       {option.label}
                     </Typography>
-                    <Typography variant="caption" color="text.secondary">
+                    <Typography variant="caption" sx={{ color: "text.secondary" }}>
                       {option.description}
                     </Typography>
                   </Box>
@@ -116,7 +116,7 @@ export default function ChangeRoleDialog({ member, workspaceName, onSave, onClos
             })}
           </Stack>
         </RadioGroup>
-        <Typography variant="caption" color="text.secondary" component="p" sx={{ mt: 1.5 }}>
+        <Typography variant="caption" component="p" sx={{ color: "text.secondary", mt: 1.5 }}>
           This changes their role in {workspaceName} only. People can be in several workspaces, with a role in each.
         </Typography>
         {error && (
