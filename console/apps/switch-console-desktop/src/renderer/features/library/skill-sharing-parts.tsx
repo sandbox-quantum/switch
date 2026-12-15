@@ -201,8 +201,8 @@ export function deleteQuestion(skill: Asked): Question {
       ...base,
       description:
         own > 0
-          ? `This will detach it from ${agentsText(own)} and permanently delete the skill.`
-          : 'This skill will be permanently deleted.',
+          ? `It will be detached from ${agentsText(own)}. This cannot be undone.`
+          : 'This cannot be undone.',
     };
   }
   return {

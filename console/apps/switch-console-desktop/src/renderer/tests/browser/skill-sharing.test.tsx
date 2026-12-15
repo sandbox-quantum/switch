@@ -38,6 +38,7 @@ const rpcMock = vi.hoisted(() => ({
   listSkillRemovalNotices: vi.fn(),
   previewSkillRemoval: vi.fn(),
   removeSkillFromWorkspace: vi.fn(),
+  deleteSkill: vi.fn(),
 }));
 const workspaceAdmin = vi.hoisted(() => ({ value: false }));
 const showModal = vi.hoisted(() => vi.fn());
@@ -455,6 +456,25 @@ describe('Remove from workspace', () => {
     await mount(page('sk-2'));
     expect(button(/Attach to agent/)).toBeDefined();
     expect(button('Remove from workspace…')).toBeUndefined();
+  });
+});
+
+describe('deleting a skill', () => {
+  it('asks in a dialog, on a server without sharing too', async () => {
+    rpcMock.getSkill.mockResolvedValue(
+      skill({ readVisibility: 'private', attachedAgentsCount: 1 })
+    );
+    rpcMock.deleteSkill.mockResolvedValue(undefined);
+    await mount(<SkillsPanel serverId="srv" workspaceId="ws" skillId="sk-1" createNonce={0} />);
+
+    await act(async () => button(/Delete skill/)?.click());
+    expect(rpcMock.deleteSkill).not.toHaveBeenCalled();
+    expect(showModal.mock.lastCall?.[0]).toBe('confirmActionModal');
+    expect(asked().title).toBe('Delete "Release notes"?');
+    expect(asked().description).toBe('It will be detached from 1 agent. This cannot be undone.');
+
+    await act(async () => asked().run?.());
+    expect(rpcMock.deleteSkill).toHaveBeenCalledWith({ workspaceId: 'ws', skillId: 'sk-1' });
   });
 });
 

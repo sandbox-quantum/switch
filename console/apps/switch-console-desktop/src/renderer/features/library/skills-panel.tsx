@@ -348,13 +348,7 @@ export function SkillsPanel({
     }
     removeFromList.reset();
     confirm({
-      title: `Delete "${skill.title}"?`,
-      description:
-        skill.attachedAgentsCount > 0
-          ? `This will detach it from ${skill.attachedAgentsCount} ${skill.attachedAgentsCount === 1 ? 'agent' : 'agents'} and permanently delete the skill.`
-          : 'This skill will be permanently deleted.',
-      cancelLabel: 'Cancel',
-      confirmLabel: 'Delete',
+      ...deleteQuestion(skill),
       onSuccess: () => removeFromList.mutate(skill.id),
     });
   };
@@ -754,7 +748,6 @@ function SkillDetailView({
     enabled: supportsImport && workspaceId !== null,
   });
   const limits = limitsQuery.data ?? DEFAULT_SKILL_LIMITS;
-  const [confirmDelete, setConfirmDelete] = useState(false);
   const [reimportOpen, setReimportOpen] = useState(false);
   const [reimportNonce, setReimportNonce] = useState(0);
   const [hasUnsavedEdits, setHasUnsavedEdits] = useState(false);
@@ -780,15 +773,6 @@ function SkillDetailView({
       },
     });
   };
-
-  const remove = useMutation({
-    mutationFn: () => rpc.workspaces.deleteSkill({ workspaceId, skillId }),
-    onSuccess: async () => {
-      await onChanged();
-      appState.navigation.setLeaveGuard(null);
-      onBack();
-    },
-  });
 
   if (sharing && (gone || (detail.isError && isSkillNotFound(detail.error)))) {
     // Removed by an admin says so; anything else may simply be private now.
@@ -915,9 +899,7 @@ function SkillDetailView({
 
   return (
     <div className="flex flex-col gap-6">
-      {!sharing && remove.isError && (
-        <div className={ERROR_BOX}>{failureText(remove.error, 'Could not delete skill.')}</div>
-      )}
+      {!sharing && actionError && <div className={ERROR_BOX}>{actionError}</div>}
       <SkillEditor
         key={`${skill.id}-${reimportNonce}`}
         heading={skill.title}
@@ -1038,54 +1020,16 @@ function SkillDetailView({
           await onChanged();
         }}
         footerLeft={
-          sharing ? (
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              className="text-destructive hover:text-destructive"
-              onClick={askDelete}
-            >
-              <Trash2 className="size-4" />
-              Delete skill
-            </Button>
-          ) : confirmDelete ? (
-            <div className="flex items-center gap-2">
-              <span className="text-xs text-destructive">
-                {skill.attachedAgents.length > 0
-                  ? `Detach from ${skill.attachedAgents.length} ${skill.attachedAgents.length === 1 ? 'agent' : 'agents'} and delete?`
-                  : 'Delete this skill?'}
-              </span>
-              <Button
-                type="button"
-                variant="destructive"
-                size="sm"
-                disabled={remove.isPending}
-                onClick={() => remove.mutate()}
-              >
-                {remove.isPending ? 'Deleting…' : 'Confirm delete'}
-              </Button>
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                onClick={() => setConfirmDelete(false)}
-              >
-                Cancel
-              </Button>
-            </div>
-          ) : (
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              className="text-destructive hover:text-destructive"
-              onClick={() => setConfirmDelete(true)}
-            >
-              <Trash2 className="size-4" />
-              Delete skill
-            </Button>
-          )
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            className="text-destructive hover:text-destructive"
+            onClick={askDelete}
+          >
+            <Trash2 className="size-4" />
+            Delete skill
+          </Button>
         }
       />
 
