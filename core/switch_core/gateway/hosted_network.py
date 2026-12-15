@@ -88,7 +88,8 @@ BOX_ID = r"^(box-)?k1-[0-9a-f]{16}$"
 HOST_MAX_LENGTH = 32
 # The busiest hosts a box's line names; the reporter sums the rest.
 MAX_HOSTS = 10
-MAX_BOXES = 2000
+# Boxes per window: above the box ceiling's limit (50,000). The reporter has the same.
+MAX_BOXES = 60_000
 COUNT = Field(ge=0, le=1 << 50)
 
 

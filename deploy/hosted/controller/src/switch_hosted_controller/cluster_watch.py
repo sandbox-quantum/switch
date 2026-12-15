@@ -58,7 +58,8 @@ CALL_TIMEOUT_S = 5.0
 METRICS_TIMEOUT_S = 2.0
 METRICS_BUDGET_S = 3.0
 FAILED_ANNOTATION = "switch.dev/gate-result"
-MAX_NODES = 200
+# Core's own limit (`ClusterReport.nodes`): 50,000 boxes at five or more a node, with room over.
+MAX_NODES = 10_000
 
 ENV_SWITCH = "SWITCH_CLUSTER_REPORT"
 ENV_PROXY_NS = "SWITCH_CLUSTER_PROXY_NAMESPACE"
