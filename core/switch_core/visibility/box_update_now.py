@@ -512,6 +512,21 @@ def _version(
     viewer_id: str,
     now: datetime,
 ) -> dict[str, Any]:
+    """The version as `viewer_id` sees it: to anyone but the owner, only the
+    version fields, never how busy its agents are or an update under way."""
+    shown = _owner_version(machine, rollout, facts, viewer_id, now)
+    if viewer_id != machine.owner_id:
+        shown = {**shown, "can_update": False, "busy_agents": 0, "update": None}
+    return shown
+
+
+def _owner_version(
+    machine: CloudMachine,
+    rollout: Rollout,
+    facts: _BoxFacts,
+    viewer_id: str,
+    now: datetime,
+) -> dict[str, Any]:
     current = running_image(machine)
     behind = (
         rollout.target is not None

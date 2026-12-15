@@ -1278,6 +1278,8 @@ async def test_switching_choices_never_counts_toward_the_daily_limit(app) -> Non
 
 
 async def test_an_admin_sees_the_version_on_the_device_list_but_no_button(app) -> None:  # type: ignore[no-untyped-def]
+    await _turn(app)
+    await _press(app, "when_idle", True)
     async with app.factory() as session:
         machine = await session.get(CloudMachine, app.machine_id)
         workspace = await workspace_on(session, app.machine_id)
@@ -1295,6 +1297,8 @@ async def test_an_admin_sees_the_version_on_the_device_list_but_no_button(app) -
         True,
     )
     assert view["can_update"] is False
+    # Only the version fields: never its agents' business or an update under way.
+    assert (view["busy_agents"], view["update"]) == (0, None)
 
 
 async def test_a_box_moved_back_that_doesnt_start_either_is_rollback_failed(
