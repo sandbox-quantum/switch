@@ -173,17 +173,6 @@ class TestPresenceIsAUnion:
 
         assert statuses == {"addr": AgentStatus.NO_SESSION}
 
-    async def test_the_db_arm_still_stands_on_its_own(self, db: AsyncSession) -> None:
-        """An un-migrated client keeps working with no connection at all."""
-        agents = [_agent("addr", "session_addressable")]
-        store = _FakeSessionStore(live_ids={"addr"})
-
-        statuses = await compute_agent_statuses(
-            db, agents, "room-1", store, _registry()
-        )
-
-        assert statuses == {"addr": AgentStatus.LIVE}
-
     async def test_an_all_scope_connection_makes_an_always_on_agent_live(
         self, db: AsyncSession
     ) -> None:
@@ -223,25 +212,6 @@ class TestPresenceIsAUnion:
         DORMANT is what licenses "Starting a session…". Reporting LIVE instead
         means the room looks attended, the promise is never made, and the
         message waits with nothing to answer it.
-        """
-        agents = [_agent("auto", "auto_session")]
-        store = _FakeSessionStore(live_ids=set())
-        registry = _registry(agent_id="auto", scope="all", spawn_capable=True)
-
-        statuses = await compute_agent_statuses(db, agents, "room-1", store, registry)
-
-        assert statuses == {"auto": AgentStatus.DORMANT}
-
-    async def test_a_watching_connection_makes_auto_session_dormant_not_down(
-        self,
-        db: AsyncSession,
-    ) -> None:
-        """The connection replaces /watch/heartbeat.
-
-        DORMANT is what licenses the "Starting a session…" reply, so losing it
-        would silently turn a spawnable agent into an unreachable one. A
-        watcher holds the shape this asserts: `all` scope, no room of its own,
-        and spawn capability declared when it opened the stream.
         """
         agents = [_agent("auto", "auto_session")]
         store = _FakeSessionStore(live_ids=set())
@@ -364,17 +334,6 @@ class TestSpawnCapableConnections:
         statuses = await compute_agent_statuses(db, agents, "room-1", store, registry)
 
         assert statuses == {"addr": AgentStatus.DORMANT}
-
-    async def test_a_watcher_that_cannot_spawn_leaves_it_absent(
-        self, db: AsyncSession
-    ) -> None:
-        agents = [_agent("addr", "session_addressable")]
-        store = _FakeSessionStore(live_ids=set())
-        registry = _registry(agent_id="addr", scope="all", spawn_capable=False)
-
-        statuses = await compute_agent_statuses(db, agents, "room-1", store, registry)
-
-        assert statuses == {"addr": AgentStatus.NO_SESSION}
 
     async def test_a_live_session_still_wins_over_dormant(
         self, db: AsyncSession

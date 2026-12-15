@@ -99,6 +99,7 @@ def test_a_restart_claims_deletes_once_and_finishes_when_the_new_pod_is_ready():
     w.tick()
     assert core.steps == [(AID, "claimed", "running"), (AID, "pod_deleted", "running")]
     assert kube.deletes == [NS]
+    assert kube.uids == ["old"]
     kube.current = pod("new", T0 + 5, False)
     clock["t"] = T0 + 10
     w.tick()
@@ -265,14 +266,6 @@ def test_the_core_client_sends_codes_only_to_a_uuid_path(monkeypatch):
     assert sent == [(f"/actions/{AID}/steps", {"step": "claimed", "state": "running"})]
     with pytest.raises(ValueError):
         api.step("../x", "claimed", "running")
-
-
-def test_the_delete_carries_the_uid_of_the_pod_it_looked_at():
-    kube = FakeKube(pod("old", T0 - 3600, True))
-    core = FakeCore([action()])
-    w, _ = worker(kube, core)
-    w.tick()
-    assert kube.uids == ["old"]
 
 
 def test_a_pod_replaced_between_the_read_and_the_delete_counts_as_restarted():

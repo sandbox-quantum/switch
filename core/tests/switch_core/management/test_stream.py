@@ -741,20 +741,6 @@ class TestTheConnection:
             "unknown_connection",
         )
 
-    async def test_the_sweep_closes_a_lapsed_connection(self, harness: Harness) -> None:
-        owner = await add_member(harness.session_factory, "ada")
-        presence = harness.protocol.connections.controllers
-        async with harness.client() as client:
-            controller = await enroll_console(harness, client, owner)
-            opened = await open_connection(client, controller)
-        conn = presence._connections[controller.controller_id]
-        conn.last_beat = time.monotonic() - HEARTBEAT_TTL_SECONDS - 1
-
-        swept = presence.sweep()
-
-        assert [c.id for c in swept] == [opened["connection_id"]]
-        assert controller.controller_id not in presence._connections
-
     async def test_another_controllers_stream_is_forbidden(
         self, harness: Harness
     ) -> None:

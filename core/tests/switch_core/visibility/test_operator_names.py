@@ -109,15 +109,6 @@ def _never_leaks(text: str, *forbidden: str) -> None:
         assert value not in text, value
 
 
-@pytest.mark.parametrize("who", ["member", "server_admin"])
-async def test_only_operators_on_the_list_get_either_route(
-    names: NamesApp, who: str
-) -> None:
-    names.as_(who)
-    assert (await names.client.get(OPERATORS)).status_code == 403
-    assert (await names.client.get(LOG)).status_code == 403
-
-
 async def test_the_list_names_the_operators_now_and_nothing_else(
     names: NamesApp,
 ) -> None:

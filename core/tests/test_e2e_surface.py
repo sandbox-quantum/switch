@@ -11,10 +11,14 @@ from __future__ import annotations
 import importlib.util
 import json
 import sys
+from collections.abc import Iterator
 from pathlib import Path
 from types import ModuleType
 
 import pytest
+from fastapi import FastAPI
+
+from tests.route_cache import cached_routes
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -32,10 +36,28 @@ def _load_exporter() -> ModuleType:
 
 surface = _load_exporter()
 
+_UNCACHED_INCLUDE_ROUTER = FastAPI.include_router
+
+
+@pytest.fixture(autouse=True)
+def _routes_analysed_once() -> Iterator[None]:
+    """Each render builds the gateway once per feature flag; analyse its
+    routes once, not once per app."""
+    with cached_routes():
+        yield
+
 
 def _routes() -> dict[str, str]:
     rendered = json.loads(surface.render())
     return {entry["route"]: entry["auth"] for entry in rendered["gatewayRoutes"]}
+
+
+def test_a_render_from_cached_routes_is_the_render_without_them(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    cached = surface.render()
+    monkeypatch.setattr(FastAPI, "include_router", _UNCACHED_INCLUDE_ROUTER)
+    assert surface.render() == cached
 
 
 def test_routes_are_classified_by_what_they_authenticate_with() -> None:

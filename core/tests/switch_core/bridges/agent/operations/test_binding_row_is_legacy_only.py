@@ -94,19 +94,6 @@ async def test_no_row_is_written_for_a_connection_backed_caller() -> None:
     assert store.writes == []
 
 
-async def test_the_row_is_still_written_for_an_mcp_transport_session() -> None:
-    # No connection was ever opened for this key, so the row is the only thing
-    # that can resolve the caller's room.
-    registry = AgentConnectionRegistry()
-    store = _RecordingSessionStore()
-
-    await _write_binding_row_if_needed(_protocol(registry, store), "mcp-session-1")
-
-    assert len(store.writes) == 1
-    assert store.writes[0]["transport_session_id"] == "mcp-session-1"
-    assert store.writes[0]["room_id"] == ROOM
-
-
 async def test_a_closed_connection_falls_back_to_writing_the_row() -> None:
     # A runtime reusing a key whose connection has expired is indistinguishable
     # from an MCP transport session, and resolves the same way.

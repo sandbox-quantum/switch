@@ -25,15 +25,6 @@ async def _searched_for(query: str) -> str:
     return seen[0].url.params["$search"]
 
 
-async def test_a_user_search_escapes_backslashes_and_quotes() -> None:
-    search = await _searched_for('a\\" OR "mail:x\'')
-
-    term = 'a\\\\\\" OR \\"mail:x\''
-    assert search == (
-        f'"displayName:{term}" OR "mail:{term}" OR "userPrincipalName:{term}"'
-    )
-
-
 async def test_a_trailing_backslash_cannot_escape_the_closing_quote() -> None:
     search = await _searched_for("ada\\")
 

@@ -2644,8 +2644,7 @@ class CollaborationBridgeLifecycleService:
                         )
                     except Exception:
                         logger.warning(
-                            "Could not email workspace admin %s about disconnected bridge %s",
-                            admin_email,
+                            "Could not email workspace admin about disconnected bridge %s",
                             bridge_id,
                             exc_info=True,
                         )

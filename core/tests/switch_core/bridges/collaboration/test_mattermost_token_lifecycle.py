@@ -23,6 +23,9 @@ from switch_core.bridges.collaboration.mattermost.adapter import (
     MattermostAdapter,
     MattermostConnectionConfig,
 )
+from switch_core.bridges.collaboration.mattermost.http_client import (
+    _expected_refusals,
+)
 from tests.switch_core.bridges.collaboration.test_bridge_agent_display_names import (
     _agent,
     _bridge,
@@ -319,6 +322,7 @@ def test_already_revoked_token_on_handover_does_not_log_error(
             method: str, endpoint: str, options: dict[str, Any] | None
         ) -> Any:
             if method == "post" and endpoint == "/users/tokens/revoke":
+                assert 404 in _expected_refusals.get()
                 raise ResourceNotFound("token not found")
             return orig_respond(method, endpoint, options)
 

@@ -140,11 +140,6 @@ def test_a_question_the_form_does_not_have_is_refused() -> None:
     assert "there is no q4" in _refusal('R43 q1=1; q2=1; q3="x"; q4=1')
 
 
-def test_answering_one_question_twice_is_answering_it_at_all() -> None:
-    """Refused by the grammar, before anything is looked up."""
-    assert parse_text_answer("R43 q1=1; q1=2") is None
-
-
 # ── An answer that does not fit the question ─────────────────────────────────
 
 

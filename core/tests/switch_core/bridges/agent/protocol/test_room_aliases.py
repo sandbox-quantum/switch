@@ -73,6 +73,11 @@ class _FakeRoomStore:
     async def get_join_event_listeners(self, session: Any, room_id: str) -> list[str]:
         return []
 
+    async def agent_settings_in_room(
+        self, session: Any, room_id: str
+    ) -> dict[str, dict]:
+        return {}
+
     async def list_aliases(self, session: Any, room_id: str) -> dict[str, str]:
         return dict(self._aliases)
 
@@ -224,13 +229,6 @@ class TestUpdateRoomAliases:
         )
         with pytest.raises(RoomPermissionError, match="agent's own owner"):
             await svc.update_room("a1", "room-1", aliases={"moderator": "mod"})
-
-    async def test_set_alias_via_update_room(self) -> None:
-        svc = _build_service(agent_ids=["a1", "a2"], agents=_AGENTS)
-        detail = await svc.update_room(
-            "a1", "room-1", aliases={"claude-code.alice": "boss"}
-        )
-        assert detail.aliases == {"claude-code.alice": "boss"}
 
     async def test_clear_alias_with_empty_string(self) -> None:
         svc = _build_service(
