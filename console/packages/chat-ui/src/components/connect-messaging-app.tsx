@@ -1048,7 +1048,10 @@ const OFFICIAL: DeviceLinkTarget = { kind: 'official' };
  * the team's phone (Signal): its row starts a link, and the code, the wait for
  * the scan and the phone's confirmation then take the dialog over. The
  * connection exists, and counts as installed, from the scan, as the server
- * records it; it stays paused until the phone confirms it.
+ * records it; it stays paused until the phone confirms it. Linking an account
+ * the workspace already connected puts it back into that connection, which
+ * is not an install, so connections that existed when the code was shown are
+ * not counted.
  */
 function LinkAppPanel({
   host,
@@ -1062,6 +1065,26 @@ function LinkAppPanel({
   onConnected: (bridge: InstalledBridge) => void;
 }) {
   const label = host.platformLabel(platform);
+  const known = useRef<Promise<ReadonlySet<string>> | null>(null);
+  const shown = () => {
+    known.current = host.listBridges().then((bridges) => new Set(bridges.map((b) => b.id)));
+    onShown();
+  };
+  const bridged = (bridgeId: string) => {
+    const before = known.current;
+    if (before === null) return;
+    void before.then(
+      (ids) => {
+        if (!ids.has(bridgeId)) host.appInstalled(bridgeId);
+      },
+      (cause: unknown) => {
+        console.warn(
+          'Could not tell whether a linked connection is new, so it was not counted as an install',
+          cause
+        );
+      }
+    );
+  };
   const done = (link: DeviceLink) => {
     if (link.bridgeId === null) return;
     onConnected({
@@ -1074,8 +1097,8 @@ function LinkAppPanel({
       host={host}
       platform={platform}
       target={OFFICIAL}
-      onShown={onShown}
-      onBridge={host.appInstalled}
+      onShown={shown}
+      onBridge={bridged}
       onLinked={() => {}}
       onDone={done}
       onCancel={null}
