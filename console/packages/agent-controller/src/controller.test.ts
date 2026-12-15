@@ -1027,23 +1027,32 @@ describe('the release Switch names', () => {
     await quiet();
 
     let sent = core.statusReports.length;
-    await step(1_100);
-    expect(core.statusReports.length).toBe(sent + 1);
+    clock += 1_100;
+    await waitFor(
+      () => core.statusReports.length === sent + 1,
+      'a status report at report_within_s'
+    );
     sent = core.statusReports.length;
     // Past `report_within_s`, short of `attached_report_within_s`.
     await step(1_100);
     await step(1_100);
     expect(core.statusReports.length).toBe(sent);
-    await step(3_000);
-    expect(core.statusReports.length).toBe(sent + 1);
+    clock += 3_000;
+    await waitFor(
+      () => core.statusReports.length === sent + 1,
+      'a status report at attached_report_within_s'
+    );
 
     // A new socket starts over at `report_within_s`.
     core.closeStreams();
     await waitFor(() => core.streamCount === 1, 'attached again');
     await quiet();
     sent = core.statusReports.length;
-    await step(1_100);
-    expect(core.statusReports.length).toBe(sent + 1);
+    clock += 1_100;
+    await waitFor(
+      () => core.statusReports.length === sent + 1,
+      'a status report at report_within_s after reconnect'
+    );
     stop.abort();
     expect(await running).toBe('stopped');
   });

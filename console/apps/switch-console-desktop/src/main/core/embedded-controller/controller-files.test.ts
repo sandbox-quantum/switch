@@ -69,6 +69,9 @@ describe('controller data directory', () => {
     expect(serverWorkspacesDir('/home/me', 'http://localhost:8000')).toBe(
       join('/home/me', '.switch', 'agents', 'localhost-8000')
     );
+    expect(() => serverWorkspacesDir('/home/me', 'custom://..')).toThrow(/cannot name a folder/);
+    expect(() => serverWorkspacesDir('/home/me', 'custom://a..b')).toThrow(/cannot name a folder/);
+    expect(() => serverWorkspacesDir('/home/me', 'file:///path')).toThrow(/cannot name a folder/);
     expect(defaultWorkspacePath('/home/me/.switch/agents', '')).toBeNull();
   });
 
