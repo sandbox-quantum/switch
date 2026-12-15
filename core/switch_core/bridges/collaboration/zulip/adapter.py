@@ -629,7 +629,8 @@ class ZulipAdapter(PlatformAdapter):
     async def confirm_gone(self, channel_id: str, exc: BaseException) -> bool:
         """Asked again: a channel gone, archived, or private and the bot no
         longer in it. A public channel the bot was taken out of still takes
-        its posts, so that is reported by its event, not here."""
+        its posts, so that is reported by its event, not here. Only Zulip's
+        own answer confirms it: any other failure to ask leaves it unconfirmed."""
         if _dm_user(channel_id) is not None:
             return False
         try:
@@ -643,9 +644,7 @@ class ZulipAdapter(PlatformAdapter):
                 f"/api/v1/users/{self._bot_user_id}/subscriptions/{channel_id}",
             )
         except (ZulipError, httpx.HTTPError, OutboundURLRefused) as found:
-            if isinstance(found, ZulipError) and not (
-                transient(found) or dead_bot(found)
-            ):
+            if isinstance(found, ZulipError) and channel_gone(found):
                 # What Zulip answers a bot for a channel it can't see, as for
                 # one that isn't there: "Invalid channel ID".
                 return True

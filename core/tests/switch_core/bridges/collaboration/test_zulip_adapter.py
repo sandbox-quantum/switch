@@ -1239,6 +1239,24 @@ async def test_a_private_channel_an_admin_bot_left_is_confirmed_gone(
     assert zulip.sent("GET", f"/api/v1/users/{BOT_ID}/subscriptions/{ops}")
 
 
+async def test_a_private_channel_left_since_it_was_last_read_is_confirmed_gone(
+    zulip: FakeZulip,
+) -> None:
+    """The channel's settings, read before the bot left, still say private;
+    Zulip then answers whether the bot is in it with "Invalid channel ID"."""
+    ops = zulip.add_stream("ops", private=True)
+    adapter, _ = await _quiet(zulip)
+    zulip.fail(
+        "GET",
+        f"/api/v1/users/{BOT_ID}/subscriptions/{ops}",
+        lambda: error("BAD_REQUEST", "Invalid channel ID"),
+    )
+    try:
+        assert await adapter.confirm_gone(str(ops), _zulip("STREAM_DOES_NOT_EXIST"))
+    finally:
+        await adapter.stop()
+
+
 def _dropped() -> httpx.Response:
     raise httpx.ConnectError("the connection to Zulip dropped")
 
@@ -1252,13 +1270,21 @@ def _dropped() -> httpx.Response:
             lambda: error("UNAUTHORIZED", "Invalid API key", status=401),
         ),
         ("/api/v1/streams/", _dropped),
+        ("/api/v1/streams/", lambda: html(400)),
         (f"/api/v1/users/{BOT_ID}/subscriptions/", lambda: html(502)),
         (f"/api/v1/users/{BOT_ID}/subscriptions/", _dropped),
+        (f"/api/v1/users/{BOT_ID}/subscriptions/", lambda: html(400)),
+        (
+            f"/api/v1/users/{BOT_ID}/subscriptions/",
+            lambda: error("BAD_REQUEST", "Invalid user ID"),
+        ),
     ],
 )
 async def test_a_channel_zulip_could_not_answer_for_is_not_confirmed_gone(
     zulip: FakeZulip, asked: str, answer: Callable[[], httpx.Response]
 ) -> None:
+    """Only Zulip's own answer that the channel is out of reach confirms
+    it: a page in front of Zulip, of whatever status, is no answer."""
     zulip.bot_is_admin = True
     ops = zulip.add_stream("ops", private=True, bot_in=False)
     adapter, _ = await _quiet(zulip)
