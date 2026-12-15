@@ -56,7 +56,11 @@ from switch_core.skill_object_client import (
     normalize_skill_s3_prefix,
     probe_object_client,
 )
-from switch_core.skill_storage import get_skill_blob_store
+from switch_core.skill_storage import (
+    configure_skill_storage,
+    get_skill_blob_store,
+    reset_skill_blob_store,
+)
 from switch_core.tenant_context import no_tenant
 
 COMMAND = "switch-skill-storage"
@@ -664,8 +668,9 @@ def _parser() -> argparse.ArgumentParser:
 
 async def _run_command(config: SwitchConfig, args: argparse.Namespace) -> int:
     try:
-        async with database(config, restricted=True) as session_factory:
-            if args.subcommand == "check":
+        if args.subcommand == "check":
+            configure_skill_storage(config)
+            try:
                 client, prefix = _require_object_client()
                 await probe_object_client(client, prefix=prefix)
                 print(
@@ -680,7 +685,10 @@ async def _run_command(config: SwitchConfig, args: argparse.Namespace) -> int:
                     )
                 )
                 return 0
+            finally:
+                reset_skill_blob_store()
 
+        async with database(config, restricted=True) as session_factory:
             if args.subcommand == "status":
                 rows = await status_report(session_factory, workspace_id=args.workspace)
                 payload = {

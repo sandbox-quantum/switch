@@ -228,6 +228,7 @@ jobs:
               - 'scripts/check_chart_decision.py'
               - 'scripts/check_chart_sign_in.py'
               - 'scripts/check_chart_skill_storage.py'
+              - 'core/switch_core/config.py'
               - '.github/workflows/switch-release.yml'
             # What the deployment files promise about hardening (the gateway's
             # security headers, images pinned by digest, and the rest
