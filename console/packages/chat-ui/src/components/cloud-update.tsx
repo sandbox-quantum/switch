@@ -167,6 +167,20 @@ export function CloudUpdateSection({
       body = versionLine(available);
       if (view.canUpdate) actions = updateButton('Update now');
       break;
+    case 'asleep-moving':
+      body = (
+        <>
+          {versionLine(null)}
+          <p role="status" className="flex items-center gap-2 text-[13px] text-foreground">
+            <LoaderCircle
+              aria-hidden
+              className="size-4 text-[var(--fg-dim)] motion-safe:animate-spin"
+            />
+            Updating to {target} while it sleeps…
+          </p>
+        </>
+      );
+      break;
     case 'asleep-queued':
       body = (
         <>

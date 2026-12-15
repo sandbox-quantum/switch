@@ -364,6 +364,12 @@ describe('an asleep device', () => {
     expect(screen.queryByRole('dialog')).toBeNull();
   });
 
+  it('while it is being moved, says so, not yet that it is ready', () => {
+    show(updating('restarting', {}, { was_asleep: true }), { sleeping: true });
+    expect(section()).toHaveTextContent('Updating to 0.4.0 while it sleeps');
+    expect(section()).not.toHaveTextContent('Ready');
+  });
+
   it('says it is ready to wake on the new version', () => {
     show(updating('done', {}, { was_asleep: true }), { sleeping: true });
     expect(screen.getByText('Ready: it wakes on 0.4.0 next time.')).toBeInTheDocument();

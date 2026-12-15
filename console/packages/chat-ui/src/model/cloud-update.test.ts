@@ -70,7 +70,16 @@ describe('updateView', () => {
 
   it('tells an asleep device it updates when it wakes', () => {
     expect(updateView(version(), true, false)).toEqual({ kind: 'asleep', canUpdate: true });
-    expect(updateView(updating('waiting'), true, false)).toEqual({ kind: 'asleep-queued' });
+    // Not "ready" until it has been moved.
+    expect(updateView(updating('waiting'), true, false)).toEqual({ kind: 'asleep-moving' });
+    expect(updateView(updating('restarting'), true, false)).toEqual({ kind: 'asleep-moving' });
+    expect(
+      updateView(
+        { ...updating('done'), update: { ...updating('done').update!, was_asleep: true } },
+        true,
+        false
+      )
+    ).toEqual({ kind: 'asleep-queued' });
   });
 
   it('follows each state of an update under way', () => {

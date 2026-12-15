@@ -249,6 +249,7 @@ export type UpdateView =
   | { kind: 'on-hold' }
   | { kind: 'available'; canUpdate: boolean }
   | { kind: 'asleep'; canUpdate: boolean }
+  | { kind: 'asleep-moving' }
   | { kind: 'asleep-queued' }
   | { kind: 'waiting'; downgraded: boolean }
   | { kind: 'still-busy' }
@@ -271,14 +272,15 @@ export function updateView(
   if (update) {
     switch (update.state) {
       case 'waiting':
+        // Asleep, it's moved without waking; "ready" only once it has been.
         return sleeping
-          ? { kind: 'asleep-queued' }
+          ? { kind: 'asleep-moving' }
           : { kind: 'waiting', downgraded: update.downgraded === true };
       case 'still_busy':
         return { kind: 'still-busy' };
       case 'restarting':
       case 'starting':
-        if (sleeping && update.was_asleep) return { kind: 'asleep-queued' };
+        if (sleeping && update.state === 'restarting') return { kind: 'asleep-moving' };
         return { kind: 'steps', step: update.state };
       case 'done':
         if (sleeping && update.was_asleep && version.target !== null)
