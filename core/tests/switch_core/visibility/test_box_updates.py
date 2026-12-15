@@ -879,3 +879,75 @@ async def test_an_operator_that_never_named_movable_boxes_keeps_todays_behaviour
         session_factory, _target("critical"), MOVABLE_KEY
     ).read(T0 + timedelta(hours=1))
     assert not found.held and machine_id in {b.machine_id for b in found.boxes}
+
+
+# ── a low or high deadline counts from the box's turn, not only publication ──
+
+
+def test_a_low_or_high_deadline_counts_from_the_box_s_turn_if_later() -> None:
+    turn = T0 + timedelta(hours=6)
+    for severity, window in (("high", timedelta(hours=4)), ("low", timedelta(days=2))):
+        target = _target(severity)
+        assert target.for_box(turn).deadline() == turn + window
+        assert target.for_box(T0 - timedelta(hours=1)).deadline() == T0 + window
+        assert target.for_box(None) == target
+    critical = _target("critical")
+    assert critical.for_box(turn) == critical
+
+
+async def test_a_box_whose_turn_came_late_gets_its_notice_and_full_window(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """The canary gate held six hours: the box first named movable then is
+    told an hour before its own four hours run out, not stopped at once."""
+    machine_id = await _pending_box(session_factory)
+    box = PendingBox(machine_id.machine_id, machine_id.owner_id, TENANT_ZERO_ID, True)
+    target = _target("high")
+    turn = T0 + timedelta(hours=6)
+    pending, busy, notices = _Pending(target, [box]), _Turns(BUSY), _Notices()
+    await _reports(session_factory, box.machine_id, turn)
+    first = await sweep_box_updates(session_factory, pending, busy, notices, turn)
+    assert first.stopped == [] and first.notified == []
+    async with session_factory() as session:
+        record = await update_record(session, box.machine_id, TARGET_IMAGE)
+    assert record is not None and record.movable_at == turn
+    later = turn + timedelta(hours=1)
+    await sweep_box_updates(session_factory, pending, busy, notices, later)
+    async with session_factory() as session:
+        record = await update_record(session, box.machine_id, TARGET_IMAGE)
+    assert record is not None and record.movable_at == turn  # stable
+    deadline = turn + timedelta(hours=4)
+    told = await sweep_box_updates(
+        session_factory, pending, busy, notices, deadline - STOP_NOTICE
+    )
+    assert told.notified == [box.machine_id]
+    assert notices.sent[0]["stop_at"] == deadline
+    stopped = await sweep_box_updates(
+        session_factory, pending, _Turns(), notices, deadline
+    )
+    assert stopped.stopped == [box.machine_id]
+
+
+async def test_without_the_operator_naming_it_the_deadline_counts_from_publication(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    box = await _pending_box(session_factory)  # an operator that doesn't say
+    target = _target("high")
+    at = target.deadline()
+    await _reports(session_factory, box.machine_id, at)
+    result = await sweep_box_updates(
+        session_factory, _Pending(target, [box]), _Turns(), _Notices(), at
+    )
+    assert result.stopped == [box.machine_id]
+
+
+async def test_boxes_the_operator_names_are_marked_as_such(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    machine_id = await _box(session_factory)
+    await _report(session_factory, machine_id, OLD_DIGEST)
+    await _operator(session_factory, T0, "b" * 12, movable=[_namespace(machine_id)])
+    found = await StoredPendingUpdates(session_factory, None, MOVABLE_KEY).read(T0)
+    assert [b.named_movable for b in found.boxes if b.machine_id == machine_id] == [
+        True
+    ]

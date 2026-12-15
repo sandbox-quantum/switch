@@ -1030,6 +1030,9 @@ class BoxUpdateRecord(Base):
     stop_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     stopped_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     woken_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # When Core first saw the box awake behind the target with the operator
+    # naming it movable: a `low` or `high` deadline counts from then.
+    movable_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class MachineWorkspace(TenantScoped, Base):

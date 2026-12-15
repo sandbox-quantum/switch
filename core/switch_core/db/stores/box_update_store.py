@@ -12,7 +12,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime
 
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -28,6 +28,7 @@ class BoxUpdateRecord:
     stop_at: datetime | None
     stopped_at: datetime | None
     woken_at: datetime | None
+    movable_at: datetime | None
 
 
 async def update_record(
@@ -47,6 +48,7 @@ async def update_record(
         stop_at=row.stop_at,
         stopped_at=row.stopped_at,
         woken_at=row.woken_at,
+        movable_at=row.movable_at,
     )
 
 
@@ -83,6 +85,28 @@ async def record_notified(
         ).returning(BoxUpdateRow.machine_id)
     )
     return inserted is not None
+
+
+async def record_movable(
+    session: AsyncSession, machine_id: str, image: str, severity: str, now: datetime
+) -> datetime:
+    """Record when `machine_id` was first seen movable for its update to
+    `image` (kept from then on, so it's stable across passes and Core
+    processes), and return it."""
+    if severity not in SEVERITIES:
+        raise ValueError("not an update severity")
+    statement = insert(BoxUpdateRow).values(
+        machine_id=machine_id, image=image, severity=severity, movable_at=now
+    )
+    movable_at = await session.scalar(
+        statement.on_conflict_do_update(
+            index_elements=["machine_id", "image"],
+            set_={"movable_at": func.coalesce(BoxUpdateRow.movable_at, now)},
+        ).returning(BoxUpdateRow.movable_at)
+    )
+    if movable_at is None:
+        raise RuntimeError("the box update record wasn't written")
+    return movable_at
 
 
 async def record_stopped(

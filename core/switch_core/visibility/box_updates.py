@@ -33,7 +33,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Literal, Protocol
 
@@ -43,8 +43,10 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from switch_core.db.audit import ServerAuditAction, record_server_audit_event
 from switch_core.db.models import AgentSessionActivityItem, CloudMachine
 from switch_core.db.stores.box_update_store import (
+    BoxUpdateRecord,
     owed_wakes,
     owed_wakes_elsewhere,
+    record_movable,
     record_notified,
     record_stopped,
     record_woken_everywhere,
@@ -74,7 +76,9 @@ logger = logging.getLogger(__name__)
 Severity = Literal["critical", "high", "low"]
 
 #: How long a box may stay awake on an older image, by its update's urgency,
-#: counted from when the update was published.
+#: counted from when the update was published, or for `low` and `high`
+#: from when the operator first named the box movable if that is later
+#: (`for_box`).
 DEADLINES: dict[Severity, timedelta] = {
     "critical": timedelta(0),
     "high": timedelta(hours=4),
@@ -131,6 +135,20 @@ class UpdateTarget:
 
     def tells_owners(self) -> bool:
         return DEADLINES[self.severity] > STOP_NOTICE
+
+    def for_box(self, movable_at: datetime | None) -> UpdateTarget:
+        """The target as one box's deadline counts it: for `low` and `high`,
+        from when its turn came (`movable_at`, the operator first naming it
+        movable) if that is after publication, so a canary gate that held a
+        while doesn't put every awake box past its deadline at once, with no
+        notice. `critical` counts from publication: it has no gate."""
+        if (
+            movable_at is None
+            or self.severity == "critical"
+            or movable_at <= self.published_at
+        ):
+            return self
+        return replace(self, published_at=movable_at)
 
 
 Due = Literal["none", "notify", "stop"]
@@ -402,6 +420,9 @@ class PendingBox:
     machine_id: str
     owner_id: str
     tenant_id: str
+    # The operator named it among the boxes it would move now (False from an
+    # operator that doesn't say): its deadline counts from its turn.
+    named_movable: bool = False
 
 
 @dataclass(frozen=True)
@@ -556,7 +577,14 @@ class StoredPendingUpdates:
                     continue  # its turn hasn't come: stopping it moves nothing
             served = await workspaces_on(self.session_factory, machine_id)
             if served:
-                behind.append(PendingBox(machine_id, owner_id, served[0].tenant_id))
+                behind.append(
+                    PendingBox(
+                        machine_id,
+                        owner_id,
+                        served[0].tenant_id,
+                        movable is not None and self.key is not None,
+                    )
+                )
         return Pending(target, behind, held)
 
 
@@ -607,10 +635,34 @@ def stop_at(target: UpdateTarget, action: Due, now: datetime) -> datetime:
     return target.deadline() if action == "stop" else now
 
 
+async def box_target(
+    session_factory: async_sessionmaker[AsyncSession],
+    box: PendingBox,
+    target: UpdateTarget,
+    record: BoxUpdateRecord | None,
+    now: datetime,
+) -> UpdateTarget:
+    """The target as `box`'s deadline counts it (`UpdateTarget.for_box`): its
+    turn recorded the first time the operator names it movable, then read
+    back from its record."""
+    if not box.named_movable or target.severity == "critical":
+        return target
+    if record is not None and record.movable_at is not None:
+        return target.for_box(record.movable_at)
+    with no_tenant():
+        async with session_factory() as session:
+            movable_at = await record_movable(
+                session, box.machine_id, target.image, target.severity, now
+            )
+            await session.commit()
+    return target.for_box(movable_at)
+
+
 async def _notify_if_due(
     session_factory: async_sessionmaker[AsyncSession],
     box: PendingBox,
     target: UpdateTarget,
+    record: BoxUpdateRecord | None,
     notify: NotifyOwner,
     now: datetime,
     result: SweepResult,
@@ -618,11 +670,8 @@ async def _notify_if_due(
     """Tell the owner of the stop an update's deadline brings, once, when
     due and the update tells owners: recorded first, so the notice goes at
     most once per box and image. At the deadline, one never told is told
-    first."""
-    with no_tenant():
-        async with session_factory() as session:
-            record = await update_record(session, box.machine_id, target.image)
-            await session.commit()
+    first. `target` is as the box's deadline counts it (`box_target`), and
+    `record` what was done about its update so far."""
     told = None if record is None else record.notified_at
     action = due(target, now, told)
     deadline = target.deadline()
@@ -685,13 +734,22 @@ async def sweep_box_updates(
     # move them.
     for box in [] if found.held else found.boxes:
         try:
+            with no_tenant():
+                async with session_factory() as session:
+                    record = await update_record(session, box.machine_id, target.image)
+                    await session.commit()
+            mine = await box_target(session_factory, box, target, record, now)
             action = await _notify_if_due(
-                session_factory, box, target, notify, now, result
+                session_factory, box, mine, record, notify, now, result
             )
             turns = await turns_of(box.machine_id, now)
 
-            def allowed(machine: CloudMachine, turns: TurnActivity = turns) -> bool:
-                return may_stop(target, turns, now) or quiet(machine, turns, now)
+            def allowed(
+                machine: CloudMachine,
+                turns: TurnActivity = turns,
+                mine: UpdateTarget = mine,
+            ) -> bool:
+                return may_stop(mine, turns, now) or quiet(machine, turns, now)
 
             with no_tenant():
                 async with session_factory() as session:
@@ -704,7 +762,7 @@ async def sweep_box_updates(
                             ServerAuditAction.HOSTED_BOX_UPDATE_STOPPED,
                             box,
                             target,
-                            stop_at(target, action, now),
+                            stop_at(mine, action, now),
                         )
                         record_machine_event(session, "stopped", "update", "box")
                         result.stopped.append(box.machine_id)
