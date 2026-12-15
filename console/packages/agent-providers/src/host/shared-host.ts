@@ -801,8 +801,7 @@ export async function runSharedHost(
         const reports = reporter.reports(
           event,
           (turnId) => host!.originOf(turnId),
-          (turnId) => host!.usageOf(turnId),
-          (turnId) => host!.errorKindOf(turnId)
+          (turnId) => host!.endOf(turnId)
         );
         for (const item of reports) {
           try {

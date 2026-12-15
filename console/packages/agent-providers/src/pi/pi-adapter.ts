@@ -1107,6 +1107,15 @@ export class PiAdapter implements ProviderAdapter {
               }
             : {}),
         },
+        ...(result
+          ? {
+              compaction: {
+                trigger: 'auto' as const,
+                tokensBefore: tokenCountOf(result.tokensBefore),
+                tokensAfter: tokenCountOf(result.estimatedTokensAfter),
+              },
+            }
+          : {}),
       },
     });
   }
@@ -1466,4 +1475,11 @@ function resultText(result: PiToolResult | undefined): string {
 
 export function createPiAdapter(options: PiAdapterOptions = {}): PiAdapter {
   return new PiAdapter(options);
+}
+
+/** A token count Pi reported, or null where it gave none that reads as one. */
+function tokenCountOf(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0
+    ? Math.round(value)
+    : null;
 }

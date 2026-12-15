@@ -389,6 +389,21 @@ it('starts a tool call again under the type a later update gives it, and only th
   ]);
 });
 
+it('reads how full the context is from the latest usage update, and unknown before one', async () => {
+  const { adapter, server } = await start(dummy);
+  expect(await adapter.contextUsage('s')).toBeNull();
+  server.notify('session/update', {
+    sessionId: 'native',
+    update: { sessionUpdate: 'usage_update', used: 53000, size: 128000 },
+  });
+  server.notify('session/update', {
+    sessionId: 'native',
+    update: { sessionUpdate: 'usage_update', used: 61000 },
+  });
+  await flush();
+  expect(await adapter.contextUsage('s')).toEqual({ usedTokens: 61000, windowTokens: null });
+});
+
 it('auto-approves a tool the hooks place on any session-registered MCP server', async () => {
   const hooks: AcpProviderHooks = {
     ...dummy,
