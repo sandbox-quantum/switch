@@ -7,7 +7,7 @@
  */
 
 /** A Google Cloud project id: 6 to 30 lowercase letters, digits and hyphens, starting with a letter. */
-const PROJECT = /^[a-z][a-z0-9-]{4,28}[a-z0-9]$/;
+export const GCP_PROJECT = /^[a-z][a-z0-9-]{4,28}[a-z0-9]$/;
 const REGION = /^[a-z0-9-]{1,64}$/;
 
 /** Claude on Vertex AI is served from the global endpoint unless the project pins a region. */
@@ -18,6 +18,60 @@ const REQUIRED: Record<string, readonly string[]> = {
   authorized_user: ['client_id', 'client_secret', 'refresh_token'],
 };
 
+/** Throws, saying so, unless `project` is a Google Cloud project id. */
+export function checkGcpProject(project: string): void {
+  if (!GCP_PROJECT.test(project))
+    throw new Error(
+      `'${project}' is not a Google Cloud project id: 6 to 30 lowercase letters, digits and hyphens, starting with a letter.`
+    );
+}
+
+/**
+ * A Google credential's JSON, checked to have the fields a Vertex AI login
+ * signs in with: a service account key, or (unless `serviceAccountOnly`)
+ * the sign-in `gcloud auth application-default login` writes. Throws,
+ * saying what is wrong.
+ */
+export function googleCredentialsOf(
+  text: string,
+  serviceAccountOnly = false
+): Record<string, unknown> {
+  let credentials: unknown;
+  try {
+    credentials = JSON.parse(text);
+  } catch {
+    throw new Error(
+      serviceAccountOnly
+        ? 'The service account key is not JSON.'
+        : 'The Google credential is not JSON.'
+    );
+  }
+  if (!credentials || typeof credentials !== 'object' || Array.isArray(credentials))
+    throw new Error(
+      serviceAccountOnly
+        ? 'The service account key is not a JSON object.'
+        : 'The Google credential is not a JSON object.'
+    );
+  const fields = credentials as Record<string, unknown>;
+  const type = typeof fields.type === 'string' ? fields.type : null;
+  const required =
+    type && (!serviceAccountOnly || type === 'service_account') ? REQUIRED[type] : undefined;
+  if (!required)
+    throw new Error(
+      serviceAccountOnly
+        ? 'Only a service account key can be given: its JSON has "type": "service_account".'
+        : 'Only a service account key or a Google sign-in from `gcloud auth application-default login` can be given.'
+    );
+  const missing = required.filter(
+    (field) => typeof fields[field] !== 'string' || (fields[field] as string).trim() === ''
+  );
+  if (missing.length)
+    throw new Error(
+      `The ${type === 'service_account' ? 'service account key' : 'Google sign-in'} is missing ${missing.join(', ')}.`
+    );
+  return fields;
+}
+
 /** The credential of a `vertex` login; throws, saying what is wrong. */
 export function vertexLoginCredential(input: {
   project: string;
@@ -27,33 +81,9 @@ export function vertexLoginCredential(input: {
 }): string {
   const project = input.project.trim();
   const region = input.region.trim();
-  if (!PROJECT.test(project))
-    throw new Error(
-      `'${project}' is not a Google Cloud project id: 6 to 30 lowercase letters, digits and hyphens, starting with a letter.`
-    );
+  checkGcpProject(project);
   if (!REGION.test(region))
     throw new Error(`'${region}' is not a Vertex AI region, such as global or us-east5.`);
-  let credentials: unknown;
-  try {
-    credentials = JSON.parse(input.googleCredentials);
-  } catch {
-    throw new Error('The Google credential is not JSON.');
-  }
-  if (!credentials || typeof credentials !== 'object' || Array.isArray(credentials))
-    throw new Error('The Google credential is not a JSON object.');
-  const fields = credentials as Record<string, unknown>;
-  const type = typeof fields.type === 'string' ? fields.type : null;
-  const required = type ? REQUIRED[type] : undefined;
-  if (!required)
-    throw new Error(
-      'Only a service account key or a Google sign-in from `gcloud auth application-default login` can be given.'
-    );
-  const missing = required.filter(
-    (field) => typeof fields[field] !== 'string' || (fields[field] as string).trim() === ''
-  );
-  if (missing.length)
-    throw new Error(
-      `The ${type === 'service_account' ? 'service account key' : 'Google sign-in'} is missing ${missing.join(', ')}.`
-    );
+  const credentials = googleCredentialsOf(input.googleCredentials);
   return JSON.stringify({ v: 1, project, region, credentials });
 }

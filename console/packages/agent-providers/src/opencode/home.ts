@@ -1,3 +1,4 @@
+import { rmSync } from 'node:fs';
 import { mkdir, mkdtemp, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { isAbsolute, join, resolve } from 'node:path';
@@ -10,10 +11,24 @@ import {
   skillFolders,
   skillPrecedenceContext,
 } from '../host/skill-precedence';
+import { onProviderTermination } from '../provider-process';
 import type { OpencodeConfigFile, OpencodePermissionRule } from './config';
 import type { OpencodeSkill } from './server';
 
 export const MANAGED_SKILLS_DIRNAME = 'managed-skills';
+
+const homeCleanups = new Map<string, () => void>();
+
+/**
+ * Removes an isolated OpenCode config home created by `prepareOpencodeHome`
+ * and unregisters its termination-signal cleanup.
+ */
+export async function removeOpencodeHome(configHome: string): Promise<void> {
+  homeCleanups.get(configHome)?.();
+  homeCleanups.delete(configHome);
+  // Its managed skills are read-only, which Windows won't delete as they are.
+  await removeTree(configHome);
+}
 
 /**
  * Per-session rules allowing OpenCode to read companion files inside the
@@ -67,6 +82,13 @@ export async function prepareOpencodeHome(
     });
   }
   const configHome = await mkdtemp(join(tmpdir(), 'switch-opencode-'));
+  homeCleanups.set(
+    configHome,
+    onProviderTermination(() => {
+      homeCleanups.delete(configHome);
+      rmSync(configHome, { recursive: true, force: true });
+    })
+  );
   try {
     const target = join(configHome, 'opencode');
     await mkdir(target, { recursive: true, mode: 0o700 });
@@ -151,7 +173,7 @@ export async function prepareOpencodeHome(
     await writeFile(join(target, 'opencode.json'), JSON.stringify(settings), { mode: 0o600 });
     return configHome;
   } catch (error) {
-    await removeTree(configHome);
+    await removeOpencodeHome(configHome);
     throw error;
   }
 }

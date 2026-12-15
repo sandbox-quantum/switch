@@ -448,3 +448,99 @@ describe('controller.restart', () => {
     });
   });
 });
+
+describe('operations naming a box model login', () => {
+  function modelLogins() {
+    const calls: string[] = [];
+    return {
+      calls,
+      logins: {
+        takeUp: async (id: string): Promise<OperationResult> => {
+          calls.push(`takeUp ${id}`);
+          return {
+            outcome: 'succeeded',
+            output: { model_login: { provider: id, used_by: ['goose'] } },
+          };
+        },
+        recheck: async (id: string): Promise<OperationResult> => {
+          calls.push(`recheck ${id}`);
+          return { outcome: 'succeeded', output: { model_login: { provider: id, used_by: [] } } };
+        },
+        check: async (id: string) => {
+          calls.push(`check ${id}`);
+          return { verdict: 'rejected' as const };
+        },
+      },
+    };
+  }
+
+  it('takes up a box model login given or replaced, never as a provider', async () => {
+    const { calls, logins } = modelLogins();
+    const { deps: value, rechecked } = deps({ modelLogins: logins });
+    const result = await executeOperation(
+      operation({
+        kind: 'provider.login',
+        params: { provider: 'model:groq', method: 'sealed', revision: 2 },
+      }),
+      value
+    );
+    expect(result).toEqual({
+      outcome: 'succeeded',
+      output: { model_login: { provider: 'model:groq', used_by: ['goose'] } },
+    });
+    expect(calls).toEqual(['takeUp model:groq']);
+    expect(rechecked).toEqual([]);
+  });
+
+  it('moves providers off a removed one (the recheck Switch queues on removal)', async () => {
+    const { calls, logins } = modelLogins();
+    const { deps: value } = deps({ modelLogins: logins });
+    expect(
+      (
+        await executeOperation(
+          operation({ kind: 'provider.recheck', params: { provider: 'model:anthropic' } }),
+          value
+        )
+      ).outcome
+    ).toBe('succeeded');
+    expect(calls).toEqual(['recheck model:anthropic']);
+  });
+
+  it('checks one sent only to be checked, saying a refusal in fixed words', async () => {
+    const { logins } = modelLogins();
+    const { deps: value } = deps({ modelLogins: logins });
+    expect(
+      await executeOperation(
+        operation({ kind: 'provider.check_login', params: { provider: 'model:xai', sealed: {} } }),
+        value
+      )
+    ).toEqual({
+      outcome: 'failed',
+      error: {
+        code: 'login_rejected',
+        message: "The model provider didn't accept this model:xai login.",
+      },
+    });
+  });
+
+  it('refuses a browser sign-in for one, and every one on a controller that takes none', async () => {
+    const { logins } = modelLogins();
+    expect(
+      (
+        await executeOperation(
+          operation({
+            kind: 'provider.login',
+            params: { provider: 'model:groq', method: 'browser' },
+          }),
+          deps({ modelLogins: logins }).deps
+        )
+      ).outcome
+    ).toBe('failed');
+    expect(
+      await executeOperation(
+        operation({ kind: 'provider.login', params: { provider: 'model:groq', method: 'sealed' } }),
+        deps().deps
+      )
+    ).toMatchObject({ outcome: 'failed', error: { code: 'operation_unsupported' } });
+  });
+});

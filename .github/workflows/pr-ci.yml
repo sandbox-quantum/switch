@@ -73,6 +73,7 @@ jobs:
       gateway: ${{ steps.filter.outputs.gateway }}
       artifacts: ${{ steps.filter.outputs.artifacts }}
       properties: ${{ steps.filter.outputs.properties }}
+      properties_specs: ${{ steps.filter.outputs.properties_specs }}
       migrations: ${{ steps.filter.outputs.migrations }}
       chart: ${{ steps.filter.outputs.chart }}
       deploy_hardening: ${{ steps.filter.outputs.deploy_hardening }}
@@ -130,6 +131,9 @@ jobs:
             hosted_controller:
               - *shared
               - 'deploy/hosted/**'
+              # The gateway's Bedrock and Vertex regions, which
+              # test_egress_lists.py holds the egress lists equal to.
+              - 'console/packages/agent-controller/src/box/cloud-regions.ts'
             console:
               - *shared
               - 'console/**'
@@ -204,6 +208,13 @@ jobs:
               # Server code carries Antithesis assertions (checked by the gate)
               # and backs the Quint models in properties/specs.
               - 'core/switch_core/**'
+            # Quint models in properties/specs: only model or Quint setup
+            # changes affect them (unlike `properties` above, which also
+            # covers the fast catalog gate over server/console code).
+            properties_specs:
+              - *shared
+              - 'properties/specs/**'
+              - '.github/actions/setup-quint/**'
             # The published Helm charts (switch, and the hosted controller's)
             # and what the release does to them before publishing (pins the
             # image digests into values.yaml).
@@ -581,7 +592,7 @@ jobs:
     # their code does: the Quint models and the history checker, and the
     # Hypothesis tests in the backend tests.
     needs: changes
-    if: ${{ needs.changes.outputs.properties == 'true' || github.event_name == 'push' || github.event_name == 'workflow_dispatch' }}
+    if: ${{ needs.changes.outputs.properties_specs == 'true' || github.event_name == 'push' || github.event_name == 'workflow_dispatch' }}
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -611,7 +622,7 @@ jobs:
     # gives, and a second pass checks that each invariant fails on the bug it
     # is there for. Needs only the models, so a change elsewhere does not run it.
     needs: changes
-    if: ${{ needs.changes.outputs.properties == 'true' || github.event_name == 'push' || github.event_name == 'workflow_dispatch' }}
+    if: ${{ needs.changes.outputs.properties_specs == 'true' || github.event_name == 'push' || github.event_name == 'workflow_dispatch' }}
     runs-on: ubuntu-latest
     steps:
       - name: Checkout

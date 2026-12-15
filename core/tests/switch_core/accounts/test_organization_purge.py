@@ -8,8 +8,10 @@ processes) is faked, recording what it was asked to do.
 
 from __future__ import annotations
 
+import argparse
 import uuid
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from typing import Any
 
 import httpx
@@ -43,7 +45,7 @@ from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.message_store import MessageStore
 from switch_core.gateway.hosted_controller import machine_item
 from switch_core.keys import Keyring
-from switch_core.purge_organization import BACKUPS_NOTE, execute
+from switch_core.purge_organization import BACKUPS_NOTE, _run, execute
 from switch_core.trust.client import HttpTrustClient
 from tests.switch_core.accounts.test_account_deletion import (
     ADMIN_EMAIL,
@@ -1122,3 +1124,61 @@ async def test_without_a_workos_key_or_trust_settings_the_purge_goes_ahead_and_s
     assert records["organization.purge_workos"]["configured"] is False
     assert records["organization.purge_workos"]["left_by_hand"] is True
     assert records["organization.purge_trust"]["configured"] is False
+
+
+async def test_skipping_workos_without_delete_workos_flag_says_so_and_exits_4(
+    session_factory: async_sessionmaker[AsyncSession],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    organization_id, (workspace,) = await _organization(session_factory, 1)
+    await _person(session_factory, "eve", [workspace], organization_id)
+    purge, _, _ = _purge(session_factory)
+    elsewhere = PurgeElsewhere(
+        session_factory=session_factory,
+        workos=None,
+        trust=None,
+        sign_in_issuer="https://id.example",
+        workos_skipped_by_operator=True,
+    )
+
+    plan = await purge.plan(organization_id)
+    assert await execute(purge, elsewhere, plan, "TICKET-11") == 4
+
+    out = capsys.readouterr().out
+    assert "--delete-workos was not passed" in out
+    assert "confirm no Switch Trust tenant or other product still signs them in" in out
+    assert "WORKOS_API_KEY" not in out
+    records = {
+        action: details
+        for action, details in (await _server_audit(session_factory)).values()
+    }
+    assert records["organization.purge_workos"]["configured"] is True
+    assert records["organization.purge_workos"]["skipped_by_operator"] is True
+    assert records["organization.purge_workos"]["left_by_hand"] is True
+
+
+async def test_purge_cli_validates_delete_workos_options(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    config: Any = SimpleNamespace(workos_api_key=None)
+    export_args = argparse.Namespace(
+        organization="org_1",
+        execute=False,
+        export="/tmp/out.zip",
+        request="TICKET-1",
+        include_default_workspace=False,
+        delete_workos=True,
+    )
+    assert await _run(config, export_args) == 2
+    assert "--delete-workos does not go with --export" in capsys.readouterr().err
+
+    no_key_args = argparse.Namespace(
+        organization="org_1",
+        execute=True,
+        export=None,
+        request="TICKET-1",
+        include_default_workspace=False,
+        delete_workos=True,
+    )
+    assert await _run(config, no_key_args) == 2
+    assert "--delete-workos needs WORKOS_API_KEY" in capsys.readouterr().err

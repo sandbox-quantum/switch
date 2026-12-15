@@ -730,6 +730,13 @@ class SwitchConfig(BaseSettings):
     # `one_organization_one_workspace`.
     gateway_one_organization_one_workspace: bool | None = None
 
+    # Self-service account deletion (`DELETE /auth/me` and `GET /auth/me/deletion`
+    # with `mode=delete`). Off by default while Switch Rooms and Switch Trust
+    # share one WorkOS environment: deleting an account with its organizations
+    # can remove the shared WorkOS organization and user without notifying
+    # Switch Trust. Re-enable once cross-product deletion is coordinated.
+    gateway_allow_account_deletion: bool = False
+
     # Test and canary servers only. Lets a person wipe their own account
     # through `POST /auth/me/reset-test-account`: the messaging apps, rooms,
     # agents, machines, workspaces and organization they alone are in, and
@@ -1401,6 +1408,11 @@ class SwitchConfig(BaseSettings):
     # sidebar sends two at a time; one from before `GET /gateway/agents/rooms`
     # sends one per agent, which queue.
     gateway_requests_per_caller: int = Field(default=4, ge=1)
+    # While no other caller is waiting, one may run more than its share, up to
+    # this share of the gateway's requests at once (`gateway_requests_at_once`),
+    # so a caller alone on a process isn't slowed for nothing. Well under 1, so
+    # a caller that arrives still finds a turn free: 0.5 of 30 is 15.
+    gateway_caller_burst_share: float = Field(default=0.5, gt=0, le=1)
     # The part of the gateway's share (`gateway_pool_share`) requests with no
     # valid session or cloud controller's bearer may hold at once, however
     # many addresses they come from. Past it they wait their turn and then
@@ -2210,6 +2222,14 @@ class SwitchConfig(BaseSettings):
         """Gateway requests a process runs at once (`gateway_pool_share`)."""
         pool = self.db_pool_size + self.db_max_overflow
         return max(1, int(pool * self.gateway_pool_share))
+
+    @property
+    def gateway_requests_per_caller_burst(self) -> int:
+        """The most one caller may run while nobody else is waiting."""
+        return max(
+            self.gateway_requests_per_caller,
+            int(self.gateway_requests_at_once * self.gateway_caller_burst_share),
+        )
 
     @property
     def gateway_anonymous_requests_at_once(self) -> int:

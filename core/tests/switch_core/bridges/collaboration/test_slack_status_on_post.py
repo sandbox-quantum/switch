@@ -80,3 +80,47 @@ async def test_a_status_left_by_an_earlier_process_is_not_part_of_the_post(adapt
     }
     await adapter.show_status_on_post("C1", POST, None)
     assert adapter._web_client.chat_update.await_args.kwargs["blocks"] == [WORDS]
+
+
+async def test_a_status_alone_is_a_post_of_the_plan_and_is_deleted_when_taken_off(
+    adapter,
+):
+    adapter._web_client.chat_postMessage = AsyncMock(
+        return_value={"ok": True, "ts": "2.0"}
+    )
+    adapter._web_client.chat_delete = AsyncMock(return_value={"ok": True})
+
+    ref = await adapter.post_status("C1", "helper", _running(), None)
+    posted = adapter._web_client.chat_postMessage.await_args.kwargs
+    assert [block["type"] for block in posted["blocks"]] == ["plan", "actions"]
+
+    await adapter.show_status_on_post("C1", ref, _running())
+    redrawn = adapter._web_client.chat_update.await_args.kwargs
+    assert redrawn["ts"] == "2.0"
+    assert [block["type"] for block in redrawn["blocks"]] == ["plan", "actions"]
+
+    await adapter.show_status_on_post("C1", ref, None)
+    assert adapter._web_client.chat_delete.await_args.kwargs == {
+        "channel": "C1",
+        "ts": "2.0",
+    }
+    assert adapter._web_client.conversations_replies.await_count == 0
+
+
+async def test_a_status_alone_left_by_an_earlier_process_is_deleted(adapter):
+    adapter._web_client.chat_delete = AsyncMock(return_value={"ok": True})
+    adapter._web_client.conversations_replies.return_value = {
+        "messages": [
+            {
+                "ts": "1.5",
+                "text": "Working…",
+                "blocks": [
+                    {"type": "plan", "title": "Working…", "tasks": []},
+                    {"type": "actions", "block_id": "switch-interrupt", "elements": []},
+                ],
+            }
+        ]
+    }
+    await adapter.show_status_on_post("C1", POST, None)
+    assert adapter._web_client.chat_delete.await_args.kwargs["ts"] == "1.5"
+    assert adapter._web_client.chat_update.await_count == 0

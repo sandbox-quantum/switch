@@ -229,7 +229,6 @@ export function SkillImportDialog({
           skillId: target.id,
           source: effectiveSource,
           confirm: false,
-          limits,
         });
         if (closedRef.current || reqIdRef.current !== reqId) return;
         if (outcome.kind === 'confirmation') {
@@ -244,7 +243,6 @@ export function SkillImportDialog({
           workspaceId,
           source: effectiveSource,
           preview: true,
-          limits,
         });
         if (closedRef.current || reqIdRef.current !== reqId) return;
         if (outcome.kind === 'confirmation') {
@@ -267,7 +265,7 @@ export function SkillImportDialog({
   };
 
   const handleSwitchToReimport = async (existingSkillId: string, existingSlug: string) => {
-    if (!effectiveSource) return;
+    if (!effectiveSource || savingStep2) return;
     const reqId = ++reqIdRef.current;
     setBusy(true);
     setError(null);
@@ -278,7 +276,6 @@ export function SkillImportDialog({
         skillId: existingSkillId,
         source: effectiveSource,
         confirm: false,
-        limits,
       });
       if (closedRef.current || reqIdRef.current !== reqId) return;
       setTarget({
@@ -290,6 +287,9 @@ export function SkillImportDialog({
       setShowAllSkipped(false);
       if (outcome.kind === 'confirmation') {
         setReimportPreview(outcome.confirmation);
+      } else {
+        onReimported?.(outcome.result);
+        forceClose();
       }
     } catch (err) {
       if (closedRef.current || reqIdRef.current !== reqId) return;
@@ -315,7 +315,6 @@ export function SkillImportDialog({
         confirm: true,
         confirmSkipped: true,
         previewSha256: importPreview.previewSha256,
-        limits,
       });
       if (closedRef.current || reqIdRef.current !== reqId) return;
       if (outcome.kind === 'created') {
@@ -349,7 +348,6 @@ export function SkillImportDialog({
         source: effectiveSource,
         confirm: true,
         previewSha256: reimportPreview.previewSha256,
-        limits,
       });
       if (closedRef.current || reqIdRef.current !== reqId) return;
       if (outcome.kind === 'updated') {
@@ -494,7 +492,8 @@ export function SkillImportDialog({
                   <span className="font-mono">{importPreview.suggestedSlug}</span>.{' '}
                   <button
                     type="button"
-                    className="font-medium underline"
+                    disabled={busy}
+                    className="font-medium underline disabled:cursor-not-allowed disabled:opacity-50"
                     onClick={() =>
                       void handleSwitchToReimport(
                         importPreview.existingSkillId as string,
@@ -623,6 +622,7 @@ export function SkillImportDialog({
                   disabled={busy}
                   onClick={() => {
                     setReimportPreview(null);
+                    setTarget(reimportTarget ?? null);
                     setError(null);
                   }}
                 >

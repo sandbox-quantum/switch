@@ -18,6 +18,7 @@ is an upload still waiting for its message.
 from __future__ import annotations
 
 import logging
+from datetime import datetime
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -106,15 +107,18 @@ class PlatformDeletions:
         session_factory: async_sessionmaker[AsyncSession],
         tenant_id: str,
         room_id: str,
+        *,
+        sent_before: datetime | None = None,
     ) -> int:
-        """Delete every message in `room_id` and what is derived from them,
+        """Delete messages in `room_id` and what is derived from them,
         `DELETE_BATCH` at a time, each batch in its own transaction so a long
-        room never holds a long lock. Returns how many were deleted."""
+        room never holds a long lock. When `sent_before` is given, only messages
+        sent before that timestamp are deleted. Returns how many were deleted."""
         total = 0
         while True:
             async with tenant_session(session_factory, tenant_id) as db, db.begin():
                 batch = await self._messages.delete_room_messages(
-                    db, room_id, limit=DELETE_BATCH
+                    db, room_id, limit=DELETE_BATCH, sent_before=sent_before
                 )
                 await self._delete_derived(db, batch)
             total += len(batch.event_ids)

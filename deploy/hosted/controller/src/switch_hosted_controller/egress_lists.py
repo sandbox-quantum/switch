@@ -74,10 +74,13 @@ PARTS: dict[str, tuple[str, ...]] = {
     # The hosts the controller's provider gateway forwards to (`provider-gateway.ts`: Anthropic, OpenAI and Vertex,
     # with Google's token host for Vertex, and Codex's ChatGPT backend with OpenAI's sign-in, where a ChatGPT
     # sign-in's refresh token is renewed and Codex's browser sign-in runs), and OpenCode Go (opencode.ai), which
-    # OpenCode signs in with. Claude Code's browser sign-in (`claude setup-token`) gets its token from
-    # platform.claude.com. On a split box only the controller's
-    # login may reach them, so every AI call goes through the gateway, which holds the key, so the key never reaches
-    # the agents. A provider the gateway doesn't forward stays off this list.
+    # OpenCode signs in with; xAI, OpenRouter, Groq and the Gemini API; and the regional hosts of Bedrock (its runtime
+    # and its Mantle API) and Vertex, one for each region in the gateway's lists (`cloud-regions.ts`, which a test
+    # holds equal to these). Claude
+    # Code's browser sign-in (`claude setup-token`) gets its token from platform.claude.com. On a split box only the
+    # controller's login may reach them, so every AI call goes through the gateway, which holds the key, so the key
+    # never reaches the agents. A provider the gateway doesn't forward stays off this list. Squid reads them from one
+    # shared list (`AI_PROVIDERS_LIST`), not each box's own.
     "ai-providers": (
         "aiplatform.googleapis.com",
         "api.anthropic.com",
@@ -87,6 +90,85 @@ PARTS: dict[str, tuple[str, ...]] = {
         "auth.openai.com",
         "platform.claude.com",
         "opencode.ai",
+        "api.x.ai",
+        "openrouter.ai",
+        "api.groq.com",
+        "generativelanguage.googleapis.com",
+        "bedrock-runtime.us-east-1.amazonaws.com",
+        "bedrock-runtime.us-east-2.amazonaws.com",
+        "bedrock-runtime.us-west-1.amazonaws.com",
+        "bedrock-runtime.us-west-2.amazonaws.com",
+        "bedrock-runtime.ca-central-1.amazonaws.com",
+        "bedrock-runtime.ca-west-1.amazonaws.com",
+        "bedrock-runtime.mx-central-1.amazonaws.com",
+        "bedrock-runtime.sa-east-1.amazonaws.com",
+        "bedrock-runtime.eu-central-1.amazonaws.com",
+        "bedrock-runtime.eu-central-2.amazonaws.com",
+        "bedrock-runtime.eu-north-1.amazonaws.com",
+        "bedrock-runtime.eu-south-1.amazonaws.com",
+        "bedrock-runtime.eu-south-2.amazonaws.com",
+        "bedrock-runtime.eu-west-1.amazonaws.com",
+        "bedrock-runtime.eu-west-2.amazonaws.com",
+        "bedrock-runtime.eu-west-3.amazonaws.com",
+        "bedrock-runtime.il-central-1.amazonaws.com",
+        "bedrock-runtime.me-central-1.amazonaws.com",
+        "bedrock-runtime.me-south-1.amazonaws.com",
+        "bedrock-runtime.af-south-1.amazonaws.com",
+        "bedrock-runtime.ap-east-2.amazonaws.com",
+        "bedrock-runtime.ap-northeast-1.amazonaws.com",
+        "bedrock-runtime.ap-northeast-2.amazonaws.com",
+        "bedrock-runtime.ap-northeast-3.amazonaws.com",
+        "bedrock-runtime.ap-south-1.amazonaws.com",
+        "bedrock-runtime.ap-south-2.amazonaws.com",
+        "bedrock-runtime.ap-southeast-1.amazonaws.com",
+        "bedrock-runtime.ap-southeast-2.amazonaws.com",
+        "bedrock-runtime.ap-southeast-3.amazonaws.com",
+        "bedrock-runtime.ap-southeast-4.amazonaws.com",
+        "bedrock-runtime.ap-southeast-5.amazonaws.com",
+        "bedrock-runtime.ap-southeast-6.amazonaws.com",
+        "bedrock-runtime.ap-southeast-7.amazonaws.com",
+        "bedrock-mantle.us-east-1.api.aws",
+        "bedrock-mantle.us-east-2.api.aws",
+        "bedrock-mantle.us-west-2.api.aws",
+        "bedrock-mantle.sa-east-1.api.aws",
+        "bedrock-mantle.eu-central-1.api.aws",
+        "bedrock-mantle.eu-north-1.api.aws",
+        "bedrock-mantle.eu-south-1.api.aws",
+        "bedrock-mantle.eu-west-1.api.aws",
+        "bedrock-mantle.eu-west-2.api.aws",
+        "bedrock-mantle.ap-northeast-1.api.aws",
+        "bedrock-mantle.ap-south-1.api.aws",
+        "bedrock-mantle.ap-southeast-2.api.aws",
+        "bedrock-mantle.ap-southeast-3.api.aws",
+        "us-central1-aiplatform.googleapis.com",
+        "us-east1-aiplatform.googleapis.com",
+        "us-east4-aiplatform.googleapis.com",
+        "us-east5-aiplatform.googleapis.com",
+        "us-south1-aiplatform.googleapis.com",
+        "us-west1-aiplatform.googleapis.com",
+        "us-west4-aiplatform.googleapis.com",
+        "northamerica-northeast1-aiplatform.googleapis.com",
+        "southamerica-east1-aiplatform.googleapis.com",
+        "europe-central2-aiplatform.googleapis.com",
+        "europe-north1-aiplatform.googleapis.com",
+        "europe-southwest1-aiplatform.googleapis.com",
+        "europe-west1-aiplatform.googleapis.com",
+        "europe-west2-aiplatform.googleapis.com",
+        "europe-west3-aiplatform.googleapis.com",
+        "europe-west4-aiplatform.googleapis.com",
+        "europe-west6-aiplatform.googleapis.com",
+        "europe-west8-aiplatform.googleapis.com",
+        "europe-west9-aiplatform.googleapis.com",
+        "me-central1-aiplatform.googleapis.com",
+        "me-central2-aiplatform.googleapis.com",
+        "me-west1-aiplatform.googleapis.com",
+        "asia-east1-aiplatform.googleapis.com",
+        "asia-east2-aiplatform.googleapis.com",
+        "asia-northeast1-aiplatform.googleapis.com",
+        "asia-northeast3-aiplatform.googleapis.com",
+        "asia-south1-aiplatform.googleapis.com",
+        "asia-southeast1-aiplatform.googleapis.com",
+        "australia-southeast1-aiplatform.googleapis.com",
     ),
     # What the agents' own Cursor and Antigravity CLIs call: those two keep their login on the box and talk to their
     # providers directly (`kept-logins.ts` in the controller's box mode). Cursor: its API (sign-in poll, token
@@ -138,6 +220,12 @@ PARTS: dict[str, tuple[str, ...]] = {
         "oauth.account.jetbrains.com",
     ),
 }
+# The `ai-providers` part, written once beside the boxes' files rather than into each box's list, which would put
+# every regional Bedrock and Vertex host into `squid-boxes` once per box. A box that may reach the part names this
+# list in its acl. The underscore keeps it apart from every box's files, as `_gate` and `_rules-*` are.
+AI_PROVIDERS_LIST = "_ai-providers.list"
+# What an open-web split box's agents are refused: the part, but the hosts their own CLIs reach (`provider-clis`).
+AI_REFUSED_LIST = "_ai-refused.list"
 # The per-provider parts every box has where the flagged providers are on (`BoxEgress.flagged_providers`).
 PROVIDER_PARTS = ("provider-copilot", "provider-droid", "provider-cline", "provider-junie")
 # switch-core's flag for the providers `PROVIDER_PARTS` serve, read from the same list it reads (`ENV_FEATURE_FLAGS`).
@@ -612,8 +700,22 @@ def passwd_hashes(text: str) -> dict[str, str]:
 # ---- what squid reads ----
 
 
+def shared_files() -> dict[str, str]:
+    """The lists every box's include may name, as ConfigMap keys: the `ai-providers` part, and what an open-web
+    split box's agents are refused of it. Written on every pass, whatever boxes there are."""
+    refused = sorted(set(PARTS["ai-providers"]) - set(PARTS["provider-clis"]))
+    return {
+        AI_PROVIDERS_LIST: "\n".join(sorted(PARTS["ai-providers"])) + "\n",
+        AI_REFUSED_LIST: "\n".join(refused) + "\n",
+    }
+
+
 def box_files(box: BoxEgress) -> dict[str, str]:
     """The box's include file and list files, as ConfigMap keys. Built only from validated ids and hosts.
+
+    A login that may reach the AI provider hosts names the shared list (`AI_PROVIDERS_LIST`) in its acl beside its
+    own list, which then leaves them out: the box's agents' login on an unsplit box, and the controller's on a split
+    one. Together the two lists are `agent_hosts()` or `ctl_hosts()`.
 
     Open web: the box's login may reach any host; squid's own rules before the include refuse the block list,
     every port but 443 for CONNECT, and every method but GET and HEAD on 80. On a split box the AI provider hosts
@@ -625,25 +727,32 @@ def box_files(box: BoxEgress) -> dict[str, str]:
         f"acl b_{i} proxy_auth {box.user}",
     ]
     files: dict[str, str] = {}
+    ai = set(PARTS["ai-providers"])
+    shared = f'"{SQUID_BOXES_DIR}/{AI_PROVIDERS_LIST}"'
     if box.open_web and box.fixed_hosts is None:
         if box.split:
             # Not the hosts the agents' own CLIs need (Google's token endpoint is in both parts).
-            ai_hosts = " ".join(sorted(set(PARTS["ai-providers"]) - set(PARTS["provider-clis"])))
-            conf += [f"acl ai_{i} dstdomain -n {ai_hosts}", f"http_access deny b_{i} ai_{i}"]
+            conf += [
+                f'acl ai_{i} dstdomain -n "{SQUID_BOXES_DIR}/{AI_REFUSED_LIST}"',
+                f"http_access deny b_{i} ai_{i}",
+            ]
         conf.append(f"http_access allow b_{i}")
     else:
-        conf += [
-            f'acl l_{i} dstdomain -n "{SQUID_BOXES_DIR}/{i}.list"',
-            f"http_access allow CONNECT b_{i} l_{i}",
-        ]
-        files[f"{i}.list"] = "\n".join(box.agent_hosts()) + "\n"
+        hosts = box.agent_hosts()
+        conf.append(f'acl l_{i} dstdomain -n "{SQUID_BOXES_DIR}/{i}.list"')
+        if box.fixed_hosts is None and not box.split:
+            hosts = [h for h in hosts if h not in ai]
+            conf.append(f"acl l_{i} dstdomain -n {shared}")
+        conf.append(f"http_access allow CONNECT b_{i} l_{i}")
+        files[f"{i}.list"] = "\n".join(hosts) + "\n"
     if box.split:
         conf += [
             f"acl c_{i} proxy_auth {box.ctl_user}",
             f'acl lc_{i} dstdomain -n "{SQUID_BOXES_DIR}/{i}.ctl.list"',
+            f"acl lc_{i} dstdomain -n {shared}",
             f"http_access allow CONNECT c_{i} lc_{i}",
         ]
-        files[f"{i}.ctl.list"] = "\n".join(box.ctl_hosts()) + "\n"
+        files[f"{i}.ctl.list"] = "\n".join(h for h in box.ctl_hosts() if h not in ai) + "\n"
     files[f"{i}.conf"] = "\n".join(conf) + "\n"
     return files
 
@@ -710,7 +819,7 @@ def reconcile_once(
     rules: HostRules = NO_RULES,
 ) -> EgressResult:
     result = EgressResult(boxes=len(boxes))
-    files: dict[str, str] = host_rule_files(rules)
+    files: dict[str, str] = host_rule_files(rules) | shared_files()
     passwd_lines: list[str] = []
     current = kube.boxes_files()
     current_passwd = kube.passwd()

@@ -71,15 +71,15 @@ export function AddCustomConnectorDialog({
     () => ({
       inspect: described(
         (url: string) => rpc.workspaces.inspectCustomConnector({ workspaceId, url }),
-        'Could not check that MCP server.'
+        'Could not check that connector.'
       ),
       test: described(
         (auth) => rpc.workspaces.testCustomConnector({ workspaceId, auth }),
-        'Could not test that MCP server.'
+        'Could not test that connector.'
       ),
       icon: described(
         (url: string) => rpc.workspaces.fetchCustomConnectorIcon({ workspaceId, url }),
-        "Could not fetch the server's icon."
+        "Could not fetch the connector's icon."
       ),
     }),
     [workspaceId]
@@ -123,7 +123,7 @@ export function EditCustomConnectorDialog({
       workspaceName={workspaceName(workspaceId)}
       siteIcon={described(
         (url: string) => rpc.workspaces.fetchCustomConnectorIcon({ workspaceId, url }),
-        "Could not fetch the server's icon."
+        "Could not fetch the connector's icon."
       )}
       onSave={async (edit) => {
         await described(

@@ -1,5 +1,5 @@
 import { once } from 'node:events';
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   execProvider,
   findOnPath,
+  onProviderTermination,
   spawnProvider,
   stopProvider,
   stopProvidersOnTermination,
@@ -38,6 +39,8 @@ describe.skipIf(process.platform === 'win32')('on macOS and Linux', () => {
   });
 
   it('ends the CLIs it started when a signal ends the process, and still ends by that signal', async () => {
+    const signals = ['SIGTERM', 'SIGINT', 'SIGHUP'] as const;
+    const before = new Map(signals.map((s) => [s, new Set(process.listeners(s))]));
     const raised = vi.spyOn(process, 'kill').mockImplementation(() => true);
     try {
       stopProvidersOnTermination();
@@ -49,14 +52,31 @@ describe.skipIf(process.platform === 'win32')('on macOS and Linux', () => {
       await once(server, 'spawn');
       const exited = once(server, 'exit');
 
+      const leakedDir = mkdtempSync(join(tmpdir(), 'switch-opencode-test-'));
+      const unregisterActive = onProviderTermination(() =>
+        rmSync(leakedDir, { recursive: true, force: true })
+      );
+      const keptDir = mkdtempSync(join(tmpdir(), 'switch-opencode-kept-'));
+      const unregisterKept = onProviderTermination(() =>
+        rmSync(keptDir, { recursive: true, force: true })
+      );
+      unregisterKept();
+
       process.emit('SIGTERM');
 
       expect((await exited)[1]).toBe('SIGKILL');
+      expect(existsSync(leakedDir)).toBe(false);
+      expect(existsSync(keptDir)).toBe(true);
+      unregisterActive();
+      rmSync(keptDir, { recursive: true, force: true });
       expect(raised.mock.calls).toEqual([[process.pid, 'SIGTERM']]);
     } finally {
       raised.mockRestore();
-      for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP'] as const)
-        process.removeAllListeners(signal);
+      for (const signal of signals) {
+        const existing = before.get(signal)!;
+        for (const listener of process.listeners(signal))
+          if (!existing.has(listener)) process.off(signal, listener as NodeJS.SignalsListener);
+      }
     }
   });
 });

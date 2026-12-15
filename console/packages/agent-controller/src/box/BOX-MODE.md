@@ -50,19 +50,52 @@ Each item below is gated on box mode, with a test for box on and one showing box
   reports and runs one only once its server's status answer names it among the providers its flags offer
   (`offered_providers`, `offeredOnBox`). Until then, and from a server that predates saying, the box offers the five
   every server offers, as before them; a provider operation naming one it doesn't offer is refused and runs nothing.
-- Goose, Qwen Code and Pi sign in on a box with the person's own Anthropic or OpenAI key (`model-key`, with
-  `box.modelProviders`), never with an endpoint of their own. The gateway holds the key and calls Anthropic or OpenAI
-  with it (`modelKeyPlan` in `gateway-logins.ts`); the CLI is given what its own `loginEnvironment` makes of the
-  gateway as the endpoint and the agent's opaque token as the key (Goose's `ANTHROPIC_HOST` or `OPENAI_HOST`, Qwen
-  Code's `ANTHROPIC_BASE_URL` or `OPENAI_BASE_URL`, Pi's `SWITCH_PI_ANTHROPIC_BASE_URL` or `SWITCH_PI_OPENAI_BASE_URL`,
-  which the Switch extension its sessions load registers as that provider's base URL, as Pi reads no endpoint from its
-  environment), so the key never reaches the agents. Pi's other model providers (Google, OpenRouter, Bedrock) are not
-  offered on a box.
-- Cline takes a model key on a person's own computer but not on a box: Cline 3.0.76 ignores `ANTHROPIC_BASE_URL` and
-  `OPENAI_BASE_URL` and reads an endpoint only from its own saved settings, and only for OpenAI, so the gateway can't
-  front its key.
-- Copilot, Droid, Cline and Junie sign in on a box only with the person's own API key, given like any pasted login
-  (`box.login` of `kept`, with `box.loginKinds`): never a subscription, a shared login or a sign-in file. The gateway
+- Model providers on a box, with `additional_agent_providers` on. Goose, Pi, Qwen Code, Cline and Junie sign in on a
+  box with the person's own model provider login (`model-key`, with `box.modelProviders`), never with an endpoint of
+  their own. The gateway holds the key and calls the model provider with it (`modelKeyPlan` in `gateway-logins.ts`).
+  The CLI is given the gateway as its endpoint and the agent's opaque token as its key, in what its own
+  `loginEnvironment` reads (Goose's `ANTHROPIC_HOST` or `OPENAI_HOST`, Qwen Code's `ANTHROPIC_BASE_URL` or
+  `OPENAI_BASE_URL`, Pi's `SWITCH_PI_<ID>_BASE_URL`, which the Switch extension its sessions load registers as that
+  provider's base URL, Cline's provider settings file, Junie's model profile), so the key never reaches the agents.
+  Each CLI is offered only the model providers its pinned version could be pointed at the gateway for:
+
+  | CLI | Anthropic | OpenAI | Gemini API | Vertex AI Claude | Vertex AI Gemini | Bedrock | xAI | OpenRouter | Groq |
+  |---|---|---|---|---|---|---|---|---|---|
+  | Claude Code | yes | | | yes | | yes | | | |
+  | Goose | yes | yes | yes | | | yes | yes | yes | yes |
+  | Pi | yes | yes | yes | | yes | yes | yes | yes | yes |
+  | Qwen Code | yes | yes | yes | | | Mantle regions only | yes | yes | yes |
+  | Cline | yes | yes | yes | | | yes | yes | yes | yes |
+  | Junie | yes | yes | yes | yes | yes | yes | yes | yes | yes |
+
+  - Claude Code's Anthropic and Vertex AI logins are offered on every server; the rest of the table only with the
+    flag on.
+  - Goose has no Vertex AI host setting and mints its own Google token, so it gets no Vertex AI.
+  - Qwen Code takes a Vertex AI token only from a token exchange, which the gateway doesn't serve, so it gets no
+    Vertex AI. Neither does Cline: its Claude on Vertex AI needs that exchange too, and though its Gemini there could
+    reach the gateway with a key, a Vertex AI login doesn't say which of the two it is for, so Cline is offered no
+    Vertex AI at all (`CLINE_SUPPORT` in `support.ts`). Pi's Vertex AI client speaks only Gemini.
+  - Qwen Code has no Bedrock client: it reaches Bedrock as Anthropic, through Bedrock's Mantle API, which runs in
+    fewer regions than Bedrock (`MANTLE_REGIONS` in `cloud-regions.ts`).
+  - Mistral, DeepSeek and DashScope are not offered as model providers on a box, nor is a person's own endpoint.
+  - A combination not offered on a box may still be offered on a person's own computer.
+- Claude Code also signs in with Amazon Bedrock with `additional_agent_providers` on (the `bedrock` login kind: a
+  Bedrock API key, its region and an optional model, such as an inference profile id). On a box the gateway holds the
+  key, and Claude Code runs in Bedrock mode with the gateway as `ANTHROPIC_BEDROCK_BASE_URL` and
+  `CLAUDE_CODE_SKIP_BEDROCK_AUTH=1`, its token in the path as for Vertex AI. On a person's own computer or a device
+  the same login sets `AWS_BEARER_TOKEN_BEDROCK` and `AWS_REGION`.
+- The gateway's Bedrock and Vertex AI calls go to the host of the login's own region (and, for Vertex AI, its own
+  project), from the region lists in `cloud-regions.ts`; a region not in them is refused.
+- Box model logins, with `additional_agent_providers` on. A person gives a model login once, on the box's AI providers
+  page (Model logins), and every provider on the box that can use that model provider and has no login of its own
+  signs in with it; its row says it uses the box's login. A provider's own login wins. Where more than one box model
+  login fits, a provider uses the first in its list above, or the one its agent names (`modelLogin`, set by New
+  agent's Model login picker). Removing one asks first, naming the providers it signs out, and their agents can no
+  longer call the model provider from then on. Switch keeps each as a sealed provider login under the id
+  `model:<model provider>`, and offers them only to a box whose controller reports `provider.model_logins`.
+- Copilot and Droid sign in on a box only with the person's own API key, and Cline and Junie with their vendor's own
+  API key as well as with a model login (above). That key is given like any pasted login (`box.login` of `kept` for
+  that kind, with `box.loginKinds`): never a subscription, a shared login or a sign-in file. The gateway
   doesn't speak their APIs, so the key goes in their agents' environment (`keptLoginEnvironment` in
   `kept-logins.ts`, through the provider's `loginEnvironment`), and the agents' CLI calls the provider itself, on that
   provider's own egress part. On a split box the key crosses into the agents container only in its provider's own
@@ -138,14 +171,14 @@ Each item below is gated on box mode, with a test for box on and one showing box
   controller's environment must hold only what is meant for its agents.
 - A ChatGPT sign-in needs the gateway's way out to reach `chatgpt.com` and `auth.openai.com`. The hosted
   egress lists' `ai-providers` part names both, with the other hosts the gateway calls and Claude Code's sign-in
-  host (`platform.claude.com`), and a split box gives that part to the controller's login only. Lists made anywhere
-  else must name them for the controller's login too.
-- Copilot, Droid, Cline and Junie call their providers themselves too, with the person's key in the agents'
-  environment. Each has a part of its own in the hosted egress lists (`provider-copilot` and the others), on for
+  host (`platform.claude.com`), and a split box gives that part to the controller's login only. It names the Bedrock,
+  Bedrock Mantle and Vertex AI hosts of each region in `cloud-regions.ts`, and a test holds the two equal. Lists made
+  anywhere else must name them for the controller's login too.
+- Copilot, Droid, Cline and Junie, on their vendor's own key, call their providers themselves too, with the person's
+  key in the agents' environment. Each has a part of its own in the hosted egress lists (`provider-copilot` and the others), on for
   every box where the egress-lists deployment names `additional_agent_providers` in `FEATURE_FLAGS_ENABLED` (as
   switch-core's own list does), and for none otherwise. Their hosts are taken from each CLI's pinned build and the vendors' own
   allow-lists, not watched on a live box; one a CLI reaches beyond those would be refused.
 - Cursor and Antigravity call their providers themselves, from the agents, with the real login on the box (see
   above). The `provider-clis` part names their hosts for every box's agents (and so for the controller, which runs
   their sign-in); a host Cursor's server names for its agent stream beyond those listed would be refused.
-  Vertex AI's regional hosts (`<region>-aiplatform.googleapis.com`) are not in that part: only its global host is.

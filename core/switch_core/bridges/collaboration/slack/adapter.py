@@ -440,6 +440,11 @@ _SLACK_FILE_HOST_RE = re.compile(
     r"^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*(?:slack\.com|slack-gov\.com)$"
 )
 
+# Files of one post whose upload URL and bytes are in flight at once. Slack
+# allows files.getUploadURLExternal well over a hundred calls a minute.
+_UPLOAD_CONCURRENCY = 8
+_UPLOAD_TIMEOUT_SECONDS = 30.0
+
 
 def _is_slack_file_host(host: str) -> bool:
     """Whether `host` is a valid Slack file domain or subdomain."""
@@ -652,6 +657,18 @@ def _slack_refusal_kind(exc: SlackApiError) -> RefusalKind:
     return "bounded"
 
 
+def _slack_refusal_code(exc: BaseException) -> str | None:
+    """Slack's error code for a refusal anywhere in `exc`'s chain:
+    `RichContentFailed` carries it as its cause."""
+    seen: BaseException | None = exc
+    while seen is not None:
+        if isinstance(seen, SlackApiError):
+            code = _slack_response_field(seen, "error")
+            return code if isinstance(code, str) else None
+        seen = seen.__cause__
+    return None
+
+
 def _slack_failure_reason(exc: SlackApiError) -> FailureReason:
     """`auth_failed` for a rejected token, `platform_error` for everything else
     Slack refuses a call for (rate limits, a missing scope, an outage). Both
@@ -677,6 +694,8 @@ _SLACK_FORBIDDEN_CODES = frozenset(
     {"not_in_channel", "missing_scope", "restricted_action", "access_denied"}
 )
 _SLACK_GONE_CODES = frozenset({"channel_not_found", "is_archived"})
+# Gone (the bridge unlinks the room) or the app not a member (inviting it fixes it).
+_SLACK_SETUP_REFUSALS = _SLACK_GONE_CODES | {"not_in_channel"}
 _SLACK_OUTAGE_CODES = frozenset(
     {"internal_error", "fatal_error", "service_unavailable"}
 )
@@ -771,6 +790,8 @@ def _channel_creation_refused(
 # Where Slack sends a slash command's answers, on its commercial and its
 # government cloud. Nothing else is posted to.
 _RESPONSE_URL_HOSTS = frozenset({"hooks.slack.com", "hooks.slack-gov.com"})
+# What `chat.postMessage` answers in a channel the app has not been added to.
+_APP_NOT_IN_CHANNEL_CODES = frozenset({"not_in_channel", "channel_not_found"})
 
 
 def _prompt_button(prompt: DirectPrompt, position: int, label: str) -> dict[str, Any]:
@@ -863,13 +884,37 @@ class SlackAdapter(PlatformAdapter):
         return "transient"
 
     @classmethod
-    def refused_as_archived(cls, exc: BaseException) -> bool:
-        seen: BaseException | None = exc
-        while seen is not None:
-            if isinstance(seen, SlackApiError):
-                return bool(_slack_response_field(seen, "error") == "is_archived")
-            seen = seen.__cause__
-        return False
+    def refused_as_gone(cls, exc: BaseException) -> bool:
+        """`channel_not_found` is also what a private channel the app was
+        removed from answers, which is gone for the app all the same;
+        `confirm_gone` asks again before the room is unlinked."""
+        return _slack_refusal_code(exc) in _SLACK_GONE_CODES
+
+    @classmethod
+    def gone_for_certain(cls, exc: BaseException) -> bool:
+        """`is_archived` is only ever an archived channel; `channel_not_found`
+        is also a private channel nobody has added the app to yet."""
+        return _slack_refusal_code(exc) == "is_archived"
+
+    async def confirm_gone(self, channel_id: str, exc: BaseException) -> bool:
+        if _slack_refusal_code(exc) == "is_archived":
+            return True
+        client = self._web_client
+        if client is None:
+            return False
+        try:
+            result = await client.conversations_info(channel=channel_id)
+        except SlackApiError as error:
+            return _slack_response_field(error, "error") in _SLACK_GONE_CODES
+        except Exception:
+            logger.warning(
+                "Could not ask Slack again whether channel %s is gone",
+                channel_id,
+                exc_info=True,
+            )
+            return False
+        channel = result.get("channel")
+        return isinstance(channel, dict) and bool(channel.get("is_archived"))
 
     draws_session_activity: ClassVar[bool] = True
     draws_status_on_posts: ClassVar[bool] = True
@@ -964,6 +1009,10 @@ class SlackAdapter(PlatformAdapter):
         super().__init__()
         self._config = config
         self._web_client: AsyncWebClient | None = None
+        # Sends a file's bytes to the URL Slack issued for it.
+        self._upload_http: Callable[[], httpx.AsyncClient] = lambda: httpx.AsyncClient(
+            timeout=_UPLOAD_TIMEOUT_SECONDS
+        )
         self._socket_client: SocketModeClient | None = None
         # Set once the Socket Mode connection is open, from when posts reach
         # this adapter live (`listening`).
@@ -1008,9 +1057,10 @@ class SlackAdapter(PlatformAdapter):
         # a publication after that collapses the message. See `_settle_stream`.
         self._unredrawable: OrderedDict[str, bool] = OrderedDict()
         # Agent posts as Slack holds them before a turn's status was drawn on
-        # them (`show_status_on_post`), so taking it off restores them.
+        # them (`show_status_on_post`), so taking it off restores them. None
+        # for a post that is a status alone (`post_status`).
         self._posts_before_status: OrderedDict[
-            str, tuple[str, list[dict[str, Any]]]
+            str, tuple[str, list[dict[str, Any]]] | None
         ] = OrderedDict()
         # Folded Slack username → user id, for resolving outbound @mentions to
         # real Slack mentions. Primed from the bridge's known external users and
@@ -1214,10 +1264,11 @@ class SlackAdapter(PlatformAdapter):
                     pending[:0] = split_markdown(part, _MESSAGE_TEXT_RECOMMENDED)
                     continue
                 if first_ref is None:
-                    # An archived channel is a stale link, not a failure: the
-                    # bridge unlinks the room and says so.
+                    # The channel's setup, not a failure of Switch's.
                     logger.log(
-                        logging.WARNING if refusal == "is_archived" else logging.ERROR,
+                        logging.WARNING
+                        if refusal in _SLACK_SETUP_REFUSALS
+                        else logging.ERROR,
                         "Slack refused a message for channel %s (%s), so none of "
                         "it was posted",
                         channel_id,
@@ -1617,37 +1668,69 @@ class SlackAdapter(PlatformAdapter):
             **metadata,
         )
 
+    async def post_status(
+        self,
+        channel_id: str,
+        agent_name: str,
+        activity: TurnActivity,
+        thread_root_id: str | None,
+    ) -> str:
+        """The turn's plan as a message of the agent's, with nothing above it."""
+        plan = self._status_plan(activity)
+        ref = await self.post_blocks(
+            channel_id,
+            agent_name,
+            plan.text,
+            plan.blocks,
+            thread_root_id,
+            reply_broadcast=False,
+        )
+        self._remember_post_before_status(ref, None)
+        return ref
+
+    def _status_plan(self, activity: TurnActivity) -> SlackMessage:
+        return render_activity_plan(
+            activity.items,
+            activity.turn,
+            elapsed_seconds=activity.elapsed_seconds,
+            interrupt_turn_id=activity.interrupt_turn_id,
+        )
+
     async def show_status_on_post(
         self, channel_id: str, message_ref: str, activity: TurnActivity | None
     ) -> None:
         """The post's own blocks, then the turn's plan as its own message
-        draws it, stop control and all; or the post's own blocks alone."""
-        text, blocks = await self._post_before_status(channel_id, message_ref)
+        draws it, stop control and all; or the post's own blocks alone. A post
+        that is a status alone is redrawn whole, or deleted."""
+        before = await self._post_before_status(channel_id, message_ref)
+        if before is None:
+            if activity is None:
+                await self.remove_publication(channel_id, message_ref)
+                self._posts_before_status.pop(message_ref, None)
+            else:
+                plan = self._status_plan(activity)
+                await self._write_blocks(
+                    channel_id, message_ref, plan.text, plan.blocks, {}
+                )
+            return
+        text, blocks = before
         if activity is not None:
             # A post Slack holds as text alone shows it only while it has no
             # blocks, so drawing beside it takes the text along.
             body = blocks or [
                 {"type": "section", "text": {"type": "mrkdwn", "text": text[:3000]}}
             ]
-            blocks = (
-                body
-                + render_activity_plan(
-                    activity.items,
-                    activity.turn,
-                    elapsed_seconds=activity.elapsed_seconds,
-                    interrupt_turn_id=activity.interrupt_turn_id,
-                ).blocks
-            )
+            blocks = body + self._status_plan(activity).blocks
         await self._write_blocks(channel_id, message_ref, text, blocks, {})
 
     async def _post_before_status(
         self, channel_id: str, message_ref: str
-    ) -> tuple[str, list[dict[str, Any]]]:
-        """An agent's post as it was before any status was drawn on it: read
-        from Slack once, then remembered."""
-        cached = self._posts_before_status.get(message_ref)
-        if cached is not None:
-            return cached
+    ) -> tuple[str, list[dict[str, Any]]] | None:
+        """An agent's post as it was before any status was drawn on it, or
+        None for a post that is a status alone: read from Slack once, then
+        remembered."""
+        if message_ref in self._posts_before_status:
+            return self._posts_before_status[message_ref]
         _, ts = self._parse_message_ref(message_ref)
         result = await self._require_web_client().conversations_replies(
             channel=channel_id, ts=ts, oldest=ts, latest=ts, inclusive=True, limit=1
@@ -1660,20 +1743,24 @@ class SlackAdapter(PlatformAdapter):
                 f"Cannot draw a status on Slack message {message_ref}: not found"
             )
         # A status an earlier process drew is not part of the post: this
-        # process never saw the post without it.
-        original = (
-            str(found.get("text") or ""),
-            [
-                block
-                for block in found.get("blocks") or []
-                if block.get("type") != "plan"
-                and block.get("block_id") not in STREAM_SLOTS
-            ],
-        )
-        self._posts_before_status[message_ref] = original
+        # process never saw the post without it. A post holding a status and
+        # nothing else is one `post_status` made.
+        held = found.get("blocks") or []
+        own = [
+            block
+            for block in held
+            if block.get("type") != "plan" and block.get("block_id") not in STREAM_SLOTS
+        ]
+        original = (str(found.get("text") or ""), own) if own or not held else None
+        self._remember_post_before_status(message_ref, original)
+        return original
+
+    def _remember_post_before_status(
+        self, message_ref: str, before: tuple[str, list[dict[str, Any]]] | None
+    ) -> None:
+        self._posts_before_status[message_ref] = before
         while len(self._posts_before_status) > 500:
             self._posts_before_status.popitem(last=False)
-        return original
 
     async def post_rich(
         self,
@@ -2997,7 +3084,7 @@ class SlackAdapter(PlatformAdapter):
             # it is in the channel: it is uploaded again later, whole.
             raise
         except SlackApiError as e:
-            if self.refused_as_archived(e):
+            if self.refused_as_gone(e):
                 raise
             logger.error(
                 "Failed to upload attachment '%s' to Slack channel %s: %s",
@@ -3026,8 +3113,8 @@ class SlackAdapter(PlatformAdapter):
         caption: str | None = None,
         thread_root_id: str | None = None,
     ) -> str | None:
-        """Upload several files as ONE Slack post via files_upload_v2's
-        `file_uploads` list, so N files share a single message and comment."""
+        """Upload several files as ONE Slack post, so N files share a single
+        message and comment."""
         if not files:
             return None
         if len(files) == 1:
@@ -3063,21 +3150,13 @@ class SlackAdapter(PlatformAdapter):
 
         web_client = self._web_client
         try:
-            result = await self._waiting_out_rate_limits(
-                lambda: web_client.files_upload_v2(
-                    channel=channel_id,
-                    file_uploads=[
-                        {"file": file.data, "filename": file.filename} for file in files
-                    ],
-                    initial_comment=comment,
-                    thread_ts=thread_ts,
-                ),
-                what="upload files",
+            result = await self._upload_as_one_post(
+                web_client, channel_id, files, comment, thread_ts
             )
         except SlackStillRateLimited:
             raise
-        except SlackApiError as e:
-            if self.refused_as_archived(e):
+        except (SlackApiError, httpx.HTTPError) as e:
+            if isinstance(e, SlackApiError) and self.refused_as_gone(e):
                 raise
             logger.error(
                 "Failed to upload %d attachments to Slack channel %s: %s",
@@ -3091,6 +3170,48 @@ class SlackAdapter(PlatformAdapter):
 
         ts = self._extract_share_ts(result.get("files") or [], channel_id)
         return f"{channel_id}:{ts}" if ts else None
+
+    async def _upload_as_one_post(
+        self,
+        client: AsyncWebClient,
+        channel_id: str,
+        files: list[OutboundAttachment],
+        comment: str,
+        thread_ts: str | None,
+    ) -> Any:
+        """What files_upload_v2 does with `file_uploads`, with the files'
+        upload URLs and bytes sent several at a time. The SDK makes its two
+        round trips per file one file after another, and the room's later
+        messages wait for the post: many files would hold them up for seconds.
+        Each Slack call waits out its own rate limit, so a refusal repeats that
+        call, not the files already uploaded."""
+        slots = asyncio.Semaphore(_UPLOAD_CONCURRENCY)
+
+        async def upload(
+            http: httpx.AsyncClient, file: OutboundAttachment
+        ) -> dict[str, str]:
+            async with slots:
+                issued = await self._waiting_out_rate_limits(
+                    lambda: client.files_getUploadURLExternal(
+                        filename=file.filename, length=len(file.data)
+                    ),
+                    what="get an upload URL",
+                )
+                response = await http.post(issued["upload_url"], content=file.data)
+                response.raise_for_status()
+                return {"id": issued["file_id"], "title": file.filename}
+
+        async with self._upload_http() as http:
+            uploaded = await asyncio.gather(*(upload(http, file) for file in files))
+        return await self._waiting_out_rate_limits(
+            lambda: client.files_completeUploadExternal(
+                files=list(uploaded),
+                channel_id=channel_id,
+                initial_comment=comment,
+                thread_ts=thread_ts,
+            ),
+            what="upload files",
+        )
 
     @staticmethod
     def _extract_share_ts(
@@ -4400,10 +4521,17 @@ class SlackAdapter(PlatformAdapter):
                     agent_name,
                     exc_info=True,
                 )
-        await self._rate_limited(
-            lambda: self._require_web_client().usergroups_disable(usergroup=group_id),
-            what=f"disable the user group of agent '{agent_name}'",
-        )
+        try:
+            await self._rate_limited(
+                lambda: self._require_web_client().usergroups_disable(
+                    usergroup=group_id
+                ),
+                what=f"disable the user group of agent '{agent_name}'",
+            )
+        except SlackApiError as e:
+            # Another copy of the bridge, or a person in Slack, got there first.
+            if e.response.get("error") != "already_disabled":
+                raise
         if group is not None:
             group.disabled = True
         name = self._agent_group_names.pop(group_id, None)
@@ -5502,9 +5630,30 @@ class SlackAdapter(PlatformAdapter):
         # to a root-level result (message_ref=None) rather than dropping the
         # command.
         shown = f"/{command}" + (f" {text}" if text else "")
-        running_ref = await self.admin_message(
-            channel_id, f"⚙️ Running `{shown}` — result will appear in this thread."
-        )
+        try:
+            running_ref = await self.admin_message(
+                channel_id, f"⚙️ Running `{shown}` — result will appear in this thread."
+            )
+        except SlackApiError as error:
+            if error.response.get("error") not in _APP_NOT_IN_CHANNEL_CODES:
+                raise
+            logger.info(
+                "/%s from %s in %s, a channel the Slack app is not in",
+                command,
+                user_id,
+                channel_id,
+            )
+            response_url = str(payload.get("response_url", ""))
+            if response_url:
+                app = (
+                    self.render_app_mention(self._bot_user_id)
+                    if self._bot_user_id
+                    else "the Switch app"
+                )
+                await self._answer_by_response_url(
+                    response_url, f"Add {app} to this channel to use /{command} here."
+                )
+            return
 
         if self._on_command:
             await self._on_command(

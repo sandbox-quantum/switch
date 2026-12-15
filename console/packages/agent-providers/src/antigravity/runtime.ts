@@ -2,6 +2,14 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { basename, dirname, join, isAbsolute } from 'node:path';
 import type { AcpLaunch, AcpLaunchInput } from '../acp/hooks';
+import {
+  BAIC_MANAGEMENT_URL,
+  BAIC_MANAGEMENT_URL_VARIABLE,
+  BAIC_URL_VARIABLES,
+  nodeFollowsProxySettings,
+  reachesGoogleThroughProxy,
+  startModelCatalogRelay,
+} from './model-catalog-relay';
 
 /** The command that signs Google's Antigravity CLI in for its ACP server. */
 export const AGY_LOGIN = 'agy acp --login';
@@ -70,24 +78,89 @@ export async function antigravitySignedIn(profile: string): Promise<boolean> {
 }
 
 /**
+ * Whether agy signs in with Google application-default credentials, as a
+ * Vertex AI login has it do: `AGY_ADC_AUTH`, read as Go reads a boolean.
+ */
+export function signsInWithAdc(env: Record<string, string>): boolean {
+  return /^(1|t|T|true|TRUE|True)$/.test(env.AGY_ADC_AUTH ?? '');
+}
+
+/** What a Vertex AI session's model catalog relay reports as it runs. */
+export interface ModelCatalogReports {
+  /** Google refused agy's live model catalog, so agy uses the one built into it. */
+  refused(): void;
+  /** The relay itself failed after it started. */
+  failed(error: Error): void;
+  /** agy runs without the relay, for `reason`. */
+  skipped(reason: string): void;
+}
+
+/** Model catalog reports written to the host's log. */
+export function loggedModelCatalogReports(env: Record<string, string>): ModelCatalogReports {
+  const project = env.GOOGLE_CLOUD_PROJECT;
+  return {
+    refused: () =>
+      console.warn(
+        `Google refused Antigravity's model catalog request${project ? ` for Vertex AI project ${project}` : ''}: the account may not use the project (serviceusage.services.use, which roles/serviceusage.serviceUsageConsumer grants). Antigravity uses the model list built into agy.`
+      ),
+    failed: (error) => console.error(`Antigravity's model catalog relay failed: ${error.message}`),
+    skipped: (reason) =>
+      console.warn(
+        `Antigravity runs without Switch's model catalog relay: ${reason}. If Google refuses agy's model list${project ? ` for Vertex AI project ${project}` : ''}, agy has no models until the account gets roles/serviceusage.serviceUsageConsumer there.`
+      ),
+  };
+}
+
+/**
  * How Antigravity runs. Google's `agy` serves ACP as `agy acp`, with the
- * user's own profile and sign-in, so nothing is set up for it. A legacy
+ * user's own profile and sign-in; signed in through Vertex AI, its model
+ * catalog calls go through a relay (`startModelCatalogRelay`) that lives as
+ * long as the process and reports to the host's log. A legacy
  * `antigravity-acp` runs in its own profile directory, set up for OAuth on
  * first use, and is killed when it prints a sign-in link instead of answering.
  */
-export async function antigravityLaunch(input: AcpLaunchInput): Promise<AcpLaunch> {
+export function antigravityLaunch(input: AcpLaunchInput): Promise<AcpLaunch> {
+  return launchAntigravity(input, loggedModelCatalogReports(input.env));
+}
+
+/** `antigravityLaunch`, with the model catalog relay reporting to `reports`. */
+export async function launchAntigravity(
+  input: AcpLaunchInput,
+  reports: ModelCatalogReports
+): Promise<AcpLaunch> {
   if (isAntigravityIdeLauncher(input.binaryPath))
     throw new Error(
       'The selected executable is the Antigravity IDE launcher, which does not serve ACP. Install Google’s agy CLI and select it in provider setup.'
     );
-  if (!isLegacyAntigravityRuntime(input.binaryPath))
+  if (!isLegacyAntigravityRuntime(input.binaryPath)) {
+    const env = { ...input.env, BROWSER: 'false' };
+    // agy lists the skills in `<dir>/.agents/skills` of a folder added to
+    // its workspace (`skillsDirLayout`; checked live with agy 1.5.29).
+    const args = [
+      'acp',
+      ...(input.skillsDir ? ['--add-dir', dirname(dirname(input.skillsDir))] : []),
+    ];
+    if (!signsInWithAdc(input.env) || BAIC_URL_VARIABLES.some((name) => input.env[name]))
+      return { command: input.binaryPath, args, env };
+    if (reachesGoogleThroughProxy(input.env) && !nodeFollowsProxySettings()) {
+      reports.skipped(
+        `agy reaches Google through a proxy (HTTPS_PROXY), and Node ${process.versions.node} cannot send the relay's calls through one; Node 22.21, 24.5 or later can`
+      );
+      return { command: input.binaryPath, args, env };
+    }
+    const relay = await startModelCatalogRelay({
+      upstream: BAIC_MANAGEMENT_URL,
+      env: input.env,
+      onRefused: reports.refused,
+      onError: reports.failed,
+    });
     return {
       command: input.binaryPath,
-      // agy lists the skills in `<dir>/.agents/skills` of a folder added to
-      // its workspace (`skillsDirLayout`; checked live with agy 1.5.29).
-      args: ['acp', ...(input.skillsDir ? ['--add-dir', dirname(dirname(input.skillsDir))] : [])],
-      env: { ...input.env, BROWSER: 'false' },
+      args,
+      env: { ...env, [BAIC_MANAGEMENT_URL_VARIABLE]: relay.url },
+      cleanup: relay.close,
     };
+  }
   const profile = antigravityProfile(input.env);
   // Antigravity ACP up to 1.1 reads its settings at the profile's root; 1.3
   // reads them beside its token, in `antigravity-acp/`. Without the auth type

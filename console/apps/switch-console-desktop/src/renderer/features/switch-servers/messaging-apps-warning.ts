@@ -105,6 +105,9 @@ export function shouldOfferIdentityLinkOnConnect(app: {
  * Only a chat connected to Switch counts — the bot stores nothing it hears
  * anywhere else.
  *
+ * Worded for every such app: Telegram has a bot, private chats and groups,
+ * Google Chat an app, direct messages and spaces.
+ *
  * Null where the directory can be searched, because there the ordinary flow
  * asks at the moment it is offering to act.
  */
@@ -113,5 +116,5 @@ export function identityLinkOrderingNote(app: {
   directorySearchSupported: boolean;
 }): string | null {
   if (app.directorySearchSupported) return null;
-  return `${app.displayName} has no directory of users to search, so Switch knows only people who have written to its bot. Say hello to the bot in a private chat, or send a message in a connected group, then link your account from this app’s menu.`;
+  return `${app.displayName} has no directory of users to search, so Switch knows only people who have written to it there. Send Switch a direct message, or write in a chat connected to Switch, then link your account from this app’s menu.`;
 }

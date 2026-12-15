@@ -5,11 +5,10 @@ import { answerFormElicitations, FORM_ELICITATION_CAPABILITIES } from '../acp/el
 import type { AcpCompactionProgress, AcpProviderHooks } from '../acp/hooks';
 import type { AcpSessionUpdate, AcpToolCall } from '../acp/protocol';
 import { ProviderUnavailableError, type ProviderCapabilities } from '../adapter';
-import { removeTree } from '../host/replace-file';
 import { spawnProvider } from '../provider-process';
 import { readiness, type ProviderReadiness, type SignInCheckInput } from '../readiness';
 import { mcpConfigFor, permissionConfigFor, type OpencodeConfigFile } from './config';
-import { prepareOpencodeHome } from './home';
+import { prepareOpencodeHome, removeOpencodeHome } from './home';
 import { findFreePort, stopOpencodeProcess, type OpencodeSkill } from './server';
 import { OPENCODE_LOGIN } from './sign-in';
 
@@ -246,7 +245,7 @@ export function opencodeAcpHooks(skills: OpencodeSkill[]): AcpProviderHooks {
         command: binaryPath,
         args: ['acp'],
         env: { ...env, XDG_CONFIG_HOME: configHome },
-        cleanup: () => removeTree(configHome),
+        cleanup: () => removeOpencodeHome(configHome),
       };
     },
     checkSignIn: checkOpencode2SignIn,

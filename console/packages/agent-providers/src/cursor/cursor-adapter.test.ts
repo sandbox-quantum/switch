@@ -644,3 +644,16 @@ it('refuses to start a session whose HTTP MCP servers the agent cannot reach', a
   ).rejects.toThrow('Cursor CLI does not declare MCP over HTTP');
   expect(servers.at(-1)!.received.some((m) => m.method === 'session/new')).toBe(false);
 });
+
+it('reads the errors Cursor writes into its reply in place of failing a prompt', async () => {
+  const { cursorFailedReply } = await import('./cursor-adapter');
+  expect(cursorFailedReply('Working on it.\n\nUpgrade your plan to continue')).toBe(
+    'Upgrade your plan to continue'
+  );
+  expect(
+    cursorFailedReply(
+      '\n\nError: RetriableError: [unavailable] connect ECONNREFUSED 192.0.2.20:443'
+    )
+  ).toBe('[unavailable] connect ECONNREFUSED 192.0.2.20:443');
+  expect(cursorFailedReply('Here is the fix.\n\nError handling is now in place.')).toBeUndefined();
+});

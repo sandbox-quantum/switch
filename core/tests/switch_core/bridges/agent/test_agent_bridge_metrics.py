@@ -88,6 +88,7 @@ async def test_a_failing_operation_is_counted_and_still_raises(
         {
             "bridge": "agent",
             "platform": "switch",
+            "bridge_name": "switch",
             "direction": "inbound",
             "kind": "other",
         }
