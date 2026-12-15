@@ -1013,7 +1013,12 @@ class MattermostAdapter(PlatformAdapter):
 
     async def _revoke_token(self, token_id: str) -> None:
         try:
-            await self._mm_api("post", "/users/tokens/revoke", {"token_id": token_id})
+            # Another replica taking over the bridge revokes our token before
+            # we stop, so Mattermost answering 404 is expected.
+            with refusals_expected(404):
+                await self._mm_api(
+                    "post", "/users/tokens/revoke", {"token_id": token_id}
+                )
         except Exception as exc:
             if (
                 self.classify_error(exc) == "not_found"
