@@ -2991,13 +2991,15 @@ class ZulipAdapter(PlatformAdapter):
             )
             return card_ref
         poll["settled"] = True
-        if not await self._save_state():
+        try:
+            await self._save_state()
+        except (_HoldLost, _StateNotSaved) as exc:
             poll["settled"] = False
             raise RichContentFailed(
                 f"Zulip poll {card_ref} could not be stored as settled, so the "
                 f"outcome of request {card.reference.handle} is not said yet",
                 text=self._outcome_line(channel_id, card),
-            )
+            ) from exc
         try:
             try:
                 await self._settle_poll(card_ref, poll, card)
@@ -3018,7 +3020,16 @@ class ZulipAdapter(PlatformAdapter):
             )
         except RichContentFailed:
             poll["settled"] = False
-            await self._save_state()
+            try:
+                await self._save_state()
+            except (_HoldLost, _StateNotSaved) as exc:
+                logger.warning(
+                    "Zulip poll %s is open again, but that could not be saved: "
+                    "once another process listens it reads as settled, and its "
+                    "outcome is said only by typing",
+                    card_ref,
+                    exc_info=exc.__cause__,
+                )
             raise
 
     def _outcome_line(self, channel_id: str, card: RequestCard) -> str:
