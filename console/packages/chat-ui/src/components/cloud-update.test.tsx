@@ -133,7 +133,7 @@ describe('the confirm dialogs', () => {
     expect(await screen.findByText('Update your cloud device to 0.4.0?')).toBeInTheDocument();
     expect(
       screen.getByText(
-        "It restarts on the new version, which takes about 1 minute. Your agents start again by themselves, and messages sent meanwhile are answered once it's back."
+        "It restarts on the new version, which takes a few minutes. Your agents start again by themselves, and messages sent meanwhile are answered once it's back."
       )
     ).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Update when agents finish' })).toBeNull();
@@ -153,11 +153,11 @@ describe('the confirm dialogs', () => {
     fireEvent.click(button('Update now'));
     expect(await screen.findByText('2 agents are replying right now.')).toBeInTheDocument();
     expect(
-      screen.getByText('We wait for their replies to finish, then restart. About 1 minute.')
+      screen.getByText('We wait for their replies to finish, then restart. It takes a few minutes.')
     ).toBeInTheDocument();
     expect(
       screen.getByText(
-        'Their replies stop and your cloud device restarts, about 1 minute. Stopped replies are marked as interrupted in chat.'
+        'Their replies stop and your cloud device restarts, which takes a few minutes. Stopped replies are marked as interrupted in chat.'
       )
     ).toBeInTheDocument();
     expect(
@@ -225,7 +225,7 @@ describe('waiting and progress', () => {
     expect(screen.getByLabelText('In progress').closest('li')).toHaveTextContent(
       'Waiting for 2 agents to finish replying'
     );
-    expect(status).toHaveTextContent('Restarting, about 1 minute');
+    expect(status).toHaveTextContent('Restarting, a few minutes');
     expect(status).toHaveTextContent('Starting on 0.4.0');
     expect(section()).toHaveTextContent('Update now instead · stops their replies');
     expect(button('Update now instead').className).toContain('text-foreground-warning');
@@ -261,7 +261,7 @@ describe('waiting and progress', () => {
     const { rerender } = show(updating('restarting'));
     expect(screen.getAllByLabelText('Done')).toHaveLength(1);
     expect(screen.getByLabelText('In progress').closest('li')).toHaveTextContent(
-      'Restarting, about 1 minute'
+      'Restarting, a few minutes'
     );
     rerender(updating('starting'));
     expect(screen.getAllByLabelText('Done')).toHaveLength(2);

@@ -143,7 +143,7 @@ export function CloudUpdateSection({
             : 'Waiting for agents to finish replying'}
         </Step>
         <Step state={step === 'restarting' ? 'active' : step === 'starting' ? 'done' : 'todo'}>
-          Restarting, about 1 minute
+          Restarting, a few minutes
         </Step>
         <Step state={step === 'starting' ? 'active' : 'todo'}>Starting on {target}</Step>
       </ol>
@@ -417,14 +417,14 @@ function ConfirmUpdate({
               <div>
                 <p className="font-medium text-foreground">Update when agents finish</p>
                 <p className="text-foreground-muted">
-                  We wait for their replies to finish, then restart. About 1 minute.
+                  We wait for their replies to finish, then restart. It takes a few minutes.
                 </p>
               </div>
               <div>
                 <p className="font-medium text-foreground-warning">Update now</p>
                 <p className="text-foreground-muted">
-                  Their replies stop and your cloud device restarts, about 1 minute. Stopped replies
-                  are marked as interrupted in chat.
+                  Their replies stop and your cloud device restarts, which takes a few minutes.
+                  Stopped replies are marked as interrupted in chat.
                 </p>
               </div>
               <p className="text-[12px] text-[var(--fg-dim)]">
@@ -433,7 +433,7 @@ function ConfirmUpdate({
             </div>
           ) : (
             <DialogDescription>
-              It restarts on the new version, which takes about 1 minute. Your agents start again by
+              It restarts on the new version, which takes a few minutes. Your agents start again by
               themselves, and messages sent meanwhile are answered once it's back.
             </DialogDescription>
           )}

@@ -433,7 +433,7 @@ it.each([
     "An agent started replying, so it will update when it's done.",
   ],
   ['still-busy', updating('still_busy', {}, { busy_agents: 1 }), false, 'Agents are still busy'],
-  ['restarting', updating('restarting'), false, 'Restarting, about 1 minute'],
+  ['restarting', updating('restarting'), false, 'Restarting, a few minutes'],
   ['starting', updating('starting'), false, 'Starting on 0.4.0'],
   ['done', updating('done', {}, upToDate), false, 'Version 0.4.0 · Up to date'],
   [
@@ -520,7 +520,7 @@ it('with agents busy, offers to wait for them or stop them', async () => {
   const dialog = document.querySelector<HTMLElement>('[data-slot="dialog-content"]')!;
   expect(dialog.textContent).toContain('2 agents are replying right now.');
   expect(dialog.textContent).toContain(
-    'Their replies stop and your cloud device restarts, about 1 minute. Stopped replies are marked as interrupted in chat.'
+    'Their replies stop and your cloud device restarts, which takes a few minutes. Stopped replies are marked as interrupted in chat.'
   );
   // The safe choice has the focus.
   await expect.poll(() => document.activeElement?.textContent).toBe('Update when agents finish');

@@ -291,7 +291,7 @@ describe("DevicePage: updating a cloud device", () => {
         target: "0.4.0",
       }),
     );
-    expect(await screen.findByText("Restarting, about 1 minute")).toBeTruthy();
+    expect(await screen.findByText("Restarting, a few minutes")).toBeTruthy();
   });
 
   it("with agents busy, waits for them when asked to", async () => {
