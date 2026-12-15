@@ -710,8 +710,25 @@ refuses to render if both `credentialsSecret` and
 
 Keep `postgresql.idleInTransactionSessionTimeout`
 (`DB_IDLE_IN_TRANSACTION_SESSION_TIMEOUT`) **above 10 s** (the per-transaction
-S3 deadline); a shorter idle-in-transaction timeout can abort skill saves while
-an S3 write is in flight.
+S3 deadline) so regular skill saves are not aborted while an S3 write is in
+flight. (`switch-skill-storage verify` closes its DB session before calling S3,
+and `migrate` and the background delete worker run
+`SET LOCAL idle_in_transaction_session_timeout = 0` inside their own
+transactions so an operator timeout cannot kill a delete or migration mid-flight.)
+
+**Restricted DB role required:** `switch-skill-storage` requires the restricted
+database role (`postgresql.requireRestrictedRole: true` /
+`DB_REQUIRE_RESTRICTED_ROLE=true`). With `requireRestrictedRole: false`, the
+command cannot run, and `switch-skill-storage check` refuses plainly.
+
+**Availability note:** With S3 unreachable and a cold in-process blob cache,
+the whole assignment request fails (HTTP 503) for any controller that has an
+S3-backed skill attached.
+
+**Standalone Docker Compose:** `standalone-docker-compose.yml` forwards
+`SKILL_STORAGE` and `SKILL_S3_*` but intentionally omits `AWS_*`. When enabling
+S3 with static credentials on standalone Compose, layer the override file:
+`docker compose -f deploy/local/standalone-docker-compose.yml -f deploy/local/standalone-docker-compose.s3.yml up -d`.
 
 ### IAM role policy
 
@@ -745,6 +762,21 @@ scoped to that prefix (needed by organization/workspace purge and
       }
     }
   ]
+}
+```
+
+If `kmsKeyId` (`SKILL_S3_KMS_KEY_ID`) is set for SSE-KMS, also grant the role
+KMS permissions on that key:
+
+```json
+{
+  "Effect": "Allow",
+  "Action": [
+    "kms:GenerateDataKey",
+    "kms:Decrypt",
+    "kms:DescribeKey"
+  ],
+  "Resource": "arn:aws:kms:<aws-region>:<account-id>:key/<kms-key-id>"
 }
 ```
 
@@ -789,6 +821,12 @@ kubectl exec deploy/<release>-switch-core -- switch-skill-storage check
    ```bash
    kubectl exec deploy/<release>-switch-core -- switch-skill-storage migrate --to database --execute
    ```
+   If any object is missing or corrupt in S3, `migrate` skips it, finishes
+   migrating all remaining blobs and workspaces, prints the affected workspace,
+   digest, and skills, and exits non-zero. To clear a row left at `s3`, either
+   restore the object version from bucket versioning and re-run
+   `migrate --to database --execute`, or delete the skills that `migrate` /
+   `verify` named.
 3. Confirm `switch-skill-storage status` reports `0` S3 files across all
    workspaces.
 4. Clean up the leftover S3 objects: either run
@@ -796,6 +834,20 @@ kubectl exec deploy/<release>-switch-core -- switch-skill-storage check
    settings, or remove the bucket settings and empty the bucket/prefix directly
    afterwards.
 5. Remove `s3.bucket` and credentials and roll out.
+
+### Routine cleanup (`switch-skill-storage sweep`)
+
+Run `switch-skill-storage sweep` (dry-run by default; add `--execute` to delete)
+periodically (for example weekly or monthly) and after S3 outages, pod crashes,
+or rollbacks. It removes:
+- orphaned objects left by crashed uploads or failed/dropped single-skill
+  deletes (synchronized against in-flight saves via a rolled-back placeholder
+  row),
+- leftover S3 objects for rows now stored in Postgres (`storage='db'`),
+- objects belonging to deleted workspaces (confirmed via foreign-key check), and
+- stale `.probe/` objects older than 1 hour.
+
+`sweep` refuses an empty `SKILL_S3_PREFIX` unless `--whole-bucket` is passed.
 
 **Schema downgrade rule:** Alembic `downgrade` of revision `a4d8e2f19c3b`
 refuses to run while any `skill_blobs` row has `storage='s3'`. Always complete

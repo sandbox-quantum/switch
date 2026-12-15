@@ -245,6 +245,7 @@ services:
       THIRD_PARTY_AVATARS_ENABLED:
       # Optional S3 object storage for skill files (database by default). Bare
       # keys so unset variables stay out of the container instead of passing "".
+      # To pass static AWS_* credentials, layer standalone-docker-compose.s3.yml.
       SKILL_STORAGE:
       SKILL_S3_BUCKET:
       SKILL_S3_PREFIX:
@@ -254,13 +255,6 @@ services:
       SKILL_S3_ALLOW_INSECURE_ENDPOINT:
       SKILL_S3_KMS_KEY_ID:
       SKILL_S3_CACHE_MAX_BYTES:
-      # Bare AWS_* keys pass the shell's AWS credentials into switch-core, so
-      # set them in your environment or .env only when using S3 skill storage.
-      AWS_ACCESS_KEY_ID:
-      AWS_SECRET_ACCESS_KEY:
-      AWS_SESSION_TOKEN:
-      AWS_DEFAULT_REGION:
-      AWS_REGION:
     depends_on:
       postgres:
         condition: service_healthy
