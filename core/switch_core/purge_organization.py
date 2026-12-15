@@ -17,9 +17,12 @@ holds for it, when its owner asks (`accounts/organization_purge.py`).
   alone.
 
 `ORGANIZATION` is its id, slug or WorkOS organization id. Before it
-deletes anything it has Switch Trust delete what it holds, and once
-Switch's side is done it takes the organization out of WorkOS
-(`accounts/purge_elsewhere.py`).
+deletes anything it has Switch Trust delete what it holds. By default it
+leaves WorkOS untouched — another product sharing the WorkOS environment
+(such as Switch Trust) may still depend on the organization — and lists what
+remains there, exiting 4. Pass `--delete-workos` to take the organization
+out of WorkOS too (`accounts/purge_elsewhere.py`), once you have confirmed
+no Switch Trust tenant depends on it.
 
 Exit codes:
 
@@ -100,6 +103,7 @@ from switch_core.config import SwitchConfig
 from switch_core.connections.organization_apps import OrganizationApps
 from switch_core.connections.registry import ClientRegistration
 from switch_core.db.engine import (
+    connection_name,
     create_engine_from_config,
     create_session_factory,
     create_unpooled_engine,
@@ -317,6 +321,28 @@ def _print_outcome(
         assert leftover is not None
         if leftover.empty:
             print("  WorkOS: nothing there for this organization.")
+        elif elsewhere.workos_skipped_by_operator:
+            print(
+                "  WorkOS: NOT CLEANED. --delete-workos was not passed. Before "
+                "deleting the organization or any listed user at WorkOS, confirm "
+                "no Switch Trust tenant or other product still depends on them:"
+            )
+            if leftover.organization:
+                print(
+                    f"    - the organization {leftover.organization} "
+                    "(confirm no Switch Trust tenant or other product uses it)"
+                )
+            for user_id in leftover.users:
+                print(
+                    f"    - user {user_id}{_account_of(plan, user_id)} "
+                    "(confirm no Switch Trust tenant or other product still signs them in)"
+                )
+            for user_id in leftover.memberships_only:
+                print(
+                    f"    - only the membership of user {user_id}"
+                    f"{_account_of(plan, user_id)} in the organization: Switch "
+                    "still uses the user"
+                )
         else:
             print(
                 "  WorkOS: NOT CLEANED. This server has no WORKOS_API_KEY. Remove "
@@ -395,8 +421,14 @@ async def _print_dry_run_elsewhere(
     elif plan.workos_organization_id is None and not plan.workos_users:
         print("\nWorkOS: nothing there for this organization.")
     else:
+        reason = (
+            "--delete-workos was not passed (pass it only after confirming no "
+            "Switch Trust tenant depends on this WorkOS organization)"
+            if elsewhere.workos_skipped_by_operator
+            else "this server has no WORKOS_API_KEY"
+        )
         print(
-            "\nWorkOS: this server has no WORKOS_API_KEY, so nothing there will "
+            f"\nWorkOS: {reason}, so nothing there will "
             "change; the purge will list these to remove by hand and exit 4:"
         )
         if plan.workos_organization_id:
@@ -503,7 +535,14 @@ async def _run(config: SwitchConfig, arguments: argparse.Namespace) -> int:
     if arguments.include_default_workspace and not arguments.export:
         print("--include-default-workspace goes with --export only", file=sys.stderr)
         return 2
-    engine = create_engine_from_config(config)
+    if arguments.delete_workos and arguments.export:
+        print("--delete-workos does not go with --export", file=sys.stderr)
+        return 2
+    if arguments.delete_workos and not config.workos_api_key:
+        print("--delete-workos needs WORKOS_API_KEY", file=sys.stderr)
+        return 2
+    process_id = f"organization-purge-{uuid.uuid4().hex[:8]}"
+    engine = create_engine_from_config(config, connection_name(process_id, "pool"))
     try:
         # The service broker finds a workspace's sign-ins through the
         # tenant-isolation policies alone, so on a connection they don't
@@ -523,8 +562,8 @@ async def _run(config: SwitchConfig, arguments: argparse.Namespace) -> int:
     announcer = Announcer(session_factory)
     signals = SignalBus(
         session_factory,
-        lambda: create_unpooled_engine(config),
-        process_id=f"organization-purge-{uuid.uuid4().hex[:8]}",
+        lambda: create_unpooled_engine(config, connection_name(process_id, "signals")),
+        process_id=process_id,
         announcer=announcer,
     )
     await announcer.start()
@@ -574,10 +613,13 @@ async def _run(config: SwitchConfig, arguments: argparse.Namespace) -> int:
                     workos=WorkOSOffboarding(
                         http, config.workos_api_key, config.workos_api_url
                     )
-                    if config.workos_api_key
+                    if config.workos_api_key and arguments.delete_workos
                     else None,
                     trust=await trust_client.session_eraser(plan.organization_id),
                     sign_in_issuer=config.identity_issuer,
+                    workos_skipped_by_operator=bool(
+                        config.workos_api_key and not arguments.delete_workos
+                    ),
                 )
                 if not arguments.execute:
                     await _print_dry_run_elsewhere(
@@ -630,6 +672,13 @@ def main() -> None:
         "--request",
         help="Which request this answers (a ticket or similar reference), "
         "kept in the server's audit log.",
+    )
+    parser.add_argument(
+        "--delete-workos",
+        action="store_true",
+        help="Also remove the organization, its memberships and unused users "
+        "from WorkOS. Off by default: pass only after confirming no Switch "
+        "Trust tenant depends on this WorkOS organization.",
     )
     parser.add_argument(
         "--include-default-workspace",

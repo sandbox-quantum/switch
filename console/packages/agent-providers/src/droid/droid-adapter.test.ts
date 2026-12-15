@@ -443,7 +443,7 @@ describe('a Factory API key, which doctor tries only with its connectivity check
     expect(result).toEqual(
       readiness(
         'unauthenticated',
-        "Factory Droid's sign-in does not work (FACTORY_API_KEY is set but the Factory API rejected it). Give it a new FACTORY_API_KEY, or run droid on this device to sign in."
+        "Factory didn't accept the API key it was given. Give it a valid Factory API key."
       )
     );
   });

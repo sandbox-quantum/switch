@@ -33,6 +33,24 @@ export const CONTROLLER_FEATURES = ['provider.login.browser', 'skills.isolated']
  * own OS user, where the secrets it opens reach them.
  */
 export const AGENT_SECRETS_FEATURE = 'agent.secrets';
+/**
+ * What a Switch Cloud box's controller can do besides (`controller.features`).
+ * `provider.model_logins`: it takes box model logins (`model:<model
+ * provider>`), and signs a provider with no login of its own in with one.
+ */
+export const BOX_CONTROLLER_FEATURES = ['provider.model_logins'] as const;
+/**
+ * Listed too by a supervised controller (run by Switch Console or as a
+ * service): it runs a `controller.restart`, since something starts it again
+ * once it ends.
+ */
+export const RESTART_FEATURE = 'controller.restart';
+/**
+ * Listed instead by a controller run by hand: it refuses a `controller.restart`
+ * (`not_supervised`). Releases older than both list neither, so Switch can't
+ * tell which they are.
+ */
+export const UNSUPERVISED_FEATURE = 'controller.unsupervised';
 /** How Switch bounds the list: at most 32 names, each of this form. */
 export const MAX_CONTROLLER_FEATURES = 32;
 export const CONTROLLER_FEATURE_PATTERN = /^[a-z0-9][a-z0-9._-]{0,63}$/;
@@ -140,12 +158,22 @@ export const enrollResponseSchema = z.object({
   credential: id,
   /** Switch took over the device this install already was, with its agents. */
   adopted: z.boolean().optional(),
+  /**
+   * The workspace the enrollment code belonged to. A server from before it
+   * leaves it out.
+   */
+  workspace: z.object({ id, name: z.string() }).optional(),
 });
 export type EnrollResponse = z.infer<typeof enrollResponseSchema>;
 
 export const tokenRequestSchema = z.object({ credential: id });
 
-export const tokenResponseSchema = z.object({ access_token: id, expires_at: time });
+export const tokenResponseSchema = z.object({
+  access_token: id,
+  expires_at: time,
+  /** The controller's workspace. A server from before it leaves it out. */
+  workspace: z.object({ id, name: z.string() }).optional(),
+});
 export type TokenResponse = z.infer<typeof tokenResponseSchema>;
 
 export const credentialRotateResponseSchema = z.object({ credential: id });
@@ -290,6 +318,13 @@ export const providerStatusSchema = z.object({
   auth_problem: z.string().max(300).optional(),
   /** False when signing in with the provider's login command would not fix what `auth_problem` says. */
   login_helps: z.boolean().optional(),
+  /**
+   * Set where the login given to the machine (`auth_source` of `sealed`) is
+   * the box's model login rather than the provider's own: the model
+   * provider's id (`anthropic`, `amazon-bedrock`…), for "Uses the box's
+   * Anthropic login". Absent otherwise, and from older controllers.
+   */
+  box_model_login: z.string().max(64).optional(),
 });
 export type ProviderStatus = z.infer<typeof providerStatusSchema>;
 

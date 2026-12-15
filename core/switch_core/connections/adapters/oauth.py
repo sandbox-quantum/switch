@@ -37,6 +37,7 @@ import hashlib
 import json
 import logging
 import re
+import secrets
 import time
 from collections.abc import AsyncIterator, Iterator, Mapping
 from dataclasses import dataclass, field
@@ -70,6 +71,7 @@ from switch_core.connections.adapters import (
     ReauthorizationRequiredError,
     ServiceAdapterError,
     ServiceUnavailableError,
+    ToolAnnotation,
 )
 from switch_core.connections.adapters.api_key import (
     checked_fields,
@@ -184,6 +186,9 @@ class AuthorizationEndpoints:
     # says to omit it.
     resource: str | None
     client_authentication: ClientAuthentication
+    # Whether the authorization server advertises Client ID Metadata Document
+    # support (`client_id_metadata_document_supported: true`).
+    cimd_supported: bool = False
 
 
 def client_fields(
@@ -495,6 +500,111 @@ def _path_value(document: Any, path: str) -> Any:
     return value
 
 
+async def _all_tools(client: Client, name: str) -> list[Tool]:
+    """Every tool the server lists. Paged here, not by the SDK, which
+    stops quietly on a repeated cursor and reads any number of pages."""
+    tools: list[Tool] = []
+    cursor: str | None = None
+    seen: set[str] = set()
+    for _ in range(MCP_TOOL_PAGES):
+        page = await client.list_tools_mcp(cursor=cursor)
+        tools.extend(page.tools)
+        cursor = page.nextCursor
+        if not cursor:
+            return tools
+        if cursor in seen:
+            raise McpIdentityError(name, "bad_result")
+        seen.add(cursor)
+    raise McpIdentityError(name, "bad_result")
+
+
+def read_only(tool: Tool) -> bool:
+    """Whether the server annotates `tool` read-only (`readOnlyHint: true`)."""
+    return tool.annotations is not None and tool.annotations.readOnlyHint is True
+
+
+async def list_mcp_tools(
+    http: httpx.AsyncClient, name: str, mcp_url: str, headers: dict[str, str]
+) -> list[Tool]:
+    """Every tool the MCP server at `mcp_url` lists, asked with `headers`,
+    under the identity call's limits and `http`'s outbound policy. Nothing is
+    called. A failure is raised with fixed text, as a refusal of the
+    credentials (`ReauthorizationRequiredError`), an unreachable server
+    (`ServiceUnavailableError`) or anything else: the SDK's exceptions hold
+    the server's text and the request's headers, so only the error's type
+    is logged."""
+    if not isinstance(http, GuardedAsyncClient):
+        raise ServiceAdapterError(
+            f"Switch did not read {name}'s tools: Core's HTTP client is not "
+            "held to its outbound policy."
+        )
+    deadline = asyncio.timeout(MCP_IDENTITY_SECONDS)
+    budget = _McpBudget(MCP_RESPONSE_BYTES, MCP_IDENTITY_BYTES, deadline)
+    tools: list[Tool] | None = None
+    failure: BaseException | None = None
+    try:
+        async with deadline:
+            transport = StreamableHttpTransport(
+                mcp_url,
+                headers=headers,
+                httpx_client_factory=functools.partial(
+                    _mcp_http_client,
+                    budget=budget,
+                    policy=http.policy,
+                    verify=http.verify,
+                ),
+            )
+            async with Client(
+                transport,
+                timeout=MCP_IDENTITY_SECONDS,
+                init_timeout=MCP_IDENTITY_SECONDS,
+                log_handler=_drop_vendor_log,
+            ) as client:
+                tools = await _all_tools(client, name)
+    except Exception as error:
+        failure = error
+    except BaseExceptionGroup as group:
+        if not (budget.tripped or deadline.expired()):
+            raise
+        failure = group
+    if tools is not None:
+        return tools
+    logging.getLogger(__name__).warning(
+        "Reading %s's MCP tools failed: %s", name, type(failure).__name__
+    )
+    raise _tools_failure(name, failure, budget)
+
+
+def _tools_failure(
+    name: str, failure: BaseException | None, budget: _McpBudget
+) -> ServiceAdapterError:
+    """A new error, of fixed text, for what failed in listing tools."""
+    leaves = [] if failure is None else list(_leaves(failure))
+    for leaf in leaves:
+        if isinstance(leaf, httpx.HTTPStatusError) and leaf.response.status_code in (
+            401,
+            403,
+        ):
+            return ReauthorizationRequiredError(
+                f"{name} refused the request (HTTP {leaf.response.status_code})."
+            )
+    for leaf in leaves:
+        if isinstance(leaf, OutboundURLRefused) and not isinstance(
+            leaf, OutboundHostUnresolved
+        ):
+            return ServiceAdapterError(
+                f"{name}'s address is not allowed by this server's outbound policy."
+            )
+    if budget.deadline.expired() or any(
+        isinstance(leaf, (TimeoutError, httpx.TransportError, OutboundHostUnresolved))
+        for leaf in leaves
+    ):
+        return ServiceUnavailableError(
+            f"{name} could not be reached. Please try again."
+        )
+    return ServiceAdapterError(f"Switch could not read {name}'s tools.")
+
+
 class OAuthAdapter:
     can_issue = True
     read_only = False
@@ -732,6 +842,8 @@ class OAuthAdapter:
             client_authentication=(
                 "client_secret_basic" if basic_only else "client_secret_post"
             ),
+            cimd_supported=metadata.get("client_id_metadata_document_supported")
+            is True,
         )
 
     def _initialize(self, mcp_url: str, headers: Mapping[str, str]) -> httpx.Request:
@@ -983,17 +1095,29 @@ class OAuthAdapter:
         self, signed_in: SignIn, choices: Mapping[str, str]
     ) -> Identity:
         """The account a sign-in just made acts as: named in its token
-        response, for an entry that reads it there, or asked of the vendor."""
+        response, for an entry that reads it there, verified via MCP for an
+        opaque-identity server, or asked of the vendor."""
+        checked = self._checked(choices)
+        if self._identity.opaque:
+            assert self._mcp_url is not None
+            await self._verify_mcp_token(
+                signed_in.secret.access_token or "", render(self._mcp_url, checked)
+            )
+            return self._in_tenant(
+                Identity(
+                    f"{self._definition.slug}:{secrets.token_urlsafe(16)}",
+                    self._identity.label,
+                ),
+                checked,
+            )
         if not self._identity.token_response:
             return await self.identify(signed_in.secret.access_token or "", choices)
-        return self._in_tenant(
-            self._identity_of(signed_in.answer), self._checked(choices)
-        )
+        return self._in_tenant(self._identity_of(signed_in.answer), checked)
 
     async def identify(self, access_token: str, choices: Mapping[str, str]) -> Identity:
         """The account the token acts as, as the catalog says to read it."""
         checked = self._checked(choices)
-        if self._identity.token_response:
+        if self._identity.token_response or self._identity.opaque:
             raise ServiceAdapterError(
                 f"{self._name} names its user only when a sign-in is made, so "
                 "Switch cannot ask whose this token is."
@@ -1058,6 +1182,10 @@ class OAuthAdapter:
     def _identity_of(self, body: dict[str, Any] | list[Any]) -> Identity:
         """The account an identity answer's body names."""
         paths = self._identity.account_id
+        if paths is None:
+            raise ServiceAdapterError(
+                f"{self._name} has no account_id path for its identity."
+            )
         try:
             parts = (
                 [_path_value(body, path) for path in paths]
@@ -1122,6 +1250,49 @@ class OAuthAdapter:
             f"{self._name}'s authorization server offers no token "
             "introspection, so Switch cannot tell whose sign-in this is."
         )
+
+    async def _verify_mcp_token(self, access_token: str, mcp_url: str) -> None:
+        """Confirm a freshly issued token completes an MCP initialize handshake
+        for a vendor that offers no caller-identity endpoint."""
+        http = self._http
+        if not isinstance(http, GuardedAsyncClient):
+            raise ServiceAdapterError(
+                f"{self._name} was not checked: Core's HTTP client is not held "
+                "to its outbound policy."
+            )
+        deadline = asyncio.timeout(MCP_IDENTITY_SECONDS)
+        budget = _McpBudget(MCP_RESPONSE_BYTES, MCP_IDENTITY_BYTES, deadline)
+        failure: ServiceAdapterError | None = None
+        diagnostics = MCP_IDENTITY_DIAGNOSTICS.set(True)
+        try:
+            async with deadline:
+                transport = StreamableHttpTransport(
+                    mcp_url,
+                    headers={"Authorization": f"Bearer {access_token}"},
+                    httpx_client_factory=functools.partial(
+                        _mcp_http_client,
+                        budget=budget,
+                        policy=http.policy,
+                        verify=http.verify,
+                    ),
+                )
+                async with Client(
+                    transport,
+                    timeout=MCP_IDENTITY_SECONDS,
+                    init_timeout=MCP_IDENTITY_SECONDS,
+                    log_handler=_drop_vendor_log,
+                ):
+                    pass
+        except Exception as error:
+            failure = self._mcp_failure(error, budget)
+        except BaseExceptionGroup as group:
+            if not (budget.tripped or deadline.expired()):
+                raise
+            failure = self._mcp_failure(group, budget)
+        finally:
+            MCP_IDENTITY_DIAGNOSTICS.reset(diagnostics)
+        if failure is not None:
+            raise failure
 
     async def _mcp_identity(self, access_token: str, mcp_url: str) -> dict[str, Any]:
         if self._identity.mcp_tool is None:
@@ -1222,74 +1393,50 @@ class OAuthAdapter:
             return result
 
     async def _all_tools(self, client: Client) -> list[Tool]:
-        """Every tool the server lists. Paged here, not by the SDK, which
-        stops quietly on a repeated cursor and reads any number of pages."""
-        tools: list[Tool] = []
-        cursor: str | None = None
-        seen: set[str] = set()
-        for _ in range(MCP_TOOL_PAGES):
-            page = await client.list_tools_mcp(cursor=cursor)
-            tools.extend(page.tools)
-            cursor = page.nextCursor
-            if not cursor:
-                return tools
-            if cursor in seen:
-                raise McpIdentityError(self._name, "bad_result")
-            seen.add(cursor)
-        raise McpIdentityError(self._name, "bad_result")
+        return await _all_tools(client, self._name)
+
+    async def tool_annotations(
+        self, access_token: str, mcp_url: str
+    ) -> dict[str, ToolAnnotation]:
+        """Each tool the vendor's MCP server at `mcp_url` lists, with its
+        read-only (`readOnlyHint`) and destructive (`destructiveHint`) hints,
+        read with the owner's own token. Under the identity call's limits."""
+        try:
+            tools = await list_mcp_tools(
+                self._http,
+                self._name,
+                mcp_url,
+                {"Authorization": f"Bearer {access_token}"},
+            )
+        except ReauthorizationRequiredError:
+            reauth = True
+            failed = False
+        except ServiceAdapterError:
+            reauth = False
+            failed = True
+        else:
+            reauth = False
+            failed = False
+        if reauth:
+            raise ReauthorizationRequiredError(f"{self._name} rejected your sign-in.")
+        if failed:
+            raise ServiceAdapterError(f"Switch could not read {self._name}'s tools.")
+        return {
+            tool.name: ToolAnnotation(
+                read_only=read_only(tool),
+                destructive=tool.annotations is not None
+                and tool.annotations.destructiveHint is True,
+            )
+            for tool in tools
+        }
 
     async def tool_labels(self, access_token: str, mcp_url: str) -> dict[str, bool]:
         """Each tool the vendor's MCP server at `mcp_url` lists, and whether
         the vendor annotates it read-only (`readOnlyHint: true`), read with
         the owner's own token. For showing what each level offers; nothing
         is called. Under the identity call's limits."""
-        http = self._http
-        if not isinstance(http, GuardedAsyncClient):
-            raise ServiceAdapterError(
-                f"Switch did not read {self._name}'s tools: Core's HTTP client "
-                "is not held to its outbound policy."
-            )
-        deadline = asyncio.timeout(MCP_IDENTITY_SECONDS)
-        budget = _McpBudget(MCP_RESPONSE_BYTES, MCP_IDENTITY_BYTES, deadline)
-        labels: dict[str, bool] | None = None
-        failed: str | None = None
-        try:
-            async with deadline:
-                transport = StreamableHttpTransport(
-                    mcp_url,
-                    headers={"Authorization": f"Bearer {access_token}"},
-                    httpx_client_factory=functools.partial(
-                        _mcp_http_client,
-                        budget=budget,
-                        policy=http.policy,
-                        verify=http.verify,
-                    ),
-                )
-                async with Client(
-                    transport,
-                    timeout=MCP_IDENTITY_SECONDS,
-                    init_timeout=MCP_IDENTITY_SECONDS,
-                    log_handler=_drop_vendor_log,
-                ) as client:
-                    labels = {
-                        tool.name: tool.annotations is not None
-                        and tool.annotations.readOnlyHint is True
-                        for tool in await self._all_tools(client)
-                    }
-        except Exception as error:
-            failed = type(error).__name__
-        except BaseExceptionGroup as group:
-            if not (budget.tripped or deadline.expired()):
-                raise
-            failed = type(group).__name__
-        # Raised here with fixed text: the SDK's exceptions hold vendor text
-        # and the request's bearer token, so only the error's type is logged.
-        if failed is not None or labels is None:
-            logging.getLogger(__name__).warning(
-                "Reading %s's MCP tools failed: %s", self._name, failed
-            )
-            raise ServiceAdapterError(f"Switch could not read {self._name}'s tools.")
-        return labels
+        annotations = await self.tool_annotations(access_token, mcp_url)
+        return {name: hint.read_only for name, hint in annotations.items()}
 
     def _mcp_failure(
         self, error: BaseException, budget: _McpBudget

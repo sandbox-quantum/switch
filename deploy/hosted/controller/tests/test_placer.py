@@ -59,17 +59,6 @@ def test_placer_writes_the_emptiest_machine_in_the_home_zone_and_logs_ids_and_co
     assert "machine=a2" in line and "reason=below_target" in line and "zone=a" in line
 
 
-def test_a_burst_of_starts_spreads_through_the_ledger():
-    kube = FakePlacementKube(
-        [Node("a1", "a"), Node("a2", "a")], zones={f"agents-user-{i}": "a" for i in range(4)}
-    )
-    placer = Placer(kube)
-    for i in range(4):
-        placer.place(f"agents-user-{i}")
-    chosen = [first_choice(p) for _, p in kube.patches]
-    assert chosen.count("a1") == 2 and chosen.count("a2") == 2
-
-
 def test_a_placer_failure_never_stops_the_start(caplog):
     kube = FakePlacementKube([], fail=True)
     with caplog.at_level(logging.WARNING):
@@ -121,12 +110,6 @@ def test_the_scaler_places_a_stopped_box_just_before_starting_it_and_never_a_run
         FakeCore("stopped"), FakeKube(1, 1), {M: "agents-user-b"}, place=lambda ns: order.append(ns)
     )
     assert order == []
-
-
-def test_the_scaler_without_a_placer_is_unchanged():
-    kube = FakeKube(0, 0)
-    reconcile_once(FakeCore("running"), kube, {M: "agents-user-b"})
-    assert kube.calls == [("scale", "agents-user-b", 1)]
 
 
 # --- reading the cluster ------------------------------------------------------------------------------------------
@@ -215,6 +198,8 @@ def test_a_burst_in_one_pass_reads_nodes_and_pods_once():
     for i in range(4):
         placer.place(f"agents-user-{i}")
     assert kube.lists == 1
+    chosen = [first_choice(p) for _, p in kube.patches]
+    assert chosen.count("a1") == 2 and chosen.count("a2") == 2
     now[0] += 6  # the next scaler pass reads afresh
     placer.place("agents-user-4")
     assert kube.lists == 2

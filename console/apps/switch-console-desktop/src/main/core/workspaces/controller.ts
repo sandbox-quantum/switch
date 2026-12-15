@@ -1,3 +1,8 @@
+import type {
+  CustomConnectorAuth,
+  CustomConnectorEdit,
+  NewCustomConnector,
+} from '@switch-console/chat-ui/model/custom-connectors';
 import { managedAgentLocator } from '@main/core/agent-migration/managed-agent-location';
 import { appService } from '@main/core/app/service';
 import { backfillAgentIcons } from '@main/core/switch-servers/backfill-agent-icons';
@@ -82,6 +87,14 @@ import {
   getGitHubConnection,
   connectServiceWithKey,
   connectServiceWithPaste,
+  connectCustomConnector,
+  createCustomConnector,
+  fetchCustomConnectorIcon,
+  fetchCustomConnectorTools,
+  inspectCustomConnector,
+  removeCustomConnector,
+  testCustomConnector,
+  updateCustomConnector,
   disconnectGitHub,
   disconnectService,
   setRoomRouting,
@@ -145,13 +158,20 @@ import {
   startServiceBrowserFlow,
 } from '@main/core/switch-servers/service-browser-flow';
 import {
+  recordPickedSkillFolderPath,
+  recordPickedSkillZipPath,
+} from '@main/core/switch-servers/skill-fs-picker';
+import {
   attachSkillToAgent,
   createSkill,
   deleteSkill,
   detachSkillFromAgent,
   fetchAgentSkills,
   fetchSkill,
+  fetchSkillLimits,
   fetchSkills,
+  importSkill,
+  reimportSkill,
   updateSkill,
 } from '@main/core/switch-servers/skills-client';
 import { saveTeamsPackage } from '@main/core/switch-servers/teams-package';
@@ -206,6 +226,10 @@ import type {
   LibrarySkillDetail,
   LibrarySkillInput,
   LibrarySkillSummary,
+  SkillImportOutcome,
+  SkillImportSource,
+  SkillLimits,
+  SkillReimportOutcome,
 } from '@shared/core/switch-servers/skills';
 import type {
   BridgeInstallState,
@@ -1382,6 +1406,60 @@ export const workspacesController = createRPCController({
       deleteSkill(server, params.skillId)
     ),
 
+  getSkillLimits: (params: { workspaceId: string }): Promise<SkillLimits> =>
+    withWorkspaceSession(params.workspaceId, (server) => fetchSkillLimits(server)),
+
+  importSkill: (params: {
+    workspaceId: string;
+    source: SkillImportSource;
+    preview?: boolean;
+    confirm?: boolean;
+    confirmSkipped?: boolean;
+    previewSha256?: string;
+  }): Promise<SkillImportOutcome> =>
+    withReachableWorkspaceSession(params.workspaceId, (server) =>
+      importSkill(server, {
+        source: params.source,
+        preview: params.preview,
+        confirm: params.confirm,
+        confirmSkipped: params.confirmSkipped,
+        previewSha256: params.previewSha256,
+      })
+    ),
+
+  reimportSkill: (params: {
+    workspaceId: string;
+    skillId: string;
+    source: SkillImportSource;
+    confirm?: boolean;
+    previewSha256?: string;
+  }): Promise<SkillReimportOutcome> =>
+    withReachableWorkspaceSession(params.workspaceId, (server) =>
+      reimportSkill(server, params.skillId, {
+        source: params.source,
+        confirm: params.confirm,
+        previewSha256: params.previewSha256,
+      })
+    ),
+
+  pickSkillFolder: async (): Promise<string | undefined> => {
+    const picked = await appService.openSelectDirectoryDialog({
+      title: 'Choose a skill folder',
+      message: 'Select a folder containing SKILL.md',
+    });
+    if (picked) recordPickedSkillFolderPath(picked);
+    return picked;
+  },
+
+  pickSkillZip: async (): Promise<string | undefined> => {
+    const picked = await appService.openSelectZipFileDialog({
+      title: 'Choose a skill .zip archive',
+      message: 'Select a .zip archive containing SKILL.md',
+    });
+    if (picked) recordPickedSkillZipPath(picked);
+    return picked;
+  },
+
   listAgentSkills: (params: {
     workspaceId: string;
     agentId: string;
@@ -1972,6 +2050,56 @@ export const workspacesController = createRPCController({
       })
     ),
 
+  /** Connect a custom connector that takes no credentials in this workspace. */
+  connectCustomConnector: (params: { workspaceId: string; service: string }) =>
+    withWorkspaceSession(params.workspaceId, (server) =>
+      connectCustomConnector(server, params.service)
+    ),
+
+  /** What a custom connector's address answers, before anything is saved, in this workspace. */
+  inspectCustomConnector: (params: { workspaceId: string; url: string }) =>
+    withWorkspaceSession(params.workspaceId, (server) =>
+      inspectCustomConnector(server, params.url)
+    ),
+
+  /** Try a custom connector's server before adding it; the key is used once and never kept. */
+  testCustomConnector: (params: { workspaceId: string; auth: CustomConnectorAuth }) =>
+    withWorkspaceSession(params.workspaceId, (server) => testCustomConnector(server, params.auth)),
+
+  /** A server's own icon, fetched by Switch, as a `data:` URL; null for none. */
+  fetchCustomConnectorIcon: (params: { workspaceId: string; url: string }) =>
+    withWorkspaceSession(params.workspaceId, (server) =>
+      fetchCustomConnectorIcon(server, params.url)
+    ),
+
+  /** Add a custom connector in this workspace; the new entry, as the catalog lists it. */
+  createCustomConnector: (params: { workspaceId: string; connector: NewCustomConnector }) =>
+    withWorkspaceSession(params.workspaceId, (server) =>
+      createCustomConnector(server, params.connector)
+    ),
+
+  /** Edit a custom connector; its adder or a workspace admin only. */
+  updateCustomConnector: (params: {
+    workspaceId: string;
+    service: string;
+    edit: CustomConnectorEdit;
+  }) =>
+    withWorkspaceSession(params.workspaceId, (server) =>
+      updateCustomConnector(server, params.service, params.edit)
+    ),
+
+  /** Remove a custom connector for everyone; what Switch could not revoke at the server. */
+  removeCustomConnector: (params: { workspaceId: string; service: string }) =>
+    withWorkspaceSession(params.workspaceId, (server) =>
+      removeCustomConnector(server, params.service)
+    ),
+
+  /** A custom connector's tools, listed with the signed-in person's own connection. */
+  getCustomConnectorTools: (params: { workspaceId: string; service: string }) =>
+    withWorkspaceSession(params.workspaceId, (server) =>
+      fetchCustomConnectorTools(server, params.service)
+    ),
+
   /** Disconnect `service` in this workspace: its grants go with it. */
   disconnectService: (params: { workspaceId: string; service: string }) =>
     withWorkspaceSession(params.workspaceId, (server) => disconnectService(server, params.service)),
@@ -2009,11 +2137,15 @@ export const workspacesController = createRPCController({
     service: string;
     access: 'read' | 'write' | null;
     resources: Record<string, unknown>;
+    destructive_mode?: 'off' | 'allow';
+    allowed_destructive_tools?: string[];
   }): Promise<string | null> =>
     withWorkspaceSession(params.workspaceId, (server) =>
       setServiceGrant(server, params.agentId, params.service, {
         access: params.access,
         resources: params.resources,
+        destructive_mode: params.destructive_mode,
+        allowed_destructive_tools: params.allowed_destructive_tools,
       })
     ),
 

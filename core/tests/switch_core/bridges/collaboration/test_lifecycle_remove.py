@@ -185,47 +185,6 @@ async def test_remove_detaches_dependent_rooms(
 
 
 @pytest.mark.asyncio
-async def test_remove_without_dependent_rooms_still_deletes(
-    session_factory: async_sessionmaker[AsyncSession],
-) -> None:
-    service = _service(session_factory, _ClientLifecycle())
-    async with session_factory() as session:
-        bridge_id, _ = await _make_bridge(session)
-        await session.commit()
-
-    await service.remove(bridge_id)
-
-    async with session_factory() as session:
-        assert await CollaborationBridgeStore().get(session, bridge_id) is None
-
-
-@pytest.mark.asyncio
-async def test_disconnecting_takes_every_identity_switch_made_for_it(
-    session_factory: async_sessionmaker[AsyncSession],
-) -> None:
-    """The bridge's own Matrix client and the human actor behind each person it saw.
-
-    These were left behind, and the bridge one is not merely untidy: its Matrix
-    name is derived from the app's type and display name, so disconnecting an
-    app and reconnecting one named the same hit the leftover row —
-    `duplicate key value violates unique constraint "clients_matrix_user_id_key"`.
-    """
-    service = _service(session_factory, _ClientLifecycle())
-    async with session_factory() as session:
-        bridge_id, workspace_consumer_id = await _make_bridge(session)
-        _external_user_id, human_actor_client_id = await _make_external_user(
-            session, bridge_id=bridge_id
-        )
-        await session.commit()
-
-    await service.remove(bridge_id)
-
-    async with session_factory() as session:
-        assert await ClientStore().get(session, workspace_consumer_id) is None
-        assert await ClientStore().get(session, human_actor_client_id) is None
-
-
-@pytest.mark.asyncio
 async def test_identities_that_were_in_rooms_go_too(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
@@ -305,7 +264,7 @@ async def test_a_failed_client_delete_leaves_the_bridge_intact(
 async def test_an_app_with_nobody_on_it_still_loses_its_own_client(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
-    # Louis's case exactly: a Telegram connection nobody had messaged yet.
+    # A Telegram connection nobody had messaged yet.
     service = _service(session_factory, _ClientLifecycle())
     async with session_factory() as session:
         bridge_id, workspace_consumer_id = await _make_bridge(session)
@@ -315,6 +274,7 @@ async def test_an_app_with_nobody_on_it_still_loses_its_own_client(
 
     async with session_factory() as session:
         assert await ClientStore().get(session, workspace_consumer_id) is None
+        assert await CollaborationBridgeStore().get(session, bridge_id) is None
 
 
 class TestTheWorkspaceConsumerName:

@@ -1,5 +1,5 @@
 {
-  "revision": 16,
+  "revision": 19,
   "bodies": {
     "switch_core.agent_secrets.schemas.CreateSecretRequest": [
       "expires_at",
@@ -106,6 +106,42 @@
       "organization",
       "redirect_url"
     ],
+    "switch_core.gateway.custom_connectors.AddressBody": [
+      "url"
+    ],
+    "switch_core.gateway.custom_connectors.CreateBody": [
+      "api_key",
+      "audience",
+      "auth_type",
+      "category",
+      "description",
+      "header_name",
+      "header_prefix",
+      "icon_data_url",
+      "links",
+      "name",
+      "url"
+    ],
+    "switch_core.gateway.custom_connectors.Links": [
+      "documentation",
+      "privacy",
+      "support"
+    ],
+    "switch_core.gateway.custom_connectors.PatchBody": [
+      "audience",
+      "category",
+      "description",
+      "icon_data_url",
+      "links",
+      "name"
+    ],
+    "switch_core.gateway.custom_connectors.TestBody": [
+      "api_key",
+      "auth_type",
+      "header_name",
+      "header_prefix",
+      "url"
+    ],
     "switch_core.gateway.github_connections.CompleteFlow": [
       "code",
       "completion_secret"
@@ -206,6 +242,8 @@
     ],
     "switch_core.gateway.service_connections.GrantBody": [
       "access",
+      "allowed_destructive_tools",
+      "destructive_mode",
       "resources",
       "tool_mode",
       "tools"

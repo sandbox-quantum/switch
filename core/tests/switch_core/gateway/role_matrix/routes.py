@@ -78,6 +78,7 @@ def delete(
 G = "/gateway"
 FLOW = {"port": 39231, "state": "{flow_state}", "completion_secret": "{flow_secret}"}
 W = f"{G}/tenants/{{tenant}}"
+CC_PATH = f"{G}/custom-connectors/custom-00000000"
 
 # A sealed envelope of the right shape, which no machine could open.
 SEALED_STAND_IN = {
@@ -265,6 +266,23 @@ ROUTES: dict[str, Case] = {
         owner(),
         "Skills are private to their owner; others are told 404.",
     ),
+    "GET /gateway/skills/limits": get(
+        f"{G}/skills/limits",
+        anyone(),
+        why="Every authenticated member reads the server-configured skill size and count limits.",
+    ),
+    "POST /gateway/skills/import": post(
+        f"{G}/skills/import",
+        anyone(ok=415),
+        json={"not": "multipart"},
+        why="Import takes multipart/form-data (zip or folder); a JSON body reaches content-type validation (415).",
+    ),
+    "POST /gateway/skills/{skill_id}/reimport": post(
+        f"{G}/skills/{{skill}}/reimport",
+        owner(ok=415),
+        json={"not": "multipart"},
+        why="Skills are private to their owner; others are told 404, while the owner reaches content-type validation (415).",
+    ),
     "POST /gateway/agents/register": post(
         f"{G}/agents/register",
         SELF,
@@ -365,7 +383,11 @@ ROUTES: dict[str, Case] = {
         SELF,
         why="Your own: that you have seen the Free Beta dialog.",
     ),
-    "GET /gateway/auth/me/deletion": get(f"{G}/auth/me/deletion", SELF),
+    "GET /gateway/auth/me/deletion": Case(
+        Ask("GET", f"{G}/auth/me/deletion"),
+        anyone(ok=404),
+        why="Your own: gated off by default while account deletion is disabled.",
+    ),
     "DELETE /gateway/auth/me": Case(
         Ask("DELETE", f"{G}/auth/me"),
         anyone(ok=422),
@@ -1553,9 +1575,9 @@ ROUTES: dict[str, Case] = {
         f"{G}/service-connections/github/agents", SELF
     ),
     "GET /gateway/service-connections/{service}/tool-levels": get(
-        f"{G}/service-connections/stripe/tool-levels",
+        f"{G}/service-connections/airtable/tool-levels",
         anyone(ok=422),
-        why="Your own connection's tools; Stripe is not set up here.",
+        why="Your own connection's tools; Airtable is not set up here.",
     ),
     "GET /gateway/service-connections/{service}/workspace": get(
         f"{G}/service-connections/github/workspace", admins()
@@ -1630,6 +1652,60 @@ ROUTES: dict[str, Case] = {
             "error_description": None,
         },
         why="Its owner's; refused then, the secret not being the one it was started with.",
+    ),
+    "POST /gateway/custom-connectors/inspect": post(
+        f"{G}/custom-connectors/inspect",
+        anyone(ok=422),
+        json={"url": "https://localhost/mcp"},
+        why="Anyone may look an address up; this one is refused before anything is fetched.",
+    ),
+    "POST /gateway/custom-connectors/icon": post(
+        f"{G}/custom-connectors/icon",
+        anyone(ok=422),
+        json={"url": "https://localhost/mcp"},
+        why="Anyone may fetch an address's icon; this one is refused before anything is fetched.",
+    ),
+    "POST /gateway/custom-connectors/test": post(
+        f"{G}/custom-connectors/test",
+        anyone(ok=422),
+        json={"url": "https://localhost/mcp", "auth_type": "none"},
+        why="Anyone may try an address; this one is refused before anything is fetched.",
+    ),
+    "POST /gateway/custom-connectors": post(
+        f"{G}/custom-connectors",
+        admins(ok=422),
+        json={
+            "url": "https://localhost/mcp",
+            "name": "Matrix",
+            "description": "",
+            "category": None,
+            "auth_type": "none",
+            "audience": "workspace",
+            "links": None,
+            "icon_data_url": None,
+        },
+        why="Only an admin adds one for the whole workspace; refused then, the address being no full domain name.",
+    ),
+    "PATCH /gateway/custom-connectors/{slug}": patch(
+        CC_PATH,
+        anyone(ok=404),
+        json={"name": "Matrix"},
+        why="Its adder's, or an admin's; there is no such connector here.",
+    ),
+    "DELETE /gateway/custom-connectors/{slug}": delete(
+        CC_PATH,
+        anyone(ok=404),
+        why="Its adder's, or an admin's; there is no such connector here.",
+    ),
+    "GET /gateway/custom-connectors/{slug}/tools": get(
+        f"{CC_PATH}/tools",
+        anyone(ok=404),
+        why="Listed with the caller's own connection; there is no such connector here.",
+    ),
+    "POST /gateway/custom-connectors/{slug}/connect": post(
+        f"{CC_PATH}/connect",
+        anyone(ok=404),
+        why="The caller's own connection; there is no such connector here.",
     ),
     "GET /gateway/provider-connections/github": get(
         f"{G}/provider-connections/github", SELF
@@ -1894,6 +1970,10 @@ UNAUTHENTICATED: dict[str, str] = {
     ),
     "GET /gateway/service-connections/{service}/flows/callback": (
         "A browser handoff, tied to its flow by the state it carries."
+    ),
+    "GET /gateway/service-connections/{service}/client-metadata.json": (
+        "Public OAuth Client ID Metadata Document (MCP CIMD) fetched by "
+        "authorization servers; carries no tenant data or secrets."
     ),
     "GET /gateway/hosted-controller/machines": (
         "The hosted controller's, with its operator token; no session reaches it."

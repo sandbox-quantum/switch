@@ -1,12 +1,15 @@
 import { mkdtemp, readFile, rm, writeFile, mkdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, expect, it } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
+import * as catalogRelay from './model-catalog-relay';
 import {
   antigravityLaunch,
   antigravityProfile,
   antigravitySignedIn,
   isLegacyAntigravityRuntime,
+  loggedModelCatalogReports,
+  signsInWithAdc,
 } from './runtime';
 
 const roots: string[] = [];
@@ -33,6 +36,105 @@ it('runs agy as `agy acp` in the user’s own profile, on every OS', async () =>
       env: { HOME: '/home/u', PATH: '/usr/bin', BROWSER: 'false' },
     });
   }
+});
+
+it('sends a Vertex AI agy’s model catalog calls through a relay that lives as long as the process', async () => {
+  const env = {
+    HOME: '/home/u',
+    AGY_ADC_AUTH: 'true',
+    GOOGLE_CLOUD_PROJECT: 'p',
+    GOOGLE_APPLICATION_CREDENTIALS: '/state/google-credentials.json',
+  };
+  const launch = await antigravityLaunch({ binaryPath: 'agy', cwd: '/work', env, mcpServers: {} });
+  const relay = launch.env.BAICODE_MANAGEMENT_ENDPOINT_URL;
+  expect(relay).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
+  expect(launch).toEqual({
+    command: 'agy',
+    args: ['acp'],
+    env: { ...env, BROWSER: 'false', BAICODE_MANAGEMENT_ENDPOINT_URL: relay },
+    cleanup: expect.any(Function),
+  });
+  await launch.cleanup!();
+  await expect(fetch(`${relay}/v1beta:fetchDefaultConfig`)).rejects.toThrow();
+});
+
+it('gives no relay to agy signed in any other way, to one pointed elsewhere on purpose, or to the legacy runtime', async () => {
+  for (const env of [
+    { AGY_ADC_AUTH: 'false' } as Record<string, string>,
+    { AGY_ADC_AUTH: 'true', BAICODE_MANAGEMENT_ENDPOINT_URL: 'https://example.test' },
+    { AGY_ADC_AUTH: 'true', BAICODE_ENDPOINT_URL: 'https://example.test' },
+  ]) {
+    const launch = await antigravityLaunch({
+      binaryPath: 'agy',
+      cwd: '/work',
+      env,
+      mcpServers: {},
+    });
+    expect(launch).toEqual({ command: 'agy', args: ['acp'], env: { ...env, BROWSER: 'false' } });
+  }
+  const profile = await mkdtemp(join(tmpdir(), 'antigravity-profile-'));
+  roots.push(profile);
+  const legacy = await antigravityLaunch({
+    binaryPath: '/home/u/.local/bin/antigravity-acp',
+    cwd: '/work',
+    env: { AGY_ADC_AUTH: 'true', GEMINI_HOME: profile },
+    mcpServers: {},
+  });
+  expect(legacy.env.BAICODE_MANAGEMENT_ENDPOINT_URL).toBeUndefined();
+  expect(legacy.cleanup).toBeUndefined();
+});
+
+it('logs what the relay reports: a refused catalog as a warning naming the project, its own failure as an error', () => {
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+  const reports = loggedModelCatalogReports({ GOOGLE_CLOUD_PROJECT: 'p' });
+  reports.refused();
+  expect(warn).toHaveBeenCalledWith(expect.stringContaining('for Vertex AI project p'));
+  expect(warn).toHaveBeenCalledWith(
+    expect.stringContaining('roles/serviceusage.serviceUsageConsumer')
+  );
+  reports.failed(new Error('accept EMFILE'));
+  expect(error).toHaveBeenCalledWith("Antigravity's model catalog relay failed: accept EMFILE");
+  reports.skipped('a reason');
+  expect(warn).toHaveBeenLastCalledWith(
+    expect.stringMatching(
+      /^Antigravity runs without Switch's model catalog relay: a reason\. .*for Vertex AI project p.*roles\/serviceusage\.serviceUsageConsumer/
+    )
+  );
+  vi.restoreAllMocks();
+});
+
+it('runs a Vertex AI agy behind a proxy without the relay, saying why, on a Node that cannot proxy its calls', async () => {
+  vi.spyOn(catalogRelay, 'nodeFollowsProxySettings').mockReturnValue(false);
+  const start = vi.spyOn(catalogRelay, 'startModelCatalogRelay');
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  const env = { AGY_ADC_AUTH: 'true', HTTPS_PROXY: 'http://proxy.test:3128' };
+  const launch = await antigravityLaunch({ binaryPath: 'agy', cwd: '/work', env, mcpServers: {} });
+  expect(launch).toEqual({ command: 'agy', args: ['acp'], env: { ...env, BROWSER: 'false' } });
+  expect(start).not.toHaveBeenCalled();
+  expect(warn).toHaveBeenCalledWith(
+    expect.stringContaining('agy reaches Google through a proxy (HTTPS_PROXY)')
+  );
+  vi.restoreAllMocks();
+});
+
+it('gives a Vertex AI agy behind a proxy the relay, with the proxy, on a Node that can proxy its calls', async () => {
+  vi.spyOn(catalogRelay, 'nodeFollowsProxySettings').mockReturnValue(true);
+  const start = vi.spyOn(catalogRelay, 'startModelCatalogRelay');
+  const env = { AGY_ADC_AUTH: 'true', HTTPS_PROXY: 'http://proxy.test:3128' };
+  const launch = await antigravityLaunch({ binaryPath: 'agy', cwd: '/work', env, mcpServers: {} });
+  expect(launch.env.BAICODE_MANAGEMENT_ENDPOINT_URL).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
+  expect(start).toHaveBeenCalledWith(expect.objectContaining({ env }));
+  await launch.cleanup!();
+  vi.restoreAllMocks();
+});
+
+it('reads AGY_ADC_AUTH as agy does', () => {
+  for (const value of ['true', 'TRUE', 'True', '1', 't', 'T'])
+    expect(signsInWithAdc({ AGY_ADC_AUTH: value })).toBe(true);
+  for (const value of ['', 'false', '0', 'yes', 'tRUE'])
+    expect(signsInWithAdc({ AGY_ADC_AUTH: value })).toBe(false);
+  expect(signsInWithAdc({})).toBe(false);
 });
 
 it('refuses the Antigravity IDE launcher, which would take `acp` for a folder to open', async () => {

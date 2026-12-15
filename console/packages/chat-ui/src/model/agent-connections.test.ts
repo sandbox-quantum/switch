@@ -29,6 +29,7 @@ function service(slug: string, overrides: Partial<GrantableService> = {}): Grant
     token_lifetime: null,
     key: null,
     workspace_enabled: null,
+    custom: null,
     replaced_by: [],
     consent: null,
     connect_levels: [],
@@ -237,6 +238,21 @@ describe("an agent's connection cards", () => {
     expect(connectionCardTrouble(ok)).toBeNull();
     // Changed or removed from its grant card, which says why.
     expect(connectionCardTrouble(changed)).toEqual({ label: 'No access', short: null });
+  });
+
+  it('marks a service needing reauthorization as Reconnect needed, with or without a grant', () => {
+    const [granted, ungranted] = agentConnectionCards(
+      [
+        service('launchdarkly', { name: 'LaunchDarkly', status: 'needs_reauthorization' }),
+        service('google', { name: 'Google', status: 'needs_reauthorization' }),
+      ],
+      [grant('launchdarkly', { access: 'write' })]
+    ).cards;
+    expect(connectionCardTrouble(granted)).toEqual({ label: 'Reconnect needed', short: null });
+    expect(connectionCardDetail(granted)).toBe(
+      'Your LaunchDarkly sign-in expired. Reconnect it to restore access.'
+    );
+    expect(connectionCardTrouble(ungranted)).toEqual({ label: 'Reconnect needed', short: null });
   });
 
   it("says what a grant does, else why it can't be turned on, else what the service is", () => {

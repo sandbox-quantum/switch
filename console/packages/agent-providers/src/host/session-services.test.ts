@@ -115,6 +115,62 @@ describe('whether a session’s grants changed', () => {
     expect(servicesChanged(undefined, '[1]')).toBe(false);
     expect(servicesChanged('[]', null)).toBe(false);
   });
+
+  it('changes shape when destructive_mode, allowed_destructive_tools, or tier overrides change', () => {
+    const base = servicesShape({
+      grants: [grant('vercel', { access: 'write', enforces_tiers: true, destructive_mode: 'off' })],
+      unavailable: null,
+    });
+    const allowTwo = servicesShape({
+      grants: [
+        grant('vercel', {
+          access: 'write',
+          enforces_tiers: true,
+          destructive_mode: 'allow',
+          allowed_destructive_tools: ['pause_project', 'delete_sandbox'],
+        }),
+      ],
+      unavailable: null,
+    });
+    const allowTwoReordered = servicesShape({
+      grants: [
+        grant('vercel', {
+          access: 'write',
+          enforces_tiers: true,
+          destructive_mode: 'allow',
+          allowed_destructive_tools: ['delete_sandbox', 'pause_project'],
+        }),
+      ],
+      unavailable: null,
+    });
+    const allowOne = servicesShape({
+      grants: [
+        grant('vercel', {
+          access: 'write',
+          enforces_tiers: true,
+          destructive_mode: 'allow',
+          allowed_destructive_tools: ['delete_sandbox'],
+        }),
+      ],
+      unavailable: null,
+    });
+    const overridesChanged = servicesShape({
+      grants: [
+        grant('vercel', {
+          access: 'write',
+          enforces_tiers: true,
+          destructive_mode: 'off',
+          destructive_tools: ['pause_project'],
+        }),
+      ],
+      unavailable: null,
+    });
+    expect(servicesChanged(base, allowTwo)).toBe(true);
+    expect(servicesChanged(allowTwo, allowTwoReordered)).toBe(false);
+    expect(servicesChanged(allowTwo, allowOne)).toBe(true);
+    expect(servicesChanged(allowOne, base)).toBe(true);
+    expect(servicesChanged(base, overridesChanged)).toBe(true);
+  });
 });
 
 describe('what a restarted session is told about its services', () => {

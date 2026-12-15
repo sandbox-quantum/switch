@@ -26,6 +26,12 @@ Every provider here but `opencode`, `claude`, `codex`, `antigravity` and
 `cursor` is experimental: a server offers it only with the
 `additional_agent_providers` feature flag on.
 
+On Switch Cloud a CLI that signs in with a model provider's key (Goose, Pi,
+Qwen Code, Cline, Junie, and Claude Code for Bedrock) is offered only the model
+providers it can be pointed at the box's provider gateway for, which holds the
+key. The table of which those are, and box model logins, is in
+`agent-controller`'s `src/box/BOX-MODE.md`.
+
 | Provider | Transport | Why |
 |---|---|---|
 | `opencode` | `opencode serve` spawned per session, driven with `@opencode-ai/sdk` over HTTP + SSE | Sessions are server-side; permissions and questions are answerable over the API. One server per session because OpenCode stores MCP registrations per directory and Switch registers an MCP server per session. |
@@ -44,6 +50,7 @@ Every provider here but `opencode`, `claude`, `codex`, `antigravity` and
 | `cline` | `cline --acp`, ACP over stdio, on the generic ACP adapter | Native sessions, resume, model selection and approvals. Its ACP mode ignores the MCP servers sent in `session/new`, so they go in a per-session settings file named by `CLINE_MCP_SETTINGS_PATH` (`mcpServersAtLaunch`). |
 | `junie` | `junie --acp=true`, ACP over stdio, on the generic ACP adapter | Native sessions, resume through `session/load`, model selection through a `model` config option, MCP registration and approvals; its brave mode is set from the runtime mode. |
 | `hermes` | `hermes acp` (Nous Research's Hermes Agent), ACP over stdio, on the generic ACP adapter | Native sessions kept by Hermes' gateway daemon, resume through `session/load`, model selection through a `model` config option, MCP registration, and edit approvals through its modes. Its ACP toolset leaves out its question tool. |
+| `muse` | `muse serve` (Meta's Muse Code), MSP v1 JSON-RPC over stdio | Native sessions, resume through `session/resume`, model and reasoning-effort selection (`model/list`, `session/setModel`, `session/setReasoningEffort`), per-session MCP registration (`sessionMcp`), approvals (`approval/request` + `approval/decide` with `:ask-me` for approval-required and `:auto-review` for auto mode), user input (`userInput/request` + `userInput/answer`), subagents, and compaction. |
 | any new ACP CLI | ACP over stdio, on the generic ACP adapter | Write hooks, not an adapter: see [Add an agent provider](../../docs/add-an-agent-provider.md). |
 
 ## Rules for an adapter
@@ -117,6 +124,7 @@ reported as not run.
 | junie (ACP) | 26.12.1 (4289.3), the pinned build | 7/10 passed, 3 skipped (2026-12-09; three runs on Amazon Bedrock, no JetBrains account) | **Run without a JetBrains account or licence:** a custom model profile in `$JUNIE_HOME/models/` (`"apiType": "Anthropic"`, `baseUrl` Bedrock's Anthropic-compatible endpoint in eu-west-1, model `anthropic.claude-sonnet-5` with `anthropic.claude-haiku-4-5` as its faster model, `apiKey` `${JUNIE_BEDROCK_TOKEN}`, a Bedrock API key), `JUNIE_MODEL=custom:<profile>`, and `JUNIE_DATA` for the launcher when its builds are not under `$HOME`. Passed every run: `simple-turn`, `file-write-full-access`, `approval-required`, `interrupt`, `steer-mid-turn`, `resume` and `mcp-registered`. `user-input` and `approval-declined` are skipped as for 26.11.3. `subagent` is skipped on a model of one's own (a `custom:` model or a provider's key): Junie then offers only its `junie-cli-docs` subagent, so the model reads the file itself, and the scenario passed in one of three runs (timing out in the other two). With a Junie licence or `JUNIE_API_KEY` it still runs. |
 | droid (ACP) | not recorded | not recorded | No run is recorded yet. The suite skips `user-input` (over headless ACP Droid cancels its own AskUser tool), `steer-mid-turn` (a prompt sent during a running turn is refused with -32600) and `subagent` (not offered over ACP). It runs on `custom:gemini-flash-lite-latest-0` unless `DROID_MODEL` names another model, with `FACTORY_API_KEY` or a saved `droid` sign-in. The sign-in check recognises signed out by droid 1.5.0's wording. |
 | hermes (ACP) | 1.0.0 | 6/10 (2026-12-09), on a local model, not a vendor's | **Run without any account:** Hermes ran Qwen3 8B through Ollama on the same Mac, as a custom OpenAI-compatible endpoint with a 64k context, and with `tools.tool_search.enabled: off` (with Tool Search on, the 8B model kept calling its `tool_call` bridge wrongly and every tool scenario timed out). Passed: `simple-turn`, `file-write-full-access`, `interrupt`, `steer-mid-turn`, `resume`, `mcp-registered` (`mcp-registered` failed once when Hermes' gateway, busy with the earlier scenarios' turns, answered `session/new` with an internal error, and passed alone). `approval-required` and `approval-declined` are skipped: Hermes asks only before the commands its patterns flag, and runs `echo … > file` unasked in every mode. `user-input` is skipped: Hermes' ACP toolset leaves out `clarify`. `subagent` failed: the model passed `delegate_task` its `context` as an object and Hermes raised on it, so the subagent item, typed correctly, ended failed. Set `HERMES_TEST_MODEL` and `HERMES_TEST_TIMEOUT_MS` for a slow model; the test passes `HERMES_HOME` and the common provider keys through. |
+| muse (MSP) | 1.4.28 | 10/10 (2026-12-11, subscription login via `auth.json`) | All ten scenarios passed (`simple-turn`, `file-write-full-access`, `approval-required`, `approval-declined`, `interrupt`, `steer-mid-turn`, `resume`, `user-input`, `subagent`, `mcp-registered`). `approval-required` and `auto-accept-edits` pass `permissionProfile: ':ask-me'` so Muse's LLM approval judge does not auto-approve prompts; `auto` uses the default `:auto-review` profile. Mid-turn messages queue via `turn/start` (`ifBusy: 'queue'`, `capabilities.steering = false`). Open `subagent` items are settled when their `result` arrives on `item/updated` or at `turn/completed`. |
 | antigravity (retired `agy` adapter, kept for history) | 1.2.4 | 7/10 | Headless `agy` has no prompt channel at all: a tool that needs permission is auto-denied, so `approval-required` and `approval-declined` are skipped and the mode emits a `runtime.warning` at session start. `ask_question` is skipped by the CLI, so `user-input` is skipped. No steering — a mid-turn message queues as its own turn. No in-process cancel: an interrupt kills the process and the next turn respawns on `--conversation`. File tools run in the CLI's own scratch workspace unless `--add-dir <cwd>` is passed. Attachments are passed as file paths in the prompt text: the stream-json input accepts `text` blocks only and rejects `image`. Outside `full-access` a staged attachment is unreadable until its directory is passed as another `--add-dir`, which only takes effect at launch, so such a turn respawns first. A file the `download_attachment` Switch tool fetches lands under `~/.switch/sessions/<runtime pid>/media`, a directory named after a process the adapter never sees and created mid-turn, so outside `full-access` the session is given `~/.switch/sessions` at spawn and those downloads are readable without a respawn. |
 
 ## ACP providers
@@ -437,8 +445,12 @@ running after a single prompt. On Windows Cline
 starts a stdio server through the shell, so a command or argument with a space
 is quoted. A login Switch gives it is `CLINE_API_KEY`: a Cline API key, or a
 model provider's key (`model-key`) with `CLINE_PROVIDER` naming the provider
-in Cline's words (`anthropic`, `openai-native`, `gemini`, `openrouter`,
-`bedrock`), `CLINE_MODEL` the model and, for Bedrock, `AWS_REGION`. Cline takes
+in Cline's words (`anthropic`, `openai-native`, `gemini`, `bedrock`,
+`xai`, `openrouter`, `groq`; never Vertex AI), `CLINE_MODEL` the model and, for
+Bedrock, `AWS_REGION`. On Switch Cloud `CLINE_API_KEY` holds the agent's
+gateway token, and the gateway's address goes in a provider settings file
+(`CLINE_PROVIDER_SETTINGS_PATH`), since Cline reads no endpoint from its
+environment. Cline takes
 `CLINE_MODEL` only when it lists that model for the provider, and otherwise
 starts on the provider's default without a word. Its sign-in check reads that
 key or the sign-in Cline saved (`providers.json`) and never calls
@@ -496,7 +508,12 @@ sessions) or chooses one of the provider's models for the agent. A given
 model key whose model is `custom:<profile>` names one of the machine's custom
 model profiles (any Anthropic- or OpenAI-compatible endpoint), which reads the
 key from the variable it names; `JUNIE_LLM_PROVIDER` is then left unset, since
-Junie runs no custom model while it names a provider. With only such a
+Junie runs no custom model while it names a provider. On Switch Cloud a
+model key becomes such a profile (for Bedrock, a Bedrock proxy in
+`$JUNIE_HOME/config.json`), pointed at the box's provider gateway with the
+agent's gateway token, and `JUNIE_<PROVIDER>_API_KEY` and
+`JUNIE_LLM_PROVIDER` are never set: with either, Junie's ACP sessions call
+the model provider directly. With only such a
 key (or `JUNIE_LITELLM_URL`), a sign-in check that finds no account reports
 Junie as signed in, naming the variable; the key itself is tried the same way
 when it is given or rechecked. Junie 26.9.7 publishes no `_auth/status_update`

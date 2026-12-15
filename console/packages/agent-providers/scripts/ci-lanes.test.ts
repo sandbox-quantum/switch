@@ -23,6 +23,7 @@ const LANE_PROVIDERS = [
   'kiro',
   'deepseek-harness',
   'hermes',
+  'muse',
 ].sort();
 
 const secretOf = (provider: string) => `PROVIDER_ENV_${provider.toUpperCase().replace(/-/g, '_')}`;

@@ -70,7 +70,7 @@ from switch_core.db.stores.room_store import RoomStore
 from switch_core.db.stores.switch_core_process_store import SwitchCoreProcessStore
 from switch_core.db.stores.template_store import TemplateStore
 from switch_core.db.stores.user_store import UserStore
-from switch_core.feature_flags import ADDITIONAL_AGENT_PROVIDERS, GROK_BUILD
+from switch_core.feature_flags import ADDITIONAL_AGENT_PROVIDERS, GROK_BUILD, SKILLS
 from switch_core.gateway import dependencies as gw_deps
 from switch_core.gateway.auth import create_jwt
 from switch_core.gateway.providers import router as providers_router
@@ -84,6 +84,7 @@ from switch_core.signals import SignalBus
 from switch_core.telemetry import TelemetryService
 from switch_core.user_changes import LocalUserChanges, SignalUserChanges
 from tests.db_buffer import db_buffer_on
+from tests.route_cache import cached_routes
 from tests.switch_core.connections.fake_vendor import FakeVendor
 from tests.switch_core.connections.github_seed import github_broker
 from tests.switch_core.hosted_machine_helpers import seed_machine
@@ -150,6 +151,10 @@ class _FakeClientLifecycle:
         return None
 
     def get(self, client_id: str) -> None:
+        """No client is ever started here, so a rename has no actor to tell."""
+        return None
+
+    async def rename(self, tenant_id: str, client_id: str, display_name: str) -> None:
         """No client is ever started here, so a rename has no actor to tell."""
         return None
 
@@ -234,6 +239,7 @@ def build_harness(
     third_party_avatars: bool = True,
     additional_agent_providers: bool = True,
     grok_build: bool = False,
+    skills: bool = False,
     controller_release: ControllerRelease | None = None,
     signal_engine: Callable[[], Any] = _no_listening_engine,
     workspace_allowed: Callable[[str], bool] = lambda _tenant_id: True,
@@ -261,6 +267,7 @@ def build_harness(
         feature_flags={
             ADDITIONAL_AGENT_PROVIDERS: additional_agent_providers,
             GROK_BUILD: grok_build,
+            SKILLS: skills,
         },
         controller_release=controller_release,
         session_factory=session_factory,
@@ -289,14 +296,18 @@ def build_harness(
 
     agent_app = FastAPI()
     gateway_app = FastAPI()
-    gateway_app.include_router(providers_router)
     vendor = FakeVendor()
     broker = github_broker(session_factory, TEST_KEYRING, vendor)
     agent_app.state.service_broker = broker
     gateway_app.state.service_broker = broker
-    management.install(
-        agent_bridge_app=agent_app, gateway_app=gateway_app, protocol=protocol
-    )
+    with cached_routes():
+        gateway_app.include_router(providers_router)
+        management.install(
+            agent_bridge_app=agent_app, gateway_app=gateway_app, protocol=protocol
+        )
+        agent_app.include_router(activity_router)
+        agent_app.include_router(api_router, prefix="/agents")
+        agent_app.include_router(operations_router)
     # `install` sets management's request dependencies in module state, one
     # per process, and two harnesses in one test are two processes: each app
     # is pointed at its own, or the first's routes record what they do as the
@@ -305,9 +316,6 @@ def build_harness(
         app.dependency_overrides[get_management] = lambda: management.service
         app.dependency_overrides[get_authenticator] = lambda: management.authenticator
 
-    agent_app.include_router(activity_router)
-    agent_app.include_router(api_router, prefix="/agents")
-    agent_app.include_router(operations_router)
     agent_app.dependency_overrides[bridge_deps.get_session] = _session
     agent_app.dependency_overrides[bridge_deps.get_session_factory] = lambda: (
         session_factory
@@ -338,6 +346,7 @@ def build_harness(
             "agent_management": True,
             ADDITIONAL_AGENT_PROVIDERS: additional_agent_providers,
             GROK_BUILD: grok_build,
+            SKILLS: skills,
         },
     )
     agent_app.mount("/gateway", gateway_app)

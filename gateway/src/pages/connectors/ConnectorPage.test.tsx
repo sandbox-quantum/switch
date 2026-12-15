@@ -1287,9 +1287,12 @@ describe("connecting from a connector's page", () => {
     fireEvent.click(screen.getByRole("button", { name: /^Connect / }));
     const dialog = await screen.findByRole("dialog", { name: "Connect Example" });
     const choice = within(dialog).getByTestId("connect-level-choice");
+    expect(within(choice).getByRole("button", { name: "Read only" }).getAttribute("aria-pressed")).toBe("true");
+    expect(within(choice).getByRole("button", { name: "Read and write" }).getAttribute("aria-pressed")).toBe("false");
+    expect(choice.textContent).toContain("View what you can in Example, without changing it.");
+    fireEvent.click(within(choice).getByRole("button", { name: "Read and write" }));
     expect(within(choice).getByRole("button", { name: "Read and write" }).getAttribute("aria-pressed")).toBe("true");
     fireEvent.click(within(choice).getByRole("button", { name: "Read only" }));
-    expect(choice.textContent).toContain("View what you can in Example, without changing it.");
     expect(calls.some((call) => call.method === "POST")).toBe(false);
     fireEvent.click(within(dialog).getByRole("button", { name: /^Continue to / }));
     await waitFor(() => expect(assign).toHaveBeenCalledWith("https://switch.example.test/authorize?state=flow-1"));
@@ -1530,11 +1533,11 @@ describe("connecting from a connector's page", () => {
     renderPage();
 
     fireEvent.click(await screen.findByRole("button", { name: /^Connect / }));
-    const choose = await screen.findByRole("dialog", { name: "Connect Example" });
-    expect((within(choose).getByRole("radio", { name: /Sign in directly/ }) as HTMLInputElement).disabled).toBe(true);
-    fireEvent.click(within(choose).getByRole("button", { name: "Sign in at Example" }));
 
     const step = await screen.findByText("Complete these three steps to connect your account.").then(() => screen.getByRole("dialog"));
+    expect(within(step).queryByRole("radio", { name: /Sign in directly/ })).toBeNull();
+    expect(within(step).getByRole("link", { name: /Connect in Switch Console instead/ })).toBeTruthy();
+    expect(within(step).getByRole("link", { name: "Get Switch Console" })).toBeTruthy();
     expect(within(step).getByRole("link", { name: /Sign in to Example/ }).getAttribute("href")).toBe(
       "https://vendor.example.test/authorize?state=flow-7",
     );
@@ -1556,7 +1559,6 @@ describe("connecting from a connector's page", () => {
     });
     renderPage();
     fireEvent.click(await screen.findByRole("button", { name: /^Connect / }));
-    fireEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Sign in at Example" }));
     await screen.findByText("Complete these three steps to connect your account.").then(() => screen.getByRole("dialog"));
 
     cleanup();
@@ -1582,7 +1584,6 @@ describe("connecting from a connector's page", () => {
     renderPage();
 
     fireEvent.click(await screen.findByRole("button", { name: /^Connect / }));
-    fireEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Sign in at Example" }));
     const step = await screen.findByText("Complete these three steps to connect your account.").then(() => screen.getByRole("dialog"));
     fireEvent.change(within(step).getByLabelText("Paste the address"), { target: { value: "127.0.0.1:39231/x?code=a" } });
     fireEvent.click(within(step).getByRole("button", { name: "Connect" }));
@@ -1971,5 +1972,107 @@ describe("connecting by pasting a token in place of a sign-in", () => {
       }),
     );
     expect(await screen.findByText("Datadog is reconnected.")).toBeTruthy();
+  });
+});
+
+describe("a custom connector's page", () => {
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+  });
+
+  const custom = (overrides: Partial<NonNullable<ServiceConnection["custom"]>> = {}) =>
+    serviceConnection({
+      slug: "custom-0a1b2c3d",
+      name: "Acme CRM",
+      category: "CRM",
+      description: "Accounts and deals.",
+      publisher: "Acme",
+      links: null,
+      mcp_urls: ["https://mcp.acme.example/mcp"],
+      custom: {
+        audience: "workspace",
+        added_by: { id: "u2", name: "Grace Hopper" },
+        added_at: "2026-12-01T10:00:00Z",
+        url: "https://mcp.acme.example/mcp",
+        header_name: null,
+        header_prefix: null,
+        icon_data_url: null,
+        can_edit: false,
+        can_change_audience: false,
+        ...overrides,
+      },
+    });
+
+  it("says whose it is, who added it and its tools, and is read-only for others", async () => {
+    signedIn();
+    server({ ...custom(), status: "active", can_revoke: true }, [], null, {
+      "GET /custom-connectors/custom-0a1b2c3d/tools": {
+        tools: [
+          { name: "search_accounts", description: "", changes_data: false },
+          { name: "update_deal", description: "", changes_data: true },
+        ],
+      },
+    });
+    renderPage("custom-0a1b2c3d");
+
+    expect(await screen.findByRole("heading", { name: "Acme CRM" })).toBeTruthy();
+    expect(screen.getAllByText("Custom").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("Shared").length).toBeGreaterThan(0);
+    const general = screen.getByRole("heading", { name: "General" }).closest("section") as HTMLElement;
+    expect(within(general).getByText("Grace Hopper")).toBeTruthy();
+    expect(within(general).getByText("Everyone in Acme")).toBeTruthy();
+    expect(within(general).getByText("No links yet.")).toBeTruthy();
+    expect(within(general).queryByRole("button", { name: "Add links" })).toBeNull();
+    const tools = screen.getByRole("region", { name: "Tools" });
+    expect(await within(tools).findByText("update_deal")).toBeTruthy();
+    expect(within(tools).getByText("1 tool changes data. They are marked.")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Edit" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Remove" })).toBeNull();
+  });
+
+  it("connects one that takes no credentials, and removes it for everyone once confirmed", async () => {
+    signedIn();
+    const calls = server({ ...custom({ audience: "personal", can_edit: true }), auth_type: "none" }, [], null, {
+      "POST /custom-connectors/custom-0a1b2c3d/connect": null,
+      "DELETE /custom-connectors/custom-0a1b2c3d": { warnings: [] },
+    });
+    renderPage("custom-0a1b2c3d");
+
+    expect(await screen.findByText("Connect Acme CRM to see its tools.")).toBeTruthy();
+    expect(screen.getAllByText("Custom").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("Only you").length).toBeGreaterThan(0);
+    fireEvent.click(screen.getByRole("button", { name: "Connect Acme CRM" }));
+    await waitFor(() =>
+      expect(calls).toContainEqual({ method: "POST", path: "/custom-connectors/custom-0a1b2c3d/connect", body: undefined }),
+    );
+    expect(await screen.findByText("Connected Acme CRM.")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Remove" }));
+    const dialog = await screen.findByRole("dialog", { name: "Remove Acme CRM?" });
+    expect(within(dialog).getByText(/Everyone connected to Acme CRM is disconnected, and every agent loses access to it/)).toBeTruthy();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Remove" }));
+    await waitFor(() => expect(screen.getByTestId("where").textContent).toBe("/connectors"));
+    expect(calls).toContainEqual({ method: "DELETE", path: "/custom-connectors/custom-0a1b2c3d", body: undefined });
+  });
+
+  it("says what Switch could not revoke once it is removed, before leaving", async () => {
+    signedIn();
+    const warning = "Switch has forgotten the Acme CRM key but cannot revoke it. Revoke it in Acme CRM if it should stop working.";
+    server({ ...custom({ audience: "personal", can_edit: true }), status: "active", can_revoke: true }, [], null, {
+      "GET /custom-connectors/custom-0a1b2c3d/tools": { tools: [] },
+      "DELETE /custom-connectors/custom-0a1b2c3d": { warnings: [warning] },
+    });
+    renderPage("custom-0a1b2c3d");
+
+    fireEvent.click(await screen.findByRole("button", { name: "Remove" }));
+    const confirm = await screen.findByRole("dialog", { name: "Remove Acme CRM?" });
+    fireEvent.click(within(confirm).getByRole("button", { name: "Remove" }));
+
+    const removed = await screen.findByRole("dialog", { name: "Acme CRM is removed" });
+    expect(within(removed).getByText(warning)).toBeTruthy();
+    expect(screen.queryByTestId("where")).toBeNull();
+    fireEvent.click(within(removed).getByRole("button", { name: "Done" }));
+    await waitFor(() => expect(screen.getByTestId("where").textContent).toBe("/connectors"));
   });
 });

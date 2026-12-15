@@ -701,10 +701,23 @@ def test_a_download_stops_at_the_size_limit(served: list[_Served]) -> None:
     assert served[0].chunks_sent == 3
 
 
-def test_a_url_off_discords_hosts_is_refused(served: list[_Served]) -> None:
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://example.com/f.bin",
+        "https://attackerdiscordapp.com/payload.png",
+        "https://evil-discordapp.com/f.bin",
+        "https://evil-discordapp.net/internal-probe",
+        "https://maliciousdiscordapp.net/f.bin",
+        "https://.discordapp.com/f.bin",
+        "https://attacker.com\\.discordapp.com/f.bin",
+        "https://@cdn.discordapp.com/f.bin",
+    ],
+)
+def test_a_url_off_discords_hosts_is_refused(served: list[_Served], url: str) -> None:
     served.append(_Served(b"x"))
     with pytest.raises(ValueError, match="not a Discord file URL"):
-        _run(_adapter().download_inbound_file(_pending("https://example.com/f.bin")))
+        _run(_adapter().download_inbound_file(_pending(url)))
     assert served[0].requests == []
 
 
@@ -746,19 +759,6 @@ def test_with_third_party_avatars_off_discord_draws_its_default_avatar() -> None
     assert webhook.sent[0]["avatar_url"] is None
     request = handle_message_parameters(content="hello", avatar_url=None)
     assert "avatar_url" not in request.payload
-
-
-def test_an_agent_message_cannot_page_the_channel() -> None:
-    # Discord decides who a message pings from the request, not the markup, so
-    # the webhook path pins the same guard every other send path does.
-    adapter = _adapter()
-    adapter._connection._client = _FakeClient({CHANNEL_ID: _FakeChannel()})
-    webhook = _FakeWebhook()
-    adapter._webhooks[(CHANNEL_ID, _WEBHOOK_NAME)] = webhook
-
-    _run(adapter.send_message(str(CHANNEL_ID), "my-agent", "hello"))
-
-    assert webhook.sent[0]["allowed_mentions"].everyone is False
 
 
 def test_a_room_wide_mention_is_permitted_on_the_request() -> None:

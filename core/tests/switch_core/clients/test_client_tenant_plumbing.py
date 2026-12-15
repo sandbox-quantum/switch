@@ -28,7 +28,6 @@ Three things are pinned:
 from __future__ import annotations
 
 import ast
-import pathlib
 import uuid
 from types import SimpleNamespace
 from typing import Any
@@ -37,7 +36,6 @@ from unittest.mock import MagicMock
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-import switch_core
 from switch_core.clients.actor import Actor, ClientConfig
 from switch_core.clients.client_factory import ClientFactory
 from switch_core.clients.client_lifecycle_service import ClientLifecycleService
@@ -53,6 +51,7 @@ from switch_core.transport.ephemeral import EphemeralBus
 from switch_core.transport.invites import InviteBus
 from switch_core.transport.observer import IgnoreParticipantMessages
 from tests.ownership import NeverOwned
+from tests.package_sources import PACKAGE, parsed_modules
 from tests.routing import router_on
 
 
@@ -204,11 +203,9 @@ def test_no_call_site_names_a_client_without_naming_its_tenant() -> None:
     invisible in review, so scan for the shape instead: anything constructing
     a thing that takes a `client_id` has to say which tenant it is for.
     """
-    package = pathlib.Path(switch_core.__file__).resolve().parent
     offenders: list[str] = []
 
-    for path in package.rglob("*.py"):
-        tree = ast.parse(path.read_text(), filename=str(path))
+    for path, tree in parsed_modules():
         for node in ast.walk(tree):
             if not isinstance(node, ast.Call):
                 continue
@@ -218,7 +215,7 @@ def test_no_call_site_names_a_client_without_naming_its_tenant() -> None:
                 continue
             passed = {keyword.arg for keyword in node.keywords if keyword.arg}
             if "client_id" in passed and "tenant_id" not in passed:
-                offenders.append(f"{path.relative_to(package)}: {name}(client_id=…)")
+                offenders.append(f"{path.relative_to(PACKAGE)}: {name}(client_id=…)")
 
     assert offenders == [], (
         "a client or transport is built without a tenant; these call sites "

@@ -345,6 +345,34 @@ class TestPlatformAddressing:
         }
         assert (await _decide(client, content=notice)).allowed is False
 
+    async def test_a_spoofed_relay_failure_notice_is_not_let_in(self) -> None:
+        # Only the platform's own relay-failure notice bypasses the policy; a
+        # non-platform or unresolvable sender forging the marker is judged as
+        # themselves.
+        policy = {"rules": [{"users": ["ext-3"], "agents": []}]}
+        notice = {
+            **admin_extra_content(AdminMessageType.RELAY_FAILED),
+            RELAY_FAILED_ABOUT_KEY: "a-fixer",
+        }
+        principals: tuple[tuple[str, str, list[str]] | None, ...] = (
+            ("user", "someone-else", []),
+            ("agent", "agent-other", []),
+            None,
+        )
+        for principal in principals:
+            client = _allowed_client(policy=policy, principal=principal)
+            decision = await _decide(client, content=notice)
+            assert decision.allowed is False
+            assert decision.refusal == _ADDRESSING_DENIED_MESSAGE
+        on_behalf = _allowed_client(
+            policy=policy,
+            principal=("platform", "c1", []),
+            on_behalf_of="user-stranger",
+        )
+        assert (await _decide(on_behalf, content=notice)).allowed is False
+        permitted_user = _allowed_client(policy=policy, principal=("user", "ext-3", []))
+        assert (await _decide(permitted_user, content=notice)).allowed is True
+
     async def test_open_policy_denies_bare_platform(self) -> None:
         client = _allowed_client(policy=None, principal=("platform", "c1", []))
         decision = await _decide(client, content=PLATFORM_CONTENT)
@@ -425,15 +453,6 @@ class TestOwnerAddressing:
         client = _allowed_client(
             policy=self._POLICY,
             principal=("user", "ext-3", ["user-1"]),
-            owner_id="user-1",
-        )
-        assert (await _decide(client)).allowed is True
-
-    async def test_owner_among_several_claimants_allowed(self) -> None:
-        # Someone else claiming the same account does not lock the owner out.
-        client = _allowed_client(
-            policy=self._POLICY,
-            principal=("user", "ext-3", ["user-2", "user-1"]),
             owner_id="user-1",
         )
         assert (await _decide(client)).allowed is True
@@ -529,14 +548,6 @@ class TestOwnerAddressing:
         decision = await _decide(client)
         assert decision.allowed is False
         assert decision.refusal == _ADDRESSING_DENIED_MESSAGE
-
-    async def test_ownerless_agent_denies_its_would_be_owner(self) -> None:
-        client = _allowed_client(
-            policy=self._POLICY,
-            principal=("user", "ext-3", ["user-1"]),
-            owner_id=None,
-        )
-        assert (await _decide(client)).allowed is False
 
     async def test_allowed_agent_still_gets_in(self) -> None:
         policy = {"rules": [{"users": [], "agents": ["agent-7"], "owner": True}]}

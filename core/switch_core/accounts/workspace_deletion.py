@@ -152,6 +152,7 @@ WORKSPACE_TABLES: dict[str, Handling] = {
     # The workspace's own setup, and what the person deleting it holds in it.
     "api_keys": "deleted",
     "clients": "deleted",
+    "custom_connectors": "deleted",
     "decision_settings": "deleted",
     "invitations": "deleted",
     "provider_connections": "deleted",

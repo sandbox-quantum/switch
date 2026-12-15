@@ -50,6 +50,7 @@ from switch_core.db.models import (
     ServiceTokenIssuance,
     Tenant,
     User,
+    require_tenant_id,
 )
 from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.organization_service_store import (
@@ -87,13 +88,13 @@ def _services(broker: ServiceBroker) -> list[str]:
     return [
         entry.definition.slug
         for entry in broker.catalog.values()
-        if entry.definition.enabled
+        if broker.is_enabled(entry.definition.slug)
     ]
 
 
 def _definition_name(broker: ServiceBroker, service: str) -> str:
     entry = broker.catalog.get(service)
-    if entry is None or not entry.definition.enabled:
+    if entry is None or not broker.is_enabled(service):
         raise HTTPException(status_code=404, detail=f"No service named {service!r}.")
     return entry.definition.name
 
@@ -208,7 +209,6 @@ async def _withdraw(
     now off, queue what was issued for it and revoke. A workspace that fails
     is logged and named; the upkeep finishes it. The warnings, once each, of
     what could not be taken back yet."""
-    issued_for_it = (ServiceTokenIssuance.service == service,)
 
     async def visit(workspace: Tenant) -> tuple[str | None, bool]:
         try:
@@ -219,6 +219,10 @@ async def _withdraw(
                 if switch.enabled:
                     await session.commit()
                     return None, True
+                issued_for_it = (
+                    ServiceTokenIssuance.tenant_id == require_tenant_id(),
+                    ServiceTokenIssuance.service == service,
+                )
                 await broker.queue_revocation(session, *issued_for_it)
                 await session.commit()
                 return await broker.revoke_withdrawn(session, issued_for_it), True
@@ -343,7 +347,7 @@ async def list_organization_services(
     services = []
     for entry in broker.catalog.values():
         definition = entry.definition
-        if not definition.enabled:
+        if not broker.is_enabled(definition.slug):
             continue
         # One others replace is listed only while it still has something to
         # manage: a member connected to it, or the organization's setting.

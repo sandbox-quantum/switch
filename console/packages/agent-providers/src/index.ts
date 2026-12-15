@@ -51,6 +51,9 @@ export { createOpencodeAdapter, OpencodeAdapter } from './opencode/opencode-adap
 export type { OpencodeSkill } from './opencode/server';
 export type { CodexAdapterOptions } from './codex/codex-adapter';
 export { CodexAdapter, createCodexAdapter } from './codex/codex-adapter';
+export type { MuseAdapterOptions } from './muse/muse-adapter';
+export { createMuseAdapter, MUSE_BASE_URL_ENV, MuseAdapter } from './muse/muse-adapter';
+export { checkMuseSignIn, MUSE_LOGIN, museAuthFilePath, museConfigDir } from './muse/sign-in';
 export type { PiAdapterOptions } from './pi/pi-adapter';
 export { createPiAdapter, PiAdapter } from './pi/pi-adapter';
 export { AcpAdapter, createAcpAdapter } from './acp/acp-adapter';
@@ -256,6 +259,12 @@ export {
   vertexLoginSchema,
 } from './vertex-login';
 export {
+  type BedrockLogin,
+  bedrockLoginCredential,
+  bedrockLoginSchema,
+  parseBedrockLogin,
+} from './bedrock-login';
+export {
   MODEL_PROVIDERS,
   type ModelKeyLogin,
   modelKeyLoginCredential,
@@ -326,15 +335,22 @@ export {
 } from './providers/registry';
 export type { ProviderRuntime, ProviderRuntimeOptions } from './providers/registry';
 export {
+  boxLoginMode,
+  claudeBedrockEnvironment,
   keepsSignInFiles,
   loginVariables,
+  mantleModelId,
   supportWire,
   GIVEN_LOGIN_KINDS,
   GIVEN_LOGIN_VARIABLES,
+  type GatewayModelKey,
   type GivenLoginKind,
   type ProviderBox,
   type ProviderSupport,
 } from './providers/support';
+export { defaultModel } from './providers/default-models';
+export { CLINE_GATEWAY_SETTINGS, writeClineGatewaySettings } from './cline/gateway-settings';
+export { prepareJunieGatewayHome } from './junie/gateway-profile';
 export { CONTROL_FILE, ControlClient, SidecarConnectionClosedError } from './host/control';
 export { hostSessions, hostSessionsByAgent, LIST_SCRIPT } from './host/session-list';
 export { JournalUnavailableError, replayJournal } from './host/journal-snapshot';

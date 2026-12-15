@@ -24,7 +24,7 @@ import logging
 import re
 import time
 from collections.abc import Callable, Iterator, Mapping
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Protocol
 from uuid import uuid4
 
@@ -62,7 +62,14 @@ from switch_core.clients.workspace_consumer import (
 )
 from switch_core.config import SwitchConfig
 from switch_core.db.audit import AuditAction
-from switch_core.db.models import AuditEvent, CollaborationBridge, MessagingInstall
+from switch_core.db.models import (
+    AuditEvent,
+    CollaborationBridge,
+    MessagingInstall,
+    TenantMember,
+    User,
+    require_tenant_id,
+)
 from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.agent_store import AgentStore
 from switch_core.db.stores.bridge_message_map_store import BridgeMessageMapStore
@@ -76,6 +83,7 @@ from switch_core.db.stores.external_user_store import ExternalUserStore
 from switch_core.db.stores.room_store import RoomStore
 from switch_core.db.tenant_lookup import all_tenant_ids, tenant_of_collaboration_bridge
 from switch_core.deeplinks import gateway_url_warning
+from switch_core.gateway.invite_mail import PlainNoticeMailer
 from switch_core.outbound import OutboundURLRefused
 from switch_core.provisioning import Provisioning
 from switch_core.telemetry import TelemetryService, emit_safely
@@ -296,6 +304,8 @@ class CollaborationBridgeLifecycleService:
     _bridge_facts: dict[str, tuple[str, object]] = {}
     _preconfigured: set[str] = set()
     _connected: set[str] = set()
+    _mailer: PlainNoticeMailer | None = None
+    UNINSTALL_PURGE_GRACE_DAYS: int = 30
 
     def __init__(
         self,
@@ -319,8 +329,10 @@ class CollaborationBridgeLifecycleService:
         cursor_writer: CursorWriter,
         telemetry: TelemetryService | None = None,
         trust_client: TrustClient = NullTrustClient(),
+        mailer: PlainNoticeMailer | None = None,
     ) -> None:
         self._bridge_store = bridge_store
+        self._mailer = mailer
         self._cursor_writer = cursor_writer
         self._cursor_store = DeliveryCursorStore()
         self._owned = ownership.kind(
@@ -347,6 +359,13 @@ class CollaborationBridgeLifecycleService:
         # starts at once would build two adapters, and the one overwritten
         # would go on listening with nothing left to stop it.
         self._bridge_locks: dict[str, asyncio.Lock] = {}
+        # Every read of the bridges' rows takes a stamp as it begins, and so
+        # does every register, restart and remove made here. What runs here
+        # for a bridge was settled by the newest of those that has acted on
+        # it (`_stamped`); an older read that finishes later leaves it alone,
+        # whatever order they finish in.
+        self._stamps = 0
+        self._stamped: dict[str, int] = {}
         # Why the last take-over of each bridge failed to start it, for
         # `register` to raise: the ownership logs the failure and goes on.
         self._failed_take_overs: dict[str, Exception] = {}
@@ -1170,8 +1189,15 @@ class CollaborationBridgeLifecycleService:
             display_name=f"bridge-{bridge_type}-{display_name}",
             localpart=_workspace_consumer_localpart(bridge_type, display_name),
         )
+        raw_tenant_id = getattr(workspace_consumer_record, "tenant_id", None)
+        tenant_id = (
+            raw_tenant_id
+            if isinstance(raw_tenant_id, str) and raw_tenant_id
+            else require_tenant_id()
+        )
 
         bridge = CollaborationBridge(
+            tenant_id=tenant_id,
             type=bridge_type,
             display_name=display_name,
             connection_config=connection_config,  # type: ignore[arg-type]
@@ -1180,7 +1206,7 @@ class CollaborationBridgeLifecycleService:
             channel_creation_enabled=channel_creation_enabled,
             preconfigured=preconfigured,
         )
-        async with self._session_factory() as session:
+        async with tenant_session(self._session_factory, tenant_id) as session:
             await self._bridge_store.create(session, bridge)
             await session.commit()
 
@@ -1199,6 +1225,7 @@ class CollaborationBridgeLifecycleService:
         try:
             # Which process holds it is settled first, so it starts once, in
             # the form it will run here.
+            self._newer(bridge.id, self._stamp())
             self._want(bridge)
             await self._owned.settle()
             failed = self._failed_take_overs.pop(bridge.id, None)
@@ -1238,6 +1265,18 @@ class CollaborationBridgeLifecycleService:
         )
         self._announce(bridge.id)
         return bridge
+
+    def _stamp(self) -> int:
+        self._stamps += 1
+        return self._stamps
+
+    def _newer(self, bridge_id: str, stamp: int) -> bool:
+        """Whether a read or change stamped `stamp` is newer than what settled
+        the bridge here, recording it as what settles it now if so."""
+        if stamp < self._stamped.get(bridge_id, 0):
+            return False
+        self._stamped[bridge_id] = stamp
+        return True
 
     def _bridge_lock(self, bridge_id: str) -> asyncio.Lock:
         lock = self._bridge_locks.get(bridge_id)
@@ -1388,6 +1427,7 @@ class CollaborationBridgeLifecycleService:
             )
             adapter = adapter_cls(config=typed_config)  # type: ignore[call-arg]
             adapter.set_listening(active)
+            adapter.set_hold_check(lambda: self._owned.surely_holds(bridge_id))
             adapter.set_tenant_id(tenant_id)
             adapter.set_bridge_id(bridge_id)
             adapter.set_session_factory(self._session_factory)
@@ -2123,6 +2163,7 @@ class CollaborationBridgeLifecycleService:
         is inert until the bridge is rebuilt."""
         # Asked for explicitly, so a bridge refused before is tried again.
         self._refused_rows.pop(bridge_id, None)
+        self._newer(bridge_id, self._stamp())
         await self.stop(bridge_id, reason="restart")
         try:
             await self.start(bridge_id)
@@ -2138,14 +2179,26 @@ class CollaborationBridgeLifecycleService:
         self._announce_restart(bridge_id)
 
     async def restarted_elsewhere(self, bridge_id: str) -> None:
-        """Another process restarted the bridge: try it again here if it is
-        not running, even from a row this process saw refused or crash.
+        """Another process restarted the bridge: restart this process's copy
+        too, or try it again from a row this process saw refused or crash.
+
+        A restart reaches whichever process took the request, and that may be
+        a quiet copy: what an adapter settles once as it starts, such as
+        whether it may manage roles on its platform, is settled in the process
+        holding the bridge. So a copy running here is rebuilt as well.
 
         A restart does not change the row, so `reconcile_bridge` alone would
-        leave a copy that was refused or crashed here as it is."""
+        leave every copy here as it is."""
+        if self._owned.stopping:
+            return
         self._refused_rows.pop(bridge_id, None)
-        if self._running(bridge_id) is None:
-            self._started_rows.pop(bridge_id, None)
+        if self._running(bridge_id) is not None:
+            logger.info(
+                "Collaboration bridge %s was restarted elsewhere; restarting it",
+                bridge_id,
+            )
+            await self.stop(bridge_id, reason="restart")
+        self._started_rows.pop(bridge_id, None)
         await self.reconcile_bridge(bridge_id)
 
     async def stop_all(self) -> None:
@@ -2270,6 +2323,7 @@ class CollaborationBridgeLifecycleService:
     async def reconcile_bridge(self, bridge_id: str) -> None:
         """Bring this process's copy of one bridge in line with its row, after
         another process registered, edited or removed it."""
+        stamp = self._stamp()
         tenant_id = await tenant_of_collaboration_bridge(
             self._session_factory, bridge_id
         )
@@ -2281,7 +2335,7 @@ class CollaborationBridgeLifecycleService:
                 # workspace is restored.
                 if not await is_archived(session, tenant_id):
                     bridge = await self._bridge_store.get(session, bridge_id)
-        await self._reconcile_row(bridge_id, bridge)
+        await self._reconcile_row(bridge_id, bridge, stamp)
 
     async def reconcile_and_announce(self, bridge_id: str) -> None:
         """`reconcile_bridge` here, then the same in every other process: for
@@ -2292,7 +2346,12 @@ class CollaborationBridgeLifecycleService:
 
     async def reconcile_all(self) -> None:
         """`reconcile_bridge` for every bridge stored or running here, reading
-        the rows one tenant at a time."""
+        the rows one tenant at a time.
+
+        A bridge settled here by a newer read or change than this one is left
+        alone: the rows are older than that (a bridge registered while they
+        were read would read as removed)."""
+        stamp = self._stamp()
         rows: dict[str, CollaborationBridge] = {}
         for tenant_id in await all_tenant_ids(self._session_factory):
             async with tenant_session(self._session_factory, tenant_id) as session:
@@ -2309,7 +2368,7 @@ class CollaborationBridgeLifecycleService:
         )
         for bridge_id in sorted(bridge_ids):
             try:
-                await self._reconcile_row(bridge_id, rows.get(bridge_id))
+                await self._reconcile_row(bridge_id, rows.get(bridge_id), stamp)
             except Exception:
                 logger.warning(
                     "Could not bring collaboration bridge %s in line with its "
@@ -2327,7 +2386,7 @@ class CollaborationBridgeLifecycleService:
         return await self._bridge_store.get_active(session)
 
     async def _reconcile_row(
-        self, bridge_id: str, bridge: CollaborationBridge | None
+        self, bridge_id: str, bridge: CollaborationBridge | None, stamp: int
     ) -> None:
         """Bring this process's copy of a bridge in line with its row.
 
@@ -2340,7 +2399,7 @@ class CollaborationBridgeLifecycleService:
         deployment of one process. A crash on a passing failure is the
         exception, tried again by `_retry_after_crash`.
         """
-        if self._owned.stopping:
+        if self._owned.stopping or not self._newer(bridge_id, stamp):
             return
         if bridge is None or bridge.status != "active":
             self._refused_rows.pop(bridge_id, None)
@@ -2494,6 +2553,7 @@ class CollaborationBridgeLifecycleService:
             )
         # Held here or not, let go of it: no process is to take it over. A
         # quiet copy waiting to start finds it no longer wanted.
+        self._newer(bridge_id, self._stamp())
         await self._owned.drop(bridge_id)
         await self.stop(bridge_id)
         async with tenant_session(self._session_factory, tenant_id) as session:
@@ -2511,21 +2571,83 @@ class CollaborationBridgeLifecycleService:
         async with tenant_session(self._session_factory, tenant_id) as session:
             dependent_rooms = await self._room_store.get_by_bridge(session, bridge_id)
             room_count = len(dependent_rooms)
+            flagged_room_names: list[str] = []
+            purge_after: datetime | None = None
             if dependent_rooms:
+                disconnected_at = datetime.now(UTC)
+                purge_after = disconnected_at + timedelta(
+                    days=self.UNINSTALL_PURGE_GRACE_DAYS
+                )
                 logger.warning(
                     "Detaching %d room(s) from collaboration bridge %s before removal; "
-                    "they will become internal-only rooms: %s",
+                    "flagged for message purge after %s: %s",
                     len(dependent_rooms),
                     bridge_id,
+                    purge_after.isoformat(),
                     ", ".join(room.id for room in dependent_rooms),
                 )
                 for room in dependent_rooms:
-                    await self._room_store.clear_bridge(session, room.id)
+                    flagged_room_names.append(room.name)
+                    await self._room_store.clear_bridge(
+                        session,
+                        room.id,
+                        disconnected_at=disconnected_at,
+                        purge_after=purge_after,
+                    )
             await self._external_user_store.delete_by_bridge(session, bridge_id)
             await self._bridge_store.delete(session, bridge_id)
             for client_id in removed:
                 await self._client_lifecycle.delete_record(session, client_id)
+            admin_emails: list[str] = []
+            if dependent_rooms and self._mailer is not None:
+                admin_emails = list(
+                    (
+                        await session.scalars(
+                            select(User.email)
+                            .join(TenantMember, TenantMember.user_id == User.id)
+                            .where(
+                                TenantMember.tenant_id == tenant_id,
+                                TenantMember.role == "admin",
+                            )
+                        )
+                    ).all()
+                )
             await session.commit()
+
+        if flagged_room_names and purge_after is not None:
+            if self._mailer is None:
+                logger.warning(
+                    "Cannot notify workspace admins about disconnected bridge %s "
+                    "(%d room(s) scheduled for purge on %s): no mailer configured",
+                    bridge_id,
+                    len(flagged_room_names),
+                    purge_after.date().isoformat(),
+                )
+            else:
+                platform_name = bridge.type if bridge is not None else "messaging"
+                subject = (
+                    f"Switch: {platform_name.title()} app disconnected — "
+                    f"{len(flagged_room_names)} room(s) scheduled for message cleanup"
+                )
+                body = (
+                    f"The {platform_name} integration was disconnected or uninstalled.\n\n"
+                    f"{len(flagged_room_names)} room(s) were flagged for automatic message "
+                    f"and artifact deletion on {purge_after.date().isoformat()} "
+                    f"({self.UNINSTALL_PURGE_GRACE_DAYS} days from now):\n"
+                    + "\n".join(f"  - {name}" for name in flagged_room_names)
+                    + "\n"
+                )
+                for admin_email in admin_emails:
+                    try:
+                        await self._mailer.send_plain_notice(
+                            to=admin_email, subject=subject, body=body
+                        )
+                    except Exception:
+                        logger.warning(
+                            "Could not email workspace admin about disconnected bridge %s",
+                            bridge_id,
+                            exc_info=True,
+                        )
 
         logger.info(
             "Removed collaboration bridge %s and %d client identities",

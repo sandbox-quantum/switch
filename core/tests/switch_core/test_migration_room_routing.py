@@ -80,7 +80,7 @@ def _fixtures() -> list[dict[str, Any] | None]:
 async def test_every_combination_maps_to_the_mode_that_behaves_the_same(
     postgres_url: str,
 ) -> None:
-    engine = await _fixture_engine(postgres_url)
+    engine = await _fixture_engine(postgres_url, _PRE_MIGRATION_REVISION)
     fixtures = {uuid.uuid4().hex: metadata for metadata in _fixtures()}
     try:
         async with engine.begin() as connection:

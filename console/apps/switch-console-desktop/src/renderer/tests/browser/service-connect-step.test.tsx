@@ -72,6 +72,7 @@ const EXAMPLE: ConnectionCatalogEntry = {
   app: null,
   workspace_enabled: null,
   organization_locked: false,
+  custom: null,
 };
 
 let container: HTMLDivElement | null = null;
@@ -411,8 +412,13 @@ it('asks which level to sign in at, and signs in at the one picked', async () =>
   );
 
   const choice = dialog().querySelector<HTMLElement>('[data-testid="connect-level-choice"]')!;
-  expect(button(/^read and write$/i, choice)!.getAttribute('aria-pressed')).toBe('true');
-  await act(async () => button(/^read only$/i, choice)!.click());
+  const readBtn = choice.querySelector<HTMLButtonElement>('button[aria-label="Read only"]')!;
+  const writeBtn = choice.querySelector<HTMLButtonElement>('button[aria-label="Read and write"]')!;
+  expect(readBtn.getAttribute('aria-pressed')).toBe('true');
+  expect(writeBtn.getAttribute('aria-pressed')).toBe('false');
+  await act(async () => writeBtn.click());
+  expect(writeBtn.getAttribute('aria-pressed')).toBe('true');
+  await act(async () => readBtn.click());
   expect(choice.textContent).toContain('View what you can in Example, without changing it.');
   await act(async () => button(/^(connect|continue to) example/i, dialog())!.click());
   expect(switchServers.startServiceConnection).toHaveBeenCalledWith(
@@ -445,7 +451,9 @@ it('signs in again at the level connected at before', async () => {
   );
 
   const choice = dialog().querySelector<HTMLElement>('[data-testid="connect-level-choice"]')!;
-  expect(button(/^read only$/i, choice)!.getAttribute('aria-pressed')).toBe('true');
+  expect(choice.querySelector('button[aria-label="Read only"]')!.getAttribute('aria-pressed')).toBe(
+    'true'
+  );
   await act(async () => button(/^(connect|continue to) example/i, dialog())!.click());
   expect(switchServers.startServiceConnection).toHaveBeenCalledWith(
     'server',
@@ -469,9 +477,13 @@ it('names the agents that moving a Read connection to Read and write lets write'
   );
 
   const choice = dialog().querySelector<HTMLElement>('[data-testid="connect-level-choice"]')!;
-  expect(button(/^read only$/i, choice)!.getAttribute('aria-pressed')).toBe('true');
+  expect(choice.querySelector('button[aria-label="Read only"]')!.getAttribute('aria-pressed')).toBe(
+    'true'
+  );
   expect(choice.querySelector('[data-testid="connect-level-raises"]')).toBeNull();
-  await act(async () => button(/^read and write$/i, choice)!.click());
+  await act(async () =>
+    choice.querySelector<HTMLButtonElement>('button[aria-label="Read and write"]')!.click()
+  );
   expect(choice.querySelector('[data-testid="connect-level-raises"]')?.textContent).toBe(
     'helper and builder will be able to write as you. Turn it off for an agent first if it should only read.'
   );

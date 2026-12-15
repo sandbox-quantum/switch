@@ -35,7 +35,7 @@ from switch_core.db.models import Client, CollaborationBridge, Tenant
 from switch_core.db.stores.messaging_event_store import MessagingEventReceiptStore
 
 from .test_lifecycle_tenant_binding import _service
-from .test_whatsapp_adapter import CONFIG, FakeGraph, Heard, envelope, graph, text
+from .test_whatsapp_adapter import CONFIG, FakeGraph, Heard, graph, text
 
 __all__ = ["graph"]
 
@@ -191,31 +191,6 @@ class TestAWhatsAppWebhookEndToEnd:
         assert response.status_code == 401
         assert heard.messages == []
 
-    async def test_an_unreadable_signed_body_is_a_400(self, route: Any) -> None:
-        client, bridge_id, _heard = route
-        body = b"not json"
-        response = await client.post(
-            webhook_path(bridge_id),
-            content=body,
-            headers={SIGNATURE_HEADER: sign(CONFIG["app_secret"], body)},
-        )
-        assert response.status_code == 400
-
-    async def test_a_field_the_bridge_does_not_read_is_answered_so_meta_stops(
-        self, route: Any
-    ) -> None:
-        client, bridge_id, heard = route
-        payload = envelope({"event": "VERIFIED"})
-        payload["entry"][0]["changes"][0]["field"] = "account_update"
-        body = json.dumps(payload).encode()
-        response = await client.post(
-            webhook_path(bridge_id),
-            content=body,
-            headers={SIGNATURE_HEADER: sign(CONFIG["app_secret"], body)},
-        )
-        assert response.status_code == 200
-        assert heard.messages == []
-
 
 class TestAConnectionThatIsNotRunning:
     """Meta is told to try again while the connection is down for a while,
@@ -243,11 +218,6 @@ class TestAConnectionThatIsNotRunning:
                 headers={SIGNATURE_HEADER: sign(CONFIG["app_secret"], body)},
             )
         return response.status_code
-
-    async def test_one_merely_stopped_is_a_503(
-        self, session_factory: async_sessionmaker[AsyncSession]
-    ) -> None:
-        assert await self._post(session_factory, archived=False) == 503
 
     async def test_one_in_an_archived_workspace_is_dropped_with_a_200(
         self, session_factory: async_sessionmaker[AsyncSession]

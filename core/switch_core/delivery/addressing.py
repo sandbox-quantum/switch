@@ -254,21 +254,18 @@ class AddressingResolver:
         secret addresses the agent that asked in the same way
         (`notice_addressed_to`). No other admin message addresses anyone.
         """
-        about = notice_addressed_to(message.content)
-        if about is not None:
-            return about == agent.id
-        if ADMIN_MARKER in message.content:
-            return False
         if self.mentions_name(
             agent=agent, agent_user_id=agent_user_id, message=message
         ):
-            return True
+            return None if ADMIN_MARKER in message.content else True
         if channel_type == "direct":
             if agent_count is None:
                 return None
             if agent_count == 1:
-                return True
+                return None if ADMIN_MARKER in message.content else True
         if "@" not in message.addressable_body:
+            if notice_addressed_to(message.content) == agent.id:
+                return None
             return False
         return None
 
@@ -306,6 +303,19 @@ class AddressingResolver:
         )
         if decided is not None:
             return decided
+        if ADMIN_MARKER in message.content:
+            principal = await self.resolve_sender(
+                session, message.sender, message.content
+            )
+            if principal is not None and principal.kind == "platform":
+                return (
+                    principal.on_behalf_of is None
+                    and notice_addressed_to(message.content) == agent.id
+                )
+            if self.mentions_name(
+                agent=agent, agent_user_id=agent_user_id, message=message
+            ):
+                return True
         if await self.auto_addressed_room(
             session, room_id=room_id, channel_type=channel_type
         ):
@@ -470,12 +480,6 @@ class AddressingResolver:
         content = content or {}
         if policy.is_open() and PLATFORM_MARKER not in content:
             return AddressingDecision(allowed=True, refusal="")
-        about = notice_addressed_to(content)
-        if about is not None and about == agent.id:
-            # Switch telling the agent its own message went undelivered, or
-            # how its owner answered it, asks nothing of it on anyone's
-            # authority, so no policy is in the way.
-            return AddressingDecision(allowed=True, refusal="")
 
         principal = await self.resolve_sender(session, sender, content)
         group_id = await self.group_of(session, room_id)
@@ -494,6 +498,16 @@ class AddressingResolver:
             )
             return AddressingDecision(allowed=False, refusal=ADDRESSING_DENIED_MESSAGE)
 
+        if (
+            principal.kind == "platform"
+            and principal.on_behalf_of is None
+            and notice_addressed_to(content) == agent.id
+        ):
+            # Switch telling the agent its own message went undelivered, or
+            # how its owner answered it, asks nothing of it on anyone's
+            # authority, so no policy is in the way.
+            return AddressingDecision(allowed=True, refusal="")
+
         if principal.kind == "platform" and principal.on_behalf_of is not None:
             allowed = allows_on_behalf_of(
                 policy,
@@ -505,6 +519,11 @@ class AddressingResolver:
                 ),
                 owner_user_id=agent.owner_id,
             )
+        elif principal.kind == "platform" and notice_addressed_to(content) == agent.id:
+            # Switch telling the agent its own message went undelivered, or
+            # how its owner answered it, asks nothing of it on anyone's
+            # authority, so no policy is in the way.
+            allowed = True
         elif policy.is_open() and principal.kind != "platform":
             allowed = True
         else:

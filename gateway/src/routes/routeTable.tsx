@@ -13,6 +13,7 @@ import {
   everyone,
   organizationAdmins,
   organizationAdminsOnly,
+  skills,
   workspaceAdmins,
 } from "../data/capabilities";
 import type { SettingsArea } from "../data/settingsLanding";
@@ -46,7 +47,6 @@ import DevicePage from "../pages/devices/DevicePage";
 import DevicesPage from "../pages/devices/DevicesPage";
 import WorkspaceGuardrailsPage from "../pages/guardrails/WorkspaceGuardrailsPage";
 import GroupsPage from "../pages/rooms/GroupsPage";
-import RoomDetailPage from "../pages/rooms/RoomDetailPage";
 import RoomsPage from "../pages/rooms/RoomsPage";
 import RoomScopedDocumentView from "../pages/rooms/RoomScopedDocumentView";
 import TemplatesPage from "../pages/templates/TemplatesPage";
@@ -193,14 +193,14 @@ export const ROUTES: readonly AppRoute[] = [
   redirect("/rooms/new", "/rooms?new=room"),
   redirect("/rooms/groups", "/settings/room-groups"),
   redirect("/rooms/graph", "/settings"),
-  page("/rooms/:roomId/manage", everyone, <RoomDetailPage />),
+  redirect("/rooms/:roomId/manage", "/chats/rooms/:roomId?tab=configuration"),
   redirect("/rooms/:roomId", "/chats/rooms/:roomId"),
   page("/rooms/:roomId/documents/:documentId", everyone, <RoomScopedDocumentView />),
 
   page("/resources", everyone, <ResourcesPage />),
   page("/resources/references/:id", everyone, <ReferenceDetailPage />),
   page("/resources/documents/:id", everyone, <DocumentDetailPage />),
-  page("/resources/skills/:id", everyone, <SkillDetailPage />),
+  page("/resources/skills/:id", skills, <SkillDetailPage />),
   page("/resources/packages/:id", everyone, <PackageDetailPage />),
   redirect("/resources/templates/:id", "/templates/:id"),
   page("/templates", everyone, <TemplatesPage />),

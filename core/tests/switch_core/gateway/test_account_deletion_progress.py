@@ -39,7 +39,9 @@ def _still_removing(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     asked: list[str] = []
     waiting = AccountDeletionWaiting
 
-    async def delete(self, session, user, workspaces, *, actor_id):  # type: ignore[no-untyped-def]
+    async def delete(
+        self, session, user, workspaces, *, actor_id, delete_messages=False
+    ):  # type: ignore[no-untyped-def]
         asked.append(user.id)
         raise waiting(WAITING, [f"box {LEFT_ID}: disk not yet removed"])
 
@@ -170,6 +172,8 @@ async def test_the_check_names_the_machine_the_deletion_removes(
     assert response.status_code == 200, response.text
     assert response.json()["machine"] == named
     assert response.json()["moved_recently"] is False
+    # Not refused: the deletion tears the machine down first.
+    assert response.json()["refusal"] is None
 
 
 async def test_the_check_names_no_machine_for_someone_without_one_or_another_persons(

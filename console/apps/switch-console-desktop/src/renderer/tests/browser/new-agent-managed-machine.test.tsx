@@ -5,11 +5,12 @@
  * and the providers the machine reports ready.
  */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { act } from 'react';
+import { act, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { NewAgentMachine } from '@shared/core/agent-migration/agent-migration';
 import type { OwnedMachine } from '@shared/core/managed-agents/managed-agents';
+import type { AgentProviderId } from '@shared/core/providers/agent-provider-registry';
 
 const embeddedEnable = vi.hoisted(() => vi.fn());
 const defaultWorkspace = vi.hoisted(() => vi.fn());
@@ -19,6 +20,7 @@ const advancedConfigSchema = vi.hoisted(() => vi.fn());
 const giveMachineLogin = vi.hoisted(() => vi.fn());
 const machineLoginOutcome = vi.hoisted(() => vi.fn());
 const machineSealingKey = vi.hoisted(() => vi.fn());
+const machineListedLogins = vi.hoisted(() => vi.fn(async () => [] as unknown[]));
 // The server's additional_agent_providers flag; on unless a test turns it off.
 const flagState = vi.hoisted(() => ({ additionalProviders: true }));
 
@@ -42,6 +44,7 @@ vi.mock('@renderer/lib/ipc', () => ({
       giveMachineLogin,
       machineLoginOutcome,
       machineSealingKey,
+      machineListedLogins,
       localClaudeUsesVertex: async () => false,
     },
     featureFlags: {
@@ -76,6 +79,7 @@ let root: Root | null = null;
 
 beforeEach(() => {
   flagState.additionalProviders = true;
+  machineListedLogins.mockReset().mockResolvedValue([]);
   embeddedEnable.mockReset().mockResolvedValue(undefined);
   defaultWorkspace.mockReset().mockResolvedValue('/home/me/.switch/workspaces/pm-agent');
   hostEnable.mockReset().mockResolvedValue(undefined);
@@ -423,6 +427,107 @@ describe('the providers a server machine offers', () => {
     const names = [...el.querySelectorAll('button')].map((button) => button.textContent ?? '');
     expect(names.some((name) => name.startsWith('Claude Code'))).toBe(true);
     expect(names.some((name) => name.startsWith('Goose'))).toBe(false);
+  });
+
+  it('says on a card the box login the box reported, past a refused first one', async () => {
+    machineListedLogins.mockResolvedValue([
+      { provider: 'model:anthropic', revision: 1, updatedAt: null },
+      { provider: 'model:amazon-bedrock', revision: 1, updatedAt: null },
+    ]);
+    const onModelLoginChange = vi.fn();
+    const el = await render(
+      <MachineProviderPicker
+        serverId="server-1"
+        machine={{
+          ...BOX,
+          cloud: true,
+          kind: 'ec2',
+          modelLogins: true,
+          providers: [
+            // The box refused its Anthropic login: Goose runs on Bedrock, Claude Code on nothing.
+            {
+              provider: 'claude',
+              ready: false,
+              problem: 'login expired',
+              detail: "The box's Anthropic login didn't work: invalid x-api-key",
+              loginHelps: true,
+              boxModelLogin: 'anthropic',
+            },
+            {
+              provider: 'goose',
+              ready: true,
+              problem: null,
+              detail: null,
+              loginHelps: true,
+              boxModelLogin: 'amazon-bedrock',
+            },
+          ],
+        }}
+        value="goose"
+        onChange={vi.fn()}
+        defaultAgent="goose"
+        onModelLoginChange={onModelLoginChange}
+      />
+    );
+    await vi.waitFor(() =>
+      expect(tile(el, 'Goose').textContent).toContain("Uses the box's Amazon Bedrock login")
+    );
+    expect(tile(el, 'Goose').textContent).not.toContain('Anthropic');
+    expect(tile(el, 'Claude Code').textContent).toContain("The box's Anthropic login didn't work");
+    expect(onModelLoginChange).toHaveBeenLastCalledWith('amazon-bedrock');
+  });
+
+  it('forgets the box login picked for one provider once another is chosen', async () => {
+    machineListedLogins.mockResolvedValue([
+      { provider: 'model:anthropic', revision: 1, updatedAt: null },
+      { provider: 'model:amazon-bedrock', revision: 1, updatedAt: null },
+    ]);
+    const onAnthropic = { ready: true, problem: null, detail: null, loginHelps: true };
+    const machine: OwnedMachine = {
+      ...BOX,
+      cloud: true,
+      kind: 'ec2',
+      modelLogins: true,
+      providers: [
+        { provider: 'goose', ...onAnthropic, boxModelLogin: 'anthropic' },
+        { provider: 'pi', ...onAnthropic, boxModelLogin: 'anthropic' },
+      ],
+    };
+    const onModelLoginChange = vi.fn();
+    function Picker() {
+      const [value, setValue] = useState<AgentProviderId>('goose');
+      return (
+        <MachineProviderPicker
+          serverId="server-1"
+          machine={machine}
+          value={value}
+          onChange={setValue}
+          defaultAgent="goose"
+          onModelLoginChange={onModelLoginChange}
+        />
+      );
+    }
+    const el = await render(<Picker />);
+    const picker = await vi.waitFor(() => {
+      const found = el.querySelector<HTMLElement>('[role="combobox"]');
+      if (!found) throw new Error('No model login picker yet');
+      return found;
+    });
+    await act(async () => picker.click());
+    const bedrock = await vi.waitFor(() => {
+      const found = [...document.querySelectorAll<HTMLElement>('[role="option"]')].find(
+        (option) => option.textContent === 'Amazon Bedrock'
+      );
+      if (!found) throw new Error('No Amazon Bedrock option yet');
+      return found;
+    });
+    await act(async () => bedrock.click());
+    await vi.waitFor(() => expect(onModelLoginChange).toHaveBeenLastCalledWith('amazon-bedrock'));
+    await act(async () => tile(el, 'Pi').click());
+    await vi.waitFor(() =>
+      expect(tile(el, 'Pi').textContent).toContain("Uses the box's Anthropic login")
+    );
+    expect(onModelLoginChange).toHaveBeenLastCalledWith('anthropic');
   });
 
   it('picks the one ready provider for the user', async () => {

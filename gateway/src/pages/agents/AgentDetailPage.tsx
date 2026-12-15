@@ -86,7 +86,7 @@ export default function AgentDetailPage() {
   const { data: managedAgent } = useManagedAgent(
     capabilities.features.agent_management && ownedByViewer && agent ? agent.id : null,
   );
-  const showSkills = Boolean(ownedByViewer && managedAgent);
+  const showSkills = Boolean(capabilities.features.skills && ownedByViewer && managedAgent);
   const [renameOpen, setRenameOpen] = useState(false);
   const [renameNotice, setRenameNotice] = useState<{
     severity: "success" | "warning";

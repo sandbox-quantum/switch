@@ -147,7 +147,7 @@ describe('the note on an on/off grant', () => {
       levels_from_vendor: true,
     });
     expect(note).toContain(
-      'Permissions are based on Stripe-provided tool classifications, with additional restrictions enforced by Switch.'
+      "When enabled, helper accesses Stripe on your behalf. Permissions follow Stripe's tool classifications, with additional restrictions from Switch. Disabling access takes effect within one minute."
     );
   });
 

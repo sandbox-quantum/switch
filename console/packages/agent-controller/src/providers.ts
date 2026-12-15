@@ -74,7 +74,28 @@ export const PROVIDER_FLAGS: Readonly<Record<string, string>> = {
   cline: 'additional_agent_providers',
   junie: 'additional_agent_providers',
   hermes: 'additional_agent_providers',
+  muse: 'additional_agent_providers',
 };
+
+/** The flag that offers the experimental providers, and on a box their model providers and box model logins. */
+export const ADDITIONAL_AGENT_PROVIDERS_FLAG = 'additional_agent_providers';
+
+/**
+ * Whether the server offers what `additional_agent_providers` adds, as its
+ * last status answer said: the flag in its `feature_flags`, or, from a server
+ * that doesn't send that flag there, any provider the flag offers among its
+ * `offered_providers`. Null answers (none yet): not offered.
+ */
+export function additionalProvidersOffered(
+  flags: unknown,
+  serverOffers: readonly string[] | null
+): boolean {
+  if (typeof flags === 'object' && flags !== null) {
+    const value = (flags as Record<string, unknown>)[ADDITIONAL_AGENT_PROVIDERS_FLAG];
+    if (typeof value === 'boolean') return value;
+  }
+  return (serverOffers ?? []).some((id) => PROVIDER_FLAGS[id] === ADDITIONAL_AGENT_PROVIDERS_FLAG);
+}
 
 /**
  * What a box offers of `providers` (`providersFor(true)`): a provider every

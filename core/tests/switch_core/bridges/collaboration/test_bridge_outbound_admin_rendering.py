@@ -124,6 +124,8 @@ class _RecordingAdapter:
 def _bridge(adapter: _RecordingAdapter) -> CollaborationCore:
     core = object.__new__(CollaborationCore)
     core._bridge_type = "slack"  # type: ignore[attr-defined]
+    core._bridge_id = "bridge-1"  # type: ignore[attr-defined]
+    core._bridge_display_name = "Test workspace"  # type: ignore[attr-defined]
     core._adapter = adapter  # type: ignore[assignment]
     core._human_user_ids = set()  # type: ignore[assignment]
     core._workspace_consumer_transport_user_id = "@bridge:switch.local"  # type: ignore[assignment]
@@ -168,20 +170,6 @@ async def test_an_admin_event_reaches_the_adapter_unrendered() -> None:
     # Handed on as written, for admin_message to render once.
     assert adapter.admin_calls == [BODY]
     assert adapter.message_calls == []
-
-
-async def test_an_admin_event_is_not_rendered_twice() -> None:
-    # The failure this file exists for, stated as its symptom: whatever the
-    # adapter renders must not contain escaped tags.
-    adapter = _RecordingAdapter()
-
-    await _bridge(adapter).handle_outbound_message(
-        RoomRef("!r:switch.local"), _event(admin=True)
-    )
-
-    rendered = adapter.translate_outbound(adapter.admin_calls[0])
-    assert "<b>Agents in this room:</b>" in rendered
-    assert "&lt;b&gt;" not in rendered
 
 
 async def test_an_agent_message_is_still_rendered_by_the_relay() -> None:

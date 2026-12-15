@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { chmod, mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { isAbsolute, join, relative, resolve } from 'node:path';
+import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseDocument } from 'yaml';
 import { createAcpAdapter, type AcpAdapter } from '../acp/acp-adapter';
@@ -585,9 +585,16 @@ export async function dshVersion(binaryPath: string, input: AcpLaunchInput): Pro
   return stdout.trim().split(/\s+/).at(-1) ?? '';
 }
 
+const fold = (path: string) => {
+  const resolved = resolve(path);
+  return process.platform === 'darwin' || process.platform === 'win32'
+    ? resolved.toLowerCase()
+    : resolved;
+};
+
 const contains = (parent: string, path: string) => {
-  const from = relative(parent, path);
-  return from === '' || (!from.startsWith('..') && !isAbsolute(from));
+  const from = relative(fold(parent), fold(path));
+  return from === '' || (from !== '..' && !from.startsWith(`..${sep}`) && !isAbsolute(from));
 };
 
 /**
@@ -621,7 +628,9 @@ export async function dshLaunch(input: AcpLaunchInput): Promise<AcpLaunch> {
   // where it could undo the gate at the next launch.
   if (
     runtimeMode === 'auto-accept-edits' &&
-    [dshHome(env, cwd), dshStateDirectory(env)].some((directory) => contains(cwd, directory))
+    [dshHome(env, cwd), dshStateDirectory(env)].some(
+      (directory) => contains(cwd, directory) || contains(directory, cwd)
+    )
   )
     throw new Error(
       "DeepSeek Harness's own settings are inside this agent's directory, where auto-accept-edits would let it change them. Give the agent a directory that does not contain them, or turn auto-accept-edits off."

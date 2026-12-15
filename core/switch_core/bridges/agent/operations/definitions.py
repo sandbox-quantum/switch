@@ -76,6 +76,7 @@ from switch_core.names import refuse_hidden_characters
 from switch_core.providers.registry import offered_provider_ids
 from switch_core.rooms_yaml import GroupSpec, RoomReader, template_json_schema
 from switch_core.security_events import SecuritySignal, log_security_event
+from switch_core.session_activity.reply_status import HOST_SESSION_STARTING_LINE
 from switch_core.telemetry.milestones import making_from_template
 from switch_core.telemetry.templates import report_template_run
 from switch_core.template_guide import TEMPLATE_GUIDE
@@ -888,6 +889,9 @@ async def post_message(
 
     spec = parse_ui_spec(ui) if ui is not None else None
     protocol = get_protocol()
+    if body == HOST_SESSION_STARTING_LINE and spec is None:
+        # The asking message's marker says the agent is on it (`reply_status.py`).
+        return {"event_id": None, "not_posted": "Not needed on this server."}
     sent = await protocol.send_message(
         agent_id,
         room_id,
@@ -3054,6 +3058,10 @@ async def get_room_detail(room_id: str) -> dict[str, Any]:
         root-first ancestry, e.g. "Parent / Child"; null when standalone),
         agent_names, agent_statuses (keyed by agent name), connected_user_names,
         aliases (per-room agent aliases, keyed by agent name → alias),
+        agent_room_settings (what each agent runs with in this room in place
+        of its own settings, keyed by agent name: `model`, `advanced_config`
+        and `instructions`, each only when set; an agent that runs here as it
+        does everywhere is absent),
         roles (the room's assumable roles, mirroring list_roles: each entry has
         name, exclusive, instructions_preview, held_by (holder objects with
         presence), and assumable_by_me)}.

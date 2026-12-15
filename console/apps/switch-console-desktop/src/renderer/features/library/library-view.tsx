@@ -1,9 +1,26 @@
 import { LIST_PAGE_WIDTH, ListToolbar } from '@switch-console/chat-ui/components/list-toolbar';
 import { ServerPage, ServerTableEmpty } from '@switch-console/chat-ui/components/server-page';
 import { Button } from '@switch-console/chat-ui/primitives/button';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from '@switch-console/chat-ui/primitives/dropdown-menu';
 import { SegmentedControl } from '@switch-console/chat-ui/primitives/segmented-control';
 import { useQuery } from '@tanstack/react-query';
-import { FileText, Library, Link2, Package, Plus, Shapes, Sparkles } from 'lucide-react';
+import {
+  ChevronDown,
+  FileText,
+  Library,
+  Link2,
+  Package,
+  Pencil,
+  Plus,
+  Shapes,
+  Sparkles,
+  Upload,
+} from 'lucide-react';
 import { observer } from 'mobx-react-lite';
 import { useEffect, useState } from 'react';
 import type { GuardResult, ViewDefinition } from '@renderer/app/view-registry';
@@ -14,12 +31,16 @@ import { administersWorkspaceInScope } from '@renderer/features/switch-servers/w
 import { workspacesStore } from '@renderer/features/workspaces/workspaces-store';
 import { FilterSelect } from '@renderer/lib/components/filter-select';
 import { failureText } from '@renderer/lib/errors/describe-failure';
+import { useFeatureFlags } from '@renderer/lib/hooks/useFeatureFlags';
 import { rpc } from '@renderer/lib/ipc';
 import { useNavigate, useParams } from '@renderer/lib/layout/navigation-provider';
 import { useShowModal } from '@renderer/lib/modal/modal-provider';
 import { appState } from '@renderer/lib/stores/app-state';
 import { SearchInput } from '@renderer/lib/ui/search-input';
-import { serverSupportsSkills } from '@shared/core/switch-servers/gateway-compatibility';
+import {
+  serverSupportsSkills,
+  serverSupportsSkillsImport,
+} from '@shared/core/switch-servers/gateway-compatibility';
 import type { LibraryItem, LibraryKind } from '@shared/core/switch-servers/library';
 import { LibraryCard } from './library-card';
 import {
@@ -72,14 +93,17 @@ const LibraryPanel = observer(function LibraryPanel() {
   const showNew = useShowModal('newLibraryItemModal');
   const showDelete = useShowModal('deleteLibraryItemModal');
   const showType = useShowModal('referenceTypeModal');
-  const skillsSupported = serverSupportsSkills(
-    switchServersStore.statusFor(serverId)?.user?.server
-  );
+  const serverDeclaration = switchServersStore.statusFor(serverId)?.user?.server;
+  const skillsFlag = useFeatureFlags(serverId).skills;
+  const skillsSupported = skillsFlag === true && serverSupportsSkills(serverDeclaration);
+  const skillsImportSupported =
+    skillsFlag === true && serverSupportsSkillsImport(serverDeclaration);
   const offeredKinds = skillsSupported ? KINDS : KINDS.filter((k) => k.value !== 'skills');
   const [tab, setTab] = useState<LibraryTab>(
     initialKind === 'skills' && !skillsSupported ? 'references' : (initialKind ?? 'references')
   );
   const [skillCreateNonce, setSkillCreateNonce] = useState(0);
+  const [skillImportNonce, setSkillImportNonce] = useState(0);
   const [skillResetNonce, setSkillResetNonce] = useState(0);
   // Coming back from an item's page lands on that item's kind.
   useEffect(() => {
@@ -130,12 +154,51 @@ const LibraryPanel = observer(function LibraryPanel() {
     <ServerPage
       width={LIST_PAGE_WIDTH}
       title="Resources"
-      description="References, documents, skills, and collections for your agents and rooms."
+      description={
+        skillsSupported
+          ? 'References, documents, skills, and collections for your agents and rooms.'
+          : 'References, documents, and collections for your agents and rooms.'
+      }
       action={
-        <Button size="sm" disabled={workspaceId === null} onClick={create}>
-          <Plus className="size-4" />
-          {onSkills ? 'New skill' : onTypes ? 'New reference type' : `New ${text.noun}`}
-        </Button>
+        onSkills && skillsImportSupported ? (
+          <DropdownMenu>
+            <DropdownMenuTrigger
+              render={
+                <Button size="sm" disabled={workspaceId === null}>
+                  <Plus className="size-4" />
+                  New skill
+                  <ChevronDown className="size-3.5" />
+                </Button>
+              }
+            />
+            <DropdownMenuContent align="end" className="w-max whitespace-nowrap">
+              <DropdownMenuItem onClick={create}>
+                <Pencil className="size-4" />
+                Write a skill
+              </DropdownMenuItem>
+              <DropdownMenuItem
+                onClick={() => {
+                  if (workspaceId === null) return;
+                  void appState.navigation.whenLeaveAllowed(
+                    'library',
+                    { serverId, kind: 'skills' },
+                    () => {
+                      setSkillImportNonce((n) => n + 1);
+                    }
+                  );
+                }}
+              >
+                <Upload className="size-4" />
+                Import…
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        ) : (
+          <Button size="sm" disabled={workspaceId === null} onClick={create}>
+            <Plus className="size-4" />
+            {onSkills ? 'New skill' : onTypes ? 'New reference type' : `New ${text.noun}`}
+          </Button>
+        )
       }
     >
       {workspaceId === null ? (
@@ -145,7 +208,11 @@ const LibraryPanel = observer(function LibraryPanel() {
       ) : (
         <div className="flex flex-col gap-4">
           <SegmentedControl
-            ariaLabel="References, documents, skills, packages or reference types"
+            ariaLabel={
+              skillsSupported
+                ? 'References, documents, skills, packages or reference types'
+                : 'References, documents, packages or reference types'
+            }
             value={tab}
             onChange={(next) => {
               if (next === tab) return;
@@ -218,7 +285,9 @@ const LibraryPanel = observer(function LibraryPanel() {
               workspaceId={workspaceId}
               skillId={skillId ?? null}
               createNonce={skillCreateNonce}
+              importNonce={skillImportNonce}
               resetNonce={skillResetNonce}
+              supportsImport={skillsImportSupported}
             />
           ) : onTypes ? (
             <ReferenceTypesPanel workspaceId={workspaceId} viewerId={viewer.id} filter={filter} />

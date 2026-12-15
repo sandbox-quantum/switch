@@ -37,6 +37,7 @@ from switch_core.feature_flags import (
 )
 from switch_core.keys import Keyring
 from switch_core.outbound import OutboundPolicy
+from switch_core.skill_limits import DEFAULT_SKILL_LIMITS, SkillLimits
 
 DeploymentKind = Literal["switch_cloud", "managed_by_console", "self_hosted"]
 
@@ -730,6 +731,13 @@ class SwitchConfig(BaseSettings):
     # `one_organization_one_workspace`.
     gateway_one_organization_one_workspace: bool | None = None
 
+    # Self-service account deletion (`DELETE /auth/me` and `GET /auth/me/deletion`
+    # with `mode=delete`). Off by default while Switch Rooms and Switch Trust
+    # share one WorkOS environment: deleting an account with its organizations
+    # can remove the shared WorkOS organization and user without notifying
+    # Switch Trust. Re-enable once cross-product deletion is coordinated.
+    gateway_allow_account_deletion: bool = False
+
     # Test and canary servers only. Lets a person wipe their own account
     # through `POST /auth/me/reset-test-account`: the messaging apps, rooms,
     # agents, machines, workspaces and organization they alone are in, and
@@ -1199,6 +1207,45 @@ class SwitchConfig(BaseSettings):
         validation_alias=AliasChoices("request_max_bytes", "request_body_max_bytes"),
     )
 
+    # Central configurable limits for Switch skills (`skill_limits.py`).
+    skill_upload_max_bytes: int = Field(
+        default=DEFAULT_SKILL_LIMITS.upload_max_bytes, ge=1024
+    )
+    skill_max_bytes: int = Field(default=DEFAULT_SKILL_LIMITS.max_skill_bytes, ge=1024)
+    skill_max_file_bytes: int = Field(
+        default=DEFAULT_SKILL_LIMITS.max_file_bytes, ge=1024
+    )
+    skill_max_total_bytes: int = Field(
+        default=DEFAULT_SKILL_LIMITS.max_total_bytes, ge=1024
+    )
+    skill_max_extra_files: int = Field(
+        default=DEFAULT_SKILL_LIMITS.max_extra_files, ge=0
+    )
+    skill_max_per_agent: int = Field(
+        default=DEFAULT_SKILL_LIMITS.max_skills_per_agent, ge=1
+    )
+
+    @property
+    def skill_limits(self) -> SkillLimits:
+        return SkillLimits(
+            upload_max_bytes=self.skill_upload_max_bytes,
+            max_skill_bytes=self.skill_max_bytes,
+            max_file_bytes=self.skill_max_file_bytes,
+            max_total_bytes=self.skill_max_total_bytes,
+            max_extra_files=self.skill_max_extra_files,
+            max_skills_per_agent=self.skill_max_per_agent,
+        )
+
+    @model_validator(mode="after")
+    def _validate_skill_limits(self) -> "SwitchConfig":
+        check_request_cap = (
+            "skills" in self.feature_flags and self.feature_flags["skills"]
+        ) or "skill_max_total_bytes" in self.model_fields_set
+        self.skill_limits.validate(
+            request_max_bytes=self.request_max_bytes if check_request_cap else None
+        )
+        return self
+
     @property
     def upload_max_bytes(self) -> int:
         """The body cap of the two upload routes: the most one post may carry,
@@ -1362,6 +1409,11 @@ class SwitchConfig(BaseSettings):
     # sidebar sends two at a time; one from before `GET /gateway/agents/rooms`
     # sends one per agent, which queue.
     gateway_requests_per_caller: int = Field(default=4, ge=1)
+    # While no other caller is waiting, one may run more than its share, up to
+    # this share of the gateway's requests at once (`gateway_requests_at_once`),
+    # so a caller alone on a process isn't slowed for nothing. Well under 1, so
+    # a caller that arrives still finds a turn free: 0.5 of 30 is 15.
+    gateway_caller_burst_share: float = Field(default=0.5, gt=0, le=1)
     # The part of the gateway's share (`gateway_pool_share`) requests with no
     # valid session or cloud controller's bearer may hold at once, however
     # many addresses they come from. Past it they wait their turn and then
@@ -2171,6 +2223,14 @@ class SwitchConfig(BaseSettings):
         """Gateway requests a process runs at once (`gateway_pool_share`)."""
         pool = self.db_pool_size + self.db_max_overflow
         return max(1, int(pool * self.gateway_pool_share))
+
+    @property
+    def gateway_requests_per_caller_burst(self) -> int:
+        """The most one caller may run while nobody else is waiting."""
+        return max(
+            self.gateway_requests_per_caller,
+            int(self.gateway_requests_at_once * self.gateway_caller_burst_share),
+        )
 
     @property
     def gateway_anonymous_requests_at_once(self) -> int:

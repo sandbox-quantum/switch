@@ -299,5 +299,8 @@ it('hands each hub ticket over once, newest kept, and gives up waiting after its
   // One with a bad HMAC is ignored, and replaces nothing.
   give('d'.repeat(32));
   expect(control.giveHubTicket('e'.repeat(32), ticketMac(key, 'x'))).toBeNull();
+  expect(
+    control.giveHubTicket(`taken:${'d'.repeat(32)}`, takenMac(key, 'd'.repeat(32)))
+  ).toBeNull();
   expect(await control.takeHubTicket(20)).toBe('d'.repeat(32));
 });

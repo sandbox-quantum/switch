@@ -19,7 +19,7 @@ from datetime import datetime
 from enum import StrEnum
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from switch_core.db.audit_history_ddl import WORKSPACE_DELETED_ACTION
@@ -457,6 +457,32 @@ async def record_audit_event(
         organization_id=None,
     )
     return event
+
+
+async def seconds_since_last(
+    session: AsyncSession, *, action: AuditAction, target_id: str
+) -> float | None:
+    """How long ago `action` was last recorded on `target_id` in the bound
+    tenant, by the database's clock, or None if it never was.
+
+    Takes a lock on the pair until the caller's transaction ends, so two
+    requests asking at once are answered one after the other and the second
+    sees the event the first recorded."""
+    await session.execute(
+        select(
+            func.pg_advisory_xact_lock(
+                func.hashtextextended(f"{action.value}:{target_id}", 0)
+            )
+        )
+    )
+    seconds = await session.scalar(
+        select(
+            func.extract(
+                "epoch", func.clock_timestamp() - func.max(AuditEvent.occurred_at)
+            )
+        ).where(AuditEvent.action == action.value, AuditEvent.target_id == target_id)
+    )
+    return None if seconds is None else float(seconds)
 
 
 async def record_organization_audit_event(

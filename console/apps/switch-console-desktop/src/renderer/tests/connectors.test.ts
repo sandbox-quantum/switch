@@ -23,6 +23,7 @@ import {
   type ConnectorViewer,
   connectorAppSetUp,
   connectorCardState,
+  connectorCardView,
 } from '@renderer/features/connectors/connector-card-state';
 import {
   disconnectCopy,
@@ -111,6 +112,7 @@ function entry(overrides: Partial<ConnectionCatalogEntry> = {}): ConnectionCatal
     app: null,
     workspace_enabled: true,
     organization_locked: false,
+    custom: null,
     ...overrides,
   };
 }
@@ -660,6 +662,46 @@ describe("a card's own control", () => {
   });
 });
 
+describe('a custom connector', () => {
+  const custom = {
+    audience: 'personal' as const,
+    added_by: { id: 'u2', name: 'Grace' },
+    added_at: '2026-12-01T10:00:00Z',
+    url: 'https://mcp.acme.example/mcp',
+    header_name: null,
+    header_prefix: null,
+    icon_data_url: 'data:image/png;base64,AAAA',
+    can_edit: true,
+    can_change_audience: false,
+  };
+
+  it('shows its own icon, whose it is and who added it on its card', () => {
+    expect(connectorCardView(entry({ custom }), MEMBER, false)).toMatchObject({
+      iconUrl: custom.icon_data_url,
+      badge: null,
+      tags: [
+        { label: 'Custom', tone: 'muted' },
+        { label: 'Only you', tone: 'good' },
+      ],
+      detail: 'Added by Grace',
+      quick: 'connect',
+    });
+  });
+
+  it('shows its host for a missing description, and no category beside whose it is', () => {
+    expect(
+      connectorCardView(entry({ custom, description: '', category: null }), MEMBER, false)
+    ).toMatchObject({ description: 'mcp.acme.example', meta: '' });
+  });
+
+  it('offers to connect one that takes no credentials, and nothing to redo once connected', () => {
+    expect(profileConnectAction(entry({ auth_type: 'none', custom }))).toBe('connect');
+    expect(
+      profileConnectAction(entry({ auth_type: 'none', custom, status: 'connected' }))
+    ).toBeNull();
+  });
+});
+
 describe('the profile', () => {
   it('says who the connection is as, and what was allowed', () => {
     expect(connectedAsLine(entry())).toBeNull();
@@ -672,6 +714,16 @@ describe('the profile', () => {
     expect(connectedAsLine(entry({ status: 'needs_reauthorization', consent: null }))).toBe(
       'Connected'
     );
+    expect(
+      connectedAsLine(
+        entry({
+          auth_type: 'none',
+          status: 'connected',
+          external_identity: 'Deepwiki',
+          consent: 'write',
+        })
+      )
+    ).toBe('Connected · Read and write');
     expect(
       connectedAsLine(
         entry({

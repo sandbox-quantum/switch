@@ -1,4 +1,4 @@
-import { Copy, ExternalLink } from "lucide-react";
+import { ChevronRight, Copy, Download, ExternalLink } from "lucide-react";
 import {
   Alert,
   Box,
@@ -6,6 +6,7 @@ import {
   Checkbox,
   Chip,
   CircularProgress,
+  Collapse,
   DialogActions,
   DialogContent,
   DialogTitle,
@@ -36,6 +37,9 @@ import {
   asksWhoConnects,
   confirmBeforeCheck,
   fitsChoice,
+  type InstructionDownload,
+  type ManualSetupFallback,
+  manualSetupFallback,
   peopleIn,
   type SecretField,
   secretFields,
@@ -81,6 +85,167 @@ function Copyable({ value }: { value: string }) {
         </IconButton>
       </Tooltip>
     </Stack>
+  );
+}
+
+/** Locally generated manifest JSON download button + short reassurance note. */
+function ManifestDownload({ download }: { download: InstructionDownload }) {
+  const triggerDownload = () => {
+    const blob = new Blob([`${download.content}\n`], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement("a");
+    anchor.href = url;
+    anchor.download = download.filename;
+    document.body.appendChild(anchor);
+    anchor.click();
+    anchor.remove();
+    URL.revokeObjectURL(url);
+  };
+
+  return (
+    <Stack spacing={0.75} sx={{ mt: 0.25, alignItems: "flex-start" }}>
+      <Button
+        variant="contained"
+        size="small"
+        startIcon={<Download size={15} aria-hidden="true" />}
+        onClick={triggerDownload}
+      >
+        {download.label}
+      </Button>
+      {download.note && (
+        <Typography variant="caption" sx={{ color: "text.secondary" }}>
+          {download.note}
+        </Typography>
+      )}
+    </Stack>
+  );
+}
+
+/** Borderless text toggle tucked beneath manifest setup steps for manual entry. */
+function ManualSetupDropdown({ fallback }: { fallback: ManualSetupFallback }) {
+  const [expanded, setExpanded] = useState(false);
+  const [scopeQuery, setScopeQuery] = useState("");
+  const [copiedAll, setCopiedAll] = useState(false);
+
+  const showFilter = fallback.scopes.length > 15;
+  const normalized = scopeQuery.trim().toLowerCase();
+  const visibleScopes =
+    showFilter && normalized
+      ? fallback.scopes.filter((scope) => scope.toLowerCase().includes(normalized))
+      : fallback.scopes;
+
+  const copyAllScopes = () => {
+    void navigator.clipboard?.writeText(fallback.scopes.join("\n"));
+    setCopiedAll(true);
+    window.setTimeout(() => setCopiedAll(false), 1800);
+  };
+
+  return (
+    <Box sx={{ pt: 0.25 }}>
+      <Box
+        component="button"
+        type="button"
+        aria-expanded={expanded}
+        onClick={() => setExpanded((open) => !open)}
+        sx={{
+          border: 0,
+          p: 0,
+          bgcolor: "transparent",
+          color: "text.secondary",
+          display: "inline-flex",
+          alignItems: "center",
+          gap: 0.5,
+          cursor: "pointer",
+          fontFamily: "inherit",
+          "&:hover": { color: "text.primary" },
+        }}
+      >
+        <ChevronRight
+          size={15}
+          aria-hidden="true"
+          style={{
+            flexShrink: 0,
+            transform: expanded ? "rotate(90deg)" : "none",
+            transition: "transform 0.15s ease",
+          }}
+        />
+        <Typography variant="body2" sx={{ color: "inherit" }}>
+          {fallback.title}
+        </Typography>
+      </Box>
+      <Collapse in={expanded} unmountOnExit>
+        <Stack
+          spacing={1.5}
+          sx={{
+            mt: 1.25,
+            pl: 2.25,
+            borderLeft: "2px solid var(--sw-border)",
+          }}
+        >
+          <Stack spacing={0.5}>
+            <Typography variant="caption" sx={{ fontWeight: 600, color: "text.primary" }}>
+              {fallback.redirectHeading}
+            </Typography>
+            <Typography variant="caption" sx={{ color: "text.secondary" }}>
+              {fallback.redirectText}
+            </Typography>
+            {fallback.redirectUris.map((uri) => (
+              <Copyable key={uri} value={uri} />
+            ))}
+          </Stack>
+          {fallback.scopes.length > 0 && (
+            <Stack spacing={0.5}>
+              <Stack direction="row" sx={{ alignItems: "center", justifyContent: "space-between", gap: 1 }}>
+                <Typography variant="caption" sx={{ fontWeight: 600, color: "text.primary" }}>
+                  {fallback.scopesHeading}
+                </Typography>
+                <Button size="small" variant="text" onClick={copyAllScopes} sx={{ minWidth: 0, py: 0 }}>
+                  {copiedAll ? "Copied" : "Copy all"}
+                </Button>
+              </Stack>
+              <Typography variant="caption" sx={{ color: "text.secondary" }}>
+                {fallback.scopesText}
+              </Typography>
+              {showFilter && (
+                <TextField
+                  size="small"
+                  placeholder={`Filter ${fallback.scopes.length} scopes…`}
+                  value={scopeQuery}
+                  onChange={(event) => setScopeQuery(event.target.value)}
+                  slotProps={{ htmlInput: { "aria-label": "Filter scopes" } }}
+                />
+              )}
+              {visibleScopes.length === 0 ? (
+                <Typography variant="caption" sx={{ color: "text.secondary" }}>
+                  No scopes match &ldquo;{scopeQuery}&rdquo;.
+                </Typography>
+              ) : (
+                <Box
+                  component="ul"
+                  sx={{
+                    m: 0,
+                    pl: 2,
+                    maxHeight: 168,
+                    overflowY: "auto",
+                  }}
+                >
+                  {visibleScopes.map((scope) => (
+                    <Typography
+                      component="li"
+                      key={scope}
+                      variant="caption"
+                      sx={{ fontFamily: "monospace", display: "list-item", lineHeight: 1.65 }}
+                    >
+                      {scope}
+                    </Typography>
+                  ))}
+                </Box>
+              )}
+            </Stack>
+          )}
+        </Stack>
+      </Collapse>
+    </Box>
   );
 }
 
@@ -420,6 +585,9 @@ export default function SetupDialog({
                     <Typography variant="body2" sx={{ color: instruction.title ? "text.secondary" : "text.primary" }}>
                       {instruction.text}
                     </Typography>
+                    {instruction.download && (
+                      <ManifestDownload key={`${app.slug}-${String(open)}`} download={instruction.download} />
+                    )}
                     {instruction.link && (
                       <Link
                         href={instruction.link.href}
@@ -458,6 +626,12 @@ export default function SetupDialog({
                   </StepCard>
                 ))}
               </StepCards>
+              {(() => {
+                const fallback = manualSetupFallback(app);
+                return fallback ? (
+                  <ManualSetupDropdown key={`${app.slug}-${String(open)}`} fallback={fallback} />
+                ) : null;
+              })()}
             </>
           )}
 

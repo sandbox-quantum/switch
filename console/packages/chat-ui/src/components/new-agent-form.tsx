@@ -9,6 +9,7 @@ import {
   useState,
 } from 'react';
 import { cn } from '../model/cn';
+import { type ModelProvider, modelProviderLabel } from '../model/model-key-login';
 import type { NewAgentFormState } from '../model/new-agent-form';
 import type { MachineProviderOption } from '../model/provider-catalogue';
 import { Alert, AlertAction, AlertDescription } from '../primitives/alert';
@@ -472,6 +473,8 @@ export function MachineProviderPicker<P extends string>({
   loginOffered,
   loginInCard,
   giveLogin,
+  note,
+  offCloud,
 }: {
   machineName: string;
   /** The person's Switch Cloud machine: a provider missing there is one still to come. */
@@ -498,6 +501,14 @@ export function MachineProviderPicker<P extends string>({
   loginInCard: boolean;
   /** The form giving the machine a login for the provider. */
   giveLogin: (providerId: P, onClose: () => void) => ReactNode;
+  /** More about a provider, under its status on its card (the box model login it uses); null for nothing. */
+  note?: (providerId: P) => string | null;
+  /**
+   * What a Switch Cloud card says of a provider kept off Switch Cloud
+   * (`offCloudTag`: "Runs on your own computer"), or null for one that is
+   * still to come there.
+   */
+  offCloud?: (providerId: P) => string | null;
 }) {
   const ready = useMemo(
     () => options.filter((option) => option.ready).map((option) => option.id),
@@ -505,21 +516,40 @@ export function MachineProviderPicker<P extends string>({
   );
   const missing = (option: MachineProviderOption<P>) =>
     option.problem === 'not installed' || option.problem === 'not available';
+  // A provider no Switch Cloud device runs, whatever the device has reported so far.
+  const keptOff = (option: MachineProviderOption<P>) =>
+    cloud && !option.ready ? (offCloud?.(option.id) ?? null) : null;
+  // Switch Cloud's check of it hasn't run yet: its CLIs come with the box, so
+  // the check is soon, and may well find it signed in. A person's own machine
+  // can take longer to report, and a login is how a headless one gets one.
+  const checking = (option: MachineProviderOption<P>) =>
+    cloud && !option.ready && (option.problem?.endsWith('not checked yet') ?? false);
   // Installed there but not signed in, with a login the machine can be given.
   const givable = acceptsLogins
-    ? options.filter((option) => !option.ready && !missing(option) && loginOffered(option.id))
+    ? options.filter(
+        (option) =>
+          !option.ready &&
+          !missing(option) &&
+          !keptOff(option) &&
+          !checking(option) &&
+          loginOffered(option.id)
+      )
     : [];
   const [giving, setGiving] = useState<P | null>(null);
   const status = (option: MachineProviderOption<P>) =>
     !option.problem
       ? 'Ready'
-      : cloud && missing(option)
-        ? 'Coming soon'
-        : loginInCard && option.problem === 'not installed'
-          ? `Not installed on ${machineName}`
-          : loginInCard && option.problem === 'not available'
-            ? `Not available on ${machineName}`
-            : capitalize(option.problem);
+      : keptOff(option)
+        ? keptOff(option)
+        : checking(option)
+          ? 'Checking…'
+          : cloud && missing(option)
+            ? 'Coming soon'
+            : loginInCard && option.problem === 'not installed'
+              ? `Not installed on ${machineName}`
+              : loginInCard && option.problem === 'not available'
+                ? `Not available on ${machineName}`
+                : capitalize(option.problem);
 
   useEffect(() => {
     if (value) return;
@@ -561,6 +591,9 @@ export function MachineProviderPicker<P extends string>({
               {icon(option.id)}
               <span className="w-full truncate text-sm text-foreground">{option.name}</span>
               <span className="text-xs text-foreground-muted">{status(option)}</span>
+              {note?.(option.id) && (
+                <span className="text-xs text-foreground-muted">{note(option.id)}</span>
+              )}
             </button>
             {loginInCard && givable.includes(option) && (
               <Button
@@ -598,6 +631,55 @@ export function MachineProviderPicker<P extends string>({
               ))}
             </div>
           )}
+    </Field>
+  );
+}
+
+/**
+ * Which of the box's model logins a new agent uses, where more than one
+ * fits its provider (`fitting`, in the order the provider would pick them).
+ * Stored on the agent as its `modelLogin`.
+ */
+export function ModelLoginPicker({
+  providerName,
+  machineName,
+  fitting,
+  value,
+  onChange,
+}: {
+  providerName: string;
+  machineName: string;
+  fitting: readonly ModelProvider[];
+  value: ModelProvider;
+  onChange: (provider: ModelProvider) => void;
+}) {
+  return (
+    <Field>
+      <FieldLabel htmlFor="agent-model-login">Model login</FieldLabel>
+      <Select
+        value={value}
+        onValueChange={(next) => {
+          if (next !== null) onChange(next as ModelProvider);
+        }}
+      >
+        <SelectTrigger id="agent-model-login" aria-label="Model login">
+          <SelectValue>
+            {(chosen: string) => modelProviderLabel(chosen as ModelProvider)}
+          </SelectValue>
+        </SelectTrigger>
+        <SelectContent>
+          {fitting.map((provider) => (
+            <SelectItem key={provider} value={provider}>
+              {modelProviderLabel(provider)}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+      <FieldDescription>
+        {providerName} can use {fitting.length === 2 ? 'both' : 'each'} of {machineName}’s{' '}
+        {fitting.map(modelProviderLabel).join(fitting.length === 2 ? ' and ' : ', ')} logins. The
+        agent uses the one you pick.
+      </FieldDescription>
     </Field>
   );
 }

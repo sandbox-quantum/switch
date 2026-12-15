@@ -24,6 +24,7 @@ from switch_core.bridges.collaboration.models import InboundInteraction
 from switch_core.bridges.collaboration.session.renderers import INTERRUPT_ACTION
 from switch_core.clients.admin_messages import ADMIN_MARKER, AGENT_CHANGE_KEY
 from switch_core.clients.mentions import mention_tokens
+from switch_core.db.stores.bridge_message_map_store import CARD_ANSWERER_ID
 from switch_core.delivery.addressing import named_agents
 from switch_core.sessions.errors import SessionError
 from switch_core.transport.derived_ids import derived_writes
@@ -371,7 +372,10 @@ def test_a_card_not_posted_by_an_agent_is_refused() -> None:
     _press(bridge)
 
     assert bridge.actor.sent == []
-    assert bridge._adapter.told
+    assert bridge._adapter.told == [
+        "That button isn't on an agent's card in this room, so your answer "
+        "was not sent."
+    ]
 
 
 def test_a_message_without_a_card_is_refused() -> None:
@@ -380,7 +384,10 @@ def test_a_message_without_a_card_is_refused() -> None:
     _press(bridge)
 
     assert bridge.actor.sent == []
-    assert bridge._adapter.told
+    assert bridge._adapter.told == [
+        "That button isn't on an agent's card in this room, so your answer "
+        "was not sent."
+    ]
 
 
 def test_a_press_on_a_message_the_bridge_did_not_post_is_refused() -> None:
@@ -549,10 +556,19 @@ def test_a_press_again_after_a_refusal_is_run_again() -> None:
     assert len(bridge.events) == 3
 
 
-def test_a_press_naming_no_button_of_the_notice_runs_nothing() -> None:
+@pytest.mark.parametrize(
+    ("action_id", "value"),
+    [
+        pytest.param("switch.ui:confirm", "n-0", id="another-notice"),
+        pytest.param("switch.ui:#1", "n-1", id="by-position"),
+    ],
+)
+def test_a_press_naming_no_button_of_the_notice_runs_nothing(
+    action_id: str, value: str
+) -> None:
     bridge = _commanding_bridge(_notice())
 
-    _press(bridge, action_id="switch.ui:confirm", value="n-0")
+    _press(bridge, action_id=action_id, value=value)
 
     assert bridge.events == []
     assert bridge._adapter.told == [
@@ -599,17 +615,6 @@ def test_an_unlinked_account_is_told_to_link_it() -> None:
 
     assert bridge.events == []
     assert bridge._adapter.told == [f"Only Raul can approve this. {LINK_YOUR_ACCOUNT}"]
-
-
-def test_a_press_by_position_is_not_one_of_the_notices_buttons() -> None:
-    bridge = _commanding_bridge(_notice())
-
-    _press(bridge, action_id="switch.ui:#1", value="n-1")
-
-    assert bridge.events == []
-    assert bridge._adapter.told == [
-        "That button isn't on this notice, so nothing was changed."
-    ]
 
 
 def test_an_agents_look_alike_notice_is_not_a_command() -> None:
@@ -991,24 +996,6 @@ async def test_a_platform_press_from_a_presser_who_may_not_address_is_refused(
     ]
 
 
-@pytest.mark.parametrize("platform_press", PLATFORM_PRESSES)
-async def test_a_platform_press_made_twice_is_delivered_once(
-    platform_press: PlatformPress,
-) -> None:
-    bridge, interaction = await _platform_bridge(platform_press)
-
-    await _deliver(bridge, interaction)
-    await _deliver(
-        bridge, interaction.model_copy(update={"sender_id": "U2", "sender_name": "bob"})
-    )
-
-    assert len(bridge.actor.sent) == 1
-    assert len(bridge._adapter.settled) == 1
-    [told] = bridge._adapter.told
-    assert told.startswith("This card was already answered by ")
-    assert "<!" not in told and "<@" not in told
-
-
 @pytest.mark.parametrize(
     ("platform_press", "shown_as"),
     [
@@ -1027,10 +1014,13 @@ async def test_a_card_is_answered_by_the_name_the_platform_shows(
     await _deliver(bridge, interaction)
 
     assert interaction.sender_display_name == shown_as
-    assert (
-        bridge._bridge_message_map_store.answers[interaction.message_ref]["by"]
-        == shown_as
-    )
+    assert len(bridge.actor.sent) == 1
+    assert len(bridge._adapter.settled) == 1
+    answer = bridge._bridge_message_map_store.answers[interaction.message_ref]
+    assert answer["by"] == shown_as
+    # Who pressed, by id, which the shown name cannot say: erasure finds
+    # their answers by it.
+    assert answer[CARD_ANSWERER_ID] == _Human.transport_user_id
     assert bridge._adapter.told == [
         f"This card was already answered by {shown_as} ({INJECTED_LABEL}).".replace(
             "<", "<\u200b"

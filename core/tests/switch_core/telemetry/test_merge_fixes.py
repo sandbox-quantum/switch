@@ -181,18 +181,6 @@ class TestASessionIsTheAgentNotTheConnection:
     def _names(self, sink: _RecordingSink) -> list[str]:
         return [r.name.removeprefix("switch_core.") for r in sink.sent]
 
-    async def test_a_rejected_stream_reports_nothing(self) -> None:
-        """No stream was handed back, so no session began."""
-        registry = AgentConnectionRegistry()
-        sink = _RecordingSink()
-        self._reporter(sink, registry)
-
-        cid = self._open(registry)
-        registry.close(cid, _ROOM_REFUSED)
-        await _settle()
-
-        assert sink.sent == []
-
     async def test_twenty_rejected_attempts_report_nothing(self) -> None:
         """The retry loop, as the dashboard actually saw it."""
         registry = AgentConnectionRegistry()

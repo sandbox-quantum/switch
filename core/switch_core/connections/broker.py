@@ -34,7 +34,7 @@ import json
 import logging
 import re
 import time
-from collections.abc import Mapping
+from collections.abc import Mapping, MutableMapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
@@ -57,6 +57,8 @@ from switch_core.connections.adapters import (
     ServiceAdapter,
     ServiceAdapterError,
     ServiceUnavailableError,
+    ToolAnnotation,
+    ToolAnnotationAdapter,
     ToolLabelAdapter,
 )
 from switch_core.connections.adapters.api_key import ApiKeyAdapter
@@ -75,6 +77,12 @@ from switch_core.connections.app_credentials import (
     not_set_up,
     reads_only,
 )
+from switch_core.connections.custom import (
+    SLUG_PREFIX,
+    CustomConnectors,
+    WithCustom,
+    keyless,
+)
 from switch_core.connections.loader import (
     CATALOG,
     TOKEN_PLACEHOLDER,
@@ -83,6 +91,7 @@ from switch_core.connections.loader import (
     Connection,
     ConnectionDefinition,
     ConnectionMethod,
+    DestructiveMode,
     McpServer,
     PasteMethod,
     PasteMethodName,
@@ -109,6 +118,7 @@ from switch_core.db.models import (
 from switch_core.db.session_scope import tenant_session
 from switch_core.db.standing import stands_in
 from switch_core.db.stores.agent_secret_store import AgentSecretStore
+from switch_core.db.stores.custom_connector_store import CustomConnectorStore
 from switch_core.db.stores.service_connection_store import (
     ServiceConnectionBusy,
     ServiceConnectionStore,
@@ -117,6 +127,7 @@ from switch_core.db.stores.workspace_service_store import (
     ServiceSwitch,
     WorkspaceServiceStore,
 )
+from switch_core.feature_flags import BETA_CONNECTORS
 from switch_core.keys import Keyring
 from switch_core.observability.catalogue import (
     SERVICE_GRANT_PLACEMENTS,
@@ -625,6 +636,7 @@ def _hands_out_keys(entry: Connection) -> bool:
     token = entry.definition.token
     return (
         entry.definition.adapter == "api_key"
+        and not keyless(entry.definition)
         and token is not None
         and token.issued_to_agents
     )
@@ -647,7 +659,11 @@ def _issued_to_agents(entry: Connection, allow_non_expiring_keys: bool) -> bool:
     token = entry.definition.token
     if token is None or not token.issued_to_agents:
         return False
-    return entry.definition.adapter != "api_key" or allow_non_expiring_keys
+    return (
+        entry.definition.adapter != "api_key"
+        or keyless(entry.definition)
+        or allow_non_expiring_keys
+    )
 
 
 def _server_url(
@@ -865,6 +881,7 @@ class ServiceBroker:
         workspace_gate: bool,
         public_url: str | None,
         allow_non_expiring_keys: bool | frozenset[str],
+        feature_flags: Mapping[str, bool] | None = None,
     ) -> None:
         unknown = sorted(set(adapters) - set(catalog))
         if unknown:
@@ -876,9 +893,13 @@ class ServiceBroker:
             )
         self._session_factory = session_factory
         self._keyring = keyring
-        self._catalog = catalog
+        # The catalog's entries, and with `use_custom_connectors` the
+        # workspaces' own connectors beside them.
+        self._catalog: MutableMapping[str, Connection] = catalog
+        self._shipped = catalog
         # The server's adapters, by service.
-        self._adapters = adapters
+        self._adapters: MutableMapping[str, ServiceAdapter] = adapters
+        self._custom: CustomConnectors | None = None
         # GitHub without an App, for a workspace whose organization saved one
         # that can't be used: a pasted token goes through no App, so it still
         # connects GitHub there, while signing in is refused with the reason.
@@ -922,6 +943,7 @@ class ServiceBroker:
                     f"not have: {', '.join(unknown)}"
                 )
         self._allow_non_expiring_keys = allow_non_expiring_keys
+        self._feature_flags: dict[str, bool] = dict(feature_flags or {})
         # The access token being fetched for each connection, by (tenant,
         # owner, service), for callers that ask while it is.
         self._fetching: dict[tuple[str, str, str], asyncio.Task[AccessToken]] = {}
@@ -930,17 +952,104 @@ class ServiceBroker:
     def catalog(self) -> Mapping[str, Connection]:
         """The catalog as this server offers it: what people are shown and
         may connect."""
-        return self._catalog
+        return self._shipped
 
-    def require_level_enforcement(self, service: str, *, enforces: bool) -> None:
+    def use_custom_connectors(self, custom: CustomConnectors) -> None:
+        """Answer each workspace's own connectors by slug, beside the
+        catalog's (`connections/custom.py`)."""
+        self._custom = custom
+        self._catalog = WithCustom(self._shipped, custom, lambda e: e.connection)
+        self._adapters = WithCustom(self._adapters, custom, lambda e: e.adapter)
+
+    @property
+    def custom_connectors(self) -> CustomConnectors | None:
+        return self._custom
+
+    def catalog_entry(self, service: str) -> Connection | None:
+        """`service`'s entry: the catalog's, or a custom connector's in the
+        bound workspace; None for neither."""
+        return self._catalog.get(service)
+
+    def definition(self, service: str) -> ConnectionDefinition:
+        """`service`'s definition, or the refusal that there is none."""
+        return self._entry(service).definition
+
+    def require_usable(self, service: str, user_id: str) -> None:
+        """Refuse `service` to `user_id` where it is someone else's personal
+        connector, as if there were none."""
+        entry = None if self._custom is None else self._custom.get(service)
+        if entry is not None and not entry.visible_to(user_id):
+            raise ServiceError(
+                404, NOT_FOUND, f"No service named {service!r}.", retryable=False
+            )
+
+    async def _require_usable_row(
+        self, session: AsyncSession, service: str, user_id: str, *, lock: bool
+    ) -> None:
+        """`require_usable` against a custom connector's row rather than this
+        process's copy, which a change in another process reaches late."""
+        if service in self._shipped:
+            return
+        if not await CustomConnectorStore().usable_by(
+            session, service, user_id, lock=lock
+        ):
+            raise ServiceError(
+                404, NOT_FOUND, f"No service named {service!r}.", retryable=False
+            )
+
+    def is_enabled(self, service: str) -> bool:
+        """Whether `service` is enabled in this deployment (catalog enabled
+        and any gating feature flag is on)."""
+        entry = self._catalog.get(service)
+        if entry is None or not entry.definition.enabled:
+            return False
+        flag = entry.definition.feature_flag
+        if flag is not None and not self._feature_flags.get(flag, False):
+            return False
+        return True
+
+    def is_beta(self, service: str) -> bool:
+        """Whether `service` is currently active behind `beta_connectors`."""
+        entry = self._catalog.get(service)
+        if entry is None or not self.is_enabled(service):
+            return False
+        return entry.definition.feature_flag == BETA_CONNECTORS
+
+    def cimd_definition(self, service: str) -> ConnectionDefinition | None:
+        """The definition of `service` if it is enabled, not switched off on
+        this server, and uses Client ID Metadata Document (`registration: cimd`);
+        otherwise None."""
+        entry = self._shipped.get(service)
+        if entry is None or not entry.definition.enabled:
+            return None
+        flag = entry.definition.feature_flag
+        if flag is not None and not self._feature_flags.get(flag, False):
+            return None
+        if self.server_switched_off(service) is not None:
+            return None
+        oauth = entry.definition.auth.oauth
+        if oauth is None or oauth.registration != "cimd":
+            return None
+        return entry.definition
+
+    def require_level_enforcement(
+        self,
+        service: str,
+        *,
+        enforces: bool,
+        enforces_destructive: bool | None = None,
+    ) -> None:
         """Refuse a token for `service` to a session host that does not say it
         offers a grant only its level's tools, where the vendor's own labels
-        decide them: the token reaches every tool, so only the host holds a
-        Read grant to reading, and keeps the tools no grant is offered away."""
-        tools = self._entry(service).definition.tools
-        if enforces or tools is None or tools.mode != "vendor_labels":
+        or catalog classifications decide them: the token reaches every tool, so
+        only the host holds a Read grant to reading, blocks destructive tools
+        per `destructive_mode`, and keeps withheld tools away."""
+        definition = self._entry(service).definition
+        if not definition.uses_vendor_tool_labels:
             return
-        name = self._entry(service).definition.name
+        if enforces and bool(enforces_destructive):
+            return
+        name = definition.name
         raise ServiceError(
             403,
             FORBIDDEN,
@@ -951,7 +1060,7 @@ class ServiceBroker:
 
     def _entry(self, service: str) -> Connection:
         entry = self._catalog.get(service)
-        if entry is None or not entry.definition.enabled:
+        if entry is None or not self.is_enabled(service):
             raise ServiceError(
                 404, NOT_FOUND, f"No service named {service!r}.", retryable=False
             )
@@ -1019,7 +1128,8 @@ class ServiceBroker:
         checked first, so its reason is the one people see when both apply."""
         name = self._entry(service).definition.name
         self._require_switched_on(service)
-        if not self._workspace_gate:
+        # A workspace's own connector is on in it: it has no switch.
+        if not self._workspace_gate or service not in self._shipped:
             return
         switch = (
             await self._workspace_services.switches(
@@ -1046,9 +1156,7 @@ class ServiceBroker:
         if not self._workspace_gate:
             return set()
         return await self._workspace_services.disabled_services(
-            session,
-            self._catalog,
-            organizations=self._organization_settings,
+            session, self._shipped, organizations=self._organization_settings
         )
 
     async def workspace_switches(
@@ -1059,15 +1167,15 @@ class ServiceBroker:
         if not self._workspace_gate:
             return None
         return await self._workspace_services.switches(
-            session,
-            self._catalog,
-            organizations=self._organization_settings,
+            session, self._shipped, organizations=self._organization_settings
         )
 
     async def _choose(self, session: AsyncSession, service: str) -> _Choice:
         """The adapter `service` goes through in the bound workspace: its
         organization's app where it saved one, else the server's. `session`
         is bound to the workspace."""
+        if not self.is_enabled(service):
+            return _Choice(None, None, "server")
         app = await self.organization_app(session, service)
         if app is not None:
             adapter = app.adapter
@@ -1129,7 +1237,11 @@ class ServiceBroker:
         return choice.adapter
 
     def _keys_allowed(self, service: str) -> bool:
-        """Whether `service`'s credentials that never expire are taken here."""
+        """Whether `service`'s credentials that never expire are taken here.
+        A custom connector's always are: a key is the only way some servers
+        take, and the person adding one chose it."""
+        if service.startswith(SLUG_PREFIX):
+            return True
         allowed = self._allow_non_expiring_keys
         return allowed if isinstance(allowed, bool) else service in allowed
 
@@ -1220,6 +1332,9 @@ class ServiceBroker:
                 "This agent's owner is no longer a member of the workspace.",
                 retryable=False,
             )
+        # Not locked: `_record` asks again under the connection's lock, which
+        # a removal takes after the connector's row.
+        await self._require_usable_row(session, service, owner_id, lock=False)
         grant = await (
             self._store.get_grant_to_record if to_record else self._store.get_grant
         )(session, agent_id, service)
@@ -2207,16 +2322,46 @@ class ServiceBroker:
                     # the vendor's own annotations mark read-only: a read grant
                     # on an entry whose levels follow the vendor's labels.
                     "vendor_read_only": (
-                        entry.definition.tools is not None
-                        and entry.definition.tools.mode == "vendor_labels"
+                        entry.definition.uses_vendor_tool_labels
                         and mcp is not None
                         and grant.access != "write"
+                    ),
+                    # True where the session host enforces Read / Write /
+                    # Destructive tiers (`vendor_labels` / `classified`);
+                    # false for pure `pass_through` MCP connectors.
+                    "enforces_tiers": (
+                        entry.definition.uses_vendor_tool_labels and mcp is not None
                     ),
                     # Tools no grant is offered whatever the vendor's label.
                     "withheld_tools": (
                         list(entry.definition.tools.never or [])
                         if entry.definition.tools is not None
-                        and entry.definition.tools.mode == "vendor_labels"
+                        and entry.definition.uses_vendor_tool_labels
+                        and mcp is not None
+                        else []
+                    ),
+                    "destructive_mode": (
+                        "allow" if grant.destructive_mode == "allow" else "off"
+                    ),
+                    "allowed_destructive_tools": list(grant.allowed_destructive_tools),
+                    "destructive_tools": (
+                        list(entry.definition.tools.destructive or [])
+                        if entry.definition.tools is not None
+                        and entry.definition.uses_vendor_tool_labels
+                        and mcp is not None
+                        else []
+                    ),
+                    "classified_read_tools": (
+                        list(entry.definition.tools.read or [])
+                        if entry.definition.tools is not None
+                        and entry.definition.tools.mode == "classified"
+                        and mcp is not None
+                        else []
+                    ),
+                    "classified_write_tools": (
+                        list(entry.definition.tools.write or [])
+                        if entry.definition.tools is not None
+                        and entry.definition.tools.mode == "classified"
                         and mcp is not None
                         else []
                     ),
@@ -2243,8 +2388,11 @@ class ServiceBroker:
                                 ),
                                 "headers": dict(paste.headers)
                                 if paste is not None
-                                else server.headers
-                                or {"Authorization": f"Bearer {{{TOKEN_PLACEHOLDER}}}"},
+                                else dict(server.headers)
+                                if server.headers is not None
+                                else {
+                                    "Authorization": f"Bearer {{{TOKEN_PLACEHOLDER}}}"
+                                },
                             }
                             for server in mcp.servers
                         ]
@@ -2327,7 +2475,7 @@ class ServiceBroker:
             unavailable=self._unavailable(service, choice),
             connectable=(
                 entry is not None
-                and entry.definition.enabled
+                and self.is_enabled(service)
                 and _issued_to_agents(entry, self._keys_allowed(entry.definition.slug))
                 and service not in self._disabled
                 and choice.adapter is not None
@@ -2460,7 +2608,7 @@ class ServiceBroker:
         """
         if service not in self._catalog:
             raise ValueError(f"No service named {service!r} in the catalog.")
-        if adapter is None:
+        if adapter is None or not self.is_enabled(service):
             self._adapters.pop(service, None)
         else:
             self._adapters[service] = adapter
@@ -2494,7 +2642,7 @@ class ServiceBroker:
         """Why `service` cannot be granted through `choice`, as a code and
         the sentence people read, or None if it can."""
         entry = self._catalog.get(service)
-        if entry is None or not entry.definition.enabled:
+        if entry is None or not self.is_enabled(service):
             return Unavailable("coming_soon", "Not available yet.")
         name = entry.definition.name
         reason = self._disabled.get(service)
@@ -2511,6 +2659,14 @@ class ServiceBroker:
             return Unavailable("needs_public_url", needs_public_url(name))
         adapter = choice.adapter
         if adapter is None:
+            if oauth is not None and oauth.registration == "cimd":
+                if self._public_url is None:
+                    return Unavailable("needs_public_url", needs_public_url(name))
+                return Unavailable(
+                    "needs_https",
+                    f"{name} can't be used here: it needs Switch to have a "
+                    "public https address (GATEWAY_PUBLIC_URL).",
+                )
             kind = app_kind(entry.definition)
             if github_needs_https(kind, self._public_url):
                 return Unavailable("needs_https", cannot_work_here(name))
@@ -2700,10 +2856,7 @@ class ServiceBroker:
                 f"{name} has no {level_name} access level.",
                 retryable=False,
             )
-        labelled = (
-            entry.definition.tools is not None
-            and entry.definition.tools.mode == "vendor_labels"
-        )
+        labelled = entry.definition.uses_vendor_tool_labels
         if labelled and (tool_mode is not None or tools is not None):
             raise ServiceError(
                 422,
@@ -2866,7 +3019,11 @@ class ServiceBroker:
         )
         definition = self._entry(service).definition
         tools = definition.tools
-        if tools is None or tools.mode != "vendor_labels" or definition.mcp is None:
+        if (
+            tools is None
+            or not definition.uses_vendor_tool_labels
+            or definition.mcp is None
+        ):
             raise ServiceError(
                 422,
                 VALIDATION_ERROR,
@@ -2874,7 +3031,7 @@ class ServiceBroker:
                 retryable=False,
             )
         adapter = terms.adapter
-        if not isinstance(adapter, ToolLabelAdapter):
+        if not isinstance(adapter, (ToolAnnotationAdapter, ToolLabelAdapter)):
             raise ServiceError(
                 503,
                 INTERNAL,
@@ -2886,7 +3043,7 @@ class ServiceBroker:
             owner_id, service, adapter, reader="owner"
         )
         never = list(tools.never or [])
-        labels: dict[str, bool] = {}
+        annotations: dict[str, ToolAnnotation] = {}
         try:
             for server in definition.mcp.servers:
                 if "{" in server.url:
@@ -2894,17 +3051,46 @@ class ServiceBroker:
                         f"{terms.name}'s MCP server {server.name} needs a "
                         "value from the sign-in to be read."
                     )
-                labels.update(await adapter.tool_labels(owner_token.token, server.url))
+                if isinstance(adapter, ToolAnnotationAdapter):
+                    annotations.update(
+                        await adapter.tool_annotations(owner_token.token, server.url)
+                    )
+                else:
+                    labels = await adapter.tool_labels(owner_token.token, server.url)
+                    annotations.update(
+                        {
+                            name: ToolAnnotation(
+                                read_only=is_read_only, destructive=False
+                            )
+                            for name, is_read_only in labels.items()
+                        }
+                    )
         except ReauthorizationRequiredError as error:
             raise await self._needs_reauthorization(
                 owner_id, service, error, reader="owner"
             ) from None
         except ServiceAdapterError as error:
             raise ServiceError(503, INTERNAL, str(error), retryable=True) from None
-        offered = sorted(name for name in labels if name not in never)
+        read_tools: list[str] = []
+        write_tools: list[str] = []
+        destructive_tools: list[str] = []
+        for name in sorted(annotations):
+            hint = annotations[name]
+            tier = definition.classify_tool(
+                name,
+                read_only_hint=hint.read_only,
+                destructive_hint=hint.destructive,
+            )
+            if tier == "read":
+                read_tools.append(name)
+            elif tier == "write":
+                write_tools.append(name)
+            elif tier == "destructive":
+                destructive_tools.append(name)
         return {
-            "read": [name for name in offered if labels[name]],
-            "write": [name for name in offered if not labels[name]],
+            "read": read_tools,
+            "write": write_tools,
+            "destructive": destructive_tools,
             "never": never,
         }
 
@@ -2986,6 +3172,8 @@ class ServiceBroker:
         tool_mode: Literal["allow", "deny"] | None,
         tools: list[str] | None,
         resources: dict[str, Any],
+        destructive_mode: DestructiveMode | None = None,
+        allowed_destructive_tools: list[str] | None = None,
     ) -> tuple[ServiceGrant, str | None]:
         """Create or replace the agent's grant on its owner's own connection.
 
@@ -3012,7 +3200,56 @@ class ServiceBroker:
             terms.tool_mode,
             terms.tools,
         )
+        definition = self._entry(service).definition
+        effective_destructive_mode: DestructiveMode = destructive_mode or "off"
+        raw_allowed = [t.strip() for t in (allowed_destructive_tools or ())]
+        if any(not t for t in raw_allowed):
+            raise ServiceError(
+                422,
+                VALIDATION_ERROR,
+                "Allowed destructive tool names must not be empty.",
+                retryable=False,
+            )
+        effective_allowed_destructive: list[str] = sorted(set(raw_allowed))
+        never_tools = (
+            set(definition.tools.never)
+            if definition.tools is not None and definition.tools.never is not None
+            else set()
+        )
+        forbidden_never = sorted(set(effective_allowed_destructive) & never_tools)
+        if forbidden_never:
+            raise ServiceError(
+                422,
+                VALIDATION_ERROR,
+                f"Tools withheld by {name} cannot be allowed: {', '.join(forbidden_never)}.",
+                retryable=False,
+            )
+        if effective_destructive_mode == "allow":
+            if not definition.uses_vendor_tool_labels:
+                raise ServiceError(
+                    422,
+                    VALIDATION_ERROR,
+                    f"{name} does not use destructive tool classification.",
+                    retryable=False,
+                )
+            if level_name != "write":
+                raise ServiceError(
+                    422,
+                    VALIDATION_ERROR,
+                    "Destructive tools require Read and write access.",
+                    retryable=False,
+                )
+            if not effective_allowed_destructive:
+                raise ServiceError(
+                    422,
+                    VALIDATION_ERROR,
+                    "Confirm the exact destructive tools to allow before saving Allow.",
+                    retryable=False,
+                )
+        else:
+            effective_allowed_destructive = []
 
+        await self._require_usable_row(session, service, actor_id, lock=False)
         try:
             await self._store.lock_connection(session, actor_id, service)
         except ServiceConnectionBusy as error:
@@ -3043,14 +3280,12 @@ class ServiceBroker:
             chosen_resources=chosen_resources,
             account_id=connection.account_id,
             created_by=actor_id,
+            destructive_mode=effective_destructive_mode,
+            allowed_destructive_tools=effective_allowed_destructive,
         )
         narrowed = before is not None and _narrows(
             before, (level_name, checked, connection.account_id)
         )
-        if narrowed:
-            await self._store.queue_revocation(
-                session, ServiceTokenIssuance.grant_id == grant.id
-            )
         await record_audit_event(
             session,
             tenant_id=require_tenant_id(),
@@ -3063,9 +3298,15 @@ class ServiceBroker:
                 "access": level_name,
                 "tool_mode": mode,
                 "tools": chosen,
+                "destructive_mode": effective_destructive_mode,
+                "allowed_destructive_tools": effective_allowed_destructive,
                 "resources": checked,
             },
         )
+        if narrowed:
+            await self._store.queue_revocation(
+                session, ServiceTokenIssuance.grant_id == grant.id
+            )
         grant_id = grant.id
         await session.commit()
         if not narrowed:
@@ -3104,7 +3345,15 @@ class ServiceBroker:
         """
         entry = self._entry(service)
         name = entry.definition.name
+        if service not in self._shipped:
+            # Nothing generic names a custom connector's account: each person
+            # holds their own connection to it.
+            account_id = user_id
         try:
+            self.require_usable(service, user_id)
+            # Held until the connection is saved: `_placer` commits only for
+            # GitHub, never a custom connector.
+            await self._require_usable_row(session, service, user_id, lock=True)
             self._require_switched_on(service)
             if not _issued_to_agents(entry, self._keys_allowed(entry.definition.slug)):
                 raise ServiceError(
@@ -3566,7 +3815,7 @@ class ServiceBroker:
         entry = self._entry(service)
         definition = entry.definition
         self._require_switched_on(service)
-        if definition.adapter != "api_key":
+        if definition.adapter != "api_key" or keyless(definition):
             raise ServiceError(
                 404,
                 NOT_FOUND,
@@ -3746,6 +3995,7 @@ class ServiceBroker:
         """
         await self._store.bump_grant(session, agent_id, service)
         conditions = (
+            ServiceTokenIssuance.tenant_id == require_tenant_id(),
             ServiceTokenIssuance.agent_id == agent_id,
             ServiceTokenIssuance.service == service,
         )
@@ -3756,7 +4006,10 @@ class ServiceBroker:
         """Queue the live tokens matching `conditions`, in the caller's
         transaction, for an access change the broker does not make itself."""
         await self._store.queue_revocation(
-            session, ServiceTokenIssuance.revoke_requested.is_(False), *conditions
+            session,
+            ServiceTokenIssuance.tenant_id == require_tenant_id(),
+            ServiceTokenIssuance.revoke_requested.is_(False),
+            *conditions,
         )
 
     async def _agent_names(
@@ -4139,6 +4392,29 @@ class ServiceBroker:
                 removed.append((service, signed_in))
         return removed
 
+    async def remove_everyone(
+        self, session: AsyncSession, service: str, *, keep: str | None
+    ) -> dict[str, SignIn]:
+        """Delete every connection to `service` in the bound workspace but
+        `keep`'s, with the grants on them, in the caller's transaction, and
+        queue what was issued on them. For a custom connector removed, or
+        made personal: the caller commits, then hands each to
+        `finish_disconnect`."""
+        removed: dict[str, SignIn] = {}
+        for user_id in list(
+            await session.scalars(
+                select(ServiceConnection.user_id).where(
+                    ServiceConnection.tenant_id == require_tenant_id(),
+                    ServiceConnection.service == service,
+                    ServiceConnection.user_id != keep if keep is not None else true(),
+                )
+            )
+        ):
+            signed_in = await self._remove_connection(session, user_id, service)
+            if signed_in is not None:
+                removed[user_id] = signed_in
+        return removed
+
     async def connections(self, session: AsyncSession, user_id: str) -> list[str]:
         """The services `user_id` is connected to here: what
         `remove_connections` removes."""
@@ -4296,20 +4572,24 @@ class ServiceBroker:
         reconnect failed to revoke, which can still be valid; that reconnect
         already warned about it.
         """
-        pending = await self.revoke_pending(session, conditions)
+        scoped = (
+            ServiceTokenIssuance.tenant_id == require_tenant_id(),
+            *conditions,
+        )
+        pending = await self.revoke_pending(session, scoped)
         warnings = [ACCESS_WARNING] if pending else []
         unrevocable = sorted(
             slug
             for slug, entry in self._catalog.items()
-            if _passes_through(entry) and slug not in ended
+            if _passes_through(entry)
+            and not keyless(entry.definition)
+            and slug not in ended
         )
         try:
             async with tenant_session(
                 self._session_factory, require_tenant_id()
             ) as own:
-                withdrawn = await self._store.withdrawn_until(
-                    own, unrevocable, conditions
-                )
+                withdrawn = await self._store.withdrawn_until(own, unrevocable, scoped)
                 await own.commit()
         except Exception as error:
             logger.error(
@@ -4404,6 +4684,10 @@ class ServiceBroker:
             await session.commit()
             return 0, False
         tenant_id = require_tenant_id()
+        scoped = (
+            ServiceTokenIssuance.tenant_id == tenant_id,
+            *conditions,
+        )
         now = datetime.now(UTC)
         await session.execute(text("SET LOCAL lock_timeout = '2s'"))
         await session.execute(
@@ -4420,12 +4704,13 @@ class ServiceBroker:
         if switched_off:
             await self._store.queue_revocation(
                 session,
+                ServiceTokenIssuance.tenant_id == tenant_id,
                 ServiceTokenIssuance.revoke_requested.is_(False),
                 ServiceTokenIssuance.service.in_(switched_off),
             )
         until = now + REVOCATION_CLAIM
         rows = await self._store.claim_revocations(
-            session, conditions, now=now, until=until, limit=REVOCATION_BATCH
+            session, scoped, now=now, until=until, limit=REVOCATION_BATCH
         )
         claimed = [(row.id, row.service, row.encrypted_token) for row in rows]
         # Once per service, before the revocations run side by side. An
@@ -4470,7 +4755,7 @@ class ServiceBroker:
             revoked_ids=revoked,
             until=until,
         )
-        pending = await self._store.revocation_pending(session, conditions)
+        pending = await self._store.revocation_pending(session, scoped)
         await session.commit()
         return len(revoked), pending
 

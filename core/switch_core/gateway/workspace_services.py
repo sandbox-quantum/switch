@@ -158,7 +158,7 @@ async def list_workspace_services(
     services = []
     for entry in broker.catalog.values():
         definition = entry.definition
-        if not definition.enabled:
+        if not broker.is_enabled(definition.slug):
             continue
         if (
             definition.replaced_by
@@ -262,7 +262,7 @@ async def set_workspace_service(
     when those no vendor can revoke alone stay valid.
     """
     entry = broker.catalog.get(service)
-    if entry is None or not entry.definition.enabled:
+    if entry is None or not broker.is_enabled(service):
         raise HTTPException(status_code=404, detail=f"No service named {service!r}.")
     if organizations:
         await STORE.hold_organization_setting(session, service)
@@ -275,7 +275,10 @@ async def set_workspace_service(
             detail=organization_locked(entry.definition.name, switch.enabled),
         )
     await STORE.set_enabled(session, service, body.enabled, user.id)
-    issued_for_it = (ServiceTokenIssuance.service == service,)
+    issued_for_it = (
+        ServiceTokenIssuance.tenant_id == require_tenant_id(),
+        ServiceTokenIssuance.service == service,
+    )
     if not body.enabled:
         await broker.queue_revocation(session, *issued_for_it)
     await record_audit_event(
@@ -312,7 +315,7 @@ async def clear_workspace_service(
     Refused while the organization has it locked, as switching it is: the
     workspace's own choice is what applies once it unlocks."""
     entry = broker.catalog.get(service)
-    if entry is None or not entry.definition.enabled:
+    if entry is None or not broker.is_enabled(service):
         raise HTTPException(status_code=404, detail=f"No service named {service!r}.")
     none_here = HTTPException(
         status_code=404,
@@ -335,7 +338,10 @@ async def clear_workspace_service(
     switch = (await STORE.switches(session, [service], organizations=organizations))[
         service
     ]
-    issued_for_it = (ServiceTokenIssuance.service == service,)
+    issued_for_it = (
+        ServiceTokenIssuance.tenant_id == require_tenant_id(),
+        ServiceTokenIssuance.service == service,
+    )
     if not switch.enabled:
         await broker.queue_revocation(session, *issued_for_it)
     await record_audit_event(

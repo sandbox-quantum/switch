@@ -22,6 +22,7 @@ import { Spinner } from '../primitives/spinner';
 import { Textarea } from '../primitives/textarea';
 import { BrowserSignInPanel } from './browser-sign-in';
 import {
+  keyIsServiceAccount,
   ModelKeyDetails,
   type ModelKeyDraft,
   modelKeyDraft,
@@ -34,7 +35,10 @@ import { isOpenCodeKey, OpenCodeKeySteps } from './opencode-key-steps';
 export type OperationOutcome =
   | { state: 'pending' }
   | { state: 'succeeded' }
-  | { state: 'failed'; message: string };
+  | { state: 'failed'; message: string; code?: string };
+
+/** The code a machine fails a login with when its provider turned it down, rather than leaving it unchecked. */
+export const LOGIN_REJECTED = 'login_rejected';
 
 type VertexSource = 'key' | 'this-computer';
 
@@ -51,6 +55,9 @@ const VERTEX_SOURCES: { value: VertexSource; label: string }[] = [
  * An app that checks which key the login is sealed to says so in `sealing`,
  * and holds the login back until it has a key it trusts. A browser sign-in
  * is sealed by the machine itself, so `sealing` has no say over it.
+ * A login the provider turned down (`LOGIN_REJECTED`) is taken back at once
+ * (`withdraw`), so a refused login is never kept; one that merely could not
+ * be checked stays.
  */
 export function GiveMachineLogin({
   machineName,
@@ -65,9 +72,13 @@ export function GiveMachineLogin({
   queryKey,
   give,
   outcome: readOutcome,
+  withdraw,
   failureText,
   sealing,
   onClose,
+  title,
+  hint,
+  succeededText,
 }: {
   machineName: string;
   provider: string;
@@ -88,10 +99,18 @@ export function GiveMachineLogin({
   /** Seals and sends the login; answers the operation the machine takes it up with. */
   give: (login: MachineLoginInput) => Promise<string>;
   outcome: (operationId: string) => Promise<OperationOutcome>;
+  /** Takes back the login given to the machine for this provider. */
+  withdraw: () => Promise<void>;
   failureText: (error: unknown, fallback: string) => string;
   /** Which key the login is sealed to (`note`), and whether that key is trusted (`ready`). */
   sealing: { note: ReactNode; ready: boolean } | null;
   onClose: () => void;
+  /** The form's heading, where "Sign in with <provider>" would not say what it gives (a box model login). */
+  title?: string;
+  /** What to give, said above the fields, in place of the provider's own `loginHint`. */
+  hint?: string;
+  /** Said once the machine took the login up, in place of "<provider> signs in on <machine>". */
+  succeededText?: string;
 }) {
   const queryClient = useQueryClient();
   const [kind, setKind] = useState<LoginKind>(kinds[0]!.value);
@@ -102,6 +121,7 @@ export function GiveMachineLogin({
   const [modelLogin, setModelLogin] = useState<ModelKeyDraft | null>(() =>
     modelKey ? modelKeyDraft(modelKey) : null
   );
+  const [bedrock, setBedrock] = useState({ region: '', model: '' });
   const [pickedFile, setPickedFile] = useState<string | null>(null);
   const [pickError, setPickError] = useState<string | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
@@ -133,7 +153,9 @@ export function GiveMachineLogin({
             ? { source: 'this-computer' }
             : kind === 'model-key'
               ? { source: 'model-key', key: credential, ...modelLogin! }
-              : { source: 'typed', kind, credential };
+              : kind === 'bedrock'
+                ? { source: 'bedrock', key: credential, ...bedrock }
+                : { source: 'typed', kind, credential };
       return give(login);
     },
     // The login stays in its field while the machine checks it, to correct if it is refused.
@@ -162,6 +184,18 @@ export function GiveMachineLogin({
   const signingIn = starting.isPending || (signInId !== null && !ended(signIn.data));
 
   const result = kind === 'browser' ? undefined : outcome.data;
+  const refused = result?.state === 'failed' && result.code === LOGIN_REJECTED;
+  const takingBack = useMutation({
+    mutationFn: () => withdraw(),
+    onSettled: () => void queryClient.invalidateQueries({ queryKey }),
+  });
+  const { mutate: takeBack, reset: resetTakeBack } = takingBack;
+  const takenBack = useRef<string | null>(null);
+  useEffect(() => {
+    if (!refused || takenBack.current === operationId) return;
+    takenBack.current = operationId;
+    takeBack();
+  }, [refused, operationId, takeBack]);
   const succeeded =
     kind === 'browser' ? signIn.data?.state === 'succeeded' : result?.state === 'succeeded';
   const signedInWithLogin = succeeded && kind !== 'browser';
@@ -182,11 +216,16 @@ export function GiveMachineLogin({
     giving.isPending || (operationId !== null && (!result || result.state === 'pending'));
   const needsCredential =
     kind === 'vertex' ? vertexSource === 'key' : kind !== 'this-computer' && kind !== 'browser';
+  // Pasted or picked as JSON: a Vertex AI login's service account key.
+  const serviceAccountKey =
+    (kind === 'vertex' && vertexSource === 'key') ||
+    (kind === 'model-key' && modelLogin !== null && keyIsServiceAccount(modelLogin.provider));
   const ready =
     (sealing === null || sealing.ready) &&
     (!needsCredential || credential.trim() !== '') &&
     (kind !== 'vertex' || (project.trim() !== '' && region.trim() !== '')) &&
-    (kind !== 'model-key' || (modelKey !== null && modelKeyDraftReady(modelKey, modelLogin!)));
+    (kind !== 'model-key' || (modelKey !== null && modelKeyDraftReady(modelKey, modelLogin!))) &&
+    (kind !== 'bedrock' || bedrock.region.trim() !== '');
 
   const chooseKind = (next: LoginKind) => {
     setKind(next);
@@ -194,8 +233,10 @@ export function GiveMachineLogin({
     setPickedFile(null);
     setPickError(null);
     setModelLogin(modelKey ? modelKeyDraft(modelKey) : null);
+    setBedrock({ region: '', model: '' });
     giving.reset();
     setOperationId(null);
+    resetTakeBack();
     starting.reset();
     setSignInId(null);
   };
@@ -228,7 +269,7 @@ export function GiveMachineLogin({
     <div className="space-y-3 rounded-lg border bg-background-1 p-3 text-sm" role="group">
       <div className="flex items-center gap-2">
         <KeyRound className="size-4 text-foreground-muted" />
-        <span>Sign in with {name}</span>
+        <span>{title ?? `Sign in with ${name}`}</span>
       </div>
       {/* Signed in with a key or file: nothing left to fill in, only the outcome and Done. */}
       {!signedInWithLogin && (
@@ -264,7 +305,7 @@ export function GiveMachineLogin({
             <OpenCodeKeySteps />
           ) : (
             <p className="text-xs text-foreground-muted">
-              {loginHint(provider, name, kind, vertexSource, modelKey?.baseUrl === true)}
+              {hint ?? loginHint(provider, name, kind, vertexSource, modelKey?.baseUrl === true)}
             </p>
           )}
           {kind === 'model-key' && modelKey && modelLogin && (
@@ -273,6 +314,14 @@ export function GiveMachineLogin({
               draft={modelLogin}
               disabled={waiting}
               onChange={(next) => {
+                // A service account key's JSON is no API key, nor the other way round.
+                if (
+                  keyIsServiceAccount(next.provider) !== keyIsServiceAccount(modelLogin.provider)
+                ) {
+                  setCredential('');
+                  setPickedFile(null);
+                  setPickError(null);
+                }
                 setModelLogin(next);
                 giving.reset();
               }}
@@ -297,7 +346,7 @@ export function GiveMachineLogin({
               command they choose. A key for a Vertex-only service account gives it only Vertex AI.
             </p>
           )}
-          {kind === 'vertex' && vertexSource === 'key' && (
+          {serviceAccountKey && (
             <div className="space-y-2">
               <Textarea
                 aria-label="Service account key"
@@ -412,7 +461,8 @@ export function GiveMachineLogin({
           {kind !== 'this-computer' &&
             kind !== 'vertex' &&
             kind !== 'auth-json' &&
-            kind !== 'browser' && (
+            kind !== 'browser' &&
+            !serviceAccountKey && (
               <Input
                 type="password"
                 autoComplete="off"
@@ -421,7 +471,9 @@ export function GiveMachineLogin({
                     ? 'Setup token'
                     : kind === 'api-key'
                       ? (kinds.find((each) => each.value === kind)?.label ?? 'API key')
-                      : 'API key'
+                      : kind === 'bedrock'
+                        ? 'Bedrock API key'
+                        : 'API key'
                 }
                 placeholder={isOpenCodeKey(provider, kind) ? 'oc_sk_…' : undefined}
                 value={credential}
@@ -437,6 +489,34 @@ export function GiveMachineLogin({
               onChange={setModelLogin}
             />
           )}
+          {kind === 'bedrock' && (
+            <div className="flex flex-wrap gap-2">
+              <label className="min-w-40 flex-1 space-y-1 text-xs text-foreground-muted">
+                <span>Model (optional)</span>
+                <Input
+                  aria-label="Model"
+                  autoComplete="off"
+                  spellCheck={false}
+                  placeholder="eu.anthropic.claude-sonnet-5"
+                  value={bedrock.model}
+                  onChange={(event) => setBedrock({ ...bedrock, model: event.target.value })}
+                  disabled={waiting}
+                />
+              </label>
+              <label className="w-36 space-y-1 text-xs text-foreground-muted">
+                <span>AWS region</span>
+                <Input
+                  aria-label="AWS region"
+                  autoComplete="off"
+                  spellCheck={false}
+                  placeholder="eu-central-1"
+                  value={bedrock.region}
+                  onChange={(event) => setBedrock({ ...bedrock, region: event.target.value })}
+                  disabled={waiting}
+                />
+              </label>
+            </div>
+          )}
           {kind !== 'browser' && sealing?.note}
         </>
       )}
@@ -449,7 +529,7 @@ export function GiveMachineLogin({
       {result?.state === 'succeeded' && (
         <p className="flex items-center gap-2 text-xs" role="status">
           <CircleCheck className="size-3.5 text-emerald-500" />
-          {name} signs in on {machineName}.
+          {succeededText ?? `${name} signs in on ${machineName}.`}
         </p>
       )}
       {(pickError || giving.error || result?.state === 'failed') && (
@@ -461,6 +541,20 @@ export function GiveMachineLogin({
               : result?.state === 'failed'
                 ? result.message
                 : null)}
+        </p>
+      )}
+      {refused && takingBack.isSuccess && (
+        <p className="text-xs text-foreground-muted" role="status">
+          Switch did not keep this login on {machineName}.
+        </p>
+      )}
+      {refused && takingBack.error && (
+        <p className="flex items-start gap-2 text-xs" role="alert">
+          <CircleAlert className="mt-0.5 size-3.5 shrink-0 text-amber-500" />
+          {failureText(
+            takingBack.error,
+            `Switch could not take this login back from ${machineName}. Remove it from the provider's row.`
+          )}
         </p>
       )}
       <div className="flex justify-end gap-2">
@@ -481,9 +575,10 @@ export function GiveMachineLogin({
         {kind !== 'browser' && !succeeded && (
           <Button
             size="sm"
-            disabled={waiting || !ready}
+            disabled={waiting || takingBack.isPending || !ready}
             onClick={() => {
               setOperationId(null);
+              resetTakeBack();
               giving.mutate();
             }}
           >

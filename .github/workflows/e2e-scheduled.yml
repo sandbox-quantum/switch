@@ -8,7 +8,11 @@ name: E2E scheduled
 #   nightly                the provider lane again, beside it the lane for
 #                          each of the other providers (one job each, on its
 #                          pinned CLI, where its PROVIDER_ENV_<ID> secret is
-#                          set; see e2e.yml), then a notification
+#                          set; see e2e.yml), the explore lane (Bombadil
+#                          driving the gateway UI at random for 30 minutes, the
+#                          `ui` properties in properties/catalog/ui.yaml) and
+#                          the fast lane on two switch-core replicas behind a
+#                          load balancer, then a notification
 #   a release tag          (switch-v*, candidates included) every lane that runs
 #                          on a throwaway stack: fast, provider, agentic, and
 #                          browser (the gateway's release gate), on the tagged
@@ -74,7 +78,7 @@ jobs:
       fail-fast: false
       max-parallel: 4
       matrix:
-        agent_type: [copilot, pi, droid, qwen, cline, goose, junie, mistral-vibe, kiro, deepseek-harness, hermes]
+        agent_type: [copilot, pi, droid, qwen, cline, goose, junie, mistral-vibe, kiro, deepseek-harness, hermes, muse]
     uses: ./.github/workflows/e2e.yml
     with:
       lane: provider
@@ -88,6 +92,24 @@ jobs:
     with:
       lane: fast
       agent_type: claude-code
+
+  explore:
+    name: Explore lane
+    if: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
+    uses: ./.github/workflows/e2e.yml
+    with:
+      lane: explore
+      agent_type: claude-code
+      explore_time_limit: 30m
+
+  fast-replicas:
+    name: Fast lane, two replicas
+    if: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
+    uses: ./.github/workflows/e2e.yml
+    with:
+      lane: fast
+      agent_type: claude-code
+      replicas: 2
 
   # The release gate for the gateway: the role matrix.
   browser:
@@ -111,7 +133,7 @@ jobs:
 
   notify:
     name: Report
-    needs: [provider, providers, fast, agentic, browser]
+    needs: [provider, providers, fast, explore, fast-replicas, agentic, browser]
     if: ${{ always() && github.event_name != 'workflow_dispatch' }}
     runs-on: ubuntu-latest
     permissions:
@@ -129,6 +151,10 @@ jobs:
           PROVIDER_SUMMARY: ${{ needs.provider.outputs.summary }}
           FAST_RESULT: ${{ needs.fast.result }}
           FAST_SUMMARY: ${{ needs.fast.outputs.summary }}
+          EXPLORE_RESULT: ${{ needs.explore.result }}
+          EXPLORE_SUMMARY: ${{ needs.explore.outputs.summary }}
+          REPLICAS_RESULT: ${{ needs.fast-replicas.result }}
+          REPLICAS_SUMMARY: ${{ needs.fast-replicas.outputs.summary }}
           AGENTIC_RESULT: ${{ needs.agentic.result }}
           AGENTIC_SUMMARY: ${{ needs.agentic.outputs.summary }}
           BROWSER_RESULT: ${{ needs.browser.result }}
@@ -158,7 +184,7 @@ jobs:
             # the run from starting for want of the secret.
             jobs="$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs" \
               --jq '.jobs[] | select(.name | test("^Provider lane \\(")) | [.name, (.conclusion // "unfinished")] | @tsv')"
-            for provider in copilot pi droid qwen cline goose junie mistral-vibe kiro deepseek-harness hermes; do
+            for provider in copilot pi droid qwen cline goose junie mistral-vibe kiro deepseek-harness hermes muse; do
               conclusion="$(awk -F'\t' -v n="Provider lane ($provider) / provider lane" '$1 == n {print $2}' <<<"$jobs")"
               case "$conclusion" in
                 success) mark=✅ text=passed ;;
@@ -168,6 +194,9 @@ jobs:
               esac
               lines="$(printf '%s\n%s Provider lane, %s — %s' "$lines" "$mark" "$provider" "$text")"
             done
+            lines="$(printf '%s\n%s\n%s' "$lines" \
+              "$(line 'Explore lane (ephemeral)' "$EXPLORE_RESULT" "$EXPLORE_SUMMARY")" \
+              "$(line 'Fast lane, two replicas (ephemeral)' "$REPLICAS_RESULT" "$REPLICAS_SUMMARY")")"
           fi
           if [ "$tagged" = true ]; then
             lines="$(printf '%s\n%s\n%s\n%s' \

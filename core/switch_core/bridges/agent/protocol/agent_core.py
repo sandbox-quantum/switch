@@ -1431,9 +1431,8 @@ class AgentCore:
             await session.refresh(agent)
             identity = agent_identity(agent)
 
-        actor = self.client_lifecycle.get(agent.client_id)
+        actor = await self.client_lifecycle.rename(tenant_id, agent.client_id, new_name)
         if actor is not None:
-            await actor.set_display_name(new_name)
             # The running agent decides whether a message addresses it from the
             # row it holds, so it has to hold the renamed one now, not after
             # the next message that already matched its old name.
@@ -5422,6 +5421,9 @@ class AgentCore:
                 session, room_id
             )
             alias_by_agent_id = await self.room_store.list_aliases(session, room_id)
+            settings_by_agent_id = await self.room_store.agent_settings_in_room(
+                session, room_id
+            )
 
         statuses = await self.get_agent_statuses_by_ids(room_id, agent_ids)
         roles = await self.list_room_roles(agent_id, room_id)
@@ -5461,6 +5463,11 @@ class AgentCore:
                 id_to_name[aid] for aid in join_listener_ids if aid in id_to_name
             ],
             aliases=aliases,
+            agent_room_settings={
+                id_to_name[aid]: settings
+                for aid, settings in settings_by_agent_id.items()
+                if aid in id_to_name
+            },
             roles=roles,
             archived=room.archived_at is not None,
         )
@@ -5612,9 +5619,12 @@ class AgentCore:
                 raise ValueError(
                     "channel_type must be 'channel_public' or 'channel_private'"
                 )
+            bound = current_tenant_id()
             async with self.session_factory() as session:
                 bridge = await self.bridge_store.get(session, bridge_id)
-                if bridge is None:
+                if bridge is None or (
+                    bound is not None and getattr(bridge, "tenant_id", bound) != bound
+                ):
                     raise ValueError(f"Bridge not found: {bridge_id}")
                 _agent, acting = await self._resolve_acting_identity(session, agent_id)
             await self.room_service.change_bridge(

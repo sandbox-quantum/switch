@@ -1,8 +1,12 @@
+import type { CustomConnectorFacts } from './connectors';
+
 /**
  * What an agent's Connectors page reads of its owner's services and of the
  * agent's grants on them. Each app parses its own wire shape and hands these
  * over, so the page reads the same on both.
  */
+
+export type DestructiveMode = 'off' | 'allow';
 
 /** A grant giving an agent access to its owner's connection to a service. */
 export type ServiceGrant = {
@@ -12,6 +16,10 @@ export type ServiceGrant = {
   resources: Record<string, unknown>;
   /** What the grant lets the agent do, in a sentence. */
   summary: string;
+  /** Destructive tool policy for write grants (`off` | `allow`); absent from older servers. */
+  destructive_mode?: DestructiveMode;
+  /** Destructive tool names explicitly confirmed under `allow`; absent from older servers. */
+  allowed_destructive_tools?: string[];
   /**
    * The grant was made for another account than the one connected now, so it
    * gives no access until it is made again. An older server leaves it out.
@@ -66,6 +74,10 @@ export type GrantableService = {
   key: object | null;
   /** Whether the workspace has it switched on; null where workspaces have no switch. */
   workspace_enabled: boolean | null;
+  /** Whether the connector is currently active behind `beta_connectors`. */
+  beta?: boolean;
+  /** A remote MCP server added in the workspace; null for a catalogue connector. */
+  custom: CustomConnectorFacts | null;
   /** The services that replace it; a replaced one is no longer offered to connect. */
   replaced_by: string[];
   /** The level the owner's connection was made at; null where it names none. */
@@ -90,5 +102,7 @@ export type GrantGitHub =
 export type ToolLevels = {
   read: string[];
   write: string[];
+  /** Destructive tools (from vendor `destructiveHint` or catalog overrides); absent from older servers. */
+  destructive?: string[];
   never: string[];
 };

@@ -187,6 +187,7 @@ EXPORTED: dict[str, Scope] = {
     "template_run_records": "workspace",
     # Connectors and messaging integrations.
     "service_connections": "workspace",
+    "custom_connectors": "workspace",
     "service_grants": "workspace",
     "service_token_issuances": "workspace",
     "collaboration_bridges": "workspace",

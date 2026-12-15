@@ -118,11 +118,11 @@ const BUILT_IN = {
 };
 
 /** Ada, in Acme, as a member or as one of its admins. */
-function signedInAs(role: "member" | "admin") {
+function signedInAs(role: "member" | "admin", { skills = true } = {}) {
   const tenant = { id: "t1", slug: "acme", name: "Acme", role };
   vi.mocked(useAuth).mockReturnValue({
     session: { user: { id: "u1", name: "Ada" }, tenant, tenants: [tenant], state: "ready" } as unknown as Session,
-    capabilities: { administersWorkspace: role === "admin" },
+    capabilities: { administersWorkspace: role === "admin", features: { skills } },
   } as unknown as ReturnType<typeof useAuth>);
 }
 
@@ -139,6 +139,18 @@ describe("ResourcesPage", () => {
   afterEach(() => {
     cleanup();
     vi.unstubAllGlobals();
+  });
+
+  it("leaves out the Skills tab, even when the address names it, where skills are off", async () => {
+    signedInAs("member", { skills: false });
+    const calls = answer({ "GET /references": [200, [reference("repo")]] });
+    show("skills");
+
+    expect(await screen.findByText("1 reference")).toBeTruthy();
+    expect(screen.queryByRole("tab", { name: "Skills" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Import skill/i })).toBeNull();
+    expect(gets(calls, "/skills")).toBe(0);
+    expect(gets(calls, "/skills/limits")).toBe(0);
   });
 
   describe("References", () => {

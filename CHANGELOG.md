@@ -53,6 +53,56 @@ version of their own to them without also giving them a release of their own.
 ### [Unreleased]
 
 #### Added
+- **Switch can create Google Chat spaces and add people, signed in as a
+  person.** A Chat app can do neither with its own credentials. A connection
+  that holds a person's sign-in (the optional OAuth step, with three more
+  scopes) now creates a room's space as that person, private or discoverable,
+  adds the Switch app to it and adds people. Without the sign-in, Switch
+  says the step is needed. Follows Google's API reference; not yet run
+  against a real Google Workspace.
+- **Google Chat events in the Workspace add-on format are read.** New Chat
+  apps are created as add-ons unless a box is cleared, and Google sends those
+  the same events in a different wrapping, which Switch did not read: nothing
+  typed in Chat arrived. Switch now reads both formats, and the setup guide
+  no longer asks for the box to be cleared.
+- **An agent's files on Google Chat come with a way to open them.** Google
+  Chat takes no upload from an app, and the notice only said the files were
+  in the Switch room. It is now a card listing each file and its size with an
+  "Open in Switch" button, on a server with `GATEWAY_PUBLIC_URL` set. The
+  button opens the room, where a Switch sign-in is asked for as usual.
+- **Find yourself by name when linking a Google Chat account.** The account
+  search now lists the members of the spaces the Switch app is in, by the
+  name Google Chat shows. It used to list only people who had already written
+  in a connected space.
+- **Questions are answered on the Google Chat card.** A question that takes
+  several options, a written answer, or a card asking several questions now
+  has checkboxes, radio buttons and text boxes on the card, with a Submit
+  button. It used to ask for a reply typed in the thread, which still works.
+  A submitted written answer shows in the Switch room as that person's typed
+  answer.
+- **Google Chat tells one person what only they need to know.** A notice
+  about your own message (it was blocked or redacted, the answer to an
+  account command, an answer to a card that did not land) is shown in the
+  space to you alone,
+  instead of to everyone in it. If Google Chat will not take it privately, it
+  is posted in the space as before.
+- **Whoever adds the Switch app to a Google Chat space owns its room,** when
+  their Google Chat account is linked to a Switch user. The room used to be
+  left without an owner.
+- **Tap-to-link on Google Chat.** Linking a Google Chat account can be
+  confirmed by tapping a number in the chat the person already has with the
+  Switch app, as on Slack, Discord and Teams. Google Chat lets an app write
+  only to someone who has opened a chat with it, so anyone else is told to
+  open one first, and the code still works.
+- **Edits, deletions and departures on Google Chat reach the room.** When
+  someone edits or deletes their message in Google Chat the room's copy
+  follows, a person who leaves a space leaves the room, and a deleted space
+  unlinks its room. This needs the connection's Workspace Events settings;
+  subscriptions made by an earlier version are asked for the new events when
+  the bridge next starts.
+- **Google Chat rooms link to their space.** A room carries the address of
+  its space or direct chat, the connection the address of Google Chat, and
+  the no-agents notice offers `/invite-agent`.
 - **Everything new for the experimental providers stays behind
   `additional_agent_providers`.** With the flag off, a machine can't be given a
   login for one or asked to check one, and GitHub Copilot's and Kiro's browser
@@ -76,6 +126,90 @@ version of their own to them without also giving them a release of their own.
   `switch-box-v` releases for pilot and production are unchanged.
 
 #### Changed
+- **Beta connectors are gated behind `beta_connectors`.** Stripe, Marketo,
+  Snowflake, Grafana, and LaunchDarkly are offered only when `beta_connectors`
+  is in `FEATURE_FLAGS_ENABLED`; without it they show as Coming soon, and
+  existing connections are kept and return when the flag is on. Vercel, Canva,
+  Calendly, Miro, Intercom, Box, PagerDuty, HubSpot, and Zoom are generally
+  available (with Box, PagerDuty, HubSpot, and Zoom configurable via server or
+  organization OAuth apps). Destructive tools on Write grants are Off by
+  default and must be allowed per tool.
+- **A message that tags nobody is told when the agent it reached cannot
+  answer.** A message that reaches an agent without naming it (auto-route, a
+  follow-up, a room with one agent) used to get nothing when the agent was
+  unavailable: a sleeping Switch Cloud machine was woken silently, and a
+  stopped, offline or removed one left the message unanswered with no word.
+  It now gets the notice a mention gets ("My device … was asleep and is
+  starting now", and the others). A sender the agent's policy or budget
+  refuses is still told only when they named the agent.
+- **A Slack turn shows its progress from the start, under the agent's own
+  messages.** The progress line (what the agent is doing, with Stop) appears as
+  soon as the turn starts, on its own until the agent posts, then under the
+  agent's latest message. A turn that finishes leaves no line behind; one that
+  failed or was stopped keeps its line, which says what happened. Switch posts
+  no words in an agent's name while it works.
+- **Google Chat threads stay threads.** A reply in a Google Chat thread
+  reaches the room as a reply to the message that started it, and an agent's
+  answer is posted in the same thread instead of starting a new one.
+- **Google Chat slash commands run the command.** `/invite-agent` and the
+  other commands registered for the Switch app were relayed to agents as
+  text. They now run, named by what was typed, so the connection's slash
+  command map is only needed for a command registered under another name.
+  The map can be typed in the connection form as `1=invite-agent, 2=help`;
+  a filled-in map used to be refused there. Google Chat shows a slash
+  command only to the person who ran it, so what Switch says to them about
+  it (it was refused, an account was linked) is a private message at the top
+  of the space, or in the thread it was typed in. What the command does in
+  the room, such as an agent joining, is posted for everyone.
+- **A Google Chat space that only delivers mentions says so.** Without its
+  Workspace Events subscription a space hands Switch only messages that
+  mention the Switch app. An agent's greeting and the no-agents notice now
+  say to mention the app, and the connection's status says how many spaces
+  Google refused and why.
+- **When Google Chat refuses a message, the room is told.** A refused post
+  gets a notice in the Switch room saying why, and a rate-limited one is
+  retried and then posted later instead of dropped. Several files sent at
+  once are one notice naming each file.
+- **People on Google Chat appear under their names.** Google often sends
+  only an ID with a message, and the sender was then called "User". Switch
+  now reads the name from the space's members, and corrects the people
+  already recorded as "User" the next time they write.
+- **The working card on Google Chat counts the seconds and goes away when
+  the turn is done.** A running turn's card showed "Working…" until its first
+  full minute and stayed in the thread afterwards. It is now redrawn every
+  five seconds, gives way to anything posted in the space in the last second,
+  and is deleted when the turn finishes. A turn that failed or was stopped
+  keeps its card.
+- **A Google Chat card names who answered it.** An answered approval said
+  "Decided: Allow once by users/1085…". It now gives the person's name, read
+  from the space's members, and names nobody when Google will not say.
+- **Private Google Chat spaces and group chats are no longer filed as
+  public.** A named space is public only when anyone in the organization can
+  find it, a group chat is a group, and a space Google does not describe is
+  private. Rooms saved as public for a private space are corrected when the
+  server starts. A group chat already saved as a public space stays one.
+- **Markdown reads right in Google Chat.** `*italic*` showed as bold,
+  headings showed their `#` and tables their pipes. Switch now sends an
+  agent's Markdown as written and tells Google Chat, on every message and
+  every edit, that the text is Markdown. Google Chat draws headings, bold,
+  italic, strikethrough, links, lists, code and tables itself, whichever
+  markup syntax the Chat app is configured with.
+- **A Google Cloud project with no Chat app says what to finish.** Checking
+  a connection whose Chat API Configuration page was never saved now says to
+  fill that page in and save it, instead of only "Google Chat app not
+  found". The setup guide covers the settings Google has changed, the
+  organization policies that block setup, and the same steps with `gcloud`.
+- **One Google Chat connection per Pub/Sub subscription.** A second
+  connection naming a subscription another one pulls is refused, since each
+  would get only some of its events.
+- **A caller alone on the server is no longer held to its share of the
+  gateway.** While nobody else is waiting, one signed-in person may run up
+  to `GATEWAY_CALLER_BURST_SHARE` (0.5) of a process's gateway requests at
+  once, rather than `GATEWAY_REQUESTS_PER_CALLER` (4). A turn past the share
+  is lent only while a whole share stays free, so someone who arrives always
+  finds theirs. A turn that comes free goes to the waiting caller with the
+  fewest running, so they go ahead of a caller already running many. A
+  caller known only by its address stays held to its share.
 - **The note before Google's unverified-app warning names the link to
   choose, not where it sits.** Google's page now shows "Go to … (unsafe)"
   straight away rather than under Advanced, so the connector card and page say
@@ -144,6 +278,10 @@ version of their own to them without also giving them a release of their own.
   random id in the browser for 30 days, sent on only as a keyed hash, so a
   visitor who has not signed in is one person rather than part of the server,
   and their visit joins their account when they sign in.
+- **Database connections name the server they belong to.** Each carries its
+  process id and what it is for (`pool`, `signals`, `messages`, ...) as its
+  `application_name`, so `pg_stat_activity` shows which replica holds which
+  connection.
 - **Commands typed in a switch-buddy chat act on the buddy's room**, on
   Telegram and WhatsApp, and commands that would change that room are refused
   there, as is an Invite button, which Switch's notices there no longer
@@ -160,7 +298,11 @@ version of their own to them without also giving them a release of their own.
   added to a channel with no agents, its welcome now has Invite buttons for
   up to three agents. These are agents the person who added Switch could
   invite themselves: their own first, then agents open to anyone, most
-  recently active first. The notice that a tagged agent isn't in the room has
+  recently used first, by the agent's last message or session turn. An agent
+  nobody has used or made in the last 30 days isn't suggested, nor is a
+  managed agent that can't answer (stopped, or on a machine that was removed
+  or cut off).
+  The notice that a tagged agent isn't in the room has
   an Invite button for that agent. Pressing one works like typing
   `!invite-agent`: the same check on who may invite, refused in a frozen or
   archived room, and the room is told who added the agent. The button is then
@@ -206,6 +348,42 @@ version of their own to them without also giving them a release of their own.
   and a throttle or outage delays a reply rather than dropping it.
 
 #### Fixed
+- **The dashboard's Agents page shows your agents online once your Switch
+  Cloud device is awake.** The page read the agent list once, while the
+  device slept, so its agents went from "Waking up" to "Offline" and stayed
+  there until the page was reloaded. It now reads the list again when the
+  device is back.
+- **A Google Chat topic given by its name works.** The Workspace Events
+  topic was sent to Google as typed, though Google expects the full
+  `projects/…/topics/…` path. A short name, as the setup guide shows it, is
+  now completed with the project ID.
+- **A Google Chat app in many spaces reads all of them.** Listing spaces and
+  subscriptions stopped at the first page, so spaces past it were not
+  subscribed after a restart. A listing Google refuses is now a warning in
+  the server log.
+- **Adding the Switch app to a Google Chat space is handled once** when
+  Google delivers the event twice, and a person joining a direct chat is no
+  longer recorded as joining a public space.
+- **A Google Chat event that fails is tried again.** An event Switch could
+  not handle, or was handling when the server stopped, was recorded as taken
+  and never handled. It is now delivered and handled again, and dropped with
+  an error in the server log after five failures in a row.
+- **Google Chat subscriptions survive their first renewal.** Google answers a
+  request to create or renew a Workspace Events subscription with an
+  operation, and Switch kept the operation's name as the subscription's, so
+  the renewal four hours later failed. Switch now waits for the operation and
+  reports one that failed.
+- **A subscription that delivers elsewhere is not taken for this
+  connection's.** A Workspace Events subscription for another Pub/Sub topic,
+  or one Google has suspended, was adopted as if it delivered here, and the
+  space went quiet. The connection's status now names it.
+- **Text on a Google Chat card is shown as written.** Google Chat reads card
+  text as HTML, so `<directory>` in a command disappeared and a link in an
+  approval could show one address and open another.
+- **A Google Chat card is not posted twice after a timeout.** A card whose
+  post got no answer was treated as refused and could be posted again. A
+  rate-limited card is now posted after the wait Google asks for, and a card
+  whose thread is gone is no longer moved to a new thread.
 - **A chat account can no longer be reported as someone who never confirmed
   it.** A command or an answer to a request from a chat app named the person
   from a link nobody had confirmed, which Amplitude would have merged into that
@@ -213,6 +391,157 @@ version of their own to them without also giving them a release of their own.
 - **A request to an agent from Switch Console or the web is reported as
   coming from there**, not from Switch itself, and a room adopted from a
   messaging app's channel is reported as the person's who caused it.
+- **A server notices at once when the database closes a connection it
+  listens on.** A failover, a restart or an ended backend used to go unseen
+  until the connection's next heartbeat, up to 20 seconds later: messages
+  reached that server's bridges and agents late, and a membership or
+  controller revoked elsewhere could still be honored there all that time.
+  Now it reconnects within a second and catches up, and a revocation takes
+  effect within the cache TTL (`AGENT_AUTH_CACHE_TTL_SECONDS`). Its reconnect
+  delay also starts again from one second after each successful connection,
+  where before it stayed at 15 seconds once a few connections had been lost
+  over the server's life.
+- **Deleting an agent no longer fails, leaving the agent in place, when it
+  is added to a room at the same moment.** A room membership written between
+  the delete clearing the agent's memberships and removing the agent made the
+  delete fail with a server error. The delete now waits for a membership in
+  progress and removes it too.
+- **Renaming an agent no longer leaves a second Mattermost bot when Switch
+  runs more than one server process.** A process that does not hold the
+  bridge could create a bot under the new name before the bot was renamed.
+- **An agent registered moments before its room was created is now in the
+  room's Mattermost channel when Switch runs more than one server process.**
+  The process creating the channel had not yet set up the agent's bot, and
+  left the agent out, so the agent never heard that channel. It now adopts the
+  bot and puts it on the team before adding it. Two processes creating the
+  same bot at once no longer log an error, a failed bot lookup is reported
+  instead of being read as "no bot". An agent deleted while another process
+  was still adding it to a room, or posting its greeting there, is no longer
+  an error.
+- **An agent's first message after a server process takes over a
+  Mattermost bridge is posted as the agent, not as the Switch admin
+  account.** When the process holding the bridge stopped and another took it
+  over, a message waiting to be relayed could be posted before the new holder
+  had set up the agent's bot, under the admin account and with an error
+  logged. The bot is now set up first.
+- **A server process paused for longer than its lease no longer relays
+  Mattermost messages it received before the pause once it runs again.**
+  Another process holds the bridge by then; the paused one now drops what its
+  connections buffered, with a warning, instead of writing it into rooms
+  more than a minute late.
+- **The warm pool no longer grows past the launch capacity.** Pool boxes count
+  towards `HOSTED_LAUNCH_CAPACITY` when a person claims one, but the pool's
+  refill was bounded only by the box ceiling, so with live boxes near the
+  capacity it could ask for more and leave live and pooled boxes over it. The
+  refill now stops at the capacity too.
+- **A deleted account's cloud box no longer keeps a live controller
+  credential when its first revoke is lost.** Deleting or resetting an account
+  revoked each box's controllers once, after wanting the box deleted; if that
+  revoke failed or the server stopped in between, no later attempt made it, and
+  the deletion could finish with the credential still valid on the box's disk.
+  The controllers are now revoked again when the box reaches zero, before it
+  counts as deleted and its disk is removed.
+- **Rolling back a move to a box gives the agents back after an interrupted
+  flip.** If the move's flip stopped partway (the v1 controller already
+  revoked and the agents held on it, the move still recorded at its snapshot),
+  a rollback restarted the v1 machine but left the agents held, so its new
+  controller never took them. The rollback now lets go of them.
+- **The cluster contract lists the box scaler's read of a box's enrolment
+  Secret.** The scaler reads `switch-enrol` in a box's namespace before it
+  writes a new code, but `deploy/hosted/contract/rbac.json` recorded only the
+  write. On RBAC granted from the contract, the read was refused and the box
+  never got its registration code, so it never started. Check RBAC built from
+  an earlier contract for `get` on `secrets/switch-enrol` in box namespaces.
+- **The v1 to v2 move's copy works on nodes that protect FIFOs, and fails fast
+  when one side never starts.** The copy job's reader opened the stream to the
+  writer in a way that creates it if missing. On a node with
+  `fs.protected_fifos` set (systemd's default), that open of the writer's FIFO
+  in the shared volume was refused even to the reader's root, so every copy
+  failed. The reader now opens the FIFO as it is. And a reader that died before
+  connecting left the writer waiting until the job's 4-hour deadline: the
+  reader now says hello as it connects, and the writer gives up after 5 minutes
+  without one.
+- **A critical box update no longer stops a box in the middle of a turn that
+  began after the last controller report.** Past a critical update's deadline
+  Core stopped a box as soon as its controller's last report said nothing ran,
+  even if a message had reached the box since and started a turn the report
+  could not show. A box now counts as quiet only when every report is at least
+  as new as its last message. The same check keeps a box from going idle
+  early when its idle stop is set under five minutes.
+- **A cached controller token or room membership no longer outlives its TTL
+  after a slow read.** The TTL counted from when the read was stored, so a
+  change missed while the read was in flight could be served for the TTL plus
+  however long the read took. It now counts from when the read began.
+- **A machine whose connections changed quickly no longer stays online after
+  it has gone.** When a machine opened a new connection, attached and opened
+  another before switch-core had recorded the first change, the record that
+  its earlier connection was taken over could be dropped. The machine and its
+  agents then read as online until it connected again.
+- **A machine whose server came back after an outage reads as connected again
+  everywhere.** When a switch-core process stopped renewing its lease for a
+  while and then recovered, the other processes kept showing the machines it
+  held, and their agents, as offline until something about those machines
+  changed. They now read them again on their next periodic check.
+- **A message the platform refuses is tried again instead of being lost.** When
+  Slack, Mattermost or another platform answered a message from Switch with an
+  error, the bridge logged it and never posted it, even after a deploy handed
+  the bridge to another process. It is now tried again after 2, 10 and 60
+  seconds, and if the bridge is handed over meanwhile the next process posts
+  it. Later messages in the same room wait behind it, so a reply is not posted
+  before the message it answers. A message that still fails after that, or
+  that the platform refuses for good, is given up on, with an error in the
+  log. The same goes for the files of a multi-file message posted incomplete
+  because the rest did not arrive in time.
+- **Slack mentions and links come through as written.** A mention at the end
+  of a sentence ("thanks @alice.") is now a real Slack mention, a mention of
+  someone on an Enterprise Grid org reads as their name in the room rather
+  than a raw id, and a link whose address has parentheses in it (an
+  encyclopedia page such as `Mercury_(planet)`) is no longer cut short. Text
+  an agent writes that happens to look like Slack's own markup, such as
+  `<@U123>`, is shown as written instead of becoming a mention or a link.
+- **A change made in one process reaches the others within a bound.** A
+  re-read a signal queues now gives up after 15 seconds and is tried again,
+  so one stuck on the database no longer holds up every change behind it.
+- **A connector app saved in the dashboard is no longer briefly replaced by
+  the one before it.** A re-read of the app already under way when an
+  administrator saved a new one could finish last and put the older app back
+  on that server until the next re-check. A service's app is now resolved
+  one read at a time.
+- **A managed agent no longer shows as present in a room it just left.** A
+  slow re-read of an agent's memberships could put back a room it had left
+  (or drop one it had joined) after this process applied the change, so its
+  controller was told the old room list and the agent showed as present
+  there until the next re-check. Which messages reach the agent was not
+  affected.
+- **A messaging app connected during a re-check is no longer stopped by it.**
+  The periodic re-check of messaging apps read their rows, then compared them
+  with the apps running here, so an app connected while it read looked removed
+  and was stopped until the next re-check. A slow re-read of an app's rooms
+  could likewise map a room again that was just unbridged. Neither now acts
+  over a newer change or a re-read that began after it.
+- **A slow re-read of a workspace's clients no longer undoes a newer change.**
+  A re-check or resync that read the clients before a rename or deletion, and
+  finished after it, could put an agent's old name back, or start again a
+  deleted client with no agent behind it, until the next re-check. A
+  workspace's re-reads and renames now take turns.
+- **Erasing a person takes their name off the cards they answered.** A card
+  pressed on a chat app now reads "erased" as its answerer once they are
+  erased; which button was pressed stays. A card answer now records who
+  pressed by id as well as by the name the platform showed. One answered
+  before this release is found by the person's username, which misses an
+  answer shown under a different display name.
+- **Erasing someone from a disconnected chat app takes their name off their
+  direct rooms.** Disconnecting an app detached its rooms in a way erasure
+  could no longer recognise, so their name stayed on every direct room,
+  including ones they wrote in. A detached room now remembers which app it was
+  on and that it was a direct chat, and erasure finds it whether or not they
+  wrote in it. Rooms detached before this release are found as before, by the
+  messages they wrote there.
+- **Work no longer stays unowned after a server recovers from a short
+  stall.** A server whose lease renewals stalled stopped its work but kept its
+  claims, so work that had meanwhile moved to another server, such as a
+  bridged workspace, could not start there until the first server restarted.
+  A recovered server now lets its claims go and takes back only its share.
 
 #### Security
 - The dashboard no longer ships prismjs 1.27 (CVE-2024-53382), which the code
@@ -7043,6 +7372,30 @@ version of their own to them without also giving them a release of their own.
   slightly differently.
 
 #### Fixed
+- **Antigravity runs again when it signs in through Vertex AI.** agy 1.5.30
+  asks Google for its model list before it runs a model, billed to the Vertex
+  project, and Google refuses unless the account may use the project
+  (`serviceusage.services.use`), which Vertex AI User does not grant. agy then
+  had no models: a session with a model chosen would not start ("Unknown model
+  ID"), and one without failed on its first message. Switch now answers that
+  one refusal as the service being turned off, which agy meets with the model
+  list built into it, as agy 1.5.29 did. Every other call goes to Google
+  unchanged, so an account that may use the project keeps Google's live list.
+  A Vertex AI login given or rechecked lists agy's models to make sure, and
+  says when agy is on its built-in list and what to grant for the live one;
+  a Vertex AI session agy offers no models says why, and what to grant,
+  instead of asking for a model agy does not know.
+- **A refused connection is shown where you are looking.** When the server
+  turns down the details in Connect a messaging app, the dialog scrolls to
+  its reason. On a long form the reason sat below the last field, so pressing
+  Connect looked like it did nothing.
+- **Google Chat's connection fields have plain names**, such as "Service
+  account key (JSON)" and "Pub/Sub subscription", in place of "Service
+  Account Json" and "Subscription Id".
+- **The note on an app with no directory to search fits every such app.** It
+  told Google Chat users to say hello to "the bot" in a "private chat" or a
+  "group", which are Telegram's words. It now says to send Switch a direct
+  message or write in a chat connected to Switch.
 - **More of the app's reports about a server count as the person using it.**
   Ending a session, removing an agent, adding agents to a room, connecting or
   disconnecting a messaging app, and linking a chat account now say which kind
@@ -7440,6 +7793,10 @@ version of their own to them without also giving them a release of their own.
   admin".
 - **A cloud machine wait counts as one warm-up in usage data**, not one per
   poll.
+- **The second of two consent asks can be answered.** When two managed
+  agents asked for this computer's consent at once, allowing the first opened
+  the second already showing "Allowing…", with every button disabled. Each
+  dialog now opens fresh (CHOO-4818).
 - **Resetting a test account says when it's still waiting on a cloud machine
   being torn down,** and keeps you signed in until it's finished, instead of
   showing it as refused.
@@ -10369,6 +10726,15 @@ tags; see RELEASING.md.
   pasted would be. A request for a code GitHub refuses is asked once more.
 
 #### Fixed
+- **Antigravity runs again when it signs in through Vertex AI.** agy 1.5.30
+  asks Google for its model list first, billed to the Vertex project, and
+  Google refuses an account that may not use the project
+  (`serviceusage.services.use`), leaving agy no models. The agent host now
+  answers that one refusal as the service being turned off, so agy uses the
+  model list built into it, as agy 1.5.29 did; every other call goes to Google
+  unchanged. Checking a Vertex AI login lists agy's models and says when agy
+  is on its built-in list, and a Vertex AI session agy offers no models says
+  why.
 - **Each Qwen Code agent keeps its saved memory to itself.** Qwen Code keeps
   the memory it saves once per machine, so every Qwen agent on a machine read
   what the others had saved. Each agent's sessions now keep it in
