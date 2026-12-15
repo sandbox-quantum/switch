@@ -853,14 +853,13 @@ class AgentRecipient:
         chose the agent, and its addressing policy and budget let the sender
         through.
 
-        Quieter than a mention on every other count. A sender the policy
-        refuses, or an agent over its budget, gets no refusal, and an agent
-        with no session gets no "unavailable" notice: the sender did not ask
-        this agent for anything, so telling them so would be noise in someone
-        else's conversation. The one thing said is that the agent's cloud
-        machine was asleep and is starting, since an answer is on its way and
-        is seconds off. Every outcome is logged, which is how each route can
-        be followed in the server's log.
+        Quieter than a mention on one count. A sender the policy refuses, or
+        an agent over its budget, gets no refusal: the sender did not ask this
+        agent for anything, so telling them so would be noise in someone
+        else's conversation. An agent that cannot take the message now says
+        why, as it does to a mention: the message was given to it, and
+        silence reads as the routing not working. Every outcome is logged,
+        which is how each route can be followed in the server's log.
         """
         meta = self._meta
         asked = current_attribution()
@@ -944,9 +943,8 @@ class AgentRecipient:
         sender through.
 
         As quiet as a follow-up, for the same reason: the sender asked no one
-        in particular. A refusal is logged rather than posted, and an agent
-        with no session gets no "unavailable" notice, beyond the line saying
-        its cloud machine is starting.
+        in particular. A refusal is logged rather than posted; an agent that
+        cannot take the message now says why.
         """
         meta = self._meta
         # Decided after the message committed, away from its writer: a routed
@@ -991,25 +989,15 @@ class AgentRecipient:
     async def _after_follow_up(
         self, event: InboundMessage, *, has_attachment: bool, asked: Attribution
     ) -> None:
-        """What a follow-up leaves to do once it has committed: wake the
-        agent's cloud machine if it is asleep, so a session can start, and
-        report that the agent was asked something. A machine that is starting
-        is said to be, as for a mention; nothing else is posted."""
+        """What a follow-up leaves to do once it has committed: report that
+        the agent was asked something and, when the agent cannot take it now,
+        say why as a mention is told (`_unavailable_now`), waking its cloud
+        machine if it is asleep."""
         meta = self._meta
-        async with self.session_factory() as session:
-            agent = await self._fresh_agent(session)
-            agent_live = await self._is_available(session, agent, meta.room_id)
-        if not agent_live:
-            waking = await self._wake_for_follow_up(meta)
-            if waking is not None and await self._still_here(event):
-                await self._post_auto_reply(
-                    self._room.room_id,
-                    event,
-                    waking,
-                    None
-                    if platform_replies_in_channel(event.content)
-                    else event.thread_root_id or event.event_id,
-                )
+        stands = await self._unavailable_now(event)
+        if stands is None:
+            return
+        agent_live, unavailable, member = stands
         self._report_addressed(
             meta,
             event,
@@ -1018,32 +1006,86 @@ class AgentRecipient:
             asked=asked,
         )
         await _note_addressed(self, event)
+        if unavailable is not None and (member or await self._still_here(event)):
+            in_channel = platform_replies_in_channel(event.content)
+            thread_id = None if in_channel else event.thread_root_id
+            reply_thread_root = (
+                None if in_channel else event.thread_root_id or event.event_id
+            )
+            await self._post_unavailable(
+                event, unavailable, thread_id, reply_thread_root
+            )
 
-    async def _wake_for_follow_up(self, meta: RoomMeta) -> str | None:
-        """Start the cloud machine of an agent run by a controller that is
-        asleep, as a mention would, and return the line saying it is starting
-        (`_waking_notice_once`). None for a machine that is not starting: a
-        mention is told why, a message that named nobody is not."""
-        controllers = self._connections.controllers
-        binding = controllers.binding(self.agent.id)
-        if binding is None or not binding.running or controllers.is_live(self.agent.id):
-            return None
-        if controllers.is_revoked(binding.controller_id):
-            # Only a lifted pause or turn-off wakes it (`_controller_unavailable_reply`).
-            machine = await self._wake_lifted_box(binding.controller_id)
-            if machine is not None and not machine.starting:
+    async def _unavailable_now(
+        self, event: InboundMessage
+    ) -> tuple[bool, str | None, bool] | None:
+        """Whether the agent can take `event` now, what to tell the sender
+        when it cannot, and whether the agent was seen to still be in the
+        room. None when the agent cannot and has left the room: nothing is
+        said for it, and no machine woken.
+
+        Whether the agent can take the message is read now, in a session of
+        its own that is closed before anything is posted: posting is a write
+        of its own, and holding a connection across it is how a pool slot
+        ends up idle in a transaction.
+
+        Whether the agent is still a member of the room is asked only before
+        something would be said or a machine woken, since a connected agent
+        leaves nothing to say (`Delivery.checks_membership`).
+        """
+        meta = self._meta
+        async with self.session_factory() as session:
+            agent = await self._fresh_agent(session)
+            agent_live = await self._is_available(session, agent, meta.room_id)
+        if not agent_live:
+            # The reply may wake the agent's cloud machine.
+            if not await self._still_here(event):
                 return None
-        else:
-            machine = await self._wake_cloud_machine(binding.controller_id)
-        if (
-            machine is None
-            or machine.state == "error"
-            or machine.owner_stopped
-            or machine.admin_stopped
-        ):
-            return None
-        return _waking_notice_once(
-            self._cloud_waking_notices, meta, machine, binding.controller_name
+            unavailable: str | None
+            async with self.session_factory() as session:
+                unavailable = await self._reply_when_unavailable_here(
+                    session, agent, meta, self._sender_handle(event)
+                )
+            return False, unavailable, True
+        if box_cluster_on() and self._connections.controllers.is_bound(self.agent.id):
+            # Connected is not the same as able to answer: the controller may
+            # have given up on this agent's host. Only where hosted agents
+            # run: without a box cluster, as before.
+            async with self.session_factory() as session:
+                unavailable = await self._controller_host_failed_reply(
+                    session, agent, meta
+                )
+            return unavailable is None, unavailable, False
+        return True, None, False
+
+    async def _post_unavailable(
+        self,
+        event: InboundMessage,
+        unavailable: str,
+        thread_id: str | None,
+        reply_thread_root: str | None,
+    ) -> None:
+        """Post why the agent cannot take `event` now.
+
+        Where it lands depends on whether an answer follows it.
+
+        "Starting a session" is a preamble: the real answer arrives after it,
+        in the room the question was asked in. Threading it off the trigger
+        buries the notice away from the answer it introduces, so it goes where
+        the question was: `thread_id`, which is None for a message at the root
+        (CHOO-2173).
+
+        Everything else is the whole reply and nothing follows it, so it
+        threads off the triggering message: an owner mention is noise in a
+        channel for something only one person can act on (CHOO-2344).
+        """
+        await self._post_auto_reply(
+            self._room.room_id,
+            event,
+            unavailable,
+            thread_id
+            if unavailable == _STARTING_SESSION_MESSAGE
+            else reply_thread_root,
         )
 
     async def _after_message(
@@ -1056,45 +1098,17 @@ class AgentRecipient:
         reply_thread_root: str | None,
         asked: Attribution,
     ) -> None:
-        """What a message leaves the agent to say once it has committed.
-
-        Whether the agent can take the message is read now, in a session of
-        its own that is closed before anything is posted: posting is a write
-        of its own, and holding a connection across it is how a pool slot
-        ends up idle in a transaction.
-
-        Whether the agent is still a member of the room is asked only before
-        something would be said or a machine woken, since a connected agent
-        leaves nothing to say (`Delivery.checks_membership`).
-        """
+        """What a message leaves the agent to say once it has committed: a
+        refusal, and why the agent cannot take it now (`_unavailable_now`)."""
         meta = self._meta
         agent_live = False
         unavailable: str | None = None
         member = False
         if addressed and not self._triggered_by_auto_reply(event):
-            async with self.session_factory() as session:
-                agent = await self._fresh_agent(session)
-                agent_live = await self._is_available(session, agent, meta.room_id)
-            if not agent_live:
-                # The reply may wake the agent's cloud machine.
-                if not await self._still_here(event):
-                    return
-                member = True
-                async with self.session_factory() as session:
-                    unavailable = await self._reply_when_unavailable_here(
-                        session, agent, meta, self._sender_handle(event)
-                    )
-            elif box_cluster_on() and self._connections.controllers.is_bound(
-                self.agent.id
-            ):
-                # Connected is not the same as able to answer: the
-                # controller may have given up on this agent's host. Only
-                # where hosted agents run: without a box cluster, as before.
-                async with self.session_factory() as session:
-                    unavailable = await self._controller_host_failed_reply(
-                        session, agent, meta
-                    )
-                agent_live = unavailable is None
+            stands = await self._unavailable_now(event)
+            if stands is None:
+                return
+            agent_live, unavailable, member = stands
 
         if addressed:
             self._report_addressed(
@@ -1111,25 +1125,8 @@ class AgentRecipient:
                 self._room.room_id, event, refusal, reply_thread_root
             )
         if unavailable is not None:
-            await self._post_auto_reply(
-                self._room.room_id,
-                event,
-                unavailable,
-                # Where this lands depends on whether an answer follows it.
-                #
-                # "Starting a session" is a preamble: the real answer arrives
-                # after it, in the room the question was asked in. Threading it
-                # off the trigger buries the notice away from the answer it
-                # introduces, so it goes where the question was: `thread_id`,
-                # which is None for a message at the root (CHOO-2173).
-                #
-                # Everything else here is the whole reply and nothing follows
-                # it, so it threads off the triggering message: an owner mention
-                # is noise in a channel for something only one person can act
-                # on (CHOO-2344).
-                thread_id
-                if unavailable == _STARTING_SESSION_MESSAGE
-                else reply_thread_root,
+            await self._post_unavailable(
+                event, unavailable, thread_id, reply_thread_root
             )
 
     # ── Files ─────────────────────────────────────────────────────────────────

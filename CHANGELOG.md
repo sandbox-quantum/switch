@@ -126,13 +126,14 @@ version of their own to them without also giving them a release of their own.
   `switch-box-v` releases for pilot and production are unchanged.
 
 #### Changed
-- **A message that tags nobody says when it is waking an agent's machine.** A
-  message that reaches an agent without naming it (auto-route, a follow-up, a
-  room with one agent) already woke a sleeping Switch Cloud machine, but
-  silently, so the room showed nothing until the agent answered. It now gets
-  the line a mention gets, "My device … was asleep and is starting now", once
-  for each start. A machine that will not start (stopped, turned off,
-  unreachable) is still said only to someone who named the agent.
+- **A message that tags nobody is told when the agent it reached cannot
+  answer.** A message that reaches an agent without naming it (auto-route, a
+  follow-up, a room with one agent) used to get nothing when the agent was
+  unavailable: a sleeping Switch Cloud machine was woken silently, and a
+  stopped, offline or removed one left the message unanswered with no word.
+  It now gets the notice a mention gets ("My device … was asleep and is
+  starting now", and the others). A sender the agent's policy or budget
+  refuses is still told only when they named the agent.
 - **A Slack turn shows its progress from the start, under the agent's own
   messages.** The progress line (what the agent is doing, with Stop) appears as
   soon as the turn starts, on its own until the agent posts, then under the

@@ -461,7 +461,6 @@ def _client(
     )
     ns._agent_settings_url = AgentRecipient._agent_settings_url.__get__(ns)
     ns._is_available = AgentRecipient._is_available.__get__(ns)
-    ns._wake_for_follow_up = AgentRecipient._wake_for_follow_up.__get__(ns)
     ns._reply_when_unavailable_here = (
         AgentRecipient._reply_when_unavailable_here.__get__(ns)
     )
@@ -912,77 +911,6 @@ class TestTheAgentClientsReplies:
             "I can't answer until they release it."
         )
 
-    async def test_a_follow_up_wakes_a_revoked_controllers_box_too(self) -> None:
-        meta = SimpleNamespace(room_id=ROOM)
-        registry = AgentConnectionRegistry()
-        _bind(registry, "auto")
-        registry.controllers.revoke_controller(CONTROLLER)
-        client = _client(registry, "auto")
-        assert await client._wake_for_follow_up(meta) is None
-        assert (client.woken_lifted, client.woken) == ([CONTROLLER], [])
-        # A controller that isn't revoked takes the ordinary wake.
-        live = AgentConnectionRegistry()
-        _bind(live, "auto")
-        asleep = _client(live, "auto")
-        assert await asleep._wake_for_follow_up(meta) is None
-        assert (asleep.woken_lifted, asleep.woken) == ([], [CONTROLLER])
-        # A stopped agent's box is still left alone.
-        stopped = AgentConnectionRegistry()
-        _bind(stopped, "auto", running=False)
-        idle = _client(stopped, "auto")
-        assert await idle._wake_for_follow_up(meta) is None
-        assert (idle.woken_lifted, idle.woken) == ([], [])
-
-    async def test_a_follow_up_to_a_sleeping_box_is_told_it_is_starting_once(
-        self,
-    ) -> None:
-        meta = SimpleNamespace(room_id=ROOM)
-        registry = AgentConnectionRegistry()
-        _bind(registry, "auto")
-        client = _client(
-            registry,
-            "auto",
-            CloudMachineState(
-                state="stopped",
-                revision=4,
-                owner_stopped=False,
-                admin_stopped=False,
-                starting=True,
-                box=True,
-            ),
-        )
-
-        assert await client._wake_for_follow_up(meta) == (
-            "My device, **machine**, was asleep and is starting now. I'll pick "
-            "this up as soon as it's back, within a few seconds."
-        )
-        assert await client._wake_for_follow_up(meta) is None
-        assert client.woken == [CONTROLLER, CONTROLLER]
-
-    @pytest.mark.parametrize(
-        "stands",
-        [
-            {"owner_stopped": True},
-            {"admin_stopped": True},
-            {"state": "error"},
-        ],
-    )
-    async def test_a_follow_up_to_a_machine_that_will_not_start_is_told_nothing(
-        self, stands: dict[str, Any]
-    ) -> None:
-        registry = AgentConnectionRegistry()
-        _bind(registry, "auto")
-        machine = {
-            "state": "stopped",
-            "revision": 4,
-            "owner_stopped": False,
-            "admin_stopped": False,
-            "box": True,
-        } | stands
-        client = _client(registry, "auto", CloudMachineState(**machine))
-
-        assert await client._wake_for_follow_up(SimpleNamespace(room_id=ROOM)) is None
-
     async def test_an_always_on_agent_is_available_while_its_controller_is(
         self,
     ) -> None:
@@ -1072,6 +1000,8 @@ def _addressing_client(
     ns._sender_handle = AgentRecipient._sender_handle.__get__(ns)
     ns._post_auto_reply = AgentRecipient._post_auto_reply.__get__(ns)
     ns._after_message = AgentRecipient._after_message.__get__(ns)
+    ns._unavailable_now = AgentRecipient._unavailable_now.__get__(ns)
+    ns._post_unavailable = AgentRecipient._post_unavailable.__get__(ns)
     return ns, sent, enqueued
 
 
