@@ -45,7 +45,12 @@ from switch_core.bridges.collaboration.zulip.setup import (
     CLIENT_CAPABILITIES,
     WRONG_KEY,
 )
-from switch_core.outbound import GuardedAsyncClient, OutboundPolicy, OutboundURLRefused
+from switch_core.outbound import (
+    GuardedAsyncClient,
+    OutboundHostUnresolved,
+    OutboundPolicy,
+    OutboundURLRefused,
+)
 
 from .session_fixtures import _item, _turn, open_request
 from .zulip_fakes import (
@@ -356,6 +361,17 @@ async def test_an_empty_key_is_refused_before_asking_zulip(zulip: FakeZulip) -> 
     assert zulip.requests == []
 
 
+async def test_an_address_that_does_not_resolve_is_named_as_out_of_reach() -> None:
+    with pytest.raises(BridgeCredentialError) as refused:
+        await ZulipAdapter.server_info(
+            "https://zulip.invalid", outbound_policy=OutboundPolicy.parse("")
+        )
+    assert str(refused.value).startswith(
+        "Could not reach Zulip at https://zulip.invalid"
+    )
+    assert "may not connect" not in str(refused.value)
+
+
 async def test_verification_refuses_a_server_the_policy_does_not_allow() -> None:
     with pytest.raises(BridgeCredentialError, match="may not connect"):
         await ZulipAdapter.verify_credentials(
@@ -433,6 +449,12 @@ def test_a_page_in_front_of_zulip_is_sorted_by_its_status(
     assert client.transient(page) is passing
     assert client.dead_bot(page) is dead
     assert (client.dead_bot_attention(page, SERVER) is not None) is dead
+
+
+def test_a_name_that_does_not_resolve_is_tried_again() -> None:
+    unresolved = OutboundHostUnresolved("zulip.example.com does not resolve")
+    assert client.transient(unresolved)
+    assert _passing(unresolved)
 
 
 @pytest.mark.parametrize(

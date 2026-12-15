@@ -14,7 +14,11 @@ from typing import Any
 import httpx
 
 from switch_core.bridges.collaboration.zulip.config import ZulipConnectionConfig
-from switch_core.outbound import OutboundPolicy, guarded_async_client
+from switch_core.outbound import (
+    OutboundHostUnresolved,
+    OutboundPolicy,
+    guarded_async_client,
+)
 
 # Zulip holds a long poll open for about 90 seconds before it answers with a
 # heartbeat, so a read must be allowed to wait longer than that.
@@ -203,9 +207,9 @@ def throttled(exc: BaseException) -> bool:
 
 def transient(exc: BaseException) -> bool:
     """Whether a failure may not happen again, so the work is worth repeating:
-    the server out of reach or failing on its side, a timeout, or a rate
-    limit."""
-    if isinstance(exc, httpx.HTTPError):
+    the server out of reach (its name too, for a moment) or failing on its
+    side, a timeout, or a rate limit."""
+    if isinstance(exc, httpx.HTTPError | OutboundHostUnresolved):
         return True
     if not isinstance(exc, ZulipError):
         return False

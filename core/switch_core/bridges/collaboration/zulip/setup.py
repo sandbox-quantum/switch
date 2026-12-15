@@ -25,7 +25,11 @@ from switch_core.bridges.collaboration.zulip.config import (
     canonical_origin,
     turn_mode,
 )
-from switch_core.outbound import OutboundPolicy, OutboundURLRefused
+from switch_core.outbound import (
+    OutboundHostUnresolved,
+    OutboundPolicy,
+    OutboundURLRefused,
+)
 
 #: What every queue Switch registers declares it understands. Zulip refuses a
 #: register without `notification_settings_null`; the rest let it send what a
@@ -240,6 +244,11 @@ async def _asked(server_url: str, request: Any, *, bot: bool) -> dict[str, Any]:
     """Await one call, with what went wrong as a sentence for the person."""
     try:
         answer: dict[str, Any] = await request
+    except OutboundHostUnresolved as exc:
+        raise BridgeCredentialError(
+            f"Could not reach Zulip at {server_url}: {exc}. Check the address: "
+            "it's the site in the bot's zuliprc."
+        ) from exc
     except OutboundURLRefused as exc:
         raise BridgeCredentialError(
             f"Switch may not connect to Zulip at {server_url}: {exc}"
