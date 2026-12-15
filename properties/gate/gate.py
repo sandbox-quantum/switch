@@ -78,11 +78,59 @@ UI_GLOB = "console/tooling-e2e/src/explore/spec/*.ts"
 FAST_GLOB = "console/tooling-e2e/src/fast/*.ts"
 VITEST_GLOB = "console/packages/*/src/**/*.test.ts"
 ASSERT_GLOB = "core/switch_core/**/*.py"
+RUST_ASSERT_GLOB = "rust/**/*.rs"
 ASSERT_PREFIXES = ("always", "sometimes", "reachable", "unreachable")
 ASSERT_EVIDENCE = ("always", "unreachable")
 ASSERT_MESSAGE = re.compile(
     r"^(?P<id>[a-z][a-z0-9]*\.[a-z][a-z0-9]*(-[a-z0-9]+)*)(: |$)"
 )
+RUST_LINE_COMMENT = re.compile(r"//[^\n]*")
+RUST_ASSERT_MACRO = re.compile(
+    r"\b(?:antithesis_sdk::)?assert_(?P<kind>always_or_unreachable|always|unreachable)!\s*\("
+)
+RUST_STRING_LITERAL = re.compile(r'"(?P<value>[^"\\]*(?:\\.[^"\\]*)*)"')
+
+
+def _rust_assertion_tags(text: str, label: str) -> list[tuple[str, Tag]]:
+    """Extract Antithesis assertion tags from Rust source after stripping
+    `/* ... */` and `// ...` comments, handling nested parentheses in the
+    condition expression (e.g. `assert_always!(seqs.is_sorted(), "id: ...")`)."""
+    stripped = RUST_LINE_COMMENT.sub("", BLOCK_COMMENT.sub("", text))
+    found: list[tuple[str, Tag]] = []
+    for macro in RUST_ASSERT_MACRO.finditer(stripped):
+        # Walk from the opening `(` of the macro invocation to its matching `)`.
+        depth = 1
+        pos = macro.end()
+        in_str = False
+        escaped = False
+        while pos < len(stripped) and depth > 0:
+            ch = stripped[pos]
+            if in_str:
+                if escaped:
+                    escaped = False
+                elif ch == "\\":
+                    escaped = True
+                elif ch == '"':
+                    in_str = False
+            else:
+                if ch == '"':
+                    in_str = True
+                elif ch == "(":
+                    depth += 1
+                elif ch == ")":
+                    depth -= 1
+            pos += 1
+        args = stripped[macro.end() : pos - 1]
+        str_match = RUST_STRING_LITERAL.search(args)
+        if str_match is None:
+            continue
+        msg_match = ASSERT_MESSAGE.match(str_match["value"])
+        if msg_match is not None:
+            found.append(
+                (msg_match["id"], Tag("system", label, f"assert_{macro['kind']}!"))
+            )
+    return found
+
 
 BLOCK_COMMENT = re.compile(r"/\*.*?\*/", re.DOTALL)
 QUINT_DEFINITION = r"(?:pure[ \t]+)?(?:val|def|temporal|action|run)[ \t]+(?P<name>\w+)"
@@ -176,6 +224,31 @@ class ContractManifest(BaseModel):
 
     enabled_implementations: list[str] = Field(min_length=1)
     contracts: list[ContractEntry] = Field(min_length=1)
+
+
+class DivergenceMatch(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    method: str | None = None
+    path_prefix: str | None = None
+
+
+class DivergenceEntry(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    id: str = Field(min_length=1)
+    area: str = Field(min_length=1)
+    python_behavior: str = Field(min_length=1)
+    rust_behavior: str = Field(min_length=1)
+    authority: str = Field(min_length=1)
+    status: Literal["intentional", "temporary"]
+    match: DivergenceMatch | None = None
+
+
+class DivergenceManifest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    divergences: list[DivergenceEntry] = Field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -402,6 +475,13 @@ def find_tags(root: Path) -> tuple[dict[str, list[Tag]], list[str]]:
         for tagged, tag in tags:
             found[tagged].append(tag)
 
+    for path in sorted(root.glob(RUST_ASSERT_GLOB)):
+        label = path.relative_to(root).as_posix()
+        for tagged, tag in _rust_assertion_tags(
+            path.read_text(encoding="utf-8"), label
+        ):
+            found[tagged].append(tag)
+
     for ts_glob, ts_level in ((UI_GLOB, "ui"), (FAST_GLOB, "system")):
         for path in sorted(root.glob(ts_glob)):
             label = path.relative_to(root).as_posix()
@@ -452,7 +532,36 @@ def _spec_problems(root: Path, prop: Property, tags: list[Tag]) -> list[str]:
 MACHINES = Path("core/tests/switch_core/properties")
 NIGHTLY = Path(".github/workflows/properties-scheduled.yml")
 CONTRACTS_MANIFEST = Path("properties/contracts/manifest.yaml")
+DIVERGENCES_MANIFEST = Path("properties/divergences.yaml")
 _TAKES_A_SHARD = re.compile(r"\bshard: Shard\b")
+
+
+def _divergences_problems(root: Path, by_id: dict[str, Property]) -> list[str]:
+    """Validate `properties/divergences.yaml`: unique ids and every `authority`
+    references an existing catalog property ID or an existing contract file."""
+    path = root / DIVERGENCES_MANIFEST
+    if not path.exists():
+        return []
+    problems: list[str] = []
+    try:
+        raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+        manifest = DivergenceManifest.model_validate(raw)
+    except (OSError, yaml.YAMLError, ValidationError) as error:
+        return [f"{DIVERGENCES_MANIFEST}: {error}"]
+
+    seen: set[str] = set()
+    for entry in manifest.divergences:
+        if entry.id in seen:
+            problems.append(
+                f"{DIVERGENCES_MANIFEST}: duplicate divergence id '{entry.id}'"
+            )
+        seen.add(entry.id)
+        if entry.authority not in by_id and not (root / entry.authority).is_file():
+            problems.append(
+                f"{DIVERGENCES_MANIFEST}: divergence '{entry.id}' authority "
+                f"'{entry.authority}' is neither a catalog property ID nor an existing file"
+            )
+    return problems
 
 
 def _contracts_problems(root: Path) -> list[str]:
@@ -560,6 +669,7 @@ def check(root: Path) -> list[str]:
             problems.extend(_spec_problems(root, prop, found))
     problems.extend(_nightly_problems(root))
     problems.extend(_contracts_problems(root))
+    problems.extend(_divergences_problems(root, by_id))
     return problems
 
 

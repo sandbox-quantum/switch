@@ -605,14 +605,18 @@ jobs:
           } >>"$GITHUB_STEP_SUMMARY"
 
   properties-model:
-    name: Property models
+    name: Property models (${{ matrix.shard }}/6)
     # Quint models of the concurrent parts of Switch (properties/specs): TLC
     # searches every state each model can reach in the bounds configs.qnt
     # gives, and a second pass checks that each invariant fails on the bug it
-    # is there for. Needs only the models, so a change elsewhere does not run it.
+    # is there for. Sharded across 6 workers so each finishes under 10 minutes.
     needs: changes
     if: ${{ needs.changes.outputs.properties == 'true' || github.event_name == 'push' || github.event_name == 'workflow_dispatch' }}
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6]
     steps:
       - name: Checkout
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
@@ -621,7 +625,7 @@ jobs:
         uses: ./.github/actions/setup-quint
 
       - name: Every invariant holds, and fails on its bug
-        run: python3 properties/specs/run.py
+        run: python3 properties/specs/run.py --shard ${{ matrix.shard }}/6 --jobs 2
 
   chart:
     name: Helm chart

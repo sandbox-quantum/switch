@@ -274,7 +274,7 @@ def _transport(
         media_store=MediaStore(),
         listener=listener or _FakeListener(),
         invites=invites or InviteBus(),
-        ephemeral=ephemeral or EphemeralBus(),
+        ephemeral=ephemeral or EphemeralBus.local_only(),
         room_cache=_room_cache(session_factory),
         message_observer=message_observer or IgnoreParticipantMessages(),
         router=router_on(session_factory, send_limits=send_limits),
@@ -1276,7 +1276,7 @@ class TestMedia:
                 media_store=MediaStore(),
                 listener=_FakeListener(),
                 invites=InviteBus(),
-                ephemeral=EphemeralBus(),
+                ephemeral=EphemeralBus.local_only(),
                 room_cache=_room_cache(session_factory),
                 message_observer=IgnoreParticipantMessages(),
                 router=router_on(session_factory),
@@ -1585,7 +1585,7 @@ class TestPresence:
             _, room, client_id, user_id = await _make_room(session)
             await session.commit()
 
-        ephemeral = EphemeralBus()
+        ephemeral = EphemeralBus.local_only()
         received = _Received()
         watcher = _transport(
             session_factory, client_id=client_id, user_id=user_id, ephemeral=ephemeral
@@ -1620,7 +1620,7 @@ class TestPresence:
             _, elsewhere, other_client_id, other_user_id = await _make_room(session)
             await session.commit()
 
-        ephemeral = EphemeralBus()
+        ephemeral = EphemeralBus.local_only()
         received = _Received()
         watcher = _transport(
             session_factory, client_id=client_id, user_id=user_id, ephemeral=ephemeral
@@ -1653,7 +1653,7 @@ class TestPresence:
             _, room, client_id, user_id = await _make_room(session)
             await session.commit()
 
-        ephemeral = EphemeralBus()
+        ephemeral = EphemeralBus.local_only()
         received = _Received()
         watcher = _transport(
             session_factory, client_id=client_id, user_id=user_id, ephemeral=ephemeral

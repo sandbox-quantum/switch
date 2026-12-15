@@ -139,7 +139,15 @@ export class Replicas {
       const command = execFileSync('ps', ['-p', String(this.pid(replica)), '-o', 'command='], {
         encoding: 'utf8',
       });
-      return command.includes('switch_core.main');
+      const matchPath = path.join(this.env.pidDir, `${replica}.match`);
+      let expected = 'switch_core.main';
+      try {
+        const recorded = readFileSync(matchPath, 'utf8').trim();
+        if (recorded) expected = recorded;
+      } catch {
+        // Older stacks without a .match file default to switch_core.main.
+      }
+      return command.includes(expected);
     } catch {
       // `ps` exits non-zero when no process has the pid.
       return false;
