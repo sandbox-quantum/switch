@@ -285,7 +285,58 @@ services:
       decision-model-strands:
         condition: service_healthy
 
+  # ── Optional local S3 (MinIO) for skill file storage ───────────────────────
+  # Off by default; start with `docker compose --profile minio up -d`.
+  # Exposes S3 API on 127.0.0.1:9000 and MinIO Console on 127.0.0.1:9001, and
+  # runs a one-shot `minio-init` container to create the bucket. Point host-run
+  # switch-core at it in `.env`:
+  #   SKILL_STORAGE=s3
+  #   SKILL_S3_BUCKET=switch-skills
+  #   SKILL_S3_PREFIX=dev
+  #   SKILL_S3_ENDPOINT_URL=http://127.0.0.1:9000
+  #   SKILL_S3_ADDRESSING_STYLE=path
+  #   SKILL_S3_ALLOW_INSECURE_ENDPOINT=true
+  #   AWS_ACCESS_KEY_ID=minioadmin
+  #   AWS_SECRET_ACCESS_KEY=minioadmin
+  #   AWS_REGION=us-east-1
+  minio:
+    image: minio/minio:RELEASE.2025-04-22T22-12-26Z
+    profiles: ["minio"]
+    command: server /data --console-address ":9001"
+    ports:
+      - "127.0.0.1:9000:9000"
+      - "127.0.0.1:9001:9001"
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-minioadmin}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-minioadmin}
+      SKILL_S3_ALLOW_INSECURE_ENDPOINT: "true"
+    volumes:
+      - minio-data:/data
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 2s
+      timeout: 3s
+      retries: 15
+
+  minio-init:
+    image: minio/mc:RELEASE.2025-04-16T18-13-26Z
+    profiles: ["minio"]
+    depends_on:
+      minio:
+        condition: service_healthy
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-minioadmin}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-minioadmin}
+      SKILL_S3_BUCKET: ${SKILL_S3_BUCKET:-switch-skills}
+      SKILL_S3_ALLOW_INSECURE_ENDPOINT: "true"
+    entrypoint: >
+      sh -c "
+        mc alias set local http://minio:9000 \"$$MINIO_ROOT_USER\" \"$$MINIO_ROOT_PASSWORD\" &&
+        mc mb --ignore-existing \"local/$$SKILL_S3_BUCKET\"
+      "
+
 volumes:
   pgdata:
   decision-models:
   decision-hf:
+  minio-data:

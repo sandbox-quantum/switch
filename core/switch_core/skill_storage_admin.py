@@ -60,6 +60,7 @@ from switch_core.skill_storage import get_skill_blob_store
 from switch_core.tenant_context import no_tenant
 
 COMMAND = "switch-skill-storage"
+_FOREIGN_KEY_VIOLATION = "23503"
 _PROBE_MAX_AGE = timedelta(hours=1)
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 _MAX_CONCURRENCY = 16
@@ -529,7 +530,10 @@ async def sweep_objects(
                                     await session.execute(insert_placeholder)
                                 ).scalar_one_or_none()
                             except IntegrityError as exc:
-                                if "tenant_id" in str(exc) or "tenants" in str(exc):
+                                if (
+                                    getattr(exc.orig, "sqlstate", None)
+                                    == _FOREIGN_KEY_VIOLATION
+                                ):
                                     await session.rollback()
                                     await client.delete_many([key], deadline=None)
                                     report.deleted_unknown_workspace_objects.append(key)

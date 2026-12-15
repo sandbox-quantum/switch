@@ -1271,6 +1271,99 @@ nothing on an AuthKit sign-in's button: shown as the dashboard's own default. */
       name: {{ include "switch.secretName" . }}
       key: TELEGRAM_APP_WEBHOOK_SECRET
 {{- end }}
+{{- include "switch.skillStorageEnv" . }}
+{{- end }}
+
+{{/*
+Optional S3 object storage for skill blobs (switchCore.skills.storage).
+Emits nothing when at default values (mode: database and no s3 settings), so
+the default chart render stays unchanged.
+*/}}
+{{- define "switch.skillStorageEnv" -}}
+{{- $storage := (.Values.switchCore.skills | default dict).storage | default dict -}}
+{{- $mode := $storage.mode | default "database" -}}
+{{- $s3 := $storage.s3 | default dict -}}
+{{- $bucket := $s3.bucket | default "" -}}
+{{- $prefix := $s3.prefix | default "" -}}
+{{- $region := $s3.region | default "" -}}
+{{- $endpointUrl := $s3.endpointUrl | default "" -}}
+{{- $addressingStyle := $s3.addressingStyle | default "" -}}
+{{- $allowInsecure := $s3.allowInsecureEndpoint | default false -}}
+{{- $credentialsSecret := $s3.credentialsSecret | default "" -}}
+{{- if not (has $mode (list "database" "s3")) -}}
+{{- fail (printf "switchCore.skills.storage.mode must be \"database\" or \"s3\". Got %q." $mode) -}}
+{{- end -}}
+{{- if and (eq $mode "s3") (not $bucket) -}}
+{{- fail "switchCore.skills.storage.s3.bucket is required when switchCore.skills.storage.mode is \"s3\"." -}}
+{{- end -}}
+{{- if $prefix -}}
+{{- $cleanPrefix := $prefix | trim | trimSuffix "/" -}}
+{{- if hasPrefix "/" $cleanPrefix -}}
+{{- fail (printf "switchCore.skills.storage.s3.prefix must not start with '/'. Got %q." $prefix) -}}
+{{- end -}}
+{{- if contains "//" $cleanPrefix -}}
+{{- fail (printf "switchCore.skills.storage.s3.prefix must not contain '//'. Got %q." $prefix) -}}
+{{- end -}}
+{{- if and $cleanPrefix (not (regexMatch "^[A-Za-z0-9._/-]+$" $cleanPrefix)) -}}
+{{- fail (printf "switchCore.skills.storage.s3.prefix may contain only letters, digits, '.', '_', '-', and '/'. Got %q." $prefix) -}}
+{{- end -}}
+{{- if has ".." (splitList "/" $cleanPrefix) -}}
+{{- fail (printf "switchCore.skills.storage.s3.prefix must not contain '..'. Got %q." $prefix) -}}
+{{- end -}}
+{{- end -}}
+{{- if and $addressingStyle (not (has $addressingStyle (list "auto" "path" "virtual"))) -}}
+{{- fail (printf "switchCore.skills.storage.s3.addressingStyle must be \"auto\", \"path\", or \"virtual\". Got %q." $addressingStyle) -}}
+{{- end -}}
+{{- $saAnnotations := (.Values.switchCore.serviceAccount | default dict).annotations | default dict -}}
+{{- if and $credentialsSecret (index $saAnnotations "eks.amazonaws.com/role-arn") -}}
+{{- fail "switchCore.skills.storage.s3.credentialsSecret cannot be combined with switchCore.serviceAccount.annotations[\"eks.amazonaws.com/role-arn\"]: static AWS keys override IRSA. Use one or the other." -}}
+{{- end -}}
+{{- if or (eq $mode "s3") $bucket $credentialsSecret }}
+- name: SKILL_STORAGE
+  value: {{ $mode | quote }}
+{{- with $bucket }}
+- name: SKILL_S3_BUCKET
+  value: {{ . | quote }}
+{{- end }}
+{{- with $prefix }}
+- name: SKILL_S3_PREFIX
+  value: {{ . | quote }}
+{{- end }}
+{{- with $region }}
+- name: SKILL_S3_REGION
+  value: {{ . | quote }}
+{{- end }}
+{{- with $endpointUrl }}
+- name: SKILL_S3_ENDPOINT_URL
+  value: {{ . | quote }}
+{{- end }}
+{{- with $addressingStyle }}
+- name: SKILL_S3_ADDRESSING_STYLE
+  value: {{ . | quote }}
+{{- end }}
+{{- if $allowInsecure }}
+- name: SKILL_S3_ALLOW_INSECURE_ENDPOINT
+  value: "true"
+{{- end }}
+{{- if $credentialsSecret }}
+- name: AWS_ACCESS_KEY_ID
+  valueFrom:
+    secretKeyRef:
+      name: {{ $credentialsSecret }}
+      key: AWS_ACCESS_KEY_ID
+- name: AWS_SECRET_ACCESS_KEY
+  valueFrom:
+    secretKeyRef:
+      name: {{ $credentialsSecret }}
+      key: AWS_SECRET_ACCESS_KEY
+- name: AWS_SESSION_TOKEN
+  valueFrom:
+    secretKeyRef:
+      name: {{ $credentialsSecret }}
+      key: AWS_SESSION_TOKEN
+      optional: true
+{{- end }}
+{{- end }}
 {{- end }}
 
 {{/*

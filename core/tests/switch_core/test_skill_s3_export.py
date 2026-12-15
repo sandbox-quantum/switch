@@ -180,3 +180,72 @@ async def test_organization_export_includes_s3_skill_blobs_and_handles_missing_a
         assert not bad_path.exists()
     finally:
         reset_skill_blob_store()
+
+
+async def test_organization_export_preserves_skill_blob_row_order_across_batch_boundary(
+    session_factory: async_sessionmaker[AsyncSession],
+    tmp_path: Path,
+) -> None:
+    """With more than 8 rows (mixed db and s3 across the 8-item S3 fetch batch
+    boundary), skill_blobs.jsonl row order must match the database primary-key order."""
+    mem = InMemoryObjectClient()
+    store = DefaultSkillBlobStore(
+        write_mode="s3",
+        object_client=mem,
+        key_prefix="order-prefix",
+        session_factory=session_factory,
+    )
+    set_skill_blob_store(store)
+    try:
+        org_id, ws_id = await _seed_org_with_workspace(session_factory)
+        with tenant_scope(ws_id):
+            async with session_factory() as session:
+                # 10 S3 rows + 4 DB rows = 14 rows total (crosses the 8-row S3 batch boundary).
+                for i in range(10):
+                    await store.put_blob(session, f"s3-ordered-blob-{i}".encode())
+                for i in range(4):
+                    digest = f"{i:02x}" + "b" * 62
+                    raw = f"db-ordered-blob-{i}".encode()
+                    session.add(
+                        SkillBlob(
+                            tenant_id=ws_id,
+                            content_sha256=digest,
+                            storage="db",
+                            data=raw,
+                            size_bytes=len(raw),
+                        )
+                    )
+                await session.commit()
+
+                expected_order = list(
+                    await session.scalars(
+                        select(SkillBlob.content_sha256)
+                        .where(SkillBlob.tenant_id == ws_id)
+                        .order_by(SkillBlob.tenant_id, SkillBlob.content_sha256)
+                    )
+                )
+        assert len(expected_order) == 14
+
+        exporter = OrganizationExport(
+            session_factory=session_factory, engine=session_factory.kw["bind"]
+        )
+        archive_path = tmp_path / "order-export.zip"
+        receipt = await exporter.run(
+            org_id,
+            archive_path,
+            request="test-export-order",
+            include_default_workspace=False,
+        )
+        assert receipt.skill_blob_files == 10
+        assert receipt.missing_skill_blobs == 0
+        assert receipt.corrupt_skill_blobs == 0
+
+        with zipfile.ZipFile(archive_path, "r") as zf:
+            exported_order = [
+                json.loads(line)["content_sha256"]
+                for line in zf.read("tables/skill_blobs.jsonl").decode().splitlines()
+                if line.strip()
+            ]
+        assert exported_order == expected_order
+    finally:
+        reset_skill_blob_store()

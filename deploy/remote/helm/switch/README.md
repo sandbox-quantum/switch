@@ -663,3 +663,132 @@ switchCore:
 **Rolling back** to a release from before hosted agents v2: an older
 switch-core won't start on the upgraded database, so restore the database
 backup taken before the upgrade, then roll the release back.
+
+---
+
+## Skill file storage (optional S3)
+
+Skill files (`skill_blobs`) are stored inline in Postgres by default
+(`switchCore.skills.storage.mode: database`). Operators can move them to an
+S3-compatible bucket without downtime; the database stays the default.
+
+Use **one bucket and prefix per environment** (never share a bucket and prefix
+between staging and production, or `switch-skill-storage sweep` in one
+environment can delete another environment's objects).
+
+### Settings
+
+```yaml
+switchCore:
+  skills:
+    storage:
+      mode: s3                          # "database" (default) or "s3"
+      s3:
+        bucket: "<your-skills-bucket>"  # required when mode is "s3"
+        prefix: "<env>/skills"          # optional, strongly recommended
+        region: "<aws-region>"          # optional; falls back to AWS_REGION / AWS_DEFAULT_REGION
+        endpointUrl: ""                 # optional; for S3-compatible stores (MinIO, R2, Ceph)
+        addressingStyle: ""             # optional: "auto", "path", or "virtual"
+        allowInsecureEndpoint: false    # dev only; allows http:// on non-loopback endpoints
+        credentialsSecret: ""           # optional Secret with AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY
+```
+
+Authentication uses the standard AWS SDK credential chain (for example IRSA via
+`switchCore.serviceAccount.annotations`). Setting `credentialsSecret` mounts
+static `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, and optional
+`AWS_SESSION_TOKEN` via `secretKeyRef`; static keys override IRSA, and the chart
+refuses to render if both `credentialsSecret` and
+`eks.amazonaws.com/role-arn` are set.
+
+> **IRSA note (untested):** switch-core pods set `automountServiceAccountToken: false`
+> by default. While EKS Pod Identity / IRSA webhooks inject their own projected
+> token volume, **IRSA with `automountServiceAccountToken: false` is untested**
+> on this chart. Verify credential delivery on your cluster with
+> `switch-skill-storage check` before switching `mode` to `s3`.
+
+Keep `postgresql.idleInTransactionSessionTimeout`
+(`DB_IDLE_IN_TRANSACTION_SESSION_TIMEOUT`) **above 10 s** (the per-transaction
+S3 deadline); a shorter idle-in-transaction timeout can abort skill saves while
+an S3 write is in flight.
+
+### IAM role policy
+
+Grant object read/write/delete under the configured prefix, plus `ListBucket`
+scoped to that prefix (needed by organization/workspace purge and
+`switch-skill-storage sweep`):
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Action": [
+        "s3:PutObject",
+        "s3:GetObject",
+        "s3:DeleteObject"
+      ],
+      "Resource": "arn:aws:s3:::<your-skills-bucket>/<env>/skills/*"
+    },
+    {
+      "Effect": "Allow",
+      "Action": "s3:ListBucket",
+      "Resource": "arn:aws:s3:::<your-skills-bucket>",
+      "Condition": {
+        "StringLike": {
+          "s3:prefix": [
+            "<env>/skills/*"
+          ]
+        }
+      }
+    }
+  ]
+}
+```
+
+Run `switch-skill-storage check` after setting up the role to verify Put, Get,
+List, and Delete permissions before migrating any data:
+
+```bash
+kubectl exec deploy/<release>-switch-core -- switch-skill-storage check
+```
+
+### Turning S3 storage on
+
+1. Upgrade to a release with the `a4d8e2f19c3b` schema migration (expand-only;
+   existing rows remain `storage='db'`).
+2. Attach the bucket and credentials with `mode: database` (so pods can read
+   migrated S3 objects while new saves still go to Postgres), roll out, and run
+   `switch-skill-storage check`.
+3. Copy existing blobs to S3 (dry-run first, then `--execute`):
+   ```bash
+   kubectl exec deploy/<release>-switch-core -- switch-skill-storage migrate --to s3
+   kubectl exec deploy/<release>-switch-core -- switch-skill-storage migrate --to s3 --execute
+   ```
+4. Verify every S3 blob against its SHA-256 digest:
+   ```bash
+   kubectl exec deploy/<release>-switch-core -- switch-skill-storage verify --deep
+   ```
+5. Switch `switchCore.skills.storage.mode` to `s3` and roll out.
+6. Run `switch-skill-storage migrate --to s3 --execute` once more to move any
+   blobs written while pods were rolling.
+
+### Rolling back to database storage
+
+1. Switch `switchCore.skills.storage.mode` back to `database` (keeping
+   `s3.bucket` and credentials attached so pods can still read S3 rows) and roll
+   out.
+2. Copy all S3 blobs back into Postgres (this does not delete objects from S3):
+   ```bash
+   kubectl exec deploy/<release>-switch-core -- switch-skill-storage migrate --to database --execute
+   ```
+3. Confirm `switch-skill-storage status` reports `0` S3 files across all
+   workspaces.
+4. Remove `s3.bucket` and credentials and roll out.
+
+**Schema downgrade rule:** Alembic `downgrade` of revision `a4d8e2f19c3b`
+refuses to run while any `skill_blobs` row has `storage='s3'`. Always complete
+the rollback steps above before downgrading the schema.
+
+For bucket versioning, noncurrent expiry, and post-restore verification, see
+[`BACKUP.md`](BACKUP.md).

@@ -49,6 +49,7 @@ _MAX_PUT_CONFLICT_ROUNDS = 3
 _DEFAULT_TX_DEADLINE_SECONDS = 10.0
 _MAX_CONCURRENT_GETS = 16
 
+_FOREIGN_KEY_VIOLATION = "23503"
 _SESSION_DEADLINE_KEY = "_skill_s3_deadline"
 _SESSION_DEADLINE_HOOK_KEY = "_skill_s3_deadline_hook"
 _SESSION_OMISSIONS_KEY = "_skill_storage_omissions"
@@ -301,7 +302,10 @@ class DefaultSkillBlobStore:
                     except IntegrityError as exc:
                         # Workspace was deleted before this queued note ran; its
                         # objects are removed by workspace/org deletion or sweep.
-                        if "tenant_id" in str(exc) or "tenants" in str(exc):
+                        if (
+                            getattr(exc.orig, "sqlstate", None)
+                            == _FOREIGN_KEY_VIOLATION
+                        ):
                             logger.debug(
                                 "Dropping queued S3 delete for deleted workspace %s (%s)",
                                 tenant_id,

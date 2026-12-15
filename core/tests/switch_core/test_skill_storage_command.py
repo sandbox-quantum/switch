@@ -9,6 +9,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 from sqlalchemy import select, text, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.db.audit import ServerAuditAction
@@ -528,3 +529,75 @@ async def test_sweep_keeps_object_when_db_row_flips_to_s3_before_for_update(
                 sweep_task.cancel()
                 with pytest.raises(asyncio.CancelledError):
                     await sweep_task
+
+
+async def test_non_fk_integrity_error_not_treated_as_deleted_workspace(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """Only SQLSTATE 23503 (foreign_key_violation) counts as a deleted workspace;
+    any other IntegrityError (even if its text mentions 'tenants') must not be
+    swallowed or trigger object deletion."""
+
+    class _FakeCheckViolation(Exception):
+        sqlstate = "23514"
+
+    fake_err = IntegrityError(
+        "INSERT INTO skill_blobs ...",
+        {},
+        _FakeCheckViolation("check constraint referencing tenants failed"),
+    )
+
+    tid = require_tenant_id()
+    digest = "a" * 64
+    key = build_skill_object_key("swp", tid, digest)
+    mem = InMemoryObjectClient()
+    mem.objects[key] = (b"keep-on-non-fk-error", datetime.now(UTC))
+
+    # Wrap session_factory so the placeholder INSERT raises the non-23503 IntegrityError.
+    class _FailingPlaceholderSession:
+        def __init__(self, inner: AsyncSession) -> None:
+            self._inner = inner
+
+        async def __aenter__(self) -> _FailingPlaceholderSession:
+            await self._inner.__aenter__()
+            return self
+
+        async def __aexit__(self, *args: object) -> None:
+            await self._inner.__aexit__(*args)
+
+        async def execute(
+            self, stmt: object, *args: object, **kwargs: object
+        ) -> object:
+            sql = str(stmt)
+            if "INSERT INTO skill_blobs" in sql:
+                raise fake_err
+            return await self._inner.execute(stmt, *args, **kwargs)  # type: ignore[arg-type]
+
+        def __getattr__(self, name: str) -> object:
+            return getattr(self._inner, name)
+
+    def _wrapped_factory() -> _FailingPlaceholderSession:
+        return _FailingPlaceholderSession(session_factory())
+
+    # 1) Sweep must re-raise the non-23503 IntegrityError and keep the S3 object.
+    with pytest.raises(IntegrityError):
+        await sweep_objects(
+            _wrapped_factory,  # type: ignore[arg-type]
+            mem,
+            "swp",
+            bucket="b",
+            execute=True,
+        )
+    assert key in mem.objects
+
+    # 2) Delete worker must treat the non-23503 IntegrityError as a delete failure
+    #    (not silently drop it as a deleted workspace) and keep the S3 object.
+    store = DefaultSkillBlobStore(
+        write_mode="s3",
+        object_client=mem,
+        key_prefix="swp",
+        session_factory=_wrapped_factory,  # type: ignore[arg-type]
+    )
+    await store._delete_s3_object_with_placeholder(tid, digest)
+    assert store.delete_failures == 1
+    assert key in mem.objects
