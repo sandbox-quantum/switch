@@ -2746,7 +2746,7 @@ class ZulipAdapter(PlatformAdapter):
                 },
             )
         except (ZulipError, httpx.HTTPError) as exc:
-            logger.debug("Zulip did not show typing in %s: %s", channel_id, exc)
+            logger.warning("Zulip did not show typing in %s: %s", channel_id, exc)
 
     async def notify_working(
         self, channel_id: str, agent_name: str, thread_root_id: str | None
@@ -2923,8 +2923,13 @@ class ZulipAdapter(PlatformAdapter):
             return None
         try:
             return (await self._stream(int(channel_id))).name or None
-        except Exception:
-            logger.debug("Could not name Zulip channel %s", channel_id, exc_info=True)
+        except (ZulipError, httpx.HTTPError, ValueError) as exc:
+            logger.warning(
+                "Could not name Zulip channel %s, so a private notice calls it "
+                "a channel Switch is in: %s",
+                channel_id,
+                exc,
+            )
             return None
 
     async def require_bindable_channel(self, channel_id: str) -> None:

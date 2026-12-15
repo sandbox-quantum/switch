@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 
 import pytest
 
@@ -123,6 +124,21 @@ async def test_a_post_to_the_buddy_chat_is_a_direct_message(zulip: FakeZulip) ->
     assert not zulip.sent("GET", f"/api/v1/streams/dm:{PERSON}")
 
 
+async def test_typing_zulip_refuses_is_logged_as_a_warning(
+    zulip: FakeZulip, caplog: pytest.LogCaptureFixture
+) -> None:
+    adapter, heard = make_adapter(None, listening=False)
+    await start(adapter, heard)
+    zulip.fail("POST", "/api/v1/typing", lambda: error("BAD_REQUEST", "Invalid user"))
+    try:
+        await adapter.notify_working(f"dm:{PERSON}", "switch-buddy", None)
+    finally:
+        await adapter.stop()
+    assert [r.levelno for r in caplog.records if "show typing" in r.message] == [
+        logging.WARNING
+    ]
+
+
 async def test_a_room_can_never_be_bound_to_a_direct_message(zulip: FakeZulip) -> None:
     adapter, heard = make_adapter(None, listening=False)
     await start(adapter, heard)
@@ -207,6 +223,28 @@ async def test_an_answer_that_did_not_land_is_told_by_dm_and_in_the_thread_other
     in_thread = zulip.posted()[-1]
     assert in_thread["type"] == "stream" and in_thread["topic"] == "deploys"
     assert "Test Person: Not allowed." in in_thread["content"]
+
+
+async def test_a_channel_zulip_will_not_name_is_called_so_and_logged(
+    zulip: FakeZulip, caplog: pytest.LogCaptureFixture
+) -> None:
+    ops = zulip.add_stream("ops")
+    adapter, heard = make_adapter(None, listening=False)
+    await start(adapter, heard)
+    zulip.fail(
+        "GET",
+        f"/api/v1/streams/{ops}",
+        lambda: error("BAD_REQUEST", "Invalid channel ID"),
+    )
+    try:
+        await adapter.tell_actor(str(ops), str(PERSON), "Test Person", None, "Late.")
+    finally:
+        await adapter.stop()
+    assert _dms(zulip)[-1]["content"].startswith(
+        "About your message in a channel Switch is in"
+    )
+    named = [r for r in caplog.records if f"name Zulip channel {ops}" in r.message]
+    assert [r.levelno for r in named] == [logging.WARNING]
 
 
 async def test_a_command_answer_in_a_channel_goes_by_dm(zulip: FakeZulip) -> None:
