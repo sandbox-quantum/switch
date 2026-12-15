@@ -19,8 +19,9 @@ move now (`movable`, a canary-first rollout still on its canaries, say)
 has only those stopped, so a box waiting its turn isn't stopped and woken
 again on its old image at every quiet spell. An operator that doesn't say
 has every box behind stopped. A box put to sleep
-for an update is woken once it reports the new image; one a message woke in
-the meantime is left be, and stopped again at its next quiet spell if it
+for an update is woken once it reports the new image (or, when a newer
+target has replaced the one it was stopped for, either of them); one a
+message woke in the meantime is left be, and stopped again at its next quiet spell if it
 still runs the old one. A box that slept on its own isn't woken. The target
 is the configured update (`HOSTED_BOX_UPDATE`) for its image, or the
 operator's own reported target as `low`, from when it first reported it.
@@ -41,9 +42,10 @@ from switch_core.db.audit import ServerAuditAction, record_server_audit_event
 from switch_core.db.models import AgentSessionActivityItem, CloudMachine
 from switch_core.db.stores.box_update_store import (
     owed_wakes,
+    owed_wakes_elsewhere,
     record_notified,
     record_stopped,
-    record_woken,
+    record_woken_everywhere,
     update_record,
 )
 from switch_core.db.stores.hosted_machine_store import (
@@ -237,25 +239,33 @@ async def stop_for_update(
 
 
 async def wake_after_update(
-    session: AsyncSession, machine_id: str, target: UpdateTarget, now: datetime
+    session: AsyncSession,
+    machine_id: str,
+    target: UpdateTarget,
+    stopped_for: str,
+    now: datetime,
 ) -> bool:
-    """Wake a box put to sleep for its update once it reports the target
-    image, read again under its lock. Its wake is no longer owed once it's
-    woken, awake already (a message woke it), held by another stop, or gone.
-    True when it was woken. The caller commits."""
+    """Wake a box put to sleep for an update once it reports the target
+    image, or the image `stopped_for` it was stopped for (a target a newer
+    one replaced: it got what it was stopped for), read again under its
+    lock. Its wakes are no longer owed once it's woken, awake already (a
+    message woke it), held by another stop, or gone. True when it was
+    woken. The caller commits."""
     store = CloudMachineStore()
     machine = await store.locked(session, machine_id)
     if machine is None or machine.state == "deleted" or not idle_sleeping(machine):
-        await record_woken(session, machine_id, target.image, now)
+        await record_woken_everywhere(session, machine_id, now)
         return False
     running = ((machine.heartbeat or {}).get(BOX_KEY) or {}).get("image")
-    if not isinstance(running, str) or not target.runs(running):
+    if not isinstance(running, str) or not (
+        target.runs(running) or running.startswith(digest_of(stopped_for))
+    ):
         return False
     try:
         store.start(machine, now)
     except CloudMachineConflict:
         return False
-    await record_woken(session, machine_id, target.image, now)
+    await record_woken_everywhere(session, machine_id, now)
     record_machine_event(session, "woken", "update", machine.backend)
     return True
 
@@ -665,15 +675,25 @@ async def sweep_box_updates(
                 box.machine_id,
                 type(exc).__name__,
             )
+    # Boxes stopped for this target, then those stopped for one it replaced:
+    # each woken once it runs this target or the one it was stopped for, so a
+    # box stopped for an update isn't left asleep when another follows it.
     with no_tenant():
         async with session_factory() as session:
-            owed = await owed_wakes(session, target.image)
+            owed = [(m, target.image) for m in await owed_wakes(session, target.image)]
+            owed += await owed_wakes_elsewhere(session, target.image)
             await session.commit()
-    for machine_id in owed:
+    seen: set[str] = set()
+    for machine_id, stopped_for in owed:
+        if machine_id in seen:
+            continue
+        seen.add(machine_id)
         try:
             with no_tenant():
                 async with session_factory() as session:
-                    if await wake_after_update(session, machine_id, target, now):
+                    if await wake_after_update(
+                        session, machine_id, target, stopped_for, now
+                    ):
                         result.woken.append(machine_id)
                     await session.commit()
         except Exception as exc:

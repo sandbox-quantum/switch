@@ -773,3 +773,42 @@ async def test_an_operator_that_doesn_t_say_has_every_box_behind_put_to_sleep(
     await _operator(session_factory, T0, "b" * 12, movable=[])
     no_key = await StoredPendingUpdates(session_factory, None).read(T0)
     assert machine_id in {b.machine_id for b in no_key.boxes}
+
+
+# ── a box stopped for an update another replaced is still woken ──
+
+NEWER_DIGEST = "sha256:" + "c" * 64
+NEWER_IMAGE = f"registry.example/box@{NEWER_DIGEST}"
+
+
+async def test_a_box_stopped_for_a_replaced_target_is_woken_on_either_image(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """Stopped for B, then C was published before the operator moved it:
+    it's woken once it runs C (or B, which it was stopped for), not left
+    asleep until a message wakes it. Not moved yet: left asleep."""
+    boxes = [await _pending_box(session_factory) for _ in range(3)]
+    at = T0 + timedelta(minutes=10)
+    for box in boxes:
+        await _reports(session_factory, box.machine_id, at)
+    stopped = await sweep_box_updates(
+        session_factory, _Pending(_target(), boxes), _Turns(), _Notices(), at
+    )
+    assert sorted(stopped.stopped) == sorted(b.machine_id for b in boxes)
+    later = at + timedelta(hours=1)
+    on_newer, on_replaced, not_moved = boxes
+    await _reports(session_factory, on_newer.machine_id, later, image=NEWER_DIGEST)
+    await _reports(session_factory, on_replaced.machine_id, later, image=TARGET_DIGEST)
+    newer = UpdateTarget(NEWER_IMAGE, "low", later)
+    woken = await sweep_box_updates(
+        session_factory, _Pending(newer, []), _Turns(), _Notices(), later
+    )
+    assert sorted(woken.woken) == sorted([on_newer.machine_id, on_replaced.machine_id])
+    assert await _state(session_factory, not_moved.machine_id) == ("stopped", "idle")
+    async with session_factory() as session:
+        record = await update_record(session, on_newer.machine_id, TARGET_IMAGE)
+    assert record is not None and record.woken_at == later
+    again = await sweep_box_updates(
+        session_factory, _Pending(newer, []), _Turns(), _Notices(), later
+    )
+    assert again.woken == []

@@ -939,3 +939,18 @@ def test_boxes_on_a_dropped_image_all_awake_never_stall_the_gate(caplog):  # typ
         state = rollout_pass(kube, kube.sts, s, state, now)
     assert not any("stalled" in r.message for r in caplog.records)
     assert state.movable == {ns(8), ns(9)}
+
+
+def test_boxes_on_images_left_off_allowed_images_moving_ahead_of_the_canary_are_said_once(caplog):  # type: ignore[no-untyped-def]
+    """An update published on top of another with the last target left off `allowed_images`: every box on it would
+    skip the canary. Moving them is right for an image dropped as bad, so it's said, once, not refused."""
+    kube = Kube({ns(1): OLD, ns(9): OLD} | {ns(i): DROPPED for i in range(2, 6)})
+    caplog.set_level("WARNING")
+    state = rollout_pass(kube, kube.sts, settings(), Rollout(), 0)
+    rollout_pass(kube, kube.sts, settings(), state, 60)
+    lines = [r.message for r in caplog.records if "not in allowed_images" in r.message]
+    assert lines == [
+        "Box image update: 4 box(es) run images not in allowed_images (333333333333); they move now, before a"
+        " canary proves the target. If one of those images is still good (the last target, say), add it to"
+        " allowed_images."
+    ]

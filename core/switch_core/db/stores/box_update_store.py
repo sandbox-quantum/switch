@@ -116,6 +116,39 @@ async def owed_wakes(session: AsyncSession, image: str) -> list[str]:
     )
 
 
+async def owed_wakes_elsewhere(
+    session: AsyncSession, image: str
+) -> list[tuple[str, str]]:
+    """The boxes stopped for an update to an image other than `image` (one
+    a newer target replaced) and not woken since, each with the image it was
+    stopped for."""
+    rows = await session.execute(
+        select(BoxUpdateRow.machine_id, BoxUpdateRow.image).where(
+            BoxUpdateRow.image != image,
+            BoxUpdateRow.stopped_at.is_not(None),
+            BoxUpdateRow.woken_at.is_(None),
+        )
+    )
+    return [(machine_id, stopped_for) for machine_id, stopped_for in rows.all()]
+
+
+async def record_woken_everywhere(
+    session: AsyncSession, machine_id: str, now: datetime
+) -> None:
+    """Record that `machine_id` was woken, or found awake already: no wake is
+    owed it for any update it was stopped for."""
+    await session.execute(
+        update(BoxUpdateRow)
+        .where(
+            BoxUpdateRow.machine_id == machine_id,
+            BoxUpdateRow.stopped_at.is_not(None),
+            BoxUpdateRow.woken_at.is_(None),
+        )
+        .values(woken_at=now)
+        .execution_options(synchronize_session=False)
+    )
+
+
 async def record_woken(
     session: AsyncSession, machine_id: str, image: str, now: datetime
 ) -> None:

@@ -154,6 +154,8 @@ class Rollout:
     gate_alerted: bool = False
     # The configured canaries last found not live (not saved), so each change is said once.
     canaries_missing: frozenset[str] = frozenset()
+    # Boxes on dropped images moving ahead of the canary have been said, for this target (not saved).
+    dropped_noted: bool = False
     # What the last pass found, for `rollout_summary` (not saved): the stage it's at (`STAGES`, `done` or `idle`;
     # None before a pass has got that far) and what held it up, if anything (`no_boxes_asleep`,
     # `waiting_on_canaries`).
@@ -444,6 +446,7 @@ def rollout_pass(
     gated = bool(groups["rest"]) and _canary_unproven(state, settings, current)
     if gated:
         del groups["rest"]
+        _note_dropped(groups["dropped"], current, settings, state)
     at = _move_pass(kube, groups, current, settings, state, now, gated)
     state.wake = frozenset()
     if gated:
@@ -498,6 +501,31 @@ def _note_missing_canaries(
             len(settings.canary),
             " ".join(sorted(missing)),
         )
+
+
+def _note_dropped(
+    dropped: list[str], current: dict[str, dict], settings: RolloutSettings, state: Rollout
+) -> None:
+    """Boxes on an image `allowed_images` no longer names move before a canary has proven the target. Right for an
+    image dropped as bad; a mistake when the last target was left off the list (an update published on top of
+    another), as then most boxes skip the canary. Said once per target."""
+    if not dropped or state.dropped_noted:
+        return
+    state.dropped_noted = True
+    images = sorted(
+        {
+            short_digest(image) or "unpinned"
+            for ns in dropped
+            for image in _images(current[ns])
+            if image != settings.image and image not in settings.allowed
+        }
+    )
+    logger.warning(
+        "Box image update: %d box(es) run images not in allowed_images (%s); they move now, before a canary proves"
+        " the target. If one of those images is still good (the last target, say), add it to allowed_images.",
+        len(dropped),
+        " ".join(images),
+    )
 
 
 def _note_gate(
