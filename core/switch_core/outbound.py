@@ -36,13 +36,31 @@ IPAddress = ipaddress.IPv4Address | ipaddress.IPv6Address
 IPNetwork = ipaddress.IPv4Network | ipaddress.IPv6Network
 
 # Never reachable, whatever the operator lists: link-local covers the AWS,
-# GCP and Azure metadata endpoints, and the other two are metadata endpoints
-# outside it.
+# GCP and Azure metadata endpoints, the next two are metadata endpoints
+# outside it, and NAT64 / IPv4-translated prefixes can embed private or
+# link-local IPv4 addresses while still passing Python's `is_global`.
 _ALWAYS_BLOCKED_NETWORKS: tuple[IPNetwork, ...] = (
     ipaddress.ip_network("169.254.0.0/16"),
     ipaddress.ip_network("fe80::/10"),
     ipaddress.ip_network("fd00:ec2::254/128"),
     ipaddress.ip_network("100.100.100.200/32"),
+    ipaddress.ip_network("64:ff9b::/96"),
+    ipaddress.ip_network("64:ff9b:1::/48"),
+    ipaddress.ip_network("::ffff:0:0:0/96"),
+)
+# Global-unicast IPv6 allowlist and special-purpose exclusions mirroring
+# Console's `vendor-mcp.ts` SSRF checks.
+_IPV6_GLOBAL_UNICAST = ipaddress.IPv6Network("2000::/3")
+_IPV6_NON_PUBLIC: tuple[ipaddress.IPv6Network, ...] = (
+    ipaddress.IPv6Network("2001::/32"),  # Teredo
+    ipaddress.IPv6Network("2001:2::/48"),  # Benchmarking
+    ipaddress.IPv6Network("2001:10::/28"),  # ORCHID
+    ipaddress.IPv6Network("2001:20::/28"),  # ORCHIDv2
+    ipaddress.IPv6Network("2001:db8::/32"),  # Documentation
+    ipaddress.IPv6Network("2002::/16"),  # 6to4
+)
+_IPV4_NON_PUBLIC: tuple[ipaddress.IPv4Network, ...] = (
+    ipaddress.IPv4Network("192.88.99.0/24"),  # 6to4 relay anycast
 )
 _ALWAYS_BLOCKED_HOSTNAMES = frozenset({"metadata.google.internal"})
 
@@ -99,10 +117,19 @@ class OutboundPolicy:
             allowed_hostnames=frozenset(hostnames), allowed_networks=tuple(networks)
         )
 
+    def _is_public(self, address: IPAddress) -> bool:
+        if not address.is_global:
+            return False
+        if isinstance(address, ipaddress.IPv4Address):
+            return not any(address in network for network in _IPV4_NON_PUBLIC)
+        return address in _IPV6_GLOBAL_UNICAST and not any(
+            address in network for network in _IPV6_NON_PUBLIC
+        )
+
     def _refusal(self, hostname: str, address: IPAddress) -> str | None:
         if any(address in network for network in _ALWAYS_BLOCKED_NETWORKS):
             return f"{hostname} resolves to {address}, a link-local or metadata address"
-        if address.is_global:
+        if self._is_public(address):
             return None
         if hostname in self.allowed_hostnames:
             return None

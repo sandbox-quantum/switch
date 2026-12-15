@@ -126,6 +126,13 @@ version of their own to them without also giving them a release of their own.
   `switch-box-v` releases for pilot and production are unchanged.
 
 #### Changed
+- **Beta connectors are gated behind `beta_connectors`.** Stripe, Marketo,
+  Snowflake and the new connectors (Vercel, PagerDuty, Canva, HubSpot, Miro,
+  Grafana, LaunchDarkly, Calendly, Intercom, Box, Zoom) are offered only when
+  `beta_connectors` is in `FEATURE_FLAGS_ENABLED`; without it they show as
+  Coming soon, and existing connections are kept and return when the flag is
+  on. Destructive tools on Write grants are Off by default and must be allowed
+  per tool.
 - **A message that tags nobody is told when the agent it reached cannot
   answer.** A message that reaches an agent without naming it (auto-route, a
   follow-up, a room with one agent) used to get nothing when the agent was

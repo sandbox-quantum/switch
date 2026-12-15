@@ -251,6 +251,8 @@ async def test_a_connection_through_a_client_registered_anew_must_reconnect(
             chosen_resources={},
             account_id="acct-1",
             created_by=owner.id,
+            destructive_mode="off",
+            allowed_destructive_tools=[],
         )
         await session.commit()
         connection = await STORE.get_connection(session, owner.id, "example")
