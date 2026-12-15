@@ -180,6 +180,22 @@ async def _within(waiting: Awaitable[None], what: Callable[[], str]) -> None:
     raise AssertionError(f"waited {TIMEOUT}s for {what()}")
 
 
+async def _force_stop(process: Process) -> None:
+    """Stop what `process` left running when its shutdown was cut short:
+    its bridges and clients as far as each stops within `TIMEOUT`, then its
+    lease and cursor tasks, its signal bus and its message listener, so none
+    of their connections outlives the machine."""
+    for stopping in (process.bridges.stop_all, process.clients.stop_all):
+        with contextlib.suppress(Exception):
+            await asyncio.wait_for(stopping(), TIMEOUT)
+    for task in process.tasks:
+        task.cancel()
+    await asyncio.gather(*process.tasks, return_exceptions=True)
+    for stopping in (process.bus.stop, process.listener.stop):
+        with contextlib.suppress(Exception):
+            await asyncio.wait_for(stopping(), TIMEOUT)
+
+
 def _looks_up(topic: str) -> Callable[[httpx.Request], bool]:
     """Whether a request is the lookup of `topic`'s first message."""
 
@@ -269,6 +285,9 @@ class ZulipHeardOnce(RuleBasedStateMachine):
         # Processes that stalled past their lease: no longer counted, and
         # stopped only as the machine tears down.
         self.stalled: list[Process] = []
+        # Holders whose shutdown timed out, part stopped: a second stop would
+        # do nothing, so teardown stops what they left running by force.
+        self.unstopped: list[Process] = []
         self.world = World()
         self.handovers = 0
         # A failure is planted only once the last one is settled, so stacked
@@ -405,6 +424,8 @@ class ZulipHeardOnce(RuleBasedStateMachine):
         for process in [*self.processes, *self.stalled]:
             with contextlib.suppress(Exception):
                 await process.stop()
+        for process in self.unstopped:
+            await _force_stop(process)
         await self.engine.dispose()
 
     async def _until(self, done: Any, what: str) -> None:
@@ -443,7 +464,12 @@ class ZulipHeardOnce(RuleBasedStateMachine):
         it."""
         holders = [p for p in self.processes if p.bridges.holds(self.bridge_id)]
         for holder in holders:
-            await _within(holder.stop(), lambda: "the holder to shut down")
+            try:
+                await _within(holder.stop(), lambda: "the holder to shut down")
+            except AssertionError:
+                self.processes.remove(holder)
+                self.unstopped.append(holder)
+                raise
             self.processes.remove(holder)
 
     async def _stall_holder(self) -> Process:
