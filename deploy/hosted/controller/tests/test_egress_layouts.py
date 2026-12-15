@@ -428,6 +428,239 @@ def test_a_pass_that_would_overfill_an_object_writes_nothing(monkeypatch, layout
     assert not any(w[0] in ("shard", "files", "passwd") for w in kube.writes)
 
 
+# ---- groups: short names, exact members, and the AI deny ----
+
+
+def _acl_names(kube: FakeKube) -> set[str]:
+    texts = list(kube.files.values()) + [
+        v for shard in kube.shards if shard for v in shard.values()
+    ]
+    return {
+        line.split()[1] for text in texts for line in text.splitlines() if line.startswith("acl ")
+    }
+
+
+@pytest.mark.parametrize("layout", GROUPED)
+def test_a_groups_acl_names_are_short_whatever_its_parts(layout):
+    """squid refuses a whole configuration over one acl name too long, which would stop egress for every box: a
+    group's names are a short hash, never its parts, which are only in a comment."""
+    every_part = tuple(
+        p for p in sorted(PARTS) if p not in ("base", "ai-providers", "provider-clis")
+    )
+    boxes = [
+        BoxEgress("agents-user-k1-long", every_part, split=True, flagged_providers=True),
+        BoxEgress("agents-user-k1-long2", every_part, split=True, flagged_providers=True),
+        BoxEgress("agents-user-k1-long3", every_part, open_web=True, flagged_providers=True),
+    ]
+    kube = FakeKube(_logins(boxes))
+    if layout == "unsharding":
+        _run(kube, boxes, "sharded")
+    _run(kube, boxes, layout)
+    names = _acl_names(kube)
+    assert names and max(len(n) for n in names) <= 24, sorted(names, key=len)[-3:]
+    assert not any("github" in n or "python" in n for n in names)
+    per_box = FakeKube(_logins(boxes))
+    _run(per_box, boxes, "per-box")
+    assert _decisions(kube, boxes) == _decisions(per_box, boxes)
+
+
+class _OddBox(BoxEgress):
+    """A box whose lists differ from every other box with its parts (one host more): it must never share their
+    group's rules."""
+
+    def agent_hosts(self) -> list[str]:
+        return sorted({*super().agent_hosts(), "odd.example"})
+
+
+def _group_members(kube: FakeKube) -> set[str]:
+    """Every login named in a group's file of users, in `squid-boxes` and in every shard."""
+    texts = [
+        v
+        for k, v in kube.files.items()
+        if k.startswith("_group-") and k.endswith((".agents", ".ctl"))
+    ]
+    for shard in kube.shards:
+        texts += [v for k, v in (shard or {}).items() if k.endswith((".agents", ".ctl"))]
+    return {user for text in texts for user in text.split()}
+
+
+@pytest.mark.parametrize("odd_first", [False, True])
+@pytest.mark.parametrize("layout", GROUPED)
+def test_a_box_whose_lists_differ_from_its_groups_never_joins_it(layout, odd_first):
+    """Security's check: a box whose lists aren't exactly its group's first box's keeps rules of its own (the
+    per-box path), in either order, so it's never let into hosts its own lists don't hold, and never lets the group's
+    other boxes into its own."""
+    normal = [BoxEgress(f"agents-user-k1-n{n}", ("github",), split=True) for n in range(3)]
+    odd = _OddBox("agents-user-k1-odd", ("github",), split=True)
+    boxes = [odd, *normal] if odd_first else [*normal, odd]
+    per_box = FakeKube(_logins(boxes))
+    _run(per_box, boxes, "per-box")
+    kube = FakeKube(_logins(boxes))
+    _run(kube, boxes, layout)
+    assert _decisions(kube, boxes) == _decisions(per_box, boxes)
+    members = _group_members(kube)
+    if odd_first:  # the odd box is the first: every other box keeps rules of its own instead
+        assert not members & {b.user for b in normal}
+    else:
+        assert odd.user not in members and odd.ctl_user not in members
+        assert {b.user for b in normal} <= members
+        assert f"{odd.box_id}.conf" in kube.files
+    squid = squid_of(kube)
+    for box in normal:
+        assert not squid.allows(box.user, "odd.example", "CONNECT")
+    assert squid.allows(odd.user, "odd.example", "CONNECT")
+
+
+@pytest.mark.parametrize("layout", GROUPED)
+def test_parts_whose_names_run_together_are_two_groups(monkeypatch, layout):
+    """`("a_b",)` and `("a", "b")` read alike joined by `_`; their groups are keyed apart, so neither box is let
+    into the other's hosts."""
+    monkeypatch.setitem(PARTS, "a_b", ("ab.example",))
+    monkeypatch.setitem(PARTS, "a", ("a.example",))
+    monkeypatch.setitem(PARTS, "b", ("b.example",))
+    one = BoxEgress("agents-user-k1-one", ("a_b",), split=True)
+    two = BoxEgress("agents-user-k1-two", ("a", "b"), split=True)
+    assert one.profile == two.profile and one.group_key != two.group_key
+    boxes = [one, two]
+    per_box = FakeKube(_logins(boxes))
+    _run(per_box, boxes, "per-box")
+    kube = FakeKube(_logins(boxes))
+    _run(kube, boxes, layout)
+    squid = squid_of(kube)
+    assert not squid.allows(one.user, "a.example", "CONNECT")
+    assert not squid.allows(two.user, "ab.example", "CONNECT")
+    assert squid.allows(one.user, "ab.example", "CONNECT") and squid.allows(
+        two.user, "b.example", "CONNECT"
+    )
+
+
+AI_REFUSED = sorted(set(PARTS["ai-providers"]) - set(PARTS["provider-clis"]))
+
+
+@pytest.mark.parametrize("open_web", [False, True])
+@pytest.mark.parametrize("layout", ["per-box", *GROUPED])
+def test_an_ai_provider_host_in_a_split_boxs_extras(layout, open_web):
+    """Security's check: on a split box every AI call goes through the controller. With an AI provider host among a
+    split box's extras, every layout lets each login reach exactly what `per-box` does: on the open web the agents'
+    login is still refused every AI provider host, that one included, whatever rule allows it; the controller's
+    reaches it."""
+    ai_host = "api.anthropic.com"
+    assert ai_host in AI_REFUSED
+    boxes = [
+        BoxEgress(
+            "agents-user-k1-x", ("github",), (ai_host, "example.org"), split=True, open_web=open_web
+        ),
+        BoxEgress("agents-user-k1-y", ("github",), split=True, open_web=open_web),
+        BoxEgress("agents-user-k1-z", ("github",), ("example.org",), open_web=open_web),
+    ]
+    per_box = FakeKube(_logins(boxes))
+    _run(per_box, boxes, "per-box")
+    kube = FakeKube(_logins(boxes))
+    if layout == "unsharding":
+        _run(kube, boxes, "sharded")
+    _run(kube, boxes, layout)
+    assert _decisions(kube, boxes) == _decisions(per_box, boxes)
+    squid = squid_of(kube)
+    x, y = boxes[0], boxes[1]
+    if open_web:
+        for box in (x, y):
+            assert not any(squid.allows(box.user, h, "CONNECT") for h in AI_REFUSED), box.namespace
+            assert squid.allows(box.user, "example.org", "CONNECT")
+    assert squid.allows(x.ctl_user, ai_host, "CONNECT")
+    assert not squid.allows(y.user, ai_host, "CONNECT")
+
+
+@pytest.mark.parametrize("layout", ["per-box", *GROUPED])
+def test_every_split_boxs_agents_are_refused_the_ai_providers_on_the_open_web(layout):
+    """Security's check, over every kind of box: on the open web, no rule in any layout lets a split box's agents'
+    login reach an AI provider host (the refusal comes before every allow it could match), and exactly as `per-box`
+    for every other login."""
+    boxes = every_kind_of_box(True, True)
+    kube = FakeKube(_logins(boxes))
+    if layout == "unsharding":
+        _run(kube, boxes, "sharded")
+    _run(kube, boxes, layout)
+    squid = squid_of(kube)
+    for box in boxes:
+        if box.split and box.fixed_hosts is None:
+            assert not any(squid.allows(box.user, h, "CONNECT") for h in AI_REFUSED), box.namespace
+
+
+# ---- leaving the sharded layout ----
+
+
+def _run_loop(kube: FakeKube, layout: str, rounds: int = 3) -> list[float]:
+    clock = {"now": 0.0}
+    passes: list[float] = []
+    boxes = [BoxEgress("agents-user-k1-a", ())]
+    kube.logins = _logins(boxes)
+
+    def sleep(seconds: float) -> None:
+        clock["now"] += seconds
+
+    real = egress_lists.reconcile_once
+
+    def counted(*args, **kwargs):  # type: ignore[no-untyped-def]
+        passes.append(clock["now"])
+        return real(*args, **kwargs)
+
+    original = egress_lists.reconcile_once
+    egress_lists.reconcile_once = counted
+    try:
+        egress_lists.run(
+            kube, lambda: boxes, PROXY, stop=lambda: clock["now"] >= 3.0 * rounds, sleep=sleep,
+            clock=lambda: clock["now"], layout=layout,
+        )  # fmt: skip
+    finally:
+        egress_lists.reconcile_once = original
+    return passes
+
+
+@pytest.mark.parametrize("layout", ["per-box", "shared"])
+def test_leaving_sharded_any_way_but_unsharding_is_refused_until_the_shards_are_empty(
+    layout, caplog
+):
+    """Straight from `sharded`, the shards' rules and hash lines would stay, so a removed box keeps its login: the
+    generator writes nothing, with an alert, until `unsharding` has emptied them."""
+    boxes = every_kind_of_box(False, False)
+    kube = FakeKube(_logins(boxes))
+    _run(kube, boxes, "sharded")
+    kube.writes.clear()
+    assert _run_loop(kube, layout) == []
+    assert kube.writes == [] and "Egress ALERT" in caplog.text and "squid-passwd-" in caplog.text
+    _run(kube, boxes, "unsharding")
+    assert _run_loop(kube, layout) != []
+
+
+@pytest.mark.parametrize("missing", [None, 403])
+def test_a_cluster_without_shards_runs_per_box_and_shared_as_before(missing, caplog):
+    kube = FakeKube({})
+    if missing is None:
+        kube.shards = [None] * PASSWD_SHARDS  # never made
+    else:
+
+        class Refused(FakeKube):
+            def passwd_shard_or_none(self, n):
+                return None  # the account may not read them: a cluster that never had them
+
+        kube = Refused({})
+    for layout in ("per-box", "shared"):
+        assert _run_loop(kube, layout) != [], layout
+    assert "Egress ALERT" not in caplog.text
+
+
+def test_the_shard_check_reads_each_shard_by_name_and_takes_403_and_404_as_empty():
+    calls = {}
+    for n in range(PASSWD_SHARDS):
+        path = f"/api/v1/namespaces/egress-proxy/secrets/{passwd_shard_secret(n)}"
+        calls[("GET", path)] = HTTPError("u", 403 if n % 2 else 404, "x", {}, None)
+    api = EgressKubeApi(FakeCall(calls))
+    assert egress_lists.shards_left(api) == []
+    path = f"/api/v1/namespaces/egress-proxy/secrets/{passwd_shard_secret(4)}"
+    calls[("GET", path)] = {"data": {"passwd-4": base64.b64encode(b"box-a:$6$x$y\n").decode()}}
+    assert egress_lists.shards_left(EgressKubeApi(FakeCall(calls))) == [4]
+
+
 # ---- 20,000 boxes ----
 
 
@@ -510,9 +743,14 @@ def test_a_missing_shard_is_named_in_the_log(caplog):
     assert "squid-passwd-5 is missing" in caplog.text
 
 
-# ---- squid itself (opt-in: SWITCH_SQUID_IMAGE names a squid image, as the system lane pins it) ----
+# ---- squid itself: the image the system lane pins, or SWITCH_SQUID_IMAGE. Needs docker; in CI it must run ----
 
-SQUID_IMAGE = os.environ.get("SWITCH_SQUID_IMAGE", "")
+# As `deploy/hosted/system-lane/lane.sh` pins it (`test_the_squid_image_is_the_lanes`).
+LANE_SQUID_IMAGE = (
+    "ubuntu/squid@sha256:c9f5212b147a766529c7b026e2bebed37b998d33d0066b658596af5eba7cc65c"
+)
+SQUID_IMAGE = os.environ.get("SWITCH_SQUID_IMAGE", "") or LANE_SQUID_IMAGE
+IN_CI = os.environ.get("CI", "").lower() == "true"
 BASE_CONF = """\
 http_port 3128
 pid_filename /tmp/squid.pid
@@ -563,17 +801,27 @@ def _connect_status(port: int, user: str, password: str, host: str) -> int:
         return int(s.recv(256).split()[1])
 
 
+def test_the_squid_image_is_the_lanes():
+    lane = (Path(__file__).parents[2] / "system-lane" / "lane.sh").read_text()
+    assert f"squid_image={LANE_SQUID_IMAGE}\n" in lane
+
+
 @pytest.mark.skipif(
-    not SQUID_IMAGE or not shutil.which("docker"), reason="needs SWITCH_SQUID_IMAGE and docker"
+    not shutil.which("docker") and not IN_CI,
+    reason="needs docker (runs in CI: the hosted-squid job)",
 )
-@pytest.mark.parametrize("layout", ["per-box", "shared", "sharded"])
+@pytest.mark.parametrize("open_web", [False, True])
+@pytest.mark.parametrize("layout", ["per-box", "shared", "sharded", "unsharding"])
 def test_squid_reads_each_layout_and_lets_each_login_reach_its_own_list(
-    tmp_path, monkeypatch, layout
+    tmp_path, monkeypatch, layout, open_web
 ):
+    assert shutil.which("docker"), "CI runs real squid on every layout: docker is missing"
     monkeypatch.setattr(egress_lists, "sha512_crypt", sha512_crypt)  # squid checks real hashes
-    boxes = every_kind_of_box(False, True)
+    boxes = every_kind_of_box(open_web, True)
     kube = FakeKube(_logins(boxes))
     pw, salt = _fixed()
+    if layout == "unsharding":  # the way out of `sharded`: squid reads what it leaves
+        reconcile_once(kube, boxes, PROXY, pw, salt, rules=RULES, layout="sharded")
     reconcile_once(kube, boxes, PROXY, pw, salt, rules=RULES, layout=layout)
     passwords = {}
     for login in kube.logins.values():
@@ -582,12 +830,12 @@ def test_squid_reads_each_layout_and_lets_each_login_reach_its_own_list(
             passwords[user] = password
     _write(tmp_path / "boxes", kube.files)
     passwd_dir = {"passwd": kube.passwd_text}
-    for shard in kube.shards if layout == "sharded" else []:
+    for shard in kube.shards if layout in ("sharded", "unsharding") else []:
         passwd_dir |= shard
     _write(tmp_path / "passwd", passwd_dir)
     _write(tmp_path / "conf", {"squid.conf": BASE_CONF, "run.sh": RUN})
     port = _free_port()
-    name = f"squid-layouts-{os.getpid()}-{layout}"
+    name = f"squid-layouts-{os.getpid()}-{layout}-{'open' if open_web else 'lists'}"
     subprocess.run(
         ["docker", "run", "-d", "--rm", "--name", name, "-p", f"127.0.0.1:{port}:3128",
          "-v", f"{tmp_path / 'boxes'}:/etc/squid/boxes:ro", "-v", f"{tmp_path / 'passwd'}:/etc/squid/passwd:ro",

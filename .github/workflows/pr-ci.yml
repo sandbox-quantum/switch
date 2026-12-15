@@ -457,7 +457,34 @@ jobs:
 
       - name: pytest
         working-directory: deploy/hosted/controller
-        run: uv run --frozen pytest -q
+        # Real squid on every egress layout runs in its own job (hosted-squid), with the time it needs.
+        run: uv run --frozen pytest -q -k "not test_squid_reads_each_layout"
+
+  hosted-squid:
+    name: Hosted egress layouts on real squid (deploy/hosted)
+    needs: changes
+    if: ${{ needs.changes.outputs.hosted_controller == 'true' || github.event_name == 'push' || github.event_name == 'workflow_dispatch' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
+        with:
+          python-version: '3.12'
+          enable-cache: true
+
+      - name: Sync dependencies
+        run: uv sync --frozen --project deploy/hosted/controller --extra test
+
+      - name: Pull squid (pinned as the system lane pins it)
+        run: docker pull "$(sed -n 's/^squid_image=//p' deploy/hosted/system-lane/lane.sh)"
+
+      - name: pytest
+        working-directory: deploy/hosted/controller
+        run: uv run --frozen pytest -q tests/test_egress_layouts.py -k "test_squid_reads_each_layout or test_the_squid_image_is_the_lanes"
 
   console:
     name: Switch Console
