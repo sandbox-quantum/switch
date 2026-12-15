@@ -320,14 +320,10 @@ function Connectors({
             connectorCardView(each, viewer, turningOn.has(each.slug))
           )
         }
-        hasBetaInTab={
-          entries?.some(
-            (each) =>
-              connectorsInTab(entries, tab, '').includes(each) &&
-              each.enabled &&
-              Boolean(each.beta)
-          )
-        }
+        hasBetaInTab={entries?.some(
+          (each) =>
+            connectorsInTab(entries, tab, '').includes(each) && each.enabled && Boolean(each.beta)
+        )}
         failure={
           catalog.isError ? (
             <CatalogError error={catalog.error} onRetry={() => void catalog.refetch()} />

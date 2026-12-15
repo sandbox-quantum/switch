@@ -64,7 +64,7 @@ export function ConnectorProfileHeader({
             {children}
           </div>
         </div>
-        <div className="flex flex-wrap shrink-0 gap-2">{actions}</div>
+        <div className="flex shrink-0 flex-wrap gap-2">{actions}</div>
       </header>
     </div>
   );

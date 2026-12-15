@@ -312,7 +312,9 @@ describe('OnOffGrant, stacked permission ladder (Concept A)', () => {
 
     expect(await screen.findByText('No destructive tools reported.')).toBeTruthy();
     expect(
-      screen.getByRole('switch', { name: 'Destructive access for Stripe' }).getAttribute('aria-disabled')
+      screen
+        .getByRole('switch', { name: 'Destructive access for Stripe' })
+        .getAttribute('aria-disabled')
     ).toBe('true');
   });
 });
