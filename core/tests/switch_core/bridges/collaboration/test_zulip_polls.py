@@ -184,6 +184,12 @@ def test_a_vote_key_naming_no_option_anyone_sees_is_no_vote(key: str) -> None:
     assert polls.vote_in(vote(key), 2) is None
 
 
+def test_a_vote_zulip_takes_but_its_clients_count_nowhere_is_no_vote() -> None:
+    content = json.dumps({"type": "vote", "key": "canned,1", "vote": True})
+    submessage = {"msg_type": "widget", "content": content, "sender_id": PERSON}
+    assert polls.vote_in(submessage, 2) is None
+
+
 @pytest.mark.parametrize(
     "line_break",
     ["\n", "\r", "\x0b", "\x0c", "\x1c", "\x1d", "\x1e", "\x85", "\u2028", "\u2029"],

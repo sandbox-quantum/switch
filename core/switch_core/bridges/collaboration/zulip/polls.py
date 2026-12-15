@@ -133,7 +133,9 @@ def vote_in(submessage: dict[str, Any], options: int) -> Vote | None:
         return None
     if not isinstance(content, dict) or content.get("type") != "vote":
         return None
-    if content.get("vote") != 1:
+    # Zulip takes `true` for 1, but its clients count no such vote.
+    vote = content.get("vote")
+    if vote != 1 or isinstance(vote, bool):
         return None
     key = content.get("key")
     if not isinstance(key, str) or not key.startswith("canned,"):
