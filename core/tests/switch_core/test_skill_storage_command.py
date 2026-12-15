@@ -581,7 +581,7 @@ async def test_non_fk_integrity_error_not_treated_as_deleted_workspace(
             sql = str(stmt)
             if "INSERT INTO skill_blobs" in sql:
                 raise fake_err
-            return await self._inner.execute(stmt, *args, **kwargs)  # type: ignore[arg-type]
+            return await self._inner.execute(stmt, *args, **kwargs)  # type: ignore[call-overload]
 
         def __getattr__(self, name: str) -> object:
             return getattr(self._inner, name)
@@ -794,12 +794,8 @@ async def test_delete_worker_migrate_and_sweep_disable_idle_in_transaction_timeo
     ) -> None:
         recorded.append(statement)
 
-    def _first_non_config_statement(stmts: list[str]) -> str | None:
-        for stmt in stmts:
-            if "set_config" in stmt:
-                continue
-            return stmt
-        return None
+    def _non_config(stmts: list[str]) -> list[str]:
+        return [s for s in stmts if "set_config" not in s]
 
     tid = require_tenant_id()
     mem = InMemoryObjectClient()
@@ -830,15 +826,21 @@ async def test_delete_worker_migrate_and_sweep_disable_idle_in_transaction_timeo
 
     event.listen(sync_engine, "before_cursor_execute", _on_execute)
     try:
-        # 1) Delete worker placeholder transaction.
+        # 1) Delete worker placeholder transaction: SET LOCAL immediately before INSERT.
         mem.objects[orphan_key] = (b"orphan", datetime.now(UTC))
         recorded.clear()
         await store._delete_s3_object_with_placeholder(tid, orphan_digest)
-        first_delete_stmt = _first_non_config_statement(recorded)
-        assert first_delete_stmt is not None
-        assert "SET LOCAL idle_in_transaction_session_timeout = 0" in first_delete_stmt
+        del_stmts = _non_config(recorded)
+        ins_idx = next(
+            i for i, s in enumerate(del_stmts) if "INSERT INTO skill_blobs" in s
+        )
+        assert ins_idx > 0
+        assert (
+            "SET LOCAL idle_in_transaction_session_timeout = 0"
+            in del_stmts[ins_idx - 1]
+        )
 
-        # 2) migrate_blobs per-blob transaction.
+        # 2) migrate_blobs per-blob transaction: SET LOCAL immediately before FOR NO KEY UPDATE.
         recorded.clear()
         await migrate_blobs(
             session_factory,
@@ -849,28 +851,26 @@ async def test_delete_worker_migrate_and_sweep_disable_idle_in_transaction_timeo
             concurrency=1,
             execute=True,
         )
-        migrate_tx_stmts = [
-            s
-            for s in recorded
-            if "SET LOCAL idle_in_transaction_session_timeout = 0" in s
-            or "FOR NO KEY UPDATE" in s
-        ]
-        assert len(migrate_tx_stmts) >= 2
+        mig_stmts = _non_config(recorded)
+        lock_idx = next(i for i, s in enumerate(mig_stmts) if "FOR NO KEY UPDATE" in s)
+        assert lock_idx > 0
         assert (
-            "SET LOCAL idle_in_transaction_session_timeout = 0" in migrate_tx_stmts[0]
+            "SET LOCAL idle_in_transaction_session_timeout = 0"
+            in mig_stmts[lock_idx - 1]
         )
 
-        # 3) sweep_objects per-key transaction.
+        # 3) sweep_objects per-key transaction: SET LOCAL immediately before SELECT skill_blobs.storage.
         mem.objects[orphan_key] = (b"orphan-again", datetime.now(UTC))
         recorded.clear()
         await sweep_objects(session_factory, mem, "idle", bucket="b", execute=True)
-        sweep_tx_stmts = [
-            s
-            for s in recorded
-            if "SET LOCAL idle_in_transaction_session_timeout = 0" in s
-            or "INSERT INTO skill_blobs" in s
-        ]
-        assert len(sweep_tx_stmts) >= 2
-        assert "SET LOCAL idle_in_transaction_session_timeout = 0" in sweep_tx_stmts[0]
+        swp_stmts = _non_config(recorded)
+        sel_idx = next(
+            i for i, s in enumerate(swp_stmts) if "SELECT skill_blobs.storage" in s
+        )
+        assert sel_idx > 0
+        assert (
+            "SET LOCAL idle_in_transaction_session_timeout = 0"
+            in swp_stmts[sel_idx - 1]
+        )
     finally:
         event.remove(sync_engine, "before_cursor_execute", _on_execute)
