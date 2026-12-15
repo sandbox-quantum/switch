@@ -730,6 +730,49 @@ class ExternalUserStore:
         await session.delete(request)
         await session.flush()
 
+    async def carry_claims(
+        self,
+        session: AsyncSession,
+        *,
+        from_external_user_id: str,
+        to_external_user_id: str,
+    ) -> list[str]:
+        """Give one account record the claims on another that is the same
+        platform account reached through another connection, as a room moving
+        between two apps in one Slack org finds everyone in it: a person who
+        linked their account through the old app is recognised through the
+        new one, and confirmed as far as they had confirmed it. A claim the
+        new record has already stays, verified if either was. Returns the
+        Switch users whose claim it gave or verified."""
+        tenant_id = require_tenant_id()
+        theirs = select(
+            ExternalUserClaim.tenant_id,
+            literal(to_external_user_id),
+            ExternalUserClaim.user_id,
+            ExternalUserClaim.created_at,
+            ExternalUserClaim.verified_at,
+        ).where(
+            ExternalUserClaim.tenant_id == tenant_id,
+            ExternalUserClaim.external_user_id == from_external_user_id,
+        )
+        statement = pg_insert(ExternalUserClaim).from_select(
+            ["tenant_id", "external_user_id", "user_id", "created_at", "verified_at"],
+            theirs,
+        )
+        result = await session.execute(
+            statement.on_conflict_do_update(
+                index_elements=["external_user_id", "user_id"],
+                set_={"verified_at": statement.excluded.verified_at},
+                where=(
+                    ExternalUserClaim.verified_at.is_(None)
+                    & statement.excluded.verified_at.is_not(None)
+                ),
+            ).returning(ExternalUserClaim.user_id)
+        )
+        carried = list(result.scalars().all())
+        await session.flush()
+        return carried
+
     async def delete(self, session: AsyncSession, user_id: str) -> None:
         user = await self.get(session, user_id)
         if user is not None:

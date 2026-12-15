@@ -116,6 +116,7 @@ from switch_core.clients.admin_messages import (
 )
 from switch_core.clients.mentions import mention_regex, mentionable_text
 from switch_core.clients.workspace_consumer import RelayFailed
+from switch_core.db.audit import AuditAction, record_audit_event
 from switch_core.db.fingerprint import Fingerprint
 from switch_core.db.models import (
     Agent,
@@ -176,7 +177,7 @@ from switch_core.provisioning import Provisioning
 from switch_core.retention.platform_deletes import PlatformDeletions
 from switch_core.room_invites import chat_invite_refusal
 from switch_core.room_read_only import ReadOnlyState, RoomReadOnly, read_only_state
-from switch_core.room_service import RoomAgentsFull, RoomCreateConfig
+from switch_core.room_service import RoomAgentsFull, RoomCreateConfig, TakenOver
 from switch_core.room_wide_mention import is_room_wide_mention
 from switch_core.session_activity.bridge_answers import ApprovalAnswers
 from switch_core.session_activity.listener import AgentSessionActivityListener
@@ -3293,6 +3294,35 @@ class CollaborationCore:
             cmd, f"🚫 Your `{cmd.command}` command was not run. {reached}"
         )
 
+    async def _tell_command_served_elsewhere(self, cmd: InboundCommand) -> None:
+        """Answer a slash command this app got in a channel whose room runs
+        through another app of the same channel (`_create_room_for_channel`),
+        which is otherwise left with no answer: the `!` form reaches every app
+        in the channel, the one with the room among them.
+
+        Only a command that reached this app alone (`only_this_app`): a typed
+        one reached the other app too, which runs it. The answer goes under
+        the post the command made, where it said its result would be, when
+        there is one."""
+        if not cmd.only_this_app:
+            return
+        with tenant_scope(self._bridge_tenant_id):
+            elsewhere = await self._room_service.room_for_channel_elsewhere(
+                self._bridge_id, cmd.channel_id
+            )
+        if elsewhere is None:
+            return
+        typed = f"!{cmd.command} {cmd.args}".rstrip()
+        text = (
+            "This channel's Switch room runs through another Switch app here, "
+            f"so this one can't run `{cmd.command}`. Type `{typed}` instead, "
+            "which reaches that app too."
+        )
+        if cmd.message_ref is not None:
+            await self._say_in_channel(cmd.channel_id, text, cmd.message_ref)
+        else:
+            await self._adapter.answer_command(cmd, text)
+
     async def _tell_command_refused(
         self, cmd: InboundCommand, refused: MessageRefused, transport_room_id: str
     ) -> None:
@@ -3598,6 +3628,7 @@ class CollaborationCore:
                         await self._tell_command_limit_reached(cmd, reached)
                         return
             if room_ids is None:
+                await self._tell_command_served_elsewhere(cmd)
                 return
         room_id, transport_room_id = room_ids
 
@@ -4648,6 +4679,29 @@ class CollaborationCore:
         if existing is not None:
             return existing
 
+        # A room another app sees this channel through holds it already: the
+        # one this app was just added to takes it over, so moving a channel
+        # between two apps of one Slack org is adding the new one to it.
+        # Anything else that reaches this app there (a message, a command, an
+        # agent joining) leaves the room where it is: the other app is still
+        # in the channel, and a second room would split its conversation.
+        with tenant_scope(self._bridge_tenant_id):
+            elsewhere = await self._room_service.room_for_channel_elsewhere(
+                self._bridge_id, channel_id
+            )
+        if elsewhere is not None:
+            if app_joined:
+                return await self._take_over_room(elsewhere, channel_id)
+            logger.debug(
+                "Making no room for %s channel %s: room %s holds it through "
+                "bridge %s, another app of the same channel",
+                self._bridge_display_name,
+                channel_id,
+                elsewhere.id,
+                elsewhere.bridge_id,
+            )
+            return None
+
         rooms_max = self._inbound_limits.auto_rooms_max
         if rooms_max is not None:
             async with tenant_session(
@@ -4770,6 +4824,158 @@ class CollaborationCore:
         # not only once they speak.
         self._sync_members_soon([channel_id])
         return (room.id, room.transport_room_id)
+
+    async def _take_over_room(
+        self, room: Room, channel_id: str
+    ) -> tuple[str, str] | None:
+        """This app was added to a channel whose room another app of the same
+        channel holds: move the room over, with its people and their links,
+        rather than make a second one (`RoomService.take_over_room`).
+
+        A move that fails leaves the room with the other app, which is still
+        in the channel, and says so there: the channel would otherwise look
+        connected through this app and be answered through the other. One that
+        fails part way, once the room is bound here, says that instead.
+        """
+        with tenant_scope(room.tenant_id):
+            try:
+                taken = await self._room_service.take_over_room(
+                    room.id, bridge_id=self._bridge_id
+                )
+            except Exception:
+                logger.exception(
+                    "Could not move room %s from bridge %s onto %s with channel %s",
+                    room.id,
+                    room.bridge_id,
+                    self._bridge_display_name,
+                    channel_id,
+                )
+                await self._say_in_channel(
+                    channel_id,
+                    "Switch couldn't move this channel's room over to this app, "
+                    "so it still runs through the other Switch app here. A "
+                    "Switch admin can find why in the server's log.",
+                    None,
+                )
+                return None
+            carried, links = await self._carry_people(taken)
+        logger.info(
+            "Took room %s over from %s with channel %s: %d of %d people and %d "
+            "account links carried",
+            taken.room_id,
+            taken.from_display_name,
+            channel_id,
+            carried,
+            len(taken.people),
+            links,
+        )
+        await self._say_in_channel(
+            channel_id,
+            "This channel's Switch room now runs through this app instead of "
+            f"{taken.from_display_name}. Its agents, history and threads came "
+            "with it."
+            if taken.complete
+            else "This channel's Switch room now runs through this app instead "
+            f"of {taken.from_display_name}, but part of the move failed, so "
+            "some of it may not work here yet. A Switch admin can find why in "
+            "the server's log.",
+            None,
+        )
+        # Anyone in the channel the old app never saw is in the room too.
+        self._sync_members_soon([channel_id])
+        return (taken.room_id, taken.transport_room_id)
+
+    async def _carry_people(self, taken: TakenOver) -> tuple[int, int]:
+        """Bring a taken-over room's people in through this bridge: the same
+        accounts, since both apps see one platform, each with the links
+        (`ExternalUserClaim`) it had through the old app, so a person stays
+        recognised as who they linked themselves to. Then the old app's
+        records of them leave the room. Returns how many were brought in and
+        how many links came with them.
+
+        Someone this bridge cannot take in (its people limit, a name that is
+        an agent's) is left out and said so; the member sync brings in
+        whoever it can later.
+        """
+        carried = links = 0
+        for person in taken.people:
+            try:
+                account = await self.ensure_external_user(
+                    external_user_id=person.external_user_id,
+                    external_username=person.external_username,
+                )
+                async with tenant_session(
+                    self._session_factory, taken.tenant_id
+                ) as session:
+                    claimed = await self._external_user_store.carry_claims(
+                        session,
+                        from_external_user_id=person.id,
+                        to_external_user_id=account.id,
+                    )
+                    for user_id in claimed:
+                        await record_audit_event(
+                            session,
+                            tenant_id=taken.tenant_id,
+                            actor_user_id=None,
+                            action=AuditAction.BRIDGE_IDENTITY_CLAIMED,
+                            target_type="external_user",
+                            target_id=account.id,
+                            details={
+                                "bridge_id": self._bridge_id,
+                                "user_id": user_id,
+                                "by": "room_moved",
+                                "from_bridge_id": taken.from_bridge_id,
+                                "from_external_user_id": person.id,
+                                "room_id": taken.room_id,
+                            },
+                        )
+                    await session.commit()
+                links += len(claimed)
+                if await self._ensure_human_in_room(
+                    external_user_id=account.external_user_id,
+                    external_username=account.external_username,
+                    room_id=taken.room_id,
+                    transport_room_id=taken.transport_room_id,
+                    quiet=True,
+                ):
+                    carried += 1
+            except (BridgeLimitReached, ValueError) as error:
+                logger.warning(
+                    "Could not bring %s (%s) into room %s through %s: %s",
+                    person.external_username,
+                    person.external_user_id,
+                    taken.room_id,
+                    self._bridge_display_name,
+                    error,
+                )
+            except Exception:
+                # The room has moved already: one person failing must not
+                # leave the rest, and the old app's accounts, where they were.
+                logger.exception(
+                    "Failed bringing %s (%s) into room %s through %s",
+                    person.external_username,
+                    person.external_user_id,
+                    taken.room_id,
+                    self._bridge_display_name,
+                )
+        await self._room_service.let_go_of_people(taken.room_id, taken.people)
+        return carried, links
+
+    async def _say_in_channel(
+        self, channel_id: str, text: str, thread_root_id: str | None
+    ) -> None:
+        """Post a notice as the app, logging rather than raising when the
+        platform will not take it: what it reports has already happened."""
+        try:
+            await self._adapter.admin_message(channel_id, text, thread_root_id)
+        except Exception:
+            logger.warning(
+                "Could not tell %s channel %s: %s",
+                self._bridge_display_name,
+                channel_id,
+                text,
+                exc_info=True,
+            )
 
     async def _post_first_notice(
         self, room_id: str, channel_id: str, added_by: str | None
