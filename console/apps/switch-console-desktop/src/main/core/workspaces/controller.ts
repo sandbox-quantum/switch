@@ -1,4 +1,8 @@
 import type {
+  ZulipBotChecked,
+  ZulipServerInfo,
+} from '@switch-console/chat-ui/contracts/switch-servers';
+import type {
   CustomConnectorAuth,
   CustomConnectorEdit,
   NewCustomConnector,
@@ -29,6 +33,8 @@ import {
   updateRoomRole,
   agentExistsOnServer,
   checkSlackTokens,
+  checkZulipBot,
+  checkZulipServer,
   fetchSlackOwnAppSetup,
   beginChatClaim,
   changeTemplateRun,
@@ -686,6 +692,30 @@ export const workspacesController = createRPCController({
   }): Promise<SlackTokensChecked> =>
     withReachableWorkspaceSession(params.workspaceId, (server) =>
       checkSlackTokens(server, { botToken: params.botToken, appToken: params.appToken })
+    ),
+
+  /** A Zulip organization's own address, name and version, and whether Switch works with it. */
+  checkZulipServer: (params: {
+    workspaceId: string;
+    serverUrl: string;
+  }): Promise<ZulipServerInfo> =>
+    withReachableWorkspaceSession(params.workspaceId, (server) =>
+      checkZulipServer(server, params.serverUrl)
+    ),
+
+  /** Whether a Zulip bot's email and key work, its owner and the turn mode. Do not log the key. */
+  checkZulipBot: (params: {
+    workspaceId: string;
+    serverUrl: string;
+    botEmail: string;
+    apiKey: string;
+  }): Promise<ZulipBotChecked> =>
+    withReachableWorkspaceSession(params.workspaceId, (server) =>
+      checkZulipBot(server, {
+        serverUrl: params.serverUrl,
+        botEmail: params.botEmail,
+        apiKey: params.apiKey,
+      })
     ),
 
   /** Returns the platform's consent URL for the renderer to open in the browser. */

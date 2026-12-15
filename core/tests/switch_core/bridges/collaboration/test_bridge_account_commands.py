@@ -138,6 +138,7 @@ def _bridge(world: _World) -> tuple[SimpleNamespace, _Adapter]:
         _channel_to_room={},
         _create_room_for_channel=_no_room,
         _remember_lobby_sender=_remember_nobody,
+        _lobby_commands={},
     )
     bridge._handle_account_command = CollaborationCore._handle_account_command.__get__(
         bridge

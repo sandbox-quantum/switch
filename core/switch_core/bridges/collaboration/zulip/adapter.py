@@ -1,53 +1,70 @@
-"""Zulip: one bot in the person's own organization, self-created.
+"""Zulip: one Generic bot in the organization's own Zulip, made by a member.
 
-The person creates a generic bot in their Zulip organization and gives Switch
-its email and API key. Switch hears the organization through Zulip's event
-queue — long polling, so no public address is needed — and posts through the
-REST API as that one bot.
+Switch hears the organization through one Zulip event queue (long polling, so
+no public address is needed) and posts through the REST API as that one bot.
 
-A stream is a room and each of its topics is a thread. Every Zulip message has
-a topic, so the first message of a topic is the thread's root and the rest of
-the topic are replies to it. Nothing about that is remembered here: a thread's
-topic is read back from its root message whenever it is needed, so any pod can
-post into any thread.
+A channel (Zulip's "stream") is a room and each topic in it a thread, rooted
+at the topic's first message. A message in "general chat", the channel's
+topic-less top level, starts a conversation of its own, unless it quotes a
+message there, which continues that one's conversation.
 
-Zulip gives a bot no per-message name or avatar, so every agent posts as the one
-bot with its name at the head of the message, as on Telegram. People are told
-apart by their Zulip user id: Zulip hides members' real email addresses by
-default, so the email one person sees for another is not theirs to match on.
+Every agent posts through the one bot with its name in bold at the head.
+People are told apart by their Zulip user id: Zulip hides members' real email
+addresses by default. A direct message to the bot is that person's chat with
+their switch-buddy (`dm:<user id>`, channel type "lobby").
+
+Turns are drawn in place where the organization lets anyone edit their own
+messages at any time, and otherwise as reactions and replies, since an edit
+refused after Zulip's edit window would never land (`edits_messages`). A card
+that offers one choice out of a short list is also a poll, whose votes answer
+it; typing the answer always works.
+
+What only the process holding the bridge knows is kept in its stored state,
+under the bot it was learned from: the event queue and how far through it
+Switch is, the organization's edit settings and the turn mode they give, and
+the open polls with the votes handled on each.
 """
 
 from __future__ import annotations
 
 import asyncio
+import copy
 import json
 import logging
-import re
+import secrets
 import time
-from collections.abc import Awaitable, Callable
-from typing import Any, ClassVar
-from urllib.parse import urljoin, urlsplit
+from collections import OrderedDict
+from collections.abc import Awaitable, Callable, Collection, Iterator, Mapping
+from dataclasses import dataclass
+from functools import partial
+from typing import Any, ClassVar, Literal
+from urllib.parse import quote, urljoin
 
 import httpx
-from pydantic import Field, field_validator
+from sqlalchemy import exc as sa_exc
 
-from switch_core.agent_display_name import ZERO_WIDTH_SPACE
 from switch_core.bridges.collaboration.adapter import (
     ActivityMark,
     ActivityMarkRefused,
     AgentIdentity,
+    ChannelNotBindable,
     MessagePartlySent,
     PlatformAdapter,
+    PlatformRefused,
+    PlatformThrottled,
+    PrivateNoticeRefused,
+    RefusalKind,
     RequestCard,
     RichContent,
     RichContentFailed,
+    RichContentThrottled,
 )
 from switch_core.bridges.collaboration.models import (
     Attachment,
     AttachmentFailure,
-    BridgeConnectionConfig,
     BridgeCredentialError,
     BridgeOperationError,
+    ChannelMembers,
     ChannelRetirement,
     ChannelType,
     CreatedChannel,
@@ -56,165 +73,350 @@ from switch_core.bridges.collaboration.models import (
     InboundAgentJoin,
     InboundAppJoin,
     InboundCommand,
+    InboundInteraction,
     InboundMessage,
     InboundUserJoin,
+    InboundUserLeave,
+    PrivateNoticeDelivery,
     RetireOutcome,
 )
-from switch_core.bridges.collaboration.session.renderers.neutral import request_summary
-from switch_core.outbound import (
-    OutboundPolicy,
-    OutboundURLRefused,
-    guarded_async_client,
+from switch_core.bridges.collaboration.session.renderers import (
+    PICKS_ACTION,
+    Markup,
+    offered_controls,
 )
+from switch_core.bridges.collaboration.session.renderers.neutral import (
+    render_request,
+    request_record,
+)
+from switch_core.bridges.collaboration.zulip import client as zulip_client
+from switch_core.bridges.collaboration.zulip import polls, setup
+from switch_core.bridges.collaboration.zulip import text as ztext
+from switch_core.bridges.collaboration.zulip.client import (
+    DEFAULT_RETRY_AFTER,
+    POLL_TIMEOUT,
+    REACTION_AS_ASKED,
+    ZulipError,
+    call,
+    channel_gone,
+    dead_bot,
+    dead_bot_attention,
+    queue_lost,
+    throttled,
+    transient,
+    zulip_error_in,
+)
+from switch_core.bridges.collaboration.zulip.config import (
+    ZulipConnectionConfig,
+    ZulipServerInfo,
+    ZulipSetupCheck,
+    turn_mode,
+)
+from switch_core.bridges.collaboration.zulip.text import (
+    EDIT_CUT_MARKER,
+    NEW_CONVERSATION_TOPIC,
+)
+from switch_core.outbound import OutboundPolicy, OutboundURLRefused
+
+__all__ = [
+    "EDIT_CUT_MARKER",
+    "NEW_CONVERSATION_TOPIC",
+    "ZulipAdapter",
+    "ZulipConnectionConfig",
+    "ZulipError",
+    "ZulipServerInfo",
+    "ZulipSetupCheck",
+]
 
 logger = logging.getLogger(__name__)
 
-# Zulip holds a long poll open for about 90 seconds before it answers with a
-# heartbeat, so a read must be allowed to wait longer than that.
-_POLL_TIMEOUT = httpx.Timeout(30.0, read=120.0)
-# How long to wait before asking again after the server could not be reached.
-_RETRY_SECONDS = 5.0
-# How many unread messages are relayed at a time after a queue is made.
-_UNREAD_PAGE = 100
-
-DIRECT_MESSAGE_ANSWER = (
-    "I only work in streams. Write in a stream Switch is in, and mention an "
-    "agent there to ask it something."
+#: The events a queue is registered for.
+EVENT_TYPES = (
+    "message",
+    "update_message",
+    "delete_message",
+    "reaction",
+    "subscription",
+    "stream",
+    "submessage",
+    "realm",
+    "realm_user",
 )
-# Zulip's defaults; the server's own figures replace them once the queue is registered.
+#: What a register returns with the queue: the organization's settings, its
+#: people and bots, the bot's channels, and the newest message id, which
+#: divides what catch-up reads from what the queue delivers.
+FETCH_EVENT_TYPES = ("realm", "realm_user", "subscription", "message")
+#: The first feature level that lets a client ask for a longer-lived queue.
+_IDLE_QUEUE_TIMEOUT_LEVEL = 481
+_IDLE_QUEUE_TIMEOUT_SECONDS = 3600
+# How many unread messages catch-up reads at a time.
+_UNREAD_PAGE = 100
+# Zulip's defaults; the server's own figures replace them once registered.
 _DEFAULT_MESSAGE_LIMIT = 10_000
 _DEFAULT_TOPIC_LIMIT = 60
 # Room left in a message for the agent's name at its head, so a card or a
 # turn drawn to `rich_fallback_limit` is still one message once it is named.
 _LABEL_ROOM = 200
-# What an edit too long for one message ends with: the post it edits was
-# split, and an edit reaches only its first part.
-EDIT_CUT_MARKER = "\n\n_… cut to fit one Zulip message._"
-# The topic of an agent's post that starts a conversation and says nothing to
-# name it by: Zulip refuses a stream message without a topic.
-NEW_CONVERSATION_TOPIC = "Switch"
-# How long a stream's privacy is trusted before it is asked again.
-_STREAM_TYPE_TTL_SECONDS = 300.0
-# Redirects followed to fetch an upload: a server storing files in S3
-# answers the temporary link with one, to the object.
-_MAX_DOWNLOAD_REDIRECTS = 5
-# What each work mark is drawn as. One account may hold several reactions on a
-# message, so a prompt still waiting and one being worked on are told apart.
+# How long a channel's settings are trusted before they are asked again.
+_STREAM_TTL_SECONDS = 300.0
+# What each work mark is drawn as. Only the working mark is drawn
+# (`supports_queue_reaction` is off): one reaction fewer per prompt.
 _ACTIVITY_EMOJI: dict[ActivityMark, str] = {"working": "eyes", "queued": "hourglass"}
-# What adding a reaction already there, or removing one that is not, answers:
-# the mark is as asked either way.
-_REACTION_AS_ASKED = ("REACTION_ALREADY_EXISTS", "REACTION_DOES_NOT_EXIST")
-# A file a person attached, as Zulip writes its link into the message.
-_UPLOAD_LINK = re.compile(r"\[([^\]]*)\]\(/user_uploads/([^)\s]+)\)")
-# What follows `/user_uploads/` in a link Zulip writes: the realm id, one or
-# more random segments, and the file's sanitised, percent-encoded name. The
-# bot fetches it with its own credentials, so nothing that could step out of
-# `/api/v1/user_uploads/` is accepted: no `.` or `..` segment, query or
-# fragment, and no percent-encoded dot, slash, backslash or control character.
-_UPLOAD_PATH = re.compile(
-    r"\d{1,20}/(?:[A-Za-z0-9_-]{1,128}/){1,4}(?!\.{1,2}$)"
-    r"(?:[A-Za-z0-9._~+-]|%(?![01]|2[EeFf]|5[Cc])[0-9A-Fa-f]{2}){1,255}"
+# How many of each remembered thing a process keeps: topic roots, where
+# messages are, and the polls Switch posted.
+_REMEMBERED = 2000
+_POLLS_KEPT = 200
+# How many of a poll's votes are remembered as handled, so a vote Zulip
+# hands over again is not answered twice.
+_VOTES_REMEMBERED = 200
+# How many times a message that fails to relay is tried before it is marked
+# read and given up on, so one that always fails can't be walked forever.
+_RELAY_TRIES = 3
+# How often a quiet copy, which hears nothing, asks Zulip whether the bot
+# still works, to answer `attention`.
+_QUIET_CHECK_SECONDS = 60.0
+# How many numbered names a new topic tries before a random one.
+_TOPIC_SUFFIXES = 5
+_DM_PREFIX = "dm:"
+
+KEY_NEEDED = (
+    "Changing the Zulip address or the bot's email needs the bot's API key "
+    "too. Paste the bot's zuliprc again."
 )
-# `@**name**` and `@_**name**` (silent), each optionally `|user_id`.
-_MENTION = re.compile(r"@_?\*\*([^*|]+)(?:\|\d+)?\*\*")
-# The `@` of a mention that notifies: `@**Name**` for a person, `@*group*` for
-# everyone in a user group. The silent `@_**name**` notifies nobody, and the
-# stream-wide ones are `defuse_mass_mentions`'s, which a room-wide post skips.
-_NOTIFYING_MENTION = re.compile(
-    r"@(?=\*)(?!\*\*(?:all|everyone|stream|channel|topic)\*\*)", re.IGNORECASE
+
+GROUP_DM_POINTER = (
+    "I don't take part in group direct messages. To talk to an agent, mention "
+    "it in a channel Switch is in. To talk to your switch-buddy, write to me "
+    "on my own."
 )
-# The mentions that notify everyone in a stream or topic.
-_MASS_MENTION = re.compile(
-    r"@_?\*\*(all|everyone|stream|channel|topic)\*\*", re.IGNORECASE
-)
-_LOOPBACK_HOSTS = ("localhost", "127.0.0.1", "::1")
-# Zulip error codes that ask to be tried again rather than refuse for good.
-_TRANSIENT_CODES = ("RATE_LIMIT_HIT", "NOT_JSON")
 
 
-class ZulipError(Exception):
-    """An error answer from Zulip's API: its `code` and its own explanation."""
-
-    def __init__(self, code: str, msg: str) -> None:
-        super().__init__(f"{code}: {msg}")
-        self.code = code
-        self.msg = msg
+class _HoldLost(Exception):
+    """This process may no longer surely hold the bridge: stop handling what
+    the queue delivered, and leave it for whoever holds it."""
 
 
-class ZulipConnectionConfig(BridgeConnectionConfig):
-    server_url: str = Field(
-        title="Server URL",
-        description="Your Zulip organization's address, for example https://chat.example.com.",
-    )
-    bot_email: str = Field(
-        title="Bot email",
-        description="The email Zulip shows for the bot, under Personal settings, Bots.",
-    )
-    api_key: str = Field(
-        title="Bot API key",
-        description="The bot's API key, from the same page.",
-    )
+@dataclass(frozen=True)
+class _Person:
+    name: str
+    is_bot: bool
+    #: One of Zulip's own bots, such as Notification Bot.
+    system: bool
 
-    @field_validator("server_url")
-    @classmethod
-    def _an_https_origin(cls, value: str) -> str:
-        """An https origin with nothing after it; plain http only on this machine."""
-        parts = urlsplit(value.strip())
-        host = parts.hostname or ""
-        loopback = host in _LOOPBACK_HOSTS or host.endswith(".localhost")
-        if parts.scheme != "https" and not (parts.scheme == "http" and loopback):
-            raise ValueError("The server URL must start with https://.")
-        if not host or parts.path.strip("/") or parts.query or parts.fragment:
-            raise ValueError(
-                "The server URL is the organization's address alone, with no path."
-            )
-        if parts.username is not None or parts.password is not None:
-            raise ValueError(
-                "The server URL must not carry a user name or password; the bot's "
-                "email and API key go in their own fields."
-            )
-        netloc = f"[{host}]" if ":" in host else host
-        if parts.port is not None:
-            netloc = f"{netloc}:{parts.port}"
-        return f"{parts.scheme}://{netloc}"
+
+@dataclass(frozen=True)
+class _Stream:
+    name: str
+    private: bool
+    archived: bool
+    topics_policy: str
+
+
+class _Recent[K, V]:
+    """A mapping that forgets the least recently used entries past `size`."""
+
+    def __init__(self, size: int) -> None:
+        self._size = size
+        self._items: OrderedDict[K, V] = OrderedDict()
+
+    def get(self, key: K) -> V | None:
+        if key not in self._items:
+            return None
+        self._items.move_to_end(key)
+        return self._items[key]
+
+    def put(self, key: K, value: V) -> None:
+        self._items[key] = value
+        self._items.move_to_end(key)
+        while len(self._items) > self._size:
+            self._items.popitem(last=False)
+
+    def drop(self, key: K) -> None:
+        self._items.pop(key, None)
+
+    def drop_value(self, value: V) -> None:
+        for key in [k for k, v in self._items.items() if v == value]:
+            del self._items[key]
+
+
+class _PlainMarkup(Markup):
+    """No marks at all, for a poll's question, which Zulip shows as written."""
+
+    def bold(self, text: str) -> str:
+        return text
+
+    def code(self, text: str) -> str:
+        return text
+
+    def command(self, text: str) -> str:
+        return text
+
+
+_PLAIN = _PlainMarkup()
+
+
+def _dm_user(channel_id: str) -> int | None:
+    if not channel_id.startswith(_DM_PREFIX):
+        return None
+    user = channel_id.removeprefix(_DM_PREFIX)
+    return int(user) if user.isdigit() else None
+
+
+def _causes(exc: BaseException) -> Iterator[BaseException]:
+    seen: BaseException | None = exc
+    while seen is not None:
+        yield seen
+        seen = seen.__cause__
+
+
+def _bot_claim(config: ZulipConnectionConfig) -> str:
+    return f"Zulip bot {config.bot_email.lower()} on {config.server_url}"
+
+
+def _switch_unavailable(exc: BaseException) -> bool:
+    """Whether Switch's own database was briefly out of reach or out of
+    connections, or timed out, while a message was handed to it."""
+    for link in _causes(exc):
+        if isinstance(
+            link,
+            TimeoutError
+            | sa_exc.TimeoutError
+            | sa_exc.OperationalError
+            | sa_exc.InterfaceError,
+        ):
+            return True
+        if isinstance(link, sa_exc.DBAPIError) and link.connection_invalidated:
+            return True
+    return False
+
+
+def _passing(exc: BaseException) -> bool:
+    """A failure that may not happen again: Zulip or Switch's database."""
+    return transient(exc) or _switch_unavailable(exc)
 
 
 class ZulipAdapter(PlatformAdapter):
     display_name: ClassVar[str] = "Zulip"
+    docs_slug: ClassVar[str | None] = "zulip"
     keeps_quiet_unless_listening: ClassVar[bool] = True
-    # A generic bot cannot archive a stream, and the people in it keep its history.
+    persists_adapter_state: ClassVar[bool] = True
+    shared_claim_is_a_fault: ClassVar[bool] = True
+    # A Generic bot cannot archive a channel, and its people keep its history.
     channel_on_delete: ClassVar[ChannelRetirement] = "left"
     supports_directory_search: ClassVar[bool] = True
     # Zulip links only web addresses, so a Console deeplink would arrive as text.
     renders_custom_url_schemes: ClassVar[bool] = False
-    # Turns, and the approval and question cards they wait on, are drawn as
-    # the base's text: Zulip gives a bot no buttons, so a card is answered by
-    # typing what it says.
     draws_session_activity: ClassVar[bool] = True
     supports_activity_reactions: ClassVar[bool] = True
-    supports_queue_reaction: ClassVar[bool] = True
+    supports_queue_reaction: ClassVar[bool] = False
+    # A reply in a topic is in the channel too: a topic is all there is.
+    broadcasts_thread_replies: ClassVar[bool] = True
+    separate_attention_slot: ClassVar[bool] = True
+    direct_chats_are_buddy_chats: ClassVar[bool] = True
+    private_notice_delivery: ClassVar[PrivateNoticeDelivery] = "direct_message"
+
+    #: Seconds between attempts after Zulip could not be reached.
+    retry_seconds: float = 5.0
+    #: Seconds between attempts after Zulip said the bot can't act.
+    dead_bot_retry_seconds: float = 60.0
+    #: Seconds between checks of a Zulip too old to listen to (D6).
+    version_recheck_seconds: float = 600.0
+    #: Catch-up's share of Zulip's 200 calls a minute per bot.
+    catch_up_calls_per_minute: float = 100.0
+    #: How far back catch-up relays; older unread is marked read and counted.
+    #: Core keeps a message's receipt for as long, so nothing older can be
+    #: told apart from a message already relayed.
+    catch_up_days: float = 7.0
+    #: How far back the bridge's first catch-up relays, before it has ever
+    #: kept a place in an event queue: older unread is marked read.
+    first_catch_up_hours: float = 24.0
+    #: Seconds before unread messages whose relay failed are read again.
+    relay_retry_seconds: float = 30.0
+    #: Seconds between saves of the queue position while events arrive.
+    position_save_seconds: float = 2.0
+    #: Seconds one attached file may take to download.
+    download_seconds: float = 60.0
+    #: The longest rate-limit wait a send sits out itself, rather than handing
+    #: the message back to be sent later.
+    send_throttle_wait_seconds: float = 5.0
+    #: Seconds between pointers to the same group DM, and between notes to one
+    #: person about the same channel the bot isn't in.
+    pointer_seconds: float = 600.0
 
     def __init__(self, *, config: ZulipConnectionConfig) -> None:
         super().__init__()
         self._config = config
         self._http: httpx.AsyncClient | None = None
-        self._bot_user_id: int | None = None
-        self._bot_name = ""
-        self._message_limit = _DEFAULT_MESSAGE_LIMIT
-        self._topic_limit = _DEFAULT_TOPIC_LIMIT
+        # Reactions until the organization's edit settings say otherwise: an
+        # edit Zulip refuses after its window would never land.
+        self.edits_messages = False
         self._started = False
         self._listener: asyncio.Task[None] | None = None
-        self._on_message: Callable[[InboundMessage], Awaitable[None]] | None = None
-        self._on_command: Callable[[InboundCommand], Awaitable[None]] | None = None
-        # The names of people this process has relayed, by Zulip user id, to
-        # name whoever answers a card. Safe to lose: the card then names the
-        # person's Switch identity instead.
-        self._names: dict[str, str] = {}
-        # Each stream's privacy and when it was read, so relaying a message
-        # does not ask Zulip about its stream every time.
-        self._stream_types: dict[str, tuple[ChannelType, float]] = {}
+        self._bot_user_id: int | None = None
+        self._bot_name = ""
+        self._feature_level = 0
+        self._identified = False
+        self._identity_checked_at = 0.0
+        self._version_pause: ZulipServerInfo | None = None
+        self._dead: str | None = None
+        self._message_limit = _DEFAULT_MESSAGE_LIMIT
+        self._topic_limit = _DEFAULT_TOPIC_LIMIT
+        self._realm_topics_policy = "allow_empty_topic"
+        self._editing_allowed = True
+        self._edit_limit_seconds: int | None = 600
+        self._claim = _bot_claim(config)
+        # The queue this process reads, once it is caught up, and the id of
+        # the last event handled. Zulip is told only of events up to
+        # `_acked_event_id`, the last saved: it lets go of what it is told,
+        # and whoever holds the bridge next resumes from what was saved.
+        self._queue_id: str | None = None
+        self._last_event_id = -1
+        self._acked_event_id = -1
+        self._resume_stored = True
+        # The queue and position in the stored state.
+        self._stored_position: tuple[str, int] | None = None
+        self._position_saved_at = 0.0
+        self._save_lock = asyncio.Lock()
+        # Polls Switch posted, by message id: where each is, its options and
+        # question, whether it is settled, and the votes handled on it.
+        self._poll_records: dict[str, dict[str, Any]] = {}
+        self._next_catch_up_call = 0.0
+        # Messages whose relay failed, by id: how many times.
+        self._relay_failures: _Recent[int, int] = _Recent(_REMEMBERED)
+        self._rewalk_at: float | None = None
+        self._newest_message_id = 0
+        # Messages relayed but not yet marked read, tried again with the next.
+        self._unmarked: list[int] = []
+        self._people: dict[int, _Person] = {}
+        self._people_loaded = False
+        self._subscribed: set[int] | None = None
+        self._self_subscribed: set[int] = set()
+        self._streams: dict[int, tuple[_Stream, float]] = {}
+        self._topic_roots: _Recent[tuple[int, str], int] = _Recent(_REMEMBERED)
+        self._places: _Recent[int, tuple[int, str]] = _Recent(_REMEMBERED)
+        self._general_roots: _Recent[int, int] = _Recent(_REMEMBERED)
+        self._channels_of: _Recent[int, str] = _Recent(_REMEMBERED)
+        self._pointed_at: dict[str, float] = {}
 
-    # ── Who we are ───────────────────────────────────────────────────────────
+    # ── Setup and checks ─────────────────────────────────────────────────────
+
+    @classmethod
+    async def server_info(
+        cls, server_url: str, *, outbound_policy: OutboundPolicy
+    ) -> ZulipServerInfo:
+        """What the Zulip at `server_url` says about itself, for the guided
+        setup. Raises `BridgeCredentialError` with a sentence for the person."""
+        return await setup.server_info(server_url, outbound_policy=outbound_policy)
+
+    @classmethod
+    async def check_setup(
+        cls, connection_config: dict[str, object], *, outbound_policy: OutboundPolicy
+    ) -> ZulipSetupCheck:
+        """A bot's credentials, checked: the organization, the bot, its owner
+        and the turn mode the organization's edit settings give."""
+        return await setup.check_setup(
+            connection_config, outbound_policy=outbound_policy
+        )
 
     @classmethod
     async def verify_credentials(
@@ -223,42 +425,113 @@ class ZulipAdapter(PlatformAdapter):
         *,
         outbound_policy: OutboundPolicy,
     ) -> None:
+        """A supported Zulip at the organization's own address, and a Generic
+        bot there, refused in the words the guided setup uses."""
         config = ZulipConnectionConfig.model_validate(connection_config)
-        # Through the guarded client, as a running bridge connects: checking
-        # `server_url` once and then letting a plain client resolve it again
-        # would let the name point somewhere else before the API key is sent.
-        async with _client(config, outbound_policy) as http:
-            try:
-                me = await _call(http, "GET", "/api/v1/users/me")
-            except ZulipError as exc:
-                raise BridgeCredentialError(
-                    f"Zulip refused the bot: {exc.msg}"
-                ) from exc
-            except OutboundURLRefused as exc:
-                raise BridgeCredentialError(
-                    f"Switch may not connect to Zulip at {config.server_url}: {exc}"
-                ) from exc
-            except httpx.HTTPError as exc:
-                raise BridgeCredentialError(
-                    f"Could not reach Zulip at {config.server_url}: {exc}"
-                ) from exc
-        if not me.get("is_bot"):
-            raise BridgeCredentialError(
-                "These are a person's credentials, not a bot's. Create a generic bot "
-                "under Personal settings, Bots, and use its email and API key."
-            )
+        await setup.checked_bot(config, outbound_policy)
 
     @classmethod
     def outbound_urls(cls, connection_config: dict[str, object]) -> list[str]:
         return [ZulipConnectionConfig.model_validate(connection_config).server_url]
 
     @classmethod
+    def claimed_workspace(cls, connection_config: dict[str, object]) -> str | None:
+        """The bot, not the organization: any member can make a bot, and two
+        bridges on one bot would each relay every message (D7)."""
+        return _bot_claim(ZulipConnectionConfig.model_validate(connection_config))
+
+    @classmethod
+    def edit_needs_credentials(
+        cls, current: Mapping[str, object], changes: Mapping[str, object]
+    ) -> str | None:
+        """Why an edit (`changes`, as sent) of a connection's settings must
+        carry the API key too, or None. The stored key is never sent to a new
+        address or for another bot, so this is asked before the edited
+        settings are checked against Zulip, which sends the key."""
+        moved = any(
+            key in changes and _same(changes[key]) != _same(current.get(key))
+            for key in ("server_url", "bot_email")
+        )
+        key = changes.get("api_key")
+        if not moved or (isinstance(key, str) and key.strip()):
+            return None
+        return KEY_NEEDED
+
+    @classmethod
     def classify_failure(cls, exc: BaseException) -> FailureReason | None:
-        if isinstance(exc, ZulipError):
-            return "auth_failed" if exc.code == "UNAUTHORIZED" else "platform_error"
+        found = zulip_error_in(exc)
+        if found is not None:
+            return "auth_failed" if dead_bot(found) else "platform_error"
         if isinstance(exc, httpx.TransportError):
             return "network"
         return None
+
+    @classmethod
+    def classify_refusal(cls, exc: BaseException) -> RefusalKind:
+        """A rate limit, an outage or a broken bot (which a person can fix
+        without Switch) is tried again; a channel the bot may have lost a few
+        times; anything else Zulip refuses, it will refuse again."""
+        for link in _causes(exc):
+            if isinstance(link, PlatformThrottled | RichContentThrottled):
+                return "transient"
+            if isinstance(link, PlatformRefused):
+                return "permanent" if link.channel_reachable else "bounded"
+            if isinstance(link, ZulipError):
+                if transient(link) or dead_bot(link):
+                    return "transient"
+                if channel_gone(link):
+                    return "bounded"
+                return "permanent" if 400 <= link.status < 500 else "transient"
+            if isinstance(link, httpx.HTTPError):
+                return "transient"
+        return "transient"
+
+    @classmethod
+    def refused_as_gone(cls, exc: BaseException) -> bool:
+        return channel_gone(exc)
+
+    async def confirm_gone(self, channel_id: str, exc: BaseException) -> bool:
+        """Asked again: a channel gone, archived, or private and the bot no
+        longer in it. A public channel the bot was taken out of still takes
+        its posts, so that is reported by its event, not here."""
+        if _dm_user(channel_id) is not None:
+            return False
+        try:
+            stream = await self._fetch_stream(int(channel_id))
+        except ZulipError as found:
+            if transient(found) or dead_bot(found):
+                logger.warning(
+                    "Could not ask Zulip whether channel %s is gone: %s",
+                    channel_id,
+                    found,
+                )
+                return False
+            return True
+        if stream.archived:
+            return True
+        if stream.private:
+            subscribed = await self._call(
+                "GET",
+                f"/api/v1/users/{self._bot_user_id}/subscriptions/{channel_id}",
+            )
+            return not subscribed.get("is_subscribed", False)
+        return False
+
+    async def attention(self) -> str | None:
+        if self._version_pause is not None:
+            return setup.version_paused(self._version_pause)
+        if (
+            not self._listening
+            and self._started
+            and (not self._identified or self._dead is not None)
+            and time.monotonic() - self._identity_checked_at > _QUIET_CHECK_SECONDS
+        ):
+            try:
+                await self._identify()
+            except Exception as exc:
+                self._noticed(exc)
+                logger.warning("Zulip could not confirm the bot: %s", exc)
+        return self._dead
 
     # ── Lifecycle ────────────────────────────────────────────────────────────
 
@@ -270,24 +543,34 @@ class ZulipAdapter(PlatformAdapter):
         on_user_joined: Callable[[InboundUserJoin], Awaitable[None]],
         on_app_joined: Callable[[InboundAppJoin], Awaitable[None]],
     ) -> None:
+        """Connect, and listen where this process holds the bridge.
+
+        A bot Zulip refuses, or a Zulip out of reach, still starts: the
+        refusal is the connection's attention, and the listener asks again.
+        An older Zulip starts paused, with an attention saying so."""
         self._on_message = on_message
         self._on_command = on_command
-        self._http = _client(self._config, self.outbound_policy)
+        self._on_user_joined = on_user_joined
+        self._on_app_joined = on_app_joined
+        self._restore_state()
+        self._http = zulip_client.api_client(self._config, self.outbound_policy)
         try:
-            me = await self._call("GET", "/api/v1/users/me")
-        except BaseException:
+            await self._identify()
+        except (OutboundURLRefused, BridgeCredentialError):
             await self._http.aclose()
             raise
-        self._bot_user_id = int(me["user_id"])
-        self._bot_name = str(me["full_name"])
+        except Exception as exc:
+            if not (self._noticed(exc) or transient(exc)):
+                await self._http.aclose()
+                raise
+            logger.warning("Zulip could not confirm the bot as it started: %s", exc)
         self._started = True
         if self._listening:
             self._start_listener()
 
     def set_listening(self, listening: bool) -> None:
         """Before `start` as the base has it, and after it too: the listener
-        starts or stops with the change, so the bot is never left deaf by the
-        order the two were called in."""
+        starts or stops with the change."""
         super().set_listening(listening)
         if not self._started:
             return
@@ -303,261 +586,893 @@ class ZulipAdapter(PlatformAdapter):
 
     async def stop(self) -> None:
         self._started = False
-        if self._listener is not None:
-            self._listener.cancel()
-            try:
-                await self._listener
-            except asyncio.CancelledError:
-                pass
-            self._listener = None
-        if self._http is not None:
-            await self._http.aclose()
+        try:
+            if self._listener is not None:
+                self._listener.cancel()
+                try:
+                    await self._listener
+                except asyncio.CancelledError:
+                    pass
+                self._listener = None
+            if self._http is not None and self._unmarked:
+                await self._mark_read([])
+            await self._save_position(force=True)
+        except Exception:
+            logger.warning("The Zulip listener did not stop cleanly", exc_info=True)
+        finally:
+            if self._http is not None:
+                await self._http.aclose()
+
+    def _restore_state(self) -> None:
+        """What the stored state says, when it was kept for this bot on this
+        Zulip. Kept for another (the connection was edited to move it), it is
+        dropped: its queue, polls and position belong to the other, and the
+        bridge starts as if for the first time."""
+        state = self.adapter_state
+        if state.get("bot") != self._claim:
+            if state:
+                logger.warning(
+                    "The Zulip bridge now connects %s; what it kept about the "
+                    "bot it connected before is dropped, and it catches up as "
+                    "on its first start",
+                    self._claim,
+                )
+            return
+        queue_id = state.get("queue_id")
+        last_event_id = state.get("last_event_id")
+        if isinstance(queue_id, str) and isinstance(last_event_id, int):
+            self._stored_position = (queue_id, last_event_id)
+        self.edits_messages = state.get("live_turns") is True
+        editing_allowed = state.get("editing_allowed")
+        if isinstance(editing_allowed, bool):
+            self._editing_allowed = editing_allowed
+        if "edit_limit_seconds" in state:
+            limit = state["edit_limit_seconds"]
+            self._edit_limit_seconds = limit if isinstance(limit, int) else None
+        limits = state.get("limits")
+        if isinstance(limits, dict):
+            self._message_limit = int(limits.get("message", _DEFAULT_MESSAGE_LIMIT))
+            self._topic_limit = int(limits.get("topic", _DEFAULT_TOPIC_LIMIT))
+            self._realm_topics_policy = str(
+                limits.get("topics_policy", "allow_empty_topic")
+            )
+        stored_polls = state.get("polls")
+        if isinstance(stored_polls, dict):
+            self._poll_records = {
+                str(poll_id): {**record, "seen": list(record.get("seen", []))}
+                for poll_id, record in stored_polls.items()
+                if isinstance(record, dict)
+            }
+
+    def _snapshot(self) -> dict[str, object]:
+        """The whole state to store, as it is now."""
+        state: dict[str, object] = {
+            "bot": self._claim,
+            "live_turns": self.edits_messages,
+            "editing_allowed": self._editing_allowed,
+            "edit_limit_seconds": self._edit_limit_seconds,
+            "limits": {
+                "message": self._message_limit,
+                "topic": self._topic_limit,
+                "topics_policy": self._realm_topics_policy,
+            },
+            "polls": copy.deepcopy(self._poll_records),
+        }
+        position = self._position()
+        if position is not None:
+            state["queue_id"], state["last_event_id"] = position
+        return state
+
+    def _position(self) -> tuple[str, int] | None:
+        """The queue and event to store: the queue being read once it is
+        caught up, else the one stored before."""
+        if self._queue_id is not None:
+            return (self._queue_id, self._last_event_id)
+        return self._stored_position
+
+    async def _identify(self) -> None:
+        """Who the bot is, and whether its Zulip is one Switch works with."""
+        self._identity_checked_at = time.monotonic()
+        me = await self._call("GET", "/api/v1/users/me")
+        settings = await self._call("GET", "/api/v1/server_settings")
+        info = setup.info_from_settings(self._config.server_url, settings)
+        self._bot_user_id = int(me["user_id"])
+        self._bot_name = str(me["full_name"])
+        self._feature_level = info.feature_level
+        if info.supported:
+            if self._version_pause is not None:
+                logger.warning(
+                    "Zulip at %s now runs %s; Switch listens to it again",
+                    info.realm_url,
+                    info.zulip_version,
+                )
+            self._version_pause = None
+        else:
+            if self._version_pause is None:
+                logger.error(setup.version_paused(info))
+            self._version_pause = info
+        self._identified = True
+        self._dead = None
+
+    def _noticed(self, exc: BaseException) -> bool:
+        """Keep what `exc` says is wrong with the bot as the attention; True
+        when it said something."""
+        attention = dead_bot_attention(exc, self._config.server_url)
+        if attention is None:
+            return False
+        if self._dead != attention:
+            logger.error("The Zulip bot can't act: %s (%s)", attention, exc)
+        self._dead = attention
+        return True
+
+    # ── Listening ────────────────────────────────────────────────────────────
 
     async def _listen(self) -> None:
-        """Hear the organization through one event queue, made again when it lapses.
+        """Hear the organization through one event queue, kept across
+        restarts and hand-overs, and made again only when Zulip drops it.
 
-        What reaches the bot while no queue is open (Switch restarting, the
-        bridge moving to another pod, a queue Zulip dropped with
-        `BAD_EVENT_QUEUE_ID`) is still unread for the bot, so every new queue
-        starts by relaying the bot's unread messages. Each message is marked
-        read once it is relayed, on Zulip's side, so this needs no state of
-        its own and holds across pods and restarts. One heard both ways is
-        dropped by its `message_ref`, Zulip's own message id.
-
-        A queue is used only once the backlog has been relayed through it, so
-        a backlog cut short by a failure Zulip may not repeat (the server out
-        of reach, a rate limit) is relayed again, from a new queue, rather
-        than left unread for good. A message that fails for any other reason
-        is logged and left unread, and the rest are relayed past it.
+        A new queue is registered before anything is read, then whatever
+        reached the bot before it (still unread for the bot) is caught up on;
+        the queue holds everything after. A message is marked read once it is
+        relayed, and the queue's position moves past an event only once it
+        is dealt with, so a failure means reading it again, never losing it.
+        Zulip is told only of the position last saved, so whoever resumes the
+        queue from the stored state finds everything after it still there.
+        A message whose relay failed is left unread and read again later, a
+        few times at most. Nothing is handled once this process may no longer
+        hold the bridge.
         """
-        queue_id: str | None = None
-        last_event_id = -1
         while True:
             try:
-                if queue_id is None:
-                    registered = await self._call(
-                        "POST",
-                        "/api/v1/register",
-                        data={
-                            "event_types": json.dumps(["message"]),
-                            "apply_markdown": "false",
-                        },
-                    )
-                    self._message_limit = int(
-                        registered.get("max_message_length", _DEFAULT_MESSAGE_LIMIT)
-                    )
-                    self._topic_limit = int(
-                        registered.get("max_topic_length", _DEFAULT_TOPIC_LIMIT)
-                    )
-                    await self._relay_unread()
-                    queue_id = str(registered["queue_id"])
-                    last_event_id = int(registered["last_event_id"])
-                answer = await self._call(
-                    "GET",
-                    "/api/v1/events",
-                    params={"queue_id": queue_id, "last_event_id": last_event_id},
-                    timeout=_POLL_TIMEOUT,
-                )
-                last_event_id = await self._relay_events(
-                    answer.get("events", []), last_event_id
-                )
+                await self._listen_once()
             except asyncio.CancelledError:
                 raise
-            except ZulipError as exc:
-                if exc.code == "BAD_EVENT_QUEUE_ID":
-                    queue_id = None
+            except _HoldLost:
+                await asyncio.sleep(self.retry_seconds)
+            except Exception as exc:
+                await self._after_failure(exc)
+
+    async def _listen_once(self) -> None:
+        if not self._identified:
+            await self._identify()
+        if self._version_pause is not None:
+            await asyncio.sleep(self.version_recheck_seconds)
+            await self._identify()
+            return
+        self._check_hold()
+        if self._queue_id is None:
+            await self._open_queue()
+            return
+        if self._rewalk_at is not None and time.monotonic() >= self._rewalk_at:
+            await self._walk_unread_again()
+            return
+        answer = await self._poll(self._queue_id)
+        if answer is None:
+            return
+        self._check_hold()
+        events = [
+            event
+            for event in answer.get("events", [])
+            if int(event["id"]) > self._last_event_id
+        ]
+        if events:
+            await self._handle_events(events)
+        elif self._last_event_id > self._acked_event_id:
+            # Only events already handled came back, as they will until the
+            # position past them is saved.
+            if not await self._save_position(force=True):
+                await asyncio.sleep(self.retry_seconds)
+        self._dead = None
+
+    async def _poll(self, queue_id: str) -> dict[str, Any] | None:
+        """One long poll of the queue, acknowledging what is saved; None
+        when it was cut short because unread messages are due to be read
+        again."""
+        wait = (
+            None
+            if self._rewalk_at is None
+            else max(0.0, self._rewalk_at - time.monotonic())
+        )
+        limit = asyncio.timeout(wait)
+        try:
+            async with limit:
+                return await self._call(
+                    "GET",
+                    "/api/v1/events",
+                    params={
+                        "queue_id": queue_id,
+                        "last_event_id": self._acked_event_id,
+                    },
+                    timeout=POLL_TIMEOUT,
+                )
+        except TimeoutError:
+            if limit.expired():
+                return None
+            raise
+
+    async def _walk_unread_again(self) -> None:
+        """Read the unread messages again: the queue has moved past those
+        whose relay failed."""
+        self._rewalk_at = None
+        try:
+            await self._mark_read([])
+            await self._catch_up(
+                self._newest_message_id,
+                max_age_seconds=self.catch_up_days * 86400,
+                first=False,
+            )
+        except Exception:
+            if self._rewalk_at is None:
+                self._rewalk_at = time.monotonic() + self.relay_retry_seconds
+            raise
+
+    async def _after_failure(self, exc: BaseException) -> None:
+        found = zulip_error_in(exc)
+        if queue_lost(exc):
+            logger.warning(
+                "Zulip dropped the event queue, or let go of events past the "
+                "position saved (%s); registering a new one and catching up on "
+                "what it missed",
+                found,
+            )
+            self._queue_id = None
+            return
+        if self._noticed(exc):
+            await asyncio.sleep(self.dead_bot_retry_seconds)
+        elif found is not None and throttled(found):
+            logger.warning(
+                "Zulip asked the listener to wait %.1fs for its rate limit",
+                found.retry_after,
+            )
+            await asyncio.sleep(found.retry_after or DEFAULT_RETRY_AFTER)
+        elif _passing(exc):
+            logger.warning(
+                "Zulip or Switch's database could not be reached, asking again: %s",
+                exc,
+            )
+            await asyncio.sleep(self.retry_seconds)
+        else:
+            logger.error("The Zulip event queue failed, asking again", exc_info=exc)
+            await asyncio.sleep(self.retry_seconds)
+
+    def _check_hold(self) -> None:
+        if not self.still_holds():
+            raise _HoldLost()
+
+    async def _open_queue(self) -> None:
+        """Resume the stored queue the first time, else register a new one
+        and catch up on what reached the bot before it.
+
+        Catch-up reaches back `catch_up_days`, or `first_catch_up_hours`
+        where no queue was ever stored for this bot: on the bridge's first
+        start, and until its first position is saved."""
+        stored = self._stored_position
+        if self._resume_stored and stored is not None:
+            self._resume_stored = False
+            self._queue_id, self._last_event_id = stored
+            self._acked_event_id = self._last_event_id
+            await self._load_people()
+            await self._load_subscriptions()
+            return
+        self._resume_stored = False
+        data = {
+            "event_types": json.dumps(list(EVENT_TYPES)),
+            "fetch_event_types": json.dumps(list(FETCH_EVENT_TYPES)),
+            "client_capabilities": json.dumps(setup.CLIENT_CAPABILITIES),
+            "apply_markdown": "false",
+        }
+        if self._feature_level >= _IDLE_QUEUE_TIMEOUT_LEVEL:
+            data["idle_queue_timeout"] = str(_IDLE_QUEUE_TIMEOUT_SECONDS)
+        registered = await self._call("POST", "/api/v1/register", data=data)
+        queue_id = str(registered["queue_id"])
+        last_event_id = int(registered["last_event_id"])
+        self._learn_registered(registered)
+        first = stored is None
+        self._rewalk_at = None
+        await self._catch_up(
+            int(registered.get("max_message_id", 0)),
+            max_age_seconds=(
+                self.first_catch_up_hours * 3600
+                if first
+                else self.catch_up_days * 86400
+            ),
+            first=first,
+        )
+        await self._replay_votes()
+        self._queue_id = queue_id
+        self._last_event_id = last_event_id
+        self._acked_event_id = last_event_id
+        await self._save_position(force=True)
+
+    def _learn_registered(self, registered: dict[str, Any]) -> None:
+        self._message_limit = int(
+            registered.get("max_message_length", _DEFAULT_MESSAGE_LIMIT)
+        )
+        self._topic_limit = int(
+            registered.get("max_topic_length", _DEFAULT_TOPIC_LIMIT)
+        )
+        self._realm_topics_policy = str(
+            registered.get("realm_topics_policy", "allow_empty_topic")
+        )
+        self._editing_allowed = bool(
+            registered.get("realm_allow_message_editing", True)
+        )
+        limit = registered.get("realm_message_content_edit_limit_seconds")
+        self._edit_limit_seconds = limit if isinstance(limit, int) else None
+        self._people.clear()
+        for user in registered.get("realm_users", []):
+            self._learn_person(user, system=False)
+        for user in registered.get("cross_realm_bots", []):
+            self._learn_person(user, system=True)
+        self._people_loaded = True
+        self._subscribed = {
+            int(sub["stream_id"]) for sub in registered.get("subscriptions", [])
+        }
+        self._apply_turn_mode()
+
+    def _apply_turn_mode(self) -> None:
+        live = (
+            turn_mode(
+                editing_allowed=self._editing_allowed,
+                edit_limit_seconds=self._edit_limit_seconds,
+            )
+            == "live"
+        )
+        if live != self.edits_messages:
+            logger.warning(
+                "Zulip turns are now drawn %s: the organization %s",
+                "in place" if live else "as reactions and replies",
+                "lets anyone edit their messages at any time"
+                if live
+                else "limits editing",
+            )
+        self.edits_messages = live
+
+    async def _load_people(self) -> None:
+        answer = await self._call("GET", "/api/v1/users")
+        for user in answer.get("members", []):
+            self._learn_person(user, system=bool(user.get("is_system_bot")))
+        self._people_loaded = True
+
+    async def _load_subscriptions(self) -> None:
+        answer = await self._call("GET", "/api/v1/users/me/subscriptions")
+        self._subscribed = {
+            int(sub["stream_id"]) for sub in answer.get("subscriptions", [])
+        }
+
+    def _learn_person(self, user: dict[str, Any], *, system: bool) -> None:
+        self._people[int(user["user_id"])] = _Person(
+            name=str(user.get("full_name") or ""),
+            is_bot=bool(user.get("is_bot")),
+            system=system or bool(user.get("is_system_bot")),
+        )
+
+    async def _person(self, user_id: int) -> _Person:
+        known = self._people.get(user_id)
+        if known is not None:
+            return known
+        answer = await self._call("GET", f"/api/v1/users/{user_id}")
+        self._learn_person(answer["user"], system=False)
+        return self._people[user_id]
+
+    async def _pace(self) -> None:
+        """Hold catch-up to its share of the bot's calls."""
+        interval = 60.0 / self.catch_up_calls_per_minute
+        now = time.monotonic()
+        if self._next_catch_up_call > now:
+            await asyncio.sleep(self._next_catch_up_call - now)
+        self._next_catch_up_call = max(now, self._next_catch_up_call) + interval
+
+    async def _catch_up(
+        self, up_to: int, *, max_age_seconds: float, first: bool
+    ) -> None:
+        """Relay, oldest first, the bot's unread messages up to `up_to`, the
+        newest message when the queue was registered (or the newest seen,
+        reading again those whose relay failed); the queue delivers the rest.
+
+        Older than `max_age_seconds` is marked read and counted, not relayed:
+        on the bridge's `first` catch-up, it was written well before Switch
+        was there. A failure that may not happen again is waited out and the
+        same page or message asked for again, so the walk never starts over;
+        one that fails for any other reason is left unread and walked past."""
+        anchor: str = "oldest"
+        include_anchor = True
+        cutoff = time.time() - max_age_seconds
+        too_old = 0
+        while True:
+            self._check_hold()
+            page = await self._persisting(
+                lambda: self._unread_page(anchor, include_anchor)
+            )
+            messages = page.get("messages", [])
+            done: list[int] = []
+            for message in messages:
+                message_id = int(message["id"])
+                if message_id > up_to:
+                    break
+                if message_id in self._unmarked:
                     continue
-                logger.error("Zulip refused the event queue: %s", exc)
-                await asyncio.sleep(_RETRY_SECONDS)
-            except httpx.HTTPError as exc:
-                logger.warning("Zulip could not be reached, asking again: %s", exc)
-                await asyncio.sleep(_RETRY_SECONDS)
-            except Exception:
-                logger.exception("The Zulip event queue failed, asking again")
-                await asyncio.sleep(_RETRY_SECONDS)
+                if int(message.get("timestamp", cutoff)) < cutoff:
+                    too_old += 1
+                    done.append(message_id)
+                    continue
+                self._check_hold()
+                if await self._persisting(
+                    partial(self._relay_one, message, message.get("flags", []))
+                ):
+                    done.append(message_id)
+            await self._mark_read(done)
+            if (
+                len(messages) < _UNREAD_PAGE
+                or not messages
+                or int(messages[-1]["id"]) >= up_to
+            ):
+                break
+            anchor = str(messages[-1]["id"])
+            include_anchor = False
+        if too_old and first:
+            logger.warning(
+                "Zulip bridge's first start: %d unread messages older than %g "
+                "hours were marked read without being relayed",
+                too_old,
+                self.first_catch_up_hours,
+            )
+        elif too_old:
+            logger.warning(
+                "%d unread Zulip messages older than %g days were marked read "
+                "without being relayed",
+                too_old,
+                max_age_seconds / 86400,
+            )
 
-    async def _relay_events(
-        self, events: list[dict[str, Any]], last_event_id: int
-    ) -> int:
-        """Relay one poll's events, marking each relayed message read.
+    async def _unread_page(self, anchor: str, include_anchor: bool) -> dict[str, Any]:
+        await self._pace()
+        return await self._call(
+            "GET",
+            "/api/v1/messages",
+            params={
+                "anchor": anchor,
+                "include_anchor": json.dumps(include_anchor),
+                "num_before": "0",
+                "num_after": str(_UNREAD_PAGE),
+                "apply_markdown": "false",
+                "allow_empty_topic_name": "true",
+                "narrow": json.dumps([{"operator": "is", "operand": "unread"}]),
+            },
+        )
 
-        Answers the id of the last event dealt with. A failure worth trying
-        again stops there, so the next poll asks Zulip for that event again.
-        """
+    async def _persisting[T](self, attempt: Callable[[], Awaitable[T]]) -> T:
+        """`attempt`, tried again after each failure Zulip may not repeat,
+        waiting as Zulip asks, for as long as this process holds the bridge."""
+        while True:
+            try:
+                return await attempt()
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                found = zulip_error_in(exc)
+                if not _passing(exc) or queue_lost(exc):
+                    raise
+                wait = (
+                    found.retry_after or DEFAULT_RETRY_AFTER
+                    if found is not None and throttled(found)
+                    else self.retry_seconds
+                )
+                logger.warning(
+                    "Zulip catch-up waits %.1fs and asks again: %s", wait, exc
+                )
+                await asyncio.sleep(wait)
+                self._check_hold()
+
+    async def _handle_events(self, events: list[dict[str, Any]]) -> None:
+        """Handle one poll's events in order, moving the queue's position
+        past each only once it is dealt with. A failure worth trying again
+        stops there, so the next poll asks for that event again."""
         relayed: list[int] = []
         try:
             for event in events:
-                if event.get("type") == "message":
-                    message = event["message"]
-                    if await self._relay_one(message, event.get("flags", [])):
-                        relayed.append(int(message["id"]))
-                last_event_id = max(last_event_id, int(event["id"]))
+                self._check_hold()
+                if await self._handle_event(event):
+                    relayed.append(int(event["message"]["id"]))
+                self._last_event_id = max(self._last_event_id, int(event["id"]))
         finally:
             await self._mark_read(relayed)
-        return last_event_id
+            await self._save_position(force=False)
 
-    async def _relay_unread(self) -> None:
-        """Relay, oldest first, what reached the bot while it was not listening.
+    async def _handle_event(self, event: dict[str, Any]) -> bool:
+        """Deal with one event: True for a message relayed, to be marked read.
 
-        Each page starts after the last message of the one before, so a
-        message left unread because it failed is not read back forever.
-        """
-        anchor = "first_unread"
-        while True:
-            answer = await self._call(
-                "GET",
-                "/api/v1/messages",
-                params={
-                    "anchor": anchor,
-                    "include_anchor": json.dumps(anchor == "first_unread"),
-                    "num_before": "0",
-                    "num_after": str(_UNREAD_PAGE),
-                    "apply_markdown": "false",
-                    "narrow": json.dumps([{"operator": "is", "operand": "unread"}]),
-                },
-            )
-            messages = answer.get("messages", [])
-            relayed: list[int] = []
-            try:
-                for message in messages:
-                    if await self._relay_one(message, message.get("flags", [])):
-                        relayed.append(int(message["id"]))
-            finally:
-                await self._mark_read(relayed)
-            if len(messages) < _UNREAD_PAGE:
-                return
-            anchor = str(messages[-1]["id"])
+        A failure Zulip may not repeat is raised; any other is logged and the
+        event left behind, so one bad event does not hold up the rest."""
+        kind = event.get("type")
+        if kind == "message":
+            return await self._relay_one(event["message"], event.get("flags", []))
+        handlers: dict[str, Callable[[dict[str, Any]], Awaitable[None]]] = {
+            "update_message": self._on_update_message,
+            "delete_message": self._on_delete_message,
+            "reaction": self._on_reaction_event,
+            "subscription": self._on_subscription,
+            "stream": self._on_stream,
+            "submessage": self._on_submessage,
+            "realm": self._on_realm,
+            "realm_user": self._on_realm_user,
+        }
+        handler = handlers.get(str(kind))
+        if handler is None:
+            return False
+        try:
+            await handler(event)
+        except Exception as exc:
+            if _passing(exc) or isinstance(exc, _HoldLost):
+                raise
+            logger.exception("Could not handle a Zulip %s event", kind)
+        return False
 
     async def _relay_one(self, message: dict[str, Any], flags: list[str]) -> bool:
         """Relay one message: True once it is dealt with and can be marked read.
 
-        A failure Zulip may not repeat is raised, for the caller to come back
-        to the message. Any other is logged and the message is left unread,
-        so one bad message does not hold up those after it.
-        """
+        A failure that may not happen again is raised, for the caller to come
+        back to the message. Any other is logged and the message left unread,
+        to be read again after `relay_retry_seconds`; after `_RELAY_TRIES`
+        it is marked read and given up on."""
+        message_id = int(message["id"])
+        self._newest_message_id = max(self._newest_message_id, message_id)
         try:
             await self._relay(message, flags)
         except Exception as exc:
-            if _transient(exc):
+            if _passing(exc) or isinstance(exc, _HoldLost):
                 raise
-            logger.exception(
-                "Zulip message %s could not be relayed; it is left unread",
-                message.get("id"),
+            tries = (self._relay_failures.get(message_id) or 0) + 1
+            if tries >= _RELAY_TRIES:
+                self._relay_failures.drop(message_id)
+                logger.error(
+                    "Zulip message %s could not be relayed in %d tries; it is "
+                    "marked read and won't reach Switch",
+                    message_id,
+                    tries,
+                    exc_info=exc,
+                )
+                return True
+            self._relay_failures.put(message_id, tries)
+            if self._rewalk_at is None:
+                self._rewalk_at = time.monotonic() + self.relay_retry_seconds
+            logger.error(
+                "Zulip message %s could not be relayed (try %d of %d); it is "
+                "left unread and read again in %gs",
+                message_id,
+                tries,
+                _RELAY_TRIES,
+                self.relay_retry_seconds,
+                exc_info=exc,
             )
             return False
+        self._relay_failures.drop(message_id)
         return True
 
-    async def _answer_direct_message(self, sender_id: int) -> None:
-        """Tell someone who wrote to the bot directly where Switch listens.
+    async def _mark_read(self, message_ids: list[int]) -> None:
+        """Mark relayed messages read, with any a failed mark left over.
 
-        A room is a stream, so a direct message has no room to reach; it is
-        answered rather than dropped, so the sender is not left waiting. Not
-        to another bot, which could answer back and keep the two talking.
-        """
-        sender = await self._call("GET", f"/api/v1/users/{sender_id}")
-        if sender["user"].get("is_bot"):
+        Never holds anything up: a mark Zulip could not take is tried again
+        with the next, and one it refuses is marked one message at a time,
+        dropping those it still refuses. A message deleted since is no
+        refusal: Zulip marks what it has."""
+        pending = list(dict.fromkeys([*self._unmarked, *message_ids]))
+        self._unmarked = []
+        if not pending:
             return
+        try:
+            await self._flag_read(pending)
+            return
+        except Exception as exc:
+            if transient(exc) or dead_bot(exc):
+                logger.warning(
+                    "Zulip could not mark %d messages read; trying again with "
+                    "the next: %s",
+                    len(pending),
+                    exc,
+                )
+                self._unmarked = pending
+                return
+            logger.warning(
+                "Zulip refused to mark %d messages read, marking them one by one: %s",
+                len(pending),
+                exc,
+            )
+        for message_id in pending:
+            try:
+                await self._flag_read([message_id])
+            except Exception as exc:
+                if transient(exc):
+                    self._unmarked.append(message_id)
+                else:
+                    logger.error(
+                        "Zulip refused to mark message %s read; catch-up will "
+                        "read it again: %s",
+                        message_id,
+                        exc,
+                    )
+
+    async def _flag_read(self, message_ids: list[int]) -> None:
         await self._call(
             "POST",
-            "/api/v1/messages",
-            data={
-                "type": "direct",
-                "to": json.dumps([sender_id]),
-                "content": DIRECT_MESSAGE_ANSWER,
-            },
+            "/api/v1/messages/flags",
+            data={"messages": json.dumps(message_ids), "op": "add", "flag": "read"},
         )
 
-    async def _mark_read(self, message_ids: list[int]) -> None:
-        if message_ids:
-            await self._call(
-                "POST",
-                "/api/v1/messages/flags",
-                data={"messages": json.dumps(message_ids), "op": "add", "flag": "read"},
-            )
+    async def _save_position(self, *, force: bool) -> bool:
+        """Save the queue's position, at most every `position_save_seconds`
+        unless `force`; True once it is saved."""
+        if self._position() == self._stored_position:
+            return True
+        if (
+            not force
+            and time.monotonic() - self._position_saved_at < self.position_save_seconds
+        ):
+            return False
+        self._position_saved_at = time.monotonic()
+        return await self._save_state()
+
+    async def _save_state(self) -> bool:
+        """Store the whole state as it is now, while this process holds the
+        bridge; True once it is stored. One save at a time, each taking its
+        snapshot once the one before is done, so the last stored is always
+        the newest. A save that fails is logged: the queue is then read again
+        from further back, and what it repeats is dropped as already seen."""
+        async with self._save_lock:
+            if not self.still_holds():
+                return False
+            state = self._snapshot()
+            position = self._position()
+            try:
+                await self.save_adapter_state(state)
+            except Exception:
+                logger.error("Could not save the Zulip bridge's state", exc_info=True)
+                return False
+            self._stored_position = position
+            if position is not None and position[0] == self._queue_id:
+                self._acked_event_id = max(self._acked_event_id, position[1])
+            return True
+
+    # ── Relaying ─────────────────────────────────────────────────────────────
 
     async def _relay(self, message: dict[str, Any], flags: list[str]) -> None:
-        if self._on_message is None or message.get("sender_id") == self._bot_user_id:
+        if self._on_message is None:
             return
+        sender_id = int(message["sender_id"])
+        if sender_id == self._bot_user_id:
+            return
+        sender = self._people.get(sender_id)
+        if sender is None:
+            sender = await self._person(sender_id)
+        if sender.system:
+            return
+        message_id = int(message["id"])
         if message.get("type") != "stream":
-            await self._answer_direct_message(int(message["sender_id"]))
+            if not sender.is_bot:
+                await self._relay_direct(message, sender_id)
             return
-        stream_id = str(message["stream_id"])
-        root, channel_type = await asyncio.gather(
-            self._topic_root(stream_id, str(message["subject"])),
-            self._stream_type(stream_id),
-        )
-        message_id = str(message["id"])
-        root_id = None if root == message_id else root
-        channel_name = str(message.get("display_recipient") or "") or None
-        self._names[str(message["sender_id"])] = str(message["sender_full_name"])
+        stream_id = int(message["stream_id"])
+        if self._subscribed is not None and stream_id not in self._subscribed:
+            if not await self._joined_for_mention(message, stream_id, flags):
+                return
         raw = str(message["content"])
-        content = self.translate_inbound(raw)
+        topic = str(message.get("subject", ""))
+        channel_id = str(stream_id)
+        root = await self._root_of(message_id, stream_id, topic, raw)
+        self._places.put(message_id, (stream_id, topic))
+        self._channels_of.put(message_id, channel_id)
+        stream = await self._stream(stream_id)
+        channel_type: ChannelType = (
+            "channel_private" if stream.private else "channel_public"
+        )
+        root_id = None if root == message_id else str(root)
+        sender_name = str(message.get("sender_full_name") or sender.name)
+        content = ztext.translate_inbound(raw)
         if content.strip().startswith("!") and self._on_command is not None:
             command, _, args = content.strip()[1:].partition(" ")
             await self._on_command(
                 InboundCommand(
-                    channel_id=stream_id,
+                    channel_id=channel_id,
                     channel_type=channel_type,
-                    sender_id=str(message["sender_id"]),
-                    sender_name=str(message["sender_full_name"]),
+                    sender_id=str(sender_id),
+                    sender_name=sender_name,
                     command=command,
                     args=args.strip(),
-                    message_ref=message_id,
+                    message_ref=str(message_id),
                     root_id=root_id,
-                    channel_name=channel_name,
+                    channel_name=stream.name or None,
                 )
             )
             return
-        attachments, attachment_failures = await self._attachments(raw)
+        attachments, failures = await self._attachments(raw)
         await self._on_message(
             InboundMessage(
-                channel_id=stream_id,
+                channel_id=channel_id,
                 channel_type=channel_type,
-                sender_id=str(message["sender_id"]),
-                sender_name=str(message["sender_full_name"]),
+                sender_id=str(sender_id),
+                sender_name=sender_name,
                 content=content,
-                message_ref=message_id,
+                message_ref=str(message_id),
                 root_id=root_id,
-                channel_name=channel_name,
+                channel_name=stream.name or None,
                 attachments=attachments,
-                attachment_failures=attachment_failures,
+                attachment_failures=failures,
                 self_mention_token=(
                     self._bot_name
-                    if "mentioned" in flags and self._mentions_bot(message["content"])
+                    if "mentioned" in flags and self._mentions_bot(raw)
                     else None
                 ),
+                sender_is_app=sender.is_bot,
             )
         )
+
+    async def _relay_direct(self, message: dict[str, Any], sender_id: int) -> None:
+        """A direct message: the sender's buddy chat when it is the two of
+        them, and a pointer elsewhere when it is a group."""
+        recipients = message.get("display_recipient")
+        ids = (
+            {int(r["id"]) for r in recipients if isinstance(r, dict)}
+            if isinstance(recipients, list)
+            else set()
+        )
+        others = ids - {sender_id, self._bot_user_id or -1}
+        if others:
+            await self._point_group(sorted(ids - {self._bot_user_id or -1}))
+            return
+        if self._on_message is None:
+            return
+        message_id = int(message["id"])
+        channel_id = f"{_DM_PREFIX}{sender_id}"
+        self._channels_of.put(message_id, channel_id)
+        sender_name = str(message.get("sender_full_name") or "")
+        raw = str(message["content"])
+        content = ztext.translate_inbound(raw)
+        if content.strip().startswith("!") and self._on_command is not None:
+            command, _, args = content.strip()[1:].partition(" ")
+            await self._on_command(
+                InboundCommand(
+                    channel_id=channel_id,
+                    channel_type="lobby",
+                    sender_id=str(sender_id),
+                    sender_name=sender_name,
+                    command=command,
+                    args=args.strip(),
+                    message_ref=str(message_id),
+                    channel_name=sender_name or None,
+                )
+            )
+            return
+        attachments, failures = await self._attachments(raw)
+        await self._on_message(
+            InboundMessage(
+                channel_id=channel_id,
+                channel_type="lobby",
+                sender_id=str(sender_id),
+                sender_name=sender_name,
+                content=content,
+                message_ref=str(message_id),
+                channel_name=sender_name or None,
+                attachments=attachments,
+                attachment_failures=failures,
+            )
+        )
+
+    def _paced(self, key: str) -> bool:
+        """Whether something keyed `key` was said too recently to say again;
+        otherwise remember it is being said now."""
+        now = time.monotonic()
+        said = self._pointed_at.get(key)
+        if said is not None and now - said < self.pointer_seconds:
+            return True
+        self._pointed_at = {
+            k: at
+            for k, at in self._pointed_at.items()
+            if now - at < self.pointer_seconds
+        }
+        self._pointed_at[key] = now
+        return False
+
+    async def _point_group(self, user_ids: list[int]) -> None:
+        if self._paced("group:" + ",".join(map(str, user_ids))):
+            return
+        await self._post_message(
+            {
+                "type": "direct",
+                "to": json.dumps(user_ids),
+                "content": GROUP_DM_POINTER,
+                "read_by_sender": "true",
+            }
+        )
+
+    async def _joined_for_mention(
+        self, message: dict[str, Any], stream_id: int, flags: list[str]
+    ) -> bool:
+        """A mention of the bot in a channel it isn't in. A linked member's
+        mention in a public channel brings the bot in, and the message is
+        relayed; anyone else is told by DM that the bot isn't there."""
+        if "mentioned" not in flags or not self._mentions_bot(str(message["content"])):
+            return False
+        sender_id = str(message["sender_id"])
+        stream = await self._stream(stream_id)
+        if not stream.private and await self.is_linked_member(sender_id):
+            await self._call(
+                "POST",
+                "/api/v1/users/me/subscriptions",
+                data={"subscriptions": json.dumps([{"name": stream.name}])},
+            )
+            self._self_subscribed.add(stream_id)
+            if self._subscribed is not None:
+                self._subscribed.add(stream_id)
+            if self._on_app_joined is not None:
+                await self._on_app_joined(
+                    InboundAppJoin(
+                        channel_id=str(stream_id),
+                        channel_type="channel_public",
+                        channel_name=stream.name or None,
+                        added_by_external_user_id=sender_id,
+                    )
+                )
+            return True
+        if self._paced(f"absent:{sender_id}:{stream_id}"):
+            return False
+        await self._post_message(
+            {
+                "type": "direct",
+                "to": json.dumps([int(sender_id)]),
+                "content": (
+                    f"You mentioned me in #**{stream.name}**, but Switch isn't in "
+                    "that channel, so it didn't see your message. Ask someone who "
+                    "can to subscribe the Switch bot to the channel, then mention "
+                    "me again."
+                ),
+                "read_by_sender": "true",
+            }
+        )
+        return False
 
     async def _attachments(
         self, content: str
     ) -> tuple[list[Attachment], list[AttachmentFailure]]:
-        """The files a message links to, fetched through the bot's own access.
-
-        One too large to relay, or that cannot be fetched, is reported rather
-        than dropped, so the room says what it is missing.
-        """
-        links = _UPLOAD_LINK.findall(content)
+        """The files a message attaches itself, fetched through the bot's own
+        access. One too large, too slow or that can't be fetched is reported
+        rather than dropped, so the room says what it is missing."""
+        links = ztext.upload_links(content)
         if not links:
             return [], []
         attachments: list[Attachment] = []
         failures: list[AttachmentFailure] = []
-        async with _download_client(self.outbound_policy) as download:
-            for name, path in links:
-                filename = name or path.rsplit("/", 1)[-1]
-                if not _UPLOAD_PATH.fullmatch(path):
+        async with zulip_client.download_client(self.outbound_policy) as download:
+            for link in links:
+                filename = link.name or link.path.rsplit("/", 1)[-1]
+                if not ztext.UPLOAD_PATH.fullmatch(link.path):
                     failures.append(
                         AttachmentFailure(
-                            filename=filename,
-                            reason="its link is not a Zulip upload",
+                            filename=filename, reason="its link is not a Zulip upload"
                         )
                     )
                     continue
                 try:
-                    grant = await self._call("GET", f"/api/v1/user_uploads/{path}")
-                    fetched = await self._download(
-                        download, urljoin(self._config.server_url, str(grant["url"]))
+                    async with asyncio.timeout(self.download_seconds):
+                        grant = await self._call(
+                            "GET", f"/api/v1/user_uploads/{link.path}"
+                        )
+                        fetched = await self._download(
+                            download,
+                            urljoin(self._config.server_url, str(grant["url"])),
+                        )
+                except TimeoutError:
+                    logger.warning(
+                        "Zulip attachment %s took over %gs to download",
+                        filename,
+                        self.download_seconds,
                     )
+                    failures.append(
+                        AttachmentFailure(
+                            filename=filename,
+                            reason=f"it took over {self.download_seconds:g} seconds to download",
+                        )
+                    )
+                    continue
                 except (ZulipError, httpx.HTTPError, ValueError) as exc:
                     logger.warning(
                         "Could not download Zulip attachment %s: %s", filename, exc
@@ -581,12 +1496,9 @@ class ZulipAdapter(PlatformAdapter):
     async def _download(
         self, client: httpx.AsyncClient, url: str
     ) -> tuple[bytes, str] | None:
-        """A file's bytes and type, or None once it outgrows what Switch relays.
-
-        The size is enforced while reading, so an oversize file is not pulled
-        down whole first. The link Zulip grants is temporary and needs no
-        credentials, so none are sent with it, nor to wherever it redirects.
-        """
+        """A file's bytes and type, or None once it outgrows what Switch
+        relays. The link Zulip grants is temporary and needs no credentials,
+        so none are sent with it, nor to wherever it redirects."""
         async with client.stream("GET", url) as response:
             response.raise_for_status()
             declared = response.headers.get("content-length")
@@ -603,12 +1515,462 @@ class ZulipAdapter(PlatformAdapter):
         return b"".join(chunks), mimetype
 
     def _mentions_bot(self, content: str) -> bool:
-        return any(name == self._bot_name for name in _MENTION.findall(content))
+        if f"|{self._bot_user_id}**" in content:
+            return True
+        return any(name == self._bot_name for name in ztext.mentioned_names(content))
 
-    # ── Threads ──────────────────────────────────────────────────────────────
+    # ── Events beyond messages ───────────────────────────────────────────────
 
-    async def _topic_root(self, stream_id: str, topic: str) -> str:
+    async def _on_update_message(self, event: dict[str, Any]) -> None:
+        """An edit reaches the room, unless Zulip only re-rendered the message
+        (a link preview, a thumbnail). A topic moved or renamed is forgotten,
+        so its root is read again; the thread stays with its root message."""
+        if event.get("rendering_only"):
+            return
+        message_id = int(event["message_id"])
+        stream_id = event.get("stream_id")
+        if "orig_subject" in event or "new_stream_id" in event:
+            for moved in event.get("message_ids", [message_id]):
+                self._places.drop(int(moved))
+            if isinstance(stream_id, int):
+                for topic in (event.get("orig_subject"), event.get("subject")):
+                    if isinstance(topic, str):
+                        self._topic_roots.drop((stream_id, topic.lower()))
+        if "content" not in event or event.get("user_id") == self._bot_user_id:
+            return
+        channel_id = (
+            str(stream_id)
+            if isinstance(stream_id, int)
+            else self._channels_of.get(message_id)
+        )
+        if channel_id is None:
+            return
+        await self.report_message_edited(
+            channel_id, str(message_id), ztext.translate_inbound(str(event["content"]))
+        )
+
+    async def _on_delete_message(self, event: dict[str, Any]) -> None:
+        ids = event.get("message_ids") or [event.get("message_id")]
+        stream_id = event.get("stream_id")
+        for raw in ids:
+            if raw is None:
+                continue
+            message_id = int(raw)
+            channel_id = (
+                str(stream_id)
+                if isinstance(stream_id, int)
+                else self._channels_of.get(message_id)
+            )
+            self._places.drop(message_id)
+            self._topic_roots.drop_value(message_id)
+            if channel_id is not None:
+                await self.report_message_deleted(channel_id, str(message_id))
+
+    async def _on_reaction_event(self, event: dict[str, Any]) -> None:
+        """A person's reaction, counted; the bot's and other bots' are not."""
+        user_id = int(event["user_id"])
+        if user_id == self._bot_user_id:
+            return
+        person = await self._person(user_id)
+        if person.is_bot:
+            return
+        message_id = int(event["message_id"])
+        channel_id = self._channels_of.get(message_id)
+        if channel_id is None:
+            return
+        await self.report_reaction(
+            channel_id,
+            str(message_id),
+            sender_id=str(user_id),
+            reaction=str(event.get("emoji_name", "")),
+            custom=event.get("reaction_type") != "unicode_emoji",
+            added=event.get("op") == "add",
+        )
+
+    async def _on_subscription(self, event: dict[str, Any]) -> None:
+        op = event.get("op")
+        if op == "add":
+            for sub in event.get("subscriptions", []):
+                stream_id = int(sub["stream_id"])
+                was_in = self._subscribed is not None and stream_id in self._subscribed
+                if self._subscribed is not None:
+                    self._subscribed.add(stream_id)
+                if was_in or stream_id in self._self_subscribed:
+                    continue
+                if self._on_app_joined is not None:
+                    await self._on_app_joined(
+                        InboundAppJoin(
+                            channel_id=str(stream_id),
+                            channel_type="channel_private"
+                            if sub.get("invite_only")
+                            else "channel_public",
+                            channel_name=str(sub.get("name") or "") or None,
+                        )
+                    )
+        elif op == "remove":
+            for sub in event.get("subscriptions", []):
+                stream_id = int(sub["stream_id"])
+                if self._subscribed is not None:
+                    self._subscribed.discard(stream_id)
+                self._self_subscribed.discard(stream_id)
+                await self.report_channel_removed(str(stream_id), deleted=False)
+                await self._mark_stream_read(stream_id)
+        elif op in ("peer_add", "peer_remove"):
+            await self._on_peers(event, joined=op == "peer_add")
+
+    async def _on_peers(self, event: dict[str, Any], *, joined: bool) -> None:
+        streams = [int(s) for s in event.get("stream_ids", [])]
+        if self._subscribed is not None:
+            streams = [s for s in streams if s in self._subscribed]
+        for raw in event.get("user_ids", []):
+            user_id = int(raw)
+            if user_id == self._bot_user_id:
+                continue
+            person = await self._person(user_id)
+            if person.is_bot:
+                continue
+            for stream_id in streams:
+                if joined:
+                    if self._on_user_joined is None:
+                        continue
+                    stream = await self._stream(stream_id)
+                    await self._on_user_joined(
+                        InboundUserJoin(
+                            channel_id=str(stream_id),
+                            channel_type="channel_private"
+                            if stream.private
+                            else "channel_public",
+                            external_user_id=str(user_id),
+                            external_username=person.name,
+                            channel_name=stream.name or None,
+                        )
+                    )
+                else:
+                    await self._user_left(
+                        InboundUserLeave(
+                            channel_id=str(stream_id),
+                            external_user_id=str(user_id),
+                            external_username=person.name or None,
+                        )
+                    )
+
+    async def _mark_stream_read(self, stream_id: int) -> None:
+        """Mark a channel the room let go of read, so catch-up doesn't bring
+        its backlog back."""
+        await self._call(
+            "POST",
+            "/api/v1/messages/flags/narrow",
+            data={
+                "anchor": "oldest",
+                "num_before": "0",
+                "num_after": "5000",
+                "narrow": json.dumps(
+                    [
+                        {"operator": "channel", "operand": stream_id},
+                        {"operator": "is", "operand": "unread"},
+                    ]
+                ),
+                "op": "add",
+                "flag": "read",
+            },
+        )
+
+    async def _on_stream(self, event: dict[str, Any]) -> None:
+        op = event.get("op")
+        if op == "delete":
+            for stream in event.get("streams", []):
+                stream_id = int(stream["stream_id"])
+                self._streams.pop(stream_id, None)
+                await self.report_channel_removed(str(stream_id), deleted=False)
+            return
+        if op != "update":
+            return
+        stream_id = int(event["stream_id"])
+        prop = event.get("property")
+        value = event.get("value")
+        self._streams.pop(stream_id, None)
+        if prop == "is_archived" and value is True:
+            await self.report_channel_removed(str(stream_id), deleted=False)
+        elif prop == "name" and self._on_channel_named is not None:
+            await self._on_channel_named(
+                str(stream_id), str(event.get("name") or ""), str(value)
+            )
+        elif prop == "invite_only" and self._on_channel_type_learned is not None:
+            await self._on_channel_type_learned(
+                str(stream_id), "channel_private" if value else "channel_public"
+            )
+
+    async def _on_realm(self, event: dict[str, Any]) -> None:
+        if event.get("op") == "update_dict":
+            data = event.get("data", {})
+        elif event.get("op") == "update":
+            data = {str(event.get("property")): event.get("value")}
+        else:
+            return
+        changed = False
+        if "allow_message_editing" in data:
+            self._editing_allowed = bool(data["allow_message_editing"])
+            changed = True
+        if "message_content_edit_limit_seconds" in data:
+            limit = data["message_content_edit_limit_seconds"]
+            self._edit_limit_seconds = limit if isinstance(limit, int) else None
+            changed = True
+        if "topics_policy" in data:
+            self._realm_topics_policy = str(data["topics_policy"])
+            changed = True
+        if changed:
+            self._apply_turn_mode()
+            await self._save_state()
+
+    async def _on_realm_user(self, event: dict[str, Any]) -> None:
+        person = event.get("person", {})
+        if not isinstance(person, dict) or "user_id" not in person:
+            return
+        user_id = int(person["user_id"])
+        op = event.get("op")
+        if op == "add":
+            self._learn_person(person, system=False)
+        elif op == "update":
+            known = self._people.get(user_id)
+            if known is not None and "full_name" in person:
+                self._people[user_id] = _Person(
+                    name=str(person["full_name"]),
+                    is_bot=known.is_bot,
+                    system=known.system,
+                )
+
+    # ── Polls ────────────────────────────────────────────────────────────────
+
+    async def _remember_poll(
+        self, poll_id: str, record: dict[str, Any], handle: str
+    ) -> None:
+        self._poll_records[poll_id] = record
+        while len(self._poll_records) > _POLLS_KEPT:
+            self._poll_records.pop(next(iter(self._poll_records)))
+        if not await self._save_state():
+            logger.warning(
+                "Zulip poll %s for request %s could not be saved (this process "
+                "may no longer hold the bridge): once another process listens, "
+                "votes on it won't answer the card, though typing the answer "
+                "still will",
+                poll_id,
+                handle,
+            )
+
+    async def _on_submessage(self, event: dict[str, Any]) -> None:
+        await self._vote(event, int(event["message_id"]))
+
+    async def _vote(self, submessage: dict[str, Any], message_id: int) -> None:
+        """A vote on one of the poll's own options, pressed as that option
+        (Signal's token-less shape: the card is found by the poll's id).
+
+        Each vote is handled once, whatever order votes arrive in: the votes
+        handled on a poll are kept with it, as Switch would answer a vote
+        handed over again as a second answer."""
+        submessage_id = int(submessage.get("submessage_id", submessage.get("id", 0)))
+        poll = self._poll_records.get(str(message_id))
+        if poll is None or submessage_id in poll["seen"]:
+            return
+        sender_id = int(submessage["sender_id"])
+        if sender_id == self._bot_user_id:
+            return
+        vote = polls.vote_in(
+            {**submessage, "submessage_id": submessage_id}, int(poll["options"])
+        )
+        if vote is None:
+            return
+        voter = await self._person(sender_id)
+        if voter.is_bot or self._on_interaction is None:
+            return
+        await self._on_interaction(
+            InboundInteraction(
+                channel_id=str(poll["channel"]),
+                sender_id=str(sender_id),
+                sender_name=voter.name,
+                sender_display_name=voter.name,
+                action_id=PICKS_ACTION,
+                value="",
+                picked=[str(vote.position)],
+                message_ref=str(message_id),
+                thread_ref=str(poll.get("thread") or message_id),
+                interaction_id=str(submessage_id),
+            )
+        )
+        poll["seen"] = [*poll["seen"], submessage_id][-_VOTES_REMEMBERED:]
+        await self._save_state()
+
+    async def _replay_votes(self) -> None:
+        """Votes cast on open polls while no queue was open: they are no
+        unread message, so catch-up alone would miss them. Replayed in the
+        order they were cast, skipping those already handled."""
+        seen: list[tuple[int, int, dict[str, Any]]] = []
+        for poll_id, poll in list(self._poll_records.items()):
+            if poll.get("settled"):
+                continue
+            try:
+                answer = await self._call(
+                    "GET",
+                    f"/api/v1/messages/{poll_id}",
+                    params={
+                        "apply_markdown": "false",
+                        "allow_empty_topic_name": "true",
+                    },
+                )
+            except ZulipError as exc:
+                if transient(exc):
+                    raise
+                logger.warning(
+                    "Could not read the votes on Zulip poll %s: %s", poll_id, exc
+                )
+                continue
+            for sub in answer["message"].get("submessages", []):
+                sub_id = int(sub.get("id", sub.get("submessage_id", 0)))
+                if sub_id not in poll["seen"]:
+                    seen.append((sub_id, int(poll_id), sub))
+        for sub_id, voted_on, sub in sorted(seen, key=lambda found: found[0]):
+            self._check_hold()
+            await self._vote({**sub, "submessage_id": sub_id}, voted_on)
+
+    def _pollable(self, card: RequestCard) -> tuple[str, list[str]] | None:
+        """The card's detail and its poll's options, or None where the card
+        stays text: no single choice to make, labels a poll would change, or
+        a form too long to answer from."""
+        if card.unavailable_reason:
+            return None
+        controls = offered_controls(card.request)
+        labels = polls.poll_labels(controls)
+        if labels is None:
+            return None
+        drawn = render_request(
+            card.request,
+            card.reference,
+            escape=self._rich_escape,
+            limit=self.rich_fallback_limit(),
+            markup=self.rich_markup(),
+            responder=None,
+            unavailable_reason=None,
+            control_label_limit=None,
+            tick_menu=False,
+        )
+        if not drawn.answerable:
+            return None
+        return drawn.text, labels
+
+    async def _post_poll_card(
+        self,
+        channel_id: str,
+        agent_name: str,
+        card: RequestCard,
+        thread_root_id: str | None,
+        detail: str,
+        labels: list[str],
+    ) -> str:
+        """The card's detail, then its poll in the same place. The poll is the
+        card's post. A poll Zulip refuses leaves the detail as the card."""
+        detail_ref = await self._rich_send(
+            channel_id, agent_name, detail, thread_root_id
+        )
+        agent = await self.agent_rendering(agent_name)
+        question = ztext.defuse_mass_mentions(
+            ztext.defuse_mentions(
+                polls.poll_question(agent.field_label, polls.question_of(card.request)),
+                "",
+            )
+        )
+        thread = thread_root_id or detail_ref
+        try:
+            topic = await self._topic_for(channel_id, thread, "")
+            sent = await self._post_to(
+                channel_id, topic, polls.poll_content(question, labels)
+            )
+        except Exception as exc:
+            logger.error(
+                "Zulip would not take the poll for request %s in channel %s, so "
+                "the card stays text: %s",
+                card.reference.handle,
+                channel_id,
+                exc,
+            )
+            return detail_ref
+        poll_ref = str(sent["id"])
+        self._after_post(channel_id, topic, int(poll_ref), thread)
+        await self._remember_poll(
+            poll_ref,
+            {
+                "channel": channel_id,
+                "thread": thread,
+                "options": len(labels),
+                "question": question,
+                "settled": False,
+                "seen": [],
+            },
+            card.reference.handle,
+        )
+        return poll_ref
+
+    async def _settle_poll(self, poll_ref: str, card: RequestCard) -> None:
+        """Retitle the poll with what became of the card: its author may at
+        any age, so this works whichever way turns are drawn."""
+        poll = self._poll_records.get(poll_ref)
+        if poll is None or poll.get("settled"):
+            return
+        responder = card.responder_external_id
+        outcome = request_record(
+            card.request,
+            card.reference,
+            escape=lambda label: label,
+            limit=polls.QUESTION_LIMIT,
+            markup=_PLAIN,
+            responder=self._person_name(responder) if responder else None,
+        )
+        question = ztext.cut(f"{poll['question']} · {outcome}", polls.QUESTION_LIMIT)
+        await self._call(
+            "POST", "/api/v1/submessage", data=polls.retitle(poll_ref, question)
+        )
+
+    async def _poll_settled(self, poll_ref: str) -> None:
+        poll = self._poll_records.get(poll_ref)
+        if poll is not None:
+            poll["settled"] = True
+            await self._save_state()
+
+    def _person_name(self, external_user_id: str) -> str | None:
+        if not external_user_id.isdigit():
+            return None
+        person = self._people.get(int(external_user_id))
+        return person.name if person is not None else None
+
+    # ── Threads and placement ────────────────────────────────────────────────
+
+    async def _root_of(
+        self, message_id: int, stream_id: int, topic: str, raw: str
+    ) -> int:
+        """The id of the message rooting the conversation `message_id` is in.
+
+        In a topic, the topic's first message. In general chat, the message
+        itself, unless it quote-replies to a message in general chat, which
+        continues that message's conversation (D8)."""
+        if topic:
+            return await self._topic_root(stream_id, topic)
+        root = message_id
+        quoted = ztext.quoted_message(raw, stream_id)
+        if quoted is not None:
+            known = self._general_roots.get(quoted)
+            if known is not None:
+                root = known
+            else:
+                place = await self._place_of(quoted, missing_ok=True)
+                if place is not None and place == (stream_id, ""):
+                    root = quoted
+        self._general_roots.put(message_id, root)
+        return root
+
+    async def _topic_root(self, stream_id: int, topic: str) -> int:
         """The id of a topic's first message: the root of the thread it is."""
+        key = (stream_id, topic.lower())
+        known = self._topic_roots.get(key)
+        if known is not None:
+            return known
         answer = await self._call(
             "GET",
             "/api/v1/messages",
@@ -616,9 +1978,11 @@ class ZulipAdapter(PlatformAdapter):
                 "anchor": "oldest",
                 "num_before": "0",
                 "num_after": "1",
+                "apply_markdown": "false",
+                "allow_empty_topic_name": "true",
                 "narrow": json.dumps(
                     [
-                        {"operator": "channel", "operand": int(stream_id)},
+                        {"operator": "channel", "operand": stream_id},
                         {"operator": "topic", "operand": topic},
                     ]
                 ),
@@ -627,12 +1991,97 @@ class ZulipAdapter(PlatformAdapter):
         messages = answer.get("messages", [])
         if not messages:
             raise BridgeOperationError(f"Zulip has no message in topic {topic!r}.")
-        return str(messages[0]["id"])
+        root = int(messages[0]["id"])
+        self._topic_roots.put(key, root)
+        self._places.put(root, (stream_id, str(messages[0].get("subject", topic))))
+        return root
 
-    async def _topic_of(self, message_ref: str) -> str:
-        """The topic a message is in, read back from Zulip rather than remembered."""
-        answer = await self._call("GET", f"/api/v1/messages/{message_ref}")
-        return str(answer["message"]["subject"])
+    async def _place_of(
+        self, message_id: int, *, missing_ok: bool
+    ) -> tuple[int, str] | None:
+        """The channel and topic a message is in now, or None for a direct
+        message, or (with `missing_ok`) one Zulip no longer has."""
+        known = self._places.get(message_id)
+        if known is not None:
+            return known
+        try:
+            answer = await self._call(
+                "GET",
+                f"/api/v1/messages/{message_id}",
+                params={"apply_markdown": "false", "allow_empty_topic_name": "true"},
+            )
+        except ZulipError as exc:
+            if missing_ok and not transient(exc) and not dead_bot(exc):
+                return None
+            raise
+        message = answer["message"]
+        if message.get("type") != "stream":
+            return None
+        place = (int(message["stream_id"]), str(message.get("subject", "")))
+        self._places.put(message_id, place)
+        return place
+
+    def _general_chat(self, stream: _Stream) -> Literal["only", "allowed", "forbidden"]:
+        policy = stream.topics_policy
+        if policy == "inherit":
+            policy = self._realm_topics_policy
+        if policy == "empty_topic_only":
+            return "only"
+        if policy == "disable_empty_topic":
+            return "forbidden"
+        return "allowed"
+
+    async def _topic_for(
+        self, channel_id: str, thread_root_id: str | None, content: str
+    ) -> str:
+        """The topic a post goes in: its thread's, which is general chat for a
+        conversation that started there; otherwise a new topic named after its
+        first line, or general chat in a channel that has only that. A direct
+        chat has no topics."""
+        if _dm_user(channel_id) is not None:
+            return ""
+        stream = await self._stream(int(channel_id))
+        general = self._general_chat(stream)
+        if general == "only":
+            return ""
+        if thread_root_id is not None and thread_root_id.isdigit():
+            place = await self._place_of(int(thread_root_id), missing_ok=True)
+            if place is not None and (place[1] or general == "allowed"):
+                return place[1]
+        return await self._free_topic(int(channel_id), content)
+
+    async def _free_topic(self, stream_id: int, content: str) -> str:
+        topic = ztext.new_topic(content, self._topic_limit)
+        for number in range(1, _TOPIC_SUFFIXES + 1):
+            candidate = (
+                topic
+                if number == 1
+                else ztext.suffixed_topic(topic, str(number), self._topic_limit)
+            )
+            if not await self._topic_taken(stream_id, candidate):
+                return candidate
+        return ztext.suffixed_topic(topic, secrets.token_hex(2), self._topic_limit)
+
+    async def _topic_taken(self, stream_id: int, topic: str) -> bool:
+        if self._topic_roots.get((stream_id, topic.lower())) is not None:
+            return True
+        answer = await self._call(
+            "GET",
+            "/api/v1/messages",
+            params={
+                "anchor": "newest",
+                "num_before": "1",
+                "num_after": "0",
+                "apply_markdown": "false",
+                "narrow": json.dumps(
+                    [
+                        {"operator": "channel", "operand": stream_id},
+                        {"operator": "topic", "operand": topic},
+                    ]
+                ),
+            },
+        )
+        return bool(answer.get("messages"))
 
     # ── Posting ──────────────────────────────────────────────────────────────
 
@@ -645,31 +2094,31 @@ class ZulipAdapter(PlatformAdapter):
         *,
         room_wide_mention: bool = False,
     ) -> str | None:
-        """Post as the bot with the agent's name at the head, split at Zulip's limit.
+        """Post as the bot with the agent's name at the head, split at Zulip's
+        limit; the reference returned is the first part's.
 
-        The reference returned is the first part's, so an edit or a delete of
-        the post reaches the part that carries the name.
+        Into the thread's topic, or general chat for a conversation that
+        started there. A post outside any thread starts a topic of its own,
+        named after its first line, so it roots its own thread. In a direct
+        chat (`dm:<user id>`) there are no threads.
 
-        A post that starts a conversation gets a topic of its own, named after
-        its first line, so it is the root of its own thread: in one shared
-        topic every such post would be read back as replies to the first.
-        """
-        topic = (
-            await self._topic_of(thread_root_id)
-            if thread_root_id is not None
-            else _new_topic(content, self._topic_limit)
-        )
+        A rate limit Zulip asks to be waited out longer than a send waits is
+        `PlatformThrottled`, and a refusal Zulip would repeat `PlatformRefused`
+        with its words."""
         body = await self._labelled(sender_name, content, room_wide_mention)
-        parts = _split(body, self._message_limit)
+        parts = ztext.split(body, self._message_limit)
+        topic = await self._topic_for(channel_id, thread_root_id, content)
         first: str | None = None
         for index, part in enumerate(parts):
             try:
-                sent = await self._post_to_topic(channel_id, topic, part)
+                sent = await self._post_to(channel_id, topic, part)
             except (ZulipError, httpx.HTTPError) as exc:
                 if first is None:
+                    if isinstance(exc, ZulipError):
+                        raise self._refusal(exc, f"a post to {channel_id}") from exc
                     raise
                 logger.error(
-                    "Only %d of %d parts of a message reached Zulip stream %s: %s",
+                    "Only %d of %d parts of a message reached Zulip channel %s: %s",
                     index,
                     len(parts),
                     channel_id,
@@ -677,26 +2126,88 @@ class ZulipAdapter(PlatformAdapter):
                 )
                 await self._note_truncation(channel_id, topic, index, len(parts))
                 raise MessagePartlySent(
-                    platform="Zulip",
-                    first_ref=first,
-                    delivered=index,
-                    total=len(parts),
+                    platform="Zulip", first_ref=first, delivered=index, total=len(parts)
                 ) from exc
-            first = first or str(sent["id"])
+            if first is None:
+                first = str(sent["id"])
+                self._after_post(channel_id, topic, int(first), thread_root_id)
         return first
 
-    async def _post_to_topic(
+    def _after_post(
+        self, channel_id: str, topic: str, message_id: int, thread_root_id: str | None
+    ) -> None:
+        """Remember where a post went: its topic's root when it started one,
+        and its conversation when it went into general chat."""
+        self._channels_of.put(message_id, channel_id)
+        if _dm_user(channel_id) is not None:
+            return
+        stream_id = int(channel_id)
+        self._places.put(message_id, (stream_id, topic))
+        if topic:
+            key = (stream_id, topic.lower())
+            if self._topic_roots.get(key) is None and thread_root_id is None:
+                self._topic_roots.put(key, message_id)
+        else:
+            root = (
+                int(thread_root_id)
+                if thread_root_id and thread_root_id.isdigit()
+                else message_id
+            )
+            self._general_roots.put(message_id, self._general_roots.get(root) or root)
+
+    async def _post_to(
         self, channel_id: str, topic: str, content: str
     ) -> dict[str, Any]:
-        return await self._call(
-            "POST",
-            "/api/v1/messages",
-            data={
+        user = _dm_user(channel_id)
+        if user is not None:
+            data = {"type": "direct", "to": json.dumps([user]), "content": content}
+        else:
+            data = {
                 "type": "stream",
                 "to": channel_id,
                 "topic": topic,
                 "content": content,
-            },
+            }
+        return await self._post_message({**data, "read_by_sender": "true"})
+
+    async def _post_message(self, data: dict[str, str]) -> dict[str, Any]:
+        """`POST /messages`, sitting out a short rate-limit wait once."""
+        try:
+            return await self._call("POST", "/api/v1/messages", data=data)
+        except ZulipError as exc:
+            wait = exc.retry_after
+            if (
+                not throttled(exc)
+                or wait is None
+                or wait > self.send_throttle_wait_seconds
+            ):
+                raise
+            await asyncio.sleep(wait)
+            return await self._call("POST", "/api/v1/messages", data=data)
+
+    def _refusal(self, exc: ZulipError, what: str) -> Exception:
+        """What a refused send is raised as: see `send_message`."""
+        self._noticed(exc)
+        if throttled(exc):
+            return PlatformThrottled(
+                f"Zulip rate-limited {what}: {exc}",
+                retry_after=exc.retry_after or DEFAULT_RETRY_AFTER,
+            )
+        if transient(exc) or dead_bot(exc):
+            return exc
+        if channel_gone(exc):
+            return PlatformRefused(
+                f"Zulip refused {what}: {exc}",
+                reason=(
+                    "the Switch bot can no longer post in this channel. Zulip "
+                    f"said: {exc.msg}"
+                ),
+                channel_reachable=False,
+            )
+        return PlatformRefused(
+            f"Zulip refused {what}: {exc}",
+            reason=f"Zulip said: {exc.msg}",
+            channel_reachable=True,
         )
 
     async def _note_truncation(
@@ -707,10 +2218,10 @@ class ZulipAdapter(PlatformAdapter):
             "delivered; Zulip refused the rest._"
         )
         try:
-            await self._post_to_topic(channel_id, topic, notice)
+            await self._post_to(channel_id, topic, notice)
         except (ZulipError, httpx.HTTPError) as exc:
             logger.error(
-                "Could not tell Zulip stream %s that a message is cut short; "
+                "Could not tell Zulip channel %s that a message is cut short; "
                 "nothing there says so: %s",
                 channel_id,
                 exc,
@@ -726,11 +2237,8 @@ class ZulipAdapter(PlatformAdapter):
         caption: str | None = None,
         thread_root_id: str | None = None,
     ) -> str | None:
-        """Upload the file to Zulip and post a link to it, as Zulip's own clients do.
-
-        A file Zulip refuses, one over the organization's upload limit say, is
-        named in the post with Zulip's reason instead.
-        """
+        """Upload the file and post a link to it, as Zulip's own clients do.
+        A file Zulip refuses is named in the post with Zulip's reason."""
         try:
             uploaded = await self._call(
                 "POST",
@@ -738,6 +2246,8 @@ class ZulipAdapter(PlatformAdapter):
                 files={"file": (filename, data, mimetype)},
             )
         except ZulipError as exc:
+            if transient(exc) or dead_bot(exc):
+                raise self._refusal(exc, f"the upload of {filename}") from exc
             note = f"_sent {filename}, which Zulip would not take: {exc.msg}_"
             body = f"{caption}\n{note}" if caption else note
             return await self.send_message(
@@ -757,12 +2267,11 @@ class ZulipAdapter(PlatformAdapter):
         on: bool,
         force: bool = False,
     ) -> None:
-        """One reaction per mark through the one bot, whichever agent it is for.
+        """One 👀 through the one bot, whichever agent it is for.
 
-        Adding a mark already there, or removing one that is not, leaves the
-        message as asked, which is what a restart's reconciliation (`force`)
-        relies on. Anything else Zulip refuses, it will refuse again.
-        """
+        A mark already as asked is fine, which a restart's reconciliation
+        relies on. A rate limit or an outage is raised as itself, to be tried
+        again; anything else Zulip refuses, it will refuse again."""
         emoji = _ACTIVITY_EMOJI[mark]
         path = f"/api/v1/messages/{message_ref}/reactions"
         try:
@@ -771,8 +2280,11 @@ class ZulipAdapter(PlatformAdapter):
             else:
                 await self._call("DELETE", path, params={"emoji_name": emoji})
         except ZulipError as exc:
-            if exc.code in _REACTION_AS_ASKED:
+            if exc.code in REACTION_AS_ASKED:
                 return
+            if transient(exc) or dead_bot(exc):
+                self._noticed(exc)
+                raise
             raise ActivityMarkRefused(
                 f"Zulip refused to {'add' if on else 'remove'} the {mark} reaction on "
                 f"{message_ref}: {exc.msg}"
@@ -782,9 +2294,47 @@ class ZulipAdapter(PlatformAdapter):
         self, channel_id: str, message_ref: str, new_content: str
     ) -> None:
         await self._edit(
-            message_ref,
-            self.defuse_mass_mentions(self._render_outbound(new_content)),
+            message_ref, self.defuse_mass_mentions(self._render_outbound(new_content))
         )
+
+    async def post_rich(
+        self,
+        channel_id: str,
+        agent_name: str,
+        content: RichContent,
+        thread_root_id: str | None = None,
+    ) -> str:
+        """A turn or a card as text with the agent's name at the head; a card
+        that offers one choice from a short list is followed by its poll."""
+        if isinstance(content, RequestCard):
+            pollable = self._pollable(content)
+            if pollable is not None:
+                return await self._post_poll_card(
+                    channel_id, agent_name, content, thread_root_id, *pollable
+                )
+        return await self._rich_send(
+            channel_id, agent_name, self.rich_fallback_text(content), thread_root_id
+        )
+
+    async def _rich_send(
+        self, channel_id: str, agent_name: str, drawn: str, thread_root_id: str | None
+    ) -> str:
+        try:
+            ref = await self.send_message(channel_id, agent_name, drawn, thread_root_id)
+        except PlatformThrottled as limited:
+            raise RichContentThrottled(
+                retry_after=limited.retry_after, text=drawn
+            ) from limited
+        except Exception as error:
+            raise RichContentFailed(
+                f"Zulip could not send the message in channel {channel_id}: {error}",
+                text=drawn,
+            ) from error
+        if ref is None:
+            raise RichContentFailed(
+                f"Zulip did not accept the message in channel {channel_id}.", text=drawn
+            )
+        return ref
 
     async def update_rich(
         self,
@@ -796,21 +2346,73 @@ class ZulipAdapter(PlatformAdapter):
     ) -> None:
         """Redraw a card or a turn with the agent's name at its head again.
 
-        One bot posts for every agent, so the name is part of the message: an
-        edit without it would read as the bot's own words, or another agent's.
-        """
-        text = self.rich_fallback_text(content)
+        A poll can't be edited: once its card is settled it is retitled with
+        the outcome and the outcome said under it, once."""
+        if isinstance(content, RequestCard) and message_ref in self._poll_records:
+            if content.request.state in (
+                "resolved",
+                "closed",
+            ) and not self._poll_records[message_ref].get("settled"):
+                await self.post_request_outcome(
+                    channel_id, agent_name, content, message_ref, thread_root_id
+                )
+            return
+        drawn = self.rich_fallback_text(content)
         try:
             await self._edit(
                 message_ref,
-                await self._labelled(agent_name, text, room_wide_mention=False),
+                await self._labelled(agent_name, drawn, room_wide_mention=False),
             )
+        except ZulipError as error:
+            if throttled(error):
+                raise RichContentThrottled(
+                    retry_after=error.retry_after or DEFAULT_RETRY_AFTER, text=drawn
+                ) from error
+            raise RichContentFailed(
+                f"Zulip could not update message {message_ref} in channel "
+                f"{channel_id}: {error}",
+                text=drawn,
+            ) from error
         except Exception as error:
             raise RichContentFailed(
-                f"Zulip could not update message {message_ref} in stream "
+                f"Zulip could not update message {message_ref} in channel "
                 f"{channel_id}: {error}",
-                text=text,
+                text=drawn,
             ) from error
+
+    async def post_request_outcome(
+        self,
+        channel_id: str,
+        agent_name: str,
+        card: RequestCard,
+        card_ref: str,
+        thread_root_id: str | None,
+    ) -> str:
+        """The base's reply, after retitling the card's poll where it has one."""
+        if card_ref in self._poll_records:
+            try:
+                await self._settle_poll(card_ref, card)
+            except ZulipError as error:
+                if throttled(error):
+                    raise RichContentThrottled(
+                        retry_after=error.retry_after or DEFAULT_RETRY_AFTER,
+                        text=str(error),
+                    ) from error
+                if transient(error):
+                    raise RichContentFailed(
+                        f"Zulip could not retitle poll {card_ref}: {error}",
+                        text=str(error),
+                    ) from error
+                logger.warning(
+                    "Zulip would not retitle poll %s with its outcome: %s",
+                    card_ref,
+                    error,
+                )
+        ref = await super().post_request_outcome(
+            channel_id, agent_name, card, card_ref, thread_root_id
+        )
+        await self._poll_settled(card_ref)
+        return ref
 
     async def _labelled(
         self, agent_name: str, content: str, room_wide_mention: bool
@@ -824,12 +2426,7 @@ class ZulipAdapter(PlatformAdapter):
         return f"**{agent.body_label}:** {body}"
 
     async def _edit(self, message_ref: str, content: str) -> None:
-        """Rewrite a message, cut visibly where it outgrows one message.
-
-        An edit reaches one message, and a post too long for one was split,
-        so what does not fit is cut with a note saying so rather than dropped
-        without one.
-        """
+        """Rewrite a message, cut visibly where it outgrows one message."""
         if len(content) > self._message_limit:
             logger.warning(
                 "An edit to Zulip message %s is %d characters, over the %d one "
@@ -838,11 +2435,10 @@ class ZulipAdapter(PlatformAdapter):
                 len(content),
                 self._message_limit,
             )
-            content = (
-                content[: self._message_limit - len(EDIT_CUT_MARKER)] + EDIT_CUT_MARKER
-            )
         await self._call(
-            "PATCH", f"/api/v1/messages/{message_ref}", data={"content": content}
+            "PATCH",
+            f"/api/v1/messages/{message_ref}",
+            data={"content": ztext.fit_edit(content, self._message_limit)},
         )
 
     async def delete_message(self, channel_id: str, message_ref: str) -> None:
@@ -851,31 +2447,192 @@ class ZulipAdapter(PlatformAdapter):
     async def send_typing(
         self, channel_id: str, sender_name: str, is_typing: bool
     ) -> None:
-        """Nothing: Zulip shows typing only within a topic, and this names none."""
-        return None
+        """Typing in a direct chat. Channels show none: Zulip ties typing to a
+        topic, which this call doesn't name."""
+        user = _dm_user(channel_id)
+        if user is None:
+            return
+        try:
+            await self._call(
+                "POST",
+                "/api/v1/typing",
+                data={
+                    "op": "start" if is_typing else "stop",
+                    "type": "direct",
+                    "to": json.dumps([user]),
+                },
+            )
+        except (ZulipError, httpx.HTTPError) as exc:
+            logger.debug("Zulip did not show typing in %s: %s", channel_id, exc)
+
+    async def notify_working(
+        self, channel_id: str, agent_name: str, thread_root_id: str | None
+    ) -> None:
+        await self.send_typing(channel_id, agent_name, True)
 
     def rich_fallback_limit(self) -> int:
         return self._message_limit - _LABEL_ROOM
 
     def rich_fallback_text(self, content: RichContent) -> str:
-        """The base's text, with whoever answered a card named as Zulip names them.
-
-        A silent mention, so it links the person without notifying them again.
-        """
-        if not isinstance(content, RequestCard):
+        """The base's text, with whoever answered a card named as Zulip names
+        them (`responder_label`)."""
+        if (
+            not isinstance(content, RequestCard)
+            or content.responder_external_id is None
+        ):
             return super().rich_fallback_text(content)
-        name = self._names.get(content.responder_external_id or "")
-        return request_summary(
+        return render_request(
             content.request,
             content.reference,
             escape=self._rich_escape,
             limit=self.rich_fallback_limit(),
             markup=self.rich_markup(),
-            responder=f"@_**{name}|{content.responder_external_id}**" if name else None,
+            responder=self._mention_label(content.responder_external_id),
             unavailable_reason=content.unavailable_reason,
+            control_label_limit=None,
+            tick_menu=False,
+        ).text
+
+    def responder_label(self, channel_id: str, external_user_id: str) -> str | None:
+        """ "you" in that person's own direct chat; elsewhere a silent mention,
+        which links the person without notifying them again."""
+        if channel_id == f"{_DM_PREFIX}{external_user_id}":
+            return "you"
+        return self._mention_label(external_user_id)
+
+    def _mention_label(self, external_user_id: str) -> str | None:
+        name = self._person_name(external_user_id)
+        return f"@_**{name}|{external_user_id}**" if name else None
+
+    # ── Direct chats ─────────────────────────────────────────────────────────
+
+    def lobby_notice(self, command: str) -> str:
+        """The hello in a person's direct chat with the bot, for a command
+        that runs in no room. It can't tell a linked person from a stranger,
+        so it covers both."""
+        settings = (
+            f"[link it in Switch]({self.gateway_public_url.rstrip('/')}"
+            "/settings/messaging-apps)"
+            if self.gateway_public_url
+            else "link it in Switch, under Settings → Messaging apps"
+        )
+        return (
+            "👋 Hi, I'm Switch. Write here and your switch-buddy answers. If this "
+            f"Zulip account isn't linked to your Switch account yet, {settings} "
+            "first."
         )
 
-    # ── Streams ──────────────────────────────────────────────────────────────
+    @classmethod
+    def link_code_instructions(
+        cls, code: str, connection_config: Mapping[str, object]
+    ) -> str:
+        command = cls.typed_command("link-account", code, connection_config)
+        return (
+            f"Send `{command}` from that Zulip account to {_bot_named(connection_config)} "
+            "in a direct message, not in a channel where everyone sees it."
+        )
+
+    @classmethod
+    def unlink_account_instructions(
+        cls, name: str, connection_config: Mapping[str, object]
+    ) -> str:
+        command = cls.typed_command("unlink-account", name, connection_config)
+        return (
+            f"send `{command}` from this account to {_bot_named(connection_config)} "
+            "in a direct message"
+        )
+
+    def direct_prompt_unavailable(self) -> str | None:
+        return (
+            "Switch can't ask on Zulip with a number to tap, so send the code to "
+            "the Switch bot in a direct message instead."
+        )
+
+    async def notify_privately(
+        self,
+        *,
+        channel_id: str,
+        channel_name: str | None,
+        user_id: str,
+        content: str,
+        thread_root_id: str | None,
+    ) -> None:
+        """A direct message to the person, naming and linking the conversation
+        it is about. Zulip's refusal to reach them (a deactivated account) is
+        `PrivateNoticeRefused`."""
+        body = self._render_outbound(self.translate_outbound(content))
+        if _dm_user(channel_id) is None:
+            where = f"#**{channel_name}**" if channel_name else "a channel Switch is in"
+            if thread_root_id is not None and thread_root_id.isdigit():
+                link = (
+                    f"{self._config.server_url}/#narrow/channel/{channel_id}"
+                    f"/near/{thread_root_id}"
+                )
+                where = f"{where} ([that conversation]({link}))"
+            body = f"About your message in {where}:\n\n{body}"
+        if not user_id.isdigit():
+            raise PrivateNoticeRefused(f"{user_id} is not a Zulip user id")
+        for part in ztext.split(body, self._message_limit):
+            try:
+                await self._post_message(
+                    {
+                        "type": "direct",
+                        "to": json.dumps([int(user_id)]),
+                        "content": part,
+                        "read_by_sender": "true",
+                    }
+                )
+            except ZulipError as exc:
+                if transient(exc) or dead_bot(exc):
+                    self._noticed(exc)
+                    raise
+                raise PrivateNoticeRefused(exc.msg) from exc
+
+    async def tell_actor(
+        self,
+        channel_id: str,
+        actor_ref: str,
+        actor_name: str,
+        thread_ref: str | None,
+        text: str,
+    ) -> None:
+        """By direct message, so only they hear their answer didn't land; in
+        the card's thread where Zulip won't let the bot reach them."""
+        try:
+            await self.notify_privately(
+                channel_id=channel_id,
+                channel_name=await self._channel_name(channel_id),
+                user_id=actor_ref,
+                content=self.escape_label_for_body(text),
+                thread_root_id=thread_ref,
+            )
+            return
+        except Exception as exc:
+            logger.warning(
+                "Could not tell %s by direct message that their answer did not "
+                "land (%s); saying it in the thread instead",
+                actor_ref,
+                exc,
+            )
+        await super().tell_actor(channel_id, actor_ref, actor_name, thread_ref, text)
+
+    async def _channel_name(self, channel_id: str) -> str | None:
+        if _dm_user(channel_id) is not None:
+            return None
+        try:
+            return (await self._stream(int(channel_id))).name or None
+        except Exception:
+            logger.debug("Could not name Zulip channel %s", channel_id, exc_info=True)
+            return None
+
+    async def require_bindable_channel(self, channel_id: str) -> None:
+        if channel_id.startswith(_DM_PREFIX):
+            raise ChannelNotBindable(
+                "A Zulip direct message is a person's chat with their "
+                "switch-buddy, so a room can't be bound to it."
+            )
+
+    # ── Channels ─────────────────────────────────────────────────────────────
 
     async def create_channel(
         self,
@@ -885,6 +2642,18 @@ class ZulipAdapter(PlatformAdapter):
         channel_type: ChannelType = "channel_public",
         owner_external_id: str | None = None,
     ) -> CreatedChannel:
+        """A new channel, never an existing one of the same name: subscribing
+        to a name Zulip already has would join that channel instead."""
+        try:
+            await self._call("GET", "/api/v1/get_stream_id", params={"stream": name})
+        except ZulipError as exc:
+            if transient(exc) or dead_bot(exc):
+                raise
+        else:
+            raise BridgeOperationError(
+                f"Zulip already has a channel named {name!r}. Pick another name, "
+                "or connect the room to that channel instead."
+            )
         try:
             await self._call(
                 "POST",
@@ -899,48 +2668,71 @@ class ZulipAdapter(PlatformAdapter):
             )
         except ZulipError as exc:
             raise BridgeOperationError(
-                f"Zulip would not create the stream {name!r}: {exc.msg}"
+                f"Zulip would not create the channel {name!r}: {exc.msg}"
             ) from exc
-        return CreatedChannel(id=str(found["stream_id"]), name=name)
+        stream_id = int(found["stream_id"])
+        self._self_subscribed.add(stream_id)
+        if self._subscribed is not None:
+            self._subscribed.add(stream_id)
+        return CreatedChannel(id=str(stream_id), name=name)
 
     async def retire_channel(self, external_channel_id: str) -> RetireOutcome:
-        """Unsubscribe the bot from the stream, which stays with its people."""
+        """Unsubscribe the bot from the channel, which stays with its people."""
         try:
-            stream = await self._call("GET", f"/api/v1/streams/{external_channel_id}")
+            stream = await self._fetch_stream(int(external_channel_id))
             await self._call(
                 "DELETE",
                 "/api/v1/users/me/subscriptions",
-                params={"subscriptions": json.dumps([stream["stream"]["name"]])},
+                params={"subscriptions": json.dumps([stream.name])},
             )
-        except (ZulipError, httpx.HTTPError) as exc:
+        except (ZulipError, httpx.HTTPError, ValueError) as exc:
             return RetireOutcome.failed(
-                f"Zulip did not let the bot leave the stream: {exc}"
+                f"Zulip did not let the bot leave the channel: {exc}"
             )
         return RetireOutcome(outcome="left")
 
     async def get_channel_type(self, channel_id: str) -> ChannelType:
-        stream = await self._call("GET", f"/api/v1/streams/{channel_id}")
-        channel_type: ChannelType = (
-            "channel_private" if stream["stream"]["invite_only"] else "channel_public"
-        )
-        self._stream_types[channel_id] = (channel_type, time.monotonic())
-        return channel_type
+        if channel_id.startswith(_DM_PREFIX):
+            return "lobby"
+        stream = await self._fetch_stream(int(channel_id))
+        return "channel_private" if stream.private else "channel_public"
 
-    async def _stream_type(self, channel_id: str) -> ChannelType:
-        """`get_channel_type`, trusted for a few minutes: a stream's privacy
-        rarely changes, and relaying a message should not ask every time."""
-        cached = self._stream_types.get(channel_id)
-        if (
-            cached is not None
-            and time.monotonic() - cached[1] < _STREAM_TYPE_TTL_SECONDS
-        ):
+    async def _fetch_stream(self, stream_id: int) -> _Stream:
+        answer = await self._call("GET", f"/api/v1/streams/{stream_id}")
+        found = answer["stream"]
+        stream = _Stream(
+            name=str(found.get("name") or ""),
+            private=bool(found.get("invite_only")),
+            archived=bool(found.get("is_archived")),
+            topics_policy=str(found.get("topics_policy") or "inherit"),
+        )
+        self._streams[stream_id] = (stream, time.monotonic())
+        return stream
+
+    async def _stream(self, stream_id: int) -> _Stream:
+        """A channel's settings, trusted for a few minutes."""
+        cached = self._streams.get(stream_id)
+        if cached is not None and time.monotonic() - cached[1] < _STREAM_TTL_SECONDS:
             return cached[0]
-        return await self.get_channel_type(channel_id)
+        return await self._fetch_stream(stream_id)
+
+    async def channel_deeplink(self, external_channel_id: str) -> str | None:
+        """The channel, or the direct chat, in Zulip on the web: Zulip has no
+        app-link scheme, and its apps open these."""
+        user = _dm_user(external_channel_id)
+        if user is not None:
+            return f"{self._config.server_url}/#narrow/dm/{user}"
+        if not external_channel_id.isdigit():
+            return None
+        return f"{self._config.server_url}/#narrow/channel/{quote(external_channel_id)}"
+
+    async def home_deeplink(self) -> str | None:
+        return self._config.server_url
 
     async def add_agents_to_channel(
         self, channel_id: str, agent_names: list[str]
     ) -> None:
-        """Nothing: every agent speaks through the one bot, already in the stream."""
+        """Nothing: every agent speaks through the one bot, already in the channel."""
         return None
 
     async def add_users_to_channel(
@@ -949,7 +2741,7 @@ class ZulipAdapter(PlatformAdapter):
         user_names: list[str],
         user_external_ids: list[str],
     ) -> list[str]:
-        stream = await self._call("GET", f"/api/v1/streams/{channel_id}")
+        stream = await self._fetch_stream(int(channel_id))
         left_out: list[str] = []
         for external_id in user_external_ids:
             try:
@@ -957,27 +2749,45 @@ class ZulipAdapter(PlatformAdapter):
                     "POST",
                     "/api/v1/users/me/subscriptions",
                     data={
-                        "subscriptions": json.dumps(
-                            [{"name": stream["stream"]["name"]}]
-                        ),
+                        "subscriptions": json.dumps([{"name": stream.name}]),
                         "principals": json.dumps([int(external_id)]),
                     },
                 )
             except (ZulipError, ValueError) as exc:
                 logger.warning(
-                    "Could not add Zulip user %s to a stream: %s", external_id, exc
+                    "Could not add Zulip user %s to a channel: %s", external_id, exc
                 )
                 left_out.append(external_id)
         return left_out
 
-    async def search_directory_users(self, query: str) -> list[DirectoryUser]:
-        """The organization's people whose name contains `query`, ignoring case.
+    async def list_channel_members(
+        self, channel_id: str, *, known_people: Collection[str] = ()
+    ) -> ChannelMembers | None:
+        """The channel's people, by Zulip user id: bots and the bot itself
+        left out. None for a direct chat."""
+        if _dm_user(channel_id) is not None:
+            return None
+        answer = await self._call("GET", f"/api/v1/streams/{channel_id}/members")
+        if not self._people_loaded:
+            await self._load_people()
+        members: dict[str, str] = {}
+        for raw in answer.get("subscribers", []):
+            user_id = int(raw)
+            if user_id == self._bot_user_id:
+                continue
+            person = await self._person(user_id)
+            if not person.is_bot:
+                members[str(user_id)] = person.name
+        return ChannelMembers(members=members, complete=True)
 
-        Zulip has no search by name for a bot, so this filters the member
-        list, which an organization keeps small enough to read whole. A person
-        is named as a message from them is relayed: by user id and full name.
-        Zulip hides people's addresses from a bot, so no email is offered.
-        """
+    def can_list_channel_members(
+        self, channel_id: str, channel_type: str | None
+    ) -> bool:
+        return not channel_id.startswith(_DM_PREFIX)
+
+    async def search_directory_users(self, query: str) -> list[DirectoryUser]:
+        """The organization's people whose name contains `query`, ignoring
+        case. Zulip hides people's addresses from a bot, so none is offered."""
         term = query.strip().casefold()
         if not term:
             return []
@@ -1009,105 +2819,41 @@ class ZulipAdapter(PlatformAdapter):
         return None
 
     async def get_channel_agent_names(self, channel_id: str) -> list[str]:
-        """None: agents are not members of a stream, only the bot is."""
+        """None: agents are not members of a channel, only the bot is."""
         return []
 
     # ── Markup ───────────────────────────────────────────────────────────────
 
     def _render_outbound(self, content: str) -> str:
-        """Switch Markdown is Zulip's Markdown for everything Switch writes.
-
-        Except a mention. Switch writes `@**…**` for nobody but the app itself
-        (`render_app_mention`), which notifies no person, so any other
-        `@**Name**` or `@*group*` in a body came from somewhere else — text an
-        agent echoed — and a zero-width space after its `@` shows it as
-        written without notifying anyone."""
+        """Switch Markdown is Zulip's Markdown for everything Switch writes,
+        except a mention: any `@**Name**` or `@*group*` but the bot's own came
+        from somewhere else, text an agent echoed, and is shown as written
+        without notifying anyone."""
         own = self.render_app_mention(self._bot_name) if self._bot_name else ""
-        pieces = content.split(own) if own else [content]
-        return own.join(
-            _NOTIFYING_MENTION.sub("@" + ZERO_WIDTH_SPACE, piece) for piece in pieces
-        )
+        return ztext.defuse_mentions(content, own)
 
     def translate_inbound(self, raw_message: str) -> str:
-        """Zulip's mentions as the `@name` Switch addresses agents by."""
-        return _MENTION.sub(lambda match: f"@{match.group(1)}", raw_message)
+        return ztext.translate_inbound(raw_message)
 
     def render_app_mention(self, token: str) -> str:
         """The bot as Zulip writes a mention of it."""
         return f"@**{token}**"
 
     def defuse_mass_mentions(self, text: str) -> str:
-        """`@**all**` and its kin as text, so a relayed post notifies nobody."""
-        return _MASS_MENTION.sub(lambda match: f"@​{match.group(1)}", text)
+        return ztext.defuse_mass_mentions(text)
 
     async def _call(self, method: str, path: str, **kwargs: Any) -> dict[str, Any]:
         if self._http is None:
             raise RuntimeError("The Zulip adapter called its API before it started")
-        return await _call(self._http, method, path, **kwargs)
+        return await call(self._http, method, path, **kwargs)
 
 
-def _client(config: ZulipConnectionConfig, policy: OutboundPolicy) -> httpx.AsyncClient:
-    """The bot's API client, connecting only where the outbound policy allows."""
-    return guarded_async_client(
-        policy,
-        base_url=config.server_url,
-        auth=(config.bot_email, config.api_key),
-        timeout=httpx.Timeout(30.0),
-    )
+def _same(value: object) -> str:
+    return str(value or "").strip().rstrip("/").lower()
 
 
-def _download_client(policy: OutboundPolicy) -> httpx.AsyncClient:
-    """A client for an upload's temporary link: no credentials, and every hop
-    of a redirect held to the outbound policy."""
-    return guarded_async_client(
-        policy,
-        follow_redirects=True,
-        max_redirects=_MAX_DOWNLOAD_REDIRECTS,
-        timeout=httpx.Timeout(30.0, read=120.0),
-    )
-
-
-def _transient(exc: BaseException) -> bool:
-    """Whether a failure may not happen again, so the work is worth repeating."""
-    if isinstance(exc, httpx.HTTPError):
-        return True
-    return isinstance(exc, ZulipError) and exc.code in _TRANSIENT_CODES
-
-
-def _new_topic(content: str, limit: int) -> str:
-    """A topic for a post that starts a conversation: its first line, plain."""
-    for line in content.splitlines():
-        words = " ".join(re.sub(r"[*_`#>~|\[\]]", "", line).split())
-        if words:
-            return words if len(words) <= limit else words[: limit - 1].rstrip() + "…"
-    return NEW_CONVERSATION_TOPIC
-
-
-async def _call(
-    http: httpx.AsyncClient, method: str, path: str, **kwargs: Any
-) -> dict[str, Any]:
-    """One API call; Zulip's error answers raise `ZulipError` with its own words."""
-    response = await http.request(method, path, **kwargs)
-    try:
-        body = response.json()
-    except ValueError as exc:
-        raise ZulipError(
-            "NOT_JSON", f"Zulip answered {response.status_code} without JSON"
-        ) from exc
-    if body.get("result") != "success":
-        raise ZulipError(
-            str(body.get("code", response.status_code)), str(body.get("msg", ""))
-        )
-    return dict(body)
-
-
-def _split(text: str, limit: int) -> list[str]:
-    """`text` in parts of at most `limit` characters, cut at a line where one fits."""
-    parts: list[str] = []
-    while len(text) > limit:
-        cut = text.rfind("\n", 0, limit)
-        cut = cut if cut > 0 else limit
-        parts.append(text[:cut])
-        text = text[cut:].lstrip("\n")
-    parts.append(text)
-    return parts
+def _bot_named(connection_config: Mapping[str, object]) -> str:
+    email = connection_config.get("bot_email")
+    if isinstance(email, str) and email.strip():
+        return f"the Switch bot ({email.strip()})"
+    return "the Switch bot"

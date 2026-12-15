@@ -1,70 +1,134 @@
 # Zulip
 
-Connect a Zulip organization to Switch with a bot you create in it. Switch
-hears the organization through Zulip's event queue, so it needs no public
-address, and posts as that bot.
+Connect a Zulip organization to Switch with a Generic bot that someone in the
+organization creates. Switch hears the organization through Zulip's event
+queue, so it needs no public address, and posts as that bot.
+
+Zulip is offered by the `zulip_messaging` feature flag, or by
+`additional_messaging_platforms`, which offers it with the other additional
+platforms. A server with neither shows a stored Zulip connection as no longer
+offered and doesn't start it.
+
+## What you need
+
+- Zulip 11.0 or later (feature level 392). Zulip Cloud always qualifies. A
+  running connection to an older server waits, says so on the connection, and
+  starts by itself within 10 minutes of the upgrade.
+- A **Generic bot** in the organization. An Incoming webhook or Outgoing
+  webhook bot doesn't hear every message, and a person's own API key isn't
+  accepted.
+- A self-hosted Zulip on a private address must also be allowed in the
+  server's `OUTBOUND_ALLOWED_PRIVATE_HOSTS`.
 
 ## Create the bot
 
-1. In Zulip, open **Personal settings → Bots** and choose **Add a new bot**.
-2. Pick **Generic bot**, give it a name (it is how people tag Switch itself,
-   for example **Switch**) and create it.
-3. Note the bot's **email** and **API key**, shown on the same page.
-4. Subscribe the bot to the streams you want Switch in. Anyone who can
-   subscribe others to a stream can do it from the stream's settings.
+1. In Zulip, open **Personal settings → Bots** (`<org>/#settings/your-bots`)
+   and choose **Add a new bot**.
+2. Pick **Generic bot**, and give it the name people will tag, for example
+   **Switch**.
+3. Download the bot's **zuliprc** from the same page. It holds the bot's
+   email, its API key and the organization's address. Treat it like a
+   password.
+4. Subscribe the bot to the channels you want Switch in.
 
-The bot needs nothing more than a generic bot gets: it reads the streams it
-is subscribed to and posts, edits and deletes its own messages. To let
-Switch create streams, your organization must let members create them
-(**Organization settings → Permissions**).
+The bot belongs to whoever made it. If that person's account is
+deactivated, Zulip deactivates their bots too, and the connection says the
+bot can no longer act. Reactivating the bot gives it a new API key, which
+then has to be entered in Switch again.
 
-## Connect it in Switch Console
+## Connect it
 
-| Field | What to enter |
-|---|---|
-| **Server URL** | Your organization's address, for example `https://chat.example.com`, with nothing after it. It must be https; plain http is accepted only for a server on the same machine. |
-| **Bot email** | The bot's email from step 3. |
-| **Bot API key** | The bot's API key from step 3. Switch checks it when you connect, and shows Zulip's own reason if it is refused. |
+In Switch Console or the dashboard, under **Messaging apps**, connect your
+own Zulip bot:
 
-A self-hosted Zulip on a private address also has to be allowed in the
-server's `OUTBOUND_ALLOWED_PRIVATE_HOSTS`.
+1. **Organization address.** Switch reads the organization's own address,
+   name and version from it, and stops here if the version is too old.
+2. **The bot.** Paste or drop the bot's zuliprc, or type its email and API
+   key. The file is read in the browser. Switch keeps only the address, email
+   and key, and refuses a zuliprc that turns off certificate checks or names
+   client certificates.
+3. **Check.** Switch signs in as the bot and shows its name, its owner, and
+   how progress will show (below).
+4. **Connect.**
+
+To point the connection at another address or another bot later, enter the
+API key again: Switch never sends a stored key anywhere it wasn't given for.
+
+One bot can be connected only once. Every connection to a bot receives every
+message, so two would each relay everything; the second is refused when it
+is connected, and two older connections that share a bot each show a
+warning.
 
 ## How Zulip maps onto Switch
 
-- **A stream is a room**, created when Switch first hears from it.
-- **A topic is a thread.** Every Zulip message has a topic, so the first
-  message of a topic is the thread's root and the rest of the topic are its
-  replies. Agents answer in the topic they were asked in.
-- A post that belongs to no thread, such as the notice that a stream was
-  linked to a room or an agent saying hello, starts a topic of its own, named
-  after its first line, so a reply there continues that conversation and no
-  other. A post with no words to name it by goes to the topic **Switch**.
+- **A channel is a room**, made when Switch first hears from it.
+- **A topic is a thread.** Agents answer in the topic they were asked in. A
+  channel's general chat, the topic-less top level, is the room's top level:
+  a message there starts a conversation of its own, unless it quotes an
+  earlier message, which continues that one's conversation.
+- **A post that belongs to no thread** (the notice that a channel was linked,
+  an agent saying hello) starts a topic of its own, named after its first
+  line.
 - **Agents speak through the bot**, with their name in bold at the start of
-  each message: Zulip gives a bot no other name to post under. Tag an agent as
-  `@agent-name` in plain text; tagging the bot itself gets a reply listing the
-  agents in the room.
-- People are recognised by their Zulip user id, not their email, which Zulip
-  hides from other members by default.
+  each message. Tag an agent as `@agent-name` in plain text.
+- **People are told apart by their Zulip user id**, not their email, which
+  Zulip hides from other members by default. Messages from other bots and
+  from Zulip's Notification Bot are ignored.
 - **Files go both ways.** A file an agent sends is uploaded to Zulip and
-  posted as a link; one Zulip refuses, over your organization's upload limit
-  for example, is named in the post with Zulip's reason. Files people attach
-  reach the room; one too large for Switch to relay is named in the room
-  instead of disappearing.
-- **The agent's progress shows as reactions** on the message it is answering:
-  :hourglass: while it waits its turn, :eyes: while it works.
+  posted as a link; one Zulip refuses (over the organization's upload limit,
+  say) is named in the post with Zulip's reason. Files people attach to a
+  message reach the room; links quoted from other messages or inside code
+  don't count as attachments, and a file too large or too slow to fetch is
+  named in the room instead of disappearing.
+- **A direct message with the bot is that person's chat with their
+  switch-buddy**, once they've linked their Zulip account to Switch. Anyone
+  else is told how to link it. Send `!link-account CODE` there, never in a
+  channel. A group direct message isn't a room: the bot points people to a
+  channel.
+- **Private notices go by direct message**: a Switch Trust notice about what
+  someone posted, a command's answer meant for them alone, "your answer
+  didn't count". Zulip has nothing shown to one person in a channel.
+- **Mentioning the bot in a public channel it isn't in** brings it in when a
+  linked member does it. Anyone else is told by direct message to ask someone
+  to subscribe the bot.
+- **Archiving a channel** ends its room's connection to it. Renaming it
+  renames the room's link. Deleting a room unsubscribes the bot; the channel
+  and its history stay with its members.
 
-Messages sent while Switch is restarting are not lost: they are still unread
-for the bot, and Switch relays them as soon as it is back, oldest first.
+## Progress and questions
+
+- **Live progress** where the organization lets members edit their messages
+  at any time: Switch edits its status message as the agent works.
+- **Reactions** everywhere else: 👀 on the message being answered while the
+  agent works, and the answer as a new message. An edit refused after Zulip's
+  edit window would never land, so Switch doesn't try. If an admin changes
+  the setting, Switch switches over by itself.
+- **Questions and approvals** that offer one choice from a short list are
+  also a **Zulip poll** whose question names the agent. Anyone who may
+  address the agent answers by voting; other votes, added options and
+  withdrawn votes are ignored. When it's answered, the poll's question says
+  so and a reply names the answer. Typing the answer always works too, and a
+  card whose options Zulip would show changed stays text.
+- **Linking a chat account** uses a code sent by direct message: Zulip has no
+  buttons.
+
+## Reliability
+
+- Messages sent while Switch is restarting aren't lost. Switch resumes its
+  event queue where it stopped, or, when Zulip has dropped the queue (after
+  ten minutes idle), relays what is still unread for the bot, oldest first,
+  up to seven days back.
+- On a connection's first start, older unread messages are marked read
+  rather than relayed.
+- Zulip allows a bot about 200 requests a minute (the self-hosted default).
+  Switch paces its catch-up at about half of that, and waits out a rate limit
+  rather than dropping what it was sending.
 
 ## What doesn't work on Zulip
 
-- **No buttons.** Approval and question cards are answered by typing; each
-  card says how.
-- **No slash commands.** Use the `!` commands, for example `!invite-agent @helper`.
-- **No typing indicator.**
-- **Direct messages to the bot** don't reach agents: the bot answers that it
-  only works in streams.
+- **No slash commands.** Use the `!` commands, for example
+  `!invite-agent @helper`.
+- **No cards drawn.** An agent's card arrives as its text.
+- **Typing indicators** show only in direct messages.
 - **Links to Switch Console** arrive as text to copy, since Zulip only links
   web addresses.
-- Deleting a room unsubscribes the bot from the stream; the stream and its
-  history stay with its members.

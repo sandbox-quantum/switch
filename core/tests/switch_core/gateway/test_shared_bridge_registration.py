@@ -90,6 +90,17 @@ class _Lifecycle:
     def webhook_url(self, bridge_id: str, bridge_type: str) -> str | None:
         return None
 
+    def unoffered_platform(self, bridge_type: str) -> str | None:
+        return None
+
+    def shared_claim_attention(self, bridge_id: str) -> str | None:
+        return None
+
+    def edit_needs_credentials(
+        self, bridge_type: str, current: object, changes: object
+    ) -> str | None:
+        return None
+
     async def register(self, **kwargs: object) -> None:
         self.registered.append(kwargs)
 

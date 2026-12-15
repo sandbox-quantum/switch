@@ -1,0 +1,326 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { useCallback, useState } from 'react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type {
+  BridgeConfigField,
+  ZulipBotChecked,
+  ZulipServerInfo,
+} from '../contracts/switch-servers';
+import { type ZulipGuideHost, ZulipOwnAppGuide } from './zulip-own-app-guide';
+
+/** Not a real key. */
+const KEY = 'NotARealKey0123456789abcdefABCDE';
+
+const ZULIPRC = `[api]
+email=switch-bot@zulip.example.com
+key=${KEY}
+site=https://zulip.example.com
+`;
+
+const SERVER: ZulipServerInfo = {
+  realmUrl: 'https://zulip.example.com',
+  realmName: 'Example',
+  zulipVersion: '11.2',
+  featureLevel: 400,
+  supported: true,
+};
+
+const CHECKED: ZulipBotChecked = {
+  ...SERVER,
+  botFullName: 'Switch',
+  botEmail: 'switch-bot@zulip.example.com',
+  ownerName: 'Ada Lovelace',
+  turnMode: 'live',
+};
+
+function field(key: string, label: string, secret: boolean): BridgeConfigField {
+  return { key, label, description: null, required: true, secret, kind: 'string', default: null };
+}
+
+const FIELDS = [
+  field('server_url', 'Server URL', false),
+  field('bot_email', 'Bot email', false),
+  field('api_key', 'Bot API key', true),
+];
+
+/** Longer than the guide waits for typing to settle. */
+const SETTLED = { timeout: 3000 };
+
+afterEach(() => {
+  cleanup();
+  vi.clearAllMocks();
+});
+
+function hostWith(overrides: Partial<ZulipGuideHost> = {}): ZulipGuideHost {
+  return {
+    scope: 'ws-1',
+    checkServer: vi.fn().mockResolvedValue(SERVER),
+    checkBot: vi.fn().mockResolvedValue(CHECKED),
+    docsUrl: 'https://docs.example.com/zulip',
+    openExternal: vi.fn().mockResolvedValue(true),
+    describeError: (error, fallback) => (error instanceof Error ? error.message : fallback),
+    ...overrides,
+  };
+}
+
+/** The connect form around the guide: it holds what the guide fills in and what is typed into it. */
+function renderGuide(host: ZulipGuideHost) {
+  const config: { current: Record<string, string | boolean> } = { current: {} };
+  function Form() {
+    const [values, setValues] = useState<Record<string, string | boolean>>({});
+    config.current = values;
+    const set = useCallback((key: string, value: string | null) => {
+      setValues((prev) => {
+        const next = { ...prev };
+        if (value === null) delete next[key];
+        else next[key] = value;
+        return next;
+      });
+    }, []);
+    return (
+      <ZulipOwnAppGuide host={host} config={values} fields={FIELDS} setField={set} setInput={set} />
+    );
+  }
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <Form />
+    </QueryClientProvider>
+  );
+  return config;
+}
+
+async function enterAddress(address: string) {
+  fireEvent.change(screen.getByLabelText('Organization address'), { target: { value: address } });
+  await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Continue' })));
+}
+
+function paste(text: string) {
+  fireEvent.change(screen.getByLabelText("The bot's zuliprc"), { target: { value: text } });
+}
+
+describe('ZulipOwnAppGuide', () => {
+  it('checks the address before anything else, and names the organization and its version', async () => {
+    const host = hostWith();
+    renderGuide(host);
+
+    expect(screen.getAllByText("Enter your organization's address first.")).toHaveLength(3);
+    await enterAddress('zulip.example.com/#narrow/channel/12-general');
+
+    expect(host.checkServer).toHaveBeenCalledWith('https://zulip.example.com');
+    expect(
+      await screen.findByText(/at https:\/\/zulip\.example\.com, on Zulip 11\.2\./)
+    ).toBeTruthy();
+    expect(screen.getByText('Example')).toBeTruthy();
+  });
+
+  it('checks the address when the field is left, too', async () => {
+    const host = hostWith();
+    renderGuide(host);
+
+    const address = screen.getByLabelText('Organization address');
+    fireEvent.change(address, { target: { value: 'https://zulip.example.com' } });
+    await act(async () => fireEvent.blur(address));
+
+    expect(host.checkServer).toHaveBeenCalledWith('https://zulip.example.com');
+  });
+
+  it('refuses an address with a path without asking the server', async () => {
+    const host = hostWith();
+    renderGuide(host);
+
+    await enterAddress('https://zulip.example.com/login/');
+
+    expect(screen.getByText(/must be the organization's address alone/)).toBeTruthy();
+    expect(host.checkServer).not.toHaveBeenCalled();
+  });
+
+  it('stops at a Zulip older than 11.0', async () => {
+    const host = hostWith({
+      checkServer: vi.fn().mockResolvedValue({ ...SERVER, zulipVersion: '10.4', supported: false }),
+    });
+    renderGuide(host);
+
+    await enterAddress('https://zulip.example.com');
+
+    expect(
+      await screen.findByText(/runs Zulip 10\.4\. Switch needs Zulip 11\.0 or later/)
+    ).toBeTruthy();
+    expect(screen.getAllByText('This needs an organization on Zulip 11.0 or later.')).toHaveLength(
+      3
+    );
+    expect(screen.queryByLabelText("The bot's zuliprc")).toBeNull();
+  });
+
+  it('says why the server would not check the address', async () => {
+    const host = hostWith({
+      checkServer: vi
+        .fn()
+        .mockRejectedValue(new Error('Could not reach Zulip at https://zulip.example.com.')),
+    });
+    renderGuide(host);
+
+    await enterAddress('https://zulip.example.com');
+
+    expect(
+      await screen.findByText('Could not reach Zulip at https://zulip.example.com.')
+    ).toBeTruthy();
+  });
+
+  it("links to the organization's bots", async () => {
+    const host = hostWith();
+    renderGuide(host);
+    await enterAddress('zulip.example.com');
+
+    fireEvent.click(await screen.findByRole('button', { name: /Open your bots in Zulip/ }));
+
+    expect(host.openExternal).toHaveBeenCalledWith(
+      'https://zulip.example.com/#settings/your-bots',
+      expect.any(String)
+    );
+    expect(screen.getByText('Generic bot')).toBeTruthy();
+  });
+
+  it('reads a pasted zuliprc into the form without keeping or showing it', async () => {
+    const host = hostWith();
+    const config = renderGuide(host);
+    await enterAddress('zulip.example.com');
+    await screen.findByLabelText("The bot's zuliprc");
+
+    paste(ZULIPRC);
+
+    expect(config.current).toMatchObject({
+      bot_email: 'switch-bot@zulip.example.com',
+      api_key: KEY,
+    });
+    expect(screen.getByLabelText("The bot's zuliprc")).toHaveProperty('value', '');
+    expect(screen.getByLabelText('Bot API key')).toHaveProperty('type', 'password');
+    expect(screen.getByText(/Read the email and key of/)).toBeTruthy();
+    expect(document.body.textContent).not.toContain(KEY);
+  });
+
+  it('reads a dropped zuliprc file', async () => {
+    const host = hostWith();
+    const config = renderGuide(host);
+    await enterAddress('zulip.example.com');
+    const box = await screen.findByLabelText("The bot's zuliprc");
+
+    await act(async () => {
+      fireEvent.drop(box, {
+        dataTransfer: { files: [new File([ZULIPRC], 'zuliprc')], getData: () => '' },
+      });
+    });
+
+    await waitFor(() => expect(config.current.api_key).toBe(KEY));
+  });
+
+  it('refuses a zuliprc for another organization', async () => {
+    const host = hostWith();
+    const config = renderGuide(host);
+    await enterAddress('zulip.example.com');
+    await screen.findByLabelText("The bot's zuliprc");
+
+    paste(ZULIPRC.replace('site=https://zulip.example.com', 'site=https://other.example.com'));
+
+    expect(
+      screen.getByText(
+        'This zuliprc is for https://other.example.com, not https://zulip.example.com from step 1. Use the zuliprc of a bot in Example, or change the address in step 1.'
+      )
+    ).toBeTruthy();
+    expect(config.current.api_key).toBeUndefined();
+  });
+
+  it('refuses a zuliprc that would weaken the connection', async () => {
+    const host = hostWith();
+    const config = renderGuide(host);
+    await enterAddress('zulip.example.com');
+    await screen.findByLabelText("The bot's zuliprc");
+
+    paste(`${ZULIPRC}insecure=true\n`);
+
+    expect(
+      screen.getByText(/This zuliprc sets insecure, which Switch does not support/)
+    ).toBeTruthy();
+    expect(config.current.api_key).toBeUndefined();
+  });
+
+  it('checks the bot against the organization’s own address, and fills that in only once it works', async () => {
+    const host = hostWith({
+      checkServer: vi.fn().mockResolvedValue({ ...SERVER, realmUrl: 'https://chat.example.com' }),
+      checkBot: vi.fn().mockResolvedValue({ ...CHECKED, realmUrl: 'https://chat.example.com' }),
+    });
+    const config = renderGuide(host);
+    await enterAddress('zulip.example.com');
+    await screen.findByLabelText("The bot's zuliprc");
+
+    fireEvent.change(screen.getByLabelText('Bot email'), {
+      target: { value: 'switch-bot@chat.example.com' },
+    });
+    fireEvent.change(screen.getByLabelText('Bot API key'), { target: { value: KEY } });
+    expect(config.current.server_url).toBeUndefined();
+
+    expect(await screen.findByText(/works, owned by Ada Lovelace\./, {}, SETTLED)).toBeTruthy();
+    expect(host.checkBot).toHaveBeenCalledWith({
+      serverUrl: 'https://chat.example.com',
+      botEmail: 'switch-bot@chat.example.com',
+      apiKey: KEY,
+    });
+    expect(config.current.server_url).toBe('https://chat.example.com');
+    expect(screen.getByText('Switch shows live progress by editing its message.')).toBeTruthy();
+  });
+
+  it('says how progress shows where the organization limits editing', async () => {
+    const host = hostWith({
+      checkBot: vi.fn().mockResolvedValue({ ...CHECKED, ownerName: null, turnMode: 'reactions' }),
+    });
+    renderGuide(host);
+    await enterAddress('zulip.example.com');
+    await screen.findByLabelText("The bot's zuliprc");
+
+    paste(ZULIPRC);
+
+    expect(
+      await screen.findByText(
+        'Your organization limits message editing, so Switch shows progress with a 👀 reaction and posts the answer as a new message. An admin can allow editing at any time under Organization settings, and Switch switches over by itself.',
+        {},
+        SETTLED
+      )
+    ).toBeTruthy();
+    expect(screen.queryByText(/owned by/)).toBeNull();
+  });
+
+  it("shows the server's sentence when it refuses the bot, and checks again on request", async () => {
+    const refusal = 'That is a webhook bot. Make a Generic bot for Switch instead.';
+    const host = hostWith({
+      checkBot: vi.fn().mockRejectedValueOnce(new Error(refusal)).mockResolvedValue(CHECKED),
+    });
+    const config = renderGuide(host);
+    await enterAddress('zulip.example.com');
+    await screen.findByLabelText("The bot's zuliprc");
+
+    paste(ZULIPRC);
+
+    expect(await screen.findByText(refusal, {}, SETTLED)).toBeTruthy();
+    expect(config.current.server_url).toBeUndefined();
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Check again' })));
+    expect(await screen.findByText(/works, owned by/)).toBeTruthy();
+    expect(config.current.server_url).toBe('https://zulip.example.com');
+  });
+
+  it('drops the bot’s key when the address changes, so it never goes to another host', async () => {
+    const host = hostWith();
+    const config = renderGuide(host);
+    await enterAddress('zulip.example.com');
+    await screen.findByLabelText("The bot's zuliprc");
+    paste(ZULIPRC);
+    expect(await screen.findByText(/works, owned by/, {}, SETTLED)).toBeTruthy();
+
+    fireEvent.change(screen.getByLabelText('Organization address'), {
+      target: { value: 'other.example.com' },
+    });
+
+    expect(config.current.api_key).toBeUndefined();
+    expect(config.current.bot_email).toBeUndefined();
+    expect(config.current.server_url).toBeUndefined();
+  });
+});

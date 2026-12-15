@@ -1,0 +1,61 @@
+import { z } from 'zod';
+import type { ZulipBot, ZulipBotChecked, ZulipServerInfo } from '../contracts/switch-servers';
+
+/**
+ * The wire shapes of checking a Zulip bot of your own before connecting it
+ * (`/gateway/collaborations/setup/zulip/server` and `…/zulip/check`), read the
+ * same way by Console and the dashboard. Neither route stores anything, and
+ * neither answers with the key.
+ */
+
+const serverJson = z.object({
+  realm_url: z.string(),
+  realm_name: z.string(),
+  zulip_version: z.string(),
+  feature_level: z.number(),
+  supported: z.boolean(),
+});
+
+const checkedJson = serverJson.extend({
+  bot_full_name: z.string(),
+  bot_email: z.string(),
+  owner_name: z.string().nullable(),
+  turn_mode: z.enum(['live', 'reactions']),
+});
+
+/** The body that asks about an organization. */
+export function zulipServerBody(serverUrl: string): Record<string, string> {
+  return { server_url: serverUrl };
+}
+
+/** The body that checks a bot. It carries the key: do not log it. */
+export function zulipBotBody(bot: ZulipBot): Record<string, string> {
+  return { server_url: bot.serverUrl, bot_email: bot.botEmail, api_key: bot.apiKey };
+}
+
+function serverInfo(body: z.infer<typeof serverJson>): ZulipServerInfo {
+  return {
+    realmUrl: body.realm_url,
+    realmName: body.realm_name,
+    zulipVersion: body.zulip_version,
+    featureLevel: body.feature_level,
+    supported: body.supported,
+  };
+}
+
+/** What an organization's server said about itself. Throws on a body that is not that. */
+export function zulipServerInfoFromJson(json: unknown): ZulipServerInfo {
+  return serverInfo(serverJson.parse(json));
+}
+
+/** A bot that checked out. Throws on a body that is not one, a turn mode it does not know included. */
+export function zulipBotCheckedFromJson(json: unknown): ZulipBotChecked {
+  const body = checkedJson.parse(json);
+  return {
+    ...serverInfo(body),
+    botFullName: body.bot_full_name,
+    botEmail: body.bot_email,
+    ownerName: body.owner_name,
+    turnMode: body.turn_mode,
+  };
+}

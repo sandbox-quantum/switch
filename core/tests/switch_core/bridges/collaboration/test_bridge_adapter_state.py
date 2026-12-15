@@ -1,0 +1,206 @@
+"""What an adapter keeps between runs (`adapter_state`): handed to it at every
+start, saved only by the process that surely holds the bridge, and never a
+reason to rebuild a copy.
+
+Two processes on one real database, as in `test_bridge_ownership.py`, with a
+bridge on a platform whose adapter keeps state (`KeepingChat`).
+"""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import AsyncIterator, Callable
+
+import pytest
+from sqlalchemy import select, update
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from switch_core.bridges.collaboration.lifecycle_service import AdapterStateNotSaved
+from switch_core.db.models import CollaborationBridge
+from tests.switch_core.bridges.collaboration.bridge_processes import (
+    CHAT,
+    KEEPING_CHAT,
+    TIMEOUT,
+    Bridge,
+    Chat,
+    Platform,
+    Process,
+    add_bridge,
+    process_on,
+)
+
+
+@pytest.fixture
+def platform() -> Platform:
+    platform = Platform()
+    Chat.platform = platform
+    return platform
+
+
+@pytest.fixture
+async def processes() -> AsyncIterator[list[Process]]:
+    started: list[Process] = []
+    try:
+        yield started
+    finally:
+        for process in started:
+            await process.stop()
+
+
+async def _bridge(
+    session_factory: async_sessionmaker[AsyncSession], bridge_type: str
+) -> Bridge:
+    bridge = await add_bridge(session_factory)
+    async with session_factory() as session:
+        await session.execute(
+            update(CollaborationBridge)
+            .where(CollaborationBridge.id == bridge.bridge_id)
+            .values(type=bridge_type, adapter_state={"position": "7"})
+        )
+        await session.commit()
+    return bridge
+
+
+async def _boot_two(
+    postgres_url: str,
+    session_factory: async_sessionmaker[AsyncSession],
+    processes: list[Process],
+    bridge_id: str,
+) -> tuple[Process, Process]:
+    for _ in range(2):
+        process = await process_on(postgres_url, session_factory)
+        processes.append(process)
+        await process.boot()
+    for process in processes:
+        await process.ownership.balance()
+    for process in processes:
+        await process.settled()
+    holders = [p for p in processes if p.bridges.holds(bridge_id)]
+    assert len(holders) == 1
+    holder = holders[0]
+    quiet = next(p for p in processes if p is not holder)
+    return holder, quiet
+
+
+async def _eventually(check: Callable[[], bool]) -> None:
+    async with asyncio.timeout(TIMEOUT):
+        while not check():
+            await asyncio.sleep(0.02)
+
+
+async def _stored(
+    session_factory: async_sessionmaker[AsyncSession], bridge_id: str
+) -> object:
+    async with session_factory() as session:
+        return await session.scalar(
+            select(CollaborationBridge.adapter_state).where(
+                CollaborationBridge.id == bridge_id
+            )
+        )
+
+
+class TestAdapterState:
+    async def test_the_holder_saves_and_a_quiet_copy_cannot(
+        self,
+        postgres_url: str,
+        session_factory: async_sessionmaker[AsyncSession],
+        processes: list[Process],
+        platform: Platform,
+    ) -> None:
+        bridge = await _bridge(session_factory, KEEPING_CHAT)
+        holder, quiet = await _boot_two(
+            postgres_url, session_factory, processes, bridge.bridge_id
+        )
+        await _eventually(lambda: quiet.bridges.is_connected(bridge.bridge_id))
+        held = holder.bridges.get(bridge.bridge_id)
+        copy = quiet.bridges.get(bridge.bridge_id)
+        assert held is not None and copy is not None
+
+        assert held.adapter.adapter_state == {"position": "7"}
+        assert copy.adapter.adapter_state == {"position": "7"}
+
+        await held.adapter.save_adapter_state({"position": "8"})
+        assert await _stored(session_factory, bridge.bridge_id) == {"position": "8"}
+
+        with pytest.raises(AdapterStateNotSaved):
+            await copy.adapter.save_adapter_state({"position": "1"})
+        assert await _stored(session_factory, bridge.bridge_id) == {"position": "8"}
+
+    async def test_saving_restarts_no_copy(
+        self,
+        postgres_url: str,
+        session_factory: async_sessionmaker[AsyncSession],
+        processes: list[Process],
+        platform: Platform,
+    ) -> None:
+        bridge = await _bridge(session_factory, KEEPING_CHAT)
+        holder, quiet = await _boot_two(
+            postgres_url, session_factory, processes, bridge.bridge_id
+        )
+        await _eventually(lambda: quiet.bridges.is_connected(bridge.bridge_id))
+        running = [p.bridges.get(bridge.bridge_id) for p in (holder, quiet)]
+        held = running[0]
+        assert held is not None
+
+        await held.adapter.save_adapter_state({"position": "9"})
+        for process in (holder, quiet):
+            await process.bridges.reconcile_all()
+
+        assert [p.bridges.get(bridge.bridge_id) for p in (holder, quiet)] == running
+
+    async def test_a_restart_and_the_next_holder_read_what_was_saved(
+        self,
+        postgres_url: str,
+        session_factory: async_sessionmaker[AsyncSession],
+        processes: list[Process],
+        platform: Platform,
+    ) -> None:
+        bridge = await _bridge(session_factory, KEEPING_CHAT)
+        holder, other = await _boot_two(
+            postgres_url, session_factory, processes, bridge.bridge_id
+        )
+        held = holder.bridges.get(bridge.bridge_id)
+        assert held is not None
+        await held.adapter.save_adapter_state({"position": "10"})
+
+        await holder.bridges.restart(bridge.bridge_id)
+        restarted = holder.bridges.get(bridge.bridge_id)
+        assert restarted is not None and restarted is not held
+        assert restarted.adapter.adapter_state == {"position": "10"}
+        await restarted.adapter.save_adapter_state({"position": "11"})
+        # The adapter built before the restart no longer saves.
+        with pytest.raises(AdapterStateNotSaved):
+            await held.adapter.save_adapter_state({"position": "0"})
+
+        await holder.stop()
+        await other.ownership.balance()
+        await _eventually(lambda: other.bridges.holds(bridge.bridge_id))
+        await _eventually(
+            lambda: (
+                (running := other.bridges.get(bridge.bridge_id)) is not None
+                and running.active
+            )
+        )
+        taken = other.bridges.get(bridge.bridge_id)
+        assert taken is not None
+        assert taken.adapter.adapter_state == {"position": "11"}
+        await taken.adapter.save_adapter_state({"position": "12"})
+        assert await _stored(session_factory, bridge.bridge_id) == {"position": "12"}
+
+    async def test_an_adapter_that_keeps_no_state_is_given_none(
+        self,
+        postgres_url: str,
+        session_factory: async_sessionmaker[AsyncSession],
+        processes: list[Process],
+        platform: Platform,
+    ) -> None:
+        bridge = await _bridge(session_factory, CHAT)
+        holder, _ = await _boot_two(
+            postgres_url, session_factory, processes, bridge.bridge_id
+        )
+        held = holder.bridges.get(bridge.bridge_id)
+        assert held is not None
+
+        assert held.adapter.adapter_state == {}
+        with pytest.raises(RuntimeError, match="set_adapter_state_persister"):
+            await held.adapter.save_adapter_state({"position": "1"})

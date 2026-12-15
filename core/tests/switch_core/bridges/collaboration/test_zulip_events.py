@@ -1,0 +1,204 @@
+"""What the Zulip adapter hears beyond messages: edits, deletions, reactions,
+people and the bot joining or leaving channels, and channel changes."""
+
+from __future__ import annotations
+
+import asyncio
+
+import pytest
+
+from switch_core.bridges.collaboration.zulip.adapter import ZulipAdapter
+
+from .zulip_fakes import (
+    BOT_ID,
+    FakeZulip,
+    Heard,
+    listened_before,
+    make_adapter,
+    start,
+    until,
+)
+
+PERSON = 9
+OTHER = 11
+
+
+@pytest.fixture
+def zulip(monkeypatch: pytest.MonkeyPatch) -> FakeZulip:
+    fake = FakeZulip()
+    fake.install(monkeypatch)
+    fake.add_user(PERSON, "Test Person")
+    fake.add_user(OTHER, "Other Person")
+    return fake
+
+
+async def _listening(zulip: FakeZulip) -> tuple[ZulipAdapter, Heard]:
+    adapter, heard = make_adapter(listened_before(), listening=True)
+    await start(adapter, heard)
+    await until(lambda: adapter._queue_id in zulip.queues)
+    return adapter, heard
+
+
+async def test_an_edit_reaches_the_room_and_a_rerender_does_not(
+    zulip: FakeZulip,
+) -> None:
+    ops = zulip.add_stream("ops")
+    adapter, heard = await _listening(zulip)
+    message = zulip.post(PERSON, ops, "deploys", "helo")
+    await until(lambda: len(heard.messages) == 1)
+    zulip.rerender(message)
+    zulip.edit(PERSON, message, "hello @**Switch**")
+    await until(lambda: len(heard.edited) == 1)
+    await asyncio.sleep(0.03)
+    await adapter.stop()
+    edited = heard.edited[0]
+    assert (edited.channel_id, edited.message_ref) == (str(ops), str(message))
+    assert edited.content == "hello @Switch"
+
+
+async def test_a_deletion_reaches_the_room_in_dms_too(zulip: FakeZulip) -> None:
+    ops = zulip.add_stream("ops")
+    adapter, heard = await _listening(zulip)
+    in_channel = zulip.post(PERSON, ops, "deploys", "oops")
+    in_dm = zulip.dm(PERSON, "oops too")
+    await until(lambda: len(heard.messages) == 2)
+    zulip.delete(in_channel)
+    zulip.delete(in_dm)
+    await until(lambda: len(heard.deleted) == 2)
+    await adapter.stop()
+    assert [(d.channel_id, d.message_ref) for d in heard.deleted] == [
+        (str(ops), str(in_channel)),
+        (f"dm:{PERSON}", str(in_dm)),
+    ]
+
+
+async def test_a_deleted_topic_root_is_read_again(zulip: FakeZulip) -> None:
+    ops = zulip.add_stream("ops")
+    adapter, heard = await _listening(zulip)
+    first = zulip.post(PERSON, ops, "deploys", "first")
+    second = zulip.post(PERSON, ops, "deploys", "second")
+    await until(lambda: len(heard.messages) == 2)
+    zulip.delete(first)
+    await until(lambda: len(heard.deleted) == 1)
+    zulip.post(PERSON, ops, "deploys", "third")
+    await until(lambda: len(heard.messages) == 3)
+    await adapter.stop()
+    assert heard.messages[2].root_id == str(second)
+
+
+async def test_a_moved_topic_keeps_its_thread(zulip: FakeZulip) -> None:
+    ops = zulip.add_stream("ops")
+    adapter, heard = await _listening(zulip)
+    root = zulip.post(PERSON, ops, "deploys", "first")
+    await until(lambda: len(heard.messages) == 1)
+    zulip.move_topic(ops, "deploys", "✔ deploys")
+    zulip.post(PERSON, ops, "✔ deploys", "after resolving")
+    await until(lambda: len(heard.messages) == 2)
+    reply = await adapter.send_message(str(ops), "deployer", "noted", str(root))
+    await adapter.stop()
+    assert heard.messages[1].root_id == str(root)
+    assert reply is not None and zulip.messages[int(reply)]["subject"] == "✔ deploys"
+
+
+async def test_peoples_reactions_are_counted_and_the_bots_are_not(
+    zulip: FakeZulip,
+) -> None:
+    ops = zulip.add_stream("ops")
+    adapter, heard = await _listening(zulip)
+    message = zulip.post(PERSON, ops, "deploys", "nice")
+    await until(lambda: len(heard.messages) == 1)
+    await adapter.mark_activity(
+        str(ops), str(message), agent_name="a", mark="working", on=True
+    )
+    zulip.react(OTHER, message, "thumbs_up")
+    await until(lambda: len(heard.reactions) == 1)
+    await asyncio.sleep(0.03)
+    await adapter.stop()
+    reaction = heard.reactions[0]
+    assert (reaction.sender_id, reaction.reaction, reaction.added) == (
+        str(OTHER),
+        "thumbs_up",
+        True,
+    )
+    assert reaction.channel_id == str(ops) and not reaction.custom
+
+
+async def test_people_joining_and_leaving_a_channel_join_and_leave_the_room(
+    zulip: FakeZulip,
+) -> None:
+    ops = zulip.add_stream("ops")
+    elsewhere = zulip.add_stream("elsewhere", bot_in=False)
+    adapter, heard = await _listening(zulip)
+    zulip.subscribe(PERSON, ops)
+    zulip.subscribe(PERSON, elsewhere)
+    zulip.unsubscribe(PERSON, ops)
+    await until(lambda: len(heard.leaves) == 1)
+    await adapter.stop()
+    assert [
+        (j.channel_id, j.external_user_id, j.external_username)
+        for j in heard.user_joins
+    ] == [(str(ops), str(PERSON), "Test Person")]
+    assert (heard.leaves[0].channel_id, heard.leaves[0].external_user_id) == (
+        str(ops),
+        str(PERSON),
+    )
+
+
+async def test_the_bot_added_to_a_channel_bridges_it(zulip: FakeZulip) -> None:
+    ops = zulip.add_stream("ops", bot_in=False)
+    adapter, heard = await _listening(zulip)
+    zulip.subscribe(BOT_ID, ops)
+    await until(lambda: len(heard.app_joins) == 1)
+    await adapter.stop()
+    assert (heard.app_joins[0].channel_id, heard.app_joins[0].channel_name) == (
+        str(ops),
+        "ops",
+    )
+
+
+async def test_a_channel_switch_creates_is_not_reported_as_the_bot_added(
+    zulip: FakeZulip,
+) -> None:
+    adapter, heard = await _listening(zulip)
+    created = await adapter.create_channel("new-room", "")
+    zulip.post(PERSON, int(created.id), "t", "hello")
+    await until(lambda: len(heard.messages) == 1)
+    await adapter.stop()
+    assert heard.app_joins == []
+
+
+async def test_the_bot_taken_out_unlinks_the_room_and_drops_its_backlog(
+    zulip: FakeZulip,
+) -> None:
+    ops = zulip.add_stream("ops")
+    adapter, heard = await _listening(zulip)
+    zulip.unread.add(zulip.post(PERSON, ops, "x", "backlog"))
+    await until(lambda: len(heard.messages) == 1)
+    zulip.unread.add(next(iter(zulip.messages)))
+    zulip.unsubscribe(BOT_ID, ops)
+    await until(lambda: len(heard.removed) == 1)
+    await until(lambda: zulip.unread == set())
+    await adapter.stop()
+    assert (heard.removed[0].channel_id, heard.removed[0].deleted) == (str(ops), False)
+
+
+async def test_an_archived_channel_unlinks_its_room_and_keeps_its_history(
+    zulip: FakeZulip,
+) -> None:
+    ops = zulip.add_stream("ops")
+    adapter, heard = await _listening(zulip)
+    zulip.archive(ops)
+    await until(lambda: len(heard.removed) == 1)
+    await adapter.stop()
+    assert (heard.removed[0].channel_id, heard.removed[0].deleted) == (str(ops), False)
+
+
+async def test_renames_and_privacy_changes_follow_the_room(zulip: FakeZulip) -> None:
+    ops = zulip.add_stream("ops")
+    adapter, heard = await _listening(zulip)
+    zulip.rename(ops, "operations")
+    zulip.make_private(ops)
+    await until(lambda: len(heard.typed) == 1)
+    await adapter.stop()
+    assert heard.renamed == [(str(ops), "ops", "operations")]
+    assert heard.typed == [(str(ops), "channel_private")]

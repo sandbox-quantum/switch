@@ -7,6 +7,7 @@ import logging
 import re
 import time
 import uuid
+from collections import deque
 from collections.abc import (
     AsyncIterator,
     Awaitable,
@@ -505,6 +506,13 @@ class _PendingOutboundGroup:
 LOBBY_NOTICE_EVERY_SECONDS = 600.0
 _LOBBY_NOTICE_SENDERS_MAX = 4096
 
+# How many commands one person may type in the app's direct chat in a minute.
+# The rest are neither run nor answered until a minute has passed with fewer:
+# every answer is a call against the bot's budget at its platform, which one
+# person typing on would otherwise spend for every room the bridge serves.
+LOBBY_COMMANDS_PER_MINUTE = 6
+_LOBBY_COMMAND_WINDOW_SECONDS = 60.0
+
 
 # How long a channel the app was just added to waits before saying it has no
 # agents: long enough for an invite sent with the add to arrive.
@@ -852,6 +860,9 @@ class CollaborationCore:
         # Who wrote to the app directly and was told agents don't answer
         # there, and when (`_lobby_notice_due`).
         self._lobby_notice_sent: dict[str, float] = {}
+        # When each command typed in the app's direct chat in the last minute
+        # arrived, per sender (`_lobby_command_allowed`).
+        self._lobby_commands: dict[str, deque[float]] = {}
         # Channels Switch is itself provisioning right now (outbound room
         # creation / bridge change). The bot auto-joins a channel the instant
         # it is created, which fires an inbound join before the room↔channel
@@ -1160,6 +1171,7 @@ class CollaborationCore:
     async def _start(self) -> None:
         await self._load_channel_map()
         await self._load_existing_human_actors()
+        self._adapter.set_linked_member_check(self._is_linked_member)
         self._adapter.set_channel_migration_handler(self._handle_channel_migrated)
         self._adapter.set_channel_type_handler(self._record_channel_type)
         self._adapter.set_channel_rename_handler(self._handle_channel_named)
@@ -2457,6 +2469,12 @@ class CollaborationCore:
                 is not None
             ]
 
+    async def _is_linked_member(self, external_user_id: str) -> bool:
+        """Whether `external_user_id` is a verified linked member of the
+        bridge's workspace (`_member_claimants`). What the adapter asks
+        through `PlatformAdapter.is_linked_member`."""
+        return bool(await self._member_claimants(external_user_id))
+
     async def _linked_member(self, external_user_id: str) -> str | None:
         """The one member of the bridge's workspace who has confirmed a chat
         account on this connection (`_member_claimants`); None for an account
@@ -2626,6 +2644,38 @@ class CollaborationCore:
             self._lobby_notice_sent.pop(next(iter(self._lobby_notice_sent)))
         self._lobby_notice_sent[sender_id] = now
         return True
+
+    def _lobby_command_allowed(self, cmd: InboundCommand) -> bool:
+        """Whether a command typed in the app's direct chat is run and
+        answered: its sender has typed fewer than `LOBBY_COMMANDS_PER_MINUTE`
+        there in the last minute, counting the ones dropped. The first one
+        dropped in a run is a warning; the rest are debug. In memory, like
+        `_lobby_notice_due`."""
+        now = time.monotonic()
+        sent = self._lobby_commands.pop(cmd.sender_id, None)
+        if sent is None:
+            sent = deque()
+            if len(self._lobby_commands) >= _LOBBY_NOTICE_SENDERS_MAX:
+                self._lobby_commands.pop(next(iter(self._lobby_commands)))
+        while sent and now - sent[0] >= _LOBBY_COMMAND_WINDOW_SECONDS:
+            sent.popleft()
+        sent.append(now)
+        self._lobby_commands[cmd.sender_id] = sent
+        if len(sent) <= LOBBY_COMMANDS_PER_MINUTE:
+            return True
+        logger.log(
+            logging.WARNING
+            if len(sent) == LOBBY_COMMANDS_PER_MINUTE + 1
+            else logging.DEBUG,
+            "[BRIDGE-IN] %s command %s from %s in direct chat %s dropped: more "
+            "than %d a minute",
+            _log_platform(self),
+            cmd.command,
+            _log_id(cmd.sender_id),
+            _log_id(cmd.channel_id),
+            LOBBY_COMMANDS_PER_MINUTE,
+        )
+        return False
 
     async def _handle_post(self, msg: InboundMessage) -> str | None:
         """`_handle_inbound_message`, once for each post, however often it is
@@ -3556,6 +3606,8 @@ class CollaborationCore:
         # Reported as its sender's, a room made for its channel included.
         await CollaborationCore._attribute_sender(self, cmd.sender_id, from_app=False)
         if cmd.channel_type == "lobby":
+            if not CollaborationCore._lobby_command_allowed(self, cmd):
+                return
             reached = await self._remember_lobby_sender(cmd.sender_id, cmd.sender_name)
             if reached is not None:
                 await self._tell_command_limit_reached(cmd, reached)
@@ -3697,7 +3749,8 @@ class CollaborationCore:
         and there each command's own rules apply as in any room. A direct
         chat with no room yet gets none from a command, since only a message
         makes the buddy room (`_buddy_dm_room`), and Start is only ever the
-        hello. A command is answered every time, since it was run on purpose.
+        hello. A command is answered every time, since it was run on purpose,
+        up to `LOBBY_COMMANDS_PER_MINUTE` a minute (`_lobby_command_allowed`).
 
         That holds for a command on an agent change (`CONFIRM_COMMAND`) too,
         typed or pressed on its notice: the notice is posted in the agent's

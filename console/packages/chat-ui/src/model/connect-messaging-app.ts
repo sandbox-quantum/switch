@@ -206,7 +206,7 @@ export function publicAddressMissing(
 }
 
 /** The platforms whose own-app setup is walked through step by step. */
-export const GUIDED_PLATFORMS = ['slack'] as const;
+export const GUIDED_PLATFORMS = ['slack', 'zulip'] as const;
 export type GuidedPlatform = (typeof GUIDED_PLATFORMS)[number];
 
 export function isGuidedPlatform(key: string | null | undefined): key is GuidedPlatform {
@@ -217,15 +217,18 @@ export function isGuidedPlatform(key: string | null | undefined): key is GuidedP
  * on a server's own app they are, even where a shared app makes them optional. */
 export const GUIDE_REQUIRED_FIELDS: Record<GuidedPlatform, readonly string[]> = {
   slack: ['bot_token', 'app_token'],
+  zulip: ['server_url', 'bot_email', 'api_key'],
 };
 
 /** The fields the guide fills in itself, which the form does not ask for. */
 export const GUIDE_FILLED_FIELDS: Record<GuidedPlatform, readonly string[]> = {
   slack: ['workspace_id'],
+  zulip: ['server_url'],
 };
 
 /** The fields the guide asks for itself, each in the step that says where to
  * find it, so the form does not ask for them again below. */
 export const GUIDE_ASKED_FIELDS: Record<GuidedPlatform, readonly string[]> = {
   slack: ['bot_token', 'app_token'],
+  zulip: ['bot_email', 'api_key'],
 };

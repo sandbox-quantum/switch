@@ -1,0 +1,119 @@
+"""A request card as a Zulip poll.
+
+A poll is a message whose content starts with `/poll`: its first line is the
+question and each line after it an option, where Zulip splits lines as
+Python's `str.splitlines` does (so at form feeds, separators and the Unicode
+line breaks too). Zulip strips a leading `-` or `*` and the spaces around an
+option, drops blank lines, and a client hides an option that repeats another,
+so a label that would come out changed, merged, split or missing would shift
+every option after it: such a card stays text. A vote
+names an option by its key, `canned,<index>` for the options the poll was
+posted with, counted from 0.
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass
+from typing import Any
+
+from switch_core.bridges.collaboration.session.renderers import (
+    Control,
+    numbered_label,
+)
+from switch_core.bridges.collaboration.zulip.text import cut, one_line
+from switch_core.sessions.contract import ApprovalContent, SnapshotRequest
+
+#: How long a poll's question may be before it is cut. Zulip sets no limit
+#: but the message's own; a phone shows a question on a few lines.
+QUESTION_LIMIT = 300
+#: How much of an option a poll shows.
+LABEL_LIMIT = 120
+
+
+def question_of(request: SnapshotRequest) -> str:
+    content = request.content
+    if isinstance(content, ApprovalContent):
+        return content.title
+    question = content.questions[0]
+    return question.title or question.prompt
+
+
+def one_poll_line(text: str) -> bool:
+    """Whether Zulip reads `text` as exactly one line of a poll."""
+    return len(text.splitlines()) == 1
+
+
+def poll_question(agent_label: str, question: str) -> str:
+    """The poll's question: the agent's name and what it asks, on one line.
+    A poll must start with `/poll`, so the name can't head the message.
+    Folding whitespace also folds every line break Zulip splits at."""
+    return cut(one_line(f"{agent_label}: {question}"), QUESTION_LIMIT)
+
+
+def poll_labels(controls: list[Control]) -> list[str] | None:
+    """What each option of the poll says, or None where Zulip would show
+    them changed or out of order."""
+    labels = [numbered_label(control, LABEL_LIMIT) for control in controls]
+    if not labels:
+        return None
+    seen: set[str] = set()
+    for label, control in zip(labels, controls, strict=True):
+        if not one_poll_line(control.label) or not control.label.strip():
+            return None
+        if not one_poll_line(label) or label != label.strip() or label in seen:
+            return None
+        seen.add(label)
+    return labels
+
+
+def poll_content(question: str, labels: list[str]) -> str:
+    """The poll's message. Raises `ValueError` for a question or an option
+    Zulip would read as more than one line, which would shift the options."""
+    if not all(one_poll_line(line) for line in [question, *labels]):
+        raise ValueError("a poll's question and options must each be one line")
+    return "\n".join([f"/poll {question}", *labels])
+
+
+def retitle(message_id: str, question: str) -> dict[str, str]:
+    """The form `POST /submessage` takes to change a poll's question, which
+    only its author may do."""
+    return {
+        "message_id": message_id,
+        "msg_type": "widget",
+        "content": json.dumps({"type": "question", "question": question}),
+    }
+
+
+@dataclass(frozen=True)
+class Vote:
+    voter_id: int
+    position: int
+    submessage_id: int
+
+
+def vote_in(submessage: dict[str, Any], options: int) -> Vote | None:
+    """A vote for one of the poll's own `options`, or None for anything else:
+    a vote taken back, a vote on an option someone added, a new option, a
+    changed question, or what the poll was made with."""
+    if submessage.get("msg_type") != "widget":
+        return None
+    try:
+        content = json.loads(str(submessage.get("content", "")))
+    except ValueError:
+        return None
+    if not isinstance(content, dict) or content.get("type") != "vote":
+        return None
+    if content.get("vote") != 1:
+        return None
+    key = content.get("key")
+    if not isinstance(key, str) or not key.startswith("canned,"):
+        return None
+    index = key.removeprefix("canned,")
+    if not index.isdigit() or int(index) >= options:
+        return None
+    return Vote(
+        voter_id=int(submessage["sender_id"]),
+        position=int(index) + 1,
+        submessage_id=int(submessage.get("submessage_id", submessage.get("id", 0))),
+    )

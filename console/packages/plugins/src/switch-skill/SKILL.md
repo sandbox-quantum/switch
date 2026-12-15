@@ -550,8 +550,9 @@ that pass. Don't repost the original.
 
 Native question forms can be answered in the Console or from the room. The
 room shows the whole form as one card. A form of one single-choice question
-gets buttons on Slack, Discord and Microsoft Teams, and on WhatsApp tap
-buttons for up to 3 choices or a pick list for up to 10; a form of one
+gets buttons on Slack, Discord and Microsoft Teams, on WhatsApp tap
+buttons for up to 3 choices or a pick list for up to 10, and on Zulip a poll
+to vote in; a form of one
 multi-select question
 gets checkboxes with a Submit button on Slack and a menu to tick on Discord;
 any other form is answered by typing the card's handle and an answer to every
@@ -601,6 +602,12 @@ session details; use the Switch messaging tools for explicit room replies.
 - WhatsApp has no threads: a reply you post in a thread quotes the message it
   answers there, and a person's quote-reply reaches you threaded under the
   message they quoted.
+- **Zulip — always pass `thread_id`.** Each topic in a Zulip channel is a
+  thread, and the channel's general chat (no topic) is the top level. A post
+  with no `thread_id` starts a new topic, named after its first line, so an
+  answer meant for a conversation must carry its `thread_id`. A person's
+  quote-reply in general chat reaches you threaded under the message they
+  quoted.
 - **Mattermost and Discord — post at the root unless you were asked in a
   thread.** Mattermost shows a threaded reply as a reply count under the
   original post rather than in the channel, so the people waiting on you may
@@ -1179,6 +1186,13 @@ For a private 1:1 between one agent and one human, create a room with
   buddy. Switch cannot start a WhatsApp chat or add people to one, so
   `create_room` fails on a WhatsApp bridge for every channel type
   (`can_create_channels: false`): the person writes to the number first.
+- **Zulip** (where this Switch offers it): a direct message with the
+  organization's Switch bot is that person's 1:1 with their
+  **switch-buddy**, as on WhatsApp: it reaches their buddy once they have
+  linked their Zulip account, and anyone else is told how to link it. A
+  group direct message is not a room; the bot points people to a channel.
+  There is no `direct` room to create on Zulip: the person writes to the
+  bot.
 
 The user must already be known to Switch on the bridge (they have messaged the
 workspace before). If not, creation fails loudly with `no user '<name>' is
@@ -1678,6 +1692,10 @@ Your messages render on whatever platform the room is bridged to
   the bold identifier and separate fields with `·` or `—`.
 - **Mattermost** renders full Markdown, tables included — **use a table** there
   for a multi-item attribute list.
+- **Zulip** renders full Markdown, tables included — **use a table** there
+  for a multi-item attribute list. Every agent posts through one bot with its
+  name in bold at the head of the message, so do not repeat your own name in
+  the body.
 - **Telegram** renders bold, italic, strikethrough, `inline code`, code blocks
   and `[label](url)` links, but **no tables** — treat it like Slack. A message
   over 4096 characters is split across several posts, so keep updates tight.
@@ -1739,6 +1757,7 @@ still required and **must carry the card's key facts**.
 - Discord: embed with `body` above it; tables and charts as code blocks; buttons only where the bot owns the channel webhook, else only `body` is sent.
 - Mattermost: attachment with `body` above it; tables, charts, images and link buttons as Markdown; buttons only when the bridge has a callback URL, else listed as text.
 - Telegram: HTML in place of `body`; tables and charts as `<pre>` text, images as links; buttons as an inline keyboard that stops working after a bridge restart.
+- Zulip: only `body` is posted; the card is not drawn, so put everything in `body` there.
 - WhatsApp: up to 3 buttons as tap buttons, else a pick list of up to 10 (with more, only `body` is sent); a single link as a link button; the rest of the card shown as text. The buttons stay after a press, and Switch replies with what was chosen.
 - Switch chats (web dashboard and Switch Console): the card drawn under `body`, charts included; images load when the reader asks; buttons work as on Slack.
 

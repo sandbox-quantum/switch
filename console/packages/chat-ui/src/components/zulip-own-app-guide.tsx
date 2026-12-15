@@ -1,0 +1,421 @@
+import { useQuery } from '@tanstack/react-query';
+import { ExternalLink, FileUp } from 'lucide-react';
+import { type DragEvent, useEffect, useRef, useState } from 'react';
+import type {
+  BridgeConfigField,
+  ZulipBot,
+  ZulipBotChecked,
+  ZulipServerInfo,
+  ZulipTurnMode,
+} from '../contracts/switch-servers';
+import { readZuliprc, sameZulipOrg, ZULIPRC_MAX_LENGTH, zulipOrgAddress } from '../model/zuliprc';
+import { Button } from '../primitives/button';
+import { Field, FieldLabel } from '../primitives/field';
+import { Input } from '../primitives/input';
+import { Spinner } from '../primitives/spinner';
+import { Textarea } from '../primitives/textarea';
+import { configText, GuideStatus, GuideStep, useSettled } from './own-app-guide-parts';
+
+/** What the app showing the guide provides: how it reaches the server and opens links. */
+export type ZulipGuideHost = {
+  /** Keeps one workspace's lookups apart from another's. */
+  scope: string;
+  /** `POST /collaborations/setup/zulip/server`. A refusal throws with the server's sentence. */
+  checkServer: (serverUrl: string) => Promise<ZulipServerInfo>;
+  /** `POST /collaborations/setup/zulip/check`. A refusal throws with the server's sentence. */
+  checkBot: (bot: ZulipBot) => Promise<ZulipBotChecked>;
+  docsUrl: string;
+  openExternal: (url: string, failureTitle: string) => Promise<boolean>;
+  describeError: (error: unknown, fallback: string) => string;
+};
+
+export type ZulipOwnAppGuideProps = {
+  config: Record<string, string | boolean>;
+  /** The platform's own description of the fields the guide asks for. */
+  fields: readonly BridgeConfigField[];
+  /** Fill in, or clear with null, a field the guide works out itself. */
+  setField: (key: string, value: string | null) => void;
+  /** Set, or clear with null, a field the person types into the guide. */
+  setInput: (key: string, value: string | null) => void;
+};
+
+/** What became of the last zuliprc given: the bot it named, or why it was refused. Never the key. */
+type ZuliprcOutcome = { kind: 'read'; email: string } | { kind: 'refused'; reason: string };
+
+const TURN_MODE_TEXT: Record<ZulipTurnMode, string> = {
+  live: 'Switch shows live progress by editing its message.',
+  reactions:
+    'Your organization limits message editing, so Switch shows progress with a 👀 reaction and posts the answer as a new message. An admin can allow editing at any time under Organization settings, and Switch switches over by itself.',
+};
+
+/** One of the bot's credentials, typed by hand where there is no zuliprc to give. */
+function CredentialField({
+  fieldKey,
+  fallbackLabel,
+  secret,
+  config,
+  fields,
+  setInput,
+}: {
+  fieldKey: string;
+  fallbackLabel: string;
+  secret: boolean;
+} & Pick<ZulipOwnAppGuideProps, 'config' | 'fields' | 'setInput'>) {
+  const field = fields.find((f) => f.key === fieldKey);
+  const value = config[fieldKey];
+  const inputId = `own-app-${fieldKey}`;
+  return (
+    <Field>
+      <FieldLabel htmlFor={inputId}>{field?.label ?? fallbackLabel}</FieldLabel>
+      <Input
+        id={inputId}
+        // The key is masked, so it is not left readable on screen.
+        type={secret ? 'password' : 'text'}
+        autoComplete={secret ? 'new-password' : 'off'}
+        spellCheck={false}
+        value={typeof value === 'string' ? value : ''}
+        onChange={(e) => setInput(fieldKey, e.target.value === '' ? null : e.target.value)}
+      />
+    </Field>
+  );
+}
+
+/**
+ * Connecting a Zulip bot of your own, one step at a time: the organization's
+ * address, checked against its server before anyone makes a bot; making a
+ * Generic bot there; its zuliprc, read here in the browser for the bot's email
+ * and key; and a check of the bot, which says how Switch will show an agent at
+ * work in this organization. The organization's own address is filled in for
+ * the form once the bot checks out, so Connect waits for the check.
+ *
+ * The zuliprc's text goes no further than {@link readZuliprc}: it is never
+ * kept, and the key it holds lives only in the form, masked.
+ */
+export function ZulipOwnAppGuide({
+  host,
+  config,
+  fields,
+  setField,
+  setInput,
+}: ZulipOwnAppGuideProps & { host: ZulipGuideHost }) {
+  const { openExternal, describeError } = host;
+  const [address, setAddress] = useState('');
+  const [submitted, setSubmitted] = useState<string | null>(null);
+  const [addressProblem, setAddressProblem] = useState<string | null>(null);
+  const [zuliprc, setZuliprc] = useState<ZuliprcOutcome | null>(null);
+  const [dragging, setDragging] = useState(false);
+  const fileInput = useRef<HTMLInputElement>(null);
+
+  // A check stands until what it checked changes or the person asks again,
+  // rather than running again, and flickering, whenever the window regains focus.
+  const server = useQuery({
+    queryKey: ['zulip-own-app-server', host.scope, submitted],
+    queryFn: () => host.checkServer(submitted ?? ''),
+    enabled: submitted !== null,
+    retry: false,
+    gcTime: 0,
+    staleTime: Infinity,
+  });
+  const realm = submitted !== null && server.data?.supported ? server.data : null;
+
+  const liveEmail = configText(config, 'bot_email');
+  const liveKey = configText(config, 'api_key');
+  const email = useSettled(liveEmail);
+  const key = useSettled(liveKey);
+  const ready = realm !== null && email !== '' && key !== '';
+  const check = useQuery({
+    queryKey: ['zulip-own-app-check', host.scope, realm?.realmUrl, email, key],
+    queryFn: () =>
+      host.checkBot({ serverUrl: realm?.realmUrl ?? '', botEmail: email, apiKey: key }),
+    enabled: ready,
+    retry: false,
+    gcTime: 0,
+    staleTime: Infinity,
+  });
+  // What was checked is what the form holds, not what it held a moment ago.
+  const settling = email !== liveEmail || key !== liveKey;
+  const works = ready && !!check.data && !settling;
+  const connectTo = works && realm !== null ? realm.realmUrl : null;
+
+  useEffect(() => {
+    setField('server_url', connectTo);
+  }, [connectTo, setField]);
+
+  const submitAddress = () => {
+    if (address.trim() === '') return;
+    const found = zulipOrgAddress(address);
+    if (found.kind === 'refused') {
+      setSubmitted(null);
+      setAddressProblem(found.reason);
+      return;
+    }
+    setAddressProblem(null);
+    if (found.url !== submitted) setSubmitted(found.url);
+    else if (!server.isFetching) void server.refetch();
+  };
+
+  const editAddress = (next: string) => {
+    setAddress(next);
+    setSubmitted(null);
+    setAddressProblem(null);
+    // A bot belongs to one organization: its key is never sent to another.
+    setZuliprc(null);
+    setInput('bot_email', null);
+    setInput('api_key', null);
+  };
+
+  const takeZuliprc = (text: string) => {
+    if (realm === null || text.trim() === '') return;
+    const read = readZuliprc(text);
+    if (read.kind === 'refused') {
+      setZuliprc(read);
+      return;
+    }
+    const { site } = read.zuliprc;
+    if (site !== null && !sameZulipOrg(site, realm.realmUrl)) {
+      setZuliprc({
+        kind: 'refused',
+        reason: `This zuliprc is for ${site}, not ${realm.realmUrl} from step 1. Use the zuliprc of a bot in ${realm.realmName}, or change the address in step 1.`,
+      });
+      return;
+    }
+    setInput('bot_email', read.zuliprc.email);
+    setInput('api_key', read.zuliprc.key);
+    setZuliprc({ kind: 'read', email: read.zuliprc.email });
+  };
+
+  const takeFile = async (file: File) => {
+    if (file.size > ZULIPRC_MAX_LENGTH) {
+      setZuliprc({ kind: 'refused', reason: 'That file is too big to be a zuliprc.' });
+      return;
+    }
+    let text: string;
+    try {
+      text = await file.text();
+    } catch {
+      setZuliprc({ kind: 'refused', reason: 'Could not read that file. Paste its text instead.' });
+      return;
+    }
+    takeZuliprc(text);
+  };
+
+  const drop = (e: DragEvent<HTMLTextAreaElement>) => {
+    // Left alone, a file dropped on the page opens in place of the app.
+    e.preventDefault();
+    setDragging(false);
+    const file = e.dataTransfer.files[0];
+    if (file) void takeFile(file);
+    else takeZuliprc(e.dataTransfer.getData('text/plain'));
+  };
+
+  // A credential typed by hand is no longer the one the zuliprc gave.
+  const typeCredential = (fieldKey: string, value: string | null) => {
+    setZuliprc(null);
+    setInput(fieldKey, value);
+  };
+  const credentialProps = { config, fields, setInput: typeCredential };
+  const addressFirst = (
+    <p className="text-foreground-muted">
+      {submitted !== null && server.data && !server.data.supported
+        ? 'This needs an organization on Zulip 11.0 or later.'
+        : "Enter your organization's address first."}
+    </p>
+  );
+  return (
+    <section className="space-y-2">
+      <div className="flex items-center justify-between gap-2">
+        <h3 className="text-sm text-foreground-muted">Zulip bot setup</h3>
+        <button
+          type="button"
+          className="flex items-center gap-1 text-xs text-foreground-muted underline underline-offset-2 hover:text-foreground"
+          onClick={() => void openExternal(host.docsUrl, 'Could not open the setup guide')}
+        >
+          How to set up Zulip
+          <ExternalLink className="size-3" />
+        </button>
+      </div>
+      <ol className="rounded-xl border border-border bg-background-1 p-4">
+        <GuideStep n={1} title="Your organization's address" done={realm !== null}>
+          <p>The address you open Zulip at.</p>
+          <div className="flex items-end gap-2">
+            <Field>
+              <FieldLabel htmlFor="own-app-zulip-address" className="sr-only">
+                Organization address
+              </FieldLabel>
+              <Input
+                id="own-app-zulip-address"
+                placeholder="https://zulip.example.com"
+                autoComplete="url"
+                spellCheck={false}
+                value={address}
+                onChange={(e) => editAddress(e.target.value)}
+                onBlur={submitAddress}
+              />
+            </Field>
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={address.trim() === '' || server.isFetching}
+              onClick={submitAddress}
+            >
+              {server.isFetching && <Spinner className="size-3.5" />}
+              Continue
+            </Button>
+          </div>
+          {addressProblem !== null && <GuideStatus ok={false}>{addressProblem}</GuideStatus>}
+          {submitted !== null && server.isFetching && (
+            <p className="flex items-center gap-1.5 text-xs text-foreground-muted">
+              <Spinner className="size-3" /> Checking the address with Zulip…
+            </p>
+          )}
+          {submitted !== null && server.data && !server.isFetching && (
+            <GuideStatus ok={server.data.supported}>
+              {server.data.supported ? (
+                <>
+                  <b>{server.data.realmName}</b>, at {server.data.realmUrl}, on Zulip{' '}
+                  {server.data.zulipVersion}.
+                </>
+              ) : (
+                <>
+                  <b>{server.data.realmName}</b> runs Zulip {server.data.zulipVersion}. Switch needs
+                  Zulip 11.0 or later, so ask whoever runs your Zulip to upgrade it.
+                </>
+              )}
+            </GuideStatus>
+          )}
+          {submitted !== null && server.isError && !server.isFetching && (
+            <GuideStatus ok={false}>
+              {describeError(server.error, 'Could not check that address.')}
+            </GuideStatus>
+          )}
+        </GuideStep>
+        <GuideStep n={2} title="Create a Generic bot" done={works}>
+          {realm === null ? (
+            addressFirst
+          ) : (
+            <>
+              <p>
+                Open your bots in Zulip and click <b>Add a new bot</b>. Pick <b>Generic bot</b> as
+                its type, and give it the name people will tag to reach your agents.
+              </p>
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() =>
+                  void openExternal(`${realm.realmUrl}/#settings/your-bots`, 'Could not open Zulip')
+                }
+              >
+                Open your bots in Zulip
+                <ExternalLink className="size-3.5" />
+              </Button>
+              <p className="text-xs text-foreground-muted">
+                Make this bot for Switch alone. Its owner should be someone who&apos;ll stay: Zulip
+                turns a bot off when its owner&apos;s account is deactivated.
+              </p>
+            </>
+          )}
+        </GuideStep>
+        <GuideStep n={3} title="Give Switch the bot's zuliprc" done={works}>
+          {realm === null ? (
+            addressFirst
+          ) : (
+            <>
+              <p>
+                On the bot&apos;s card, copy its zuliprc and paste it here, or download it and drop
+                the file here. It&apos;s read on this page and goes no further.
+              </p>
+              <Field>
+                <FieldLabel htmlFor="own-app-zuliprc" className="sr-only">
+                  The bot&apos;s zuliprc
+                </FieldLabel>
+                <Textarea
+                  id="own-app-zuliprc"
+                  className={dragging ? 'border-border-primary' : undefined}
+                  placeholder="Paste the zuliprc, or drop the file here"
+                  spellCheck={false}
+                  autoComplete="off"
+                  // Always empty: what is pasted is read at once and never kept or shown.
+                  value=""
+                  onChange={(e) => takeZuliprc(e.target.value)}
+                  onDragOver={(e) => {
+                    e.preventDefault();
+                    setDragging(true);
+                  }}
+                  onDragLeave={() => setDragging(false)}
+                  onDrop={drop}
+                />
+              </Field>
+              <input
+                ref={fileInput}
+                type="file"
+                className="hidden"
+                aria-label="The bot's zuliprc file"
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  // Cleared, so choosing the same file again reads it again.
+                  e.target.value = '';
+                  if (file) void takeFile(file);
+                }}
+              />
+              <Button size="sm" variant="outline" onClick={() => fileInput.current?.click()}>
+                <FileUp className="size-3.5" />
+                Choose the file
+              </Button>
+              {zuliprc?.kind === 'read' && (
+                <GuideStatus ok>
+                  Read the email and key of <b>{zuliprc.email}</b>.
+                </GuideStatus>
+              )}
+              {zuliprc?.kind === 'refused' && (
+                <GuideStatus ok={false}>{zuliprc.reason}</GuideStatus>
+              )}
+              <p className="pt-1 text-xs text-foreground-muted">Or type them in:</p>
+              <CredentialField
+                fieldKey="bot_email"
+                fallbackLabel="Bot email"
+                secret={false}
+                {...credentialProps}
+              />
+              <CredentialField
+                fieldKey="api_key"
+                fallbackLabel="Bot API key"
+                secret
+                {...credentialProps}
+              />
+            </>
+          )}
+        </GuideStep>
+        <GuideStep n={4} title="Check the bot" done={works}>
+          {realm === null ? (
+            addressFirst
+          ) : liveEmail === '' || liveKey === '' ? (
+            <p className="text-foreground-muted">
+              Switch checks the bot as soon as it has its email and key.
+            </p>
+          ) : settling || check.isFetching ? (
+            <p className="flex items-center gap-1.5 text-xs text-foreground-muted">
+              <Spinner className="size-3" /> Checking the bot with Zulip…
+            </p>
+          ) : check.data ? (
+            <>
+              <GuideStatus ok>
+                <b>{check.data.botFullName}</b> ({check.data.botEmail}) works
+                {check.data.ownerName !== null && <>, owned by {check.data.ownerName}</>}.
+              </GuideStatus>
+              <p className="text-xs">{TURN_MODE_TEXT[check.data.turnMode]}</p>
+            </>
+          ) : check.isError ? (
+            <>
+              <GuideStatus ok={false}>
+                {describeError(check.error, 'Could not check the bot.')}
+              </GuideStatus>
+              <Button size="sm" variant="outline" onClick={() => void check.refetch()}>
+                Check again
+              </Button>
+            </>
+          ) : null}
+        </GuideStep>
+      </ol>
+    </section>
+  );
+}

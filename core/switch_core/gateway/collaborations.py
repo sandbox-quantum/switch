@@ -44,6 +44,10 @@ from switch_core.bridges.collaboration.own_app_setup import (
     slack_create_url,
     slack_manifest,
 )
+from switch_core.bridges.collaboration.zulip.adapter import (
+    ZulipAdapter,
+    ZulipServerInfo,
+)
 from switch_core.config import SwitchConfig
 from switch_core.db.audit import AuditAction, record_audit_event, seconds_since_last
 from switch_core.db.models import (
@@ -99,6 +103,10 @@ from switch_core.gateway.schemas import (
     SlackTokensChecked,
     UnconfirmedLink,
     VerifyIdentitySessionRequest,
+    ZulipBotCheck,
+    ZulipBotChecked,
+    ZulipServerCheck,
+    ZulipServerChecked,
 )
 from switch_core.request_validation import describe_errors
 from switch_core.room_service import RoomService
@@ -183,6 +191,14 @@ async def _attention(
         return None
 
 
+def _unoffered_attention(platform: str) -> str:
+    return (
+        f"This server no longer offers {platform}, so this messaging app is "
+        f"stopped. Ask whoever runs your Switch server to offer {platform} "
+        "again, or delete this messaging app."
+    )
+
+
 def _places_app_in_teams(
     bridge_id: str, collab_lifecycle: CollaborationBridgeLifecycleService
 ) -> bool:
@@ -263,7 +279,11 @@ async def _detail(
 ) -> BridgeDetail:
     """One place every response shape is built, so a new field cannot reach
     some endpoints and miss others. `is_default` overrides the stored value for
-    a caller that just changed it in the same request."""
+    a caller that just changed it in the same request.
+
+    A bridge on a platform this server no longer offers is still listed, so
+    it can be seen and deleted, with that as its attention and no commands."""
+    unoffered = collab_lifecycle.unoffered_platform(bridge.type)
     return BridgeDetail(
         bridge_id=bridge.id,
         bridge_type=bridge.type,
@@ -302,12 +322,19 @@ async def _detail(
         directory_search_hint=collab_lifecycle.directory_search_hint(
             bridge.id, bridge.type
         ),
-        attention=await _attention(bridge.id, collab_lifecycle),
+        attention=(
+            _unoffered_attention(unoffered)
+            if unoffered is not None
+            else collab_lifecycle.shared_claim_attention(bridge.id)
+            or await _attention(bridge.id, collab_lifecycle)
+        ),
         team_placement_supported=_places_app_in_teams(bridge.id, collab_lifecycle),
         receives_webhooks=collab_lifecycle.receives_webhooks(bridge.type),
         webhook_url=collab_lifecycle.webhook_url(bridge.id, bridge.type),
-        commands=collab_lifecycle.typed_commands(
-            bridge.type, bridge.connection_config or {}
+        commands=(
+            collab_lifecycle.typed_commands(bridge.type, bridge.connection_config or {})
+            if unoffered is None
+            else {}
         ),
         can_manage=administers,
         can_delete=administers,
@@ -377,6 +404,79 @@ async def check_slack_tokens(
         workspace_id=checked.workspace_id,
         workspace_name=checked.workspace_name,
         bot_name=checked.bot_name,
+    )
+
+
+def _require_zulip(collab_lifecycle: CollaborationBridgeLifecycleService) -> None:
+    if collab_lifecycle.adapter_class("zulip") is None:
+        raise HTTPException(status_code=404, detail="This server does not offer Zulip.")
+
+
+def _server_checked(info: ZulipServerInfo) -> dict[str, object]:
+    return {
+        "realm_url": info.realm_url,
+        "realm_name": info.realm_name,
+        "zulip_version": info.zulip_version,
+        "feature_level": info.feature_level,
+        "supported": info.supported,
+    }
+
+
+@router.post("/setup/zulip/server")
+async def check_zulip_server(
+    req: ZulipServerCheck,
+    _user: Annotated[User, Depends(require_tenant_admin)],
+    config: Annotated[SwitchConfig, Depends(get_config)],
+    collab_lifecycle: Annotated[
+        CollaborationBridgeLifecycleService, Depends(get_collab_lifecycle)
+    ],
+) -> ZulipServerChecked:
+    """The Zulip organization at an address someone typed: its own address,
+    its name, and whether Switch can run on its version. Asks nothing of
+    anyone's account."""
+    _require_zulip(collab_lifecycle)
+    try:
+        info = await ZulipAdapter.server_info(
+            req.server_url.strip(), outbound_policy=config.outbound_policy
+        )
+    except BridgeCredentialError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    return ZulipServerChecked.model_validate(_server_checked(info))
+
+
+@router.post("/setup/zulip/check")
+async def check_zulip_bot(
+    req: ZulipBotCheck,
+    _user: Annotated[User, Depends(require_tenant_admin)],
+    config: Annotated[SwitchConfig, Depends(get_config)],
+    collab_lifecycle: Annotated[
+        CollaborationBridgeLifecycleService, Depends(get_collab_lifecycle)
+    ],
+) -> ZulipBotChecked:
+    """Whether a Zulip bot's email and key work and it is one Switch can run
+    as (a Generic bot, on a version of Zulip it supports), with who owns it
+    and how turns will show there. Stores nothing, and never returns the
+    key."""
+    _require_zulip(collab_lifecycle)
+    try:
+        checked = await ZulipAdapter.check_setup(
+            {
+                "server_url": req.server_url.strip(),
+                "bot_email": req.bot_email.strip(),
+                "api_key": req.api_key.get_secret_value().strip(),
+            },
+            outbound_policy=config.outbound_policy,
+        )
+    except BridgeCredentialError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    return ZulipBotChecked.model_validate(
+        {
+            **_server_checked(checked.server),
+            "bot_full_name": checked.bot_full_name,
+            "bot_email": checked.bot_email,
+            "owner_name": checked.owner_name,
+            "turn_mode": checked.turn_mode,
+        }
     )
 
 
@@ -635,6 +735,13 @@ async def update_bridge(
                         "messaging app: Switch manages it for the installed app."
                     ),
                 )
+        # Before anything is checked against the platform, which sends the
+        # stored secret wherever the merged settings point.
+        secret_needed = collab_lifecycle.edit_needs_credentials(
+            bridge.type, current, payload.connection_config
+        )
+        if secret_needed is not None:
+            raise HTTPException(status_code=422, detail=secret_needed)
         # Not held across the platform's credential check; nothing is written
         # until it passes, so a refused edit still changes nothing.
         await session.commit()

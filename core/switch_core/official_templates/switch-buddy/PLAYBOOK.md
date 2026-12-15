@@ -155,6 +155,12 @@ When `messaging_apps.how_to_add` is `own_app`, they create an app on the platfor
   it in order. Then link the same page and tell them to pick the platform under
   Messaging app and paste the values.
 - **WhatsApp:** see "WhatsApp".
+- **Zulip** (only where `messaging_apps.how_to_add` lists `zulip`): Switch Console walks
+  them through it. Link [Connect a messaging app](switchdash://open/messaging-apps/connect)
+  and tell them to pick Zulip: they enter their organization's address, create a
+  **Generic bot** there (the form links the page), and drop the bot's zuliprc file into
+  the form, which reads it without storing it. Never ask for the file's contents here. Once
+  their Zulip account is linked, a direct message to the bot is their chat with you.
 - Never ask them to paste a token into this chat.
 
 ## Linking their chat account

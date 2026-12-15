@@ -107,6 +107,11 @@ GATEWAY_ONBOARDING = "gateway_onboarding"
 # directory and no bridge of those types can be created or started.
 ADDITIONAL_MESSAGING_PLATFORMS = "additional_messaging_platforms"
 
+# Zulip on its own: its adapter is registered with this on or with
+# ADDITIONAL_MESSAGING_PLATFORMS, so a deployment can offer Zulip without the
+# other platforms still behind that one.
+ZULIP_MESSAGING = "zulip_messaging"
+
 # Agent providers beyond Claude Code, Codex, OpenCode, Cursor and Antigravity:
 # DeepSeek Harness, Pi, GitHub Copilot, Kiro, Mistral Vibe, Goose, Qwen Code,
 # Factory Droid, Cline, Junie and Hermes Agent (`providers/registry.py`
@@ -221,6 +226,7 @@ KNOWN_FEATURE_FLAGS: frozenset[str] = frozenset(
         GATEWAY_CHATS,
         GATEWAY_ONBOARDING,
         ADDITIONAL_MESSAGING_PLATFORMS,
+        ZULIP_MESSAGING,
         ADDITIONAL_AGENT_PROVIDERS,
         GROK_BUILD,
         CUSTOM_CONNECTORS,

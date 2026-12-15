@@ -1,0 +1,163 @@
+"""Zulip's message text as Switch reads and writes it: mentions, uploads,
+quote-replies, topic names and the length of one message."""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+
+from switch_core.agent_display_name import ZERO_WIDTH_SPACE
+
+#: The topic of an agent's post that starts a conversation and says nothing
+#: to name it by.
+NEW_CONVERSATION_TOPIC = "Switch"
+#: What an edit too long for one message ends with: the post it edits was
+#: split, and an edit reaches only its first part.
+EDIT_CUT_MARKER = "\n\n_… cut to fit one Zulip message._"
+
+# A file a person attached, as Zulip writes its link into the message.
+_UPLOAD_LINK = re.compile(r"\[([^\]]*)\]\(/user_uploads/([^)\s]+)\)")
+# What follows `/user_uploads/` in a link Zulip writes: the realm id, one or
+# more random segments, and the file's sanitised, percent-encoded name. The
+# bot fetches it with its own credentials, so nothing that could step out of
+# `/api/v1/user_uploads/` is accepted: no `.` or `..` segment, query or
+# fragment, and no percent-encoded dot, slash, backslash or control character.
+UPLOAD_PATH = re.compile(
+    r"\d{1,20}/(?:[A-Za-z0-9_-]{1,128}/){1,4}(?!\.{1,2}$)"
+    r"(?:[A-Za-z0-9._~+-]|%(?![01]|2[EeFf]|5[Cc])[0-9A-Fa-f]{2}){1,255}"
+)
+# A line opening or closing a fenced block: ``` or ~~~, with anything after.
+_FENCE = re.compile(r"^\s{0,3}(`{3,}|~{3,})")
+_INLINE_CODE = re.compile(r"(`+)(?:(?!\1).)+?\1")
+# `@**name**` and `@_**name**` (silent), each optionally `|user_id`.
+_MENTION = re.compile(r"@_?\*\*([^*|]+)(?:\|\d+)?\*\*")
+# The `@` of a mention that notifies: `@**Name**` for a person, `@*group*` for
+# everyone in a user group. The silent `@_**name**` notifies nobody, and the
+# channel-wide ones are `defuse_mass_mentions`'s.
+_NOTIFYING_MENTION = re.compile(
+    r"@(?=\*)(?!\*\*(?:all|everyone|stream|channel|topic)\*\*)", re.IGNORECASE
+)
+_MASS_MENTION = re.compile(
+    r"@_?\*\*(all|everyone|stream|channel|topic)\*\*", re.IGNORECASE
+)
+# A link to a message in a channel, as quote-and-reply writes it: the
+# channel's id (with its name after a dash), the topic, and the message.
+_MESSAGE_LINK = re.compile(
+    r"#narrow/(?:channel|stream)/(\d+)(?:-[^/\s)]*)?/topic/[^/\s)]*/(?:near|with)/(\d+)"
+)
+
+
+def mentioned_names(content: str) -> list[str]:
+    return [name.strip() for name in _MENTION.findall(content)]
+
+
+def translate_inbound(raw: str) -> str:
+    """Zulip's mentions as the `@name` Switch addresses agents by."""
+    return _MENTION.sub(lambda match: f"@{match.group(1)}", raw)
+
+
+def defuse_mentions(content: str, own_mention: str) -> str:
+    """Every notifying `@**Name**` and `@*group*` in `content` shown as written
+    without notifying anyone, except `own_mention`, the bot's own."""
+    pieces = content.split(own_mention) if own_mention else [content]
+    return own_mention.join(
+        _NOTIFYING_MENTION.sub("@" + ZERO_WIDTH_SPACE, piece) for piece in pieces
+    )
+
+
+def defuse_mass_mentions(text: str) -> str:
+    """`@**all**` and its kin as text, so a relayed post notifies nobody."""
+    return _MASS_MENTION.sub(lambda match: f"@{ZERO_WIDTH_SPACE}{match.group(1)}", text)
+
+
+def outside_quotes_and_code(content: str) -> str:
+    """What `content` says itself: without fenced blocks (quotes are fenced
+    `quote` blocks in Zulip), `>` quoted lines or inline code."""
+    kept: list[str] = []
+    fence: str | None = None
+    for line in content.splitlines():
+        opened = _FENCE.match(line)
+        if fence is not None:
+            if (
+                opened
+                and opened.group(1)[0] == fence[0]
+                and len(opened.group(1)) >= len(fence)
+            ):
+                fence = None
+            continue
+        if opened:
+            fence = opened.group(1)
+            continue
+        if line.lstrip().startswith(">"):
+            continue
+        kept.append(_INLINE_CODE.sub("", line))
+    return "\n".join(kept)
+
+
+@dataclass(frozen=True)
+class UploadLink:
+    name: str
+    path: str
+
+
+def upload_links(content: str) -> list[UploadLink]:
+    """The files a message attaches itself, not those it quotes or shows as code."""
+    return [
+        UploadLink(name=name, path=path)
+        for name, path in _UPLOAD_LINK.findall(outside_quotes_and_code(content))
+    ]
+
+
+def quoted_message(content: str, stream_id: int) -> int | None:
+    """The message a quote-and-reply in channel `stream_id` quotes, or None.
+
+    Only a quote of a message in the same channel counts, and only when the
+    message carries the quote block that quote-and-reply writes."""
+    if "```quote" not in content and "~~~quote" not in content:
+        return None
+    for channel, message in _MESSAGE_LINK.findall(content):
+        if int(channel) == stream_id:
+            return int(message)
+    return None
+
+
+def new_topic(content: str, limit: int) -> str:
+    """A topic for a post that starts a conversation: its first line, plain."""
+    for line in content.splitlines():
+        words = " ".join(re.sub(r"[*_`#>~|\[\]]", "", line).split())
+        if words:
+            return cut(words, limit)
+    return NEW_CONVERSATION_TOPIC
+
+
+def suffixed_topic(topic: str, mark: str, limit: int) -> str:
+    """`topic` told apart from one already taken, by `mark` after it."""
+    suffix = f" ({mark})"
+    return cut(topic, limit - len(suffix)) + suffix
+
+
+def cut(text: str, limit: int) -> str:
+    return text if len(text) <= limit else text[: max(1, limit - 1)].rstrip() + "…"
+
+
+def split(text: str, limit: int) -> list[str]:
+    """`text` in parts of at most `limit` characters, cut at a line where one fits."""
+    parts: list[str] = []
+    while len(text) > limit:
+        at = text.rfind("\n", 0, limit)
+        at = at if at > 0 else limit
+        parts.append(text[:at])
+        text = text[at:].lstrip("\n")
+    parts.append(text)
+    return parts
+
+
+def fit_edit(content: str, limit: int) -> str:
+    """`content` cut visibly to one message's `limit`."""
+    if len(content) <= limit:
+        return content
+    return content[: limit - len(EDIT_CUT_MARKER)] + EDIT_CUT_MARKER
+
+
+def one_line(text: str) -> str:
+    return " ".join(text.split())

@@ -1,0 +1,239 @@
+"""Zulip's REST API as the adapter calls it, and what its refusals mean.
+
+Every call goes through a client held to the deployment's outbound policy.
+An error answer raises `ZulipError` with Zulip's own code and words, the HTTP
+status and, for a rate limit, the wait Zulip asked for. The helpers below sort
+those into what a caller does next: wait and try again, tell the room, unlink
+a channel, or tell an admin the bot is broken.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+import httpx
+
+from switch_core.bridges.collaboration.zulip.config import ZulipConnectionConfig
+from switch_core.outbound import OutboundPolicy, guarded_async_client
+
+# Zulip holds a long poll open for about 90 seconds before it answers with a
+# heartbeat, so a read must be allowed to wait longer than that.
+POLL_TIMEOUT = httpx.Timeout(30.0, read=120.0)
+# Redirects followed to fetch an upload: a server storing files in S3
+# answers the temporary link with one, to the object.
+_MAX_DOWNLOAD_REDIRECTS = 5
+# What Zulip is asked to wait when it names no wait of its own.
+DEFAULT_RETRY_AFTER = 5.0
+
+#: Codes that mean the bot itself can no longer act, whatever it asks.
+DEAD_BOT_CODES = frozenset(
+    {
+        "INVALID_API_KEY",
+        "USER_DEACTIVATED",
+        "REALM_DEACTIVATED",
+        "NONEXISTENT_SUBDOMAIN",
+        "UNAUTHORIZED",
+        "UNAUTHENTICATED_USER",
+    }
+)
+#: What adding a reaction already there, or removing one that is not,
+#: answers: the mark is as asked either way.
+REACTION_AS_ASKED = frozenset({"REACTION_ALREADY_EXISTS", "REACTION_DOES_NOT_EXIST"})
+# What Zulip answers a post to a channel the bot can no longer reach, as
+# Zulip words it: an archived channel, or a private one it was taken out of.
+_NOT_AUTHORIZED_TO_SEND = "Not authorized to send to channel"
+_ALREADY_PRUNED = "has already been pruned"
+
+
+class ZulipError(Exception):
+    """An error answer from Zulip's API: its `code`, its own explanation, the
+    HTTP `status`, and for a rate limit the seconds it asked to wait."""
+
+    def __init__(
+        self, code: str, msg: str, *, status: int, retry_after: float | None
+    ) -> None:
+        super().__init__(f"{code}: {msg}")
+        self.code = code
+        self.msg = msg
+        self.status = status
+        self.retry_after = retry_after
+
+
+def api_client(
+    config: ZulipConnectionConfig, policy: OutboundPolicy
+) -> httpx.AsyncClient:
+    """The bot's API client, connecting only where the outbound policy allows."""
+    return guarded_async_client(
+        policy,
+        base_url=config.server_url,
+        auth=(config.bot_email, config.api_key),
+        timeout=httpx.Timeout(30.0),
+    )
+
+
+def anonymous_client(server_url: str, policy: OutboundPolicy) -> httpx.AsyncClient:
+    """A client for what a Zulip server says before anyone signs in."""
+    return guarded_async_client(
+        policy, base_url=server_url, timeout=httpx.Timeout(30.0)
+    )
+
+
+def download_client(policy: OutboundPolicy) -> httpx.AsyncClient:
+    """A client for an upload's temporary link: no credentials, and every hop
+    of a redirect held to the outbound policy."""
+    return guarded_async_client(
+        policy,
+        follow_redirects=True,
+        max_redirects=_MAX_DOWNLOAD_REDIRECTS,
+        timeout=httpx.Timeout(30.0, read=60.0),
+    )
+
+
+async def call(
+    http: httpx.AsyncClient, method: str, path: str, **kwargs: Any
+) -> dict[str, Any]:
+    """One API call; Zulip's error answers raise `ZulipError` with its own words."""
+    response = await http.request(method, path, **kwargs)
+    try:
+        body = response.json()
+    except ValueError as exc:
+        raise ZulipError(
+            "NOT_JSON",
+            f"Zulip answered {response.status_code} without JSON",
+            status=response.status_code,
+            retry_after=None,
+        ) from exc
+    if not isinstance(body, dict):
+        raise ZulipError(
+            "NOT_JSON",
+            f"Zulip answered {response.status_code} with JSON that is not an object",
+            status=response.status_code,
+            retry_after=None,
+        )
+    if body.get("result") != "success":
+        code = str(body.get("code") or response.status_code)
+        return _raise(code, str(body.get("msg", "")), response, body)
+    return body
+
+
+def _raise(
+    code: str, msg: str, response: httpx.Response, body: dict[str, Any]
+) -> dict[str, Any]:
+    retry_after: float | None = None
+    if code == "RATE_LIMIT_HIT" or response.status_code == 429:
+        code = "RATE_LIMIT_HIT"
+        retry_after = _seconds(body.get("retry-after"))
+        if retry_after is None:
+            retry_after = _seconds(response.headers.get("retry-after"))
+        if retry_after is None:
+            retry_after = DEFAULT_RETRY_AFTER
+    raise ZulipError(code, msg, status=response.status_code, retry_after=retry_after)
+
+
+def _seconds(value: object) -> float | None:
+    if isinstance(value, bool) or value is None:
+        return None
+    try:
+        seconds = float(str(value))
+    except ValueError:
+        return None
+    return max(0.0, seconds)
+
+
+def zulip_error_in(exc: BaseException) -> ZulipError | None:
+    """The `ZulipError` in `exc`'s chain of causes, outermost first."""
+    seen: BaseException | None = exc
+    while seen is not None:
+        if isinstance(seen, ZulipError):
+            return seen
+        seen = seen.__cause__
+    return None
+
+
+def throttled(exc: BaseException) -> bool:
+    return isinstance(exc, ZulipError) and exc.code == "RATE_LIMIT_HIT"
+
+
+def transient(exc: BaseException) -> bool:
+    """Whether a failure may not happen again, so the work is worth repeating:
+    the server out of reach or failing on its side, or a rate limit."""
+    if isinstance(exc, httpx.HTTPError):
+        return True
+    if not isinstance(exc, ZulipError):
+        return False
+    return (
+        exc.code in ("RATE_LIMIT_HIT", "REQUEST_TIMEOUT", "SERVER_NOT_READY")
+        or exc.status >= 500
+    )
+
+
+def channel_gone(exc: BaseException) -> bool:
+    """Whether Zulip refused because the channel is out of the bot's reach:
+    gone, archived, or private and the bot taken out of it. Zulip answers
+    some of these the same way it answers a channel whose posting rules
+    leave the bot out, so a caller asks again before acting on it."""
+    found = zulip_error_in(exc)
+    return found is not None and (
+        found.code == "STREAM_DOES_NOT_EXIST" or _NOT_AUTHORIZED_TO_SEND in found.msg
+    )
+
+
+def queue_lost(exc: BaseException) -> bool:
+    """Whether the event queue can't be read from where Switch is: Zulip
+    dropped it, or already let go of events past the position asked for
+    (another copy of the bridge acknowledged them). Either way the queue is
+    made again and what it missed caught up on."""
+    found = zulip_error_in(exc)
+    return found is not None and (
+        found.code == "BAD_EVENT_QUEUE_ID"
+        or (found.code == "BAD_REQUEST" and _ALREADY_PRUNED in found.msg)
+    )
+
+
+def dead_bot(exc: BaseException) -> bool:
+    """Whether `exc` says the bot itself can no longer act."""
+    found = zulip_error_in(exc)
+    return found is not None and (
+        found.code in DEAD_BOT_CODES
+        or (found.code == "NOT_JSON" and 300 <= found.status < 500)
+    )
+
+
+def dead_bot_attention(exc: BaseException, server_url: str) -> str | None:
+    """What a workspace admin has to do when the bot can no longer act, or
+    None when `exc` says nothing of the kind."""
+    found = zulip_error_in(exc)
+    if found is None:
+        return None
+    if found.code in ("INVALID_API_KEY", "UNAUTHORIZED", "UNAUTHENTICATED_USER"):
+        return (
+            "Zulip no longer accepts the bot's API key: it was regenerated, or "
+            "the bot was deactivated and reactivated, which gives it a new key. "
+            "Paste the bot's new zuliprc into this connection's settings."
+        )
+    if found.code == "USER_DEACTIVATED":
+        return (
+            "The Zulip bot is deactivated, so Switch can neither hear nor post. "
+            "Zulip deactivates a bot when its owner is deactivated. A Zulip "
+            "admin can reactivate it under Organization settings, Bots; that "
+            "gives it a new key, so then paste the bot's new zuliprc into this "
+            "connection's settings."
+        )
+    if found.code == "REALM_DEACTIVATED":
+        return (
+            f"The Zulip organization at {server_url} is deactivated, so Switch "
+            "can't reach it. Reactivate it in Zulip, or remove this connection."
+        )
+    if found.code == "NONEXISTENT_SUBDOMAIN":
+        return (
+            f"Zulip says there is no organization at {server_url}. Check the "
+            "address: it's the site in the bot's zuliprc."
+        )
+    if found.code == "NOT_JSON" and 300 <= found.status < 500:
+        return (
+            f"Zulip at {server_url} answered with a web page instead of its API "
+            f"(HTTP {found.status}), as a single sign-on proxy or a wrong address "
+            "does. Make sure Switch can reach the Zulip API at that address "
+            "directly."
+        )
+    return None

@@ -220,3 +220,33 @@ export type SlackOwnAppSetup = {
 
 /** Both tokens of a Slack app work, and the workspace they belong to. */
 export type SlackTokensChecked = { workspaceId: string; workspaceName: string; botName: string };
+
+/** A Zulip organization, as its server describes itself. */
+export type ZulipServerInfo = {
+  /** The organization's own address, which the connection uses. */
+  realmUrl: string;
+  realmName: string;
+  zulipVersion: string;
+  featureLevel: number;
+  /** Whether it runs a Zulip Switch works with: 11.0 or later. */
+  supported: boolean;
+};
+
+/** A Zulip bot of your own, to check before connecting it. */
+export type ZulipBot = { serverUrl: string; botEmail: string; apiKey: string };
+
+/**
+ * How Switch shows an agent at work on Zulip: by editing its own message as
+ * it goes, or, where the organization limits editing, with a 👀 reaction and
+ * the answer as a new message.
+ */
+export type ZulipTurnMode = 'live' | 'reactions';
+
+/** A Zulip bot that works: its organization, its name, who owns it and the turn mode it gets. */
+export type ZulipBotChecked = ZulipServerInfo & {
+  botFullName: string;
+  botEmail: string;
+  /** As Zulip names them; null where Zulip names no owner. */
+  ownerName: string | null;
+  turnMode: ZulipTurnMode;
+};

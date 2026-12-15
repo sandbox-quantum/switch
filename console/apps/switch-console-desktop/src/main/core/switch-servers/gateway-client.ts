@@ -15,6 +15,12 @@ import {
   roomRoutingState,
   roomTriageState,
 } from '@switch-console/chat-ui/client/room-settings-client';
+import {
+  zulipBotBody,
+  zulipBotCheckedFromJson,
+  zulipServerBody,
+  zulipServerInfoFromJson,
+} from '@switch-console/chat-ui/client/zulip-setup-wire';
 import type {
   DecisionSettings,
   DecisionSettingsInput,
@@ -28,6 +34,11 @@ import type {
   RoomRoutingState,
   RoomTriageState,
 } from '@switch-console/chat-ui/contracts/room-settings';
+import type {
+  ZulipBot,
+  ZulipBotChecked,
+  ZulipServerInfo,
+} from '@switch-console/chat-ui/contracts/switch-servers';
 import type { SignInOperation } from '@switch-console/chat-ui/model/browser-sign-in';
 import {
   type BridgeConfigSchema,
@@ -2909,6 +2920,34 @@ export async function checkSlackTokens(
     workspaceName: body.workspace_name,
     botName: body.bot_name,
   };
+}
+
+/**
+ * A Zulip organization as its server describes itself: its own address, its
+ * name and version, and whether Switch works with it. A refusal (the address
+ * does not answer, or is not a Zulip) is raised with the server's own sentence.
+ */
+export async function checkZulipServer(
+  server: SwitchServer,
+  serverUrl: string
+): Promise<ZulipServerInfo> {
+  const res = await ownAppCheck(
+    server,
+    '/collaborations/setup/zulip/server',
+    zulipServerBody(serverUrl)
+  );
+  return zulipServerInfoFromJson(await res.json());
+}
+
+/**
+ * Whether a Zulip bot's email and key work, who owns the bot, and how Switch
+ * will show progress in its organization. A refusal is raised with the
+ * server's own sentence, which says what is wrong with the bot. The key is
+ * not logged nor quoted in errors.
+ */
+export async function checkZulipBot(server: SwitchServer, bot: ZulipBot): Promise<ZulipBotChecked> {
+  const res = await ownAppCheck(server, '/collaborations/setup/zulip/check', zulipBotBody(bot));
+  return zulipBotCheckedFromJson(await res.json());
 }
 
 async function ownAppCheck(

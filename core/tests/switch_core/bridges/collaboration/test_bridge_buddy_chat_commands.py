@@ -26,10 +26,12 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.bridges.agent.agent_change_requests import CONFIRM_COMMAND
 from switch_core.bridges.agent.commands import COMMANDS_BY_NAME
+from switch_core.bridges.collaboration import collaboration_core
 from switch_core.bridges.collaboration.adapter import LOBBY_DEPRECATION_NOTICE
 from switch_core.bridges.collaboration.collaboration_core import (
     BUDDY_CHAT_REFUSAL,
     BUDDY_CHAT_REFUSED_COMMANDS,
+    LOBBY_COMMANDS_PER_MINUTE,
     CollaborationCore,
 )
 from switch_core.bridges.collaboration.models import InboundCommand
@@ -209,6 +211,7 @@ async def _core(
     core._mapping_stamped = {}
     core._reloaded_stamp = 0
     core._pending_message_maps = {}
+    core._lobby_commands = {}
 
     async def remember_nobody(sender_id: str, sender_name: str) -> None:
         return None
@@ -515,3 +518,52 @@ async def test_an_agent_change_press_in_the_buddy_chat_runs_there(
     assert _commands_run(human) == [CONFIRM_COMMAND]
     assert human.rows[0][2]["args"] == f"helper confirm {nonce}"
     assert adapter.notices == []
+
+
+class TestCommandsArePacedPerSender:
+    """Every answer is a call against the bot's budget at its platform, so one
+    person typing on in the app's direct chat is not answered at every
+    command: past `LOBBY_COMMANDS_PER_MINUTE` in a minute the rest are
+    dropped, and the next minute starts afresh."""
+
+    async def test_past_the_limit_a_command_is_neither_run_nor_answered(
+        self, world: _World, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        now = [1000.0]
+        monkeypatch.setattr(collaboration_core.time, "monotonic", lambda: now[0])
+        core, adapter, human, _ = await _core(world, None)
+
+        for _ in range(LOBBY_COMMANDS_PER_MINUTE + 2):
+            await core._handle_inbound_command(_command("help"))
+
+        assert len(adapter.notices) == LOBBY_COMMANDS_PER_MINUTE
+        assert human.rows == []
+
+        now[0] += 61.0
+        await core._handle_inbound_command(_command("help"))
+        assert len(adapter.notices) == LOBBY_COMMANDS_PER_MINUTE + 1
+
+    async def test_an_account_command_counts_too(
+        self, world: _World, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(collaboration_core.time, "monotonic", lambda: 1000.0)
+        core, adapter, _, _ = await _core(world, None)
+
+        for _ in range(LOBBY_COMMANDS_PER_MINUTE + 1):
+            await core._handle_inbound_command(
+                _command("link-account", "000000", sender="U-stranger")
+            )
+
+        assert len(adapter.answers) == LOBBY_COMMANDS_PER_MINUTE
+
+    async def test_one_sender_does_not_spend_another_senders_allowance(
+        self, world: _World, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(collaboration_core.time, "monotonic", lambda: 1000.0)
+        core, adapter, _, _ = await _core(world, None)
+
+        for _ in range(LOBBY_COMMANDS_PER_MINUTE + 1):
+            await core._handle_inbound_command(_command("help", sender="U-bob"))
+        await core._handle_inbound_command(_command("help"))
+
+        assert len(adapter.notices) == LOBBY_COMMANDS_PER_MINUTE + 1

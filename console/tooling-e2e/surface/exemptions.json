@@ -336,6 +336,8 @@
     "POST /gateway/chats/{room_id}/warm",
     "POST /gateway/collaborations",
     "POST /gateway/collaborations/setup/slack/check",
+    "POST /gateway/collaborations/setup/zulip/check",
+    "POST /gateway/collaborations/setup/zulip/server",
     "POST /gateway/collaborations/{bridge_id}/default",
     "POST /gateway/collaborations/{bridge_id}/teams/{team_id}",
     "POST /gateway/connector-apps/{service}/check",

@@ -9,7 +9,14 @@ import {
   defaultRoutingFromJson,
 } from "@switch-console/chat-ui/client/decision-routing-wire";
 import type { RoomAutoRouteJson, RoomRoutingJson } from "@switch-console/chat-ui/client/room-settings-client";
+import {
+  zulipBotBody,
+  zulipBotCheckedFromJson,
+  zulipServerBody,
+  zulipServerInfoFromJson,
+} from "@switch-console/chat-ui/client/zulip-setup-wire";
 import type { CustomConnectorFacts } from "@switch-console/chat-ui/contracts/connectors";
+import type { ZulipBot, ZulipBotChecked, ZulipServerInfo } from "@switch-console/chat-ui/contracts/switch-servers";
 import type {
   CustomConnectorAuth,
   CustomConnectorEdit,
@@ -1246,6 +1253,20 @@ export async function checkSlackTokens(
     bot_token: botToken,
     app_token: appToken,
   });
+}
+
+/** A Zulip organization as its server describes itself, and whether Switch works with it. A refusal says why in plain words. */
+export async function checkZulipServer(serverUrl: string): Promise<ZulipServerInfo> {
+  return zulipServerInfoFromJson(
+    await jsonRequest<unknown>("/collaborations/setup/zulip/server", "POST", zulipServerBody(serverUrl)),
+  );
+}
+
+/** Whether a Zulip bot's email and key work, its owner and the turn mode. A refusal says what is wrong with the bot. */
+export async function checkZulipBot(bot: ZulipBot): Promise<ZulipBotChecked> {
+  return zulipBotCheckedFromJson(
+    await jsonRequest<unknown>("/collaborations/setup/zulip/check", "POST", zulipBotBody(bot)),
+  );
 }
 
 export async function fetchBridgeUsers(

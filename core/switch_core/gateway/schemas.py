@@ -11,6 +11,7 @@ from pydantic import (
     BeforeValidator,
     ConfigDict,
     Field,
+    SecretStr,
     StringConstraints,
     TypeAdapter,
     ValidationError,
@@ -3150,6 +3151,36 @@ class SlackTokensChecked(BaseModel):
     workspace_id: str
     workspace_name: str
     bot_name: str
+
+
+class ZulipServerCheck(BaseModel):
+    server_url: str
+
+
+class ZulipServerChecked(BaseModel):
+    # The organization's own address, from its server settings: what the
+    # connection is saved with, whatever address was typed.
+    realm_url: str
+    realm_name: str
+    zulip_version: str
+    feature_level: int
+    # Whether Switch can run on this version of Zulip.
+    supported: bool
+
+
+class ZulipBotCheck(BaseModel):
+    server_url: str
+    bot_email: str
+    api_key: SecretStr
+
+
+class ZulipBotChecked(ZulipServerChecked):
+    bot_full_name: str
+    bot_email: str
+    owner_name: str | None
+    # How a turn shows: by editing Switch's message ("live"), where the
+    # organization lets messages be edited any time, else by reactions.
+    turn_mode: Literal["live", "reactions"]
 
 
 # ── Data retention ──────────────────────────────────────────────────────────

@@ -53,6 +53,27 @@ version of their own to them without also giving them a release of their own.
 ### [Unreleased]
 
 #### Added
+- **Zulip, reworked for real organizations.** A connection is a Generic bot
+  a member creates. Switch checks the organization's own address, its version
+  (Zulip 11.0 or later; an older server waits and resumes by itself after the
+  upgrade) and that the bot is a Generic bot, and refuses the same bot twice.
+  It resumes its event queue across restarts and catches up on what is still
+  unread, up to seven days, at half of Zulip's rate budget. A channel's
+  general chat is the room's top level and each topic a thread. A direct
+  message with the bot is the person's chat with their switch-buddy, and
+  private notices go there. Progress shows by editing Switch's message where
+  the organization lets messages be edited any time, and as reactions
+  otherwise, switching by itself when the setting changes. A question that
+  offers one choice is also a poll whose votes answer it. Offered by the new
+  `zulip_messaging` flag as well as `additional_messaging_platforms`.
+- **A connection on a platform the server no longer offers is listed with
+  that as its attention**, so it can be seen and deleted, instead of the
+  messaging apps list failing. Its start is refused once, naming the feature
+  flag that would run it.
+- **Commands typed in a direct chat with a messaging app's bot are paced:**
+  six a minute per person are run and answered, and the rest dropped, the
+  first with a warning, so one person can't spend the bot's platform budget
+  for every room.
 - **Switch can create Google Chat spaces and add people, signed in as a
   person.** A Chat app can do neither with its own credentials. A connection
   that holds a person's sign-in (the optional OAuth step, with three more
@@ -7315,6 +7336,11 @@ version of their own to them without also giving them a release of their own.
   labelled WhatsApp in the rooms list.
 
 #### Added
+- **Connect your own Zulip bot with a guided form:** the organization's
+  address (checked for its name and version), then the bot's zuliprc pasted
+  or dropped (read in the browser, never stored) or its email and key typed,
+  then Check, which shows the bot, its owner and how progress will show.
+  Also in the dashboard. Zulip channels open at their https address.
 - **Everything new for the experimental providers shows only where a server
   turns on `additional_agent_providers`:** the key form on This computer and
   Meet switch-buddy, a login given to This computer (its controller is given

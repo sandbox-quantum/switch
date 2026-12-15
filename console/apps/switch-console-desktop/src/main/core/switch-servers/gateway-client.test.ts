@@ -81,6 +81,8 @@ const {
   addBridgeTeam,
   beginChatClaim,
   beginMessagingAppInstall,
+  checkZulipBot,
+  checkZulipServer,
   deleteMessagingAppInstall,
   disconnectChat,
   fetchConnectedChats,
@@ -4055,6 +4057,87 @@ describe("installing the deployment's own messaging app", () => {
     );
 
     await expect(disconnectChat(SERVER, 'i-1')).rejects.toMatchObject({ status: 502 });
+  });
+});
+
+describe('checking a Zulip bot of your own', () => {
+  const ORG = {
+    realm_url: 'https://zulip.example.com',
+    realm_name: 'Example',
+    zulip_version: '11.2',
+    feature_level: 400,
+    supported: true,
+  };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.stubGlobal('fetch', fetchMock);
+    getSessionCookie.mockResolvedValue(makeJwt(24 * 60 * 60));
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('asks the server about an organization by its address', async () => {
+    fetchMock.mockResolvedValue(jsonResponse(ORG) as never);
+
+    await expect(checkZulipServer(SERVER, 'https://zulip.example.com')).resolves.toEqual({
+      realmUrl: 'https://zulip.example.com',
+      realmName: 'Example',
+      zulipVersion: '11.2',
+      featureLevel: 400,
+      supported: true,
+    });
+    const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toBe('https://switch.example.com/gateway/collaborations/setup/zulip/server');
+    expect(init.method).toBe('POST');
+    expect(bodyOf(fetchMock.mock.calls[0])).toEqual({ server_url: 'https://zulip.example.com' });
+  });
+
+  it('checks a bot, reading its owner and the turn mode it gets', async () => {
+    fetchMock.mockResolvedValue(
+      jsonResponse({
+        ...ORG,
+        bot_full_name: 'Switch',
+        bot_email: 'switch-bot@zulip.example.com',
+        owner_name: null,
+        turn_mode: 'reactions',
+      }) as never
+    );
+
+    await expect(
+      checkZulipBot(SERVER, {
+        serverUrl: 'https://zulip.example.com',
+        botEmail: 'switch-bot@zulip.example.com',
+        apiKey: 'not-a-real-key',
+      })
+    ).resolves.toMatchObject({ botFullName: 'Switch', ownerName: null, turnMode: 'reactions' });
+    const [url] = fetchMock.mock.calls[0] as unknown as [string];
+    expect(url).toBe('https://switch.example.com/gateway/collaborations/setup/zulip/check');
+    expect(bodyOf(fetchMock.mock.calls[0])).toEqual({
+      server_url: 'https://zulip.example.com',
+      bot_email: 'switch-bot@zulip.example.com',
+      api_key: 'not-a-real-key',
+    });
+  });
+
+  it("raises the server's sentence when it refuses the bot, without the key", async () => {
+    fetchMock.mockResolvedValue(
+      errorResponse(
+        422,
+        '{"detail":"That bot is a webhook bot. Make a Generic bot instead."}'
+      ) as never
+    );
+
+    const refused = checkZulipBot(SERVER, {
+      serverUrl: 'https://zulip.example.com',
+      botEmail: 'switch-bot@zulip.example.com',
+      apiKey: 'not-a-real-key',
+    });
+
+    await expect(refused).rejects.toThrow('That bot is a webhook bot. Make a Generic bot instead.');
+    await expect(refused).rejects.not.toThrow(/not-a-real-key/);
   });
 });
 

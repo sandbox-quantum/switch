@@ -305,7 +305,7 @@ describe("LinkConfirmation", () => {
     vi.mocked(openChannelLink).mockImplementationOnce(() => {
       throw new Error("Switch was given a channel link it does not recognise, so it was not opened.");
     });
-    show({ initialCode: code(), app: { ...app, home_url: "zulip://acme" } });
+    show({ initialCode: code(), app: { ...app, home_url: "unknown-app://acme" } });
 
     fireEvent.click(screen.getByRole("button", { name: "Open in Acme Slack" }));
 

@@ -30,6 +30,42 @@ properties:
       (`src/fast/replica-faults.ts`), or its wake-up listener cut
       (`src/fast/replica-bus-faults.ts`), and each agent post must reach the
       channel once, and a person's post the agent once.
+  - id: bridge.zulip-heard-exactly-once
+    title: The Zulip bridge hears each message once
+    statement: >
+      Every message that reaches a Zulip bridge's bot appears in its room
+      once, across its first start, restarts, hand-overs, dropped event
+      queues and failed calls; one the bridge can never relay is given up on
+      after a few tries rather than holding up the rest, and only the process
+      holding the bridge reads Zulip's event queue.
+    kind: safety
+    formality: semi-formal
+    levels: [code]
+    owner: platform
+    status: proposed
+    notes: >
+      `bridges/collaboration/zulip/adapter.py`: a queue is registered before
+      the bot's unread messages are caught up on, so whatever arrives during
+      catch-up is in the queue; the queue's position moves past an event
+      only once it is dealt with, and Zulip is told of a position only once
+      it is saved, so a new holder resuming the stored queue finds every
+      event after it (a queue Zulip dropped or pruned past the stored
+      position is made again and caught up on); a relayed message is marked
+      read, and a read mark that fails goes with the next; a message whose
+      relay failed is left unread and read again, three tries in all; the
+      first catch-up relays the last day. Checked by `zulip_machine.py` on
+      the bridge-process harness: one Zulip bridge on two processes sharing
+      Postgres, against `FakeZulip`, saving the position at most every 0.3s.
+      Before the first start someone wrote an hour ago and two days ago.
+      People post in topics and general chat, post messages the bridge
+      always fails on, and post while the bridge catches up after Zulip
+      dropped its queue; Zulip drops the queue and fails calls (a bad
+      gateway, a rate limit, a dropped connection, a refusal) at the queue,
+      catch-up, topic and channel lookups and read marks; the bridge is
+      handed over. Each message must be in the room once, the hour-old one
+      included, and a poison or two-day-old one never; the bot's unread
+      must drain to poison messages, and every poll of the queue must come
+      from the process holding the bridge.
   - id: bridge.split-preserves-content
     title: A message split to fit a platform keeps what it said
     statement: >

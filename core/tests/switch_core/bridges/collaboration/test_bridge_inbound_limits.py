@@ -103,6 +103,7 @@ async def _core(
     core._room_store = RoomStore()
     core._human_actors = {}
     core._provisioning_channels = set()
+    core._lobby_commands = {}
     core._agent_store = SimpleNamespace(get_by_name=AsyncMock(return_value=None))  # type: ignore[assignment]
     core._adopt_human_actor = AsyncMock(return_value=None)  # type: ignore[method-assign]
     core._adopt_existing_room = AsyncMock(return_value=None)  # type: ignore[method-assign]
@@ -225,6 +226,7 @@ def _lobby_bridge(reached: BridgeLimitReached) -> SimpleNamespace:
         _is_registered_agent=no,
         ensure_external_user=AsyncMock(side_effect=reached),
         _buddy_dm_room=AsyncMock(),
+        _lobby_commands={},
     )
     bridge._remember_lobby_sender = partial(
         CollaborationCore._remember_lobby_sender, bridge

@@ -23,6 +23,8 @@ const api = vi.hoisted(() => {
     fetchBridges: vi.fn(),
     fetchSlackOwnAppSetup: vi.fn(),
     checkSlackTokens: vi.fn(),
+    checkZulipServer: vi.fn(),
+    checkZulipBot: vi.fn(),
   };
 });
 vi.mock("../../data/api", () => api);
@@ -65,7 +67,30 @@ const TYPES = [
     docs_slug: "discord",
     directory_search_supported: true,
   },
+  {
+    key: "zulip",
+    config_schema: {
+      type: "object",
+      properties: {
+        server_url: { type: "string", title: "Server URL" },
+        bot_email: { type: "string", title: "Bot email" },
+        api_key: { type: "string", title: "Bot API key" },
+      },
+      required: ["server_url", "bot_email", "api_key"],
+    },
+    channel_creation_supported: true,
+    docs_slug: "zulip",
+    directory_search_supported: true,
+  },
 ];
+
+const ZULIP_ORG = {
+  realmUrl: "https://zulip.example.com",
+  realmName: "Example",
+  zulipVersion: "11.2",
+  featureLevel: 400,
+  supported: true,
+};
 
 const SETUP = {
   create_url: "https://api.slack.com/apps?new_app=1&manifest_json=example",
@@ -199,6 +224,75 @@ describe("RegisterMessagingAppDialog", () => {
       false,
     );
     expect(onSuccess).toHaveBeenCalledWith({ bridgeId: "b-1", displayName: "Slack", directorySearchSupported: true });
+  });
+
+  it("walks Zulip's own-bot setup: the address checked, the zuliprc read here, the bot checked before Connect", async () => {
+    api.fetchInstallablePlatforms.mockResolvedValue(offered([]));
+    api.checkZulipServer.mockResolvedValue(ZULIP_ORG);
+    api.checkZulipBot.mockResolvedValue({
+      ...ZULIP_ORG,
+      botFullName: "Switch",
+      botEmail: "switch-bot@zulip.example.com",
+      ownerName: "Ada Lovelace",
+      turnMode: "live",
+    });
+    api.createBridge.mockResolvedValue({
+      bridge_id: "b-3",
+      display_name: "Zulip",
+      receives_webhooks: false,
+      webhook_url: null,
+    });
+    const { onSuccess } = renderDialog("zulip");
+
+    expect(await screen.findByLabelText("Name")).toHaveProperty("value", "Zulip");
+    expect(screen.queryByLabelText("Server URL")).toBeNull();
+    type("Organization address", "zulip.example.com");
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Continue" })));
+    expect(api.checkZulipServer).toHaveBeenCalledWith("https://zulip.example.com");
+
+    await screen.findByLabelText("The bot's zuliprc");
+    type("The bot's zuliprc", "[api]\nemail=switch-bot@zulip.example.com\nkey=not-a-real-key\nsite=https://zulip.example.com\n");
+    expect(await screen.findByText(/works, owned by Ada Lovelace/, {}, { timeout: 3000 })).toBeTruthy();
+    expect(api.checkZulipBot).toHaveBeenCalledWith({
+      serverUrl: "https://zulip.example.com",
+      botEmail: "switch-bot@zulip.example.com",
+      apiKey: "not-a-real-key",
+    });
+
+    const connect = screen.getByRole("button", { name: "Connect" });
+    await waitFor(() => expect(connect).toHaveProperty("disabled", false));
+    await act(async () => fireEvent.click(connect));
+    expect(api.createBridge).toHaveBeenCalledWith(
+      "zulip",
+      "Zulip",
+      {
+        server_url: "https://zulip.example.com",
+        bot_email: "switch-bot@zulip.example.com",
+        api_key: "not-a-real-key",
+      },
+      true,
+      false,
+    );
+    expect(onSuccess).toHaveBeenCalledWith({ bridgeId: "b-3", displayName: "Zulip", directorySearchSupported: true });
+  });
+
+  it("keeps Zulip's Connect off until the bot checks out, and shows why it did not", async () => {
+    api.fetchInstallablePlatforms.mockResolvedValue(offered([]));
+    api.checkZulipServer.mockResolvedValue(ZULIP_ORG);
+    api.checkZulipBot.mockRejectedValue(
+      new api.ApiError(422, "That bot is a webhook bot. Make a Generic bot instead.", "That bot is a webhook bot. Make a Generic bot instead."),
+    );
+    renderDialog("zulip");
+
+    await screen.findByLabelText("Organization address");
+    type("Organization address", "https://zulip.example.com");
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Continue" })));
+    await screen.findByLabelText("Bot email");
+    type("Bot email", "switch-bot@zulip.example.com");
+    type("Bot API key", "not-a-real-key");
+
+    expect(await screen.findByText("That bot is a webhook bot. Make a Generic bot instead.", {}, { timeout: 3000 })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Connect" })).toHaveProperty("disabled", true);
   });
 
   it("names Discord's fields in plain words, asks for its bot token, and links its setup guide", async () => {

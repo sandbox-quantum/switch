@@ -1,0 +1,110 @@
+"""What a Zulip connection is configured with, and what Switch reads back
+about the organization and the bot before it connects."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Literal
+from urllib.parse import urlsplit
+
+from pydantic import Field, field_validator
+
+from switch_core.bridges.collaboration.models import BridgeConnectionConfig
+
+_LOOPBACK_HOSTS = ("localhost", "127.0.0.1", "::1")
+
+#: The oldest Zulip Switch works with: 11.0, the first with the per-channel
+#: topic rules general chat has to follow.
+MIN_FEATURE_LEVEL = 392
+MIN_VERSION = "11.0"
+
+#: Zulip's own number for a Generic bot, the one kind that hears every
+#: message in its channels and can post anywhere it may.
+GENERIC_BOT = 1
+
+TurnMode = Literal["live", "reactions"]
+
+
+def canonical_origin(value: str) -> str:
+    """An https origin with nothing after it; plain http only on this machine.
+
+    Raises `ValueError` with a sentence for the person otherwise."""
+    parts = urlsplit(value.strip())
+    host = (parts.hostname or "").lower()
+    loopback = host in _LOOPBACK_HOSTS or host.endswith(".localhost")
+    if parts.scheme != "https" and not (parts.scheme == "http" and loopback):
+        raise ValueError("The server URL must start with https://.")
+    if not host or parts.path.strip("/") or parts.query or parts.fragment:
+        raise ValueError(
+            "The server URL is the organization's address alone, with no path."
+        )
+    if parts.username is not None or parts.password is not None:
+        raise ValueError(
+            "The server URL must not carry a user name or password; the bot's "
+            "email and API key go in their own fields."
+        )
+    netloc = f"[{host}]" if ":" in host else host
+    if parts.port is not None:
+        netloc = f"{netloc}:{parts.port}"
+    return f"{parts.scheme}://{netloc}"
+
+
+class ZulipConnectionConfig(BridgeConnectionConfig):
+    server_url: str = Field(
+        title="Server URL",
+        description="Your Zulip organization's address, for example https://chat.example.com.",
+    )
+    bot_email: str = Field(
+        title="Bot email",
+        description="The email Zulip shows for the bot, under Personal settings, Bots.",
+    )
+    api_key: str = Field(
+        title="Bot API key",
+        description="The bot's API key, from the same page.",
+    )
+
+    @field_validator("server_url")
+    @classmethod
+    def _an_https_origin(cls, value: str) -> str:
+        return canonical_origin(value)
+
+    @field_validator("bot_email")
+    @classmethod
+    def _an_email(cls, value: str) -> str:
+        email = value.strip()
+        if "@" not in email:
+            raise ValueError("The bot email is the address Zulip shows for the bot.")
+        return email
+
+
+@dataclass(frozen=True)
+class ZulipServerInfo:
+    """What a Zulip server says about itself, before anyone signs in."""
+
+    #: The organization's canonical address, from `/server_settings`.
+    realm_url: str
+    realm_name: str
+    zulip_version: str
+    feature_level: int
+    #: Whether Switch works with it: `feature_level` >= `MIN_FEATURE_LEVEL`.
+    supported: bool
+
+
+@dataclass(frozen=True)
+class ZulipSetupCheck:
+    """A bot's credentials, checked: whose bot it is and how turns will show."""
+
+    server: ZulipServerInfo
+    bot_full_name: str
+    bot_email: str
+    #: The bot's owner, as Zulip names them; None where Zulip names nobody.
+    owner_name: str | None
+    #: "live" where the organization lets anyone edit their messages at any
+    #: time, so a turn's status message is edited as it moves; "reactions"
+    #: everywhere else.
+    turn_mode: TurnMode
+
+
+def turn_mode(*, editing_allowed: bool, edit_limit_seconds: int | None) -> TurnMode:
+    """The turn mode an organization's edit settings give (D2)."""
+    return "live" if editing_allowed and edit_limit_seconds is None else "reactions"
