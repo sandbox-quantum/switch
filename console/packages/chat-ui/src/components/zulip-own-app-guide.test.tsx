@@ -308,7 +308,11 @@ describe('ZulipOwnAppGuide', () => {
   });
 
   it('drops the bot’s key when the address changes, so it never goes to another host', async () => {
-    const host = hostWith();
+    const host = hostWith({
+      checkServer: vi.fn((serverUrl: string) =>
+        Promise.resolve({ ...SERVER, realmUrl: serverUrl })
+      ),
+    });
     const config = renderGuide(host);
     await enterAddress('zulip.example.com');
     await screen.findByLabelText("The bot's zuliprc");
@@ -322,5 +326,15 @@ describe('ZulipOwnAppGuide', () => {
     expect(config.current.api_key).toBeUndefined();
     expect(config.current.bot_email).toBeUndefined();
     expect(config.current.server_url).toBeUndefined();
+
+    // The new address checks out before the old bot's email and key have
+    // stopped settling, and neither goes to it in that moment or after.
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Continue' })));
+    expect(await screen.findByText(/at https:\/\/other\.example\.com, on Zulip/)).toBeTruthy();
+    await act(() => new Promise((resolve) => setTimeout(resolve, 1000)));
+    expect(host.checkBot).toHaveBeenCalledTimes(1);
+    expect(host.checkBot).not.toHaveBeenCalledWith(
+      expect.objectContaining({ serverUrl: 'https://other.example.com' })
+    );
   });
 });

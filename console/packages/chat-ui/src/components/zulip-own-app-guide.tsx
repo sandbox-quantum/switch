@@ -122,7 +122,11 @@ export function ZulipOwnAppGuide({
   const liveKey = configText(config, 'api_key');
   const email = useSettled(liveEmail);
   const key = useSettled(liveKey);
-  const ready = realm !== null && email !== '' && key !== '';
+  // What is checked is what the form holds, not what it held a moment ago:
+  // another organization's bot is still settling for a moment after the
+  // address changes, and its key must not go to the new address.
+  const settling = email !== liveEmail || key !== liveKey;
+  const ready = realm !== null && email !== '' && key !== '' && !settling;
   const check = useQuery({
     queryKey: ['zulip-own-app-check', host.scope, realm?.realmUrl, email, key],
     queryFn: () =>
@@ -132,9 +136,7 @@ export function ZulipOwnAppGuide({
     gcTime: 0,
     staleTime: Infinity,
   });
-  // What was checked is what the form holds, not what it held a moment ago.
-  const settling = email !== liveEmail || key !== liveKey;
-  const works = ready && !!check.data && !settling;
+  const works = ready && !!check.data;
   const connectTo = works && realm !== null ? realm.realmUrl : null;
 
   useEffect(() => {
