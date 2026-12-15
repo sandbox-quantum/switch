@@ -117,7 +117,6 @@ def configure_skill_storage(
     without importing ``boto3``.
     """
     global _active_store, _active_s3_client
-    _ = session_factory  # Used in Step 3 for the after-commit delete worker.
     settings = config.skill_storage_settings
     settings.validate()
 

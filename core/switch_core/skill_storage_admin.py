@@ -25,7 +25,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -42,10 +42,16 @@ from switch_core.db.models import (
     SkillFile,
     agent_user_skills,
 )
+from switch_core.db.runtime_role import RuntimeRoleError
 from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.skill_blob_store import DefaultSkillBlobStore
 from switch_core.db.tenant_lookup import all_tenant_ids
-from switch_core.operator_commands import CommandRefused, database, run
+from switch_core.operator_commands import (
+    CommandRefused,
+    database,
+    print_refusal,
+    run,
+)
 from switch_core.skill_object_client import (
     ObjectClient,
     ObjectCorruptError,
@@ -85,7 +91,9 @@ class MigrateReport:
     executed: bool
     by_workspace: dict[str, int] = field(default_factory=dict)
     moved: int = 0
+    would_move: int = 0
     skipped: int = 0
+    faults: list[VerifyFault] = field(default_factory=list)
 
 
 @dataclass
@@ -188,13 +196,16 @@ async def migrate_blobs(
     sem = asyncio.Semaphore(concurrency)
     stop_flag = False
 
-    async def _migrate_one(tid: str, digest: str) -> bool:
+    async def _migrate_one(tid: str, digest: str) -> bool | VerifyFault:
         nonlocal stop_flag
         async with sem:
             if stop_flag:
                 return False
             try:
                 async with tenant_session(session_factory, tid) as session:
+                    await session.execute(
+                        text("SET LOCAL idle_in_transaction_session_timeout = 0")
+                    )
                     row = (
                         await session.execute(
                             select(SkillBlob)
@@ -234,17 +245,37 @@ async def migrate_blobs(
                         return True
 
                     # target == "database": get from S3, verify hash, write back to DB;
-                    # never delete from S3 on rollback.
-                    fetched = await client.get(
-                        key, max_bytes=int(row.size_bytes) + 1, deadline=None
-                    )
-                    if (
-                        len(fetched) != int(row.size_bytes)
-                        or hashlib.sha256(fetched).hexdigest() != digest
-                    ):
-                        raise RuntimeError(
-                            f"Verification failed while migrating {tid}/{digest} back to database."
+                    # never delete from S3 on rollback. Missing or corrupt objects are
+                    # skipped and reported so later blobs and workspaces still migrate;
+                    # unavailable storage stops the run.
+                    fault_reason: str | None = None
+                    try:
+                        fetched = await client.get(
+                            key, max_bytes=int(row.size_bytes) + 1, deadline=None
                         )
+                    except ObjectNotFoundError:
+                        fault_reason = "missing"
+                    except ObjectCorruptError as exc:
+                        fault_reason = f"corrupt ({exc})"
+                    else:
+                        if len(fetched) != int(row.size_bytes):
+                            fault_reason = (
+                                f"size_mismatch (expected={row.size_bytes}, "
+                                f"got={len(fetched)})"
+                            )
+                        elif hashlib.sha256(fetched).hexdigest() != digest:
+                            fault_reason = "sha256_mismatch"
+
+                    if fault_reason is not None:
+                        skills = await _affected_skills_for_blob(session, tid, digest)
+                        await session.rollback()
+                        return VerifyFault(
+                            tenant_id=tid,
+                            content_sha256=digest,
+                            reason=fault_reason,
+                            skills=skills,
+                        )
+
                     row.storage = "db"
                     row.data = fetched
                     await session.commit()
@@ -272,7 +303,7 @@ async def migrate_blobs(
             if not execute:
                 if digests:
                     report.by_workspace[tid] = len(digests)
-                    report.moved += len(digests)
+                    report.would_move += len(digests)
                 continue
 
             if not digests:
@@ -283,10 +314,12 @@ async def migrate_blobs(
             )
             moved_here = sum(1 for r in results if r is True)
             skipped_here = sum(1 for r in results if r is False)
+            faults_here = [r for r in results if isinstance(r, VerifyFault)]
             if moved_here:
                 report.by_workspace[tid] = moved_here
             report.moved += moved_here
             report.skipped += skipped_here
+            report.faults.extend(faults_here)
             first_error = next(
                 (r for r in results if isinstance(r, BaseException)), None
             )
@@ -310,6 +343,7 @@ async def migrate_blobs(
                             "workspace": workspace_id,
                             "moved": report.moved,
                             "skipped": report.skipped,
+                            "faults": len(report.faults),
                             "by_workspace": report.by_workspace,
                             **({"error": error_msg} if error_msg is not None else {}),
                             PLATFORM_OPERATOR_COMMAND: True,
@@ -366,47 +400,59 @@ async def verify_blobs(
     report = VerifyReport()
     for tid in tenants:
         async with tenant_session(session_factory, tid) as session:
-            rows = (
-                await session.execute(
-                    select(SkillBlob.content_sha256, SkillBlob.size_bytes)
-                    .where(
-                        SkillBlob.tenant_id == tid,
-                        SkillBlob.storage == "s3",
-                    )
-                    .order_by(SkillBlob.content_sha256.asc())
-                )
-            ).all()
-            if not rows:
-                continue
-            listed = await client.list(
-                build_tenant_prefix(key_prefix, tid), deadline=None
-            )
-            by_key = {obj.key: obj for obj in listed}
-            for digest, expected_size in rows:
-                report.checked += 1
-                key = build_skill_object_key(key_prefix, tid, digest)
-                info = by_key.get(key)
-                fault_reason: str | None = None
-                if info is None:
-                    fault_reason = "missing"
-                elif info.size_bytes != int(expected_size):
-                    fault_reason = f"size_mismatch (expected={expected_size}, got={info.size_bytes})"
-                elif deep:
-                    try:
-                        raw = await client.get(
-                            key, max_bytes=int(expected_size) + 1, deadline=None
+            rows = list(
+                (
+                    await session.execute(
+                        select(SkillBlob.content_sha256, SkillBlob.size_bytes)
+                        .where(
+                            SkillBlob.tenant_id == tid,
+                            SkillBlob.storage == "s3",
                         )
-                    except ObjectNotFoundError:
-                        fault_reason = "missing"
-                    except ObjectCorruptError as exc:
-                        fault_reason = f"corrupt ({exc})"
-                    else:
-                        if len(raw) != int(expected_size):
-                            fault_reason = f"size_mismatch (expected={expected_size}, got={len(raw)})"
-                        elif hashlib.sha256(raw).hexdigest() != digest:
-                            fault_reason = "sha256_mismatch"
+                        .order_by(SkillBlob.content_sha256.asc())
+                    )
+                ).all()
+            )
+        if not rows:
+            continue
+        # Session is closed before S3 calls so no DB transaction stays idle
+        # in transaction across network I/O.
+        listed = await client.list(build_tenant_prefix(key_prefix, tid), deadline=None)
+        by_key = {obj.key: obj for obj in listed}
+        workspace_faults: list[tuple[str, str]] = []
+        for digest, expected_size in rows:
+            report.checked += 1
+            key = build_skill_object_key(key_prefix, tid, digest)
+            info = by_key.get(key)
+            fault_reason: str | None = None
+            if info is None:
+                fault_reason = "missing"
+            elif info.size_bytes != int(expected_size):
+                fault_reason = (
+                    f"size_mismatch (expected={expected_size}, got={info.size_bytes})"
+                )
+            elif deep:
+                try:
+                    raw = await client.get(
+                        key, max_bytes=int(expected_size) + 1, deadline=None
+                    )
+                except ObjectNotFoundError:
+                    fault_reason = "missing"
+                except ObjectCorruptError as exc:
+                    fault_reason = f"corrupt ({exc})"
+                else:
+                    if len(raw) != int(expected_size):
+                        fault_reason = (
+                            f"size_mismatch (expected={expected_size}, got={len(raw)})"
+                        )
+                    elif hashlib.sha256(raw).hexdigest() != digest:
+                        fault_reason = "sha256_mismatch"
 
-                if fault_reason is not None:
+            if fault_reason is not None:
+                workspace_faults.append((digest, fault_reason))
+
+        if workspace_faults:
+            async with tenant_session(session_factory, tid) as session:
+                for digest, fault_reason in workspace_faults:
                     skills = await _affected_skills_for_blob(session, tid, digest)
                     report.faults.append(
                         VerifyFault(
@@ -669,6 +715,11 @@ def _parser() -> argparse.ArgumentParser:
 async def _run_command(config: SwitchConfig, args: argparse.Namespace) -> int:
     try:
         if args.subcommand == "check":
+            if not config.db_require_restricted_role:
+                raise CommandRefused(
+                    "switch-skill-storage requires the restricted database role "
+                    "(DB_REQUIRE_RESTRICTED_ROLE=true / postgresql.requireRestrictedRole=true)."
+                )
             configure_skill_storage(config)
             try:
                 client, prefix = _require_object_client()
@@ -730,19 +781,28 @@ async def _run_command(config: SwitchConfig, args: argparse.Namespace) -> int:
                     concurrency=args.concurrency,
                     execute=args.execute,
                 )
-                print(
-                    json.dumps(
+                mig_payload: dict[str, Any] = {
+                    "target": mig_report.target,
+                    "executed": mig_report.executed,
+                    **(
+                        {"moved": mig_report.moved}
+                        if mig_report.executed
+                        else {"would_move": mig_report.would_move}
+                    ),
+                    "skipped": mig_report.skipped,
+                    "by_workspace": mig_report.by_workspace,
+                    "faults": [
                         {
-                            "target": mig_report.target,
-                            "executed": mig_report.executed,
-                            "moved": mig_report.moved,
-                            "skipped": mig_report.skipped,
-                            "by_workspace": mig_report.by_workspace,
-                        },
-                        indent=2,
-                    )
-                )
-                return 0
+                            "tenant_id": f.tenant_id,
+                            "content_sha256": f.content_sha256,
+                            "reason": f.reason,
+                            "skills": f.skills,
+                        }
+                        for f in mig_report.faults
+                    ],
+                }
+                print(json.dumps(mig_payload, indent=2))
+                return 1 if mig_report.faults else 0
 
             if args.subcommand == "verify":
                 client, prefix = _require_object_client()
@@ -809,9 +869,16 @@ async def _run_command(config: SwitchConfig, args: argparse.Namespace) -> int:
                 )
                 return 0
     except ObjectStorageError as exc:
-        raise CommandRefused(str(exc)) from None
+        print_refusal(CommandRefused(str(exc)))
+        return 1
+    except (CommandRefused, RuntimeRoleError) as exc:
+        print_refusal(
+            exc if isinstance(exc, CommandRefused) else CommandRefused(str(exc))
+        )
+        return 1
 
-    raise CommandRefused(f"Unknown subcommand: {args.subcommand}")
+    print_refusal(CommandRefused(f"Unknown subcommand: {args.subcommand}"))
+    return 1
 
 
 def main() -> None:

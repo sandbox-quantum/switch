@@ -19,7 +19,7 @@ from contextlib import contextmanager, suppress
 from contextvars import ContextVar
 from typing import Literal, Protocol
 
-from sqlalchemy import delete, event, exists, select
+from sqlalchemy import delete, event, exists, select, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -295,6 +295,12 @@ class DefaultSkillBlobStore:
         try:
             async with tenant_session(self._session_factory, tenant_id) as del_session:
                 try:
+                    # Keep an operator's idle_in_transaction_session_timeout from
+                    # killing this transaction while S3 DELETE is in flight and
+                    # releasing the placeholder lock early.
+                    await del_session.execute(
+                        text("SET LOCAL idle_in_transaction_session_timeout = 0")
+                    )
                     try:
                         inserted = (
                             await del_session.execute(insert_placeholder)

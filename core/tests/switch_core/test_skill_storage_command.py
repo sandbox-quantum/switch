@@ -2,16 +2,21 @@
 
 from __future__ import annotations
 
+import argparse
 import asyncio
 import hashlib
+import json
+import sys
 import uuid
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 import pytest
 from sqlalchemy import select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from switch_core.config import SwitchConfig
 from switch_core.db.audit import ServerAuditAction
 from switch_core.db.models import ServerAuditEvent, SkillBlob, Tenant, require_tenant_id
 from switch_core.db.session_scope import tenant_session
@@ -34,12 +39,16 @@ from switch_core.skill_object_client import (
 )
 from switch_core.skill_storage import reset_skill_blob_store, set_skill_blob_store
 from switch_core.skill_storage_admin import (
+    _run_command,
     migrate_blobs,
     status_report,
     sweep_objects,
     verify_blobs,
 )
-from switch_core.tenant_context import no_tenant
+from switch_core.skill_storage_admin import (
+    main as cli_main,
+)
+from switch_core.tenant_context import no_tenant, tenant_scope
 from tests.switch_core.gateway.agent_route_harness import add_agent, add_user
 from tests.switch_core.gateway.test_skills_sharing_races import _waiting_for_a_lock
 
@@ -109,7 +118,8 @@ async def test_migrate_resumable_rollback_and_verify(
             session_factory, mem, "mig", target="s3", workspace_id=tid, execute=False
         )
         assert dry.executed is False
-        assert dry.moved == 3
+        assert dry.would_move == 3
+        assert dry.moved == 0
         assert mem.objects == {}
         async with session_factory() as session:
             events = (
@@ -601,3 +611,185 @@ async def test_non_fk_integrity_error_not_treated_as_deleted_workspace(
     await store._delete_s3_object_with_placeholder(tid, digest)
     assert store.delete_failures == 1
     assert key in mem.objects
+
+
+def test_cli_main_check_without_bucket_prints_clean_refusal(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Running `switch-skill-storage check` with no bucket prints a clean
+    `Refused:` line and exits non-zero without a traceback."""
+    cfg = SwitchConfig(
+        db_host="127.0.0.1",
+        db_port="5432",
+        db_user="switch_app",
+        db_password="pw",
+        db_name="switch",
+        id_server_name="switch.local",
+        agent_registration_token="token",
+        secret_keys="k1:" + "x" * 40,
+        controller_token_secret="c" * 40,
+        gateway_admin_email="admin@example.com",
+        gateway_admin_password="pw",
+        skill_storage="database",
+        skill_s3_bucket="",
+    )
+    monkeypatch.setattr(sys, "argv", ["switch-skill-storage", "check"])
+    monkeypatch.setattr("switch_core.operator_commands.SwitchConfig", lambda: cfg)
+
+    with pytest.raises(SystemExit) as exc_info:
+        cli_main()
+    assert exc_info.value.code == 1
+    err = capsys.readouterr().err
+    assert "Refused:" in err
+    assert "SKILL_S3_BUCKET is not configured" in err
+    assert "Traceback" not in err
+
+
+async def test_migrate_to_database_skips_missing_and_corrupt_and_exits_nonzero(
+    session_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """`migrate --to database --execute` skips missing and corrupt objects,
+    reports them with workspace/digest/skills, moves everything else across
+    later workspaces, and exits non-zero."""
+    mem = InMemoryObjectClient()
+    store = DefaultSkillBlobStore(
+        write_mode="s3",
+        object_client=mem,
+        key_prefix="rb",
+        session_factory=session_factory,
+    )
+    set_skill_blob_store(store)
+    try:
+        ws1 = require_tenant_id()
+        ws2 = str(uuid.uuid4())
+        with no_tenant():
+            async with session_factory() as s:
+                s.add(Tenant(id=ws2, slug=f"rb-ws2-{ws2[:8]}", name="Rollback WS2"))
+                await s.commit()
+
+        # Seed ws1 with 3 S3 skills: healthy, missing, corrupt.
+        with tenant_scope(ws1):
+            async with session_factory() as session:
+                alice = await add_user(session, name="rb-alice")
+                await session.commit()
+                await create_skill(
+                    SkillCreateRequest(
+                        slug="rb-healthy",
+                        description="Healthy.",
+                        content="# Healthy\nStays intact.\n",
+                    ),
+                    alice,
+                    session,
+                    get_skill_store(),
+                )
+                s_missing = await create_skill(
+                    SkillCreateRequest(
+                        slug="rb-missing",
+                        description="Missing.",
+                        content="# Missing\nDeleted from S3.\n",
+                    ),
+                    alice,
+                    session,
+                    get_skill_store(),
+                )
+                s_corrupt = await create_skill(
+                    SkillCreateRequest(
+                        slug="rb-corrupt",
+                        description="Corrupt.",
+                        content="# Corrupt\nTampered in S3.\n",
+                    ),
+                    alice,
+                    session,
+                    get_skill_store(),
+                )
+                await session.commit()
+
+        # Seed ws2 with 1 healthy S3 blob so we prove later workspaces still migrate.
+        with tenant_scope(ws2):
+            async with session_factory() as session:
+                d_ws2, _ = await store.put_blob(session, b"# WS2\nHealthy in ws2.\n")
+                await session.commit()
+
+        missing_key = next(
+            k for k, (v, _) in mem.objects.items() if b"Deleted from S3." in v
+        )
+        corrupt_key = next(
+            k for k, (v, _) in mem.objects.items() if b"Tampered in S3." in v
+        )
+        corrupt_len = len(mem.objects[corrupt_key][0])
+        mem.objects.pop(missing_key)
+        mem.objects[corrupt_key] = (b"Z" * corrupt_len, datetime.now(UTC))
+
+        # Run through _run_command with database() yielding our test session_factory.
+        from contextlib import asynccontextmanager
+
+        @asynccontextmanager
+        async def _fake_db(_cfg: Any, *, restricted: bool) -> Any:
+            assert restricted is True
+            yield session_factory
+
+        monkeypatch.setattr("switch_core.skill_storage_admin.database", _fake_db)
+        cfg = SwitchConfig(
+            db_host="127.0.0.1",
+            db_port="5432",
+            db_user="switch_app",
+            db_password="pw",
+            db_name="switch",
+            id_server_name="switch.local",
+            agent_registration_token="token",
+            secret_keys="k1:" + "x" * 40,
+            controller_token_secret="c" * 40,
+            gateway_admin_email="admin@example.com",
+            gateway_admin_password="pw",
+            skill_storage="database",
+            skill_s3_bucket="rb-bucket",
+            skill_s3_prefix="rb",
+        )
+        args = argparse.Namespace(
+            subcommand="migrate",
+            target="database",
+            workspace=None,
+            concurrency=2,
+            execute=True,
+        )
+        rc = await _run_command(cfg, args)
+        assert rc == 1
+        out = json.loads(capsys.readouterr().out)
+        assert out["moved"] == 2  # ws1 healthy + ws2 healthy
+        assert len(out["faults"]) == 2
+        by_reason = {f["reason"]: f for f in out["faults"]}
+        assert "missing" in by_reason
+        assert "sha256_mismatch" in by_reason
+        assert by_reason["missing"]["skills"][0]["skill_id"] == s_missing.id
+        assert by_reason["sha256_mismatch"]["skills"][0]["skill_id"] == s_corrupt.id
+
+        # Confirm ws2's blob moved to db and ws1's two broken rows stayed s3.
+        with tenant_scope(ws2):
+            async with session_factory() as session:
+                row = await session.get(SkillBlob, (ws2, d_ws2))
+                assert row is not None and row.storage == "db"
+    finally:
+        reset_skill_blob_store()
+
+
+async def test_restricted_role_can_disable_idle_in_transaction_timeout(
+    rls_harness: Any,
+) -> None:
+    """The restricted runtime role is permitted to run
+    `SET LOCAL idle_in_transaction_session_timeout = 0` on real Postgres."""
+    async with rls_harness.restricted() as session:
+        await session.execute(
+            text("SET LOCAL idle_in_transaction_session_timeout = '5s'")
+        )
+        before = (
+            await session.execute(text("SHOW idle_in_transaction_session_timeout"))
+        ).scalar_one()
+        assert before == "5s"
+        await session.execute(text("SET LOCAL idle_in_transaction_session_timeout = 0"))
+        after = (
+            await session.execute(text("SHOW idle_in_transaction_session_timeout"))
+        ).scalar_one()
+        assert after == "0"
