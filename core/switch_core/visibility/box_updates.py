@@ -597,6 +597,20 @@ TurnsOf = Callable[[str, datetime], Awaitable[TurnActivity]]
 NotifyOwner = Callable[..., Awaitable[None]]
 
 
+@dataclass(frozen=True)
+class StopLimits:
+    """The most boxes one sweep (every `HOSTED_SWEEP_EVERY_SECONDS`) puts to
+    sleep for an update: at a quiet spell (`quiet`), and at a deadline. A
+    gate opening or a critical update would otherwise stop every quiet box
+    at once, and wake them all together, each node pulling the new image at
+    the same moment. Deadline stops have a budget of their own, so quiet
+    ones never starve them; a box over either limit waits for the next
+    sweep."""
+
+    quiet: int = 20
+    deadline: int = 50
+
+
 @dataclass
 class SweepResult:
     notified: list[str] = field(default_factory=list)
@@ -718,18 +732,20 @@ async def sweep_box_updates(
     turns_of: TurnsOf,
     notify: NotifyOwner,
     now: datetime,
+    limits: StopLimits = StopLimits(),
 ) -> SweepResult:
     """One pass over the boxes behind the current update: each put to sleep
-    when its update allows (the module's rules), its owner told first where
-    a deadline brings the stop, then every box put to sleep for the update
-    woken once it runs the new image. A notice that fails is logged, never
-    retried, and never holds the stop. Each box in transactions of its own,
-    so one failing leaves the rest."""
+    when its update allows (the module's rules) and `limits` has room, its
+    owner told first where a deadline brings the stop, then every box put
+    to sleep for the update woken once it runs the new image. A notice that
+    fails is logged, never retried, and never holds the stop. Each box in
+    transactions of its own, so one failing leaves the rest."""
     result = SweepResult()
     found = await pending.read(now)
     target = found.target
     if target is None:
         return result
+    left = {"quiet": limits.quiet, "deadline": limits.deadline}
     # Nothing is stopped while the operator holds its rollout: it wouldn't
     # move them.
     for box in [] if found.held else found.boxes:
@@ -742,7 +758,15 @@ async def sweep_box_updates(
             action = await _notify_if_due(
                 session_factory, box, mine, record, notify, now, result
             )
+            past = now >= mine.deadline()
+            if (not past and not left["quiet"]) or (past and not any(left.values())):
+                result.waiting.append(box.machine_id)  # over this sweep's limit
+                continue
             turns = await turns_of(box.machine_id, now)
+            budget = "deadline" if may_stop(mine, turns, now) else "quiet"
+            if not left[budget]:
+                result.waiting.append(box.machine_id)
+                continue
 
             def allowed(
                 machine: CloudMachine,
@@ -766,6 +790,7 @@ async def sweep_box_updates(
                         )
                         record_machine_event(session, "stopped", "update", "box")
                         result.stopped.append(box.machine_id)
+                        left[budget] -= 1
                     else:
                         result.waiting.append(box.machine_id)
                     await session.commit()
@@ -775,6 +800,13 @@ async def sweep_box_updates(
                 box.machine_id,
                 type(exc).__name__,
             )
+    if not all(left.values()):
+        logger.info(
+            "Box update sweep reached its stop limit (%d quiet, %d at a deadline);"
+            " the rest wait for the next sweep.",
+            limits.quiet,
+            limits.deadline,
+        )
     # Boxes stopped for this target, then those stopped for one it replaced:
     # each woken once it runs this target or the one it was stopped for, so a
     # box stopped for an update isn't left asleep when another follows it.
@@ -810,6 +842,7 @@ def box_update_pass(
     target: UpdateTarget | None,
     notify: NotifyOwner,
     key: KeyedIdKey | None = None,
+    limits: StopLimits = StopLimits(),
 ) -> Callable[[datetime], Awaitable[SweepResult]]:
     """The sweep as one step of the hosted sweep's pass (`after`): against the
     configured target, or the operator's, and the boxes the scaler reports
@@ -821,6 +854,8 @@ def box_update_pass(
         return await turn_activity(session_factory, machine_id, now)
 
     async def run(now: datetime) -> SweepResult:
-        return await sweep_box_updates(session_factory, pending, turns_of, notify, now)
+        return await sweep_box_updates(
+            session_factory, pending, turns_of, notify, now, limits
+        )
 
     return run

@@ -951,3 +951,58 @@ async def test_boxes_the_operator_names_are_marked_as_such(
     assert [b.named_movable for b in found.boxes if b.machine_id == machine_id] == [
         True
     ]
+
+
+# ── stops per sweep are limited, deadline stops on a budget of their own ──
+
+
+async def test_a_sweep_stops_at_most_its_limit_of_quiet_boxes(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    from switch_core.visibility.box_updates import StopLimits
+
+    boxes = [await _pending_box(session_factory) for _ in range(5)]
+    at = T0 + timedelta(minutes=10)
+    for box in boxes:
+        await _reports(session_factory, box.machine_id, at)
+    pending = _Pending(_target(), boxes)
+    limits = StopLimits(quiet=2, deadline=10)
+    first = await sweep_box_updates(
+        session_factory, pending, _Turns(), _Notices(), at, limits
+    )
+    assert len(first.stopped) == 2 and len(first.waiting) == 3
+    pending.boxes = [b for b in boxes if b.machine_id not in first.stopped]
+    second = await sweep_box_updates(
+        session_factory, pending, _Turns(), _Notices(), at, limits
+    )
+    assert len(second.stopped) == 2
+    assert not set(first.stopped) & set(second.stopped)
+
+
+async def test_deadline_stops_have_their_own_budget(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """A critical update: every box is at its deadline. Quiet stops can't use
+    up its budget, and its stops are bounded too."""
+    from switch_core.visibility.box_updates import StopLimits
+
+    boxes = [await _pending_box(session_factory) for _ in range(4)]
+    for box in boxes:
+        await _reports(session_factory, box.machine_id, T0)
+    result = await sweep_box_updates(
+        session_factory,
+        _Pending(_target("critical"), boxes),
+        _Turns(),
+        _Notices(),
+        T0,
+        StopLimits(quiet=1, deadline=3),
+    )
+    assert len(result.stopped) == 3 and len(result.waiting) == 1
+
+
+def test_the_limits_come_from_the_settings() -> None:
+    from switch_core.config import SwitchConfig
+
+    fields = SwitchConfig.model_fields
+    assert fields["hosted_box_update_stops_per_sweep"].default == 20
+    assert fields["hosted_box_update_deadline_stops_per_sweep"].default == 50

@@ -308,7 +308,11 @@ from switch_core.trust.signals import TrustSettingsSignals
 from switch_core.user_changes import LocalUserChanges, SignalUserChanges
 from switch_core.version import switch_core_version
 from switch_core.visibility.box_update_notice import notify_box_update
-from switch_core.visibility.box_updates import UpdateTarget, box_update_pass
+from switch_core.visibility.box_updates import (
+    StopLimits,
+    UpdateTarget,
+    box_update_pass,
+)
 from switch_core.visibility.operators import OperatorList, warn_if_operators_hold_admin
 from switch_core.workos_directory import WorkOSDirectory
 from switch_core.workos_mirror import WorkOSMirror, own_workos_mirror
@@ -1955,6 +1959,10 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
                         else None,
                     ),
                     getattr(gateway_app.state, "keyed_id_key", None),
+                    StopLimits(
+                        quiet=config.hosted_box_update_stops_per_sweep,
+                        deadline=config.hosted_box_update_deadline_stops_per_sweep,
+                    ),
                 ),
             )
             # A pause or resume Core stopped part-way through is recorded
