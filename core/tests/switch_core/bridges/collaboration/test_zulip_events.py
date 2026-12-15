@@ -15,6 +15,7 @@ from switch_core.bridges.collaboration.zulip.adapter import ZulipAdapter
 
 from .zulip_fakes import (
     BOT_ID,
+    SERVER,
     FakeZulip,
     Heard,
     listened_before,
@@ -132,6 +133,119 @@ async def test_a_topic_moved_to_another_bridged_channel_stays_in_its_room(
     assert reply is not None
     landed = zulip.messages[int(reply)]
     assert (landed["stream_id"], landed["subject"]) == (ops, "deploys")
+
+
+async def test_a_topic_moved_in_from_another_room_stays_one_thread_when_resolved(
+    zulip: FakeZulip,
+) -> None:
+    ops = zulip.add_stream("ops")
+    dev = zulip.add_stream("dev")
+    adapter, heard = await _listening(zulip)
+    zulip.post(PERSON, ops, "deploys", "first")
+    await until(lambda: len(heard.messages) == 1)
+    zulip.move_topic_to_channel(ops, "deploys", dev)
+    after = zulip.post(PERSON, dev, "deploys", "after the move")
+    await until(lambda: len(heard.messages) == 2)
+    zulip.move_topic(dev, "deploys", "✔ deploys")
+    zulip.post(OTHER, dev, "✔ deploys", "after resolving")
+    await until(lambda: len(heard.messages) == 3)
+    await adapter.stop()
+    assert heard.messages[1].root_id is None
+    assert heard.messages[2].root_id == str(after)
+
+
+async def _handed_over(adapter: ZulipAdapter, heard: Heard) -> dict[str, object]:
+    """The state `adapter` stored, once it has saved the position reached,
+    and the adapter stopped."""
+    await until(lambda: heard.saved[-1].get("last_event_id") == adapter._last_event_id)
+    stored = dict(heard.saved[-1])
+    await adapter.stop()
+    return stored
+
+
+async def _resumed(
+    zulip: FakeZulip, stored: dict[str, object]
+) -> tuple[ZulipAdapter, Heard]:
+    adapter, heard = make_adapter(stored, listening=True)
+    await start(adapter, heard)
+    await until(lambda: adapter._queue_id in zulip.queues)
+    return adapter, heard
+
+
+async def test_a_topic_moved_after_a_restart_still_reaches_the_room_it_was_relayed_into(
+    zulip: FakeZulip,
+) -> None:
+    ops = zulip.add_stream("ops")
+    dev = zulip.add_stream("dev")
+    before, heard = await _listening(zulip)
+    zulip.post(PERSON, ops, "deploys", "first")
+    second = zulip.post(PERSON, ops, "deploys", "second")
+    await until(lambda: len(heard.messages) == 2)
+    adapter, heard = await _resumed(zulip, await _handed_over(before, heard))
+    zulip.move_topic_to_channel(ops, "deploys", dev)
+    zulip.edit(PERSON, second, "second, edited")
+    zulip.post(PERSON, dev, "deploys", "after the move")
+    await until(lambda: len(heard.messages) == 1 and len(heard.edited) == 1)
+    zulip.delete(second)
+    await until(lambda: len(heard.deleted) == 1)
+    await adapter.stop()
+    assert (heard.edited[0].channel_id, heard.deleted[0].channel_id) == (
+        str(ops),
+        str(ops),
+    )
+    assert heard.messages[0].root_id is None
+
+
+async def test_a_topic_moved_in_while_switch_was_away_starts_again_in_its_new_room(
+    zulip: FakeZulip,
+) -> None:
+    """The move's event is gone with the queue; the root's edit history, as
+    Zulip shows it, still says which channel it was first posted in."""
+    ops = zulip.add_stream("ops")
+    dev = zulip.add_stream("dev")
+    before, heard = await _listening(zulip)
+    zulip.post(PERSON, ops, "deploys", "first")
+    await until(lambda: len(heard.messages) == 1)
+    stored = await _handed_over(before, heard)
+    zulip.move_topic_to_channel(ops, "deploys", dev)
+    for message in zulip.messages.values():
+        if message.get("stream_id") == dev:
+            message["edit_history"] = [
+                {"user_id": PERSON, "timestamp": 1, "prev_stream": ops, "stream": dev}
+            ]
+    zulip.expire_queues()
+    adapter, heard = await _resumed(zulip, stored)
+    zulip.post(PERSON, dev, "deploys", "after the move")
+    await until(lambda: len(heard.messages) == 1)
+    await adapter.stop()
+    assert heard.messages[0].root_id is None
+
+
+async def test_a_quote_reply_to_a_message_moved_in_while_away_starts_again(
+    zulip: FakeZulip,
+) -> None:
+    ops = zulip.add_stream("ops")
+    dev = zulip.add_stream("dev")
+    before, heard = await _listening(zulip)
+    asked = zulip.post(PERSON, ops, "", "can you deploy?")
+    await until(lambda: len(heard.messages) == 1)
+    stored = await _handed_over(before, heard)
+    zulip.move_topic_to_channel(ops, "", dev)
+    zulip.messages[asked]["edit_history"] = [
+        {"user_id": PERSON, "timestamp": 1, "prev_stream": ops, "stream": dev}
+    ]
+    zulip.expire_queues()
+    adapter, heard = await _resumed(zulip, stored)
+    zulip.post(
+        OTHER,
+        dev,
+        "",
+        f"@_**Test Person|{PERSON}** [said]({SERVER}/#narrow/channel/{dev}-dev/"
+        f"topic//near/{asked}):\n```quote\ncan you deploy?\n```\nyes, main",
+    )
+    await until(lambda: len(heard.messages) == 1)
+    await adapter.stop()
+    assert heard.messages[0].root_id is None
 
 
 async def test_peoples_reactions_are_counted_and_the_bots_are_not(
