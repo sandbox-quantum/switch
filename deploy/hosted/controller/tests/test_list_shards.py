@@ -24,7 +24,7 @@ from fake_cluster import (
 from test_box_operator import PoolCore, cfg, pool_action, result
 
 from switch_hosted_controller import list_shards
-from switch_hosted_controller.box_operator import BoxOperator
+from switch_hosted_controller.box_operator import BoxMapConflict, BoxOperator
 from switch_hosted_controller.box_scaler import load_box_map
 from switch_hosted_controller.egress_lists import EgressKubeApi
 from switch_hosted_controller.list_shards import (
@@ -153,10 +153,16 @@ def test_a_secrets_size_is_counted_the_same_from_its_base64(value: str) -> None:
 # ---- today's cluster: one base, not sealed ----
 
 
-def test_a_base_not_sealed_is_read_and_written_exactly_as_before() -> None:
-    """The operator's calls and the body it writes, for a list whose base isn't sealed, are the ones it made before
-    shards: one GET of the base, then one PUT of the base at the version read, keeping its labels and annotations.
-    Nothing else is asked for."""
+def _http(path: str, status: int) -> HTTPError:
+    return HTTPError(path, status, "status", None, None)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("todays_rules", [True, False])
+def test_a_base_not_sealed_is_read_and_written_exactly_as_before(todays_rules: bool) -> None:
+    """The operator's write, for a list whose base isn't sealed, is the one it made before shards: one PUT of the
+    base at the version read, keeping its labels and annotations. The read is the base's GET as before, then a look
+    for `<list>-1`: on today's cluster refused (403), and the list is its base; on one that allows shards, not
+    there (404), and the one after it isn't either."""
     calls: list[tuple[str, str, Any]] = []
     stored = {
         "metadata": {
@@ -165,17 +171,39 @@ def test_a_base_not_sealed_is_read_and_written_exactly_as_before() -> None:
             "labels": {"app.kubernetes.io/managed-by": "switch-hosted"},
             "annotations": {"example.com/note": "kept"},
         },
+        "type": "Opaque",
         "data": {_id(1): base64.b64encode(_box(1).encode()).decode()},
     }
-    answers: list[Any] = [stored, {}]
+    shards = (
+        [_http(_path("pool-map-1"), 403)]
+        if todays_rules
+        else [
+            _http(_path("pool-map-1"), 404),
+            _http(_path("pool-map-2"), 404),
+        ]
+    )
+    answers: list[Any] = [stored, *shards, {}]
+
+    def answer(method: str, path: str, body: Any = None) -> Any:
+        calls.append((method, path, body))
+        found = answers.pop(0)
+        if isinstance(found, HTTPError):
+            raise found
+        return found
+
     api = operator_kube(FakeCluster(enforce_policies=True))
-    api._call = lambda method, path, body=None: calls.append((method, path, body)) or answers.pop(0)  # type: ignore[method-assign]
+    api._call = answer  # type: ignore[method-assign]
 
     entries, read = api.read_list("pool-map")
+    assert read.shards_allowed is not todays_rules and read.complete
     api.write_list("pool-map", {**entries, _id(2): _box(2)}, read)
 
+    looked = [("GET", _path("pool-map-1"), None)]
+    if not todays_rules:
+        looked.append(("GET", _path("pool-map-2"), None))
     assert calls == [
         ("GET", _path("pool-map"), None),
+        *looked,
         (
             "PUT",
             _path("pool-map"),
@@ -199,8 +227,14 @@ def test_a_base_not_sealed_is_read_and_written_exactly_as_before() -> None:
     ]
 
 
-def test_with_one_base_each_every_reader_makes_only_the_calls_it_made_before() -> None:
-    cluster = FakeCluster.deployed(enforce_policies=True)
+@pytest.mark.parametrize("todays_rules", [True, False])
+def test_with_one_base_each_every_reader_reads_its_base_and_looks_for_shards_only(
+    todays_rules: bool,
+) -> None:
+    """Every reader, on today's cluster and on one that allows shards: the base, and a look for `<list>-1` (and,
+    where that's allowed and missing, `<list>-2`), nothing else. On today's cluster each look is refused, and that's
+    the only refusal."""
+    cluster = FakeCluster.deployed(enforce_policies=True, todays_rules=todays_rules)
     _lay_in(cluster, "pool-map", [{_id(1): _box(1)}])
     _lay_in(cluster, "box-map", [{_id(2): _box(2)}])
     _lay_in(cluster, "box-owners", [{_box(2): "k1-2222222222222222"}])
@@ -209,13 +243,22 @@ def test_with_one_base_each_every_reader_makes_only_the_calls_it_made_before() -
     reap_once(_Retiring([(_id(1), _box(1))]), reaper_kube(cluster))
     remove_once(_Removable(), remover_kube(cluster))
     egress = _egress(cluster)
-    egress.box_map(), egress.box_owners(), egress.box_removals()
+    assert egress.live_box_map() == {_id(2): _box(2)} and egress.box_owners()
     scaler = _scaler(cluster)
     scaler.box_map(), scaler.box_removals()
 
-    secrets = [c.name for c in cluster.calls if c.resource == "secrets"]
-    assert set(secrets) == {"pool-map", "box-map", "box-owners", "box-removals"}
-    assert cluster.policy_refusals == [] and cluster.contract_refusals == []
+    secrets = {c.name for c in cluster.calls if c.resource == "secrets"}
+    shards = {f"{base}-1" for base in list_shards.LISTS}
+    if not todays_rules:
+        shards |= {f"{base}-2" for base in list_shards.LISTS}
+    assert secrets == set(list_shards.LISTS) | shards
+    assert cluster.policy_refusals == []
+    if todays_rules:
+        assert {c.name for c in cluster.contract_refusals} <= {
+            f"{base}-1" for base in list_shards.LISTS
+        }
+    else:
+        assert cluster.contract_refusals == []
 
 
 def test_a_pool_box_made_on_an_unsealed_base_writes_only_the_base() -> None:
@@ -223,7 +266,9 @@ def test_a_pool_box_made_on_an_unsealed_base_writes_only_the_base() -> None:
     op = BoxOperator(PoolCore(), operator_kube(cluster), cfg(), sleep=lambda _s: None)
     op.pool(pool_action())
     writes = [
-        (c.verb, c.name) for c in cluster.calls if c.resource == "secrets" and c.namespace == HOME
+        (c.verb, c.name)
+        for c in cluster.calls
+        if c.resource == "secrets" and c.namespace == HOME and c.verb != "get"
     ]
     assert ("update", "pool-map") in writes
     assert all(name in list_shards.LISTS for _, name in writes)
@@ -269,9 +314,10 @@ def test_forty_thousand_pool_boxes_across_shards_are_read_by_every_reader_and_re
         )
     counts = reap_once(_Retiring([first, last]), reaper_kube(cluster))
     assert counts["deleted"] == 2 and cluster.terminating(first[1]) and cluster.terminating(last[1])
-    # Every shard read on each pass; the newest isn't sealed, so nothing past it is asked for.
+    # Every shard read on each pass, then the first missing one and the one after it looked for, nothing further.
     reads = _gets(cluster, REAPER)
-    assert all(reads.count(s.name) == 2 for s in read.shards) and "pool-map-5" not in reads
+    assert all(reads.count(s.name) == 2 for s in read.shards)
+    assert "pool-map-5" in reads and "pool-map-6" in reads and "pool-map-7" not in reads
 
     # The operator adds the next pool box to the newest shard, not a new one, under the cluster's own rules.
     kube = operator_kube(cluster)
@@ -338,12 +384,34 @@ def test_the_drain_reads_every_mounted_shard(
         for key, value in entries.items():
             (folder / key).write_text(value)
             (folder / key).chmod(0o400)
-    (tmp_path / f"box-map-{len(shards)}").mkdir()  # an optional shard not made yet: an empty folder
+    for index in range(len(shards), list_shards.MAX_SHARDS):
+        (tmp_path / f"box-map-{index}").mkdir()  # optional shards not made yet: empty folders
     assert load_box_map(tmp_path / "box-map") == boxes
-    # A shard the drain needs that the deployment didn't mount: the map can't be read whole, so it isn't used.
-    (tmp_path / "box-map-1").rename(tmp_path / "not-mounted")
-    with pytest.raises(FileNotFoundError):
+    # An empty shard before one with entries (a gap, or a folder the kubelet hasn't filled): not ready.
+    (tmp_path / "box-map-1").rename(tmp_path / "kept")
+    (tmp_path / "box-map-1").mkdir()
+    with pytest.raises(list_shards.ShardNotReady):
         load_box_map(tmp_path / "box-map")
+    # A shard the deployment didn't mount while others are: the map can't be read whole, so it isn't used.
+    (tmp_path / "box-map-1").rmdir()
+    with pytest.raises(list_shards.ShardNotReady):
+        load_box_map(tmp_path / "box-map")
+
+
+def test_a_drain_from_before_shards_reads_its_base_until_it_is_sealed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A Deployment that mounts the base alone (from before shards): the map is the base, as before, while it's under
+    its seal; past it, not ready (a shard may exist that it can't see), with an alert."""
+    folder = tmp_path / "box-map"
+    folder.mkdir()
+    for n in range(1, 4):
+        (folder / _id(n)).write_text(_box(n))
+        (folder / _id(n)).chmod(0o400)
+    assert load_box_map(folder) == {_id(n): _box(n) for n in range(1, 4)}
+    monkeypatch.setattr(list_shards, "BASE_SEAL_BYTES", 100)
+    with pytest.raises(list_shards.ShardNotReady):
+        load_box_map(folder)
 
 
 # ---- conflicts fail closed ----
@@ -415,31 +483,54 @@ def test_a_conflicting_removal_is_never_deleted(
     assert "Remover ALERT" in caplog.text
 
 
-def test_the_operator_writes_nothing_to_a_list_holding_a_conflict(small_seals: None) -> None:
+def test_a_conflict_stops_only_its_own_id_and_names_no_value(
+    small_seals: None, caplog: pytest.LogCaptureFixture
+) -> None:
+    """One id in two shards with different values: the operator leaves it out, never writes it (or a value it
+    holds), and goes on making and writing every other. The alert names the id and its shards, never a value."""
     cluster = FakeCluster.deployed(enforce_policies=True)
     pool = _packed("pool-map", [(_id(n), _box(n)) for n in range(1, 20)])[0]
     _lay_in(cluster, "pool-map", [pool, {_id(1): _box(99_999)}])
-    with pytest.raises(ListConflict):
-        operator_kube(cluster).read_list("pool-map")
+    kube = operator_kube(cluster)
+    with caplog.at_level(logging.ERROR):
+        entries, read = kube.read_list("pool-map")
+    assert _id(1) not in entries and _id(1) in read.conflicts
+    assert f"{_id(1)} in pool-map, pool-map-1" in caplog.text
+    assert _box(99_999) not in caplog.text and _box(1) not in caplog.text
+    for wanted in ({**entries, _id(1): _box(1)}, {**entries, _id(500): _box(99_999)}):
+        with pytest.raises(ListConflict):
+            kube.write_list("pool-map", wanted, read)
+
     core = PoolCore()
-    BoxOperator(core, operator_kube(cluster), cfg(), sleep=lambda _s: None).pool(pool_action())
-    assert result(core)[2] == "failed" and result(core)[-1] == "box_map_failed"
-    assert not any(
-        c.verb in ("update", "create") and c.resource == "secrets" and c.namespace == HOME
-        for c in cluster.calls
-    )
+    BoxOperator(core, kube, cfg(), sleep=lambda _s: None).pool(pool_action())
+    assert result(core)[2] == "done"
+    assert cluster.policy_refusals == [] and cluster.contract_refusals == []
+
+
+def test_a_conflicting_removal_still_retires_its_namespace_for_the_operator(
+    small_seals: None,
+) -> None:
+    cluster = FakeCluster.deployed(enforce_policies=True)
+    removals = _packed("box-removals", [(_box(n), _id(n)) for n in range(1, 20)])[0]
+    _lay_in(cluster, "box-removals", [removals, {_box(1): _id(5)}])
+    entries, read = operator_kube(cluster).read_list("box-removals")
+    assert _box(1) in entries and _box(1) in read.conflicts
 
 
 # ---- a shard that can't be read, and a cluster whose rules don't name shards yet ----
 
 
+@pytest.mark.parametrize("shard", ["box-owners-1", "box-owners-2"])
 @pytest.mark.parametrize("status", [403, 500])
 def test_a_shard_that_cant_be_read_stops_the_reaper(
-    small_seals: None, status: int, caplog: pytest.LogCaptureFixture
+    small_seals: None, shard: str, status: int, caplog: pytest.LogCaptureFixture
 ) -> None:
+    """A later shard that can't be read stops the pass before anything is deleted: any error on a shard after the
+    first; on the first, anything but a 403 (today's cluster), and a 403 too once the base is past its seal, since
+    the shard may hold an owner the reaper can't see."""
     cluster = FakeCluster.deployed(enforce_policies=True)
-    base = _packed("box-owners", [(_box(n), f"k1-{n:016x}") for n in range(1, 20)])[0]
-    _lay_in(cluster, "box-owners", [base])
+    shards = _packed("box-owners", [(_box(n), f"k1-{n:016x}") for n in range(1, 40)])
+    _lay_in(cluster, "box-owners", shards[:2])
     _lay_in(cluster, "pool-map", [{_id(1): _box(99_001)}])
     cluster.admin_put(
         f"/api/v1/namespaces/{_box(99_001)}",
@@ -449,47 +540,81 @@ def test_a_shard_that_cant_be_read_stops_the_reaper(
     real = kube._call
 
     def failing(method: str, path: str, body: Any = None) -> Any:
-        if path.endswith("/box-owners-1"):
-            raise HTTPError(path, status, "refused", None, None)  # type: ignore[arg-type]
+        if path.endswith(f"/{shard}"):
+            raise _http(path, status)
         return real(method, path, body)
 
     kube._call = failing  # type: ignore[method-assign]
-    with caplog.at_level(logging.ERROR), pytest.raises(HTTPError):
-        reap_once(_Retiring([(_id(1), _box(99_001))]), kube)
+    with caplog.at_level(logging.ERROR):
+        if shard == "box-owners-1" and status == 403:
+            counts = reap_once(_Retiring([(_id(1), _box(99_001))]), kube)
+            assert counts["deleted"] == 0 and counts["refused"] == 1
+            assert "nothing reaped this pass" in caplog.text
+        else:
+            with pytest.raises(HTTPError):
+                reap_once(_Retiring([(_id(1), _box(99_001))]), kube)
     assert not cluster.terminating(_box(99_001))
-    assert ("List shards ALERT" in caplog.text) == (status == 403)
 
 
-@pytest.mark.parametrize("refused", ["read", "made"])
-def test_before_the_cluster_names_shards_a_full_base_is_kept_and_alerted(
+@pytest.mark.parametrize("todays_rules", [True, False])
+def test_on_todays_cluster_a_sealed_base_takes_entries_as_before(
     small_seals: None,
-    refused: str,
+    todays_rules: bool,
     caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """New code on a cluster whose rules don't name the shards yet: with the base sealed, the next shard can't be
-    read, or can be looked for but not made (403). The operator's pool box fails with `box_map_failed`, the base stays
-    exactly as it was, nothing is made in the home namespace, and the refusal is an alert."""
+    """New code on today's cluster (its rules don't name shards): every reader reads the base as before, and the
+    operator adds the next entry to the base past its seal, as before shards, never trying `<list>-1`. On a cluster
+    that allows them, the same entry makes `<list>-1`."""
+    monkeypatch.setattr(list_shards, "_NOT_ALLOWED_LOGGED", set())
+    cluster = FakeCluster.deployed(enforce_policies=True, todays_rules=todays_rules)
+    base = _packed("pool-map", [(_id(n), _box(n)) for n in range(1, 20)])[0]
+    _lay_in(cluster, "pool-map", [base])
+    core = PoolCore()
+    with caplog.at_level(logging.INFO):
+        BoxOperator(core, operator_kube(cluster), cfg(), sleep=lambda _s: None).pool(pool_action())
+    assert result(core)[2] == "done"
+    made = [
+        c
+        for c in cluster.calls
+        if c.verb == "create" and c.resource == "secrets" and c.namespace == HOME
+    ]
+    if todays_rules:
+        assert made == [] and len(cluster.list_entries("pool-map")) == len(base) + 1
+        assert "the list is its base alone" in caplog.text
+        refused = {c.name for c in cluster.contract_refusals}
+        assert "pool-map-1" in refused <= {f"{base}-1" for base in list_shards.LISTS}
+    else:
+        assert len(made) == 1 and len(cluster.list_entries("pool-map-1")) == 1
+        assert cluster.list_entries("pool-map") == base
+        assert cluster.contract_refusals == []
+    assert cluster.policy_refusals == []
+    read = reaper_kube(cluster).read_list("pool-map")
+    assert len(read.entries) == len(base) + 1
+
+
+def test_a_shard_the_cluster_refuses_to_make_puts_the_entry_in_the_base(
+    small_seals: None, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A cluster that lets the operator look for `<list>-1` but refuses making it (its admission not updated yet):
+    an alert, and the entry goes into the base past its seal, as before shards."""
     cluster = FakeCluster.deployed(enforce_policies=True)
     base = _packed("pool-map", [(_id(n), _box(n)) for n in range(1, 20)])[0]
     _lay_in(cluster, "pool-map", [base])
-    before = cluster.objects[_path("pool-map")]
     kube = operator_kube(cluster)
     real = kube._call
 
-    def old_rules(method: str, path: str, body: Any = None) -> Any:
-        if (refused == "read" and path.endswith("/pool-map-1")) or (
-            method == "POST" and path == f"/api/v1/namespaces/{HOME}/secrets"
-        ):
-            raise HTTPError(path, 403, "forbidden", None, None)  # type: ignore[arg-type]
+    def no_shards_made(method: str, path: str, body: Any = None) -> Any:
+        if method == "POST" and path == f"/api/v1/namespaces/{HOME}/secrets":
+            raise _http(path, 403)
         return real(method, path, body)
 
-    kube._call = old_rules  # type: ignore[method-assign]
+    kube._call = no_shards_made  # type: ignore[method-assign]
     core = PoolCore()
     with caplog.at_level(logging.ERROR):
         BoxOperator(core, kube, cfg(), sleep=lambda _s: None).pool(pool_action())
-    assert result(core)[2] == "failed" and result(core)[-1] == "box_map_failed"
-    assert cluster.objects[_path("pool-map")] == before
-    assert "pool-map-1" not in {c.name for c in cluster.calls if c.verb != "get"}
+    assert result(core)[2] == "done"
+    assert len(cluster.list_entries("pool-map")) == len(base) + 1
     assert "List shards ALERT" in caplog.text and "pool-map-1" in caplog.text
 
 
@@ -554,3 +679,142 @@ def test_a_sealed_shard_is_never_taken_back_under_its_seal() -> None:
     shrinking = "x" * (60 - (size - BASE_SEAL_BYTES) - 1)
     with pytest.raises(ValueError):
         plan_write(lists, {**entries, key: shrinking})
+
+
+# ---- reading to the first missing shard ----
+
+
+def test_a_shard_past_a_missing_one_fails_the_read(caplog: pytest.LogCaptureFixture) -> None:
+    """Shards are made in order, so one past a gap means the list can't be trusted whole: every reader refuses it,
+    and nothing deletes on it."""
+    cluster = FakeCluster.deployed(enforce_policies=True)
+    _lay_in(cluster, "box-owners", [{_box(1): "k1-0000000000000001"}])
+    cluster.admin_put(
+        _path("box-owners-2"), _secret("box-owners-2", {_box(2): "k1-0000000000000002"})
+    )
+    _lay_in(cluster, "pool-map", [{_id(2): _box(2)}])
+    cluster.admin_put(
+        f"/api/v1/namespaces/{_box(2)}",
+        {"apiVersion": "v1", "kind": "Namespace", "metadata": {"name": _box(2)}},
+    )
+    with caplog.at_level(logging.ERROR), pytest.raises(list_shards.ListGap):
+        reap_once(_Retiring([(_id(2), _box(2))]), reaper_kube(cluster))
+    assert not cluster.terminating(_box(2))
+    assert "box-owners-2 exists but box-owners-1 doesn't" in caplog.text
+    with pytest.raises(list_shards.ListGap):
+        _egress(cluster).box_owners()
+
+
+def test_a_shard_under_its_seal_in_the_middle_is_read_past() -> None:
+    """Readers never stop at a shard that isn't full (a seal changed between versions, or a writer from before):
+    every shard to the first missing one is read."""
+    cluster = FakeCluster.deployed(enforce_policies=True)
+    _lay_in(cluster, "pool-map", [{_id(1): _box(1)}, {_id(2): _box(2)}, {_id(3): _box(3)}])
+    read = reaper_kube(cluster).read_list("pool-map")
+    assert not read.shards[0].sealed and not read.shards[1].sealed
+    assert read.entries == {_id(n): _box(n) for n in (1, 2, 3)}
+    assert [s.name for s in read.shards] == ["pool-map", "pool-map-1", "pool-map-2"]
+
+
+def test_all_sixteen_shards_are_read_and_nothing_past_the_last_is_asked_for(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(list_shards, "BASE_SEAL_BYTES", 66)
+    monkeypatch.setattr(list_shards, "SHARD_SEAL_BYTES", 66)
+    cluster = FakeCluster.deployed(enforce_policies=True)
+    _lay_in(cluster, "pool-map", [{_id(n): _box(n)} for n in range(16)])
+    read = reaper_kube(cluster).read_list("pool-map")
+    assert len(read.shards) == 16 and read.entries[_id(15)] == _box(15)
+    assert "pool-map-16" not in _gets(cluster, REAPER)
+    with pytest.raises(ValueError):
+        list_shards.shard_name("pool-map", 16)
+
+
+def test_two_operators_making_the_same_shard_one_wins_and_the_other_adds_to_it(
+    small_seals: None,
+) -> None:
+    """Both read the base sealed and make `<list>-1` at once: the second is a conflict (409), reads again, and adds
+    its entry to the shard the first made. Neither entry is lost, and no id is in two shards."""
+    cluster = FakeCluster.deployed(enforce_policies=True)
+    base = _packed("pool-map", [(_id(n), _box(n)) for n in range(1, 20)])[0]
+    _lay_in(cluster, "pool-map", [base])
+    first, second = operator_kube(cluster), operator_kube(cluster)
+    entries_a, read_a = first.read_list("pool-map")
+    entries_b, read_b = second.read_list("pool-map")
+    first.write_list("pool-map", {**entries_a, _id(100): _box(100)}, read_a)
+    with pytest.raises(BoxMapConflict):
+        second.write_list("pool-map", {**entries_b, _id(101): _box(101)}, read_b)
+    entries_b, read_b = second.read_list("pool-map")
+    second.write_list("pool-map", {**entries_b, _id(101): _box(101)}, read_b)
+    assert cluster.list_entries("pool-map-1") == {_id(100): _box(100), _id(101): _box(101)}
+    assert cluster.list_entries("pool-map") == base
+    assert cluster.policy_refusals == [] and cluster.contract_refusals == []
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"type": "kubernetes.io/service-account-token"},
+        {
+            "metadata": {
+                "annotations": {"kubernetes.io/service-account.name": "switch-hosted-provisioner"}
+            }
+        },
+    ],
+    ids=["token-type", "account-annotation"],
+)
+def test_a_shard_that_isnt_an_opaque_list_shard_is_never_read(
+    change: dict[str, Any], caplog: pytest.LogCaptureFixture
+) -> None:
+    """A Secret with a shard's name that the cluster would fill with a token: refused whole, an alert, and none of its
+    data used, by every reader."""
+    cluster = FakeCluster.deployed(enforce_policies=True)
+    shard = _secret("box-owners-1", {_box(5): "k1-0000000000000005"})
+    shard.update({k: v for k, v in change.items() if k != "metadata"})
+    shard["metadata"].update(change.get("metadata", {}))
+    cluster.admin_put(_path("box-owners-1"), shard)
+    with caplog.at_level(logging.ERROR):
+        with pytest.raises(list_shards.ShardRefused):
+            reaper_kube(cluster).read_list("box-owners")
+        with pytest.raises(list_shards.ShardRefused):
+            _egress(cluster).box_owners()
+        with pytest.raises(list_shards.ShardRefused):
+            operator_kube(cluster).read_list("box-owners")
+    assert "box-owners-1 isn't an Opaque list shard" in caplog.text
+
+
+def test_a_shard_made_new_is_opaque_with_the_bases_labels_and_no_annotation(
+    small_seals: None,
+) -> None:
+    cluster = FakeCluster.deployed(enforce_policies=True)
+    base = _secret("pool-map", _packed("pool-map", [(_id(n), _box(n)) for n in range(1, 20)])[0])
+    base["metadata"]["annotations"] = {"example.com/note": "the base's own"}
+    cluster.admin_put(_path("pool-map"), base)
+    kube = operator_kube(cluster)
+    entries, read = kube.read_list("pool-map")
+    kube.write_list("pool-map", {**entries, _id(100): _box(100)}, read)
+    made = cluster.objects[_path("pool-map-1")]
+    assert made["type"] == "Opaque" and made["metadata"]["labels"] == LIST_LABELS
+    assert "annotations" not in made["metadata"]
+    assert cluster.policy_refusals == []
+
+
+# ---- egress and the workers at 40,000 ----
+
+
+def test_the_egress_generator_and_the_workers_read_forty_thousand_boxes_across_shards() -> None:
+    cluster = FakeCluster.deployed(enforce_policies=True)
+    boxes = [(_id(n), _box(n)) for n in range(1, 40_001)]
+    owners = [(ns, f"k1-{n:016x}") for n, (_, ns) in enumerate(boxes, start=1)]
+    retired = [(ns, machine) for machine, ns in boxes[-2_000:]]
+    for base, entries in (("box-map", boxes), ("box-owners", owners), ("box-removals", retired)):
+        _lay_in(cluster, base, _packed(base, entries))
+    assert len(_packed("box-map", boxes)) >= 3
+
+    egress = _egress(cluster)
+    live = egress.live_box_map()
+    assert len(live) == 38_000 and boxes[0][0] in live and boxes[-1][0] not in live
+    assert len(egress.box_owners()) == 40_000
+    scaler = _scaler(cluster)
+    assert len(scaler.box_map()) == 40_000 and len(scaler.box_removals()) == 2_000
+    assert cluster.contract_refusals == [] and cluster.policy_refusals == []

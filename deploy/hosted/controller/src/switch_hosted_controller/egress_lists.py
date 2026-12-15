@@ -1010,15 +1010,17 @@ class EgressKubeApi:
             raise
 
     def live_box_map(self) -> dict[str, str]:
-        """The box map less its retired boxes. If `box-removals` can't be read, the whole map, logged."""
+        """The box map less its retired boxes. If `box-removals` (or any shard of it) can't be read, nothing is
+        served from this read (`EgressConfigError`): squid's files stay as they are until it can be, so a retired
+        box never gets its login back from a map that couldn't be checked."""
         boxes = self.box_map()
         try:
-            return live_boxes(boxes, self.box_removals())
+            removals = self.box_removals()
         except Exception as error:
-            logger.warning(
-                "box-removals unreadable (%s); keeping every box's login.", type(error).__name__
-            )
-            return boxes
+            raise EgressConfigError(
+                f"box-removals can't be read ({type(error).__name__}); nothing changed"
+            ) from None
+        return live_boxes(boxes, removals)
 
     def egress_held(self) -> set[str] | None:
         """`egress-held` in `switch-hosted`, read by name (the generator's `get` on that one name): the box namespaces

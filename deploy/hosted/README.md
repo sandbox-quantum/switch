@@ -206,6 +206,55 @@ every observation from that box fail. The other three alerts need no setting.
 The scaler's Role in each box namespace needs `events: list, create` on top of
 its `pods: list`, and nothing cluster-wide.
 
+## The add-only lists and their shards
+
+`box-map`, `pool-map`, `box-owners` and `box-removals` in `switch-hosted` never
+lose an entry, and a Secret holds at most 1 MiB, so each list is its base Secret
+and up to fifteen more, `<list>-1` to `<list>-15` (`list_shards.py`). A new
+shard is made once the newest is past its seal (896 KiB for the base, 512 KiB
+after it). Readers read every shard up to the first that doesn't exist.
+
+**Rollout order.** These steps can go out in any order, and nothing changes until
+a base passes 896 KiB. First give every reader (operator, reaper, remover,
+egress generator, workers) `get` on all fifteen names of each list it reads. In
+the same change, let the provisioner `update` them, and let the provisioner's
+catch-all admission policy create them. Until then, on today's rules:
+
+- each read looks for `<list>-1`, is refused (403), and the list is its base
+  alone, as before;
+- the operator keeps adding to the base past its seal, up to 960 KiB.
+
+One exception: once `box-map` or `box-owners` is past its seal, the reaper reaps
+nothing until it may read their shards. An owner or a box could be in a shard
+it can't see.
+
+The drain reads the mounted `box-map`. Mount each of its fifteen shards beside
+it as an optional Secret (`<folder>-1` to `<folder>-15`) before `box-map`
+passes its seal (about 13,900 boxes). A drain with the base alone mounted reads
+it until then, and is not ready after.
+
+**Alerts** (`List shards ALERT`, every service that reads a list):
+
+- *holds N id(s) in two shards with different values*: the line names each id
+  and its shards, never the values. That id is served by nobody, never reaped
+  or written, and counts as retired or owned wherever that stops a delete.
+  Every other id carries on. Find which shard is wrong by Core's records for
+  that machine or namespace, and fix it by hand. The lists are add-only, so the
+  admission policy must be bypassed to correct it: do it with platform, one id
+  at a time.
+- *`<list>-N` exists but `<list>-(N-1)` doesn't*: a gap. The list isn't read
+  until it's put right, so the reaper and remover delete nothing. Shards are only
+  made in order, so this was made by hand: remove the stray shard, or recreate
+  the missing one from a backup.
+- *isn't an Opaque list shard*: a Secret with a shard's name that the cluster
+  would fill with a service account token, or that carries a service account
+  annotation. It's never read, and the list isn't either. Treat it as an
+  incident: delete it and check who made it.
+- *the cluster refused `<list>-N`*: the cluster's rules don't name the shards
+  yet (see the rollout order above).
+- *is full*: the last shard is sealed. Nothing more can be added.
+- *is past its seal and its shards aren't mounted* (the drain): mount them.
+
 ## Operator commands
 
 Run them in the controller pod, with the same configuration and database. They

@@ -83,6 +83,15 @@ def reap_once(
     pool_map = kube.read_list(POOL_MAP_SECRET)
     box_map = kube.read_list(BOX_MAP_SECRET)
     owners = kube.read_list(BOX_OWNERS_SECRET)
+    short = [read.base for read in (box_map, owners) if not read.complete]
+    if short:
+        # What stops a delete may sit in a shard this account can't read: nothing is deleted on its word.
+        logger.error(
+            "Reaper ALERT: %s past its seal and the cluster refused reading its shards; nothing reaped this pass.",
+            ", ".join(short),
+        )
+        counts["refused"] += len(retiring)
+        return counts
     for raw in retiring:
         pool_box_id, namespace = raw.get("pool_box_id"), raw.get("namespace")
         if not isinstance(pool_box_id, str) or not isinstance(namespace, str):

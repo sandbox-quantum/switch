@@ -16,6 +16,7 @@ import signal
 import ssl
 import time
 from collections.abc import Callable
+from dataclasses import replace as with_fields
 from pathlib import Path
 from typing import Any
 from urllib.error import HTTPError, URLError
@@ -44,7 +45,7 @@ from .box_operator import (
     Refused,
     config_from,
 )
-from .list_shards import ListConflict, ShardedList
+from .list_shards import ShardedList, ShardWrite
 
 logger = logging.getLogger(__name__)
 
@@ -208,7 +209,9 @@ class OperatorKubeApi:
     def read_list(self, name: str) -> tuple[dict[str, str], ShardedList]:
         """One of the four add-only lists in `switch-hosted` (`box-map`, `pool-map`, `box-owners`,
         `box-removals`), every shard by name (`list_shards`), with the list as read, which `write_list` takes back.
-        A list holding a conflict raises `ListConflict`: nothing is made or written on it."""
+        An id in two shards with different values is left out of the entries (an alert names it), and is never
+        written; every other id is read and written as usual. `box-removals` keeps it all the same: a namespace
+        retired twice is retired."""
         if name not in _LISTS:
             raise ValueError("not one of the operator's lists")
         read = list_shards.read_list(
@@ -216,29 +219,49 @@ class OperatorKubeApi:
             lambda shard: self._call("GET", f"/api/v1/namespaces/{HOME_NAMESPACE}/secrets/{shard}"),
             list_shards.decode_lenient,
         )
-        if read.conflicts:
-            raise ListConflict(name)
-        return dict(read.entries), read
+        entries = dict(read.entries)
+        if name == REMOVALS_SECRET:
+            entries.update({key: min(found) for key, found in read.conflicts.items()})
+        return entries, read
 
     def write_list(self, name: str, data: dict[str, str], read: ShardedList) -> None:
         """`data` is the list as read with one entry added or changed. It goes into the shard `plan_write` picks:
         replaced whole at the version read (a 409 means someone wrote between: read again), or made new when the
-        newest is sealed (a 409 means someone made it first). Either keeps the labels and annotations the cluster's
-        policy holds every shard to: a shard made new takes the base's. The policy refuses any change to or removal
-        of an existing entry, and any change to a shard's labels or annotations."""
+        newest is sealed (a 409 means someone made it first: read again). An existing shard keeps its labels and
+        annotations, which the cluster's policy holds it to; a shard made new is `Opaque` with the base's labels
+        only, never an annotation. If the cluster refuses making `<list>-1` (its rules don't name shards yet), the
+        entry goes into the base past its seal instead, as before shards."""
         if name not in _LISTS or read.base != name:
             raise ValueError("not one of the operator's lists")
+        if name == REMOVALS_SECRET:
+            data = {key: value for key, value in data.items() if key not in read.conflicts}
         planned = list_shards.plan_write(read, data)
-        meta = (planned.replaces or read.shards[0]).meta
+        try:
+            self._write_shard(name, planned, read)
+        except HTTPError as error:
+            if planned.replaces is not None or planned.index != 1 or error.code not in (403, 422):
+                if planned.index > 0 and error.code in (403, 422):
+                    list_shards.shard_refused(planned.name, error.code)
+                raise
+            list_shards.shard_refused(planned.name, error.code)
+            # Today's cluster: the base, past its seal, as before shards.
+            self._write_shard(
+                name, list_shards.plan_write(with_fields(read, shards_allowed=False), data), read
+            )
+
+    def _write_shard(self, name: str, planned: ShardWrite, read: ShardedList) -> None:
+        if planned.replaces is not None:
+            metadata: dict[str, Any] = {
+                "resourceVersion": planned.replaces.version,
+                **{key: dict(value) for key, value in planned.replaces.meta.items()},
+            }
+        else:
+            labels = read.shards[0].meta.get("labels")
+            metadata = {"labels": dict(labels)} if labels else {}
         body: dict[str, Any] = {
             "apiVersion": "v1",
             "kind": "Secret",
-            "metadata": {
-                "name": planned.name,
-                "namespace": HOME_NAMESPACE,
-                **({"resourceVersion": planned.replaces.version} if planned.replaces else {}),
-                **{key: dict(value) for key, value in meta.items()},
-            },
+            "metadata": {"name": planned.name, "namespace": HOME_NAMESPACE, **metadata},
             "type": "Opaque",
             "data": {
                 key: base64.b64encode(value.encode()).decode()
@@ -255,8 +278,6 @@ class OperatorKubeApi:
         except HTTPError as error:
             if error.code == 409:
                 raise BoxMapConflict() from None
-            if planned.index > 0 and error.code in (403, 422):
-                list_shards.shard_refused(planned.name, error.code)
             raise
 
     def rollout_state(self) -> tuple[str | None, str | None]:
