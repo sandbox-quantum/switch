@@ -720,3 +720,55 @@ def test_the_progress_beside_the_moves_reads_back_with_the_time_away_counted() -
     )
     assert back.moved[BOX_A].woke_at == 5.0 - 200.0 - 600.0
     assert back.baseline_done
+
+
+def test_a_proof_in_progress_carries_on_across_a_restart() -> None:
+    """The canary is half way through its soak when the operator restarts: the new one finishes the same soak (its
+    wake and readiness times come back from the saved progress), rather than starting it again."""
+    kube = FakeKube()
+    kube.boxes = {"m-a": BOX_A, "m-b": BOX_B}
+    rollout_kube = RolloutKube([BOX_A, BOX_B])
+    config = {"canary": [BOX_A], "soak_s": 300}
+    clock = Clock()
+    wall = [50_000.0]
+    op = BoxOperator(
+        FakeCore(),
+        kube,
+        cfg(allowed_images=[OLD], rollout=config),
+        clock=clock,
+        rollout_kube=rollout_kube,
+        wall=lambda: wall[0],
+    )
+    op.run_once()
+    _awake_ready(rollout_kube, BOX_A)
+    for _ in range(3):  # ready for 120s of its 300
+        clock.now += ROLLOUT_RECHECK_S
+        wall[0] += ROLLOUT_RECHECK_S
+        op.run_once()
+    assert BOX_A in op._rollout.checks and not op._rollout.canary_passed
+    wall[0] += 30  # away for half a minute
+    restarted_clock = Clock()
+    restarted = BoxOperator(
+        FakeCore(),
+        kube,
+        cfg(allowed_images=[OLD], rollout=config),
+        clock=restarted_clock,
+        rollout_kube=rollout_kube,
+        wall=lambda: wall[0],
+    )
+    restarted.run_once()
+    check = restarted._rollout.checks[BOX_A]
+    assert (
+        check.ready_since is not None
+        and restarted_clock.now - check.ready_since == pytest.approx(150.0)
+    )
+    for _ in range(2):
+        restarted_clock.now += ROLLOUT_RECHECK_S
+        wall[0] += ROLLOUT_RECHECK_S
+        restarted.run_once()
+    assert not restarted._rollout.canary_passed  # 270s ready
+    restarted_clock.now += ROLLOUT_RECHECK_S
+    wall[0] += ROLLOUT_RECHECK_S
+    restarted.run_once()
+    assert restarted._rollout.canary_passed  # 330s: the same soak, finished
+    assert (BOX_B, TARGET) in rollout_kube.written
