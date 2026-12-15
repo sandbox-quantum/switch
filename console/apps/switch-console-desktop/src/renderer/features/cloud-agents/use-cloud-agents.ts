@@ -1,4 +1,4 @@
-import { anyUpdateUnderway, UPDATE_POLL_MS } from '@switch-console/chat-ui/model/cloud-update';
+import { machinesPollMs } from '@switch-console/chat-ui/model/cloud-update';
 import { useQuery } from '@tanstack/react-query';
 import { switchRoomsStore } from '@renderer/features/switch-servers/switch-rooms-store';
 import { switchServersStore } from '@renderer/features/switch-servers/switch-servers-store';
@@ -32,11 +32,7 @@ export function useCloudMachines(serverId: string | null) {
     enabled: serverId !== null && !signedOut,
     // Read more often while an update is under way, so each step shows as it happens.
     refetchInterval: (query) =>
-      query.state.data === null
-        ? false
-        : anyUpdateUnderway(query.state.data)
-          ? UPDATE_POLL_MS
-          : 5000,
+      query.state.data === null ? false : machinesPollMs(query.state.data, 5000),
     retry: false,
   });
 }

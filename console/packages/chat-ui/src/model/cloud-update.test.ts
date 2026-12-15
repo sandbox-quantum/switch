@@ -3,6 +3,7 @@ import {
   anyUpdateUnderway,
   type CloudVersion,
   failedReason,
+  machinesPollMs,
   failedText,
   offersTryAgain,
   REFUSAL_TEXT,
@@ -190,4 +191,12 @@ it('words why an update did not finish, claiming nothing it does not know', () =
 it('names a release Switch has no name for', () => {
   expect(releaseName('0.3.0')).toBe('0.3.0');
   expect(releaseName(null)).toBe('an older version');
+});
+
+it('reads the list every 3 seconds only while an update is under way', () => {
+  expect(machinesPollMs([{ version: updating('restarting') }], 5000)).toBe(3000);
+  expect(machinesPollMs([{ version: updating('waiting') }], false)).toBe(3000);
+  expect(machinesPollMs([{ version: version() }], 5000)).toBe(5000);
+  expect(machinesPollMs([{ version: updating('done') }], false)).toBe(false);
+  expect(machinesPollMs(null, false)).toBe(false);
 });

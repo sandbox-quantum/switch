@@ -12,7 +12,7 @@ import {
   cloudMachineRest,
   deviceRest,
 } from "@switch-console/chat-ui/model/cloud-machine-state";
-import { UPDATE_POLL_MS, anyUpdateUnderway } from "@switch-console/chat-ui/model/cloud-update";
+import { machinesPollMs } from "@switch-console/chat-ui/model/cloud-update";
 import type { Tone } from "@switch-console/chat-ui/primitives/tone-pill";
 import { useQuery } from "@tanstack/react-query";
 import { Alert, AlertTitle } from "@mui/material";
@@ -262,7 +262,7 @@ export function useDevicesData(user: { id: string; name: string }) {
   const clouds = useQuery({
     queryKey: [...PROVIDERS_KEY, "cloud"],
     queryFn: fetchCloudMachines,
-    refetchInterval: (query) => (anyUpdateUnderway(query.state.data) ? UPDATE_POLL_MS : REFRESH_MS),
+    refetchInterval: (query) => machinesPollMs(query.state.data, REFRESH_MS),
   });
   const ownAgents = useQuery({
     queryKey: [...PROVIDERS_KEY, "managed-agents"],

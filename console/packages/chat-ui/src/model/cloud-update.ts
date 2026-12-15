@@ -242,6 +242,18 @@ export function offersTryAgain(reason: FailedReason): boolean {
   return reason !== 'rollback_failed' && reason !== 'newer_testing';
 }
 
+/**
+ * How often the machines list is read: every `UPDATE_POLL_MS` while an update
+ * of one of them is under way, otherwise the app's own `idleMs` (or not at
+ * all, when it passes `false`).
+ */
+export function machinesPollMs(
+  machines: readonly { version?: CloudVersion | null }[] | null | undefined,
+  idleMs: number | false
+): number | false {
+  return anyUpdateUnderway(machines) ? UPDATE_POLL_MS : idleMs;
+}
+
 /** What the update section shows. */
 export type UpdateView =
   | { kind: 'current' }

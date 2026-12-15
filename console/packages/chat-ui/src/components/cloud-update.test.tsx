@@ -193,6 +193,19 @@ describe('the confirm dialogs', () => {
     );
   });
 
+  it('Escape and the close button send nothing either', async () => {
+    const { start } = show(version({ busy_agents: 1 }));
+    fireEvent.click(button('Update now'));
+    await screen.findByText('1 agent is replying right now.');
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    fireEvent.click(button('Update now'));
+    await screen.findByText('1 agent is replying right now.');
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(start).not.toHaveBeenCalled();
+  });
+
   it('Cancel sends nothing', async () => {
     const { start } = show(version({ busy_agents: 1 }));
     fireEvent.click(button('Update now'));
