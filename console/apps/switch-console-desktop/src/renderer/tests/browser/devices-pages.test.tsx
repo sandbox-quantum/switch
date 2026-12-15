@@ -477,6 +477,7 @@ it.each([
   // The card's version says it: no controller Behind beside it.
   expect(card.textContent).not.toContain('Behind');
   if (name === 'admin-no-button') expect(button(card, 'Update now')).toBeUndefined();
+  expect(card.textContent).toContain('Cloud device · ');
   await shot(card, `cloud-update-${name}`);
 });
 

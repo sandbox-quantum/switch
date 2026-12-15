@@ -248,6 +248,8 @@ function DeviceCard({
         </div>
         <div className="truncate text-sm text-foreground-muted">
           {owner && `${owner} · `}
+          {/* A cloud device whose server says its version: named as one, with how it is. */}
+          {cloudUpdate && `Cloud device · ${connection.label} · `}
           {agentCount.kind === 'loading'
             ? 'Agents…'
             : agentCount.kind === 'unreadable'
