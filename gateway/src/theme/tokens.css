@@ -486,3 +486,15 @@
   --sw-warning: oklch(0.769 0.188 70.08);
   --sw-warning-muted: color-mix(in oklch, var(--sw-warning) 15%, transparent);
 }
+
+/* Amber as text, and as a warning's outline or bar: the amber itself is
+   about 2:1 on the light card, so text and lines take Console's darker amber
+   (Radix amber 11, 4.6:1 on white), the same in both apps, and its light one
+   on the dark card. */
+:root,
+[data-mui-color-scheme="light"] {
+  --sw-warning-text: #ab6400;
+}
+[data-mui-color-scheme="dark"] {
+  --sw-warning-text: #ffca16;
+}

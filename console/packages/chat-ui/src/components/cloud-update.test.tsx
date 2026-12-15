@@ -177,7 +177,7 @@ describe('the confirm dialogs', () => {
     expect(await screen.findByText('1 agent is replying right now.')).toBeInTheDocument();
     const buttons = screen.getAllByRole('button', { name: 'Update now' });
     const now = buttons[buttons.length - 1];
-    expect(now.className).toContain('border-border-warning');
+    expect(now.className).toContain('border-foreground-warning');
     expect(now.className).toContain('text-foreground-warning');
     fireEvent.click(now);
     await waitFor(() =>
@@ -246,7 +246,7 @@ describe('waiting and progress', () => {
     });
     expect(section()).toHaveTextContent('Agents are still busy');
     expect(section()).toHaveTextContent('After 30 minutes. Nothing has changed yet.');
-    expect(button('Update now').className).toContain('border-border-warning');
+    expect(button('Update now').className).toContain('border-foreground-warning');
     fireEvent.click(button('Keep waiting'));
     await waitFor(() =>
       expect(start).toHaveBeenCalledWith({

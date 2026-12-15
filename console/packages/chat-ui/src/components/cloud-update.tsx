@@ -34,7 +34,7 @@ export type CloudUpdateLayout = 'card' | 'panel';
 
 /** The warning style: an outline and the warning colour, never colour alone. */
 const WARNING_BUTTON =
-  'border-border-warning bg-background text-foreground-warning hover:bg-background-warning hover:text-foreground-warning';
+  'border-foreground-warning bg-background text-foreground-warning hover:bg-background-warning hover:text-foreground-warning';
 
 /** What the done toast says. */
 export function doneToastText(release: string): string {

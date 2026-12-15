@@ -253,6 +253,9 @@ describe('a reply stopped by an update to its cloud device', () => {
     );
     const bar = updated.container.querySelector('[data-testid="interrupted-bar"]');
     expect(bar?.textContent).toBe('Interrupted: your cloud device restarted for an update.');
+    // Never colour alone: a bar at its left, in both apps.
+    expect(bar?.className).toContain('border-l-4');
+    expect(bar?.className).toContain('border-l-foreground-warning');
     expect(updated.container.textContent).not.toContain('Stopped');
     expect(updated.container.textContent).not.toContain(DEVICE_UPDATE_REASON);
     updated.unmount();

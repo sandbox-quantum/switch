@@ -110,7 +110,7 @@ export function InterruptedBar() {
     <div
       role="status"
       data-testid="interrupted-bar"
-      className="mt-1 rounded-r-md border-l-4 border-border-warning bg-background-warning px-3 py-1.5 text-[13px] text-foreground-warning"
+      className="mt-1 rounded-r-md border-l-4 border-l-foreground-warning bg-background-warning px-3 py-1.5 text-[13px] text-foreground"
     >
       {DEVICE_UPDATE_STOP_TEXT}
     </div>
