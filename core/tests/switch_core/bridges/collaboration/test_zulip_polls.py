@@ -530,10 +530,11 @@ async def test_an_open_poll_outlasts_settled_ones_past_the_number_kept(
     for n in range(2, 202):
         await adapter._remember_poll(str(n), record(settled=True), f"R{n}")
     assert "1" in adapter._poll_records and "2" not in adapter._poll_records
-    for n in range(202, 402):
+    for n in range(202, 401):
         await adapter._remember_poll(str(n), record(settled=False), f"R{n}")
+    assert "1" in adapter._poll_records
     with caplog.at_level(logging.WARNING):
-        await adapter._remember_poll("402", record(settled=False), "R402")
+        await adapter._remember_poll("401", record(settled=False), "R401")
     await adapter.stop()
     assert "1" not in adapter._poll_records
     assert len(adapter._poll_records) == 200
