@@ -63,6 +63,7 @@
     "run_template",
     "save_template",
     "send_targeted_message",
+    "set_agent_room_settings",
     "set_agent_service",
     "suggest_agent_rule",
     "unarchive_room",

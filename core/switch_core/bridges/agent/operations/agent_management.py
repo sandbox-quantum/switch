@@ -16,6 +16,8 @@ infrastructure.
 `request_room_settings` and `request_own_settings` are the exception: any
 managed agent may ask for settings of its own, in the room it is in or
 everywhere, because asking changes nothing. Its owner approves it in the room.
+An agent that can manage agents sets another of its owner's agents' settings
+for one room itself (`set_agent_room_settings`), as it does that agent's own.
 """
 
 from __future__ import annotations
@@ -31,7 +33,9 @@ from switch_core.bridges.agent.agent_change_requests import (
     hold_room_settings,
     new_agent_fields_to_confirm,
     owner_of,
+    record_change_by_agent,
     record_new_agent_by_agent,
+    skips_permission_checks,
 )
 from switch_core.bridges.agent.operations.context import (
     get_agent_id,
@@ -640,3 +644,123 @@ async def request_own_settings(
         policy_now=None,
         confirming=changed_fields(changes),
     )
+
+
+@gated_operation(AGENT_MANAGEMENT_OPERATIONS)
+async def set_agent_room_settings(
+    agent_name: str,
+    room_id: str | None = None,
+    model: str | None = None,
+    advanced_config: dict[str, Any] | None = None,
+    instructions: str | None = None,
+    reset: bool = False,
+) -> dict[str, Any]:
+    """Set what another of your owner's agents runs with in one room: another
+    model, advanced settings, or instructions added to its own.
+
+    Needs "can manage agents", and applies at once, as changing that agent's
+    own model does: the agent picks it up by itself once it is idle, with no
+    reset. `get_room_detail` shows what each agent runs with in a room
+    (`agent_room_settings`). For yourself, use `request_room_settings`.
+
+    One change waits for your owner: `instructions` for an agent that skips
+    every permission check (bypass on). It is posted in the room you are
+    connected to, which must be the room it is for, and your owner approves
+    it there as for `update_agent_detail`.
+
+    Args:
+        agent_name: The agent, one of your owner's that Switch runs on a
+            machine and that is in the room.
+        room_id: The room; omit for the room you are connected to.
+        model: The model to run in the room.
+        advanced_config: Advanced settings for the room, merged over the
+            agent's own key by key, such as {"effort": "high"};
+            `permissionMode`, `tools`, `disallowedTools`, `isolation` and
+            `webSearch` cannot be set for one room.
+        instructions: Instructions for the room, added after the agent's own.
+        reset: True to have it run in the room as it does everywhere; give
+            no setting with it.
+
+    What you leave out stays as the room has it now.
+
+    Returns:
+        {status: "changed", agent_name, room_id, settings}, `settings` being
+        what the agent now runs with there (null: as it does everywhere); or,
+        when it waits for your owner, {status: "awaiting_confirmation", ...}
+        as `update_agent_detail` returns. A setting the agent's provider does
+        not take, or one a room cannot have, is refused and nothing changes.
+    """
+    caller_id = get_agent_id()
+    protocol = get_protocol()
+    permitted = await permitted_to_manage()
+    port = _management()
+    async with protocol.session_factory() as session:
+        agent = await protocol.agent_store.get_by_name(session, agent_name)
+    if agent is None or agent.owner_id != permitted.owner.id:
+        raise ValueError(f"Your owner has no agent named {agent_name!r}.")
+    if agent.id == caller_id:
+        raise PermissionError(
+            "An agent can't set its own settings for a room. Call "
+            "request_room_settings: your owner approves it in the room."
+        )
+    target_room_id = room_id if room_id is not None else await require_connected_room()
+    change = {
+        key: value
+        for key, value in (
+            ("model", model),
+            ("advanced_config", advanced_config),
+            ("instructions", instructions),
+        )
+        if value is not None
+    }
+    if reset and change:
+        raise ValueError(
+            "Nothing was changed: give reset alone, or the settings to change."
+        )
+    tenant_id = permitted.tenant_id
+    was = await port.room_settings(tenant_id, agent.id, target_room_id)
+    settings: dict[str, Any] | None
+    if reset:
+        if was is None:
+            raise ValueError(
+                f"Nothing was changed: {agent.name} has no settings of its own "
+                "in that room."
+            )
+        settings = None
+    else:
+        settings = await port.changed_room_settings(
+            tenant_id, agent.id, target_room_id, change
+        )
+        if settings == was:
+            raise ValueError(
+                f"Nothing was changed: {agent.name} already runs with those "
+                "settings in that room."
+            )
+    if instructions is not None:
+        managed_now = await port.managed_agent(tenant_id, permitted.owner.id, agent.id)
+        if managed_now is not None and skips_permission_checks(managed_now):
+            if target_room_id != await require_connected_room():
+                raise ValueError(
+                    f"Nothing was changed: {agent.name} skips every permission "
+                    "check, so your owner approves its instructions in the room "
+                    "they are for. Connect to that room and ask again."
+                )
+            return await hold_room_settings(
+                protocol,
+                room_id=target_room_id,
+                caller_id=caller_id,
+                owner=permitted.owner,
+                agent=agent,
+                settings=settings,
+                was=was,
+            )
+    stored = await port.set_room_settings(tenant_id, agent.id, target_room_id, settings)
+    await record_change_by_agent(
+        protocol, caller_id=caller_id, agent_id=agent.id, fields=("room_settings",)
+    )
+    return {
+        "status": "changed",
+        "agent_name": agent.name,
+        "room_id": target_room_id,
+        "settings": stored,
+    }

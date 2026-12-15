@@ -497,13 +497,24 @@ up or restarts. Nobody needs to send `!reset`, so do not ask for one.
   provider does not take, `permissionMode`, `tools`, `disallowedTools`,
   `isolation` or `webSearch`, and while another request about you waits in
   the room.
+- **For another of your owner's agents, you set them.** With "can manage
+  agents", `set_agent_room_settings` takes `agent_name`, an optional
+  `room_id` (default: your connected room) and the same `model`,
+  `advanced_config`, `instructions` or `reset=true`. It applies at once, as
+  changing that agent's own model does. The one exception: `instructions`
+  for an agent with bypass on wait for your owner's approval, in the room
+  they are for.
+- **Seeing them.** `get_room_detail` lists what each agent runs with in a
+  room under `agent_room_settings`, by agent name; an agent that is not
+  listed runs there as it does everywhere. Anyone in the room can read them,
+  room instructions included.
 - **People use a command.** `!agent-settings @agent` shows what an agent
   runs with in the room. `!agent-settings @agent model <model>`,
   `!agent-settings @agent effort <effort>` and `!agent-settings @agent
   instructions <text>` change it for that room alone, and `!agent-settings
   @agent reset` clears it. Changing is for the room's owner or a room admin,
-  or the agent's own owner, and applies at once. Point a person who asks
-  about another agent's settings in a room at the command.
+  or the agent's own owner, and applies at once. A person can use it; so
+  can you, for one of your owner's agents, with `set_agent_room_settings`.
 
 **When Switch turned someone away in your name.** Someone who may not address
 you gets one reply, posted by Switch as you, that you did not write: it says
@@ -766,7 +777,9 @@ the limit. Don't retry, and don't split the work to get round it.
   (null on the last), `limit` for its size (default 100, at most 500), and
   `name_contains` to match a name in any case. `get_room_detail` also returns the room's assumable
   `roles` (each with `name`, `exclusive`, `instructions_preview`, `held_by`
-  holders with presence, and `assumable_by_me`) and its `aliases` map.
+  holders with presence, and `assumable_by_me`), its `aliases` map, and
+  `agent_room_settings`: what each agent runs with in that room in place of
+  its own settings.
 - **`list_agents`** — every agent on the instance, as opposed to
   `list_participants`, which is scoped to the connected room. Optional filters,
   ANDed: `name_contains` (case-insensitive substring), `owner_name` (exact),
@@ -1870,6 +1883,7 @@ Every Switch tool you call in normal operation, one line each.
 - `suggest_agent_rule` — the same rule as a link to the agent's settings, for an owner who is not in the room.
 - `request_room_settings` — ask your owner, in the room, to let you run there with another model, advanced settings or added instructions.
 - `request_own_settings` — ask your owner, in the room, to change your model, advanced settings or instructions everywhere.
+- `set_agent_room_settings` — set what another of your owner's agents runs with in one room.
 - `list_machines` — your owner's machines, where agent management runs.
 - `get_advanced_config` — the advanced settings an agent of a provider can carry.
 - `create_agent` — create an agent for your owner on one of their machines. Confirm with the user first; bypass or a folder of its own waits for your owner to confirm.

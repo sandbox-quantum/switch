@@ -483,6 +483,16 @@ def _bypasses_once_made(
     return bool(auto_approve) or advanced.get(PERMISSION_MODE) == BYPASS_PERMISSION_MODE
 
 
+def skips_permission_checks(current: Mapping[str, Any]) -> bool:
+    """Whether the agent `current` shows (as
+    `AgentManagementPort.managed_agent` does) skips every permission check:
+    bypass mode on, or the provider's permission mode set to bypass."""
+    return bool(current.get("auto_approve")) or (
+        (current.get("advanced_config") or {}).get(PERMISSION_MODE)
+        == BYPASS_PERMISSION_MODE
+    )
+
+
 def fields_to_confirm(
     changes: ManagedAgentChanges, current: Mapping[str, Any]
 ) -> tuple[str, ...]:
