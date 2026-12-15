@@ -33,11 +33,13 @@ from switch_core.db.stores.skill_blob_store import (
 from switch_core.db.stores.skill_store import SkillStore
 from switch_core.gateway.skills import (
     SkillCreateRequest,
+    SkillUpdateRequest,
     attach_skill_to_agent,
     create_skill,
     get_skill,
     get_skill_store,
     list_skills,
+    update_skill,
 )
 from switch_core.skill_object_client import (
     InMemoryObjectClient,
@@ -609,6 +611,29 @@ async def test_unavailable_missing_corrupt_and_assignment_etag(
                 )
             ]
             assert delivered == ["skill-ok"]
+
+            # Gateway detail & edit return 409 (skill_files_missing) instead of 500.
+            async with session_factory() as session:
+                with pytest.raises(HTTPException) as detail_exc:
+                    await get_skill(skill_bad.id, alice, session, get_skill_store())
+                assert detail_exc.value.status_code == 409
+                assert isinstance(detail_exc.value.detail, dict)
+                assert detail_exc.value.detail["code"] == "skill_files_missing"
+                assert (
+                    "switch-skill-storage verify" in detail_exc.value.detail["message"]
+                )
+
+                with pytest.raises(HTTPException) as edit_exc:
+                    await update_skill(
+                        skill_bad.id,
+                        SkillUpdateRequest(description="Updated"),
+                        alice,
+                        session,
+                        get_skill_store(),
+                    )
+                assert edit_exc.value.status_code == 409
+                assert isinstance(edit_exc.value.detail, dict)
+                assert edit_exc.value.detail["code"] == "skill_files_missing"
 
             # 3) Corrupt object (wrong hash): not delivered, NOT cached, no ETag.
             mem.objects[bad_key] = (b"X" * len(saved_bad_bytes), datetime.now(UTC))

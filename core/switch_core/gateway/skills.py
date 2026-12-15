@@ -40,6 +40,7 @@ from switch_core.db.stores.skill_blob_store import (
 from switch_core.db.stores.skill_store import (
     KeptCopyNotAttachable,
     SkillBundle,
+    SkillFilesMissingError,
     SkillStore,
     SkillUsage,
     is_duplicate_slug_error,
@@ -89,6 +90,20 @@ async def _raise_blob_conflict(session: AsyncSession, exc: Exception) -> NoRetur
     raise HTTPException(
         status_code=409,
         detail="This skill is being updated by another request. Try again.",
+    ) from exc
+
+
+async def _raise_files_missing(session: AsyncSession, exc: Exception) -> NoReturn:
+    await session.rollback()
+    raise HTTPException(
+        status_code=409,
+        detail={
+            "code": "skill_files_missing",
+            "message": (
+                "Some of this skill's files are missing from storage. "
+                "Ask your operator to run switch-skill-storage verify."
+            ),
+        },
     ) from exc
 
 
@@ -597,7 +612,10 @@ async def _require_readable_bundle(
     skill = await store.get(session, skill_id, for_update=for_update)
     if skill is None or not can_read_skill(skill, user.id, sharing_on=sharing_on):
         raise _skill_not_found()
-    return await store.load_bundle(session, skill)
+    try:
+        return await store.load_bundle(session, skill)
+    except SkillFilesMissingError as exc:
+        await _raise_files_missing(session, exc)
 
 
 _ADMIN_REQUIRED = "Workspace admin access required"
@@ -618,7 +636,10 @@ async def _require_viewable_bundle(
     if skill is None:
         raise _skill_not_found()
     if can_read_skill(skill, user.id, sharing_on=sharing_on):
-        return await store.load_bundle(session, skill), False
+        try:
+            return await store.load_bundle(session, skill), False
+        except SkillFilesMissingError as exc:
+            await _raise_files_missing(session, exc)
     if sharing_on or not can_view_skill(
         skill,
         user.id,
@@ -626,7 +647,10 @@ async def _require_viewable_bundle(
         is_admin=await _user_store.administers(session, user),
     ):
         raise _skill_not_found()
-    return await store.load_bundle(session, skill), True
+    try:
+        return await store.load_bundle(session, skill), True
+    except SkillFilesMissingError as exc:
+        await _raise_files_missing(session, exc)
 
 
 async def _require_owned_skill(
@@ -654,7 +678,10 @@ async def _require_owned_bundle(
     skill = await _require_owned_skill(
         session, store, skill_id, user, for_update=for_update
     )
-    return await store.load_bundle(session, skill)
+    try:
+        return await store.load_bundle(session, skill)
+    except SkillFilesMissingError as exc:
+        await _raise_files_missing(session, exc)
 
 
 async def _require_owned_agent(
@@ -1480,6 +1507,8 @@ async def reimport_skill(
         await session.commit()
     except HTTPException:
         raise
+    except SkillFilesMissingError as exc:
+        await _raise_files_missing(session, exc)
     except ValueError as exc:
         await session.rollback()
         if "Skill not found" in str(exc):
@@ -1764,6 +1793,8 @@ async def duplicate_skill(
         await session.refresh(created.skill)
     except HTTPException:
         raise
+    except SkillFilesMissingError as exc:
+        await _raise_files_missing(session, exc)
     except SkillBlobConflictError as exc:
         await _raise_blob_conflict(session, exc)
     except DBAPIError as exc:
@@ -2032,6 +2063,8 @@ async def update_skill(
         await session.commit()
     except HTTPException:
         raise
+    except SkillFilesMissingError as exc:
+        await _raise_files_missing(session, exc)
     except ValueError as exc:
         await session.rollback()
         if "Skill not found" in str(exc):

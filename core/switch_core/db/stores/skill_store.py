@@ -55,6 +55,10 @@ SkillVisibility = Literal["private", "public"]
 KeptReason = Literal["unshared", "deleted", "owner_left"]
 
 
+class SkillFilesMissingError(ValueError):
+    """One or more skill file blobs are missing or corrupt in storage."""
+
+
 def is_duplicate_slug_error(exc: IntegrityError) -> bool:
     """Whether ``exc`` is one person's two skills taking the same short name."""
     orig = exc.orig
@@ -195,7 +199,9 @@ def _decode_bundle(
     for entry in sorted(manifest, key=lambda f: f.path):
         raw = blobs.get(entry.content_sha256)
         if raw is None:
-            raise ValueError(f"Missing blob for skill {skill.id} file {entry.path!r}")
+            raise SkillFilesMissingError(
+                f"Missing blob for skill {skill.id} file {entry.path!r}"
+            )
         try:
             text = raw.decode("utf-8")
         except UnicodeDecodeError as exc:

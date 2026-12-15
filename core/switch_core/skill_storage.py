@@ -118,7 +118,9 @@ def configure_skill_storage(
     """
     global _active_store, _active_s3_client
     _ = session_factory  # Used in Step 3 for the after-commit delete worker.
-    settings = config.skill_storage_settings
+    settings = getattr(config, "skill_storage_settings", None)
+    if settings is None:
+        settings = SkillStorageSettings()
     settings.validate()
 
     if _active_s3_client is not None:

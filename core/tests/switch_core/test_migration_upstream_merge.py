@@ -157,7 +157,8 @@ _SKILLS_SHARING = (
 )
 _SKILLS_SHARING_MERGE = "f2a7c4e9b815"
 _SKILLS_SHARING_PARENT = "d5f1c3a8e204"
-_HEAD = _SKILLS_SHARING_MERGE
+_SKILLS_S3_STORAGE = "a4d8e2f19c3b"
+_HEAD = _SKILLS_S3_STORAGE
 _EIGHTH_MAIN_MERGE = "97c1c62e3ca3"
 _MAIN_ARCHIVE_HEAD = "e2c7a94f1b38"
 _SEVENTH_MAIN_MERGE = "0c3b39b59766"
@@ -406,6 +407,9 @@ def _without_main_thirteenth(ran: list[str]) -> list[str]:
     # merge in order, with skills sharing's branch in order somewhere after
     # its parent; then that merge, and the support requests revision once,
     # somewhere after its parent.
+    # Optional S3 skill blob storage sits directly on top of the skills sharing merge.
+    assert ran[-1] == _SKILLS_S3_STORAGE
+    ran = ran[:-1]
     assert ran[-1] == _SKILLS_SHARING_MERGE
     ran = ran[:-1]
     ours_last = ran[-(len(_AFTER_SEVENTEENTH) + len(_SKILLS_SHARING)) :]
@@ -513,6 +517,8 @@ def test_there_is_exactly_one_head_and_it_is_the_merge() -> None:
     next."""
     script = _script()
     assert script.get_heads() == [_HEAD]
+    skills_s3 = script.get_revision(_SKILLS_S3_STORAGE)
+    assert skills_s3 is not None and skills_s3.down_revision == _SKILLS_SHARING_MERGE
     # Ours after the seventeenth merge, a straight line down to it; it joins
     # the last of ours after the sixteenth with the support requests revision.
     below = _SEVENTEENTH_MERGE

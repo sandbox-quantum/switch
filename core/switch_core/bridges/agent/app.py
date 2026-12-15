@@ -41,6 +41,7 @@ from switch_core.db.stores.collaboration_bridge_store import CollaborationBridge
 from switch_core.db.stores.external_user_store import ExternalUserStore
 from switch_core.db.stores.room_store import RoomStore
 from switch_core.db.stores.skill_blob_store import SkillBlobStorageUnavailableError
+from switch_core.db.stores.skill_store import SkillFilesMissingError
 from switch_core.gateway.admission import WAIT_S
 from switch_core.gateway.ui import GatewayUi, GatewayUiMiddleware
 from switch_core.logging_context import log_context
@@ -190,9 +191,26 @@ def create_agent_bridge_app(
             content={"detail": "Skill storage is temporarily unavailable. Try again."},
         )
 
+    async def _skill_files_missing_response(
+        _request: Request, _exc: Exception
+    ) -> JSONResponse:
+        return JSONResponse(
+            status_code=409,
+            content={
+                "detail": {
+                    "code": "skill_files_missing",
+                    "message": (
+                        "Some of this skill's files are missing from storage. "
+                        "Ask your operator to run switch-skill-storage verify."
+                    ),
+                }
+            },
+        )
+
     app.add_exception_handler(
         SkillBlobStorageUnavailableError, _skill_storage_unavailable_response
     )
+    app.add_exception_handler(SkillFilesMissingError, _skill_files_missing_response)
     app.include_router(activity_router, tags=["session activity"])
     app.include_router(api_router, prefix="/agents", tags=["api"])
     app.include_router(service_router, prefix="/agents", tags=["service connections"])
