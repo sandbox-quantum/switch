@@ -2710,8 +2710,8 @@ class CollaborationBridge(TenantScoped, Base):
     )
     # What the adapter keeps between runs (a stream position, a confirmation
     # it is waiting for), apart from the connection config an admin edits.
-    # Written only through the adapter-state persister, while this process
-    # surely holds the bridge (`lifecycle_service._persist_adapter_state`);
+    # Written only through the adapter-state persister, while the bridge's
+    # lease is still this process's (`lifecycle_service._persist_adapter_state`);
     # read only by the lifecycle as it starts the bridge; never returned by
     # the API, and never written by an edit.
     adapter_state: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
