@@ -714,10 +714,12 @@ async def _parse_import_request(
             detail="Upload a .zip file or a folder.",
         )
     finally:
-        if form is not None:
-            await form.close()
-        if not handed_off:
-            release_import_slot(caller_id=caller_id)
+        try:
+            if not handed_off:
+                release_import_slot(caller_id=caller_id)
+        finally:
+            if form is not None:
+                await form.close()
 
 
 async def _find_available_slug(

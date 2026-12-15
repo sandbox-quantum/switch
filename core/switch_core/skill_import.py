@@ -361,17 +361,53 @@ def _check_zip_member_count(stream: IO[bytes], max_members: int) -> None:
     try:
         stream.seek(0, io.SEEK_END)
         file_size = stream.tell()
+        if file_size < 22:
+            raise SkillImportError(
+                "That file isn't a valid .zip archive.",
+                status_code=422,
+                error_code="invalid_archive",
+            )
         tail_size = min(file_size, 65_557)
         stream.seek(file_size - tail_size)
         tail = stream.read(tail_size)
-    except OSError:
-        return
+    except OSError as exc:
+        raise SkillImportError(
+            "That file isn't a valid .zip archive.",
+            status_code=422,
+            error_code="invalid_archive",
+        ) from exc
     finally:
         stream.seek(0)
 
-    eocd_pos = tail.rfind(b"PK\x05\x06")
-    if eocd_pos == -1 or eocd_pos + 22 > len(tail):
-        return
+    # Find the EOCD the way CPython's zipfile._EndRecData does: try the last
+    # 22 bytes first (no comment), then scan backwards verifying that the
+    # declared comment length matches the remaining bytes. Refuse when no whole
+    # EOCD record is found rather than falling through unchecked to zipfile.
+    eocd_pos = -1
+    if (
+        len(tail) >= 22
+        and tail[-22:-18] == b"PK\x05\x06"
+        and struct.unpack_from("<H", tail, len(tail) - 2)[0] == 0
+    ):
+        eocd_pos = len(tail) - 22
+    else:
+        search_end = len(tail)
+        while True:
+            pos = tail.rfind(b"PK\x05\x06", 0, search_end)
+            if pos == -1:
+                break
+            if pos + 22 <= len(tail):
+                comment_len = struct.unpack_from("<H", tail, pos + 20)[0]
+                if pos + 22 + comment_len == len(tail):
+                    eocd_pos = pos
+                    break
+            search_end = pos
+    if eocd_pos == -1:
+        raise SkillImportError(
+            "That file isn't a valid .zip archive.",
+            status_code=422,
+            error_code="invalid_archive",
+        )
     eocd_abs = file_size - tail_size + eocd_pos
     total_entries, cd_size, cd_offset = struct.unpack_from("<HII", tail, eocd_pos + 10)
 
@@ -439,9 +475,10 @@ def _check_zip_member_count(stream: IO[bytes], max_members: int) -> None:
             status_code=400,
             error_code="archive_too_large",
         )
-    # Verify central directory bounds against the file and EOCD before walking
-    # or handing the archive to zipfile.ZipFile.
-    if cd_offset > eocd_abs or cd_size > eocd_abs - cd_offset:
+    # Verify central directory ends right at the EOCD (or Zip64 EOCD) so a
+    # decoy central directory at an earlier offset cannot fool the pre-check
+    # while zipfile.ZipFile reads at EOCD - cd_size.
+    if cd_offset > eocd_abs or cd_offset + cd_size != eocd_abs:
         raise SkillImportError(
             "That .zip archive has an invalid central directory.",
             status_code=422,

@@ -742,3 +742,82 @@ async def test_run_in_held_import_slot_no_toctou_release_while_running(
     assert not fn_entered.is_set()
     assert all(slot_was_active_during_fn)
     assert caller_id not in si._ACTIVE_CALLERS
+
+
+def test_zip_eocd_cd_offset_containing_signature_cannot_bypass_precheck() -> None:
+    """Finding 1a: setting EOCD cd_offset = 0x06054B50 embeds PK\\x05\\x06 inside
+    the EOCD record; pre-check must try the last 22 bytes first instead of
+    landing inside the record and returning early."""
+    import io
+
+    from switch_core.skill_import import _check_zip_member_count
+
+    # Classic EOCD with total_entries=10_000 and cd_offset=0x06054B50.
+    eocd = b"PK\x05\x06" + struct.pack(
+        "<HHHHIIH", 0, 0, 10_000, 10_000, 0, 0x06054B50, 0
+    )
+    with pytest.raises(SkillImportError) as exc_info:
+        _check_zip_member_count(io.BytesIO(eocd), max_members=100)
+    assert exc_info.value.status_code == 400
+    assert exc_info.value.error_code == "archive_too_large"
+
+
+def test_zip_decoy_central_directory_cannot_bypass_precheck() -> None:
+    """Finding 1b: a same-size decoy central directory at an earlier cd_offset
+    (with the real central directory immediately before the EOCD) must be
+    refused because cd_offset + cd_size != eocd_abs."""
+    import io
+
+    from switch_core.skill_import import _check_zip_member_count
+
+    # One valid 47-byte central-directory header (1-byte filename "a").
+    decoy_cd = (
+        b"PK\x01\x02"
+        + struct.pack(
+            "<HHHHHHIIIHHHHHII", 20, 20, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0
+        )
+        + b"a"
+    )
+    padding_or_real_cd = b"X" * len(decoy_cd)
+    eocd = b"PK\x05\x06" + struct.pack("<HHHHIIH", 0, 0, 1, 1, len(decoy_cd), 0, 0)
+    crafted = decoy_cd + padding_or_real_cd + eocd
+    with pytest.raises(SkillImportError) as exc_info:
+        _check_zip_member_count(io.BytesIO(crafted), max_members=100)
+    assert exc_info.value.status_code == 422
+    assert exc_info.value.error_code == "invalid_archive"
+
+
+async def test_parse_import_request_releases_slot_when_form_close_raises() -> None:
+    """Finding 2 (gateway/skills.py): if `await form.close()` raises or is
+    cancelled in `_parse_import_request`'s finally block, the held import slot
+    must still be released so the caller is not stuck with 429."""
+    from types import SimpleNamespace
+
+    from switch_core import skill_import as si
+    from switch_core.gateway.skills import _parse_import_request
+
+    class _FailingCloseForm:
+        def get(self, _key: str) -> None:
+            return None
+
+        def getlist(self, _key: str) -> list[object]:
+            return []
+
+        async def close(self) -> None:
+            raise RuntimeError("simulated form.close failure")
+
+    async def _form() -> _FailingCloseForm:
+        return _FailingCloseForm()
+
+    fake_request = SimpleNamespace(
+        headers={"content-type": "multipart/form-data; boundary=abc"},
+        form=_form,
+    )
+    caller_id = "form-close-fail-caller"
+    try:
+        with pytest.raises(RuntimeError, match="simulated form.close failure"):
+            await _parse_import_request(fake_request, caller_id=caller_id)  # type: ignore[arg-type]
+        assert caller_id not in si._ACTIVE_CALLERS
+    finally:
+        if caller_id in si._ACTIVE_CALLERS:
+            si.release_import_slot(caller_id=caller_id)
