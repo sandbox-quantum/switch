@@ -873,8 +873,6 @@ class CloudMachine(Base):
             unique=True,
             postgresql_where=text("state <> 'deleted' AND backend = 'box'"),
         ),
-        # The machine list's changes since a cursor (`?since=`).
-        Index("ix_cloud_machines_change_xid", "change_xid"),
     )
 
     id: Mapped[str] = mapped_column(Text, primary_key=True)
