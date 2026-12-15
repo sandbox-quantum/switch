@@ -39,7 +39,11 @@ from switch_core.db.stores.user_store import UserStore
 from switch_core.gateway.invite_mail import SmtpInviteMailer
 from switch_core.organization_admin_notices import OrganizationAdminNotices
 from switch_core.signals import SignalBus
-from switch_core.skill_storage import configure_skill_storage, drain_skill_storage
+from switch_core.skill_storage import (
+    configure_skill_storage,
+    drain_skill_storage,
+    reset_skill_blob_store,
+)
 from switch_core.tenant_context import no_tenant
 
 
@@ -74,6 +78,7 @@ async def database(
         yield session_factory
     finally:
         await drain_skill_storage(timeout=None)
+        reset_skill_blob_store()
         await engine.dispose()
 
 

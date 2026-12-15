@@ -2,22 +2,28 @@
 
 from __future__ import annotations
 
+import argparse
 import base64
+import hashlib
 import json
 import uuid
 import zipfile
 from datetime import UTC, datetime
 from pathlib import Path
 
+import boto3  # type: ignore[import-untyped]
 import pytest
+from moto import mock_aws  # type: ignore[import-untyped]
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.accounts.organization_export import OrganizationExport
+from switch_core.config import SwitchConfig
 from switch_core.db.audit import ServerAuditAction
 from switch_core.db.models import Organization, ServerAuditEvent, SkillBlob, Tenant
 from switch_core.db.stores.skill_blob_store import DefaultSkillBlobStore
 from switch_core.purge_organization import _print_receipt
+from switch_core.purge_organization import _run as run_purge_cli
 from switch_core.skill_object_client import (
     InMemoryObjectClient,
     ObjectCorruptError,
@@ -249,3 +255,95 @@ async def test_organization_export_preserves_skill_blob_row_order_across_batch_b
         assert exported_order == expected_order
     finally:
         reset_skill_blob_store()
+
+
+async def test_purge_organization_cli_configures_s3_for_export_and_purge(
+    session_factory: async_sessionmaker[AsyncSession],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`switch-purge-organization` configures S3 skill storage via
+    `operator_commands.database()` for both `--export` and `--execute`."""
+    monkeypatch.setenv("AWS_ACCESS_KEY_ID", "testing")
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "testing")
+    monkeypatch.setenv("AWS_DEFAULT_REGION", "us-east-1")
+
+    async def _allow_test_role(_engine: object) -> None:
+        return None
+
+    monkeypatch.setattr(
+        "switch_core.operator_commands.verify_restricted_role", _allow_test_role
+    )
+
+    org_id, ws_id = await _seed_org_with_workspace(session_factory)
+    payload = b"# CLI S3 Skill\nExported and purged via operator CLI.\n"
+    digest = hashlib.sha256(payload).hexdigest()
+    obj_key = build_skill_object_key("cli-prefix", ws_id, digest)
+
+    with tenant_scope(ws_id):
+        async with session_factory() as session:
+            session.add(
+                SkillBlob(
+                    tenant_id=ws_id,
+                    content_sha256=digest,
+                    storage="s3",
+                    data=None,
+                    size_bytes=len(payload),
+                )
+            )
+            await session.commit()
+
+    url = session_factory.kw["bind"].url
+    config = SwitchConfig(
+        db_host=url.host or "127.0.0.1",
+        db_port=str(url.port or 5432),
+        db_user=url.username or "postgres",
+        db_password=url.password or "",
+        db_name=url.database or "switch",
+        id_server_name="switch.local",
+        agent_registration_token="token",
+        secret_keys="k1:" + "x" * 40,
+        controller_token_secret="c" * 40,
+        gateway_admin_email="admin@example.com",
+        gateway_admin_password="pw",
+        skill_storage="s3",
+        skill_s3_bucket="cli-skills-bucket",
+        skill_s3_prefix="cli-prefix",
+        skill_s3_region="us-east-1",
+    )
+
+    with mock_aws():
+        s3 = boto3.client("s3", region_name="us-east-1")
+        s3.create_bucket(Bucket="cli-skills-bucket")
+        s3.put_object(Bucket="cli-skills-bucket", Key=obj_key, Body=payload)
+
+        # Ensure the process-global store starts UNSET so _run must configure it.
+        reset_skill_blob_store()
+
+        archive_path = tmp_path / "cli-export.zip"
+        export_args = argparse.Namespace(
+            organization=org_id,
+            execute=False,
+            export=str(archive_path),
+            request="CLI-EXPORT-1",
+            include_default_workspace=False,
+            delete_workos=False,
+        )
+        assert await run_purge_cli(config, export_args) == 0
+        with zipfile.ZipFile(archive_path, "r") as zf:
+            assert zf.read(f"skill_blobs/{ws_id}/{digest}") == payload
+
+        # Now run `--execute` (purge) with the global store unset again and
+        # confirm the workspace's S3 object is deleted.
+        reset_skill_blob_store()
+        purge_args = argparse.Namespace(
+            organization=org_id,
+            execute=True,
+            export=None,
+            request="CLI-PURGE-1",
+            include_default_workspace=False,
+            delete_workos=False,
+        )
+        assert await run_purge_cli(config, purge_args) == 0
+        listed = s3.list_objects_v2(Bucket="cli-skills-bucket", Prefix="cli-prefix/")
+        assert listed.get("Contents", []) == []
