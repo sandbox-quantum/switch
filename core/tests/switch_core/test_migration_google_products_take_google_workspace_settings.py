@@ -32,11 +32,8 @@ _PRODUCTS = {
 async def test_each_product_without_its_own_setting_takes_google_workspaces(
     postgres_url: str,
 ) -> None:
-    engine = await _fixture_engine(postgres_url)
+    engine = await _fixture_engine(postgres_url, _PRE_MIGRATION_REVISION)
     try:
-        async with engine.begin() as connection:
-            await connection.run_sync(_upgrade_to(_PRE_MIGRATION_REVISION))
-
         async with engine.begin() as connection:
             for statement in (
                 "INSERT INTO users (id, name, email, role, password_hash, metadata) "

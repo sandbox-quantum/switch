@@ -148,6 +148,7 @@ export const antigravityAcp: AcpProviderHooks = {
   provider: 'antigravity',
   label: 'Antigravity',
   defaultBinary: 'agy',
+  failedReply: antigravityFailedReply,
   capabilities: {
     modelSwitchInSession: true,
     steering: true,
@@ -266,4 +267,14 @@ export const antigravityAcp: AcpProviderHooks = {
 
 export function createAntigravityAdapter(options: AcpAdapterOptions = {}): AcpAdapter {
   return createAcpAdapter(antigravityAcp, options);
+}
+
+/**
+ * The error in a reply agy sent for a failed turn. agy 1.5 does not fail the
+ * prompt: it sends the turn's error step as a message chunk worded
+ * `"\n⚠ <message>\n"` (its ACP server's sendStepUpdatesForGen) and ends the
+ * turn with `end_turn`. Undefined for any other reply.
+ */
+export function antigravityFailedReply(reply: string): string | undefined {
+  return /\n⚠ ([^\n]+)\n$/.exec(reply)?.[1]?.trim() || undefined;
 }

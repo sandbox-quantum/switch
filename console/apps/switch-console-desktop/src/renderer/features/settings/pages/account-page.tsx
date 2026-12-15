@@ -38,6 +38,10 @@ const Account = observer(function Account({
   user: SwitchUser;
 }) {
   const showDeleteAccount = useShowModal('deleteAccountModal');
+  const authConfigFailed = switchServersStore.authConfigCheckFailed(server.id);
+  const authConfigFailure = switchServersStore.authConfigFailure(server.id);
+  const accountDeletionEnabled =
+    switchServersStore.authConfigFor(server.id)?.accountDeletionEnabled === true;
   const resetEnabled =
     showDevTools() && switchServersStore.authConfigFor(server.id)?.testAccountResetEnabled === true;
   // Only a server that signs people in with a password, and only an account
@@ -78,30 +82,41 @@ const Account = observer(function Account({
 
       <YourOrganizations server={server} />
 
-      <div className="space-y-3 rounded-lg border border-destructive/40 p-4">
-        <div className="space-y-0.5">
-          <p className="text-sm text-destructive">Delete account</p>
-          <p className="text-sm text-foreground-muted">
-            Permanent: your agents, your devices and everything else you own are deleted. Rooms you
-            created stay, for the workspace’s admins to manage.
-          </p>
+      {authConfigFailed && (
+        <Alert variant="warning">
+          <AlertTitle>
+            Couldn&apos;t load account options from the server
+            {authConfigFailure ? ` (${authConfigFailure})` : ''}; some actions may be hidden.
+          </AlertTitle>
+        </Alert>
+      )}
+
+      {accountDeletionEnabled && (
+        <div className="space-y-3 rounded-lg border border-destructive/40 p-4">
+          <div className="space-y-0.5">
+            <p className="text-sm text-destructive">Delete account</p>
+            <p className="text-sm text-foreground-muted">
+              Permanent: your agents, your devices and everything else you own are deleted. Rooms
+              you created stay, for the workspace’s admins to manage.
+            </p>
+          </div>
+          <Button
+            variant="destructive"
+            size="sm"
+            onClick={() =>
+              showDeleteAccount({
+                serverId: server.id,
+                serverName: server.name,
+                email: user.email,
+                mode: 'delete',
+              })
+            }
+          >
+            <Trash2 className="size-4" />
+            Delete my account
+          </Button>
         </div>
-        <Button
-          variant="destructive"
-          size="sm"
-          onClick={() =>
-            showDeleteAccount({
-              serverId: server.id,
-              serverName: server.name,
-              email: user.email,
-              mode: 'delete',
-            })
-          }
-        >
-          <Trash2 className="size-4" />
-          Delete my account
-        </Button>
-      </div>
+      )}
 
       {resetEnabled && (
         <div className="space-y-3 rounded-lg border border-destructive/40 p-4">

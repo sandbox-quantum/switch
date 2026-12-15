@@ -310,6 +310,13 @@ export interface AcpProviderHooks {
    */
   explainFailure?(message: string): string | undefined;
   /**
+   * The failure a turn's closing reply reports, for an agent that answers a
+   * failed prompt with the error written into its reply and a normal end of
+   * turn (Cursor). The turn then fails with what this returns, so the room is
+   * told why. Undefined is an ordinary reply.
+   */
+  failedReply?(reply: string): string | undefined;
+  /**
    * How long stopping a session waits, after cancelling its running turn, for
    * the turn to end before the process is stopped. For an agent whose turns
    * run in a daemon that outlives the process (Hermes' gateway), where the

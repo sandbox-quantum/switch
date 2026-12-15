@@ -2732,6 +2732,7 @@ describe('sign-up support', () => {
       oidcEnabled: false,
       oidcProviderLabel: null,
       signupEnabled: true,
+      accountDeletionEnabled: false,
       testAccountResetEnabled: false,
       oidcLoginOptions: [],
       oidcBrowserHandoff: false,
@@ -2780,6 +2781,11 @@ describe('sign-up support', () => {
     const read = await fetchAuthConfig(SERVER);
     expect(read.oidcLoginOptions).toEqual([{ id: 'google', label: 'Google' }]);
     expect(read.oidcBrowserHandoff).toBe(true);
+  });
+
+  it.each([true, false, undefined])('reads account deletion support: %s', async (enabled) => {
+    fetchMock.mockResolvedValueOnce(jsonResponse({ ...config, account_deletion_enabled: enabled }));
+    expect((await fetchAuthConfig(SERVER)).accountDeletionEnabled).toBe(enabled === true);
   });
 
   it.each([true, false, undefined])('reads test-account reset support: %s', async (enabled) => {

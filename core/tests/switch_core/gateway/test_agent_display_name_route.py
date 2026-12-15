@@ -36,6 +36,17 @@ class _NoBridgeProtocol:
 _PROTOCOL = _NoBridgeProtocol()
 
 
+class _RecordingProtocol:
+    """Records which agents the route told the bridges about."""
+
+    def __init__(self) -> None:
+        self.updated: list[str] = []
+
+    async def update_bridge_identities(self, agent_id: str) -> list[str]:
+        self.updated.append(agent_id)
+        return []
+
+
 _AGENT_STORE = AgentStore()
 
 _NAME = "Switch Dev"
@@ -47,6 +58,7 @@ class TestUpdateAgentDisplayName:
     async def test_owner_can_set_a_display_name(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:
+        protocol = _RecordingProtocol()
         async with session_factory() as session:
             owner = await add_user(session, name="owner")
             agent = await add_agent(session, name="switchdev", owner_id=owner.id)
@@ -56,7 +68,7 @@ class TestUpdateAgentDisplayName:
                 UpdateAgentDisplayNameRequest(display_name=_NAME),
                 session,
                 _AGENT_STORE,
-                _PROTOCOL,  # type: ignore[arg-type]
+                protocol,  # type: ignore[arg-type]
                 owner,
                 await is_admin(session, owner),
                 _CHATS,
@@ -68,6 +80,8 @@ class TestUpdateAgentDisplayName:
             stored = await _AGENT_STORE.get(session, agent.id)
             assert stored is not None
             assert stored.display_name == _NAME
+
+        assert protocol.updated == [agent.id]
 
     async def test_surrounding_whitespace_is_trimmed(
         self, session_factory: async_sessionmaker[AsyncSession]
@@ -241,39 +255,7 @@ class TestUpdateAgentDisplayName:
             assert stored.display_name is None
 
 
-class _RecordingProtocol:
-    """Records which agents the route told the bridges about."""
-
-    def __init__(self) -> None:
-        self.updated: list[str] = []
-
-    async def update_bridge_identities(self, agent_id: str) -> list[str]:
-        self.updated.append(agent_id)
-        return []
-
-
 class TestBridgesHearOfTheChange:
-    async def test_a_saved_change_is_passed_to_the_bridges(
-        self, session_factory: async_sessionmaker[AsyncSession]
-    ) -> None:
-        protocol = _RecordingProtocol()
-        async with session_factory() as session:
-            owner = await add_user(session, name="owner")
-            agent = await add_agent(session, name="switchdev", owner_id=owner.id)
-
-            await update_agent_display_name(
-                agent.id,
-                UpdateAgentDisplayNameRequest(display_name="Meeting Scribe"),
-                session,
-                _AGENT_STORE,
-                protocol,  # type: ignore[arg-type]
-                owner,
-                await is_admin(session, owner),
-                _CHATS,
-            )
-
-        assert protocol.updated == [agent.id]
-
     async def test_a_refused_change_is_not(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:

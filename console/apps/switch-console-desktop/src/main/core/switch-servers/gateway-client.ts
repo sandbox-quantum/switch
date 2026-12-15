@@ -376,6 +376,12 @@ function parseErrorDetail(body: string): string | undefined {
   try {
     const parsed = JSON.parse(body) as { detail?: unknown };
     if (typeof parsed.detail === 'string') return parsed.detail;
+    if (Array.isArray(parsed.detail) && parsed.detail.length > 0) {
+      const first = parsed.detail[0] as { msg?: unknown } | null | undefined;
+      if (typeof first?.msg === 'string' && first.msg.trim()) {
+        return first.msg.trim().replace(/^Value error,\s*/i, '');
+      }
+    }
     const structured = parsed.detail as { message?: unknown } | null | undefined;
     return typeof structured?.message === 'string' ? structured.message : undefined;
   } catch {
@@ -383,15 +389,19 @@ function parseErrorDetail(body: string): string | undefined {
   }
 }
 
-/** The `code` beside `detail` in a coded refusal, or the `error` inside a
+/** The `code` beside `detail` in a coded refusal, or the `error` / `error_code` inside a
  * structured `detail`; undefined without one. */
 function parseErrorCode(body: string): string | undefined {
   if (!body) return undefined;
   try {
     const parsed = JSON.parse(body) as { code?: unknown; detail?: unknown };
     if (typeof parsed.code === 'string') return parsed.code;
-    const structured = parsed.detail as { error?: unknown } | null | undefined;
-    return typeof structured?.error === 'string' ? structured.error : undefined;
+    const structured = parsed.detail as
+      | { error?: unknown; error_code?: unknown }
+      | null
+      | undefined;
+    if (typeof structured?.error === 'string') return structured.error;
+    return typeof structured?.error_code === 'string' ? structured.error_code : undefined;
   } catch {
     return undefined;
   }
@@ -642,6 +652,7 @@ export async function fetchAuthConfig(server: SwitchServer): Promise<SwitchAuthC
     oidc_enabled: boolean;
     oidc_provider_label: string | null;
     signup_enabled?: boolean;
+    account_deletion_enabled?: boolean;
     test_account_reset_enabled?: boolean;
     oidc_login_options?: { id: string; label: string }[];
     oidc_browser_handoff?: boolean;
@@ -653,6 +664,7 @@ export async function fetchAuthConfig(server: SwitchServer): Promise<SwitchAuthC
     oidcEnabled: json.oidc_enabled,
     oidcProviderLabel: json.oidc_provider_label,
     signupEnabled: json.signup_enabled === true,
+    accountDeletionEnabled: json.account_deletion_enabled === true,
     testAccountResetEnabled: json.test_account_reset_enabled === true,
     // Absent on servers predating them: one button, in the app's own window.
     oidcLoginOptions: (json.oidc_login_options ?? []).map(({ id, label }) => ({ id, label })),

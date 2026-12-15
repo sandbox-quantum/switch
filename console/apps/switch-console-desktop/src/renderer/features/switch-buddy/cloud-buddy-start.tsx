@@ -30,16 +30,23 @@ export const BOX_PROVIDERS_PATIENCE_MS = 45_000;
 /**
  * What the box is called: Switch Cloud by name only on Switch Cloud, as a
  * self-hosted server can run them too. `place` stands alone ("with Claude
- * Code on Switch Cloud"), `box` follows "Your", `device` follows "for".
+ * Code on Switch Cloud"), `box` follows "Your", `device` follows "for", and
+ * `label` names it on the location switch.
  */
 export function cloudBoxNames(switchCloud: boolean): {
   place: string;
   box: string;
   device: string;
+  label: string;
 } {
   return switchCloud
-    ? { place: 'Switch Cloud', box: 'Switch Cloud', device: 'your Switch Cloud box' }
-    : { place: 'your cloud box', box: 'cloud box', device: 'your cloud box' };
+    ? {
+        place: 'Switch Cloud',
+        box: 'Switch Cloud',
+        device: 'your Switch Cloud box',
+        label: 'Switch Cloud',
+      }
+    : { place: 'your cloud box', box: 'cloud box', device: 'your cloud box', label: 'Cloud box' };
 }
 
 /**

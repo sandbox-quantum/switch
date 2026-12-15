@@ -20,6 +20,7 @@ takeover nobody mentions looks exactly like the bug it resolves.
 from __future__ import annotations
 
 import logging
+import time
 from types import SimpleNamespace
 from typing import Any
 
@@ -57,11 +58,13 @@ def _open(registry: AgentConnectionRegistry, connection_id: str, agent_id: str =
 
 
 def test_the_calling_connection_ends_up_holding_the_room() -> None:
+    """Taking an empty room reports no eviction: the ordinary case must not warn."""
     registry = AgentConnectionRegistry()
     _open(registry, CONN)
 
-    claim_room_on_caller_connection(_protocol(registry), AGENT, CONN, ROOM)
+    evicted = claim_room_on_caller_connection(_protocol(registry), AGENT, CONN, ROOM)
 
+    assert evicted is None
     claimant = registry.claimant_of(AGENT, ROOM)
     assert claimant is not None
     assert claimant.id == CONN
@@ -88,17 +91,20 @@ def test_a_dead_sibling_does_not_lock_the_agent_out() -> None:
     Its previous connection is usually still registered but no longer beating.
     That is not a claimant — `claimant_of` filters on liveness — so there is
     nothing to take over and the claim simply succeeds.
-    """
-    import time as _time
 
+    Nor is it reported as an eviction: a restart meets its own dead connection
+    constantly, and announcing that would cry wolf on the most routine event
+    there is.
+    """
     registry = AgentConnectionRegistry()
     dead = _open(registry, "previous-life")
     registry.claim_room(dead, ROOM)
-    dead.last_beat = _time.monotonic() - 3600
+    dead.last_beat = time.monotonic() - 3600
     _open(registry, CONN)
 
-    claim_room_on_caller_connection(_protocol(registry), AGENT, CONN, ROOM)
+    evicted = claim_room_on_caller_connection(_protocol(registry), AGENT, CONN, ROOM)
 
+    assert evicted is None
     claimant = registry.claimant_of(AGENT, ROOM)
     assert claimant is not None
     assert claimant.id == CONN
@@ -145,35 +151,6 @@ def test_the_evicted_session_is_woken_so_it_learns_it_lost_the_room() -> None:
     claim_room_on_caller_connection(_protocol(registry), AGENT, CONN, ROOM)
 
     assert incumbent.wake.is_set()
-
-
-def test_taking_an_unheld_room_reports_no_eviction() -> None:
-    """The warning must not fire on the ordinary case of an empty room."""
-    registry = AgentConnectionRegistry()
-    _open(registry, CONN)
-
-    evicted = claim_room_on_caller_connection(_protocol(registry), AGENT, CONN, ROOM)
-
-    assert evicted is None
-
-
-def test_a_dead_predecessor_is_not_reported_as_an_eviction() -> None:
-    """Nothing was displaced, so nothing should be announced.
-
-    A restart meets its own dead connection constantly. Reporting that as "you
-    evicted a session" would cry wolf on the most routine event there is.
-    """
-    import time as _time
-
-    registry = AgentConnectionRegistry()
-    dead = _open(registry, "previous-life")
-    registry.claim_room(dead, ROOM)
-    dead.last_beat = _time.monotonic() - 3600
-    _open(registry, CONN)
-
-    evicted = claim_room_on_caller_connection(_protocol(registry), AGENT, CONN, ROOM)
-
-    assert evicted is None
 
 
 def test_the_same_connection_reconnecting_is_not_a_duplicate() -> None:

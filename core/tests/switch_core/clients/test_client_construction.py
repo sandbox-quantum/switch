@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import ast
 import inspect
-import pathlib
 from typing import Any
 
 import pytest
@@ -24,6 +23,7 @@ from switch_core.clients.workspace_consumer import (
     WorkspaceConsumer,
     WorkspaceConsumerConfig,
 )
+from tests.package_sources import PACKAGE, parsed_modules
 
 
 def _base_kwargs() -> dict[str, Any]:
@@ -102,12 +102,10 @@ def test_no_call_site_passes_transport_credentials_to_a_client() -> None:
     test proves nothing about the places that construct it wrongly, so scan
     for the argument itself.
     """
-    package = pathlib.Path(__file__).resolve().parents[3] / "switch_core"
     retired = {"device_id", "access_token", "session_state", "next_batch_token"}
     offenders: list[str] = []
 
-    for path in package.rglob("*.py"):
-        tree = ast.parse(path.read_text(), filename=str(path))
+    for path, tree in parsed_modules():
         for node in ast.walk(tree):
             if not isinstance(node, ast.Call):
                 continue
@@ -117,7 +115,7 @@ def test_no_call_site_passes_transport_credentials_to_a_client() -> None:
                 continue
             passed = {kw.arg for kw in node.keywords if kw.arg}
             for arg in sorted(passed & retired):
-                offenders.append(f"{path.relative_to(package)}: {name}({arg}=...)")
+                offenders.append(f"{path.relative_to(PACKAGE)}: {name}({arg}=...)")
 
     assert offenders == [], (
         "a client carries no transport credentials; these call sites still "
@@ -141,7 +139,6 @@ def test_only_the_factory_names_a_transport_implementation() -> None:
     someone remembers to extend a list of names, and putting a module in
     `allowed` is a deliberate act a reviewer sees.
     """
-    package = pathlib.Path(__file__).resolve().parents[3] / "switch_core"
     private = {"switch_core.transport.postgres"}
     allowed = {
         "clients/client_factory.py",
@@ -149,11 +146,10 @@ def test_only_the_factory_names_a_transport_implementation() -> None:
     }
     offenders: list[str] = []
 
-    for path in package.rglob("*.py"):
-        relative = path.relative_to(package).as_posix()
+    for path, tree in parsed_modules():
+        relative = path.relative_to(PACKAGE).as_posix()
         if relative in allowed:
             continue
-        tree = ast.parse(path.read_text(), filename=str(path))
         for node in ast.walk(tree):
             imported: list[str] = []
             if isinstance(node, ast.Import):

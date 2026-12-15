@@ -90,6 +90,9 @@ class ElsewhereOutcome:
     # What is left at WorkOS for a person; set when `workos` is None.
     workos_leftover: WorkOSLeftover | None
     trust: TrustErasure
+    # True when the server has WORKOS_API_KEY, but the operator did not opt in
+    # to WorkOS offboarding (`--delete-workos`).
+    workos_skipped_by_operator: bool = False
 
     @property
     def failed(self) -> bool:
@@ -119,6 +122,9 @@ class PurgeElsewhere:
     # The issuer whose subjects `plan.workos_users` are, to tell whether an
     # account here still signs in as one.
     sign_in_issuer: str | None
+    # True when the server has WORKOS_API_KEY, but the operator chose to leave
+    # WorkOS untouched (`switch-purge-organization` without `--delete-workos`).
+    workos_skipped_by_operator: bool = False
 
     async def plan_workos(self, plan: PurgePlan) -> WorkOSSteps | None:
         """What the purge would do at WorkOS, read now; None without a key.
@@ -245,7 +251,12 @@ class PurgeElsewhere:
                 plan.workos_organization_id, users, unused
             )
             leftover = None
-        outcome = ElsewhereOutcome(workos=workos, workos_leftover=leftover, trust=trust)
+        outcome = ElsewhereOutcome(
+            workos=workos,
+            workos_leftover=leftover,
+            trust=trust,
+            workos_skipped_by_operator=self.workos_skipped_by_operator,
+        )
         await self._record(plan, request, outcome)
         return outcome
 
@@ -295,7 +306,8 @@ class PurgeElsewhere:
         if workos is None:
             assert outcome.workos_leftover is not None
             workos_details = {
-                "configured": False,
+                "configured": self.workos_skipped_by_operator,
+                "skipped_by_operator": self.workos_skipped_by_operator,
                 "left_by_hand": not outcome.workos_leftover.empty,
             }
         else:

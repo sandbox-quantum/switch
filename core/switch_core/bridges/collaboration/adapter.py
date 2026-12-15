@@ -2001,12 +2001,28 @@ class PlatformAdapter(ABC):
             )
         return ref
 
+    async def post_status(
+        self,
+        channel_id: str,
+        agent_name: str,
+        activity: TurnActivity,
+        thread_root_id: str | None,
+    ) -> str:
+        """Post a turn's status in the agent's name with no words of the
+        agent's, for a turn the agent has posted nothing in yet, and return
+        its ref. `show_status_on_post` redraws it, and deletes it when it
+        takes the status off. Only where `draws_status_on_posts`."""
+        raise NotImplementedError(
+            f"{self.platform_name} does not draw a turn's status on an agent's post"
+        )
+
     async def show_status_on_post(
         self, channel_id: str, message_ref: str, activity: TurnActivity | None
     ) -> None:
         """Draw a turn's status under an agent's own post at `message_ref`, or,
         with `activity` None, take it off again, leaving the post as it was
-        posted. Only where `draws_status_on_posts`."""
+        posted. A post `post_status` made has nothing to leave: it is deleted.
+        Only where `draws_status_on_posts`."""
         raise NotImplementedError(
             f"{self.platform_name} does not draw a turn's status on an agent's post"
         )

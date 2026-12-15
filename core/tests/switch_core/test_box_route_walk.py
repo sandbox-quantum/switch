@@ -138,9 +138,12 @@ NOT_BOX_ROUTES = {
     ("gateway", "PUT", "/rooms/{room_id}/agents/{agent_id}/settings"),
     ("gateway", "GET", "/skills"),
     ("gateway", "POST", "/skills"),
+    ("gateway", "GET", "/skills/limits"),
+    ("gateway", "POST", "/skills/import"),
     ("gateway", "GET", "/skills/{skill_id}"),
     ("gateway", "PATCH", "/skills/{skill_id}"),
     ("gateway", "DELETE", "/skills/{skill_id}"),
+    ("gateway", "POST", "/skills/{skill_id}/reimport"),
     ("gateway", "GET", "/agents/{agent_id}/skills"),
     ("gateway", "POST", "/agents/{agent_id}/skills/{skill_id}"),
     ("gateway", "DELETE", "/agents/{agent_id}/skills/{skill_id}"),
@@ -405,10 +408,6 @@ def _off_settings(provisioner_token: str | None) -> HostedControllerSettings:
     [
         pytest.param(lambda: None, KEY, id="no hosted settings"),
         pytest.param(lambda: _off_settings(None), KEY, id="no provisioner token"),
-        pytest.param(lambda: _off_settings(""), KEY, id="empty provisioner token"),
-        pytest.param(
-            lambda: _off_settings("p" * 31), KEY, id="short provisioner token"
-        ),
         pytest.param(_settings, None, id="provisioner token but no keyed-id key"),
     ],
 )

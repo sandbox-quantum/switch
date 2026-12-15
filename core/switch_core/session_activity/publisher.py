@@ -115,10 +115,7 @@ from switch_core.session_activity.cards import (
 )
 from switch_core.session_activity.listener import AgentSessionActivityListener, Change
 from switch_core.session_activity.reply_status import (
-    GRACE,
     MOVE_AFTER,
-    PICKING_UP_STEER,
-    STARTING_TO_WORK,
     asked_at_root,
     latest_reply,
 )
@@ -257,11 +254,9 @@ class _OnPosts:
     channel_id: str
     # The post carrying its status, if any.
     drawn_on: str | None
-    # A post made in the agent's name because it said nothing in time, when
-    # it was made, and when the message it answers arrived.
-    stand_in: str | None = None
-    stand_in_at: datetime | None = None
-    stand_in_for: datetime | None = None
+    # The post made to carry its status alone, while the agent has posted
+    # nothing.
+    alone: str | None = None
 
 
 class _ThreadNotMappedYet(Exception):
@@ -1507,8 +1502,8 @@ class AgentSessionActivityPublisher:
         self, key: _Key, agent_id: str, session_id: str, turn_id: str
     ) -> None:
         """`_publish_turn` where the status is drawn on the agent's posts: the
-        asking message's marker as ever, a post in the agent's name if it says
-        nothing in time, and the status under its latest post."""
+        asking message's marker as ever, and the status under the agent's
+        latest post, or on a post of its own until the agent has posted."""
         async with tenant_session(self._sessions, self._tenant_id) as db:
             view = turn_view(
                 await self._activity.turn(db, agent_id, session_id, turn_id)
@@ -1532,19 +1527,6 @@ class AgentSessionActivityPublisher:
             }
             steered_marks = await self._steered_marks_store.of_turn(
                 db, self._bridge_id, agent_id, session_id, turn_id
-            )
-            # `Message.sent_at` is declared `str`, but holds a timestamp.
-            steered_at = (
-                cast(
-                    datetime | None,
-                    await db.scalar(
-                        select(Message.sent_at).where(
-                            Message.transport_event_id == view.steered_messages[-1]
-                        )
-                    ),
-                )
-                if view.steered_messages
-                else None
             )
             post = await self._turn_posts.get(
                 db, self._bridge_id, agent_id, session_id, turn_id, for_update=False
@@ -1580,9 +1562,14 @@ class AgentSessionActivityPublisher:
             db.expunge_all()
         self._online_seen[agent_id] = self._agent_online(agent_id)
         channel = target.channel_id
-        drawing = self._on_posts.setdefault(
-            key, _OnPosts(channel, post.external_post_id if post else None)
-        )
+        drawing = self._on_posts.get(key)
+        if drawing is None:
+            # A status this bridge drew before on a post that is not the
+            # agent's is the one made to carry it alone.
+            carrying = post.external_post_id if post else None
+            drawing = self._on_posts[key] = _OnPosts(
+                channel, carrying, alone=carrying if reply is None else None
+            )
         marked = post
         if marked is None:
             marked = self._unposted.get(key)
@@ -1593,47 +1580,52 @@ class AgentSessionActivityPublisher:
         await self._marks(key, marked, view, target, waiting_behind=bool(unended))
         await self._steered_marks(key, view, target, steered_refs, steered_marks)
 
-        # What the agent owes an answer to: the message that started the turn,
-        # or the latest one steered into it since.
-        since = steered_at or view.started_at
-        said = bool(open_kinds) or (
-            (reply is not None and reply.sent_at >= since)
-            or drawing.stand_in_for == since
-        )
-        if view.turn.status == "running" and not said:
-            if now - since < GRACE:
-                self._enqueue_later(
-                    key, (GRACE - (now - since)).total_seconds() + 0.2, _NOW
-                )
-            else:
-                words = STARTING_TO_WORK if steered_at is None else PICKING_UP_STEER
-                stand_in = await self._adapter.send_message(
-                    channel,
-                    target.agent_name,
-                    words,
-                    None if asked_at_root(view.row) else target.thread_ref,
-                )
-                if stand_in is None:
-                    raise RuntimeError(
-                        f"{self._adapter.platform_name} gave no ref for the "
-                        f"{words!r} post of turn {turn_id}"
-                    )
-                drawing.stand_in, drawing.stand_in_at = stand_in, now
-                drawing.stand_in_for = since
-
-        anchor = (
-            drawing.stand_in
-            if drawing.stand_in is not None
-            and drawing.stand_in_at is not None
-            and (reply is None or reply.sent_at < drawing.stand_in_at)
-            else reply.ref
-            if reply is not None
+        interrupt_turn_id = None if view.ended else running
+        elapsed = view.elapsed_seconds(now)
+        awaiting: Literal["approval", "answer"] | None = (
+            "approval"
+            if "approval" in open_kinds
+            else "answer"
+            if "questions" in open_kinds
             else None
         )
+        activity = TurnActivity(
+            view.items,
+            view.turn,
+            elapsed,
+            interrupt_turn_id=interrupt_turn_id,
+            awaiting=awaiting,
+        )
+        shown = status_state(
+            view,
+            elapsed_seconds=elapsed,
+            interrupt_turn_id=interrupt_turn_id,
+            clock_redraws=self._adapter.redraws_for_elapsed_time,
+            clock_seconds=self._adapter.clock_redraw_seconds,
+            clock_until=self._adapter.clock_redraws_for_seconds,
+            closed_by_platform=False,
+            awaiting=awaiting,
+        )
+        drawn = self._remembered(key)
+        if (
+            view.turn.status == "running"
+            and reply is None
+            and not open_kinds
+            and drawing.drawn_on is None
+        ):
+            drawing.alone = drawing.drawn_on = await self._adapter.post_status(
+                channel,
+                target.agent_name,
+                activity,
+                None if asked_at_root(view.row) else target.thread_ref,
+            )
+            drawn.status_state = f"{drawing.alone}|{shown}"
+
+        anchor = reply.ref if reply is not None else drawing.alone
         if (
             reply is not None
             and anchor == reply.ref
-            and drawing.drawn_on not in (None, anchor)
+            and drawing.drawn_on not in (None, anchor, drawing.alone)
             and not view.ended
             and now - reply.sent_at < MOVE_AFTER
         ):
@@ -1686,39 +1678,17 @@ class AgentSessionActivityPublisher:
                     channel,
                     exc_info=True,
                 )
+            if previous == drawing.alone:
+                drawing.alone = None
 
-        interrupt_turn_id = None if view.ended else running
-        elapsed = view.elapsed_seconds(now)
-        awaiting: Literal["approval", "answer"] | None = (
-            "approval"
-            if "approval" in open_kinds
-            else "answer"
-            if "questions" in open_kinds
-            else None
-        )
-        drawn = self._remembered(key)
-        state = f"{anchor}|" + status_state(
-            view,
-            elapsed_seconds=elapsed,
-            interrupt_turn_id=interrupt_turn_id,
-            clock_redraws=self._adapter.redraws_for_elapsed_time,
-            clock_seconds=self._adapter.clock_redraw_seconds,
-            clock_until=self._adapter.clock_redraws_for_seconds,
-            closed_by_platform=False,
-            awaiting=awaiting,
-        )
-        if drawn.status_state != state or drawing.drawn_on != anchor:
-            await self._adapter.show_status_on_post(
-                channel,
-                anchor,
-                TurnActivity(
-                    view.items,
-                    view.turn,
-                    elapsed,
-                    interrupt_turn_id=interrupt_turn_id,
-                    awaiting=awaiting,
-                ),
-            )
+        state = f"{anchor}|{shown}"
+        if self._finished_well(view):
+            if drawing.drawn_on == anchor and post.removed_at is None:
+                await self._adapter.show_status_on_post(channel, anchor, None)
+                drawing.drawn_on = None
+                await self._record_removed(post)
+        elif drawn.status_state != state or drawing.drawn_on != anchor:
+            await self._adapter.show_status_on_post(channel, anchor, activity)
             drawn.status_state = state
             drawing.drawn_on = anchor
             if view.ended:
@@ -2200,6 +2170,11 @@ class AgentSessionActivityPublisher:
             )
             self._enqueue_later(key, delay, _SOON)
             return
+        await self._record_removed(post)
+        self._retries.clear(key)
+
+    async def _record_removed(self, post: TurnStatusPost) -> None:
+        """Record that a finished turn's status is gone from the platform."""
         removed = datetime.now(UTC)
         async with tenant_session(self._sessions, self._tenant_id) as db, db.begin():
             stored = await self._turn_posts.get(
@@ -2213,7 +2188,6 @@ class AgentSessionActivityPublisher:
             if stored is not None:
                 stored.removed_at = removed
         post.removed_at = removed
-        self._retries.clear(key)
 
     async def _steered_marks(
         self,

@@ -985,7 +985,7 @@ class CustomConnectors:
             await response.aclose()
         if status in (404, 405, 410):
             raise CustomConnectorError(
-                f"Nothing answers as an MCP server at this address (HTTP {status}). "
+                f"No connector answers at this address (HTTP {status}). "
                 "Check the address."
             )
         if answered:

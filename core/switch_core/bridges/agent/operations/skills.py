@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from typing import Any
 
 from sqlalchemy import select
@@ -13,13 +14,15 @@ from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.skill_store import SKILL_MAIN_PATH, SkillStore
 from switch_core.feature_flags import skills_enabled
 from switch_core.skill_validation import (
+    log_unrenderable_skill_once,
     merge_assignment_skills,
     normalize_skill_file_path,
-    render_skill_markdown,
+    render_skill_markdown_cached,
     validate_skill_name,
 )
 
 _SKILL_STORE = SkillStore()
+_logger = logging.getLogger(__name__)
 
 
 @operation
@@ -44,7 +47,9 @@ async def read_skill(name: str, path: str | None = None) -> dict[str, Any]:
     target_path = (
         SKILL_MAIN_PATH
         if path is None or not path.strip()
-        else normalize_skill_file_path(path.strip(), allow_main=True)
+        else normalize_skill_file_path(
+            path.strip(), allow_main=True, enforce_allowlist=False
+        )
     )
     agent_id = get_agent_id()
     protocol = get_protocol()
@@ -72,16 +77,28 @@ async def read_skill(name: str, path: str | None = None) -> dict[str, Any]:
             if skills_enabled(protocol.config.feature_flags)
             else []
         )
-        wire_attached = [
-            {
-                "name": b.skill.slug,
-                "content": render_skill_markdown(
+        wire_attached: list[dict[str, Any]] = []
+        for b in bundles:
+            try:
+                rendered = render_skill_markdown_cached(
                     b.skill.slug, b.skill.description, b.content
-                ),
-                **({"files": dict(b.files)} if b.files else {}),
-            }
-            for b in bundles
-        ]
+                )
+            except Exception as exc:
+                log_unrenderable_skill_once(
+                    "read_skill",
+                    b.skill.id,
+                    b.skill.slug,
+                    b.skill.updated_at,
+                    exc,
+                )
+                continue
+            wire_attached.append(
+                {
+                    "name": b.skill.slug,
+                    "content": rendered,
+                    **({"files": dict(b.files)} if b.files else {}),
+                }
+            )
         merged = merge_assignment_skills(base_skills, wire_attached)
         for entry in merged:
             if not isinstance(entry, dict) or entry.get("name") != slug:

@@ -57,14 +57,24 @@ def test_half_a_credential_refuses_to_start(credentials: dict[str, str]) -> None
         _config(**_SMTP, **credentials)
 
 
-def test_the_daily_cap_must_allow_at_least_one() -> None:
-    with pytest.raises(ValueError, match="GATEWAY_INVITE_EMAILS_PER_DAY"):
-        _config(gateway_invite_emails_per_day=0)
-
-
-def test_the_daily_confirmation_cap_must_allow_at_least_one() -> None:
-    with pytest.raises(ValueError, match="gateway_email_confirmations_per_day"):
-        _config(gateway_email_confirmations_per_day=0)
+@pytest.mark.parametrize(
+    ("setting", "match"),
+    [
+        pytest.param(
+            "gateway_invite_emails_per_day",
+            "GATEWAY_INVITE_EMAILS_PER_DAY",
+            id="invite-emails",
+        ),
+        pytest.param(
+            "gateway_email_confirmations_per_day",
+            "gateway_email_confirmations_per_day",
+            id="confirmation-emails",
+        ),
+    ],
+)
+def test_a_daily_cap_must_allow_at_least_one(setting: str, match: str) -> None:
+    with pytest.raises(ValueError, match=match):
+        _config(**{setting: 0})
 
 
 def test_empty_values_from_an_uncommented_env_file_mean_unset() -> None:

@@ -1915,7 +1915,7 @@ async def list_invitations(
     """Every invitation of the bound tenant. Admins only."""
     _require_bound_tenant(tenant_id)
     invitations = await invitation_store.list_for_tenant(session)
-    return [_invitation_detail(i) for i in invitations]
+    return [_invitation_detail(i) for i in invitations if i.tenant_id == tenant_id]
 
 
 def _keyed_id_key_or_none(request: Request) -> KeyedIdKey | None:
@@ -1986,8 +1986,12 @@ async def revoke_invitation(
     organization invite link is its organization's to revoke, recorded in
     its audit log, so it is refused here (and not listed)."""
     _require_bound_tenant(tenant_id)
-    found = await session.get(Invitation, invitation_id)
-    if found is not None and found.organization_link:
+    found = await invitation_store.get_in_tenant(session, tenant_id, invitation_id)
+    if found is None or found.tenant_id != tenant_id:
+        raise HTTPException(
+            status_code=404, detail=f"Invitation not found: {invitation_id}"
+        )
+    if found.organization_link:
         raise HTTPException(status_code=409, detail=ORGANIZATION_LINK_ELSEWHERE)
     try:
         invitation = await invitation_store.revoke(session, invitation_id)
