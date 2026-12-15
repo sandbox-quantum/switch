@@ -54,6 +54,11 @@ WILDCARD_MENTION_REFUSED = frozenset(
 # What Zulip answers a post to a channel the bot can no longer reach, as
 # Zulip words it: an archived channel, or a private one it was taken out of.
 _NOT_AUTHORIZED_TO_SEND = "Not authorized to send to channel"
+# What Zulip answers a look-up of such a channel by its id.
+_INVALID_CHANNEL_ID = "Invalid channel ID"
+# What a post to a new topic answers in a channel that lets only some people
+# start topics, none of them the bot or its owner.
+_NEW_TOPIC_REFUSED = "You do not have permission to create new topics in this channel."
 _ALREADY_PRUNED = "has already been pruned"
 # What a page in front of Zulip (a single sign-on proxy, or an address that
 # is not Zulip's) answers every request with, as statuses outside 3xx: the
@@ -227,8 +232,17 @@ def channel_gone(exc: BaseException) -> bool:
     leave the bot out, so a caller asks again before acting on it."""
     found = zulip_error_in(exc)
     return found is not None and (
-        found.code == "STREAM_DOES_NOT_EXIST" or _NOT_AUTHORIZED_TO_SEND in found.msg
+        found.code == "STREAM_DOES_NOT_EXIST"
+        or _NOT_AUTHORIZED_TO_SEND in found.msg
+        or (found.code == "BAD_REQUEST" and found.msg == _INVALID_CHANNEL_ID)
     )
+
+
+def new_topic_refused(exc: BaseException) -> bool:
+    """Whether Zulip refused a post because the channel lets only some
+    people start a topic, and the topic it went to has no messages yet."""
+    found = zulip_error_in(exc)
+    return found is not None and found.msg == _NEW_TOPIC_REFUSED
 
 
 def queue_lost(exc: BaseException) -> bool:

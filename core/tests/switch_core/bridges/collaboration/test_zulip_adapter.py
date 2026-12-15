@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import json
+import unicodedata
 from collections.abc import Callable
 from itertools import islice
 
 import httpx
+import hypothesis.strategies as st
 import pytest
+from hypothesis import given, settings
 from pydantic import ValidationError
 
 from switch_core.bridges.collaboration.adapter import (
@@ -29,6 +32,7 @@ from switch_core.bridges.collaboration.models import (
 )
 from switch_core.bridges.collaboration.session.renderers import RequestReference
 from switch_core.bridges.collaboration.zulip import client
+from switch_core.bridges.collaboration.zulip import text as ztext
 from switch_core.bridges.collaboration.zulip.adapter import (
     EDIT_CUT_MARKER,
     NEW_CONVERSATION_TOPIC,
@@ -699,6 +703,60 @@ async def test_a_long_first_line_names_its_topic_at_a_sentence_or_a_word(
     assert zulip.posted()[-1]["topic"] == topic
 
 
+@pytest.mark.parametrize(
+    ("content", "topic"),
+    [
+        (
+            "Fixed `parse_config` crash in test_zulip.py",
+            "Fixed parse_config crash in test_zulip.py",
+        ),
+        ("Edit `__init__.py` and __main__.py", "Edit __init__.py and __main__.py"),
+        ("PR #2764 is ready", "PR #2764 is ready"),
+        ("C# build fails", "C# build fails"),
+        ("Use ~/bin and a > b", "Use ~/bin and a > b"),
+        ("**Bold**, *it*, ~~gone~~ and ***both***", "Bold, it, gone and both"),
+        ("ask @_**Alice|5** and @**Bob**", "ask @Alice and @Bob"),
+        ("| a | b |\n|---|---|\n| 1 | 2 |", "a | b"),
+        ("---\nafter the rule", "after the rule"),
+        ("```python\nprint(1)\n```\nHere is the fix", "Here is the fix"),
+        ("```quote\nsomeone said\n```\nmy reply", "my reply"),
+        ("```spoiler Secret plan\nhidden\n```", "hidden"),
+        ("> - only a quote", "only a quote"),
+        ("@Alice, the build is done.", "the build is done."),
+        ("@**Alice Smith**: hello", "hello"),
+        ("@**Alice**, @Bob: hi", "hi"),
+        (
+            "Wikipedia: [Python](https://en.wikipedia.org/wiki/Python_(language)) is fun",
+            "Wikipedia: Python is fun",
+        ),
+        ("See [`config.py`](https://example.com/c) now", "See config.py now"),
+        ("\x1b[32m✓ 42 tests passed\x1b[0m", "✓ 42 tests passed"),
+        ("\x07FAILED\x00 3 tests", "FAILED 3 tests"),
+        ("\u200b\ufeff\u2060\nreal start", "real start"),
+        ("general chat", NEW_CONVERSATION_TOPIC),
+        ("(no topic)", NEW_CONVERSATION_TOPIC),
+    ],
+)
+def test_a_new_topic_reads_as_the_post_does_where_zulip_shows_it(
+    content: str, topic: str
+) -> None:
+    assert ztext.new_topic(content, 60) == topic
+
+
+@settings(deadline=None)
+@given(content=st.text(), limit=st.integers(min_value=10, max_value=60))
+def test_whatever_an_agent_writes_names_a_topic_zulip_takes_as_written(
+    content: str, limit: int
+) -> None:
+    topic = ztext.new_topic(content, limit)
+    assert topic and topic == topic.strip() and len(topic) <= limit
+    assert topic not in ("general chat", "(no topic)")
+    for char in topic:
+        assert unicodedata.category(char) not in ("Cc", "Cs"), repr(topic)
+        assert not 0xFDD0 <= ord(char) <= 0xFDEF, repr(topic)
+        assert ord(char) & 0xFFFE != 0xFFFE, repr(topic)
+
+
 async def test_a_taken_topic_name_gets_a_number(zulip: FakeZulip) -> None:
     ops = zulip.add_stream("ops")
     zulip.post(PERSON, ops, "Status", "old talk")
@@ -736,6 +794,59 @@ async def test_a_reply_where_general_chat_is_forbidden_gets_a_topic(
     assert zulip.posted()[-1]["topic"] == "Answer here"
 
 
+def _only_existing_topics(zulip: FakeZulip, stream_id: int) -> None:
+    """Refuse the bot a topic with no messages yet in `stream_id`, as Zulip
+    does where neither it nor its owner may start topics there."""
+
+    async def refuse_new(request: httpx.Request) -> httpx.Response:
+        sent = form(request)
+        if sent.get("to") == str(stream_id) and not any(
+            m.get("stream_id") == stream_id and m["subject"] == sent.get("topic")
+            for m in zulip.messages.values()
+        ):
+            return error(
+                "BAD_REQUEST",
+                "You do not have permission to create new topics in this channel.",
+            )
+        return await zulip._route(request)
+
+    zulip.on("POST", "/api/v1/messages", refuse_new)
+
+
+async def test_where_the_bot_may_start_no_topic_a_new_post_goes_to_general_chat(
+    zulip: FakeZulip, caplog: pytest.LogCaptureFixture
+) -> None:
+    ops = zulip.add_stream("ops")
+    zulip.post(PERSON, ops, "", "morning")
+    _only_existing_topics(zulip, ops)
+    adapter, _ = await _quiet(zulip)
+    try:
+        ref = await adapter.send_message(str(ops), "deployer", "Deploy done")
+        await adapter.send_message(str(ops), "deployer", "and verified", ref)
+    finally:
+        await adapter.stop()
+    assert ref is not None and zulip.messages[int(ref)]["subject"] == ""
+    assert zulip.posted()[-1]["topic"] == ""
+    assert "lets the bot start no topics" in caplog.text
+
+
+async def test_where_no_place_takes_a_new_post_the_refusal_names_the_setting(
+    zulip: FakeZulip,
+) -> None:
+    ops = zulip.add_stream("ops")
+    _only_existing_topics(zulip, ops)
+    adapter, _ = await _quiet(zulip)
+    try:
+        with pytest.raises(PlatformRefused) as raised:
+            await adapter.send_message(str(ops), "deployer", "Deploy done")
+    finally:
+        await adapter.stop()
+    assert raised.value.channel_reachable
+    assert "Who can start new topics" in raised.value.reason
+    assert ZulipAdapter.classify_refusal(raised.value) == "permanent"
+    assert not ZulipAdapter.refused_as_gone(raised.value)
+
+
 async def test_a_topics_root_is_read_once(zulip: FakeZulip) -> None:
     ops = zulip.add_stream("ops")
     root = zulip.post(PERSON, ops, "deploys", "first")
@@ -764,6 +875,23 @@ async def test_a_long_post_is_split_at_a_line_and_answers_with_its_first_part(
     contents = [p["content"] for p in zulip.posted()]
     assert len(contents) == 2 and contents[0].startswith("**deployer:**")
     assert ref is not None and zulip.messages[int(ref)]["content"] == contents[0]
+
+
+async def test_a_split_that_leaves_only_blank_lines_between_parts_skips_them(
+    zulip: FakeZulip,
+) -> None:
+    ops = zulip.add_stream("ops")
+    adapter, _ = await _quiet(zulip)
+    adapter._message_limit = 100
+    first = "a" * (100 - len("**deployer:** "))
+    try:
+        await adapter.send_message(str(ops), "deployer", f"{first}\n\n\n\n{'b' * 100}")
+    finally:
+        await adapter.stop()
+    assert [p["content"] for p in zulip.posted()] == [
+        f"**deployer:** {first}",
+        "b" * 100,
+    ]
 
 
 async def test_a_turn_is_drawn_as_its_status_not_the_agents_words(
@@ -926,6 +1054,48 @@ async def test_a_rate_limit_page_in_front_of_zulip_is_a_rate_limit(
     assert adapter._dead is None
 
 
+async def test_a_rate_limit_on_the_look_ups_that_place_a_post_is_handed_back(
+    zulip: FakeZulip,
+) -> None:
+    ops = zulip.add_stream("ops")
+    adapter, _ = await _quiet(zulip)
+    zulip.fail("GET", "/api/v1/messages", lambda: rate_limited(30.0))
+    try:
+        with pytest.raises(PlatformThrottled) as raised:
+            await adapter.send_message(str(ops), "deployer", "hi", None)
+    finally:
+        await adapter.stop()
+    assert raised.value.retry_after == 30.0
+    assert not zulip.posted()
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        lambda: html(502),
+        lambda: error("USER_DEACTIVATED", "Account is deactivated", status=401),
+    ],
+)
+async def test_an_outage_or_a_dead_bot_on_a_send_is_raised_as_itself(
+    zulip: FakeZulip, answer: Callable[[], httpx.Response]
+) -> None:
+    ops = zulip.add_stream("ops")
+    adapter, _ = await _quiet(zulip)
+    try:
+        zulip.fail("POST", "/api/v1/messages", answer)
+        with pytest.raises(ZulipError) as posted:
+            await adapter.send_message(str(ops), "deployer", "hi", None)
+        zulip.fail("POST", "/api/v1/user_uploads", answer)
+        with pytest.raises(ZulipError) as uploaded:
+            await adapter.send_attachment(
+                str(ops), "deployer", "log.txt", "text/plain", b"x"
+            )
+    finally:
+        await adapter.stop()
+    assert posted.value.__cause__ is not posted.value
+    assert uploaded.value.__cause__ is not uploaded.value
+
+
 async def test_a_short_rate_limit_is_sat_out_once(zulip: FakeZulip) -> None:
     ops = zulip.add_stream("ops")
     adapter, _ = await _quiet(zulip)
@@ -1018,6 +1188,30 @@ async def test_a_channel_zulip_could_not_answer_for_is_not_confirmed_gone(
         assert not await adapter.confirm_gone(str(ops), _zulip("STREAM_DOES_NOT_EXIST"))
     finally:
         await adapter.stop()
+
+
+async def test_a_private_channel_the_bot_lost_unnoticed_refuses_a_post_as_gone(
+    zulip: FakeZulip,
+) -> None:
+    ops = zulip.add_stream("ops", private=True, members=(PERSON,))
+    adapter, _ = await _quiet(zulip)
+    zulip.streams[ops]["subscribers"].discard(BOT_ID)
+    zulip.fail(
+        "GET",
+        f"/api/v1/streams/{ops}",
+        lambda: error("BAD_REQUEST", "Invalid channel ID"),
+        times=2,
+    )
+    try:
+        with pytest.raises(PlatformRefused) as raised:
+            await adapter.send_message(str(ops), "deployer", "hi", None)
+        assert not raised.value.channel_reachable
+        assert ZulipAdapter.refused_as_gone(raised.value)
+        assert ZulipAdapter.classify_refusal(raised.value) == "bounded"
+        assert await adapter.confirm_gone(str(ops), raised.value)
+    finally:
+        await adapter.stop()
+    assert not zulip.posted()
 
 
 async def test_another_refusal_is_told_to_the_room_in_zulips_words(

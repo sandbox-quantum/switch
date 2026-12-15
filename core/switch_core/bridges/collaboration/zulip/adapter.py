@@ -109,6 +109,7 @@ from switch_core.bridges.collaboration.zulip.client import (
     channel_gone,
     dead_bot,
     dead_bot_attention,
+    new_topic_refused,
     queue_lost,
     throttled,
     transient,
@@ -2188,28 +2189,34 @@ class ZulipAdapter(PlatformAdapter):
 
         A rate limit Zulip asks to be waited out longer than a send waits is
         `PlatformThrottled`, and a refusal Zulip would repeat `PlatformRefused`
-        with its words."""
+        with its words, whether it came with the post or with the look-ups
+        that place it."""
         body = await self._labelled(sender_name, content, room_wide_mention)
-        topic = await self._topic_for(channel_id, thread_root_id, content)
         try:
-            return await self._post_parts(channel_id, topic, body, thread_root_id)
-        except ZulipError as exc:
-            if not (room_wide_mention and exc.code in WILDCARD_MENTION_REFUSED):
-                raise self._refusal(exc, f"a post to {channel_id}") from exc
-            logger.warning(
-                "Zulip channel %s refused the bot's mention of everyone (%s); "
-                "posting without it, with a note saying so",
-                channel_id,
-                exc.msg,
+            topic = await self._topic_for(channel_id, thread_root_id, content)
+            try:
+                return await self._post_parts(channel_id, topic, body, thread_root_id)
+            except ZulipError as exc:
+                if not (room_wide_mention and exc.code in WILDCARD_MENTION_REFUSED):
+                    raise
+                logger.warning(
+                    "Zulip channel %s refused the bot's mention of everyone (%s); "
+                    "posting without it, with a note saying so",
+                    channel_id,
+                    exc.msg,
+                )
+            rest = content.removeprefix(self.channel_mention or "").lstrip()
+            unpaged = await self._labelled(
+                sender_name,
+                f"{rest}\n\n{WILDCARD_MENTION_NOTE}",
+                room_wide_mention=False,
             )
-        rest = content.removeprefix(self.channel_mention or "").lstrip()
-        unpaged = await self._labelled(
-            sender_name, f"{rest}\n\n{WILDCARD_MENTION_NOTE}", room_wide_mention=False
-        )
-        try:
             return await self._post_parts(channel_id, topic, unpaged, thread_root_id)
         except ZulipError as exc:
-            raise self._refusal(exc, f"a post to {channel_id}") from exc
+            refusal = self._refusal(exc, f"a post to {channel_id}")
+            if refusal is exc:
+                raise
+            raise refusal from exc
 
     async def _post_parts(
         self, channel_id: str, topic: str, body: str, thread_root_id: str | None
@@ -2218,11 +2225,14 @@ class ZulipAdapter(PlatformAdapter):
 
         A refusal of the first part is raised as Zulip's own error, nothing
         having gone out; one part way through is `MessagePartlySent`."""
-        parts = split_markdown(body, self._message_limit)
+        parts = self._parts(body)
         first: str | None = None
         for index, part in enumerate(parts):
             try:
-                sent = await self._post_to(channel_id, topic, part)
+                if first is None:
+                    topic, sent = await self._post_opening(channel_id, topic, part)
+                else:
+                    sent = await self._post_to(channel_id, topic, part)
             except (ZulipError, httpx.HTTPError) as exc:
                 if first is None:
                     raise
@@ -2242,6 +2252,50 @@ class ZulipAdapter(PlatformAdapter):
                 self._after_post(channel_id, topic, int(first), thread_root_id)
         assert first is not None
         return first
+
+    def _parts(self, body: str) -> list[str]:
+        """`body` split at Zulip's limit, without a part of blank lines alone
+        where a split left one: Zulip refuses an empty message."""
+        return [
+            part for part in split_markdown(body, self._message_limit) if part.strip()
+        ]
+
+    async def _post_opening(
+        self, channel_id: str, topic: str, content: str
+    ) -> tuple[str, dict[str, Any]]:
+        """Post a message's first part in `topic`, and where it went with
+        Zulip's answer. In a channel that lets only some people start topics,
+        none of them the bot or its owner, a new topic goes to general chat
+        instead, where the channel has one and it already has messages; where
+        it has none that takes the post, the refusal says what to change."""
+        try:
+            return topic, await self._post_to(channel_id, topic, content)
+        except ZulipError as exc:
+            if not (topic and new_topic_refused(exc)):
+                raise
+            refused = exc
+        if self._general_chat(await self._stream(int(channel_id))) != "forbidden":
+            logger.warning(
+                "Zulip channel %s lets the bot start no topics, so a post that "
+                "would have started one goes to general chat",
+                channel_id,
+            )
+            try:
+                return "", await self._post_to(channel_id, "", content)
+            except ZulipError as exc:
+                if not new_topic_refused(exc):
+                    raise
+                refused = exc
+        raise PlatformRefused(
+            f"Zulip refused a new topic in {channel_id}: {refused}",
+            reason=(
+                "the channel lets only some people start topics, and neither the "
+                "Switch bot nor its owner is one of them. A Zulip admin can add "
+                "either under the channel's Who can start new topics setting. "
+                "Replies in an existing topic still get through."
+            ),
+            channel_reachable=True,
+        ) from refused
 
     def _after_post(
         self, channel_id: str, topic: str, message_id: int, thread_root_id: str | None
@@ -2385,7 +2439,10 @@ class ZulipAdapter(PlatformAdapter):
             )
         except ZulipError as exc:
             if transient(exc) or dead_bot(exc):
-                raise self._refusal(exc, f"the upload of {file.filename}") from exc
+                refusal = self._refusal(exc, f"the upload of {file.filename}")
+                if refusal is exc:
+                    raise
+                raise refusal from exc
             return f"_sent {file.filename}, which Zulip would not take: {exc.msg}_"
         return f"[{file.filename}]({uploaded['url']})"
 
@@ -2729,7 +2786,7 @@ class ZulipAdapter(PlatformAdapter):
                 },
             )
         except (ZulipError, httpx.HTTPError) as exc:
-            logger.debug("Zulip did not show typing in %s: %s", channel_id, exc)
+            logger.warning("Zulip did not show typing in %s: %s", channel_id, exc)
 
     async def notify_working(
         self, channel_id: str, agent_name: str, thread_root_id: str | None
@@ -2857,7 +2914,7 @@ class ZulipAdapter(PlatformAdapter):
             body = f"About your message in {where}:\n\n{body}"
         if not user_id.isdigit():
             raise PrivateNoticeRefused(f"{user_id} is not a Zulip user id")
-        for part in split_markdown(body, self._message_limit):
+        for part in self._parts(body):
             try:
                 await self._post_message(
                     {
@@ -2906,8 +2963,13 @@ class ZulipAdapter(PlatformAdapter):
             return None
         try:
             return (await self._stream(int(channel_id))).name or None
-        except Exception:
-            logger.debug("Could not name Zulip channel %s", channel_id, exc_info=True)
+        except (ZulipError, httpx.HTTPError, ValueError) as exc:
+            logger.warning(
+                "Could not name Zulip channel %s, so a private notice calls it "
+                "a channel Switch is in: %s",
+                channel_id,
+                exc,
+            )
             return None
 
     async def require_bindable_channel(self, channel_id: str) -> None:
