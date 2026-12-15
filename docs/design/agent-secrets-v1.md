@@ -86,7 +86,7 @@ machine's key. Core stores and relays only ciphertext.
 modal passes through that platform and through Core before it is sealed.
 Core seals it at once to the machine's enrolled key, and never stores or
 logs the plaintext. The owner's fingerprint check does not apply on this
-path. The modal says so and offers Console as the stronger choice.
+path.
 
 The AAD binds the grant's scope to the ciphertext: a new label, then the
 controller id, agent id, secret id, variable name, delivery mode and the
@@ -286,8 +286,13 @@ From the implementation review:
 - **Removed: consent banner, owner's decision.** Console's add dialog and the
   chat platforms' modals no longer list what giving a secret lets happen
   (the model can leak it, others who can address the agent can ask for it,
-  it never expires). The modals keep the note that a value typed there
-  passes through the platform and Switch before it is sealed.
+  it never expires).
+- **Removed: the modals' warning and delivery choice, owner's decision.**
+  The chat platforms show their own warning above a modal, so the modals no
+  longer repeat that a value typed there passes through the platform and
+  Switch before it is sealed. They no longer ask for the delivery either:
+  Core chooses it from the value with Console's rule (a file for a value
+  that is several lines, PEM or JSON; otherwise a variable).
 
 ## Open questions
 

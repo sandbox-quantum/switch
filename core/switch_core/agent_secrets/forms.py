@@ -5,11 +5,12 @@ carries an Answer button. Only the agent's owner gets the form; it shows the
 name and purpose, and the value typed into it passes through the platform and
 Core, which seals it at once to the agent's machine (`grant_from_value`) and
 keeps only the envelope. That is weaker than Console, which seals on the
-owner's device, and the form says so.
+owner's device. The delivery is chosen from the value, as Console chooses it.
 """
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 from fastapi import HTTPException
@@ -23,6 +24,7 @@ from switch_core.agent_secrets.requests import (
     take_request,
     tell_answer,
 )
+from switch_core.agent_secrets.schemas import Delivery
 from switch_core.agent_secrets.sealing import grant_from_value
 from switch_core.clients.client_lifecycle_service import ClientLifecycleService
 from switch_core.db.audit import AuditAction, record_audit_event
@@ -75,11 +77,24 @@ def answer_card(request_id: str) -> dict[str, Any]:
     }
 
 
-def warning(platform_name: str) -> str:
-    return (
-        f"Typing it here sends it through {platform_name} and Switch's server "
-        "before it is sealed. Switch Console is the safer way."
-    )
+def _reject_constant(name: str) -> None:
+    raise ValueError(name)
+
+
+def infer_delivery(value: str) -> Delivery:
+    """How a value is best delivered: a file for one that is several lines,
+    PEM or JSON. Console's `inferDelivery`, rule for rule."""
+    text = value.strip()
+    if "\n" in text or text.startswith("-----BEGIN "):
+        return "file"
+    if not text.startswith(("{", "[")):
+        return "env"
+    try:
+        # JSON.parse refuses NaN and Infinity, which json.loads takes.
+        json.loads(text, parse_constant=_reject_constant)
+    except ValueError:
+        return "env"
+    return "file"
 
 
 async def waiting_request(
@@ -125,21 +140,16 @@ async def answer_from_value(
     request: SecretRequest,
     owner: User,
     agent: Agent,
-    delivery: str,
     value: str,
 ) -> bool:
     """Give `agent` the secret `request` asked for, from `value`, as Console
     would: the owner's secret by that name, or a new one noting the request's
-    purpose. That exact request is taken first (`take_request`, which a
-    decline races for), so the grant and its answer commit together or not
-    at all, and a newer request for the same name is left waiting. Then the
-    agent is told; returns whether it was. Raises `HTTPException` with the
+    purpose, delivered as `infer_delivery` chooses. That exact request is
+    taken first (`take_request`, which a decline races for), so the grant and
+    its answer commit together or not at all, and a newer request for the
+    same name is left waiting. Then the agent is told; returns whether it was. Raises `HTTPException` with the
     reason it is refused, rolled back by the caller; no message holds the
     value. The caller has checked `owner` owns `agent`."""
-    if delivery not in DELIVERIES:
-        raise HTTPException(
-            status_code=422, detail="Choose an environment variable or a file."
-        )
     taken = await take_request(session, request.request_id, owner.id)
     if taken is None:
         raise HTTPException(status_code=409, detail=GONE)
@@ -168,7 +178,7 @@ async def answer_from_value(
         owner=owner,
         agent=agent,
         secret=secret,
-        delivery="env" if delivery == "env" else "file",
+        delivery=infer_delivery(value),
         value=value,
     )
     return await tell_answer(session, client_lifecycle, taken, granted=True)

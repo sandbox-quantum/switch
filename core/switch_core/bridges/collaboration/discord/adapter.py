@@ -655,9 +655,7 @@ SECRET_FORM_SECONDS = 15 * 60
 
 
 def secret_modal(form: SecretForm) -> discord.ui.Modal:
-    """`form` as a Discord modal: a select for the delivery and a
-    paragraph input for the value."""
-    link = f" [Open Switch Console]({form.console_url})" if form.console_url else ""
+    """`form` as a Discord modal: a paragraph input for the value."""
     modal: discord.ui.Modal = discord.ui.Modal(
         title="Give a secret",
         custom_id=f"{SECRET_FORM_PREFIX}{form.request_id}",
@@ -666,22 +664,7 @@ def secret_modal(form: SecretForm) -> discord.ui.Modal:
     modal.add_item(
         discord.ui.TextDisplay(
             f"**{discord.utils.escape_markdown(form.agent_name)}** asks for "
-            f"`{form.name}`:\n{discord.utils.escape_markdown(form.purpose)}\n\n"
-            f"⚠️ {form.warning}{link}"
-        )
-    )
-    modal.add_item(
-        discord.ui.Label(
-            text="Give it as",
-            component=discord.ui.Select(
-                custom_id="delivery",
-                options=[
-                    discord.SelectOption(
-                        label="Environment variable", value="env", default=True
-                    ),
-                    discord.SelectOption(label="File", value="file"),
-                ],
-            ),
+            f"`{form.name}`:\n{discord.utils.escape_markdown(form.purpose)}"
         )
     )
     modal.add_item(
@@ -2796,7 +2779,6 @@ class DiscordAdapter(PlatformAdapter):
                     sender_name=str(interaction.user.name),
                     thread_ref=None,
                     request_id=custom_id.removeprefix(SECRET_FORM_PREFIX),
-                    delivery=fields.get("delivery", ""),
                     value=SecretStr(fields.get("value", "")),
                 )
             )

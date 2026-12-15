@@ -1,7 +1,6 @@
 """The secret form on Slack and Discord: Answer opens a native modal as the
-press's own response, the modal shows the request with its warning and the
-platform's input limit, and a submission comes back with the value held as a
-`SecretStr`."""
+press's own response, the modal shows the request and the platform's input
+limit, and a submission comes back with the value held as a `SecretStr`."""
 
 from __future__ import annotations
 
@@ -36,8 +35,6 @@ FORM = SecretForm(
     agent_name="builder",
     name="EXAMPLE_API_KEY",
     purpose="to call the example API",
-    warning="Typing it here sends it through Slack and Switch's server before it is sealed.",
-    console_url="https://switch.example.test/deeplink/open/agent/a-1",
 )
 
 
@@ -53,40 +50,35 @@ def _answer_press(trigger_id: str) -> dict[str, Any]:
     }
 
 
-def _slack_submission(delivery: str) -> dict[str, Any]:
+def _slack_submission(state: dict[str, Any]) -> dict[str, Any]:
     view = secret_form_view(FORM, "C1", "C1:0.5")
     return {
         "type": "view_submission",
         "user": {"id": "U1"},
         "view": {
             **view,
-            "state": {
-                "values": {
-                    "delivery": {"delivery": {"selected_option": {"value": delivery}}},
-                    "value": {"value": {"value": VALUE}},
-                }
-            },
+            "state": {"values": {"value": {"value": {"value": VALUE}}, **state}},
         },
     }
 
 
 class TestSlack:
-    def test_the_modal_shows_the_request_its_warning_and_its_limit(self) -> None:
+    def test_the_modal_shows_the_request_and_its_limit(self) -> None:
         view = secret_form_view(FORM, "C1", None)
         text = json.dumps(view["blocks"])
 
         assert view["callback_id"] == SECRET_FORM_CALLBACK
         assert "EXAMPLE_API_KEY" in text and "to call the example API" in text
-        assert "through Slack and Switch" in text
+        assert ":warning:" not in text
         assert all(
             len(b["text"]["text"]) <= 3000 for b in view["blocks"] if "text" in b
         )
-        assert "<https://switch.example.test/deeplink/open/agent/a-1|" in text
         value = next(b for b in view["blocks"] if b.get("block_id") == "value")
         assert value["element"]["max_length"] == 3000
         assert "Switch Console" in value["hint"]["text"]
-        delivery = next(b for b in view["blocks"] if b.get("block_id") == "delivery")
-        assert [o["value"] for o in delivery["element"]["options"]] == ["env", "file"]
+        assert [b.get("block_id") for b in view["blocks"] if b["type"] == "input"] == [
+            "value"
+        ]
 
     def test_answer_opens_the_modal_with_the_press_trigger(self) -> None:
         adapter, client = _slack_adapter()
@@ -136,7 +128,7 @@ class TestSlack:
                 SocketModeRequest(
                     type="interactive",
                     envelope_id="e2",
-                    payload=_slack_submission("file"),
+                    payload=_slack_submission({}),
                 ),
             )
         )
@@ -147,9 +139,35 @@ class TestSlack:
             "C1:0.5",
             "U1",
         )
-        assert (answer.request_id, answer.delivery) == ("req-1", "file")
+        assert answer.request_id == "req-1"
         assert answer.value.get_secret_value() == VALUE
         assert VALUE not in repr(answer)
+
+    def test_a_form_opened_before_the_delivery_field_went_still_submits(
+        self,
+    ) -> None:
+        adapter, _client = _slack_adapter()
+        adapter._resolve_user_name = _named("ada", "Ada")  # type: ignore[method-assign]
+        seen: list[InboundSecretAnswer] = []
+
+        async def on_answer(answer: InboundSecretAnswer) -> None:
+            seen.append(answer)
+
+        adapter.set_secret_answer_handler(on_answer)
+        old = {"delivery": {"delivery": {"selected_option": {"value": "env"}}}}
+        _run(
+            adapter._handle_socket_event(
+                _Socket(),  # type: ignore[arg-type]
+                SocketModeRequest(
+                    type="interactive",
+                    envelope_id="e3",
+                    payload=_slack_submission(old),
+                ),
+            )
+        )
+
+        [answer] = seen
+        assert answer.value.get_secret_value() == VALUE
 
 
 class TestDiscord:
@@ -174,8 +192,12 @@ class TestDiscord:
         assert payload["custom_id"] == f"{SECRET_FORM_PREFIX}req-1"
         text = json.dumps(payload["components"])
         assert "EXAMPLE_API_KEY" in text and "to call the example API" in text
-        assert "through Slack and Switch" in text
-        assert "(https://switch.example.test/deeplink/open/agent/a-1)" in text
+        assert "⚠️" not in text
+        assert [
+            c["component"]["custom_id"]
+            for c in payload["components"]
+            if "component" in c
+        ] == ["value"]
         [value] = [
             c["component"]
             for c in payload["components"]
@@ -238,7 +260,7 @@ class TestDiscord:
 
         [answer] = seen
         assert answer.channel_id == str(channel.id)
-        assert (answer.request_id, answer.delivery) == ("req-1", "env")
+        assert answer.request_id == "req-1"
         assert answer.value.get_secret_value() == VALUE
         assert VALUE not in repr(answer)
         assert submit.response.deferred == 1

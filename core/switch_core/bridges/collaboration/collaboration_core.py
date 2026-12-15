@@ -42,8 +42,8 @@ from switch_core.agent_secrets.forms import (
     answer_card,
     answer_from_value,
     deliverable_machine,
+    infer_delivery,
     waiting_request,
-    warning,
 )
 from switch_core.agent_secrets.requests import with_answer_button
 from switch_core.attachments import parse_attachment_group
@@ -170,7 +170,6 @@ from switch_core.db.stores.room_store import (
 )
 from switch_core.db.stores.user_store import UserStore
 from switch_core.db.tenant_lookup import tenant_of_room
-from switch_core.deeplinks import ConsoleLink
 from switch_core.delivery.addressing import AddressingResolver
 from switch_core.delivery.send_limits import MessageRefused, SendRateLimited
 from switch_core.events import typed_command
@@ -5579,7 +5578,6 @@ class CollaborationCore:
             except HTTPException as error:
                 await tell(f"You can't give it here: {error.detail}")
                 return
-        gateway_url = self._adapter.gateway_public_url
         await self._adapter.open_secret_form(
             interaction,
             SecretForm(
@@ -5587,10 +5585,6 @@ class CollaborationCore:
                 agent_name=agent.display_name or agent.name,
                 name=request.name,
                 purpose=request.purpose,
-                warning=warning(self._adapter.platform_name),
-                console_url=None
-                if not gateway_url
-                else ConsoleLink("agent", agent.id, None, "").gateway_url(gateway_url),
             ),
         )
 
@@ -5638,6 +5632,7 @@ class CollaborationCore:
                 return "Only the agent's owner can answer this. Nothing was kept."
             if await owner_is_suspended(session, owner.id):
                 return ACCOUNT_SUSPENDED_MESSAGE
+            value = answer.value.get_secret_value()
             try:
                 told = await answer_from_value(
                     session,
@@ -5645,13 +5640,12 @@ class CollaborationCore:
                     request=request,
                     owner=owner,
                     agent=agent,
-                    delivery=answer.delivery,
-                    value=answer.value.get_secret_value(),
+                    value=value,
                 )
             except HTTPException as error:
                 return f"The secret was not given: {error.detail}"
         label = agent.display_name or agent.name
-        as_delivery = DELIVERIES[answer.delivery]
+        as_delivery = DELIVERIES[infer_delivery(value)]
         if not told:
             return (
                 f"Saved {request.name} for {label} as {as_delivery}, but the agent "

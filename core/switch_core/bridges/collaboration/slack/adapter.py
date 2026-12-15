@@ -822,10 +822,6 @@ COULD_NOT_PROCESS = (
 # plain-text input at 3000 characters; a longer value is given in Console.
 SECRET_FORM_CALLBACK = "switch.secret_answer"
 SECRET_VALUE_MAX = 3000
-_DELIVERY_OPTIONS = [
-    {"text": {"type": "plain_text", "text": "Environment variable"}, "value": "env"},
-    {"text": {"type": "plain_text", "text": "File"}, "value": "file"},
-]
 
 
 def secret_form_view(
@@ -833,9 +829,6 @@ def secret_form_view(
 ) -> dict[str, Any]:
     """`form` as a Slack modal. Where to reply is carried in
     `private_metadata`, which Slack hands back with the submission."""
-    warning = escape_mrkdwn(form.warning)
-    if form.console_url:
-        warning += f" <{form.console_url}|Open Switch Console>"
     return {
         "type": "modal",
         "callback_id": SECRET_FORM_CALLBACK,
@@ -860,21 +853,6 @@ def secret_form_view(
             {
                 "type": "section",
                 "text": {"type": "plain_text", "text": form.purpose, "emoji": False},
-            },
-            {
-                "type": "context",
-                "elements": [{"type": "mrkdwn", "text": f":warning: {warning}"}],
-            },
-            {
-                "type": "input",
-                "block_id": "delivery",
-                "label": {"type": "plain_text", "text": "Give it as"},
-                "element": {
-                    "type": "static_select",
-                    "action_id": "delivery",
-                    "initial_option": _DELIVERY_OPTIONS[0],
-                    "options": _DELIVERY_OPTIONS,
-                },
             },
             {
                 "type": "input",
@@ -3085,9 +3063,6 @@ class SlackAdapter(PlatformAdapter):
                 sender_name=(await self._resolve_user_name(user_id)).name,
                 thread_ref=meta["thread_ref"],
                 request_id=str(meta["request_id"]),
-                delivery=str(
-                    values["delivery"]["delivery"]["selected_option"]["value"]
-                ),
                 value=SecretStr(str(values["value"]["value"]["value"])),
             )
         except (KeyError, TypeError, ValueError) as error:

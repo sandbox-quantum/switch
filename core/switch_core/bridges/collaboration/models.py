@@ -362,10 +362,6 @@ class SecretForm(BaseModel):
     agent_name: str
     name: str
     purpose: str
-    # Why Console is the safer place to type it, naming the platform.
-    warning: str
-    # The agent's page in Switch Console, where a link to it can be made.
-    console_url: str | None
 
 
 class InboundSecretAnswer(BaseModel):
@@ -378,7 +374,6 @@ class InboundSecretAnswer(BaseModel):
     # Where a reply goes beside the press, as `InboundInteraction.thread_ref`.
     thread_ref: str | None
     request_id: str
-    delivery: str
     value: SecretStr
 
 

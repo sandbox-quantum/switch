@@ -56,7 +56,7 @@ from tests.switch_core.agent_secrets.test_requests import (  # noqa: F401
 from tests.switch_core.agent_secrets.test_sealing import _open
 from tests.switch_core.management.harness import add_member, cookies_for
 
-VALUE = "example-modal-secret-value"
+VALUE = "example-modal-secret-value\nsecond-line"
 OWNER_ACCOUNT = "U-ada"
 GATEWAY = "https://switch.example.test"
 
@@ -152,7 +152,7 @@ async def _submit(
     request_id: str,
     *,
     sender: str = OWNER_ACCOUNT,
-    delivery: str = "file",
+    value: str = VALUE,
 ) -> None:
     await CollaborationCore._handle_secret_answer(
         bridge,
@@ -162,8 +162,7 @@ async def _submit(
             sender_name="someone",
             thread_ref=None,
             request_id=request_id,
-            delivery=delivery,
-            value=SecretStr(VALUE),
+            value=SecretStr(value),
         ),
     )
 
@@ -229,9 +228,6 @@ class TestPress:
         [form] = bridge._adapter.forms
         assert (form.request_id, form.name, form.purpose) == (asked, NAME, PURPOSE)
         assert form.agent_name == "builder"
-        assert "through Slack and Switch's server" in form.warning
-        assert "Switch Console is the safer way" in form.warning
-        assert form.console_url == f"{GATEWAY}/deeplink/open/agent/{world.agent_id}"
 
     async def test_a_suspended_owner_gets_no_form(
         self,
@@ -324,6 +320,22 @@ class TestSubmit:
         assert VALUE not in await _stored(world)
         assert all(VALUE not in notice.body for notice in world.notices)
 
+    async def test_a_one_line_value_is_given_as_a_variable(
+        self,
+        world: World,  # noqa: F811
+        asked: str,
+    ) -> None:
+        bridge = _bridge(world)
+
+        await _submit(bridge, asked, value="example-one-line-value")
+
+        assert bridge._adapter.told == [
+            f"Gave {NAME} to builder as an environment variable. Its next "
+            "session gets it."
+        ]
+        [grant] = await _grants(world)
+        assert grant.delivery == "env"
+
     async def test_a_forged_submission_by_someone_else_is_refused(
         self,
         world: World,  # noqa: F811
@@ -350,7 +362,7 @@ class TestSubmit:
         await _submit(bridge, asked)
         bridge._adapter.told.clear()
 
-        await _submit(bridge, asked, delivery="env")
+        await _submit(bridge, asked, value="one-line")
 
         assert bridge._adapter.told == [f"{GONE} Nothing was kept."]
         [grant] = await _grants(world)
