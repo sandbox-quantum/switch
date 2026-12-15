@@ -225,8 +225,8 @@ class _Box:
 
 
 class BoxMapNotReady(Exception):
-    """The box map can't be read this pass (never read yet, or its last good read too old): the drain takes no step
-    until it can, since boxes missing from it would look like no boxes to move."""
+    """The box map can't be read whole this pass (never read yet, a shard not ready, or its last good read too old):
+    the drain takes no step until it can, since boxes missing from it would look like no boxes to move."""
 
 
 @dataclass
@@ -262,7 +262,7 @@ class DrainWorker:
         if chosen is None:
             return
         try:
-            # Read before any step, claim included: an empty or stale map would move nothing and call it done.
+            # Read whole before any step, claim included: a short or stale map would move nothing and call it done.
             self._pass_boxes: Mapping[str, str] = self.boxes()
         except BoxMapNotReady:
             return

@@ -1195,7 +1195,92 @@ def test_a_drain_placeholder_holds_room_on_agent_nodes_only():
         da.placeholder_body("drain-room-x", "pause@sha256:" + "a" * 64, "other-pool", "eu-west-3a")
 
 
-# ---------------------------------------------------------------- a box map not read
+# ---------------------------------------------------------------- a box map not read whole
+
+
+def _mounted_base(tmp_path, boxes):  # type: ignore[no-untyped-def]
+    folder = tmp_path / "box-map"
+    folder.mkdir()
+    for machine_id, namespace in boxes.items():
+        (folder / machine_id).write_text(namespace)
+        (folder / machine_id).chmod(0o400)
+    return folder
+
+
+def test_qa_a_restarted_drain_whose_map_isnt_ready_takes_no_step(tmp_path, monkeypatch, caplog):
+    """QA's repro: two boxes on the node, the drain pod just restarted, the base past its seal and only the base
+    mounted (`ShardNotReady`). Before: claimed, cordoned and "moving done" with total 0, both boxes left on the node.
+    Now: no step at all, one alert, and the drain runs once the map reads whole."""
+    from switch_hosted_controller import drain_main as dm
+    from switch_hosted_controller import list_shards
+
+    clock, cluster, core, _, boxes = setup()
+    folder = _mounted_base(tmp_path, boxes)
+    monkeypatch.setattr(list_shards, "BASE_SEAL_BYTES", 10)  # the base past its seal
+    worker = da.DrainWorker(
+        KubeView(cluster),
+        core,
+        dm.BoxMap(folder),
+        IMAGE,
+        limits=Limits(target=1, ceiling=3),
+        clock=clock,
+    )
+    core.add()
+    with caplog.at_level("ERROR"):
+        run_until(worker, core, cluster)
+    assert core.codes() == [] and cluster.writes == []
+    assert all(p["node"] == N1 for p in cluster.pods.values())
+    assert caplog.text.count("Drain ALERT: the box map can't be read whole") == 1
+    # The shards mounted (empty, none made yet): the map reads whole, and the drain moves both boxes.
+    for index in range(1, list_shards.MAX_SHARDS):
+        (tmp_path / f"box-map-{index}").mkdir()
+    run_until(worker, core, cluster)
+    assert core.finished() and all(p["node"] == N2 for p in cluster.pods.values())
+
+
+def test_a_drain_whose_first_read_fails_takes_no_step(tmp_path):
+    """On main too: a first read that fails left an empty map, and the drain stepped on it. Never read whole, no
+    step."""
+    from switch_hosted_controller import drain_main as dm
+
+    clock, cluster, core, _, _ = setup()
+
+    def unreadable(_path):  # type: ignore[no-untyped-def]
+        raise OSError("not mounted yet")
+
+    worker = da.DrainWorker(
+        KubeView(cluster), core, dm.BoxMap(tmp_path, load=unreadable), IMAGE,
+        limits=Limits(target=1, ceiling=3), clock=clock,
+    )  # fmt: skip
+    core.add()
+    run_until(worker, core, cluster)
+    assert core.codes() == [] and cluster.writes == []
+
+
+def test_a_node_with_only_spare_boxes_drains_with_an_empty_box_map(tmp_path):
+    """A brand-new environment has spare boxes but none claimed, so `box-map` reads empty (spares are in
+    `pool-map`). The drain never moves a spare box, on main or here, so an empty map is no reason to hold: it
+    claims, cordons and is done with nothing to move, and the node can be removed (its spares go with it; the pool
+    makes more). The spare's pod is never touched."""
+    from switch_hosted_controller import drain_main as dm
+
+    clock, cluster, core, _, _ = setup(boxes_on_n1=0)
+    spare = "agents-box-k1-00000000000000aa"
+    cluster.add_pod(spare, N1)
+    worker = da.DrainWorker(
+        KubeView(cluster),
+        core,
+        dm.BoxMap(tmp_path),
+        IMAGE,
+        limits=Limits(target=1, ceiling=3),
+        clock=clock,
+    )
+    core.add()
+    run_until(worker, core, cluster)
+    assert core.finished()
+    assert [s[3] for s in core.steps if s[1] == "moving"][-1] == {"moved": 0, "total": 0}
+    assert not any(w[0] == "evict" for w in cluster.writes)
+    assert cluster.pods[spare]["node"] == N1
 
 
 def test_a_restarted_drain_whose_first_read_fails_takes_no_step(tmp_path, caplog):
@@ -1225,29 +1310,3 @@ def test_a_restarted_drain_whose_first_read_fails_takes_no_step(tmp_path, caplog
     readable["now"] = True
     run_until(worker, core, cluster)
     assert core.finished() and all(p["node"] == N2 for p in cluster.pods.values())
-
-
-def test_a_node_with_only_spare_boxes_drains_with_an_empty_box_map(tmp_path):
-    """A brand-new environment has spare boxes but none claimed, so `box-map` reads empty (spares are in
-    `pool-map`). The drain never moves a spare box, on main or here, so an empty map is no reason to hold: it
-    claims, cordons and is done with nothing to move, and the node can be removed (its spares go with it; the pool
-    makes more). The spare's pod is never touched."""
-    from switch_hosted_controller import drain_main as dm
-
-    clock, cluster, core, _, _ = setup(boxes_on_n1=0)
-    spare = "agents-box-k1-00000000000000aa"
-    cluster.add_pod(spare, N1)
-    worker = da.DrainWorker(
-        KubeView(cluster),
-        core,
-        dm.BoxMap(tmp_path),
-        IMAGE,
-        limits=Limits(target=1, ceiling=3),
-        clock=clock,
-    )
-    core.add()
-    run_until(worker, core, cluster)
-    assert core.finished()
-    assert [s[3] for s in core.steps if s[1] == "moving"][-1] == {"moved": 0, "total": 0}
-    assert not any(w[0] == "evict" for w in cluster.writes)
-    assert cluster.pods[spare]["node"] == N1

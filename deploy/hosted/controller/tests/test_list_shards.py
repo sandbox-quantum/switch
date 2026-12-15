@@ -818,3 +818,47 @@ def test_the_egress_generator_and_the_workers_read_forty_thousand_boxes_across_s
     scaler = _scaler(cluster)
     assert len(scaler.box_map()) == 40_000 and len(scaler.box_removals()) == 2_000
     assert cluster.contract_refusals == [] and cluster.policy_refusals == []
+
+
+def test_a_namespace_held_only_in_a_box_map_conflict_is_never_reaped(
+    small_seals: None, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A pool box's namespace that the box map names only through a conflict (one machine id, two namespaces in two
+    shards): left out of the entries, but still a person's box, so the reaper never deletes it."""
+    cluster = FakeCluster.deployed(enforce_policies=False)
+    boxes = _packed("box-map", [(_id(n), _box(n)) for n in range(1, 20)])[0]
+    _lay_in(cluster, "box-map", [boxes, {_id(1): _box(99_002)}])
+    _lay_in(cluster, "pool-map", [{_id(500): _box(99_002)}])
+    cluster.admin_put(
+        f"/api/v1/namespaces/{_box(99_002)}",
+        {"apiVersion": "v1", "kind": "Namespace", "metadata": {"name": _box(99_002)}},
+    )
+    read = reaper_kube(cluster).read_list("box-map")
+    assert _box(99_002) not in read.entries.values() and _box(99_002) in read.values_anywhere()
+    with caplog.at_level(logging.ERROR):
+        counts = reap_once(_Retiring([(_id(500), _box(99_002))]), reaper_kube(cluster))
+    assert counts["deleted"] == 0 and counts["refused"] == 1
+    assert not cluster.terminating(_box(99_002)) and "in the box map" in caplog.text
+
+
+def test_on_todays_cluster_a_base_past_its_hard_limit_takes_nothing_more(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Today's cluster, the base written past its seal: once the next entry would take it past `HARD_MAX_BYTES`,
+    it's refused (an alert), never written."""
+    monkeypatch.setattr(list_shards, "BASE_SEAL_BYTES", 132)
+    monkeypatch.setattr(list_shards, "HARD_MAX_BYTES", 264)
+    cluster = FakeCluster.deployed(enforce_policies=True, todays_rules=True)
+    _lay_in(
+        cluster, "pool-map", [{_id(n): _box(n) for n in range(1, 4)}]
+    )  # 198 bytes: past the seal
+    kube = operator_kube(cluster)
+    entries, read = kube.read_list("pool-map")
+    assert not read.shards_allowed and read.shards[0].sealed
+    kube.write_list("pool-map", {**entries, _id(4): _box(4)}, read)  # 264: at the limit, written
+    entries, read = kube.read_list("pool-map")
+    before = dict(cluster.list_entries("pool-map"))
+    with caplog.at_level(logging.ERROR), pytest.raises(ListFull):
+        kube.write_list("pool-map", {**entries, _id(5): _box(5)}, read)
+    assert cluster.list_entries("pool-map") == before and len(before) == 4
+    assert "hard limit" in caplog.text
