@@ -43,6 +43,11 @@ from switch_core.db.auth_rows_notify_ddl import (
     DROP_CONTROLLER_NOTIFY_TRIGGER,
 )
 from switch_core.db.base import Base
+from switch_core.db.cloud_machine_changes_ddl import (
+    CREATE_CHANGE_XID_FUNCTION,
+    CREATE_CHANGE_XID_TRIGGER,
+    DROP_CHANGE_XID_TRIGGER,
+)
 from switch_core.db.email_verification_ddl import (
     CREATE_EMAIL_VERIFIED_FUNCTION,
     CREATE_EMAIL_VERIFIED_TRIGGER,
@@ -874,6 +879,8 @@ class CloudMachine(Base):
             unique=True,
             postgresql_where=text("state <> 'deleted' AND backend = 'box'"),
         ),
+        # The machine list's changes since a cursor (`?since=`).
+        Index("ix_cloud_machines_change_xid", "change_xid"),
     )
 
     id: Mapped[str] = mapped_column(Text, primary_key=True)
@@ -933,6 +940,28 @@ class CloudMachine(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
+    # The transaction that last wrote the row, set by a trigger on every
+    # insert and update (`db/cloud_machine_changes_ddl.py`), never by Python:
+    # the hosted controller machine list's cursor.
+    change_xid: Mapped[int] = mapped_column(
+        BigInteger, nullable=False, server_default=text("txid_current()")
+    )
+
+
+# Every write to a machine is stamped with its transaction, for the machine
+# list's cursor. As with the triggers below, `create_all` builds it for the
+# tests; real databases get it from a migration.
+for _ddl in (CREATE_CHANGE_XID_FUNCTION, CREATE_CHANGE_XID_TRIGGER):
+    event.listen(
+        CloudMachine.__table__,
+        "after_create",
+        DDL(_ddl).execute_if(dialect="postgresql"),
+    )
+event.listen(
+    CloudMachine.__table__,
+    "before_drop",
+    DDL(DROP_CHANGE_XID_TRIGGER).execute_if(dialect="postgresql"),
+)
 
 
 class HostedMigration(Base):
