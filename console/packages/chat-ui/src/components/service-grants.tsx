@@ -36,6 +36,7 @@ import { SegmentedControl } from '../primitives/segmented-control';
 import { Switch } from '../primitives/switch';
 
 const FILTER_THRESHOLD = 15;
+const INLINE_NEW_TOOL_LIMIT = 8;
 const RECONNECT_ERROR_PATTERN =
   /\breconnect\b|needs a fresh sign-in|sign in again|connector_revoked/i;
 
@@ -94,10 +95,16 @@ function ReconnectCard({
 function TierToolDropdown({
   tierLabel,
   tools,
+  blockedTools = [],
+  triggerSuffix,
   chipClassName,
 }: {
   tierLabel: string;
   tools: string[];
+  /** Subset of `tools` currently blocked (e.g. newly-added destructive tools awaiting review). */
+  blockedTools?: string[];
+  /** Optional suffix shown on the collapsed/expanded trigger button, e.g. `(2 blocked)`. */
+  triggerSuffix?: string;
   chipClassName?: string;
 }) {
   const [open, setOpen] = useState(false);
@@ -106,7 +113,13 @@ function TierToolDropdown({
   if (tools.length === 0) return null;
 
   const trimmed = query.trim().toLowerCase();
-  const visible = trimmed ? tools.filter((tool) => tool.toLowerCase().includes(trimmed)) : tools;
+  const matches = (tool: string) => !trimmed || tool.toLowerCase().includes(trimmed);
+  const hasBlocked = blockedTools.length > 0;
+  const blockedSet = hasBlocked ? new Set(blockedTools) : null;
+  const visibleBlocked = hasBlocked ? blockedTools.filter(matches) : [];
+  const visibleAllowed = hasBlocked
+    ? tools.filter((tool) => !blockedSet!.has(tool) && matches(tool))
+    : tools.filter(matches);
   const noun = tools.length === 1 ? 'tool' : 'tools';
 
   return (
@@ -119,6 +132,7 @@ function TierToolDropdown({
       >
         <span>
           {open ? 'Hide' : 'View'} {tools.length} {tierLabel} {noun}
+          {triggerSuffix ? ` ${triggerSuffix}` : ''}
         </span>
         {open ? (
           <ChevronDown className="size-3.5 shrink-0" aria-hidden />
@@ -138,11 +152,52 @@ function TierToolDropdown({
               className="w-full rounded-md border border-border bg-background px-2.5 py-1 text-xs text-foreground placeholder:text-foreground-muted focus:border-border-1 focus:outline-none"
             />
           )}
-          {visible.length === 0 ? (
+          {visibleBlocked.length === 0 && visibleAllowed.length === 0 ? (
             <p className="text-xs text-foreground-muted">No matching tools.</p>
+          ) : hasBlocked ? (
+            <div className="flex flex-col gap-2">
+              {visibleBlocked.length > 0 && (
+                <div className="flex flex-col gap-1">
+                  <span className="text-xs font-medium text-foreground-warning">
+                    New — blocked ({visibleBlocked.length})
+                  </span>
+                  <div className="flex max-h-32 flex-wrap gap-1.5 overflow-y-auto pr-1">
+                    {visibleBlocked.map((tool) => (
+                      <code
+                        key={tool}
+                        className="inline-flex items-center gap-1 rounded border border-dashed border-border-warning bg-background-warning px-1.5 py-0.5 text-xs text-foreground-warning"
+                      >
+                        <Lock className="size-2.5 shrink-0" aria-hidden />
+                        {tool}
+                      </code>
+                    ))}
+                  </div>
+                </div>
+              )}
+              {visibleAllowed.length > 0 && (
+                <div className="flex flex-col gap-1">
+                  <span className="text-xs font-medium text-foreground-muted">
+                    Allowed ({visibleAllowed.length})
+                  </span>
+                  <div className="flex max-h-40 flex-wrap gap-1.5 overflow-y-auto pr-1">
+                    {visibleAllowed.map((tool) => (
+                      <code
+                        key={tool}
+                        className={cn(
+                          'rounded bg-background-tertiary px-1.5 py-0.5 text-xs',
+                          chipClassName
+                        )}
+                      >
+                        {tool}
+                      </code>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
           ) : (
             <div className="flex max-h-40 flex-wrap gap-1.5 overflow-y-auto pr-1">
-              {visible.map((tool) => (
+              {visibleAllowed.map((tool) => (
                 <code
                   key={tool}
                   className={cn(
@@ -169,6 +224,7 @@ function accessSummary({
   destructiveMode,
   readCount,
   allowedDestructiveCount,
+  newBlockedDestructiveCount,
 }: {
   stands: boolean;
   needsReconnect: boolean;
@@ -177,6 +233,7 @@ function accessSummary({
   destructiveMode: DestructiveMode;
   readCount: number | null;
   allowedDestructiveCount: number;
+  newBlockedDestructiveCount: number;
 }): string {
   if (needsReconnect) return 'Reconnect needed';
   if (!stands) return 'Off for this agent';
@@ -187,6 +244,9 @@ function accessSummary({
       : 'Read only';
   }
   if (destructiveMode === 'off') return 'Read & Write · Destructive off';
+  if (newBlockedDestructiveCount > 0) {
+    return `Read, Write & ${allowedDestructiveCount} destructive (${newBlockedDestructiveCount} new blocked)`;
+  }
   return `Read, Write & ${allowedDestructiveCount} destructive allowed`;
 }
 
@@ -243,6 +303,7 @@ export function OnOffGrant({
       ? `Connected as Read only. Reconnect ${service.name} with Read and write to enable Write.`
       : null);
   const [confirmingAllow, setConfirmingAllow] = useState(false);
+  const [reviewingNew, setReviewingNew] = useState(false);
   const [showRestricted, setShowRestricted] = useState(false);
 
   const isTieredLadder = service.grant_levels && service.levels_from_vendor;
@@ -287,6 +348,17 @@ export function OnOffGrant({
   const toolsLoaded = toolsQuery.data !== undefined;
   const noDestructiveTools =
     toolsLoaded && destructiveTools.length === 0 && destructiveMode === 'off';
+  const allowedDestructiveSet = new Set(grant?.allowed_destructive_tools ?? []);
+  const allowedDestructiveTools = destructiveTools.filter((tool) =>
+    allowedDestructiveSet.has(tool)
+  );
+  const newBlockedDestructiveTools =
+    writeActive && destructiveMode === 'allow' && toolsLoaded
+      ? destructiveTools.filter((tool) => !allowedDestructiveSet.has(tool))
+      : [];
+  const confirmedDestructiveCount = toolsLoaded
+    ? allowedDestructiveTools.length
+    : (grant?.allowed_destructive_tools ?? []).length;
 
   const summary = accessSummary({
     stands,
@@ -295,7 +367,8 @@ export function OnOffGrant({
     level,
     destructiveMode,
     readCount: toolsLoaded ? readTools.length : null,
-    allowedDestructiveCount: (grant?.allowed_destructive_tools ?? []).length,
+    allowedDestructiveCount: confirmedDestructiveCount,
+    newBlockedDestructiveCount: newBlockedDestructiveTools.length,
   });
 
   if (!isTieredLadder) {
@@ -425,6 +498,7 @@ export function OnOffGrant({
           disabled={busy || block?.blocksOn === true || (!stands && needsReconnect)}
           onCheckedChange={(on) => {
             setConfirmingAllow(false);
+            setReviewingNew(false);
             if (on) onTurnOn(null);
             else onTurnOff();
           }}
@@ -539,6 +613,7 @@ export function OnOffGrant({
                   disabled={busy || writeBlockedReason !== null}
                   onCheckedChange={(enabled) => {
                     setConfirmingAllow(false);
+                    setReviewingNew(false);
                     onTurnOn(enabled ? 'write' : 'read');
                   }}
                 />
@@ -571,7 +646,7 @@ export function OnOffGrant({
               )}
             >
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <span
                     className={cn(
                       'inline-flex size-6 items-center justify-center rounded-md',
@@ -588,6 +663,14 @@ export function OnOffGrant({
                       +{destructiveTools.length} {destructiveTools.length === 1 ? 'tool' : 'tools'}
                     </span>
                   )}
+                  {newBlockedDestructiveTools.length > 0 && (
+                    <Badge
+                      variant="outline"
+                      className="border-border-warning bg-background-warning text-foreground-warning"
+                    >
+                      {newBlockedDestructiveTools.length} new blocked
+                    </Badge>
+                  )}
                 </div>
                 <div onClick={(event) => event.stopPropagation()}>
                   <Switch
@@ -597,10 +680,12 @@ export function OnOffGrant({
                     onCheckedChange={(enabled) => {
                       if (!writeActive || busy || noDestructiveTools) return;
                       if (enabled) {
+                        setReviewingNew(false);
                         setConfirmingAllow(true);
                         return;
                       }
                       setConfirmingAllow(false);
+                      setReviewingNew(false);
                       if (destructiveMode === 'allow') {
                         onSetDestructive('off', []);
                       }
@@ -673,12 +758,94 @@ export function OnOffGrant({
                       ? 'No destructive tools reported.'
                       : destructiveMode === 'off'
                         ? 'Off — turn on to allow deletes and irreversible changes.'
-                        : `Allowed for ${(grant?.allowed_destructive_tools ?? []).length} confirmed ${(grant?.allowed_destructive_tools ?? []).length === 1 ? 'tool' : 'tools'}. New ones stay blocked.`}
+                        : newBlockedDestructiveTools.length > 0
+                          ? `Allowed for ${confirmedDestructiveCount} confirmed ${confirmedDestructiveCount === 1 ? 'tool' : 'tools'}. ${newBlockedDestructiveTools.length} new ${newBlockedDestructiveTools.length === 1 ? 'tool stays' : 'tools stay'} blocked.`
+                          : `Allowed for ${confirmedDestructiveCount} confirmed ${confirmedDestructiveCount === 1 ? 'tool' : 'tools'}. New ones stay blocked.`}
                 </p>
               )}
+              {writeActive &&
+                !confirmingAllow &&
+                newBlockedDestructiveTools.length > 0 &&
+                (reviewingNew ? (
+                  <div
+                    role="alertdialog"
+                    aria-label={`Confirm allowing new destructive ${service.name} tools`}
+                    className="mt-2.5 flex flex-col gap-2.5 rounded-md border border-border-destructive bg-background-destructive/40 p-2.5"
+                  >
+                    <div className="space-y-1">
+                      <p className="text-xs font-medium text-foreground-destructive">
+                        Allow {newBlockedDestructiveTools.length} new destructive{' '}
+                        {newBlockedDestructiveTools.length === 1 ? 'tool' : 'tools'}?
+                      </p>
+                      <p className="text-xs text-foreground-muted">
+                        Added by {service.name} since you last confirmed.
+                        {newBlockedDestructiveTools.length > INLINE_NEW_TOOL_LIMIT
+                          ? ' Inspect the full list in the dropdown below.'
+                          : ''}
+                      </p>
+                    </div>
+                    {newBlockedDestructiveTools.length <= INLINE_NEW_TOOL_LIMIT && (
+                      <div className="flex max-h-28 flex-wrap gap-1.5 overflow-y-auto pr-1">
+                        {newBlockedDestructiveTools.map((tool) => (
+                          <code
+                            key={tool}
+                            className="rounded border border-dashed border-border-warning bg-background-warning px-1.5 py-0.5 text-xs text-foreground-warning"
+                          >
+                            {tool}
+                          </code>
+                        ))}
+                      </div>
+                    )}
+                    <div className="flex items-center justify-end gap-2">
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={busy}
+                        onClick={() => setReviewingNew(false)}
+                      >
+                        Keep blocked
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="destructive"
+                        className="font-medium"
+                        disabled={busy}
+                        onClick={() => {
+                          setReviewingNew(false);
+                          onSetDestructive('allow', destructiveTools);
+                        }}
+                      >
+                        Allow {newBlockedDestructiveTools.length} new
+                      </Button>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="mt-2.5 flex items-center justify-between gap-2.5 rounded-md border border-border-warning bg-background-warning px-2.5 py-2">
+                    <p className="text-xs text-foreground">
+                      <span className="font-medium text-foreground-warning">
+                        {newBlockedDestructiveTools.length} new
+                      </span>{' '}
+                      added by {service.name} — blocked until allowed.
+                    </p>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={busy}
+                      onClick={() => setReviewingNew(true)}
+                    >
+                      Review
+                    </Button>
+                  </div>
+                ))}
               <TierToolDropdown
                 tierLabel="destructive"
                 tools={destructiveTools}
+                blockedTools={newBlockedDestructiveTools}
+                triggerSuffix={
+                  newBlockedDestructiveTools.length > 0
+                    ? `(${newBlockedDestructiveTools.length} blocked)`
+                    : undefined
+                }
                 chipClassName={
                   !writeActive || (destructiveMode === 'off' && !confirmingAllow)
                     ? 'text-foreground-passive'

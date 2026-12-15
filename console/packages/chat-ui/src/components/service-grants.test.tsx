@@ -320,6 +320,140 @@ describe('OnOffGrant, stacked permission ladder (Concept A)', () => {
         .getAttribute('aria-disabled')
     ).toBe('true');
   });
+
+  it('surfaces newly-added destructive tools with grouped dropdown and inline Review & allow confirmation', async () => {
+    const onSetDestructive = vi.fn();
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={client}>
+        <OnOffGrant
+          service={STRIPE}
+          grant={{
+            ...READ,
+            access: 'write',
+            destructive_mode: 'allow',
+            allowed_destructive_tools: ['delete_customer', 'stale_removed_tool'],
+          }}
+          agentName="helper"
+          busy={false}
+          onTurnOn={() => {}}
+          onTurnOff={() => {}}
+          onSetDestructive={onSetDestructive}
+          readToolLevels={async () => ({
+            ...LEVELS,
+            destructive: ['delete_customer', 'purge_account', 'wipe_invoice'],
+          })}
+        />
+      </QueryClientProvider>
+    );
+
+    expect(await screen.findByText('Read, Write & 1 destructive (2 new blocked)')).toBeTruthy();
+    expect(screen.getByText('2 new blocked')).toBeTruthy();
+    expect(
+      screen.getByText('Allowed for 1 confirmed tool. 2 new tools stay blocked.')
+    ).toBeTruthy();
+
+    // Expanding dropdown groups New — blocked above Allowed
+    await userEvent.click(
+      screen.getByRole('button', { name: /View 3 destructive tools \(2 blocked\)/i })
+    );
+    expect(screen.getByText('New — blocked (2)')).toBeTruthy();
+    expect(screen.getByText('Allowed (1)')).toBeTruthy();
+    expect(screen.getByText('purge_account')).toBeTruthy();
+    expect(screen.getByText('delete_customer')).toBeTruthy();
+
+    // Review shows the <=8 new tools inline; Keep blocked cancels without saving
+    await userEvent.click(screen.getByRole('button', { name: 'Review' }));
+    const dialog = await screen.findByRole('alertdialog', {
+      name: /Confirm allowing new destructive Stripe tools/i,
+    });
+    expect(dialog.textContent).toContain('Allow 2 new destructive tools?');
+    expect(dialog.textContent).toContain('purge_account');
+    expect(dialog.textContent).toContain('wipe_invoice');
+
+    await userEvent.click(screen.getByRole('button', { name: 'Keep blocked' }));
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(onSetDestructive).not.toHaveBeenCalled();
+
+    // Re-open Review and confirm: saves live destructive tools (pruning stale removed tools)
+    await userEvent.click(screen.getByRole('button', { name: 'Review' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Allow 2 new' }));
+    expect(onSetDestructive).toHaveBeenCalledWith('allow', [
+      'delete_customer',
+      'purge_account',
+      'wipe_invoice',
+    ]);
+  });
+
+  it('keeps >8 newly-added destructive tools collapsed to the searchable grouped dropdown', async () => {
+    const allowed = Array.from({ length: 10 }, (_, i) => `old_delete_${i + 1}`);
+    const added = Array.from({ length: 10 }, (_, i) => `new_purge_${i + 1}`);
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={client}>
+        <OnOffGrant
+          service={STRIPE}
+          grant={{
+            ...READ,
+            access: 'write',
+            destructive_mode: 'allow',
+            allowed_destructive_tools: allowed,
+          }}
+          agentName="helper"
+          busy={false}
+          onTurnOn={() => {}}
+          onTurnOff={() => {}}
+          onSetDestructive={() => {}}
+          readToolLevels={async () => ({ ...LEVELS, destructive: [...allowed, ...added] })}
+        />
+      </QueryClientProvider>
+    );
+
+    await userEvent.click(await screen.findByRole('button', { name: 'Review' }));
+    const dialog = await screen.findByRole('alertdialog');
+    expect(dialog.textContent).toContain('Allow 10 new destructive tools?');
+    expect(dialog.textContent).toContain('Inspect the full list in the dropdown below.');
+    expect(screen.queryByText('new_purge_1')).toBeNull();
+
+    await userEvent.click(
+      screen.getByRole('button', { name: /View 20 destructive tools \(10 blocked\)/i })
+    );
+    const filter = screen.getByRole('searchbox', { name: /Filter destructive tools/i });
+    await userEvent.type(filter, 'new_purge_10');
+    expect(screen.getByText('New — blocked (1)')).toBeTruthy();
+    expect(screen.getByText('new_purge_10')).toBeTruthy();
+    expect(screen.queryByText(/Allowed \(/)).toBeNull();
+  });
+
+  it('hides the review strip and blocked group when all destructive tools are already confirmed', async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={client}>
+        <OnOffGrant
+          service={STRIPE}
+          grant={{
+            ...READ,
+            access: 'write',
+            destructive_mode: 'allow',
+            allowed_destructive_tools: ['delete_customer'],
+          }}
+          agentName="helper"
+          busy={false}
+          onTurnOn={() => {}}
+          onTurnOff={() => {}}
+          onSetDestructive={() => {}}
+          readToolLevels={async () => LEVELS}
+        />
+      </QueryClientProvider>
+    );
+
+    await userEvent.click(await screen.findByRole('button', { name: 'View 1 destructive tool' }));
+    expect(screen.getByText('Read, Write & 1 destructive allowed')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Review' })).toBeNull();
+    expect(screen.queryByText(/new blocked/i)).toBeNull();
+    expect(screen.queryByText(/New — blocked/)).toBeNull();
+    expect(screen.getByText('delete_customer')).toBeTruthy();
+  });
 });
 
 describe('OnOffGrant, its badge', () => {
