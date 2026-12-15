@@ -12,7 +12,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
-from sqlalchemy import select, text, update
+from sqlalchemy import event, select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -775,21 +775,102 @@ async def test_migrate_to_database_skips_missing_and_corrupt_and_exits_nonzero(
         reset_skill_blob_store()
 
 
-async def test_restricted_role_can_disable_idle_in_transaction_timeout(
-    rls_harness: Any,
+async def test_delete_worker_migrate_and_sweep_disable_idle_in_transaction_timeout(
+    session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
-    """The restricted runtime role is permitted to run
-    `SET LOCAL idle_in_transaction_session_timeout = 0` on real Postgres."""
-    async with rls_harness.restricted() as session:
-        await session.execute(
-            text("SET LOCAL idle_in_transaction_session_timeout = '5s'")
+    """The delete worker, `migrate_blobs`, and `sweep_objects` each execute
+    `SET LOCAL idle_in_transaction_session_timeout = 0` as the first statement
+    of their per-blob transaction (before any lock or S3 call)."""
+    sync_engine = session_factory.kw["bind"].sync_engine
+    recorded: list[str] = []
+
+    def _on_execute(
+        _conn: Any,
+        _cursor: Any,
+        statement: str,
+        _parameters: Any,
+        _context: Any,
+        _executemany: bool,
+    ) -> None:
+        recorded.append(statement)
+
+    def _first_non_config_statement(stmts: list[str]) -> str | None:
+        for stmt in stmts:
+            if "set_config" in stmt:
+                continue
+            return stmt
+        return None
+
+    tid = require_tenant_id()
+    mem = InMemoryObjectClient()
+    store = DefaultSkillBlobStore(
+        write_mode="s3",
+        object_client=mem,
+        key_prefix="idle",
+        session_factory=session_factory,
+    )
+
+    # Seed one DB blob for migrate and one orphan S3 object for sweep + delete worker.
+    db_payload = b"migrate-idle-timeout-check"
+    db_digest = hashlib.sha256(db_payload).hexdigest()
+    orphan_digest = "c" * 64
+    orphan_key = build_skill_object_key("idle", tid, orphan_digest)
+    with tenant_scope(tid):
+        async with session_factory() as session:
+            session.add(
+                SkillBlob(
+                    tenant_id=tid,
+                    content_sha256=db_digest,
+                    storage="db",
+                    data=db_payload,
+                    size_bytes=len(db_payload),
+                )
+            )
+            await session.commit()
+
+    event.listen(sync_engine, "before_cursor_execute", _on_execute)
+    try:
+        # 1) Delete worker placeholder transaction.
+        mem.objects[orphan_key] = (b"orphan", datetime.now(UTC))
+        recorded.clear()
+        await store._delete_s3_object_with_placeholder(tid, orphan_digest)
+        first_delete_stmt = _first_non_config_statement(recorded)
+        assert first_delete_stmt is not None
+        assert "SET LOCAL idle_in_transaction_session_timeout = 0" in first_delete_stmt
+
+        # 2) migrate_blobs per-blob transaction.
+        recorded.clear()
+        await migrate_blobs(
+            session_factory,
+            mem,
+            "idle",
+            target="s3",
+            workspace_id=tid,
+            concurrency=1,
+            execute=True,
         )
-        before = (
-            await session.execute(text("SHOW idle_in_transaction_session_timeout"))
-        ).scalar_one()
-        assert before == "5s"
-        await session.execute(text("SET LOCAL idle_in_transaction_session_timeout = 0"))
-        after = (
-            await session.execute(text("SHOW idle_in_transaction_session_timeout"))
-        ).scalar_one()
-        assert after == "0"
+        migrate_tx_stmts = [
+            s
+            for s in recorded
+            if "SET LOCAL idle_in_transaction_session_timeout = 0" in s
+            or "FOR NO KEY UPDATE" in s
+        ]
+        assert len(migrate_tx_stmts) >= 2
+        assert (
+            "SET LOCAL idle_in_transaction_session_timeout = 0" in migrate_tx_stmts[0]
+        )
+
+        # 3) sweep_objects per-key transaction.
+        mem.objects[orphan_key] = (b"orphan-again", datetime.now(UTC))
+        recorded.clear()
+        await sweep_objects(session_factory, mem, "idle", bucket="b", execute=True)
+        sweep_tx_stmts = [
+            s
+            for s in recorded
+            if "SET LOCAL idle_in_transaction_session_timeout = 0" in s
+            or "INSERT INTO skill_blobs" in s
+        ]
+        assert len(sweep_tx_stmts) >= 2
+        assert "SET LOCAL idle_in_transaction_session_timeout = 0" in sweep_tx_stmts[0]
+    finally:
+        event.remove(sync_engine, "before_cursor_execute", _on_execute)

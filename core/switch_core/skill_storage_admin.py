@@ -543,6 +543,9 @@ async def sweep_objects(
         for tid, items in sorted(blobs_by_tenant.items()):
             for key, digest in items:
                 async with tenant_session(session_factory, tid) as session:
+                    await session.execute(
+                        text("SET LOCAL idle_in_transaction_session_timeout = 0")
+                    )
                     row = (
                         await session.execute(
                             select(SkillBlob.storage).where(

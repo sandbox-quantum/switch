@@ -712,9 +712,12 @@ Keep `postgresql.idleInTransactionSessionTimeout`
 (`DB_IDLE_IN_TRANSACTION_SESSION_TIMEOUT`) **above 10 s** (the per-transaction
 S3 deadline) so regular skill saves are not aborted while an S3 write is in
 flight. (`switch-skill-storage verify` closes its DB session before calling S3,
-and `migrate` and the background delete worker run
+and `migrate`, `sweep`, and the background delete worker run
 `SET LOCAL idle_in_transaction_session_timeout = 0` inside their own
-transactions so an operator timeout cannot kill a delete or migration mid-flight.)
+transactions so an operator timeout cannot kill a delete, migration, or sweep
+mid-flight.) Organization export holds a `REPEATABLE READ` transaction across
+its S3 gets, so a short idle-in-transaction timeout can make an export fail; it
+fails safe (the export fails and the partial archive is removed).
 
 **Restricted DB role required:** `switch-skill-storage` requires the restricted
 database role (`postgresql.requireRestrictedRole: true` /
