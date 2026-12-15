@@ -22,6 +22,7 @@ from switch_hosted_controller.box_operator import (
     ROLLOUT_MAX_BYTES,
     ROLLOUT_PLAIN_MAX_BYTES,
     BoxOperator,
+    ClaimTooLarge,
     ConfigError,
     RolloutTooLarge,
     rollout_from_json,
@@ -309,27 +310,76 @@ def test_a_cluster_report_too_large_for_core_is_an_alert(caplog) -> None:  # typ
 
 
 class TooLargeCore(FakeCore):
-    """Core, or a proxy in front of it, refusing a claim body that's too large."""
+    """Core, or a proxy in front of it, refusing a claim body over `limit` bytes."""
+
+    def __init__(self, limit: int, actions=None):  # type: ignore[no-untyped-def]
+        super().__init__(actions)
+        self.limit = limit
 
     def claim(self, report=None):  # type: ignore[no-untyped-def]
         self.reports.append(report)
-        if report and "boxes" in report:
+        if len(json.dumps(report or {})) > self.limit:
             raise HTTPError("https://core/x", 413, "too large", Message(), None)
         return self.actions.pop(0) if self.actions else None
 
 
-def test_a_claim_too_large_with_its_box_lists_still_claims_without_them(caplog) -> None:  # type: ignore[no-untyped-def]
+def _mid_rollout(core, clock):  # type: ignore[no-untyped-def]
+    """An operator with 40 boxes, mid-rollout: its claims carry the box list and the movable list."""
+    kube = FakeKube()
+    kube.boxes = {f"m-{i}": box_ns(i) for i in range(40)}
+    op = BoxOperator(core, kube, cfg(), clock=lambda: clock["now"], sleep=lambda s: None)
+    op._rollout_summary = {"image": None, "stage": "rest", "boxes": {}, "blocked": []}
+    op._rollout.movable = frozenset(box_ns(i) for i in range(30))
+    return op
+
+
+def test_a_claim_too_large_drops_only_the_box_list_and_keeps_the_movable_list(caplog) -> None:  # type: ignore[no-untyped-def]
     clock = {"now": 0.0}
-    core = TooLargeCore()
-    op = BoxOperator(core, FakeKube(), cfg(), clock=lambda: clock["now"], sleep=lambda s: None)
+    full = len(json.dumps(_mid_rollout(FakeCore(), clock).report()))
+    core = TooLargeCore(limit=full - 1)
+    op = _mid_rollout(core, clock)
     op.run_once()
-    assert "boxes" in core.reports[0] and "boxes" not in core.reports[1]
+    first, second = core.reports[:2]
+    assert "boxes" in first and "rollout_movable" in first
+    assert "boxes" not in second
+    assert (
+        second["rollout_movable"] == first["rollout_movable"]
+        and second["rollout"] == first["rollout"]
+    )
     assert "ALERT: the claim with its box lists was too large (413)" in caplog.text
     op.run_once()
-    assert "boxes" not in core.reports[-1]  # not offered again within the hour
+    assert "boxes" not in core.reports[-1] and "rollout_movable" in core.reports[-1]  # for the hour
     clock["now"] += 3601
     op.run_once()
     assert "boxes" in core.reports[-2]  # offered again
+
+
+def test_a_claim_too_large_even_without_its_box_list_claims_nothing(caplog) -> None:  # type: ignore[no-untyped-def]
+    """Never a claim without the movable list it had: Core would put every box behind to sleep."""
+    core = TooLargeCore(limit=100)
+    op = _mid_rollout(core, {"now": 0.0})
+    with pytest.raises(ClaimTooLarge):
+        op.run_once()
+    assert all("rollout_movable" in r for r in core.reports)
+    assert "ALERT: the claim was too large even without its box list (413)" in caplog.text
+    # Next round: the box list stays out, and still nothing is claimed without the movable list.
+    with pytest.raises(ClaimTooLarge):
+        op.run_once()
+    assert "boxes" not in core.reports[-1] and "rollout_movable" in core.reports[-1]
+
+
+def test_a_claim_too_large_is_retried_by_the_run_loop() -> None:
+    from switch_hosted_controller.box_operator_main import run
+
+    rounds = {"n": 0}
+
+    class Op:
+        def run_once(self) -> bool:
+            rounds["n"] += 1
+            raise ClaimTooLarge()
+
+    run(Op(), stop=lambda: rounds["n"] >= 2, sleep=lambda s: None)  # type: ignore[arg-type]
+    assert rounds["n"] == 2
 
 
 # ---- a restart with the ready boxes dropped decides the same ----

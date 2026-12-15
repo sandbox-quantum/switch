@@ -2347,6 +2347,8 @@ LOG_LINES: list[dict[str, Any]] = [
      "source": "box_operator.py", "pages": True},
     {"service": "switch-hosted-provisioner", "words": "Box operator ALERT: the claim with its box lists was too large",
      "source": "box_operator.py", "pages": True},
+    {"service": "switch-hosted-provisioner", "words": "Box operator ALERT: the claim was too large even without its box list",
+     "source": "box_operator.py", "pages": True},
     {"service": "switch-hosted-workers", "words": "Cluster report ALERT: too large for Core or a proxy in front of it",
      "source": "cluster_watch.py", "pages": True},
     {"service": "switch-egress-lists", "words": "box-owners ALERT", "source": "egress_lists.py", "pages": True},
