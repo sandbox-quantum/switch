@@ -1102,6 +1102,10 @@ class BoxUpdateRequest(Base):
     downgraded: Mapped[bool] = mapped_column(
         Boolean, nullable=False, server_default="false"
     )
+    # When the person chose to stop replies, shown that agents were busy and
+    # with replies running: only turns running then are stopped; one that
+    # starts later was never warned of, and is waited for.
+    forced_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     # When its owner was emailed that it didn't finish: at most once.
     notified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     # A wake held while the box was being moved, owed once it's moved.

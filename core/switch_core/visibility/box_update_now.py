@@ -191,7 +191,6 @@ MIGRATION_ENDED = ("done", "rolled_back", "cleaned")
 
 NOT_FOUND = "Cloud machine not found."
 NOT_AVAILABLE = "There's no update for this cloud device right now."
-IN_PROGRESS = "This cloud device is already updating."
 DAILY_LIMIT_REACHED = (
     f"You've updated this cloud device {DAILY_LIMIT} times today. Try again tomorrow."
 )
@@ -675,10 +674,11 @@ def _change(
     now: datetime,
 ) -> bool:
     """A press on a request already under way: the same request, asked to go
-    now or to keep waiting, or asked again. Whether it was downgraded.
-    Raises `PressRefused` (`in_progress`) for anything it can't become."""
+    now or to keep waiting, or asked again (a second tab, a double click, a
+    press while it restarts: the request as it is). Whether it was
+    downgraded."""
     if request.state in IN_FLIGHT:
-        raise PressRefused(409, "in_progress", IN_PROGRESS)
+        return False
     if mode == "now":
         if busy and not seen_busy:
             # Not warned that agents are busy: it keeps waiting.
@@ -687,12 +687,15 @@ def _change(
             return downgraded
         request.downgraded = False
         request.mode = "now"
-        request.may_interrupt = request.may_interrupt or seen_busy
+        if seen_busy and busy and not request.may_interrupt:
+            # Warned, with replies running now: those may be stopped.
+            request.may_interrupt = True
+            request.forced_at = now
         request.state = "waiting"
         request.updated_at = now
         return False
     if request.mode == "now":
-        raise PressRefused(409, "in_progress", IN_PROGRESS)
+        return False  # asked to go now already: it stays so
     if keep_waiting and request.state == "still_busy":
         request.state = "waiting"
         request.wait_until = now + WAIT_FOR_IDLE
@@ -799,12 +802,16 @@ async def press(
             session, key, machine, user_id, mode, PressRefused(429, "busy", BUSY)
         )
     downgraded = mode == "now" and busy and not seen_busy
+    # Replies may be stopped only by someone shown them busy, while they are:
+    # a forged or stale `seen_busy` with nothing running stops nothing.
+    forced = mode == "now" and seen_busy and busy
     request = BoxUpdateRequest(
         id=str(uuid4()),
         machine_id=machine.id,
         requested_by=user_id,
         mode="when_idle" if downgraded else mode,
-        may_interrupt=mode == "now" and seen_busy,
+        may_interrupt=forced,
+        forced_at=now if forced else None,
         downgraded=downgraded,
         state="waiting",
         phase="forward",

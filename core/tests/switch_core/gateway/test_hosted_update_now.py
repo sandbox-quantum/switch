@@ -6,6 +6,7 @@ update to go now, an asleep box, a wake held mid-move, the operator's
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
@@ -694,20 +695,61 @@ async def test_asking_to_go_now_unwarned_while_a_turn_runs_keeps_waiting(app) ->
 # ── conflicts and limits ────────────────────────────────────────────────────
 
 
-async def test_a_press_while_it_restarts_is_in_progress(app) -> None:  # type: ignore[no-untyped-def]
+async def test_a_press_while_it_restarts_returns_the_running_update(app) -> None:  # type: ignore[no-untyped-def]
     await _press(app)
     await _sweep(app)
     for mode in ("when_idle", "now"):
-        refused = await _press(app, mode, True)
-        assert refused.status_code == 409
-        assert refused.json()["code"] == "in_progress"
+        again = await _press(app, mode, True)
+        assert again.status_code == 202, again.text
+        assert again.json()["version"]["update"]["state"] == "restarting"
+    assert len(await _requests(app)) == 1
 
 
-async def test_when_idle_after_now_is_in_progress(app) -> None:  # type: ignore[no-untyped-def]
+async def test_when_idle_after_now_keeps_the_update_going_now(app) -> None:  # type: ignore[no-untyped-def]
     await _turn(app)
     await _press(app, "now", True)
-    refused = await _press(app, "when_idle", True)
-    assert refused.json()["code"] == "in_progress"
+    again = await _press(app, "when_idle", True)
+    assert again.status_code == 202
+    assert (await _request(app)).mode == "now"
+    assert len(await _requests(app)) == 1
+
+
+async def test_a_double_click_or_two_tabs_make_one_update(app) -> None:  # type: ignore[no-untyped-def]
+    first, second = await asyncio.gather(
+        _press(app, "now", False), _press(app, "now", False)
+    )
+    assert (first.status_code, second.status_code) == (202, 202)
+    assert len(await _requests(app)) == 1
+
+
+async def test_a_forged_seen_busy_with_nothing_running_stops_nothing(app) -> None:  # type: ignore[no-untyped-def]
+    """C6b: a force from the busy dialog with nothing running goes straight to
+    restarting with no interrupted marks, and a turn that starts after it is
+    waited for, never cut (nobody was warned of it)."""
+    pressed = await _press(app, "now", True)
+    assert pressed.status_code == 202
+    request = await _request(app)
+    assert (request.may_interrupt, request.forced_at) == (False, None)
+    await _turn(app)  # starts after the press
+    await _sweep(app)
+    assert (await _request(app)).state == "waiting"
+    assert app.posts.calls == []
+    async with app.factory() as session:
+        statuses = list(
+            await session.scalars(
+                select(AgentSessionActivityItem.status).where(
+                    AgentSessionActivityItem.agent_id == app.agent_id
+                )
+            )
+        )
+    assert statuses == ["running"]
+
+
+async def test_a_force_with_nothing_running_goes_straight_to_restarting(app) -> None:  # type: ignore[no-untyped-def]
+    await _press(app, "now", True)
+    await _sweep(app)
+    assert (await _request(app)).state == "restarting"
+    assert app.posts.calls == []
 
 
 async def test_five_updates_a_day_per_box_and_person(app) -> None:  # type: ignore[no-untyped-def]
