@@ -93,6 +93,7 @@ from switch_core.db.stores.hosted_machine_store import (
     CloudMachineStore,
     _advisory_lock,
     managed_agent_ids,
+    workspace_on,
     workspaces_on,
 )
 from switch_core.db.stores.hosted_pool_store import operator
@@ -111,7 +112,6 @@ from switch_core.visibility.box_provision import ProvisionRefused, current_box_n
 from switch_core.visibility.box_updates import (
     OPERATOR_FRESH,
     TURN_STALE,
-    turn_activity,
 )
 
 if TYPE_CHECKING:
@@ -851,12 +851,6 @@ class _Ending:
     version: str | None
 
 
-@dataclass(frozen=True)
-class _Interrupt:
-    tenant_id: str
-    machine_id: str
-
-
 def _finish(
     session: AsyncSession,
     request: BoxUpdateRequest,
@@ -924,16 +918,62 @@ def _failed_move(request: BoxUpdateRequest) -> str:
     return "rollback_failed" if request.phase == "back" else "update_failed"
 
 
+@dataclass(frozen=True)
+class _Turns:
+    """The box's turns running now, read under the machine's lock right
+    before the step decides: those running when the person chose to stop
+    replies (`forced_at`), whom they were warned of, and any others."""
+
+    warned: bool
+    unwarned: bool
+
+    @property
+    def running(self) -> bool:
+        return self.warned or self.unwarned
+
+
+async def _turns_now(
+    session: AsyncSession,
+    machine: CloudMachine,
+    request: BoxUpdateRequest,
+    now: datetime,
+) -> _Turns:
+    """The box's live turns (a turn left running for `TURN_STALE` is a dead
+    host's), on `session`, bound to the box's workspace, with the machine
+    locked. A box serves only its own workspace (`workspace_on`)."""
+    workspace = await workspace_on(session, machine.id)
+    agents = await managed_agent_ids(
+        session, None if workspace is None else workspace.controller_id
+    )
+    if not agents:
+        return _Turns(False, False)
+    started = list(
+        await session.scalars(
+            select(AgentSessionActivityItem.occurred_at).where(
+                AgentSessionActivityItem.agent_id.in_(agents),
+                AgentSessionActivityItem.item_id == TURN_ITEM_ID,
+                AgentSessionActivityItem.status.in_(("queued", "running")),
+                AgentSessionActivityItem.updated_at > now - TURN_STALE,
+            )
+        )
+    )
+    forced = request.forced_at
+    warned = forced is not None and any(at <= forced for at in started)
+    unwarned = any(forced is None or at > forced for at in started)
+    return _Turns(warned, unwarned)
+
+
 async def _step(
     session: AsyncSession,
     store: CloudMachineStore,
     request: BoxUpdateRequest,
     machine: CloudMachine | None,
-    running_turns: bool,
+    turns: _Turns,
     now: datetime,
 ) -> bool:
-    """One request one step on, the machine locked. True when its running
-    turns are to be stopped and their rooms told (after the commit)."""
+    """One request one step on, the machine locked and `turns` read under
+    that lock. True when the turns the person was warned of are to be
+    stopped, in this transaction."""
     if machine is None or machine.state == "deleted":
         _finish(session, request, "failed", now, "not_available")
         return False
@@ -952,7 +992,7 @@ async def _step(
                 request,
                 "failed",
                 now,
-                "stayed_busy" if running_turns else "not_available",
+                "stayed_busy" if turns.running else "not_available",
             )
             return False
         rollout = await read_rollout(session, now)
@@ -975,8 +1015,13 @@ async def _step(
             _finish(session, request, "failed", now, "not_available")
             return False
         asleep = _asleep(machine)
-        interrupt = not asleep and running_turns and request.may_interrupt
-        if not asleep and running_turns and not interrupt:
+        # Stopped: only turns the person was warned of, and only when nothing
+        # else runs. A turn nobody was warned of (one that started after the
+        # choice) is waited for, never cut.
+        interrupt = (
+            not asleep and request.may_interrupt and turns.warned and not turns.unwarned
+        )
+        if not asleep and turns.running and not interrupt:
             if request.mode == "now" and not request.downgraded:
                 # Asked from a dialog that showed no agent busy, and one has
                 # begun replying since: it waits, and the device list says so.
@@ -1130,17 +1175,26 @@ async def advance(
     key: KeyedIdKey | None,
     now: datetime,
 ) -> str | None:
-    """One request one step on, in a transaction of its own. Its state
-    after, None when it isn't under way."""
+    """One request one step on, in a transaction of its own bound to the
+    box's workspace: the machine locked, its turns read under that lock, the
+    step decided, and any turns it stops marked interrupted, all in that one
+    transaction, so a crash can't put the box to sleep with its stopped turns
+    unmarked. Its rooms are told after the commit. Its state after, None
+    when it isn't under way."""
     with no_tenant():
         async with session_factory() as session:
             found = await session.get(BoxUpdateRequest, request_id)
             machine_id = None if found is None else found.machine_id
+            row = (
+                None
+                if machine_id is None
+                else await session.get(CloudMachine, machine_id)
+            )
+            bound = None if row is None else row.tenant_id
             await session.commit()
     if machine_id is None:
         return None
-    turns = await turn_activity(session_factory, machine_id, now)
-    with no_tenant():
+    with tenant_scope(bound) if bound is not None else no_tenant():
         async with session_factory() as session:
             store = CloudMachineStore()
             machine = await store.locked(session, machine_id)
@@ -1153,15 +1207,24 @@ async def advance(
             if request is None or request.state not in ACTIVE:
                 await session.commit()
                 return None
-            interrupt = await _step(
-                session, store, request, machine, turns.running, now
+            turns = (
+                _Turns(False, False)
+                if machine is None
+                else await _turns_now(session, machine, request, now)
+            )
+            interrupt = await _step(session, store, request, machine, turns, now)
+            stopped = (
+                await _mark_interrupted(session, machine, request, now)
+                if interrupt and machine is not None
+                else []
             )
             state = request.state
             if state in ("done", "failed"):
                 await _audit_outcome(session, key, machine, request)
-            tenant_id = None if machine is None else machine.tenant_id
             error = request.error
             box = None if key is None or machine is None else box_keyed_id(key, machine)
+            if interrupt:
+                await _audit_replies_stopped(session, box, len(stopped))
             ending = None
             if (
                 state == "failed"
@@ -1196,30 +1259,24 @@ async def advance(
             )
     if box is not None and state in ("done", "failed"):
         await _alert_outcome(session_factory, box, state, error, now)
-    if interrupt and tenant_id is not None:
-        stopped = await interrupt_turns(
-            session_factory, _Interrupt(tenant_id, machine_id), post_as_agent, now
-        )
-        await _audit_replies_stopped(session_factory, box, stopped)
+    if stopped and bound is not None:
+        await _tell_rooms(session_factory, bound, stopped, post_as_agent)
     return state
 
 
 async def _audit_replies_stopped(
-    session_factory: async_sessionmaker[AsyncSession], box: str | None, stopped: int
+    session: AsyncSession, box: str | None, stopped: int
 ) -> None:
-    """Record how many replies a forced update stopped: a number, never whose
-    or where."""
-    with no_tenant():
-        async with session_factory() as session:
-            await record_server_audit_event(
-                session,
-                actor_user_id=None,
-                action=ServerAuditAction.HOSTED_BOX_UPDATE_NOW,
-                target_type="box",
-                target_id=box,
-                details={"phase": "replies_stopped", "replies_stopped": stopped},
-            )
-            await session.commit()
+    """Record how many replies a forced update stopped, in the transaction
+    that stops them: a number, never whose or where."""
+    await record_server_audit_event(
+        session,
+        actor_user_id=None,
+        action=ServerAuditAction.HOSTED_BOX_UPDATE_NOW,
+        target_type="box",
+        target_id=box,
+        details={"phase": "replies_stopped", "replies_stopped": stopped},
+    )
 
 
 #: The alert each failure that leaves the team something to look at raises.
@@ -1248,62 +1305,71 @@ async def _alert_outcome(
         await apply_alert(session_factory, Verdict(condition, box, False), now)
 
 
-async def interrupt_turns(
-    session_factory: async_sessionmaker[AsyncSession],
-    box: _Interrupt,
-    post_as_agent: PostAsAgent,
+#: A turn stopped for an update: what its room is told by.
+_Stopped = tuple[str, str, str | None, str | None, str | None, str | None]
+
+
+async def _mark_interrupted(
+    session: AsyncSession,
+    machine: CloudMachine,
+    request: BoxUpdateRequest,
     now: datetime,
-) -> int:
-    """Mark the box's agents' unfinished turns interrupted, in every
-    workspace it serves, and tell each room, as the agent, in
-    `UPDATE_NOTICE_TEXT`, under the key the box's own line would use when it
-    comes back, so the room gets one line. A turn left running for
-    `TURN_STALE` is a dead host's: it gets no mark or line. How many turns
-    were interrupted. A line that fails is logged: the turn reads interrupted
-    either way."""
-    turns: list[
-        tuple[str, str, str, str | None, str | None, str | None, str | None]
-    ] = []
-    for served in await workspaces_on(session_factory, box.machine_id):
-        if served.controller_id is None:
-            continue
-        async with tenant_session(session_factory, served.tenant_id) as db, db.begin():
-            agents = select(AgentDefinition.agent_id).where(
-                AgentDefinition.tenant_id == served.tenant_id,
-                AgentDefinition.controller_id == served.controller_id,
-            )
-            result = await db.execute(
-                update(AgentSessionActivityItem)
-                .where(
-                    AgentSessionActivityItem.tenant_id == served.tenant_id,
-                    AgentSessionActivityItem.item_id == TURN_ITEM_ID,
-                    AgentSessionActivityItem.status.in_(("queued", "running")),
-                    AgentSessionActivityItem.updated_at > now - TURN_STALE,
-                    AgentSessionActivityItem.agent_id.in_(agents),
-                )
-                .values(
-                    status="interrupted",
-                    revision=AgentSessionActivityItem.revision + 1,
-                )
-                .returning(
-                    AgentSessionActivityItem.agent_id,
-                    AgentSessionActivityItem.turn_id,
-                    AgentSessionActivityItem.command_id,
-                    AgentSessionActivityItem.room_id,
-                    AgentSessionActivityItem.thread_id,
-                    AgentSessionActivityItem.message_id,
-                )
-            )
-            turns += [(served.tenant_id, *row) for row in result.all()]
-    for (
-        tenant_id,
-        agent_id,
-        turn_id,
-        command_id,
-        room_id,
-        thread_id,
-        message_id,
-    ) in turns:
+) -> list[_Stopped]:
+    """Mark interrupted, on `session` (bound to the box's workspace, the only
+    one a box serves, in the step's own transaction), the box's live turns
+    that were running when the person chose to stop replies (`forced_at`).
+    A turn left running for `TURN_STALE` is a dead host's, and gets nothing.
+    Each stopped turn as its room is told of it."""
+    workspace = await workspace_on(session, machine.id)
+    if (
+        workspace is None
+        or workspace.controller_id is None
+        or machine.tenant_id is None
+    ):
+        return []
+    agents = select(AgentDefinition.agent_id).where(
+        AgentDefinition.tenant_id == machine.tenant_id,
+        AgentDefinition.controller_id == workspace.controller_id,
+    )
+    conditions = [
+        AgentSessionActivityItem.tenant_id == machine.tenant_id,
+        AgentSessionActivityItem.item_id == TURN_ITEM_ID,
+        AgentSessionActivityItem.status.in_(("queued", "running")),
+        AgentSessionActivityItem.updated_at > now - TURN_STALE,
+        AgentSessionActivityItem.agent_id.in_(agents),
+    ]
+    if request.forced_at is not None:
+        conditions.append(AgentSessionActivityItem.occurred_at <= request.forced_at)
+    result = await session.execute(
+        update(AgentSessionActivityItem)
+        .where(*conditions)
+        .values(
+            status="interrupted",
+            revision=AgentSessionActivityItem.revision + 1,
+        )
+        .returning(
+            AgentSessionActivityItem.agent_id,
+            AgentSessionActivityItem.turn_id,
+            AgentSessionActivityItem.command_id,
+            AgentSessionActivityItem.room_id,
+            AgentSessionActivityItem.thread_id,
+            AgentSessionActivityItem.message_id,
+        )
+    )
+    return [tuple(row) for row in result.all()]  # type: ignore[misc]
+
+
+async def _tell_rooms(
+    session_factory: async_sessionmaker[AsyncSession],
+    tenant_id: str,
+    stopped: list[_Stopped],
+    post_as_agent: PostAsAgent,
+) -> None:
+    """Tell each stopped turn's room, as the agent, in `UPDATE_NOTICE_TEXT`,
+    under the key the box's own line would use when it comes back, so the
+    room gets one line. A line that fails is logged: the turn reads
+    interrupted either way."""
+    for agent_id, turn_id, command_id, room_id, thread_id, message_id in stopped:
         if room_id is None or command_id is None:
             continue
         try:
@@ -1337,7 +1403,6 @@ async def interrupt_turns(
             logger.exception(
                 "Could not tell room %s that turn %s was stopped", room_id, turn_id
             )
-    return len(turns)
 
 
 async def sweep_update_requests(

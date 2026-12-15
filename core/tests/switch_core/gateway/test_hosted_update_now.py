@@ -278,6 +278,7 @@ async def _turn(
     *,
     room_id: str | None = None,
     at: datetime | None = None,
+    started: datetime | None = None,
 ) -> None:
     """A turn on the box's agent, last reported `at` (now by default): one
     still reporting then counts as running then."""
@@ -299,7 +300,7 @@ async def _turn(
                 room_id=room_id,
                 thread_id="sw_ask",
                 message_id="sw_ask",
-                occurred_at=now,
+                occurred_at=started or now,
                 updated_at=now,
             )
         )
@@ -588,7 +589,11 @@ async def test_a_busy_box_waits_then_asks_then_waits_again(app) -> None:  # type
 
 
 async def test_a_still_busy_update_can_go_now(app) -> None:  # type: ignore[no-untyped-def]
-    await _turn(app, at=datetime.now(UTC) + WAIT_FOR_IDLE + timedelta(minutes=2))
+    await _turn(
+        app,
+        at=datetime.now(UTC) + WAIT_FOR_IDLE + timedelta(minutes=2),
+        started=datetime.now(UTC) - timedelta(minutes=1),
+    )
     await _press(app, "when_idle", True)
     await _sweep(app, datetime.now(UTC) + WAIT_FOR_IDLE + timedelta(minutes=1))
     assert (await _request(app)).state == "still_busy"
@@ -1398,3 +1403,47 @@ def test_the_email_says_what_the_card_says(error, was_asleep, says) -> None:  # 
         assert "back on" not in text
     if error == "rollback_failed":
         assert "0.3.0" not in text
+
+
+async def test_a_turn_that_starts_after_the_force_is_waited_for_not_cut(app) -> None:  # type: ignore[no-untyped-def]
+    """Read under the lock, right before the box is put to sleep: a turn
+    nobody was warned of (it started after the person chose Update now) is
+    waited for; the warned one isn't cut until then either."""
+    await _turn(app, at=datetime.now(UTC) - timedelta(seconds=30))
+    await _press(app, "now", True)
+    await _turn(app, at=datetime.now(UTC) + timedelta(seconds=5))
+    await _sweep(app, datetime.now(UTC) + timedelta(seconds=10))
+    request = await _request(app)
+    assert request.state == "waiting"
+    assert (await _machine(app)).desired_state == "running"
+    assert app.posts.calls == []
+
+
+async def test_stopping_replies_runs_as_the_app_role(rls_harness, app) -> None:  # type: ignore[no-untyped-def]
+    """The sweep's step, marks included, under row-level security as the
+    role Core serves requests as."""
+    async with app.factory() as session:
+        room = Room(
+            transport_room_id=f"!r-{uuid.uuid4().hex[:8]}:test",
+            name="r",
+            description="",
+        )
+        session.add(room)
+        await session.commit()
+        room_id = room.id
+    await _turn(app, room_id=room_id)
+    await _press(app, "now", True)
+    await sweep_update_requests(
+        rls_harness.restricted, app.posts, app.notices, KEY, datetime.now(UTC)
+    )
+    assert (await _request(app)).state == "restarting"
+    async with app.factory() as session:
+        statuses = list(
+            await session.scalars(
+                select(AgentSessionActivityItem.status).where(
+                    AgentSessionActivityItem.agent_id == app.agent_id
+                )
+            )
+        )
+    assert statuses == ["interrupted"]
+    assert len(app.posts.calls) == 1
