@@ -4155,6 +4155,25 @@ describe('checking a Zulip bot of your own', () => {
     );
   });
 
+  it('says the server is too old when the 404 carries no sentence at all', async () => {
+    fetchMock.mockResolvedValue(errorResponse(404, '<html><h1>404</h1></html>') as never);
+
+    await expect(checkZulipServer(SERVER, 'https://zulip.example.com')).rejects.toThrow(
+      'This Switch server is too old to connect Zulip. Ask whoever runs it to update it, then try again.'
+    );
+  });
+
+  it("passes on a current server's own 404 sentence instead of calling it too old", async () => {
+    fetchMock.mockResolvedValue(
+      errorResponse(404, '{"detail":"This server does not offer Zulip."}') as never
+    );
+
+    const refused = checkZulipServer(SERVER, 'https://zulip.example.com');
+
+    await expect(refused).rejects.toThrow('This server does not offer Zulip.');
+    await expect(refused).rejects.not.toThrow(/too old/);
+  });
+
   it('waits as long as a long call, so the server says when Zulip does not answer', async () => {
     const timeoutSpy = vi.spyOn(AbortSignal, 'timeout');
     try {
