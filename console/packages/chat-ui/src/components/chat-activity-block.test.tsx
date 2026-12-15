@@ -17,6 +17,7 @@ import {
   splitEndReason,
   withInlineCode,
 } from './chat-activity-block';
+import { interruptedReplies } from './chat-timeline';
 
 const at = (second: number) => new Date(Date.UTC(2026, 0, 1, 0, 0, second)).toISOString();
 const NOW = Date.parse(at(30));
@@ -245,35 +246,57 @@ describe('withInlineCode', () => {
   });
 });
 
-describe('a turn stopped by an update to its cloud device', () => {
-  it('says why in plain words, where a turn stopped any other way says Stopped', () => {
+describe('a reply stopped by an update to its cloud device', () => {
+  it('ends with the warning bar, and no Stopped row, when Switch says why on the turn', () => {
     const updated = show(
       turnOf([{ ...row('turn', 'interrupted', { from: 0 }), reason: DEVICE_UPDATE_REASON }])
     );
-    expect(updated.container.textContent).toContain(DEVICE_UPDATE_STOP_TEXT);
+    const bar = updated.container.querySelector('[data-testid="interrupted-bar"]');
+    expect(bar?.textContent).toBe('Interrupted: your cloud device restarted for an update.');
+    expect(updated.container.textContent).not.toContain('Stopped');
     expect(updated.container.textContent).not.toContain(DEVICE_UPDATE_REASON);
     updated.unmount();
 
     const stopped = show(turnOf([row('turn', 'interrupted', { from: 0 })]));
     expect(stopped.container.textContent).toContain('Stopped');
-    expect(stopped.container.textContent).not.toContain(DEVICE_UPDATE_STOP_TEXT);
+    expect(stopped.container.querySelector('[data-testid="interrupted-bar"]')).toBeNull();
   });
 
-  it('reads the reason from the host notice too', () => {
-    const notice = {
-      sender: { kind: 'agent' },
-      body: `I finished without replying. The turn was interrupted: ${DEVICE_UPDATE_REASON}`,
-    } as unknown as ChatMessage;
-    expect(turnEndNotice(notice)).toEqual({ outcome: 'interrupted', reason: DEVICE_UPDATE_REASON });
-    expect(interruptedLabel(DEVICE_UPDATE_REASON)).toBe(
-      'This reply was stopped because the cloud device was updated.'
-    );
+  it("reads Switch's notice in the room, in italics or not, and the host's", () => {
+    const agentSaid = (body: string) =>
+      ({ sender: { kind: 'agent', agentId: 'a1' }, body }) as unknown as ChatMessage;
+    for (const body of [
+      '_Interrupted: your cloud device restarted for an update._',
+      'Interrupted: your cloud device restarted for an update.',
+      `I finished without replying. The turn was interrupted: ${DEVICE_UPDATE_REASON}`,
+    ])
+      expect(turnEndNotice(agentSaid(body))).toEqual({
+        outcome: 'interrupted',
+        reason: DEVICE_UPDATE_REASON,
+      });
     expect(
-      turnEndNotice({
-        ...notice,
-        body: 'I finished without replying. The turn was interrupted: aborted by user',
-      })
+      turnEndNotice(
+        agentSaid('I finished without replying. The turn was interrupted: aborted by user')
+      )
     ).toEqual({ outcome: 'interrupted', reason: null });
+    expect(interruptedLabel(DEVICE_UPDATE_REASON)).toBe(DEVICE_UPDATE_STOP_TEXT);
     expect(interruptedLabel(null)).toBe('Stopped');
+  });
+
+  it("mutes the stopped reply's last line: the agent's message just before the notice", () => {
+    const said = (id: string, kind: 'agent' | 'human', body: string) =>
+      ({
+        messageId: id,
+        sender: { kind, agentId: kind === 'agent' ? 'a1' : null },
+        body,
+      }) as unknown as ChatMessage;
+    const messages = [
+      said('m1', 'human', 'Summarise my open PRs please'),
+      said('m2', 'agent', 'Here are your open PRs:\n1. one\n2. two'),
+      said('m3', 'agent', '_Interrupted: your cloud device restarted for an update._'),
+      said('m4', 'human', 'Please carry on'),
+      said('m5', 'agent', '3. three. That is all.'),
+    ];
+    expect([...interruptedReplies(messages)]).toEqual(['m2']);
   });
 });

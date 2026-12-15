@@ -2,7 +2,11 @@ import { useQuery } from '@tanstack/react-query';
 import { observer } from 'mobx-react-lite';
 import { type ComponentProps, type ReactNode, useEffect, useState } from 'react';
 import type { ChatActivityItem, ChatApproval } from '../contracts/activity';
-import { interruptedLabel } from '../contracts/chats';
+import {
+  DEVICE_UPDATE_REASON,
+  DEVICE_UPDATE_STOP_TEXT,
+  interruptedLabel,
+} from '../contracts/chats';
 import { reasoningLabel } from '../contracts/reasoning';
 import { AgentAvatar } from '../host';
 import {
@@ -94,6 +98,22 @@ function ToolGroup({
         </div>
       )}
     </WorkLogRow>
+  );
+}
+
+/**
+ * A reply stopped by an update to its cloud device: a tinted row with a
+ * warning bar at its left, as the reply's last row.
+ */
+export function InterruptedBar() {
+  return (
+    <div
+      role="status"
+      data-testid="interrupted-bar"
+      className="mt-1 rounded-r-md border-l-4 border-border-warning bg-background-warning px-3 py-1.5 text-[13px] text-foreground-warning"
+    >
+      {DEVICE_UPDATE_STOP_TEXT}
+    </div>
   );
 }
 
@@ -453,22 +473,29 @@ export const ChatActivityBlock = observer(function ChatActivityBlock({
           active
         />
       )}
-      {ended && (
-        <div role="status">
-          <TurnEndRow
-            label={
-              turn.status === 'interrupted'
-                ? interruptedLabel(turn.stopReason ?? endReason)
-                : 'The turn ended with an error'
-            }
-            reason={turn.status === 'interrupted' ? null : endReason}
-            tone="failed"
-          />
-          {turn.status === 'error' && turn.messageId && (
-            <RetryTurn activity={activity} turn={turn} />
-          )}
-        </div>
-      )}
+      {/* A device update's notice in the room draws the bar after the reply; drawn here only without one. */}
+      {ended &&
+        turn.status === 'interrupted' &&
+        turn.stopReason === DEVICE_UPDATE_REASON &&
+        endReason === null && <InterruptedBar />}
+      {ended &&
+        (turn.status !== 'interrupted' ||
+          (turn.stopReason ?? endReason) !== DEVICE_UPDATE_REASON) && (
+          <div role="status">
+            <TurnEndRow
+              label={
+                turn.status === 'interrupted'
+                  ? interruptedLabel(turn.stopReason ?? endReason)
+                  : 'The turn ended with an error'
+              }
+              reason={turn.status === 'interrupted' ? null : endReason}
+              tone="failed"
+            />
+            {turn.status === 'error' && turn.messageId && (
+              <RetryTurn activity={activity} turn={turn} />
+            )}
+          </div>
+        )}
       {requests.length > 0 && (
         <ChatRequests activity={activity} requests={requests} asker={asker} />
       )}

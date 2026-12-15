@@ -420,9 +420,12 @@ export const TURN_INTERRUPTED_PHRASE = 'The turn was interrupted';
  * turn's row in the activity feed, or after the interrupted phrase.
  */
 export const DEVICE_UPDATE_REASON = 'device_update';
-/** What a turn stopped by an update to its cloud device says, in place of "Stopped". */
-export const DEVICE_UPDATE_STOP_TEXT =
-  'This reply was stopped because the cloud device was updated.';
+/**
+ * What a reply stopped by an update to its cloud device says, as its last
+ * row. Switch posts it in the room as the agent, in italics, so a messaging
+ * app shows it under the reply; the apps draw it on the reply itself.
+ */
+export const DEVICE_UPDATE_STOP_TEXT = 'Interrupted: your cloud device restarted for an update.';
 /** What the host posts for a turn the provider stopped at the account's usage limit, then why. */
 export const USAGE_LIMIT_STOP_PHRASE = 'I stopped before finishing:';
 
@@ -441,6 +444,8 @@ export function interruptedLabel(reason: string | null): string {
 export function turnEndNotice(message: ChatMessage): TurnEndNotice | null {
   const body = message.body.trim();
   if (message.sender.kind !== 'agent') return null;
+  if (body === DEVICE_UPDATE_STOP_TEXT || body === `_${DEVICE_UPDATE_STOP_TEXT}_`)
+    return { outcome: 'interrupted', reason: DEVICE_UPDATE_REASON };
   if (body.startsWith(USAGE_LIMIT_STOP_PHRASE))
     return { outcome: 'failed', reason: body.slice(USAGE_LIMIT_STOP_PHRASE.length).trim() || null };
   if (!body.startsWith(UNPOSTED_REPLY_MESSAGE)) return null;

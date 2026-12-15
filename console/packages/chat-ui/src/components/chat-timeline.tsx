@@ -7,6 +7,7 @@ import type { ChatAgent, ChatKickoff, ChatMessage } from '../contracts/chats';
 import {
   awaitingAgentStart,
   chatAgentNaming,
+  DEVICE_UPDATE_REASON,
   interruptedLabel,
   isSessionStartingNotice,
   liveSessionStartingNotices,
@@ -49,6 +50,7 @@ import {
   ChatActivityBlock,
   ChatRequests,
   type RowAgent,
+  InterruptedBar,
   TurnEndRow,
   turnShown,
 } from './chat-activity-block';
@@ -335,6 +337,7 @@ export const ChatTimelineView = observer(function ChatTimelineView({
       return turnKey ? [[turnKey, turnEndNotice(message)?.reason ?? null] as const] : [];
     })
   );
+  const interruptedTails = interruptedReplies(timeline.messages);
   const agentOf = (agentId: string | null) => agents.find((agent) => agent.id === agentId) ?? null;
   const find = (messageId: string) => timeline.byId(messageId);
   const turnAgents = new Map(
@@ -462,7 +465,12 @@ export const ChatTimelineView = observer(function ChatTimelineView({
       {timeline.messages.map((message, index) => {
         const notice = isSessionStartingNotice(message);
         if (notice && !liveNotices.has(message.messageId)) return null;
-        if (foldedNotices.has(message.messageId) || stopRows.has(message.messageId)) return null;
+        // A device update's notice stays, drawn as the stopped reply's last row.
+        if (
+          (foldedNotices.has(message.messageId) && !isDeviceUpdateNotice(message)) ||
+          stopRows.has(message.messageId)
+        )
+          return null;
         if (held && (message.messageId === enteringId || message.messageId === enteringOwnId))
           return null;
         if (message.sender.kind === 'system' && kickoffHeadlines.has(message.messageId))
@@ -504,6 +512,16 @@ export const ChatTimelineView = observer(function ChatTimelineView({
                 head={head}
                 named={agents.length > 1}
               />
+            ) : ended?.reason === DEVICE_UPDATE_REASON ? (
+              <AgentRow
+                id={messageAnchorId(message.messageId)}
+                className={spacing(head)}
+                agent={agentLabel}
+                serverId={serverId}
+                head={head}
+              >
+                <InterruptedBar />
+              </AgentRow>
             ) : ended ? (
               <AgentRow
                 id={messageAnchorId(message.messageId)}
@@ -603,7 +621,16 @@ export const ChatTimelineView = observer(function ChatTimelineView({
                         {entrance.typed && message.messageId === enteringId ? (
                           <TypedMessage text={messageText(message)} />
                         ) : (
-                          <ChatMarkdown>{messageText(message)}</ChatMarkdown>
+                          <ChatMarkdown
+                            className={
+                              interruptedTails.has(message.messageId)
+                                ? // Its last line is muted, so a stopped reply never reads as complete.
+                                  '[&>*:last-child:not(ul,ol)]:text-foreground-passive [&>:is(ul,ol):last-child>li:last-child]:text-foreground-passive'
+                                : undefined
+                            }
+                          >
+                            {messageText(message)}
+                          </ChatMarkdown>
                         )}
                       </div>
                     )}
@@ -920,4 +947,29 @@ function KickoffRow({
       )}
     </div>
   );
+}
+
+/** A notice that a device update stopped the agent's reply. */
+function isDeviceUpdateNotice(message: ChatMessage): boolean {
+  return turnEndNotice(message)?.reason === DEVICE_UPDATE_REASON;
+}
+
+/**
+ * The replies a device update stopped: for each of its notices, the same
+ * agent's message just before it, with nobody else between.
+ */
+export function interruptedReplies(messages: readonly ChatMessage[]): Set<string> {
+  const tails = new Set<string>();
+  messages.forEach((message, at) => {
+    if (!isDeviceUpdateNotice(message)) return;
+    const before = messages[at - 1];
+    if (
+      before &&
+      before.sender.kind === 'agent' &&
+      before.sender.agentId === message.sender.agentId &&
+      turnEndNotice(before) === null
+    )
+      tails.add(before.messageId);
+  });
+  return tails;
 }
