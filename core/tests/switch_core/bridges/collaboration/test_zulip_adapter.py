@@ -28,6 +28,7 @@ from switch_core.bridges.collaboration.error_kind import classify_bridge_error
 from switch_core.bridges.collaboration.models import (
     BridgeCredentialError,
     BridgeOperationError,
+    ChannelNotUsable,
     OutboundAttachment,
 )
 from switch_core.bridges.collaboration.session.renderers import RequestReference
@@ -920,6 +921,63 @@ async def test_a_turn_is_drawn_as_its_status_not_the_agents_words(
     assert "Here is my long answer." not in content
 
 
+async def test_an_attention_post_mentions_whoever_it_is_for_and_a_redraw_does_not(
+    zulip: FakeZulip,
+) -> None:
+    ops = zulip.add_stream("ops")
+    adapter, _ = await _quiet(zulip)
+    failed = TurnActivity(
+        [],
+        _turn("error"),
+        notify_external_id=str(PERSON),
+        error_summary="The agent stopped with an error.",
+    )
+    try:
+        ref = await adapter.post_rich(str(ops), "deployer", failed)
+        await adapter.update_rich(
+            str(ops),
+            "deployer",
+            ref,
+            TurnActivity([], _turn("error"), error_summary="Fixed, carrying on."),
+            None,
+        )
+    finally:
+        await adapter.stop()
+    posted = zulip.posted()[-1]["content"]
+    assert posted.startswith(f"**deployer:** @**|{PERSON}** ⚠️")
+    assert "@**|" not in zulip.messages[int(ref)]["content"]
+
+
+async def test_a_card_mentions_whoever_it_asks_as_text_and_as_a_poll(
+    zulip: FakeZulip,
+) -> None:
+    ops = zulip.add_stream("ops")
+    adapter, _ = await _quiet(zulip)
+    reference = RequestReference(token="tok-1", handle="R7")
+    try:
+        await adapter.post_rich(
+            str(ops),
+            "deployer",
+            RequestCard(
+                open_request(),
+                reference,
+                notify_external_id=str(PERSON),
+                unavailable_reason="The agent's computer is offline.",
+            ),
+        )
+        await adapter.post_rich(
+            str(ops),
+            "deployer",
+            RequestCard(open_request(), reference, notify_external_id=str(PERSON)),
+        )
+    finally:
+        await adapter.stop()
+    text_card, detail, poll = (p["content"] for p in zulip.posted())
+    assert text_card.startswith(f"**deployer:** @**|{PERSON}**\n")
+    assert detail.startswith(f"**deployer:** @**|{PERSON}**\n")
+    assert poll.startswith("/poll")
+
+
 async def test_an_edit_to_what_a_message_already_says_is_skipped(
     zulip: FakeZulip,
 ) -> None:
@@ -1323,6 +1381,43 @@ async def test_a_person_or_group_mention_an_agent_wrote_notifies_nobody(
     assert "@**Alice**" not in content and "@*ops-team*" not in content
 
 
+async def test_an_agent_naming_a_person_switch_knows_notifies_them(
+    zulip: FakeZulip,
+) -> None:
+    ops = zulip.add_stream("ops")
+    adapter, _ = await _quiet(zulip)
+    adapter.prime_mention_targets({"Test Person": str(PERSON), "Test": "12"})
+    try:
+        await adapter.send_message(
+            str(ops), "deployer", "@test person, the build is done", None
+        )
+    finally:
+        await adapter.stop()
+    assert zulip.posted()[-1]["content"] == (
+        f"**deployer:** @**|{PERSON}**, the build is done"
+    )
+
+
+def test_only_a_known_persons_own_name_outside_code_becomes_a_mention() -> None:
+    adapter = ZulipAdapter(config=ZulipConnectionConfig.model_validate(CONFIG))
+    adapter.prime_mention_targets(
+        {"Ann Lee": "5", "Alex Kim": "6", "alex kim": "7", "Bot": "bot-id"}
+    )
+    assert adapter._render_outbound("@Ann Lee and @Ann Leeds") == (
+        "@**|5** and @Ann Leeds"
+    )
+    assert adapter._render_outbound("@Alex Kim, @Stranger and @Bot") == (
+        "@Alex Kim, @Stranger and @Bot"
+    )
+    assert adapter._render_outbound("`@Ann Lee`\n> @Ann Lee\n```\n@Ann Lee\n```") == (
+        "`@Ann Lee`\n> @Ann Lee\n```\n@Ann Lee\n```"
+    )
+    assert adapter._render_outbound("me@Ann Lee") == "me@Ann Lee"
+    assert adapter._render_outbound("@**|5** @**|9** @**Ann Lee**") == (
+        "@**|5** @​**|9** @​**Ann Lee**"
+    )
+
+
 def test_the_apps_own_mention_in_a_notice_still_reads_as_one() -> None:
     adapter = ZulipAdapter(config=ZulipConnectionConfig.model_validate(CONFIG))
     adapter._bot_name = "Switch"
@@ -1581,6 +1676,99 @@ async def test_a_new_room_never_adopts_an_existing_channel(zulip: FakeZulip) -> 
     assert len(zulip.sent("POST", "/api/v1/users/me/subscriptions")) == 1
 
 
+async def test_a_new_room_never_joins_an_archived_channel_of_its_name(
+    zulip: FakeZulip,
+) -> None:
+    archived = zulip.add_stream("project-x", bot_in=False)
+    zulip.streams[archived]["is_archived"] = True
+    adapter, _ = await _quiet(zulip)
+    try:
+        with pytest.raises(BridgeOperationError, match="archived channel named"):
+            await adapter.create_channel("Project-X", "")
+    finally:
+        await adapter.stop()
+    assert zulip.sent("POST", "/api/v1/users/me/subscriptions") == []
+    assert BOT_ID not in zulip.streams[archived]["subscribers"]
+
+
+async def test_a_long_room_name_and_description_are_cut_to_what_zulip_takes(
+    zulip: FakeZulip,
+) -> None:
+    adapter, _ = await _quiet(zulip)
+    try:
+        created = await adapter.create_channel(
+            "x" * 70, "first line\nsecond line " + "d" * 1500
+        )
+    finally:
+        await adapter.stop()
+    assert created.name == "x" * 59 + "…"
+    assert zulip.streams[int(created.id)]["name"] == created.name
+    assert ZulipAdapter.channel_name_for(f"  {'x' * 70}  ") == created.name
+    asked = json.loads(
+        form(zulip.sent("POST", "/api/v1/users/me/subscriptions")[0])["subscriptions"]
+    )
+    description = asked[0]["description"]
+    assert len(description) == 1024 and description.endswith("…")
+    assert description.startswith("first line second line d")
+
+
+async def test_a_channel_made_whose_id_zulip_wont_give_says_it_was_made(
+    zulip: FakeZulip,
+) -> None:
+    adapter, _ = await _quiet(zulip)
+
+    def made(name: str) -> bool:
+        return any(s["name"] == name for s in zulip.streams.values())
+
+    zulip.fail(
+        "GET",
+        "/api/v1/get_stream_id",
+        lambda: html(502),
+        times=2,
+        when=lambda r: made("flaky"),
+    )
+    zulip.fail(
+        "GET",
+        "/api/v1/get_stream_id",
+        lambda: error("BAD_REQUEST", "Invalid channel name 'lost'"),
+        when=lambda r: made("lost"),
+    )
+    try:
+        flaky = await adapter.create_channel("flaky", "")
+        with pytest.raises(BridgeOperationError, match="made the channel 'lost'"):
+            await adapter.create_channel("lost", "")
+    finally:
+        await adapter.stop()
+    assert zulip.streams[int(flaky.id)]["name"] == "flaky"
+
+
+async def test_a_room_binds_only_to_a_live_channel_the_bot_is_in(
+    zulip: FakeZulip,
+) -> None:
+    joined = zulip.add_stream("ops")
+    elsewhere = zulip.add_stream("elsewhere", bot_in=False)
+    archived = zulip.add_stream("old")
+    zulip.streams[archived]["is_archived"] = True
+    adapter, _ = await _quiet(zulip)
+    try:
+        await adapter.check_channel_usable(str(joined))
+        refusals = {}
+        for channel_id in ("general", "404", str(archived), str(elsewhere)):
+            with pytest.raises(ChannelNotUsable) as refused:
+                await adapter.check_channel_usable(channel_id)
+            refusals[channel_id] = str(refused.value)
+        zulip.fail("GET", f"/api/v1/streams/{joined}", lambda: html(502), times=99)
+        with pytest.raises(BridgeOperationError):
+            await adapter.check_channel_usable(str(joined))
+    finally:
+        await adapter.stop()
+    assert "not a Zulip channel id" in refusals["general"]
+    assert "Invalid channel ID" in refusals["404"]
+    assert "#old is archived" in refusals[str(archived)]
+    assert "Subscribe the bot" in refusals[str(elsewhere)]
+    assert BOT_ID not in zulip.streams[elsewhere]["subscribers"]
+
+
 async def test_a_retired_channel_is_left_to_its_people(zulip: FakeZulip) -> None:
     ops = zulip.add_stream("ops", members=(PERSON,))
     adapter, _ = await _quiet(zulip)
@@ -1597,10 +1785,23 @@ async def test_a_rooms_link_opens_its_channel_on_the_web(zulip: FakeZulip) -> No
     try:
         assert await adapter.channel_deeplink("6") == f"{SERVER}/#narrow/channel/6"
         assert await adapter.channel_web_url("6") == f"{SERVER}/#narrow/channel/6"
-        assert await adapter.channel_deeplink("dm:9") == f"{SERVER}/#narrow/dm/9"
     finally:
         await adapter.stop()
     assert ZulipAdapter.docs_slug == "zulip"
+
+
+async def test_a_buddy_chats_link_opens_the_persons_chat_with_the_bot(
+    zulip: FakeZulip,
+) -> None:
+    unconfirmed = ZulipAdapter(config=ZulipConnectionConfig.model_validate(CONFIG))
+    adapter, _ = await _quiet(zulip)
+    try:
+        link = await adapter.channel_deeplink(f"dm:{PERSON}")
+        assert await adapter.channel_web_url(f"dm:{PERSON}") == link
+    finally:
+        await adapter.stop()
+    assert link == f"{SERVER}/#narrow/dm/{PERSON},{BOT_ID}-dm"
+    assert await unconfirmed.channel_deeplink(f"dm:{PERSON}") is None
 
 
 async def test_people_are_added_by_user_id_and_those_refused_are_named(
@@ -1616,6 +1817,32 @@ async def test_people_are_added_by_user_id_and_those_refused_are_named(
         await adapter.stop()
     assert left_out == ["404"]
     assert PERSON in zulip.streams[ops]["subscribers"]
+
+
+async def test_a_timeout_adding_one_person_leaves_out_only_them(
+    zulip: FakeZulip,
+) -> None:
+    zulip.add_user(11, "Other Person")
+    ops = zulip.add_stream("ops")
+    adapter, _ = await _quiet(zulip)
+
+    def timed_out() -> httpx.Response:
+        raise httpx.ReadTimeout("Zulip took too long")
+
+    zulip.fail(
+        "POST",
+        "/api/v1/users/me/subscriptions",
+        timed_out,
+        when=lambda r: form(r).get("principals") == f"[{PERSON}]",
+    )
+    try:
+        left_out = await adapter.add_users_to_channel(
+            str(ops), ["a", "b"], [str(PERSON), "11"]
+        )
+    finally:
+        await adapter.stop()
+    assert left_out == [str(PERSON)]
+    assert 11 in zulip.streams[ops]["subscribers"]
 
 
 async def test_a_channels_members_are_its_people(zulip: FakeZulip) -> None:

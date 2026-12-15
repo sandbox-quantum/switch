@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Collection, Iterator
 from dataclasses import dataclass
 
 from switch_core.agent_display_name import ZERO_WIDTH_SPACE
@@ -83,6 +83,8 @@ _NOTIFYING_MENTION = re.compile(
 _MASS_MENTION = re.compile(
     r"@_?\*\*(all|everyone|stream|channel|topic)\*\*", re.IGNORECASE
 )
+# What may stand before the `@` of a mention Zulip reads as one.
+_BEFORE_MENTION = r"(?<![^\s'\"(\{\[/<])"
 # A link to a message in a channel, as quote-and-reply writes it: the
 # channel's id (with its name after a dash), the topic, and the message.
 _MESSAGE_LINK = re.compile(
@@ -158,6 +160,34 @@ def defuse_mentions(content: str, own_mention: str) -> str:
 def defuse_mass_mentions(text: str) -> str:
     """`@**all**` and its kin as text, so a relayed post notifies nobody."""
     return _MASS_MENTION.sub(lambda match: f"@{ZERO_WIDTH_SPACE}{match.group(1)}", text)
+
+
+def people_pattern(names: Collection[str]) -> re.Pattern[str]:
+    """What `mention_people` looks for: `@` and one of `names`, ignoring case,
+    where Zulip would read a mention. The longest name is tried first, since
+    a Zulip name can hold spaces: `@Ann Lee` is Ann Lee, not Ann."""
+    choices = "|".join(
+        re.escape(name) for name in sorted(names, key=len, reverse=True) if name
+    )
+    return re.compile(rf"{_BEFORE_MENTION}@({choices})(?!\w)", re.IGNORECASE)
+
+
+def mention_people(
+    content: str, pattern: re.Pattern[str], mention: Callable[[str], str | None]
+) -> str:
+    """`content` with each `@name` `pattern` finds in the message's own prose,
+    outside inline code, written as `mention(name)`, or as it was where that
+    is None."""
+
+    def mentioned(match: re.Match[str]) -> str:
+        return mention(match.group(1)) or match.group(0)
+
+    return "\n".join(
+        _outside_inline_code(line, lambda text: pattern.sub(mentioned, text))
+        if prose
+        else line
+        for line, prose in _walk(content)
+    )
 
 
 def outside_quotes_and_code(content: str) -> str:

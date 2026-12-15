@@ -44,6 +44,7 @@ from urllib.parse import quote, urljoin
 import httpx
 from sqlalchemy import exc as sa_exc
 
+from switch_core.agent_display_name import ZERO_WIDTH_SPACE
 from switch_core.bridges.collaboration.adapter import (
     ActivityMark,
     ActivityMarkRefused,
@@ -70,6 +71,7 @@ from switch_core.bridges.collaboration.models import (
     BridgeErrorKind,
     BridgeOperationError,
     ChannelMembers,
+    ChannelNotUsable,
     ChannelRetirement,
     ChannelType,
     CreatedChannel,
@@ -189,6 +191,16 @@ _DEFAULT_TOPIC_LIMIT = 60
 _LABEL_ROOM = 200
 # How long a channel's settings are trusted before they are asked again.
 _STREAM_TTL_SECONDS = 300.0
+# Zulip's limits on a channel's name and description (`Stream`).
+_CHANNEL_NAME_LIMIT = 60
+_CHANNEL_DESCRIPTION_LIMIT = 1024
+# How long after the bot made a channel its subscription to it is taken for
+# `create_channel`'s, wherever that ran: the bot makes channels nowhere else.
+_SELF_MADE_SECONDS = 600.0
+# How many times the id of a channel just made is asked for.
+_CREATED_LOOKUP_TRIES = 3
+# A mention by user id alone, `@**|9**`, as `defuse_mentions` leaves it.
+_DEFUSED_ID_MENTION = re.compile(rf"@{ZERO_WIDTH_SPACE}\*\*\|(\d+)\*\*")
 # What each work mark is drawn as. Only the working mark is drawn
 # (`supports_queue_reaction` is off): one reaction fewer per prompt.
 _ACTIVITY_EMOJI: dict[ActivityMark, str] = {"working": "eyes", "queued": "hourglass"}
@@ -469,8 +481,15 @@ class ZulipAdapter(PlatformAdapter):
         self._unmarked: list[int] = []
         self._people: dict[int, _Person] = {}
         self._people_loaded = False
+        # People core knows on this bridge, by name (lowercased; None where
+        # two share it) and by id: whom an agent's `@name` notifies.
+        self._mentionable: dict[str, int | None] = {}
+        self._mentionable_ids: set[int] = set()
+        self._mention_pattern: re.Pattern[str] | None = None
         self._subscribed: set[int] | None = None
         self._self_subscribed: set[int] = set()
+        # The names (lowercased) of channels `create_channel` is making.
+        self._creating: set[str] = set()
         self._streams: dict[int, tuple[_Stream, float]] = {}
         self._topic_roots: _Recent[tuple[int, str], int] = _Recent(_REMEMBERED)
         self._places: _Recent[int, tuple[int, str]] = _Recent(_REMEMBERED)
@@ -1895,7 +1914,7 @@ class ZulipAdapter(PlatformAdapter):
                 was_in = self._subscribed is not None and stream_id in self._subscribed
                 if self._subscribed is not None:
                     self._subscribed.add(stream_id)
-                if was_in or stream_id in self._self_subscribed:
+                if was_in or self._not_news(sub, stream_id):
                     continue
                 if self._on_app_joined is None:
                     continue
@@ -1923,6 +1942,31 @@ class ZulipAdapter(PlatformAdapter):
                 await self._mark_stream_read(stream_id)
         elif op in ("peer_add", "peer_remove"):
             await self._on_peers(event, joined=op == "peer_add")
+
+    def _not_news(self, sub: dict[str, Any], stream_id: int) -> bool:
+        """Whether the bot's subscription to a channel is not core's to
+        bridge: a channel `create_channel` made for a room, in this process
+        or another, or an archived channel, where no room could post."""
+        if stream_id in self._self_subscribed:
+            return True
+        if str(sub.get("name") or "").strip().lower() in self._creating:
+            return True
+        created = sub.get("date_created")
+        if (
+            self._bot_user_id is not None
+            and sub.get("creator_id") == self._bot_user_id
+            and isinstance(created, int)
+            and time.time() - created < _SELF_MADE_SECONDS
+        ):
+            return True
+        if sub.get("is_archived"):
+            logger.warning(
+                "The Switch bot was subscribed to archived Zulip channel %s, "
+                "which is not bridged: no room could post there",
+                stream_id,
+            )
+            return True
+        return False
 
     async def _on_peers(self, event: dict[str, Any], *, joined: bool) -> None:
         streams = [int(s) for s in event.get("stream_ids", [])]
@@ -2216,18 +2260,20 @@ class ZulipAdapter(PlatformAdapter):
     def _pollable(self, card: RequestCard) -> tuple[str, list[str]] | None:
         """The card's detail and its poll's options, or None where the card
         stays text: no single choice to make, labels a poll would change, or
-        a form too long to answer from."""
+        a form too long to answer from. The detail leads with whoever the
+        card asks, as `rich_fallback_text` draws it."""
         if card.unavailable_reason:
             return None
         controls = offered_controls(card.request)
         labels = polls.poll_labels(controls)
         if labels is None:
             return None
+        lead = self._notify_lead(card)
         drawn = render_request(
             card.request,
             card.reference,
             escape=self._rich_escape,
-            limit=self.rich_fallback_limit(),
+            limit=max(1, self.rich_fallback_limit() - len(lead)),
             markup=self.rich_markup(),
             responder=None,
             unavailable_reason=None,
@@ -2236,7 +2282,7 @@ class ZulipAdapter(PlatformAdapter):
         )
         if not drawn.answerable:
             return None
-        return drawn.text, [self._poll_text(label) for label in labels]
+        return lead + drawn.text, [self._poll_text(label) for label in labels]
 
     async def _post_poll_card(
         self,
@@ -3190,7 +3236,11 @@ class ZulipAdapter(PlatformAdapter):
         """A turn as its compact status (`turn_status`), not the transcript:
         the agent's reply reaches the topic as a message of its own. A card
         as the base draws it, with whoever answered it named as Zulip names
-        them (`responder_label`)."""
+        them (`responder_label`).
+
+        Whoever the post is for (`notify_external_id`, given on its first
+        post only) is mentioned so that Zulip notifies them: at the head of a
+        turn's status, and on a line of its own above a card."""
         if isinstance(content, TurnActivity):
             tail = f"\n{self.unnotified_notice()}" if content.notify_unreachable else ""
             return (
@@ -3202,7 +3252,7 @@ class ZulipAdapter(PlatformAdapter):
                     markup=self.rich_markup(),
                     elapsed_seconds=content.elapsed_seconds,
                     mention=(
-                        self._mention_label(content.notify_external_id)
+                        self._notifying_mention(content.notify_external_id)
                         if content.notify_external_id
                         else None
                     ),
@@ -3211,19 +3261,34 @@ class ZulipAdapter(PlatformAdapter):
                 )
                 + tail
             )
-        if content.responder_external_id is None:
-            return super().rich_fallback_text(content)
-        return render_request(
-            content.request,
-            content.reference,
-            escape=self._rich_escape,
-            limit=self.rich_fallback_limit(),
-            markup=self.rich_markup(),
-            responder=self._mention_label(content.responder_external_id),
-            unavailable_reason=content.unavailable_reason,
-            control_label_limit=None,
-            tick_menu=False,
-        ).text
+        lead = self._notify_lead(content)
+        return (
+            lead
+            + render_request(
+                content.request,
+                content.reference,
+                escape=self._rich_escape,
+                limit=max(1, self.rich_fallback_limit() - len(lead)),
+                markup=self.rich_markup(),
+                responder=(
+                    self._mention_label(content.responder_external_id)
+                    if content.responder_external_id
+                    else None
+                ),
+                unavailable_reason=content.unavailable_reason,
+                control_label_limit=None,
+                tick_menu=False,
+            ).text
+        )
+
+    def _notify_lead(self, card: RequestCard) -> str:
+        """The line above a card that mentions whoever it asks, or nothing."""
+        mention = (
+            self._notifying_mention(card.notify_external_id)
+            if card.notify_external_id
+            else None
+        )
+        return f"{mention}\n" if mention else ""
 
     def responder_label(self, channel_id: str, external_user_id: str) -> str | None:
         """ "you" in that person's own direct chat; elsewhere a silent mention,
@@ -3235,6 +3300,16 @@ class ZulipAdapter(PlatformAdapter):
     def _mention_label(self, external_user_id: str) -> str | None:
         name = self._person_name(external_user_id)
         return f"@_**{name}|{external_user_id}**" if name else None
+
+    def _notifying_mention(self, external_user_id: str) -> str | None:
+        """A mention that notifies the person: by id alone, which Zulip shows
+        with their name as it is now, whatever name this process last saw.
+        Someone named this way is mentionable from then on
+        (`_render_outbound`)."""
+        if not external_user_id.isdigit():
+            return None
+        self._mentionable_ids.add(int(external_user_id))
+        return f"@**|{external_user_id}**"
 
     # ── Direct chats ─────────────────────────────────────────────────────────
 
@@ -3369,7 +3444,58 @@ class ZulipAdapter(PlatformAdapter):
                 "switch-buddy, so a room can't be bound to it."
             )
 
+    async def check_channel_usable(self, channel_id: str) -> None:
+        """A channel Zulip has, not archived, with the bot subscribed: the bot
+        hears only the channels it is in. The bot is not subscribed here,
+        since its subscription brings the channel into Switch as a room of
+        its own (`_on_subscription`), which would race the one being bound."""
+        if not channel_id.isdigit():
+            raise ChannelNotUsable(
+                f"{channel_id!r} is not a Zulip channel id. A channel's id is "
+                "the number in its link, after #narrow/channel/."
+            )
+        try:
+            stream = await self._fetch_stream(int(channel_id))
+            if stream.archived:
+                raise ChannelNotUsable(
+                    f"Zulip channel #{stream.name} is archived, so a room there "
+                    "could not post. Unarchive it in Zulip first."
+                )
+            if self._bot_user_id is None:
+                raise BridgeOperationError(
+                    "Zulip has not confirmed the Switch bot yet, so whether it "
+                    f"is in channel {channel_id} can't be checked. Try again in "
+                    "a moment."
+                )
+            answer = await self._call(
+                "GET", f"/api/v1/users/{self._bot_user_id}/subscriptions/{channel_id}"
+            )
+        except ZulipError as exc:
+            if transient(exc) or dead_bot(exc):
+                raise BridgeOperationError(
+                    f"Zulip would not describe channel {channel_id}: {exc}"
+                ) from exc
+            raise ChannelNotUsable(
+                f"Zulip has no channel {channel_id} the Switch bot can see: {exc.msg}"
+            ) from exc
+        except httpx.HTTPError as exc:
+            raise BridgeOperationError(
+                f"Zulip would not describe channel {channel_id}: {exc}"
+            ) from exc
+        if not answer.get("is_subscribed"):
+            raise ChannelNotUsable(
+                f"The Switch bot isn't subscribed to Zulip channel #{stream.name}, "
+                "so a room there would hear nothing. Subscribe the bot to the "
+                "channel in Zulip, which brings it into Switch as a room."
+            )
+
     # ── Channels ─────────────────────────────────────────────────────────────
+
+    @classmethod
+    def channel_name_for(cls, room_name: str) -> str:
+        """The room's name as Zulip keeps a channel's: stripped, and cut with
+        an ellipsis to the 60 characters Zulip allows."""
+        return ztext.cut(room_name.strip(), _CHANNEL_NAME_LIMIT)
 
     async def create_channel(
         self,
@@ -3380,38 +3506,104 @@ class ZulipAdapter(PlatformAdapter):
         owner_external_id: str | None = None,
     ) -> CreatedChannel:
         """A new channel, never an existing one of the same name: subscribing
-        to a name Zulip already has would join that channel instead."""
+        to a name Zulip already has, an archived channel's too, would join
+        that channel instead. A name or description longer than Zulip allows
+        is cut with an ellipsis (`channel_name_for`).
+
+        The bot's subscription to the new channel is not reported as the bot
+        added to it (`_not_news`): the channel is the room's being made."""
+        channel_name = self.channel_name_for(name)
+        description = ztext.cut(
+            " ".join(topic.splitlines()).strip(), _CHANNEL_DESCRIPTION_LIMIT
+        )
         try:
-            await self._call("GET", "/api/v1/get_stream_id", params={"stream": name})
+            await self._call(
+                "GET", "/api/v1/get_stream_id", params={"stream": channel_name}
+            )
         except ZulipError as exc:
             if transient(exc) or dead_bot(exc):
                 raise
         else:
             raise BridgeOperationError(
-                f"Zulip already has a channel named {name!r}. Pick another name, "
+                f"Zulip already has a channel named {channel_name!r}. Pick another name, "
                 "or connect the room to that channel instead."
             )
+        await self._refuse_archived_name(channel_name)
+        key = channel_name.lower()
+        self._creating.add(key)
         try:
-            await self._call(
-                "POST",
-                "/api/v1/users/me/subscriptions",
-                data={
-                    "subscriptions": json.dumps([{"name": name, "description": topic}]),
-                    "invite_only": json.dumps(channel_type == "channel_private"),
-                },
-            )
-            found = await self._call(
-                "GET", "/api/v1/get_stream_id", params={"stream": name}
+            try:
+                await self._call(
+                    "POST",
+                    "/api/v1/users/me/subscriptions",
+                    data={
+                        "subscriptions": json.dumps(
+                            [{"name": channel_name, "description": description}]
+                        ),
+                        "invite_only": json.dumps(channel_type == "channel_private"),
+                    },
+                )
+            except ZulipError as exc:
+                raise BridgeOperationError(
+                    f"Zulip would not create the channel {channel_name!r}: {exc.msg}"
+                ) from exc
+            stream_id = await self._created_stream_id(channel_name)
+            self._self_subscribed.add(stream_id)
+            if self._subscribed is not None:
+                self._subscribed.add(stream_id)
+        finally:
+            self._creating.discard(key)
+        return CreatedChannel(id=str(stream_id), name=channel_name)
+
+    async def _refuse_archived_name(self, name: str) -> None:
+        """Refuse a name an archived channel has: Zulip keeps it, and a
+        subscription to the name would subscribe the bot to that channel."""
+        try:
+            answer = await self._call(
+                "GET", "/api/v1/streams", params={"exclude_archived": "false"}
             )
         except ZulipError as exc:
+            if transient(exc) or dead_bot(exc):
+                raise
             raise BridgeOperationError(
-                f"Zulip would not create the channel {name!r}: {exc.msg}"
+                f"Zulip would not list its channels, so whether {name!r} is free "
+                f"can't be told: {exc.msg}"
             ) from exc
-        stream_id = int(found["stream_id"])
-        self._self_subscribed.add(stream_id)
-        if self._subscribed is not None:
-            self._subscribed.add(stream_id)
-        return CreatedChannel(id=str(stream_id), name=name)
+        key = name.lower()
+        for stream in answer.get("streams", []):
+            if stream.get("is_archived") and str(stream.get("name", "")).lower() == key:
+                raise BridgeOperationError(
+                    f"Zulip has an archived channel named {name!r}, and keeps its "
+                    "name. Pick another name, or unarchive that channel in Zulip "
+                    "and connect the room to it."
+                )
+
+    async def _created_stream_id(self, name: str) -> int:
+        """The id of the channel named `name` the bot has just made, asked
+        again where Zulip could not be reached."""
+        tries = 1
+        while True:
+            try:
+                found = await self._call(
+                    "GET", "/api/v1/get_stream_id", params={"stream": name}
+                )
+                return int(found["stream_id"])
+            except (ZulipError, httpx.HTTPError) as exc:
+                passing = not isinstance(exc, ZulipError) or transient(exc)
+                if not passing or tries >= _CREATED_LOOKUP_TRIES:
+                    raise BridgeOperationError(
+                        f"Zulip made the channel {name!r} but would not say which "
+                        f"channel it is: {exc}. Connect the room to that channel "
+                        "instead."
+                    ) from exc
+                logger.warning(
+                    "Zulip made channel %r but could not be asked its id, "
+                    "asking again: %s",
+                    name,
+                    exc,
+                )
+            tries += 1
+            await asyncio.sleep(self.retry_seconds)
 
     async def retire_channel(self, external_channel_id: str) -> RetireOutcome:
         """Unsubscribe the bot from the channel, which stays with its people."""
@@ -3455,10 +3647,18 @@ class ZulipAdapter(PlatformAdapter):
 
     async def channel_deeplink(self, external_channel_id: str) -> str | None:
         """The channel, or the direct chat, in Zulip on the web: Zulip has no
-        app-link scheme, and its apps open these."""
+        app-link scheme, and its apps open these.
+
+        A direct chat's link names both people, the bot and the person, as
+        Zulip's own links do: Zulip leaves out whoever opens a link, so one
+        naming the person alone opens their notes to themselves. None until
+        Zulip has confirmed the bot."""
         user = _dm_user(external_channel_id)
         if user is not None:
-            return f"{self._config.server_url}/#narrow/dm/{user}"
+            if self._bot_user_id is None:
+                return None
+            people = ",".join(str(i) for i in sorted({user, self._bot_user_id}))
+            return f"{self._config.server_url}/#narrow/dm/{people}-dm"
         if not external_channel_id.isdigit():
             return None
         return f"{self._config.server_url}/#narrow/channel/{quote(external_channel_id)}"
@@ -3490,7 +3690,7 @@ class ZulipAdapter(PlatformAdapter):
                         "principals": json.dumps([int(external_id)]),
                     },
                 )
-            except (ZulipError, ValueError) as exc:
+            except (ZulipError, httpx.HTTPError, ValueError) as exc:
                 logger.warning(
                     "Could not add Zulip user %s to a channel: %s", external_id, exc
                 )
@@ -3563,11 +3763,48 @@ class ZulipAdapter(PlatformAdapter):
 
     def _render_outbound(self, content: str) -> str:
         """Switch Markdown is Zulip's Markdown for everything Switch writes,
-        except a mention: any `@**Name**` or `@*group*` but the bot's own came
-        from somewhere else, text an agent echoed, and is shown as written
-        without notifying anyone."""
+        except a mention.
+
+        Any `@**Name**` or `@*group*` but the bot's own came from somewhere
+        else, text an agent echoed, and is shown as written without notifying
+        anyone. A person Switch knows here (`prime_mention_targets`, or one
+        a post was for, `_notifying_mention`) is mentioned so they are
+        notified: their mention by id stays one, and an `@Full Name` naming
+        them, outside quotes and code, becomes one."""
         own = self.render_app_mention(self._bot_name) if self._bot_name else ""
-        return ztext.defuse_mentions(content, own)
+        defused = _DEFUSED_ID_MENTION.sub(
+            self._rearmed, ztext.defuse_mentions(content, own)
+        )
+        if not self._mentionable:
+            return defused
+        if self._mention_pattern is None:
+            self._mention_pattern = ztext.people_pattern(self._mentionable)
+        return ztext.mention_people(defused, self._mention_pattern, self._named)
+
+    def _rearmed(self, match: re.Match[str]) -> str:
+        """A mention by id `defuse_mentions` broke, notifying again where it
+        is of someone Switch knows here."""
+        if int(match.group(1)) not in self._mentionable_ids:
+            return match.group(0)
+        return f"@**|{match.group(1)}**"
+
+    def _named(self, name: str) -> str | None:
+        """The notifying mention of the one person Switch knows by `name`."""
+        user_id = self._mentionable.get(name.lower())
+        return self._notifying_mention(str(user_id)) if user_id is not None else None
+
+    def prime_mention_targets(self, targets: dict[str, str]) -> None:
+        """Learn whom an `@Full Name` names: core's people on this bridge, by
+        their Zulip name and user id. A name two people share names neither."""
+        for name, external_id in targets.items():
+            key = name.strip().lower()
+            if not key or not external_id.isdigit():
+                continue
+            user_id = int(external_id)
+            self._mentionable_ids.add(user_id)
+            known = self._mentionable.get(key, user_id)
+            self._mentionable[key] = user_id if known == user_id else None
+            self._mention_pattern = None
 
     def translate_inbound(self, raw_message: str) -> str:
         return ztext.translate_inbound(raw_message)
