@@ -261,6 +261,9 @@ class _Recent[K, V]:
     def drop(self, key: K) -> None:
         self._items.pop(key, None)
 
+    def items(self) -> list[tuple[K, V]]:
+        return list(self._items.items())
+
     def drop_value(self, value: V) -> None:
         for key in [k for k, v in self._items.items() if v == value]:
             del self._items[key]
@@ -692,9 +695,28 @@ class ZulipAdapter(PlatformAdapter):
                 for poll_id, record in stored_polls.items()
                 if isinstance(record, dict)
             }
+        system_bots = state.get("system_bots")
+        if isinstance(system_bots, dict):
+            for user_id, name in system_bots.items():
+                self._people[int(user_id)] = _Person(
+                    name=str(name), is_bot=True, system=True
+                )
+        failures = state.get("relay_failures")
+        if isinstance(failures, dict):
+            for message_id, tries in failures.items():
+                if isinstance(tries, int):
+                    self._relay_failures.put(int(message_id), tries)
+        rewalk_up_to = state.get("rewalk_up_to")
+        if isinstance(rewalk_up_to, int):
+            self._newest_message_id = rewalk_up_to
+            self._rewalk_at = time.monotonic()
 
     def _snapshot(self) -> dict[str, object]:
-        """The whole state to store, as it is now."""
+        """The whole state to store, as it is now.
+
+        With it go Zulip's own bots, which only a register names, and the
+        messages whose relay failed, so a queue resumed elsewhere still skips
+        the one and reads the others again, counting their tries."""
         state: dict[str, object] = {
             "bot": self._claim,
             "live_turns": self.edits_messages,
@@ -706,7 +728,18 @@ class ZulipAdapter(PlatformAdapter):
                 "topics_policy": self._realm_topics_policy,
             },
             "polls": copy.deepcopy(self._poll_records),
+            "system_bots": {
+                str(user_id): person.name
+                for user_id, person in self._people.items()
+                if person.system
+            },
+            "relay_failures": {
+                str(message_id): tries
+                for message_id, tries in self._relay_failures.items()
+            },
         }
+        if self._rewalk_at is not None:
+            state["rewalk_up_to"] = self._newest_message_id
         position = self._position()
         if position is not None:
             state["queue_id"], state["last_event_id"] = position
@@ -840,7 +873,9 @@ class ZulipAdapter(PlatformAdapter):
 
     async def _walk_unread_again(self) -> None:
         """Read the unread messages again: the queue has moved past those
-        whose relay failed."""
+        whose relay failed. Saved once done, so whoever resumes the queue
+        knows whether any are still to be read again, and how often each
+        has failed."""
         self._rewalk_at = None
         try:
             await self._mark_read([])
@@ -853,6 +888,7 @@ class ZulipAdapter(PlatformAdapter):
             if self._rewalk_at is None:
                 self._rewalk_at = time.monotonic() + self.relay_retry_seconds
             raise
+        await self._save_state()
 
     async def _after_failure(self, exc: BaseException) -> None:
         found = zulip_error_in(exc)

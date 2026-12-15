@@ -282,6 +282,57 @@ async def test_a_message_that_keeps_failing_is_marked_read_after_three_tries(
     assert f"Zulip message {poison} could not be relayed in 3 tries" in caplog.text
 
 
+async def test_whoever_resumes_the_queue_reads_a_failed_message_again(
+    zulip: FakeZulip,
+) -> None:
+    ops = zulip.add_stream("ops")
+    first, heard = make_adapter(listened_before(), listening=True)
+    first.relay_retry_seconds = 60.0
+
+    async def refuse(message: InboundMessage) -> None:
+        raise ValueError("this message breaks the bridge, here")
+
+    await _start_hearing(zulip, refuse, heard, first)
+    flaky = zulip.post(PERSON, ops, "deploys", "flaky")
+    await until(lambda: first._relay_failures.get(flaky) == 1)
+    await until(lambda: heard.saved[-1]["last_event_id"] == first._last_event_id)
+    stored = dict(heard.saved[-1])
+    await first.stop()
+    second, heard_again = await _listening(zulip, stored)
+    await until(lambda: _content(heard_again) == ["flaky"] and zulip.unread == set())
+    await second.stop()
+    assert len(zulip.registrations) == 1
+
+
+async def test_a_message_that_keeps_failing_runs_out_of_tries_across_holders(
+    zulip: FakeZulip, caplog: pytest.LogCaptureFixture
+) -> None:
+    ops = zulip.add_stream("ops")
+    first, heard = make_adapter(listened_before(), listening=True)
+    first.relay_retry_seconds = 60.0
+    tries = 0
+
+    async def refuse(message: InboundMessage) -> None:
+        nonlocal tries
+        tries += 1
+        raise ValueError("this message breaks the bridge")
+
+    await _start_hearing(zulip, refuse, heard, first)
+    poison = zulip.post(PERSON, ops, "deploys", "poison")
+    await until(lambda: tries == 1)
+    await until(lambda: heard.saved[-1]["last_event_id"] == first._last_event_id)
+    stored = dict(heard.saved[-1])
+    await first.stop()
+    second, heard_again = make_adapter(stored, listening=True)
+    with caplog.at_level(logging.ERROR):
+        await _start_hearing(zulip, refuse, heard_again, second)
+        await until(lambda: zulip.unread == set())
+    await asyncio.sleep(0.1)
+    await second.stop()
+    assert tries == 3
+    assert f"Zulip message {poison} could not be relayed in 3 tries" in caplog.text
+
+
 @pytest.mark.parametrize(
     "failure",
     [
@@ -741,6 +792,32 @@ async def test_the_bots_own_and_notification_bots_messages_are_not_relayed(
     await asyncio.sleep(0.05)
     await adapter.stop()
     assert _content(heard) == ["a person"]
+
+
+async def test_notification_bot_stays_known_to_whoever_resumes_the_queue(
+    zulip: FakeZulip, caplog: pytest.LogCaptureFixture
+) -> None:
+    ops = zulip.add_stream("ops")
+    first, heard = await _listening(zulip, listened_before())
+    await until(lambda: heard.saved[-1].get("queue_id") == first._queue_id)
+    stored = dict(heard.saved[-1])
+    await first.stop()
+    with caplog.at_level(logging.ERROR):
+        second, heard_again = await _listening(zulip, stored)
+        zulip.post(
+            NOTIFICATION_BOT_ID,
+            ops,
+            "deploys",
+            "@_**Test Person|9** has marked this topic as resolved.",
+        )
+        zulip.post(PERSON, ops, "deploys", "a person")
+        await until(lambda: len(heard_again.messages) == 1)
+        await asyncio.sleep(0.05)
+    await second.stop()
+    assert _content(heard_again) == ["a person"]
+    assert len(zulip.registrations) == 1
+    assert not zulip.sent("GET", f"/api/v1/users/{NOTIFICATION_BOT_ID}")
+    assert "could not be relayed" not in caplog.text
 
 
 async def test_another_bots_channel_message_is_relayed_as_an_apps(

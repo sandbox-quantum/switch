@@ -680,8 +680,10 @@ class FakeZulip:
                     ]
                 )
             case ("GET", ["users", user_id]):
+                # Zulip's own bots live in a realm of their own, which this
+                # endpoint doesn't look in.
                 found = self.users.get(int(user_id))
-                if found is None:
+                if found is None or found.get("is_system_bot"):
                     return error("BAD_REQUEST", "No such user")
                 return ok(user=found)
             case ("GET", ["users", user_id, "subscriptions", stream_id]):
