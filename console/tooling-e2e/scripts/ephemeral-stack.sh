@@ -360,8 +360,11 @@ if [ "$NEEDS_CONTROLLER" = 1 ]; then
     exit 1
   fi
 
-  mkdir -p "$WORK/agent-dir"
-  PROVIDER_ENV=(SWITCH_E2E_CONTROLLER_ID="$CONTROLLER_ID" SWITCH_E2E_AGENT_DIR="$WORK/agent-dir")
+  # Place the agent's working directory under the controller's own workspaces
+  # folder so device policy allows it without touching $HOME/.switch.
+  AGENT_DIR="$WORK/controller/workspaces/agent-dir"
+  mkdir -p "$AGENT_DIR"
+  PROVIDER_ENV=(SWITCH_E2E_CONTROLLER_ID="$CONTROLLER_ID" SWITCH_E2E_AGENT_DIR="$AGENT_DIR")
 fi
 
 BROWSER_ENV=()

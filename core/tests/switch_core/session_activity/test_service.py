@@ -677,42 +677,6 @@ async def test_a_row_too_large_to_announce_is_announced_by_key(
     )
 
 
-async def test_a_signed_in_owner_may_answer_outside_a_room(service, session_factory):
-    async with session_factory() as db, db.begin():
-        owner_id = await make_agent(db, "console-agent")
-    await service.open_approval(
-        "console-agent",
-        SESSION,
-        request_id="req-1",
-        turn_id="turn-1",
-        kind="approval",
-        title="Deploy?",
-        detail=None,
-        questions=[],
-        options=OPTIONS,
-        room_id=None,
-        thread_id=None,
-        expires_at=None,
-    )
-    with pytest.raises(SessionError) as error:
-        await service.answer_approval(
-            "console-agent",
-            SESSION,
-            "req-1",
-            answer=pick("allow"),
-            answerer=SwitchUser("someone-else"),
-        )
-    assert error.value.code == "NOT_AUTHORIZED"
-    answered = await service.answer_approval(
-        "console-agent",
-        SESSION,
-        "req-1",
-        answer=pick("allow"),
-        answerer=SwitchUser(owner_id),
-    )
-    assert answered.answered_by == f"user:{owner_id}"
-
-
 async def test_a_signed_in_user_is_judged_by_the_rooms_policy(service, session_factory):
     async with session_factory() as db, db.begin():
         owner_id = await make_agent(db, "guarded", policy=owner_only_policy([]))

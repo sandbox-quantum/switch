@@ -17,8 +17,10 @@ answer the agent ends its turn on takes it at once.
 
 A turn has a status from its start: until the agent posts, the status is a
 post of its own in the agent's name, with no words. The agent's first post
-takes the status at once and that post is deleted, as it is when the turn ends
-well with nothing said. A turn waiting on a question or approval before the
+takes the status as any newer post does, once the agent has kept working after
+it, and the post that carried it is then deleted. A turn that ends well before
+that, as one answered in a single post does, has that post deleted and nothing
+drawn on the answer. A turn waiting on a question or approval before the
 agent has posted gets none: the card is there to see. Nothing is posted for
 the agent when a message is steered into its turn.
 """

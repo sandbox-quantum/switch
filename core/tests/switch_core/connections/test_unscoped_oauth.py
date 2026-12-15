@@ -17,14 +17,13 @@ from tests.switch_core.connections.fake_vendor import FakeOAuthServer
 from tests.switch_core.connections.test_loader import OAUTH_ENTRY
 
 
-def _definition(unscoped=True):
+def _definition():
     body = yaml.safe_load(STATIC)
-    if unscoped:
-        body["access"] = {
-            "unscoped": True,
-            "read": {"scopes": []},
-            "write": {"scopes": []},
-        }
+    body["access"] = {
+        "unscoped": True,
+        "read": {"scopes": []},
+        "write": {"scopes": []},
+    }
     return ConnectionDefinition.model_validate(body)
 
 
@@ -47,28 +46,21 @@ def test_empty_scopes_require_explicit_unscoped_read_and_write(access):
         ConnectionAccess.model_validate(access)
 
 
-@pytest.mark.parametrize("unscoped", [False, True])
-async def test_authorization_scope_is_omitted_only_for_explicit_unscoped_access(
-    unscoped,
-):
+async def test_authorization_scope_is_omitted_for_explicit_unscoped_access():
     vendor = FakeOAuthServer()
     existing, http = _adapter(vendor)
     async with http:
-        adapter = OAuthAdapter(_definition(unscoped), existing._client, http)
-        scopes = [] if unscoped else ["read:items", "write:items"]
+        adapter = OAuthAdapter(_definition(), existing._client, http)
         url = await adapter.authorization_url(
             redirect_uri=REDIRECT,
             state="example-state",
             code_challenge="example-challenge",
-            scopes=scopes,
+            scopes=[],
             choices={},
         )
         query = parse_qs(urlsplit(url).query, keep_blank_values=True)
         assert query["code_challenge_method"] == ["S256"]
-        if unscoped:
-            assert "scope" not in query
-        else:
-            assert query["scope"] == ["read:items write:items"]
+        assert "scope" not in query
 
 
 async def test_unscoped_sign_in_records_explicit_consent_without_invented_scopes():

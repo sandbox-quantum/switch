@@ -570,3 +570,54 @@ describe('the given-login check of a model provider key', () => {
     ]);
   });
 });
+
+describe('checking a Muse Code API key', () => {
+  const museLogin = (credential = 'LLM-REAL-MUSE-KEY'): GivenLogin =>
+    ({
+      status: 'connected',
+      provider: 'muse',
+      revision: '1',
+      kind: 'api-key',
+      credential,
+    }) as GivenLogin;
+
+  it('asks Meta’s model catalog with a bearer token and accepts 200', async () => {
+    const asked: KeyAsk[] = [];
+    const check = givenLoginCheck(undefined, undefined, undefined, async (request) => {
+      asked.push(request);
+      return { status: 200, reason: null };
+    });
+    expect(await check(museLogin())).toBe('ok');
+    expect(asked).toEqual([
+      {
+        url: 'https://api.meta.ai/muse-code/models',
+        method: 'GET',
+        headers: {
+          authorization: 'Bearer LLM-REAL-MUSE-KEY',
+          accept: 'application/json',
+        },
+      },
+    ]);
+  });
+
+  it('rejects 401 and 403, and treats 5xx or network errors as unreachable', async () => {
+    for (const status of [401, 403]) {
+      const check = givenLoginCheck(undefined, undefined, undefined, async () => ({
+        status,
+        reason: 'authentication_error',
+      }));
+      expect(await check(museLogin()), String(status)).toBe('rejected');
+    }
+    for (const status of [429, 500, 503]) {
+      const check = givenLoginCheck(undefined, undefined, undefined, async () => ({
+        status,
+        reason: null,
+      }));
+      expect(await check(museLogin()), String(status)).toBe('unreachable');
+    }
+    const failing = givenLoginCheck(undefined, undefined, undefined, async () => {
+      throw new Error('ECONNRESET');
+    });
+    expect(await failing(museLogin())).toBe('unreachable');
+  });
+});

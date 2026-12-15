@@ -247,6 +247,7 @@ def test_a_first_enrol_that_fails_is_tried_again_with_growing_waits(tmp_path: Pa
         "enroll:swce_first", "run",
     ]  # fmt: skip
     assert done.stderr.count("enrolment failed (exit 1); trying again") == 3
+    assert "swce_first" not in done.stdout + done.stderr
 
 
 def test_the_code_is_read_again_on_every_try(tmp_path: Path) -> None:
@@ -287,11 +288,6 @@ def test_the_retry_budget_can_be_set(tmp_path: Path) -> None:
     done, calls = _first_boot(tmp_path, [1, 1, 1], retry_s=5)
     assert done.returncode == 1
     assert [c for c in calls if c.startswith("sleep:")] == ["sleep:2", "sleep:4"]
-
-
-def test_the_code_is_never_printed_on_a_retry(tmp_path: Path) -> None:
-    done, _ = _first_boot(tmp_path, [1, 0])
-    assert "swce_first" not in done.stdout + done.stderr
 
 
 def test_the_budget_is_counted_by_the_clock_including_each_try(tmp_path: Path) -> None:

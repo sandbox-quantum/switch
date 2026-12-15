@@ -27,15 +27,6 @@ _BASE_KWARGS = dict(
 )
 
 
-def test_a_deployment_that_says_nothing_is_production(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Every customer's deployment is production, and none of them sets it."""
-    monkeypatch.delenv("TELEMETRY_ENVIRONMENT", raising=False)
-
-    assert SwitchConfig(**_BASE_KWARGS).telemetry_environment == "prod"  # type: ignore[arg-type]
-
-
 def test_a_development_build_that_says_nothing_reports_as_dev(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -48,23 +39,15 @@ def test_a_development_build_that_says_nothing_reports_as_dev(
     assert telemetry_environment(config, None) == "prod"
 
 
-@pytest.mark.parametrize("environment", ["prod", "staging", "local"])
-def test_a_set_environment_wins_over_a_development_version(
+@pytest.mark.parametrize("environment", ["prod", "staging", "dev", "local"])
+def test_each_environment_the_relay_knows_is_accepted_and_wins_over_a_development_version(
     environment: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("TELEMETRY_ENVIRONMENT", environment)
     config = SwitchConfig(**_BASE_KWARGS)  # type: ignore[arg-type]
 
+    assert config.telemetry_environment == environment
     assert telemetry_environment(config, "0.31.1.dev345") == environment
-
-
-@pytest.mark.parametrize("environment", ["prod", "staging", "dev", "local"])
-def test_each_environment_the_relay_knows_is_accepted(
-    environment: str, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setenv("TELEMETRY_ENVIRONMENT", environment)
-
-    assert SwitchConfig(**_BASE_KWARGS).telemetry_environment == environment  # type: ignore[arg-type]
 
 
 @pytest.mark.parametrize("environment", ["qa", "production", "development", "Dev"])

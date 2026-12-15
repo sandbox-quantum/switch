@@ -5421,6 +5421,9 @@ class AgentCore:
                 session, room_id
             )
             alias_by_agent_id = await self.room_store.list_aliases(session, room_id)
+            settings_by_agent_id = await self.room_store.agent_settings_in_room(
+                session, room_id
+            )
 
         statuses = await self.get_agent_statuses_by_ids(room_id, agent_ids)
         roles = await self.list_room_roles(agent_id, room_id)
@@ -5460,6 +5463,11 @@ class AgentCore:
                 id_to_name[aid] for aid in join_listener_ids if aid in id_to_name
             ],
             aliases=aliases,
+            agent_room_settings={
+                id_to_name[aid]: settings
+                for aid, settings in settings_by_agent_id.items()
+                if aid in id_to_name
+            },
             roles=roles,
             archived=room.archived_at is not None,
         )

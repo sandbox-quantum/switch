@@ -10,6 +10,7 @@ still sees what was said either way.
 from __future__ import annotations
 
 import asyncio
+import logging
 from typing import Any
 
 import pytest
@@ -159,19 +160,35 @@ def _real_answers() -> ApprovalAnswers:
 
 
 @pytest.mark.parametrize("said", ["①", "10²", "just shipped 2 fixes", "ok"])
-def test_a_message_the_grammar_refuses_still_reaches_the_room(said: str) -> None:
+def test_a_message_the_grammar_refuses_still_reaches_the_room(
+    said: str, caplog: pytest.LogCaptureFixture
+) -> None:
     """The parse runs on everything said in a channel, so it must never raise.
 
     An exception here climbs out of `_handle_inbound_message`, the platform SDK
     logs it and moves on, and the message never reaches the room — with nothing
     in the channel to say why. So the proof is the relay carrying on, not the
     absence of a traceback. The answers are real ones over a database that
-    fails if touched, so ordinary talk is also shown to cost no query.
+    fails if touched, so reading ordinary talk as an answer is also shown to
+    cost no query. `waiting_notice` does query by design, so it is stood in
+    for here.
     """
-    bridge, relayed = _bridge(_real_answers())
+    assert _run(_real_answers().for_text(_typed(said))) is None
+    answers = _real_answers()
+    waited: list[InboundMessage] = []
 
-    _run(bridge._handle_inbound_message(_typed(said)))
+    async def _no_card_waiting(message: InboundMessage) -> None:
+        waited.append(message)
+        return None
 
+    answers.waiting_notice = _no_card_waiting  # type: ignore[method-assign]
+    bridge, relayed = _bridge(answers)
+
+    with caplog.at_level(logging.ERROR):
+        _run(bridge._handle_inbound_message(_typed(said)))
+
+    assert "Could not tell" not in caplog.text
+    assert [message.content for message in waited] == [said]
     assert bridge._adapter.told == []
     assert relayed == [
         {
@@ -199,10 +216,15 @@ class _ApprovalAnswers:
     def __init__(self, outcome: Answered | Refused | None) -> None:
         self.outcome = outcome
         self.asked: list[InboundMessage] = []
+        self.waited: list[InboundMessage] = []
 
     async def for_text(self, message: InboundMessage) -> Answered | Refused | None:
         self.asked.append(message)
         return self.outcome
+
+    async def waiting_notice(self, message: InboundMessage) -> None:
+        self.waited.append(message)
+        return None
 
 
 def test_an_answer_to_an_approval_card_is_recorded_and_still_relayed() -> None:
@@ -217,6 +239,9 @@ def test_an_answer_to_an_approval_card_is_recorded_and_still_relayed() -> None:
 
 
 def test_a_refused_approval_answer_is_told_in_the_cards_thread() -> None:
+    """Typed at the channel root, the ordinary way to answer by handle, so a
+    notice threaded on the answer rather than the card would have nowhere to
+    go; and being told is not instead of having said it."""
     bridge, relayed = _bridge(
         _ApprovalAnswers(
             Refused(reason="the request is expired", handle="A1", card_ref="C1:999.0")
@@ -225,18 +250,24 @@ def test_a_refused_approval_answer_is_told_in_the_cards_thread() -> None:
 
     _run(bridge._handle_inbound_message(_typed("A1 yes")))
 
-    [(_, _, _, thread, text)] = bridge._adapter.told
+    [(_, actor, _, thread, text)] = bridge._adapter.told
+    assert actor == "U1"
     assert thread == "C1:999.0"
     assert text == "Your answer to A1 did not land, because the request is expired."
     assert len(relayed) == 1
 
 
-def test_a_message_that_is_no_approval_answer_is_only_relayed() -> None:
+def test_a_message_that_is_no_approval_answer_is_only_relayed(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
     approvals = _ApprovalAnswers(None)
     bridge, relayed = _bridge(approvals)
 
-    _run(bridge._handle_inbound_message(_typed("R42 1")))
+    with caplog.at_level(logging.ERROR):
+        _run(bridge._handle_inbound_message(_typed("R42 1")))
 
+    assert "Could not tell" not in caplog.text
     assert len(approvals.asked) == 1
+    assert len(approvals.waited) == 1
     assert bridge._adapter.told == []
     assert len(relayed) == 1

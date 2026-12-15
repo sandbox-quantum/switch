@@ -1614,6 +1614,10 @@ class TelegramAdapter(PlatformAdapter):
         first = sent[0] if sent else None
         return overflow_ref or (self._ref(first) if first is not None else None)
 
+    def invite_may_follow_the_add(self) -> bool:
+        # "Add to a group" posts `/start invite-<agent>` after the bot joins.
+        return True
+
     def slash_invite_hint(self, channel_id: str) -> str:
         # Telegram hands a command's whole tail through as message text, so the
         # invocation reads exactly like the `!` form.
