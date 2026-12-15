@@ -424,3 +424,127 @@ def test_unique_lines_count_lines_only_one_file_runs() -> None:
         "tests/test_a.py": 2,
         "tests/test_b.py": 1,
     }
+
+
+def test_always_include_catches_mutants_missed_by_per_test_coverage(
+    tmp_path: Path,
+) -> None:
+    project = tmp_path / "project"
+    project.mkdir()
+    _small_project(project)
+    # Simulate an HTTP/contract suite that kills `18 -> 19` but is absent from
+    # the pre-recorded coverage file (e.g. an in-process ASGI client).
+    fallback = project / "tests" / "test_fallback.py"
+    fallback.write_text(
+        "from pkg.age import is_adult\n\ndef test_fallback():\n    assert is_adult(18)\n    assert not is_adult(17)\n"
+    )
+    cov_file = tmp_path / "baseline.coverage"
+    data = CoverageData(basename=str(cov_file))
+    age_path = str((project / "pkg" / "age.py").resolve())
+    data.set_context("tests/test_boundary.py::test_boundary|run")
+    data.add_lines({age_path: [2]})
+    data.set_context("tests/test_far_from_boundary.py::test_far|run")
+    data.add_lines({age_path: [2]})
+    data.write()
+
+    code, report = _run_tool(
+        project,
+        tmp_path / "without-always",
+        "--coverage",
+        str(cov_file),
+        "--old",
+        str(project / "tests"),
+        "--drop",
+        str(project / "tests" / "test_boundary.py"),
+        "--skip-unaffected",
+    )
+    assert code == 1, report
+    assert [f["description"] for f in report["parity_failures"]] == ["18 -> 19"]
+
+    code, report = _run_tool(
+        project,
+        tmp_path / "with-always",
+        "--coverage",
+        str(cov_file),
+        "--old",
+        str(project / "tests"),
+        "--drop",
+        str(project / "tests" / "test_boundary.py"),
+        "--always-include",
+        str(fallback),
+        "--skip-unaffected",
+    )
+    assert code == 0, report
+    assert report["parity_failures"] == []
+
+
+def test_render_groups_flaky_kills_for_fixed_scenario_triage() -> None:
+    report = {
+        "drop": True,
+        "scores": {
+            "old": {
+                "killed": 2,
+                "total": 2,
+                "no_tests": 0,
+                "unaffected": 0,
+                "percent": 100.0,
+            },
+            "new": {
+                "killed": 0,
+                "total": 2,
+                "no_tests": 0,
+                "unaffected": 0,
+                "percent": 0.0,
+            },
+        },
+        "mutants": [
+            {"old": {"status": "killed"}, "new": {"status": "flaky-kill"}},
+            {"old": {"status": "killed"}, "new": {"status": "survived"}},
+        ],
+        "parity_failures": [
+            {
+                "module": "core/switch_core/b.py",
+                "index": 1,
+                "line": 20,
+                "operator": "compare",
+                "description": "a >= b -> a < b",
+                "old": "killed",
+                "new": "flaky-kill",
+                "new_seeds": {"0": "killed", "1": "survived"},
+            },
+            {
+                "module": "core/switch_core/a.py",
+                "index": 0,
+                "line": 10,
+                "operator": "constant",
+                "description": "1 -> 2",
+                "old": "killed",
+                "new": "survived",
+                "new_seeds": {"0": "survived"},
+            },
+        ],
+        "errors": [],
+    }
+    rendered = mutation_parity._render(report)
+    assert "## Flaky kills to turn into fixed scenarios: 1" in rendered
+    assert "`0=killed, 1=survived`" in rendered
+
+
+def test_cleanup_leaked_containers_only_removes_new_containers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[list[str]] = []
+    monkeypatch.setattr(
+        mutation_parity,
+        "_testcontainer_ids",
+        lambda: {"preexisting", "leaked-1", "leaked-2"},
+    )
+
+    def fake_run(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        calls.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(mutation_parity.subprocess, "run", fake_run)
+    removed = mutation_parity._cleanup_leaked_containers({"preexisting"})
+    assert removed == 2
+    assert calls == [["docker", "rm", "-f", "leaked-1", "leaked-2"]]

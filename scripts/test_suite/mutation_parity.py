@@ -152,6 +152,7 @@ class Selection:
     hypothesis: bool = False
     xdist: bool = False
     test_timeout: int = 0
+    always_include: list[str] = field(default_factory=list)
     baseline_seconds: float = 0.0
     coverage: CoverageMap = field(default_factory=CoverageMap)
     _contains: dict[str, bool] = field(default_factory=dict, repr=False)
@@ -201,6 +202,13 @@ class Selection:
             tests |= by_line.get(line, set())
         return sorted(t for t in tests if self.contains(t))
 
+    def effective_tests(self, tests: list[str]) -> list[str]:
+        """Tests to run for a mutant: coverage-matched tests first, then any `--always-include`."""
+        if not self.always_include:
+            return tests
+        seen = set(tests)
+        return [*tests, *(t for t in self.always_include if t not in seen)]
+
     def _users(self, module: str) -> list[str]:
         """Every test in the selection that runs a line of `module`, worked out once."""
         found = self._module_users.get(module)
@@ -245,6 +253,53 @@ def _absolute(name: str, raw: str) -> str:
     if not resolved.exists():
         raise SystemExit(f"{name}: {path} does not exist")
     return str(resolved.resolve()) + (sep + rest if sep else "")
+
+
+def _project_relative(name: str, project_dir: Path, raw: str) -> str:
+    absolute = _absolute(name, raw)
+    path, sep, rest = absolute.partition("::")
+    try:
+        relative = Path(path).relative_to(project_dir)
+    except ValueError as exc:
+        raise SystemExit(f"{name}: {raw} is outside {project_dir}") from exc
+    return str(relative) + (sep + rest if sep else "")
+
+
+def _testcontainer_ids() -> set[str]:
+    """IDs of testcontainers-managed Docker containers currently present, if Docker answers."""
+    try:
+        result = subprocess.run(
+            ["docker", "ps", "-aq", "--filter", "label=org.testcontainers=true"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+    except (FileNotFoundError, subprocess.TimeoutExpired, OSError):
+        return set()
+    if result.returncode != 0:
+        return set()
+    return {line.strip() for line in result.stdout.splitlines() if line.strip()}
+
+
+def _cleanup_leaked_containers(before: set[str]) -> int:
+    """Remove testcontainers created during this run that survived teardown."""
+    leaked = sorted(_testcontainer_ids() - before)
+    if not leaked:
+        return 0
+    try:
+        subprocess.run(
+            ["docker", "rm", "-f", *leaked],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+    except (FileNotFoundError, subprocess.TimeoutExpired, OSError):
+        return 0
+    print(
+        f"[cleanup] removed {len(leaked)} leaked testcontainer(s)",
+        file=sys.stderr,
+    )
+    return len(leaked)
 
 
 def _selection(
@@ -560,7 +615,15 @@ def _judge_drop(
         return
     row["old"] = asdict(by_dropped)
     row["new"] = asdict(
-        _judge(new, module, mutant, covering["new"], seeds, timeout_for(new), False)
+        _judge(
+            new,
+            module,
+            mutant,
+            new.effective_tests(covering["new"]),
+            seeds,
+            timeout_for(new),
+            False,
+        )
     )
 
 
@@ -711,6 +774,28 @@ def _render(report: dict) -> str:
                     f"| `{f['module']}` | {f['line']} | {f['operator']} | `{f['description']}` | {f['old']} | {f['new']} |"
                 )
             out.append("")
+        flaky = sorted(
+            (f for f in failures if f["new"] == "flaky-kill"),
+            key=lambda f: (f["module"], f["line"], f["index"]),
+        )
+        if flaky:
+            out += [
+                f"## Flaky kills to turn into fixed scenarios: {len(flaky)}",
+                "",
+                "Killed by the old tests and killed by the new tests on some Hypothesis seeds but not all. "
+                "Add a fixed scenario beside the machine rather than keeping a unit test.",
+                "",
+                "| Module | Line | Operator | Mutant | Seeds |",
+                "| --- | --- | --- | --- | --- |",
+            ]
+            for f in flaky:
+                seed_summary = ", ".join(
+                    f"{k}={v}" for k, v in (f.get("new_seeds") or {}).items()
+                )
+                out.append(
+                    f"| `{f['module']}` | {f['line']} | {f['operator']} | `{f['description']}` | `{seed_summary}` |"
+                )
+            out.append("")
     errors = report["errors"]
     if errors:
         out += [
@@ -761,6 +846,13 @@ def main() -> int:
         "--skip-unaffected",
         action="store_true",
         help="do not run mutants whose covering tests are the same in both selections",
+    )
+    parser.add_argument(
+        "--always-include",
+        nargs="+",
+        default=[],
+        help="test paths or node ids always appended to the new selection's covering tests "
+        "(for suites whose in-process HTTP calls are missed by per-test coverage)",
     )
     parser.add_argument(
         "--matrix",
@@ -837,6 +929,14 @@ def main() -> int:
         selections.append(
             _selection("new", new_project, args.old, args.drop, args.python, t)
         )
+    if args.always_include:
+        if len(selections) != 2:
+            raise SystemExit("--always-include requires --new or --drop")
+        new_sel = selections[1]
+        new_sel.always_include = [
+            _project_relative("--always-include", new_sel.project_dir, raw)
+            for raw in args.always_include
+        ]
 
     if args.module:
         modules = [Path(m).resolve() for m in args.module]
@@ -910,27 +1010,30 @@ def main() -> int:
         if args.drop:
             old, new = selections
             _judge_drop(row, old, new, module, mutant, covering, seeds, timeout_for)
+        effective = {
+            sel.name: sel.effective_tests(covering[sel.name]) for sel in selections
+        }
         unaffected = (
             args.skip_unaffected
             and len(selections) == 2
-            and covering["old"] == covering["new"]
+            and effective["old"] == effective["new"]
         )
         for sel in selections if not args.drop else []:
             if unaffected:
-                outcome = Outcome("unaffected", len(covering[sel.name]), 0.0)
+                outcome = Outcome("unaffected", len(effective[sel.name]), 0.0)
             else:
                 outcome = _judge(
                     sel,
                     module,
                     mutant,
-                    covering[sel.name],
+                    effective[sel.name],
                     seeds,
                     timeout_for(sel),
                     args.matrix,
                 )
             row[sel.name] = asdict(outcome)
             if args.matrix:
-                row[sel.name]["covering"] = covering[sel.name]
+                row[sel.name]["covering"] = effective[sel.name]
         with lock:
             with rows_file.open("a") as f:
                 f.write(json.dumps(row) + "\n")
@@ -944,8 +1047,12 @@ def main() -> int:
             )
         return row
 
-    with ThreadPoolExecutor(max_workers=args.jobs) as pool:
-        results = list(pool.map(judge, jobs))
+    before_containers = _testcontainer_ids()
+    try:
+        with ThreadPoolExecutor(max_workers=args.jobs) as pool:
+            results = list(pool.map(judge, jobs))
+    finally:
+        _cleanup_leaked_containers(before_containers)
 
     scores: dict[str, dict] = {}
     for sel in selections:
@@ -979,7 +1086,12 @@ def main() -> int:
             and r["new"]["status"] not in KILLED
         ):
             parity_failures.append(
-                {**r, "old": r["old"]["status"], "new": r["new"]["status"]}
+                {
+                    **r,
+                    "old": r["old"]["status"],
+                    "new": r["new"]["status"],
+                    "new_seeds": r["new"].get("seeds", {}),
+                }
             )
 
     report = {
