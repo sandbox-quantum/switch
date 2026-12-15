@@ -49,6 +49,7 @@ dependencies = [
     "antithesis>=0.4,<1",
     "anyio>=4,<5",
     "regex>=2026.9.29",
+    "boto3>=1.43.117",
 ]
 
 # Repo coordinates point at the public switch repo — see RELEASING.md.
@@ -93,6 +94,7 @@ dev = [
     "pytest-cov>=6",
     "hypothesis>=6.170.15",
     "jsonschema>=4.23",
+    "moto[s3]>=5,<6",
 ]
 schemathesis = [
     "graphql-core<3.3.2",

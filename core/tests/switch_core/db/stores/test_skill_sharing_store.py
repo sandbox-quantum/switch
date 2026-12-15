@@ -15,15 +15,38 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.db.models import Agent, Skill, SkillBlob, User
+from switch_core.db.stores.skill_blob_store import DefaultSkillBlobStore
 from switch_core.db.stores.skill_store import (
     KeptCopyNotAttachable,
     SkillBundle,
     SkillStore,
 )
+from switch_core.skill_object_client import InMemoryObjectClient
+from switch_core.skill_storage import reset_skill_blob_store, set_skill_blob_store
 from tests.switch_core.gateway.agent_route_harness import add_agent, add_user
 from tests.switch_core.gateway.test_skills_sharing_races import _waiting_for_a_lock
 
 _STORE = SkillStore()
+
+
+@pytest.fixture(autouse=True, params=["database", "s3"])
+def _skill_storage_mode(request: pytest.FixtureRequest) -> object:
+    if request.param == "s3":
+        set_skill_blob_store(
+            DefaultSkillBlobStore(
+                write_mode="s3",
+                object_client=InMemoryObjectClient(),
+                key_prefix="test-sharing",
+                cache_max_bytes=4 * 1024 * 1024,
+            )
+        )
+    else:
+        reset_skill_blob_store()
+    try:
+        yield request.param
+    finally:
+        reset_skill_blob_store()
+
 
 _TEXT_V1 = "# Postmortem\n\nWrite down what happened.\n"
 _SCRIPT_V1 = "#!/bin/sh\necho v1\n"

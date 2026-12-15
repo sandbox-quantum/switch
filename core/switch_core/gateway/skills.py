@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import logging
 import sys
 import tempfile
 from collections.abc import Sequence
@@ -31,7 +32,11 @@ from switch_core.db.models import (
 )
 from switch_core.db.stores.agent_definition_store import AgentDefinitionStore
 from switch_core.db.stores.agent_store import AgentStore
-from switch_core.db.stores.skill_blob_store import SkillBlobConflictError
+from switch_core.db.stores.skill_blob_store import (
+    SkillBlobConflictError,
+    SkillBlobStorageUnavailableError,
+    skill_storage_deadline_override,
+)
 from switch_core.db.stores.skill_store import (
     KeptCopyNotAttachable,
     SkillBundle,
@@ -69,6 +74,7 @@ from switch_core.skill_validation import (
 )
 
 router = APIRouter()
+logger = logging.getLogger(__name__)
 _skill_store = SkillStore()
 _definition_store = AgentDefinitionStore()
 _user_store = UserStore()
@@ -418,7 +424,15 @@ async def _summaries_for(
     shown = await _describe_skills(session, store, skills, viewer)
     file_counts = await store.file_counts(session, ids)
     with_scripts = await store.skills_with_scripts(session, ids)
-    contents = await store.main_contents(session, ids)
+    try:
+        with skill_storage_deadline_override(2.0):
+            contents = await store.main_contents(session, ids)
+    except SkillBlobStorageUnavailableError as exc:
+        logger.warning(
+            "Skill storage unavailable while listing skills; omitting delivery warnings: %s",
+            exc,
+        )
+        contents = {}
     warnings = await asyncio.gather(
         *(_delivery_warning_for(s, contents.get(s.id)) for s in skills)
     )
@@ -1606,8 +1620,14 @@ async def get_skill(
     session: Annotated[AsyncSession, Depends(get_session)],
     store: Annotated[SkillStore, Depends(get_skill_store)],
 ) -> SkillDetail:
-    bundle, hidden = await _require_viewable_bundle(session, store, skill_id, user)
-    return await _detail_for(session, store, bundle, user, hidden=hidden)
+    try:
+        bundle, hidden = await _require_viewable_bundle(session, store, skill_id, user)
+        return await _detail_for(session, store, bundle, user, hidden=hidden)
+    except SkillBlobStorageUnavailableError as exc:
+        raise HTTPException(
+            status_code=503,
+            detail="Skill storage is temporarily unavailable. Try again.",
+        ) from exc
 
 
 @router.post("/skills/{skill_id}/share", response_model=SkillDetail)
