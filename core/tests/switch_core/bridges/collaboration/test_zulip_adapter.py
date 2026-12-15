@@ -362,6 +362,31 @@ def test_refusals_are_sorted_so_retries_make_sense(
     assert ZulipAdapter.classify_refusal(exc) == kind
 
 
+@pytest.mark.parametrize(
+    ("status", "passing", "dead"),
+    [
+        (302, False, True),
+        (401, False, True),
+        (403, False, True),
+        (404, False, True),
+        (405, False, True),
+        (408, True, False),
+        (413, False, False),
+        (502, True, False),
+    ],
+)
+def test_a_page_in_front_of_zulip_is_sorted_by_its_status(
+    status: int, passing: bool, dead: bool
+) -> None:
+    """Only what such a page answers every request with leaves the bot
+    unable to act; a timeout or an outage is tried again, and a refusal of
+    one request (a proxy's 413 for a large upload) is that request's."""
+    page = _zulip("NOT_JSON", f"Zulip answered {status} without JSON", status=status)
+    assert client.transient(page) is passing
+    assert client.dead_bot(page) is dead
+    assert (client.dead_bot_attention(page, SERVER) is not None) is dead
+
+
 @pytest.mark.timeout(5)
 def test_an_error_raised_from_itself_ends_every_walk_of_its_causes() -> None:
     """`raise exc from exc` makes `exc` its own cause."""
@@ -687,6 +712,27 @@ async def test_a_rate_limit_longer_than_a_send_waits_is_handed_back(
     finally:
         await adapter.stop()
     assert raised.value.retry_after == 30.0
+
+
+async def test_a_rate_limit_page_in_front_of_zulip_is_a_rate_limit(
+    zulip: FakeZulip,
+) -> None:
+    ops = zulip.add_stream("ops")
+    adapter, _ = await _quiet(zulip)
+    zulip.fail(
+        "POST",
+        "/api/v1/messages",
+        lambda: httpx.Response(
+            429, headers={"Retry-After": "30"}, text="<html>Slow down</html>"
+        ),
+    )
+    try:
+        with pytest.raises(PlatformThrottled) as raised:
+            await adapter.send_message(str(ops), "deployer", "hi", None)
+    finally:
+        await adapter.stop()
+    assert raised.value.retry_after == 30.0
+    assert adapter._dead is None
 
 
 async def test_a_short_rate_limit_is_sat_out_once(zulip: FakeZulip) -> None:
@@ -1020,6 +1066,26 @@ async def test_a_file_zulip_will_not_take_is_named_with_its_reason(
     finally:
         await adapter.stop()
     assert "which Zulip would not take: File too large" in zulip.posted()[-1]["content"]
+
+
+async def test_a_file_too_large_for_a_proxy_in_front_of_zulip_is_named(
+    zulip: FakeZulip,
+) -> None:
+    ops = zulip.add_stream("ops")
+    adapter, _ = await _quiet(zulip)
+    zulip.fail("POST", "/api/v1/user_uploads", lambda: html(413))
+    try:
+        await adapter.send_attachment(
+            str(ops), "deployer", "big.bin", "application/octet-stream", b"x", "logs"
+        )
+    finally:
+        await adapter.stop()
+    assert zulip.posted()[-1]["content"] == (
+        "**deployer:** logs\n"
+        "_sent big.bin, which Zulip would not take: too large for the server "
+        "(HTTP 413)_"
+    )
+    assert adapter._dead is None
 
 
 async def test_several_files_go_out_as_one_post_under_the_caption(

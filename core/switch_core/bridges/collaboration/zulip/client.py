@@ -51,6 +51,11 @@ WILDCARD_MENTION_REFUSED = frozenset(
 # Zulip words it: an archived channel, or a private one it was taken out of.
 _NOT_AUTHORIZED_TO_SEND = "Not authorized to send to channel"
 _ALREADY_PRUNED = "has already been pruned"
+# What a page in front of Zulip (a single sign-on proxy, or an address that
+# is not Zulip's) answers every request with, as statuses outside 3xx: the
+# bot can do nothing until that changes. A proxy's per-request refusal (413
+# for a large upload, 429 for a burst) says nothing of the kind.
+_PROXY_PAGE_STATUSES = frozenset({401, 403, 404, 405})
 
 
 class ZulipError(Exception):
@@ -105,9 +110,16 @@ async def call(
     try:
         body = response.json()
     except ValueError as exc:
+        if response.status_code == 429:
+            return _raise(
+                "RATE_LIMIT_HIT",
+                "Zulip answered 429 without JSON",
+                response,
+                {},
+            )
         raise ZulipError(
             "NOT_JSON",
-            f"Zulip answered {response.status_code} without JSON",
+            _not_json(response.status_code),
             status=response.status_code,
             retry_after=None,
         ) from exc
@@ -122,6 +134,12 @@ async def call(
         code = str(body.get("code") or response.status_code)
         return _raise(code, str(body.get("msg", "")), response, body)
     return body
+
+
+def _not_json(status: int) -> str:
+    if status == 413:
+        return "too large for the server (HTTP 413)"
+    return f"Zulip answered {status} without JSON"
 
 
 def _raise(
@@ -167,13 +185,15 @@ def throttled(exc: BaseException) -> bool:
 
 def transient(exc: BaseException) -> bool:
     """Whether a failure may not happen again, so the work is worth repeating:
-    the server out of reach or failing on its side, or a rate limit."""
+    the server out of reach or failing on its side, a timeout, or a rate
+    limit."""
     if isinstance(exc, httpx.HTTPError):
         return True
     if not isinstance(exc, ZulipError):
         return False
     return (
         exc.code in ("RATE_LIMIT_HIT", "REQUEST_TIMEOUT", "SERVER_NOT_READY")
+        or exc.status == 408
         or exc.status >= 500
     )
 
@@ -201,13 +221,16 @@ def queue_lost(exc: BaseException) -> bool:
     )
 
 
+def _proxy_page(found: ZulipError) -> bool:
+    return found.code == "NOT_JSON" and (
+        300 <= found.status < 400 or found.status in _PROXY_PAGE_STATUSES
+    )
+
+
 def dead_bot(exc: BaseException) -> bool:
     """Whether `exc` says the bot itself can no longer act."""
     found = zulip_error_in(exc)
-    return found is not None and (
-        found.code in DEAD_BOT_CODES
-        or (found.code == "NOT_JSON" and 300 <= found.status < 500)
-    )
+    return found is not None and (found.code in DEAD_BOT_CODES or _proxy_page(found))
 
 
 def dead_bot_attention(exc: BaseException, server_url: str) -> str | None:
@@ -240,7 +263,7 @@ def dead_bot_attention(exc: BaseException, server_url: str) -> str | None:
             f"Zulip says there is no organization at {server_url}. Check the "
             "address: it's the site in the bot's zuliprc."
         )
-    if found.code == "NOT_JSON" and 300 <= found.status < 500:
+    if _proxy_page(found):
         return (
             f"Zulip at {server_url} answered with a web page instead of its API "
             f"(HTTP {found.status}), as a single sign-on proxy or a wrong address "
