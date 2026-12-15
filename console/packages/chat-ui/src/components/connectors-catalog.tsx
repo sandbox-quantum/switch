@@ -45,6 +45,7 @@ type CatalogGroupId =
   | 'data'
   | 'business'
   | 'meetings'
+  | 'design'
   | 'other';
 
 /** Single source of truth used on both filter toggles and card/coming-soon chips. */
@@ -55,7 +56,8 @@ const CATALOG_GROUPS: readonly { id: CatalogGroupId; label: string }[] = [
   { id: 'projects', label: 'Projects' },
   { id: 'data', label: 'Data' },
   { id: 'business', label: 'Business' },
-  { id: 'meetings', label: 'Meetings & Design' },
+  { id: 'meetings', label: 'Meetings' },
+  { id: 'design', label: 'Design' },
   { id: 'other', label: 'Other' },
 ];
 
@@ -79,7 +81,7 @@ const CATEGORY_TO_GROUP: Record<string, CatalogGroupId> = {
   payments: 'business',
   'e-commerce': 'business',
   meetings: 'meetings',
-  design: 'meetings',
+  design: 'design',
 };
 
 function groupOf(card: ConnectorCardView): CatalogGroupId {

@@ -773,5 +773,35 @@ describe("the Connectors catalogue", () => {
     fireEvent.click(within(stillVisible).getByRole("button", { name: /^Docs & Files/ }));
     expect(screen.getByText("Datadog")).toBeTruthy();
   });
+
+  it("separates Meetings and Design into distinct category filters", async () => {
+    signedIn();
+    const gcal = serviceConnection({
+      slug: "google-calendar",
+      name: "Google Calendar",
+      category: "Meetings",
+    });
+    const canva = serviceConnection({
+      slug: "canva",
+      name: "Canva",
+      category: "Design",
+    });
+    answer({ "GET /service-connections": { connections: [gcal, canva] } });
+    renderPage();
+
+    expect(await screen.findByText("Google Calendar")).toBeTruthy();
+    const categories = screen.getByRole("group", { name: "Connector categories" });
+    const meetingsBtn = within(categories).getByRole("button", { name: /^Meetings\d/ });
+    const designBtn = within(categories).getByRole("button", { name: /^Design\d/ });
+
+    fireEvent.click(meetingsBtn);
+    expect(screen.getByText("Google Calendar")).toBeTruthy();
+    expect(screen.queryByText("Canva")).toBeNull();
+
+    fireEvent.click(meetingsBtn);
+    fireEvent.click(designBtn);
+    expect(screen.getByText("Canva")).toBeTruthy();
+    expect(screen.queryByText("Google Calendar")).toBeNull();
+  });
 });
 
