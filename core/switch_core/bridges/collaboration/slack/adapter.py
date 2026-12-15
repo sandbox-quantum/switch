@@ -4850,8 +4850,9 @@ class SlackAdapter(PlatformAdapter):
             raise RuntimeError("Cannot load Slack user groups: Slack not connected")
 
         if self._org_install:
-            # One workspace holds the groups, and an Enterprise org's composer
-            # offers them in its other workspaces too (`agent_group_directory`).
+            # Slack makes a user group in one workspace, and only that
+            # workspace's composer offers it: in the org's other workspaces an
+            # agent is addressed by typing its name.
             try:
                 self._group_team_id = await self._home_team("keep agent user groups")
             except BridgeOperationError as e:

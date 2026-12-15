@@ -225,7 +225,9 @@ lets it be added to any workspace in your own org and nowhere else.
 One app also means one set of slash commands, so the clash described under
 [Interactivity and slash commands](#interactivity-and-slash-commands) goes away.
 People can run them only in workspaces the app was added to. Agent user groups
-live in the home workspace, and Slack offers them across the org.
+are made in the home workspace, and Slack offers a user group only in the
+workspace it was made in: elsewhere in the org, agent names don't autocomplete
+and people type them instead, which still reaches the agent.
 
 ### Moving channels over from another Switch app
 
