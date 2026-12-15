@@ -994,3 +994,30 @@ def test_under_its_seal_today_every_reader_reads_the_base_as_before() -> None:
     _lay_in(cluster, "box-removals", [{_box(2): _id(2)}])
     for reader in READERS.values():
         reader(cluster)  # nothing raised
+
+
+def test_the_reaper_reaps_nothing_from_a_pool_map_it_cant_read_whole(
+    small_seals: None, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Only `pool-map` past its seal, `pool-map-1` refused: the reaper decides nothing from it (box-map and
+    box-owners are whole), as every reader holds to."""
+    cluster = FakeCluster.deployed(enforce_policies=True)
+    pool = _packed("pool-map", [(_id(n), _box(n)) for n in range(1, 20)])[0]
+    _lay_in(cluster, "pool-map", [pool])
+    cluster.admin_put(
+        f"/api/v1/namespaces/{_box(1)}",
+        {"apiVersion": "v1", "kind": "Namespace", "metadata": {"name": _box(1)}},
+    )
+    kube = reaper_kube(cluster)
+    real = kube._call
+
+    def refused(method: str, path: str, body: Any = None) -> Any:
+        if path.endswith("/pool-map-1"):
+            raise _http(path, 403)
+        return real(method, path, body)
+
+    kube._call = refused  # type: ignore[method-assign]
+    with caplog.at_level(logging.ERROR):
+        counts = reap_once(_Retiring([(_id(1), _box(1))]), kube)
+    assert counts["deleted"] == 0 and counts["refused"] == 1
+    assert not cluster.terminating(_box(1)) and "pool-map past its seal" in caplog.text
