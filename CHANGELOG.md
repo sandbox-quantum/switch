@@ -126,6 +126,28 @@ version of their own to them without also giving them a release of their own.
   `switch-box-v` releases for pilot and production are unchanged.
 
 #### Changed
+- **Beta connectors are gated behind `beta_connectors`.** Stripe, Marketo,
+  Snowflake, Grafana, and LaunchDarkly are offered only when `beta_connectors`
+  is in `FEATURE_FLAGS_ENABLED`; without it they show as Coming soon, and
+  existing connections are kept and return when the flag is on. Vercel, Canva,
+  Calendly, Miro, Intercom, Box, PagerDuty, HubSpot, and Zoom are generally
+  available (with Box, PagerDuty, HubSpot, and Zoom configurable via server or
+  organization OAuth apps). Destructive tools on Write grants are Off by
+  default and must be allowed per tool.
+- **A message that tags nobody is told when the agent it reached cannot
+  answer.** A message that reaches an agent without naming it (auto-route, a
+  follow-up, a room with one agent) used to get nothing when the agent was
+  unavailable: a sleeping Switch Cloud machine was woken silently, and a
+  stopped, offline or removed one left the message unanswered with no word.
+  It now gets the notice a mention gets ("My device … was asleep and is
+  starting now", and the others). A sender the agent's policy or budget
+  refuses is still told only when they named the agent.
+- **A Slack turn shows its progress from the start, under the agent's own
+  messages.** The progress line (what the agent is doing, with Stop) appears as
+  soon as the turn starts, on its own until the agent posts, then under the
+  agent's latest message. A turn that finishes leaves no line behind; one that
+  failed or was stopped keeps its line, which says what happened. Switch posts
+  no words in an agent's name while it works.
 - **Google Chat threads stay threads.** A reply in a Google Chat thread
   reaches the room as a reply to the message that started it, and an agent's
   answer is posted in the same thread instead of starting a new one.

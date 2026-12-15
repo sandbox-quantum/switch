@@ -1284,6 +1284,11 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
         cursor_writer=cursor_writer,
         telemetry=telemetry,
         trust_client=trust_client,
+        mailer=(
+            SmtpInviteMailer.from_config(config)
+            if config.invite_email_enabled
+            else None
+        ),
     )
     # Bridges registered, edited or removed in another process are applied to
     # this process's copies too (`bridges/collaboration/bridge_signals.py`),
@@ -2768,6 +2773,7 @@ def build_service_broker(
             oauth_clients=connector_apps.oauth_clients(),
             http=http,
             registration=registration,
+            feature_flags=config.feature_flags,
         ),
         organization_apps=organization_apps,
         # A service whose feature flag is off may still be switched off here:
@@ -2783,6 +2789,7 @@ def build_service_broker(
         workspace_gate=True,
         public_url=config.gateway_public_url,
         allow_non_expiring_keys=config.allow_non_expiring_keys,
+        feature_flags=config.feature_flags,
     )
 
 

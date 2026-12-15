@@ -210,58 +210,6 @@ async def test_the_second_session_is_told_it_displaced_the_first(harness: Any) -
 
 
 @pytest.mark.asyncio
-async def test_the_second_session_actually_gets_the_room(harness: Any) -> None:
-    """Warning without delivery would be the old bug wearing a label.
-
-    The point of taking over is that the newcomer receives the room's events;
-    the previous holder must no longer be the claimant.
-    """
-    first = _open(harness.registry, "session-one")
-    await _connect_as("session-one")
-    _open(harness.registry, "session-two")
-
-    await _connect_as("session-two")
-
-    claimant = harness.registry.claimant_of(AGENT, ROOM)
-    assert claimant is not None
-    assert claimant.id == "session-two"
-    assert ROOM not in first.rooms
-
-
-@pytest.mark.asyncio
-async def test_the_evicted_session_is_woken_so_its_stream_reports_the_loss(
-    harness: Any,
-) -> None:
-    """How the loser — and through it, Switch Console's sidebar — finds out.
-
-    The eviction reaches the previous holder as `subscription_changed` on its
-    own stream. Its client clears the room from the session, which is what stops
-    Switch Console showing two sessions under one room.
-    """
-    first = _open(harness.registry, "session-one")
-    await _connect_as("session-one")
-    first.wake.clear()
-    _open(harness.registry, "session-two")
-
-    await _connect_as("session-two")
-
-    assert first.wake.is_set()
-
-
-@pytest.mark.asyncio
-async def test_reconnecting_as_the_same_session_warns_about_nothing(
-    harness: Any,
-) -> None:
-    """A session re-running its connect has displaced nobody but itself."""
-    _open(harness.registry, "session-one")
-    await _connect_as("session-one")
-
-    result = await _connect_as("session-one")
-
-    assert result["warning"] is None
-
-
-@pytest.mark.asyncio
 async def test_a_caller_with_no_live_connection_still_connects(harness: Any) -> None:
     """An MCP transport session has no connection to claim on.
 

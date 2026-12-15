@@ -378,6 +378,20 @@ class AppService implements IInitializable, IDisposable {
     return result.filePaths[0];
   }
 
+  async openSelectZipFileDialog(args: {
+    title: string;
+    message: string;
+  }): Promise<string | undefined> {
+    const result = await dialog.showOpenDialog(getMainWindow()!, {
+      title: args.title,
+      properties: ['openFile'],
+      message: args.message,
+      filters: [{ name: 'Zip archives', extensions: ['zip'] }],
+    });
+    if (result.canceled) return undefined;
+    return result.filePaths[0];
+  }
+
   async readAudioFileDataUrl(filePath: string): Promise<string> {
     if (!filePath || typeof filePath !== 'string') throw new Error('Invalid audio path');
 

@@ -246,7 +246,10 @@ async def test_oauth_is_told_from_protected_resource_metadata(monkeypatch) -> No
 
 async def test_an_address_nothing_answers_at_is_refused(monkeypatch) -> None:
     async with _client(monkeypatch, _routes({})) as http:
-        with pytest.raises(CustomConnectorError, match="HTTP 404"):
+        with pytest.raises(
+            CustomConnectorError,
+            match=r"No connector answers at this address \(HTTP 404\)",
+        ):
             await _registry(http).detect(URL)
 
 

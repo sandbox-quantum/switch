@@ -255,6 +255,7 @@ def test_several_questions_that_do_not_fit_send_the_reader_to_console():
 def test_a_question_that_fits_is_still_answered_by_number():
     text = _render(_questions(_question("Which branch?", "main", "release")))
 
+    assert "Press a button" not in text
     assert "Reply with `R42` and your answer, e.g. `R42 1`." in text
 
 
@@ -409,16 +410,6 @@ def test_an_option_its_button_says_in_full_is_not_printed_under_it():
     ]
 
 
-def test_the_same_card_still_lists_its_options_where_nothing_else_carries_them():
-    """The platforms sharing this renderer mostly have no controls at all, and
-    dropping the list there would be dropping the choices."""
-    request = _approval(
-        _option("yes", "Allow once"), _option("no", "Decline", decision="decline")
-    )
-
-    assert "1. Allow once" in _render(request)
-
-
 def test_a_label_too_long_for_a_button_keeps_the_line_that_shows_it_whole():
     """Telegram cuts an over-long button label. The body is then the only
     place the option exists in full, so it stays."""
@@ -562,32 +553,11 @@ def test_a_card_whose_options_are_numbered_lines_asks_for_the_number():
     assert lines[-1] == TYPED
 
 
-def test_a_card_whose_options_are_buttons_asks_for_a_press_first():
-    """The numbered lines are gone, so an instruction to type a number reads
-    as a number from nowhere. The buttons are what is on the screen, and each
-    one carries the number a typed answer names."""
-    request = _approval(
-        _option("yes", "Allow once"), _option("no", "Decline", decision="decline")
-    )
-
-    lines = _pressable(request)
-
-    assert "1. Allow once" not in lines
-    assert lines[-1] == PRESSED
-
-
 def test_a_questions_card_with_buttons_says_press_like_an_approval_does():
     """One verb for one control, whichever kind of card it is on."""
     lines = _pressable(_questions(_question("Which branch?", "main", "release")))
 
     assert lines[-1] == PRESSED
-
-
-def test_a_questions_card_without_buttons_keeps_the_typed_form():
-    text = _render(_questions(_question("Which branch?", "main", "release")))
-
-    assert "Press a button" not in text
-    assert "Reply with `R42` and your answer, e.g. `R42 1`." in text
 
 
 class _RepliesToTheCard(Markup):

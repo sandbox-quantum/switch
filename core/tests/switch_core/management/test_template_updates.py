@@ -6,6 +6,7 @@ two servers updating at once update each agent once."""
 from __future__ import annotations
 
 import asyncio
+import copy
 from collections.abc import AsyncIterator, Iterator
 from dataclasses import replace
 from pathlib import Path
@@ -90,11 +91,19 @@ async def client(harness: Harness) -> AsyncIterator[httpx.AsyncClient]:
 _OFFICIAL = Path(official_templates_package.__file__).parent
 
 
+@pytest.fixture(scope="module")
+def _buddy_as_it_is_now() -> dict[str, Any]:
+    """Rendering the template is slow; render it once for the module."""
+    return revisions.entry_for(_OFFICIAL / "switch-buddy")["agents"]
+
+
 @pytest.fixture(autouse=True)
-def _released_as_served(monkeypatch: pytest.MonkeyPatch) -> None:
+def _released_as_served(
+    monkeypatch: pytest.MonkeyPatch, _buddy_as_it_is_now: dict[str, Any]
+) -> None:
     """As on a released server: the template's files are its last recorded
     revision, even on a branch that changed them since."""
-    current = revisions.entry_for(_OFFICIAL / "switch-buddy")["agents"]
+    current = copy.deepcopy(_buddy_as_it_is_now)
     older = [
         (revision, agents)
         for revision, agents in released_agent_fingerprints("switch-buddy")

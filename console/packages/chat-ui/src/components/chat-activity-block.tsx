@@ -25,6 +25,7 @@ import {
   ThinkingIcon,
   ToolKindIcon,
   WorkLogDetails,
+  WorkLogPre,
   WorkLogRow,
 } from '../ui/work-log';
 import { ChatApprovalCard, type RequestAsker } from './chat-approval-card';
@@ -101,8 +102,149 @@ export function turnEndLabel(label: string, reason: string | null): ReactNode {
   return (
     <>
       {label}
-      <span className="text-foreground-passive"> — {reason}</span>
+      <span className="text-foreground-passive"> — {withInlineCode(reason)}</span>
     </>
+  );
+}
+
+/** Text with its `code` spans (a command, say) set as code rather than shown with backticks. */
+export function withInlineCode(text: string): ReactNode {
+  const parts = text.split(/`([^`\n]+)`/);
+  if (parts.length === 1) return text;
+  return parts.map((part, index) =>
+    index % 2 === 1 ? (
+      <code key={index} className="bg-muted rounded px-1 font-mono text-[0.9em]">
+        {part}
+      </code>
+    ) : (
+      part
+    )
+  );
+}
+
+/**
+ * The host's reason for a failed turn, split where it puts the details
+ * (the provider's own words, the raw error) under its first paragraph. A
+ * reason that is only the error as it came (a quote or a code block) is all
+ * details, headed by its own text.
+ */
+export function splitEndReason(reason: string): { headline: string; details: string | null } {
+  if (/^(>|```)/.test(reason)) {
+    const first = detailParts(reason)[0];
+    return { headline: first?.text ?? reason, details: reason };
+  }
+  const at = reason.indexOf('\n\n');
+  if (at < 0) return { headline: reason, details: null };
+  const details = reason.slice(at + 2).trim();
+  return { headline: reason.slice(0, at).trim(), details: details || null };
+}
+
+export type DetailPart = { kind: 'text' | 'quote' | 'code'; text: string };
+
+/**
+ * The details' paragraphs, quotes (`> ` lines) and fenced code blocks, in
+ * order, their markers removed.
+ */
+export function detailParts(details: string): DetailPart[] {
+  const parts: DetailPart[] = [];
+  details.split(/^```[^\n]*$/m).forEach((chunk, index) => {
+    if (index % 2 === 1) {
+      const text = chunk.replace(/^\n|\n$/g, '');
+      if (text.trim()) parts.push({ kind: 'code', text });
+      return;
+    }
+    let lines: string[] = [];
+    let quoted = false;
+    const flush = () => {
+      const text = lines.join('\n').trim();
+      if (text) parts.push({ kind: quoted ? 'quote' : 'text', text });
+      lines = [];
+    };
+    for (const line of chunk.split('\n')) {
+      const isQuote = /^>( |$)/.test(line);
+      if (line.trim() === '' && !quoted) {
+        flush();
+        continue;
+      }
+      if (isQuote !== quoted) {
+        flush();
+        quoted = isQuote;
+      }
+      lines.push(isQuote ? line.replace(/^> ?/, '') : line);
+    }
+    flush();
+  });
+  return parts;
+}
+
+/**
+ * How a turn ended, one line, opening to the host's whole reason: the
+ * headline in full, then the provider's words and the raw error as they came,
+ * with a button to copy it all.
+ */
+export function TurnEndRow({
+  label,
+  reason,
+  tone,
+}: {
+  label: string;
+  reason: string | null;
+  tone: 'failed' | 'passive';
+}) {
+  const [open, setOpen] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const split = reason ? splitEndReason(reason) : null;
+  return (
+    <WorkLogRow
+      icon={<FailedIcon />}
+      label={turnEndLabel(label, split?.headline ?? null)}
+      title={split?.headline ?? undefined}
+      tone={tone}
+      {...(reason ? { open, onToggle: () => setOpen((was) => !was) } : {})}
+    >
+      {open && split && reason && (
+        <WorkLogDetails>
+          {split.details !== reason && (
+            <p className="text-sm break-words whitespace-pre-wrap text-foreground-muted select-text">
+              {withInlineCode(split.headline)}
+            </p>
+          )}
+          {split.details &&
+            detailParts(split.details).map((part, index) =>
+              part.kind === 'code' ? (
+                <WorkLogPre key={index}>{part.text}</WorkLogPre>
+              ) : part.kind === 'quote' ? (
+                <blockquote
+                  key={index}
+                  className="border-l-2 border-border pl-2 text-xs break-words whitespace-pre-wrap text-foreground-muted select-text"
+                >
+                  {withInlineCode(part.text)}
+                </blockquote>
+              ) : (
+                <p
+                  key={index}
+                  className="text-xs break-words whitespace-pre-wrap text-foreground-muted select-text"
+                >
+                  {withInlineCode(part.text)}
+                </p>
+              )
+            )}
+          <Button
+            className="self-start"
+            size="sm"
+            variant="ghost"
+            onClick={() =>
+              void navigator.clipboard
+                ?.writeText(reason)
+                .then(() => setCopied(true))
+                .catch(() => setCopied(false))
+            }
+          >
+            {copied ? 'Copied' : 'Copy error'}
+          </Button>
+        </WorkLogDetails>
+      )}
+    </WorkLogRow>
   );
 }
 
@@ -312,13 +454,9 @@ export const ChatActivityBlock = observer(function ChatActivityBlock({
       )}
       {ended && (
         <div role="status">
-          <WorkLogRow
-            icon={<FailedIcon />}
-            label={turnEndLabel(
-              turn.status === 'interrupted' ? 'Stopped' : 'The turn ended with an error',
-              endReason
-            )}
-            title={endReason ?? undefined}
+          <TurnEndRow
+            label={turn.status === 'interrupted' ? 'Stopped' : 'The turn ended with an error'}
+            reason={endReason}
             tone="failed"
           />
           {turn.status === 'error' && turn.messageId && (

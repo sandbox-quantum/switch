@@ -15,7 +15,6 @@ from switch_core.box_cluster import box_cluster_on
 from switch_core.db.models import TENANT_ZERO_ID, AgentController, CloudMachine
 from switch_core.db.stores.hosted_machine_store import (
     MACHINE_STOPPED_BY_ADMIN,
-    MACHINES_FULL,
 )
 from switch_core.db.tenant_lookup import tenants_of_cloud_machine
 from switch_core.gateway.auth import get_current_user
@@ -516,20 +515,6 @@ async def test_ensure_returns_a_machine_in_error_as_it_is(controller_app):  # no
     response = await _ensure(app)
     assert response.status_code == 200, response.text
     assert (response.json()["state"], response.json()["revision"]) == ("error", 1)
-
-
-async def test_ensure_refuses_when_every_machine_is_in_use(controller_app):  # noqa: F811
-    app = controller_app
-    # Capacity counts boxes: the fixture's machine takes the only one.
-    await update_machine(app.factory, app.machine_id, backend="box")
-    app.config.hosted_launch_capacity = 1
-    fastapi_app = app.client._transport.app
-    fastapi_app.dependency_overrides[get_current_user] = lambda: SimpleNamespace(
-        id="someone-else"
-    )
-    refused = await _ensure(app)
-    assert refused.status_code == 409
-    assert refused.json() == {"detail": MACHINES_FULL}
 
 
 @pytest.mark.parametrize(

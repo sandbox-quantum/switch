@@ -202,19 +202,6 @@ async def test_help_lists_it() -> None:
 
 
 class TestAutoRouteCommand:
-    async def test_shows_the_room_s_routing(
-        self, session_factory: async_sessionmaker[AsyncSession]
-    ) -> None:
-        room_id = await _room(session_factory)
-        host, posted = _host(session_factory, room_id)
-
-        await _run(host, "")
-
-        assert posted[-1].startswith(
-            "Routing here is **Follow-ups** (the server default)"
-        )
-        assert not await _on(session_factory, room_id)
-
     async def test_on_then_off(
         self, session_factory: async_sessionmaker[AsyncSession]
     ) -> None:

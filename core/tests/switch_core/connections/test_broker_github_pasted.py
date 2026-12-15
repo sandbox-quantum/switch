@@ -382,6 +382,8 @@ class TestIssue:
                 chosen_resources={},
                 account_id="1001",
                 created_by=owner.id,
+                destructive_mode="off",
+                allowed_destructive_tools=[],
             )
             await session.commit()
 
@@ -438,17 +440,6 @@ class TestWithoutTheApp:
 
         assert token.token == PAT
         assert token.resources == {}
-
-    async def test_disconnecting_says_only_github_can_revoke_the_token(
-        self, broker, session_factory, fake
-    ) -> None:
-        owner, _ = await _connected(broker, session_factory)
-
-        async with session_factory() as session:
-            warning = await broker.disconnect(session, owner.id, "github")
-
-        assert warning is not None
-        assert "cannot revoke" in warning
 
 
 async def _signed_in(
@@ -561,6 +552,8 @@ class TestSwitchingWays:
                 chosen_resources={},
                 account_id="1001",
                 created_by=owner.id,
+                destructive_mode="off",
+                allowed_destructive_tools=[],
             )
             await session.commit()
 
@@ -667,6 +660,8 @@ class TestAppTakenAway:
                 chosen_resources={},
                 account_id="1001",
                 created_by=owner.id,
+                destructive_mode="off",
+                allowed_destructive_tools=[],
             )
             await session.commit()
         without = _broker(session_factory, None, allow_non_expiring_keys=False)

@@ -37,6 +37,7 @@ from switch_core.feature_flags import (
 )
 from switch_core.keys import Keyring
 from switch_core.outbound import OutboundPolicy
+from switch_core.skill_limits import DEFAULT_SKILL_LIMITS, SkillLimits
 
 DeploymentKind = Literal["switch_cloud", "managed_by_console", "self_hosted"]
 
@@ -729,6 +730,13 @@ class SwitchConfig(BaseSettings):
     # `one_organization_one_workspace`.
     gateway_one_organization_one_workspace: bool | None = None
 
+    # Self-service account deletion (`DELETE /auth/me` and `GET /auth/me/deletion`
+    # with `mode=delete`). Off by default while Switch Rooms and Switch Trust
+    # share one WorkOS environment: deleting an account with its organizations
+    # can remove the shared WorkOS organization and user without notifying
+    # Switch Trust. Re-enable once cross-product deletion is coordinated.
+    gateway_allow_account_deletion: bool = False
+
     # Test and canary servers only. Lets a person wipe their own account
     # through `POST /auth/me/reset-test-account`: the messaging apps, rooms,
     # agents, machines, workspaces and organization they alone are in, and
@@ -1197,6 +1205,45 @@ class SwitchConfig(BaseSettings):
         ge=1024,
         validation_alias=AliasChoices("request_max_bytes", "request_body_max_bytes"),
     )
+
+    # Central configurable limits for Switch skills (`skill_limits.py`).
+    skill_upload_max_bytes: int = Field(
+        default=DEFAULT_SKILL_LIMITS.upload_max_bytes, ge=1024
+    )
+    skill_max_bytes: int = Field(default=DEFAULT_SKILL_LIMITS.max_skill_bytes, ge=1024)
+    skill_max_file_bytes: int = Field(
+        default=DEFAULT_SKILL_LIMITS.max_file_bytes, ge=1024
+    )
+    skill_max_total_bytes: int = Field(
+        default=DEFAULT_SKILL_LIMITS.max_total_bytes, ge=1024
+    )
+    skill_max_extra_files: int = Field(
+        default=DEFAULT_SKILL_LIMITS.max_extra_files, ge=0
+    )
+    skill_max_per_agent: int = Field(
+        default=DEFAULT_SKILL_LIMITS.max_skills_per_agent, ge=1
+    )
+
+    @property
+    def skill_limits(self) -> SkillLimits:
+        return SkillLimits(
+            upload_max_bytes=self.skill_upload_max_bytes,
+            max_skill_bytes=self.skill_max_bytes,
+            max_file_bytes=self.skill_max_file_bytes,
+            max_total_bytes=self.skill_max_total_bytes,
+            max_extra_files=self.skill_max_extra_files,
+            max_skills_per_agent=self.skill_max_per_agent,
+        )
+
+    @model_validator(mode="after")
+    def _validate_skill_limits(self) -> "SwitchConfig":
+        check_request_cap = (
+            "skills" in self.feature_flags and self.feature_flags["skills"]
+        ) or "skill_max_total_bytes" in self.model_fields_set
+        self.skill_limits.validate(
+            request_max_bytes=self.request_max_bytes if check_request_cap else None
+        )
+        return self
 
     @property
     def upload_max_bytes(self) -> int:

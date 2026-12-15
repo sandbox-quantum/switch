@@ -43,6 +43,7 @@ use `tenant_session` and bind the tenant of the row the work is acting on.
 from __future__ import annotations
 
 import ast
+import functools
 from pathlib import Path
 
 import switch_core
@@ -260,6 +261,14 @@ _ALLOWED_MODULES = {
     # each one's connectors under its own policy, the same shape as the
     # bindings above.
     "switch_core.connections.custom",
+    # The operator exporting a single user's data across workspaces: enumerates
+    # tenants with no tenant bound, then reads each workspace under its own
+    # policy (`tenant_session`), the same shape as organization_export.
+    "switch_core.accounts.user_export",
+    # Trial-end data lifecycle enumerates organizations with no tenant bound,
+    # then binds each organization (`organization_session`) to warn admins and
+    # schedule/trigger 30-day purges of unpaid trials.
+    "switch_core.retention.trial_lifecycle",
     # Making the first workspace asks whether the organization has any, before one is bound.
     "switch_core.gateway.workspace_creation",
     # An organization invite link stops when its maker stops being the
@@ -671,14 +680,17 @@ def _calls_session_factory(path: Path) -> bool:
     )
 
 
-def _modules_where(predicate: object, *, skip: Path | None = None) -> set[str]:
+@functools.cache
+def _modules_where(predicate: object, *, skip: Path | None = None) -> frozenset[str]:
+    """Walked and parsed once per (predicate, skip): the tree does not change
+    while the tests run."""
     found = set()
     for path in _PACKAGE_ROOT.rglob("*.py"):
         if skip is not None and path == skip:
             continue
         if predicate(path):  # type: ignore[operator]
             found.add(_module_name(path))
-    return found
+    return frozenset(found)
 
 
 def test_only_the_allowed_modules_reach_the_exemption() -> None:

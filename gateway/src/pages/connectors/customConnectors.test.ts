@@ -32,10 +32,11 @@ describe("a custom connector", () => {
   it("connects with nothing when its server takes no credentials", () => {
     const none = serviceConnection({ auth_type: "none", custom: CUSTOM });
     expect(connectWay(none)).toBe("none");
+    expect(connectorCardView(serviceConnection({ custom: null }), viewer, "Data", false).tags).toEqual([]);
     expect(connectorCardView(none, viewer, "Data", false).quick).toBe("connect");
   });
 
-  it("draws its own icon, says whose it is and who added it", () => {
+  it("draws its own icon, tags it custom with who can use it, and says who added it", () => {
     const card = connectorCardView(
       serviceConnection({ web_sign_in: true, custom: CUSTOM }),
       viewer,
@@ -44,7 +45,11 @@ describe("a custom connector", () => {
     );
     expect(card).toMatchObject({
       iconUrl: CUSTOM.icon_data_url,
-      badge: { label: "Custom", tone: "muted" },
+      badge: null,
+      tags: [
+        { label: "Custom", tone: "muted" },
+        { label: "Only you", tone: "good" },
+      ],
       detail: "Added by Grace",
     });
     const shared = connectorCardView(
@@ -53,7 +58,7 @@ describe("a custom connector", () => {
       "Data",
       false,
     );
-    expect(shared.badge).toEqual({ label: "Your workspace", tone: "good" });
+    expect(shared.tags.map((tag) => tag.label)).toEqual(["Custom", "Shared"]);
   });
 
   it("shows its host for a missing description, and no category beside whose it is", () => {
@@ -73,6 +78,7 @@ describe("a custom connector", () => {
       false,
     );
     expect(broken.badge).toEqual({ label: "Reconnect needed", tone: "problem" });
+    expect(broken.tags.map((tag) => tag.label)).toEqual(["Custom", "Only you"]);
     expect(customCardView({ ...broken, detail: null }, CUSTOM).detail).toBe("Added by Grace");
   });
 });

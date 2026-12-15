@@ -1,8 +1,9 @@
 import { useMutation } from '@tanstack/react-query';
 import { ArrowRight, ChevronRight, TriangleAlert, X } from 'lucide-react';
 import { type ReactNode, useEffect, useRef, useState } from 'react';
-import { type ConnectorIcon, TONE_BADGE, customBadge } from '../contracts/connectors';
+import { type ConnectorIcon, TONE_BADGE, customTags } from '../contracts/connectors';
 import type {
+  DestructiveMode,
   GrantGitHub,
   GrantableService,
   ServiceGrant,
@@ -34,7 +35,7 @@ import { Button } from '../primitives/button';
 import { Spinner } from '../primitives/spinner';
 import { canReconnectForWrite } from './connect-level-choice';
 import { ServerPage } from './server-page';
-import { GrantCard, OnOffGrant } from './service-grants';
+import { GrantCard, OnOffGrant, isReconnectError } from './service-grants';
 
 type Access = 'read' | 'write';
 
@@ -133,7 +134,8 @@ export function AgentConnectionsTab({
   setGrant: (
     service: string,
     access: Access | null,
-    resources: Record<string, unknown>
+    resources: Record<string, unknown>,
+    destructive?: { mode: DestructiveMode; allowedTools: string[] }
   ) => Promise<string | null>;
   removeGrant: (service: string) => Promise<string | null>;
   makeOwnerOnly: () => Promise<void>;
@@ -156,8 +158,12 @@ export function AgentConnectionsTab({
       setEditing(false);
     },
   });
-  const set = (service: string, access: Access | null, resources: Record<string, unknown>) =>
-    change.mutate(() => setGrant(service, access, resources));
+  const set = (
+    service: string,
+    access: Access | null,
+    resources: Record<string, unknown>,
+    destructive?: { mode: DestructiveMode; allowedTools: string[] }
+  ) => change.mutate(() => setGrant(service, access, resources, destructive));
   const remove = (service: string) =>
     change.mutate(async () => {
       const warning = await removeGrant(service);
@@ -306,7 +312,7 @@ export function AgentConnectionsTab({
       )}
       {opened && (
         <ConnectionDrawer key={opened.slug} Icon={Icon} card={opened} onClose={() => open(null)}>
-          {change.isError && (
+          {change.isError && !(opened.kind === 'on-off' && isReconnectError(change.error)) && (
             <p role="alert" className="text-xs text-destructive">
               {failureText(change.error, `Could not change its ${opened.name} access.`)}
             </p>
@@ -322,14 +328,24 @@ export function AgentConnectionsTab({
               grant={opened.grant}
               agentName={label}
               busy={change.isPending}
+              hideTitle
               onTurnOn={(access) => set(opened.slug, access, {})}
               onTurnOff={() => remove(opened.slug)}
+              onSetDestructive={(mode, allowedTools) =>
+                set(opened.slug, 'write', {}, { mode, allowedTools })
+              }
+              onReconnect={() => follow(opened.slug)}
+              reconnectRequired={change.isError && isReconnectError(change.error)}
               readToolLevels={() => readToolLevels(opened.slug)}
             />
           )}
-          {opened.kind === 'on-off' && opened.service && canReconnectForWrite(opened.service) && (
-            <ReadOnlyConnection name={opened.name} onOpen={() => follow(opened.slug)} />
-          )}
+          {opened.kind === 'on-off' &&
+            opened.service &&
+            opened.service.status !== 'needs_reauthorization' &&
+            !(change.isError && isReconnectError(change.error)) &&
+            canReconnectForWrite(opened.service) && (
+              <ReadOnlyConnection name={opened.name} onOpen={() => follow(opened.slug)} />
+            )}
           {opened.kind === 'github' && (
             <>
               {opened.grant && trouble?.short && (
@@ -456,11 +472,12 @@ function ConnectionCard({
       <span className="flex min-w-0 flex-1 flex-col items-start gap-1.5">
         <span className="flex w-full min-w-0 items-center gap-2">
           <span className="min-w-0 flex-1 truncate text-sm font-medium">{card.name}</span>
-          {custom && (
-            <Badge variant={TONE_BADGE[customBadge(custom).tone]}>
-              {customBadge(custom).label}
-            </Badge>
-          )}
+          {custom &&
+            customTags(custom).map((tag) => (
+              <Badge key={tag.label} variant={TONE_BADGE[tag.tone]}>
+                {tag.label}
+              </Badge>
+            ))}
           <CardBadge card={card} />
           <ChevronRight className="size-4 shrink-0 text-foreground-muted" aria-hidden />
         </span>
@@ -518,7 +535,17 @@ function ConnectionDrawer({
           size="md"
           iconUrl={card.service?.custom?.icon_data_url}
         />
-        <h3 className="min-w-0 flex-1 truncate text-sm font-semibold">{card.name}</h3>
+        <div className="flex min-w-0 flex-1 items-center gap-2">
+          <h3 className="truncate text-sm font-semibold">{card.name}</h3>
+          {card.service?.beta && (
+            <Badge
+              variant="outline"
+              className="shrink-0 border-border-warning text-foreground-warning"
+            >
+              Beta
+            </Badge>
+          )}
+        </div>
         <Button
           variant="ghost"
           size="sm"

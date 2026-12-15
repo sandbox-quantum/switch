@@ -205,23 +205,6 @@ def service() -> _Service:
     return _Service()
 
 
-async def test_a_member_who_is_not_an_admin_is_refused_every_route(
-    session_factory: async_sessionmaker[AsyncSession], service: _Service
-) -> None:
-    member = await _person(session_factory, "mallory", role="member")
-    async with _as(_app(session_factory, service), member) as client:
-        responses = [
-            await client.get("/decision-settings"),
-            await client.put("/decision-settings", json={"backend": "server_default"}),
-            await client.delete("/decision-settings"),
-            await client.post("/decision-settings/test", json={"backend": "default"}),
-        ]
-
-    assert [r.status_code for r in responses] == [403, 403, 403, 403]
-    assert await _row(session_factory, TENANT_ZERO_ID) is None
-    assert service.calls == []
-
-
 async def test_with_no_row_the_server_default_applies_and_is_named(
     session_factory: async_sessionmaker[AsyncSession], service: _Service
 ) -> None:

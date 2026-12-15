@@ -25,7 +25,7 @@ import {
 import { isBuddy } from "@switch-console/chat-ui/model/buddy";
 import { isBuddyWelcomeChatName } from "@switch-console/chat-ui/model/buddy-welcome-message";
 import { webPageChannelLinks } from "@switch-console/chat-ui/model/channel-links";
-import { AgentAvatar, useChatHost, useOptionalChatHost } from "@switch-console/chat-ui/host";
+import { AgentAvatar, BridgeIcon, useChatHost, useOptionalChatHost } from "@switch-console/chat-ui/host";
 import {
   agentConversations,
   byLatestDirectChat,
@@ -33,23 +33,19 @@ import {
   isConsoleGroupChatSummary,
 } from "@switch-console/chat-ui/model/agent-conversations";
 import {
-  IN_APP_ROOMS_COUNT_TITLE,
-  inAppRooms,
-  NO_IN_APP_ROOMS,
-} from "@switch-console/chat-ui/model/room-apps";
-import {
   byActivity,
   holdingOpenRoom,
   roomActivityAt,
 } from "@switch-console/chat-ui/model/room-order";
 import { SHARED_UI_CLASS } from "@switch-console/chat-ui/model/scope";
 import { Dialog, DialogContent } from "@switch-console/chat-ui/primitives/dialog";
+import { SearchInput } from "@switch-console/chat-ui/primitives/search-input";
 import { SegmentedControl } from "@switch-console/chat-ui/primitives/segmented-control";
 import { SidebarMenuRow } from "@switch-console/chat-ui/primitives/sidebar";
 import { Spinner } from "@switch-console/chat-ui/primitives/spinner";
 import type { ChatsStore } from "@switch-console/chat-ui/stores/chats-store";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Laptop, MessageCircle, Plug, Settings, Sparkles, UserRound } from "lucide-react";
+import { DoorOpen, Laptop, MessageCircle, Plug, Settings, Sparkles, UserRound } from "lucide-react";
 import { observer } from "mobx-react-lite";
 import { useEffect, useRef, useState } from "react";
 import {
@@ -74,11 +70,13 @@ import { closeUnlessBusy } from "../../components/closeUnlessBusy";
 import { useAuth } from "../../data/AuthContext";
 import { chatsScope, forgetChatsLocation, rememberChatsLocation } from "../../data/chatsLanding";
 import { linkTargetFor } from "../../data/channelLinks";
-import type { RoomsNotice } from "../rooms/RoomDetailPage";
+import type { RoomsNotice } from "../rooms/roomsListPath";
 import { agentsClient, useManagedAgent, useWorkspaceManagedAgent } from "../../data/useManagedAgent";
 import { mayBeInAnotherWorkspace } from "../../data/workspaceLink";
 import { NewRoomDialog } from "./NewRoomDialog";
-import { RoomChat } from "./RoomChat";
+import { RoomChat, type RoomTab, RoomTabsNav, WebRoomRoster } from "./RoomChat";
+import { ALL_ROOMS, filterRooms, heldPlace, IN_SWITCH, type RoomPlace, roomApps } from "./roomFilter";
+import { RoomConfigurationTab, RoomResourcesTab } from "./RoomSettingsTabs";
 import { useWorkspaceBridges, WebBuddySetupCards } from "./WebBuddySetupCards";
 import { useWebChats } from "./WebChatHost";
 import { webChatsClient, webFailures } from "./webChatClient";
@@ -271,6 +269,7 @@ type ListedRoom = {
 
 const roomPath = (roomId: string) => `/chats/rooms/${encodeURIComponent(roomId)}`;
 const TAB_KEY = "gateway.chats.tab";
+const ROOM_PLACE_KEY = "gateway.chats.roomPlace";
 type Tab = "agents" | "rooms";
 
 /**
@@ -293,39 +292,35 @@ function listedRoom(room: RoomSummary): ListedRoom {
   };
 }
 
-/** The person's archived rooms on no messaging app, as Console's Rooms page lists them under Archived. */
+/** The person's archived rooms, as Console's Rooms page lists them under Archived. */
 function useArchivedRooms(chats: ChatsStore) {
   const rooms = useQuery({
     queryKey: ["chat-rooms", "archived"],
     queryFn: loadRoomsWithArchived,
     ...KEEP_FRESH,
   });
-  const archived = inAppRooms(
-    (rooms.data ?? []).filter(
+  const archived = (rooms.data ?? [])
+    .filter(
       (room) =>
         room.archived &&
         (room.viewer_is_member || chats.archived.has(room.id)) &&
         !(room.is_console_chat && room.channel_type === "direct"),
     )
-    .map(listedRoom),
-  );
+    .map(listedRoom);
   return { archived, error: rooms.error ? `Your archived rooms could not be listed: ${rooms.error.message}` : null };
 }
 
 /**
- * The rooms the Chats page lists, as Console's sidebar does: the person's
- * rooms on no messaging app but their 1-1 chats with agents (those are under
- * each agent), and the group chats they are in.
+ * The rooms the Chats page lists: every room the person can see, in Switch
+ * or on a messaging app, but their 1-1 chats with agents (those are under
+ * each agent).
  */
 function useListedRooms(chats: ChatsStore): ListedRoom[] | null {
   const rooms = useQuery({ queryKey: ["chat-rooms"], queryFn: loadRooms, ...KEEP_FRESH });
   if (!rooms.data) return null;
   const listed: ListedRoom[] = rooms.data
     .filter(
-      (room) =>
-        !room.archived &&
-        (room.viewer_is_member || chats.chat(room.id) !== undefined) &&
-        !(room.is_console_chat && room.channel_type === "direct"),
+      (room) => !room.archived && !(room.is_console_chat && room.channel_type === "direct"),
     )
     .map(listedRoom);
   const ids = new Set(listed.map((room) => room.id));
@@ -340,7 +335,7 @@ function useListedRooms(chats: ChatsStore): ListedRoom[] | null {
       lastMessageAt: chat.lastMessage?.sentAt ?? null,
     });
   }
-  return inAppRooms(listed);
+  return listed;
 }
 
 /** Where the open room sat in the list when it was opened, kept while it stays open (see `holdingOpenRoom`). */
@@ -362,7 +357,54 @@ function useHeldPlace(openId: string | null) {
   };
 }
 
-/** Where to connect a messaging app, New Room, then the rooms on none: unread first, then the most recently active. */
+/**
+ * Narrows the room list: by name, and by where the conversation is once the
+ * rooms are in more than one place.
+ */
+function RoomFilter({
+  text,
+  onText,
+  place,
+  onPlace,
+  rooms,
+}: {
+  text: string;
+  onText: (text: string) => void;
+  place: RoomPlace;
+  onPlace: (place: RoomPlace) => void;
+  rooms: readonly ListedRoom[];
+}) {
+  const { bridgePlatformLabel } = useChatHost();
+  const apps = roomApps(rooms);
+  const places: { value: RoomPlace; label: string }[] = [
+    { value: ALL_ROOMS, label: "All" },
+    ...(rooms.some((room) => room.bridgeType === null) ? [{ value: IN_SWITCH, label: "Switch" }] : []),
+    ...apps.map((app) => ({ value: app, label: bridgePlatformLabel(app) })),
+  ];
+  return (
+    <div className="flex flex-col gap-1.5 px-[3px] pt-1 pb-1.5">
+      <SearchInput
+        aria-label="Filter rooms by name"
+        placeholder="Filter rooms"
+        value={text}
+        onChange={(event) => onText(event.target.value)}
+        className="h-[28px] text-[13px]"
+      />
+      {places.length > 2 && (
+        <SegmentedControl
+          value={place}
+          onChange={onPlace}
+          options={places}
+          ariaLabel="Show rooms in Switch or on a messaging app"
+          className="flex-wrap"
+          quiet
+        />
+      )}
+    </div>
+  );
+}
+
+/** Where to connect a messaging app, New Room, the filter, then the rooms: unread first, then the most recently active. */
 const RoomList = observer(function RoomList({
   rooms: listed,
   selected,
@@ -374,7 +416,14 @@ const RoomList = observer(function RoomList({
   const navigate = useNavigate();
   const { canAdminTenant } = useAuth();
   const bridges = useWorkspaceBridges();
-  const ordered = byActivity(listed, (room) => ({
+  const [text, setText] = useState("");
+  const [remembered, setRemembered] = useState<RoomPlace | null>(() => localStorage.getItem(ROOM_PLACE_KEY));
+  const shownPlace = heldPlace(listed, remembered);
+  const choosePlace = (next: RoomPlace) => {
+    setRemembered(next);
+    localStorage.setItem(ROOM_PLACE_KEY, next);
+  };
+  const ordered = byActivity(filterRooms(listed, text, shownPlace), (room) => ({
     name: room.name,
     activityAt: roomActivityAt(chats.chat(room.id), room),
     unread: chats.unread(room.id) > 0,
@@ -403,8 +452,13 @@ const RoomList = observer(function RoomList({
       />
       <NewRoomRow onCreate={() => setCreating(true)} />
       <NewRoomDialog open={creating} onClose={() => setCreating(false)} />
+      {listed.length > 0 && (
+        <RoomFilter text={text} onText={setText} place={shownPlace} onPlace={choosePlace} rooms={listed} />
+      )}
       {rooms.length === 0 && (
-        <p className="px-[9px] py-2 text-xs text-foreground-muted">{NO_IN_APP_ROOMS}</p>
+        <p className="px-[9px] py-2 text-xs text-foreground-muted">
+          {listed.length === 0 ? "No rooms here yet." : "No rooms match the filter."}
+        </p>
       )}
       {rooms.map((room) => (
         <RoomRow
@@ -415,7 +469,7 @@ const RoomList = observer(function RoomList({
           onOpen={() => navigate(roomPath(room.id))}
         />
       ))}
-      {/* An archived room opens on its page, where it is unarchived. */}
+      {/* An archived room opens on its Configuration tab, where it is unarchived. */}
       <ArchivedFold count={archived.archived.length} error={archived.error}>
         {archived.archived.map((room) => (
           <RoomRow
@@ -423,7 +477,7 @@ const RoomList = observer(function RoomList({
             roomId={room.id}
             room={room}
             isActive={false}
-            onOpen={() => navigate(`/rooms/${encodeURIComponent(room.id)}/manage`)}
+            onOpen={() => navigate(`${roomPath(room.id)}?tab=configuration`)}
           />
         ))}
       </ArchivedFold>
@@ -437,14 +491,14 @@ const RoomPane = observer(function RoomPane({ roomId }: { roomId: string }) {
   const chat = chats.chat(roomId);
   if (chat && isConsoleGroupChatSummary(chat))
     return <RoomChat key={roomId} serverId={serverId} roomId={roomId} />;
-  if (chat) return <NotYourChat roomId={roomId} />;
+  if (chat) return <OtherRoom key={roomId} roomId={roomId} />;
   if (chats.userId === null && !chats.listError)
     return (
       <Typography sx={{ color: "text.secondary", m: "auto" }}>
         Loading the room…
       </Typography>
     );
-  return <NotYourChat roomId={roomId} />;
+  return <OtherRoom key={roomId} roomId={roomId} />;
 });
 
 /** Where the person's own agent runs, or whose agent it is; `rest` is why its device rests (`agentRest`). */
@@ -491,13 +545,82 @@ function useAgentRooms(agentId: string) {
 }
 
 /**
- * A room that is not one of the person's chats: named, and pointed at its
- * own page. Whoever manages a room on no messaging app may join its
+ * A room whose conversation is not read here (one on a messaging app, or one
+ * that is not the person's chat), in the layout of a room that is: the same
+ * tabs, with where the conversation is in place of the messages.
+ */
+function OtherRoom({ roomId }: { roomId: string }) {
+  const host = useChatHost();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const tab = (searchParams.get("tab") as RoomTab) || "chat";
+  const room = useQuery({
+    queryKey: ["chat-room", roomId],
+    queryFn: () => fetchRoom(roomId),
+    retry: (failures, caught) => !(caught instanceof ApiError && caught.status === 404) && failures < 3,
+  });
+  // Not read yet, or not a room to see: there is nothing to put tabs on.
+  if (!room.data) return <NotYourChat roomId={roomId} named />;
+  const bridgeType = room.data.bridge_id ? (room.data.bridge_type ?? null) : null;
+  return (
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+      <header className="flex items-center gap-3 border-b border-border px-4 py-2.5">
+        {bridgeType && host.hasBridgeIcon(bridgeType) ? (
+          <span className="shrink-0">
+            <BridgeIcon bridgeType={bridgeType} size={16} />
+          </span>
+        ) : (
+          <DoorOpen aria-hidden className="size-4 shrink-0 text-foreground-muted" />
+        )}
+        <div className="flex min-w-0 flex-1 items-center gap-2">
+          <h1 className="min-w-0 truncate text-sm font-semibold text-foreground">{room.data.name}</h1>
+          <span className="shrink-0 rounded-md bg-background-2 px-1.5 py-0.5 text-xs text-foreground-muted">
+            {bridgeType ? host.bridgePlatformLabel(bridgeType) : "Room"}
+          </span>
+        </div>
+        <RoomTabsNav
+          tab={tab}
+          onTabChange={(next) =>
+            setSearchParams((params) => {
+              params.set("tab", next);
+              return params;
+            })
+          }
+        />
+      </header>
+      <div className="flex min-h-0 flex-1">
+        {tab === "chat" && (
+          <>
+            {bridgeType !== null && (
+              <WebRoomRoster serverId={serverId} roomId={roomId} bridgeType={bridgeType} chat={null} />
+            )}
+            <div className="relative flex min-w-0 flex-1 flex-col">
+              <NotYourChat roomId={roomId} named={false} />
+            </div>
+          </>
+        )}
+        {tab === "resources" && (
+          <div className="min-h-0 min-w-0 flex-1">
+            <RoomResourcesTab roomId={roomId} />
+          </div>
+        )}
+        {tab === "configuration" && (
+          <div className="min-h-0 min-w-0 flex-1">
+            <RoomConfigurationTab serverId={serverId} roomId={roomId} />
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/**
+ * Where the conversation of a room that is not one of the person's chats is:
+ * its messaging app, with the way there. Whoever manages a room on no messaging app may join its
  * conversation from here, as they could from Console. A room the server
  * answers 404 for is one they may not see at all, or one that is gone, so it
  * is not found rather than named as someone else's.
  */
-function NotYourChat({ roomId }: { roomId: string }) {
+function NotYourChat({ roomId, named }: { roomId: string; named: boolean }) {
   const host = useChatHost();
   const { chats } = host;
   const userId = useAuth().user?.id ?? null;
@@ -549,7 +672,7 @@ function NotYourChat({ roomId }: { roomId: string }) {
   };
   return (
     <Stack sx={{ flex: 1, alignItems: "center", justifyContent: "center", gap: 1.5, p: 4 }}>
-      {room.data?.name && <Typography variant="h6">{room.data.name}</Typography>}
+      {named && room.data?.name && <Typography variant="h6">{room.data.name}</Typography>}
       <Typography sx={{ fontWeight: 600 }}>
         {app ? `This room's conversation is on ${app}` : "This room isn't one of your chats"}
       </Typography>
@@ -577,9 +700,6 @@ function NotYourChat({ roomId }: { roomId: string }) {
             Open in browser
           </Button>
         )}
-        <Button component={RouterLink} to={`/rooms/${encodeURIComponent(roomId)}/manage`}>
-          Open the room's page
-        </Button>
       </Stack>
     </Stack>
   );
@@ -889,7 +1009,7 @@ const AgentPage = observer(function AgentPage({ agent }: { agent: AgentListEntry
           shownChat && isConsoleGroupChatSummary(shownChat) ? (
             <RoomChat key={shownRoom} serverId={serverId} roomId={shownRoom} />
           ) : shownChat || listed ? (
-            <NotYourChat roomId={shownRoom} />
+            <NotYourChat roomId={shownRoom} named />
           ) : null
         ) : roomId ? (
           chats.chat(roomId) ? (
@@ -1029,7 +1149,7 @@ const ChatByRoom = observer(function ChatByRoom({ roomId }: { roomId: string }) 
         Loading the chat…
       </Typography>
     );
-  return <NotYourChat roomId={roomId} />;
+  return <NotYourChat roomId={roomId} named />;
 });
 
 const Chats = observer(function Chats() {
@@ -1214,7 +1334,6 @@ const Chats = observer(function Chats() {
           />
           <span
             className="text-[11.5px] text-foreground-passive tabular-nums"
-            title={tab === "rooms" ? IN_APP_ROOMS_COUNT_TITLE : undefined}
           >
             {listedCount}
           </span>

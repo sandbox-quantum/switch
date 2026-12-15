@@ -56,6 +56,7 @@ beforeEach(() => {
     oidcProviderLabel: 'SSO',
     oidcLoginOptions: [],
     oidcBrowserHandoff: true,
+    accountDeletionEnabled: false,
     testAccountResetEnabled: false,
     signupEnabled: false,
   });

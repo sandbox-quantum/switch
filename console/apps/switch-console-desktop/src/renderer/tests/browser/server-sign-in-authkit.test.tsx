@@ -57,6 +57,7 @@ const BASE_CONFIG = {
   oidcProviderLabel: 'WorkOS',
   oidcLoginOptions: [],
   oidcBrowserHandoff: true,
+  accountDeletionEnabled: false,
   testAccountResetEnabled: false,
   signupEnabled: false,
   deploymentKind: null,

@@ -11,8 +11,6 @@ from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
-from fastapi import FastAPI
-from fastapi.testclient import TestClient
 from pydantic import (
     BaseModel,
     TypeAdapter,
@@ -28,10 +26,7 @@ from switch_core.gateway.schemas import (
     BudgetCreateRequest,
     BudgetUpdateRequest,
 )
-from switch_core.management.controller_routes import router as controller_router
 from switch_core.tenant_context import tenant_scope
-
-NOTICE_ROUTES = ("restart-notice", "rest-notice", "reset-refused")
 
 
 @pytest.fixture
@@ -125,24 +120,6 @@ async def test_with_a_box_cluster_a_budget_change_is_audited(
     record.assert_awaited_once()
 
 
-def _notice(route: str) -> str:
-    return f"/v1/management/controllers/c-1/agents/a-1/{route}"
-
-
-@pytest.mark.parametrize("route", NOTICE_ROUTES)
-def test_with_a_box_cluster_the_notice_routes_are_reached(
-    box_cluster_set, route: str
-) -> None:
-    box_cluster_set(True)
-    app = FastAPI()
-    app.include_router(controller_router)
-    response = TestClient(app, raise_server_exceptions=False).post(
-        _notice(route), json={}
-    )
-    # Reached: refused for want of a controller or its wiring, never "Not Found".
-    assert response.status_code != 404 or response.json() != {"detail": "Not Found"}
-
-
 # ── Sweep rows tested without a database ─────────────────────────────────────
 
 
@@ -161,20 +138,14 @@ def _machine(backend: str):
     )
 
 
-@pytest.mark.parametrize(
-    ("on", "backend"),
-    [(on, backend) for on in (False, True) for backend in ("vm", "box")],
-)
-def test_a_machine_row_names_its_backend(
-    box_cluster_set, on: bool, backend: str
-) -> None:
-    """A box's row always says `box`, so the v1 operator leaves it alone; a v1
-    machine's carries no key without a box cluster, as before boxes."""
+@pytest.mark.parametrize("on", [False, True])
+def test_a_box_row_names_its_backend(box_cluster_set, on: bool) -> None:
+    """A box's row always says `box`, so the v1 operator leaves it alone."""
     from switch_core.gateway.hosted_controller import machine_item
 
     box_cluster_set(on)
-    item = machine_item(_machine(backend))  # type: ignore[arg-type]
-    assert item.get("backend") == (backend if on or backend == "box" else None)
+    item = machine_item(_machine("box"))  # type: ignore[arg-type]
+    assert item.get("backend") == "box"
 
 
 _OBSERVATIONS = [

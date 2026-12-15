@@ -4,7 +4,7 @@ The supported provider IDs are `claude`, `codex`, `opencode`, `antigravity` and
 `cursor`. Eleven more are experimental, offered only by a server that turns on
 the `additional_agent_providers` feature flag: `deepseek-harness`, `pi`,
 `copilot`, `kiro`, `mistral-vibe`, `goose`, `qwen`, `droid`, `cline`, `junie`
-and `hermes`. Their flag is listed in `PROVIDER_FLAGS`
+`hermes` and `muse`. Their flag is listed in `PROVIDER_FLAGS`
 (`src/shared/core/providers/agent-provider-registry.ts`) and in switch-core's
 `providers/registry.py`. Every session runs through its adapter in
 `packages/agent-providers`.

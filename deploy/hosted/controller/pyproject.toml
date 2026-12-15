@@ -10,7 +10,11 @@ requires-python = ">=3.11"
 dependencies = ["boto3>=1.35,<2"]
 
 [project.optional-dependencies]
-test = ["pytest>=8,<9", "hypothesis>=6.100,<7"]
+test = [
+    "pytest>=8,<9",
+    "pytest-cov>=6",
+    "hypothesis>=6.100,<7",
+]
 
 [project.scripts]
 switch-hosted-controller = "switch_hosted_controller.cli:main"

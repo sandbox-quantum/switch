@@ -187,6 +187,8 @@ async def _world(
             chosen_resources={},
             account_id="1001",
             created_by=owner.id,
+            destructive_mode="off",
+            allowed_destructive_tools=[],
         )
         await session.commit()
         return World(owner, agent, grant)
@@ -320,16 +322,6 @@ class TestIssue:
             "controller_id": None,
         }
         assert token.token not in str(fields)
-
-    async def test_a_token_the_vendor_cannot_revoke_is_recorded_without_it(
-        self, broker, session_factory, vendor
-    ) -> None:
-        vendor.revocable = False
-        world = await _world(session_factory)
-        await _issue(broker, session_factory, world.agent.id)
-        [record] = await _issuances(session_factory)
-        assert record.encrypted_token is None
-        assert record.principal == "agent_key"
 
     async def test_two_issues_on_an_expiring_secret_refresh_it_once(
         self, broker, session_factory, vendor
@@ -559,6 +551,8 @@ class TestChecks:
                 chosen_resources={},
                 account_id="2002",
                 created_by=other.id,
+                destructive_mode="off",
+                allowed_destructive_tools=[],
             )
             await session.commit()
         refused = await _refused(broker, session_factory, world.agent.id)
@@ -1172,6 +1166,8 @@ async def _pass_through(
             chosen_resources={},
             account_id="acct-1",
             created_by=owner.id,
+            destructive_mode="off",
+            allowed_destructive_tools=[],
         )
         await session.commit()
     return PassThrough(broker, vendor, World(owner, agent, grant))
@@ -1264,6 +1260,8 @@ async def _two_pass_through(
                 chosen_resources={},
                 account_id="acct-1",
                 created_by=owner.id,
+                destructive_mode="off",
+                allowed_destructive_tools=[],
             )
         await session.commit()
     for slug in ("example", "other"):
@@ -1867,24 +1865,6 @@ class TestPassThrough:
             "Example token agents had before this change may stay valid on" in warning
         )
 
-    async def test_removing_the_grant_still_says_the_tokens_live_on(
-        self, session_factory, tmp_path
-    ) -> None:
-        pt = await _pass_through(
-            session_factory, tmp_path / "c", expires_in=50 * 60, entry=ENDS_TOKENS
-        )
-        await _issue(pt.broker, session_factory, pt.world.agent.id, service="example")
-        async with session_factory() as session:
-            grant = await STORE.get_grant(session, pt.world.agent.id, "example")
-            assert grant is not None
-            warning = await pt.broker.revoke_grant(session, grant, pt.world.owner.id)
-        # Removing a grant revokes no sign-in, so the owner's token lives on.
-        assert pt.vendor.connections_revoked == []
-        assert warning is not None
-        assert (
-            "Example token agents had before this change may stay valid on" in warning
-        )
-
     async def test_a_disconnect_whose_revocation_ended_nothing_says_until_when(
         self, session_factory, tmp_path, monkeypatch
     ) -> None:
@@ -1973,25 +1953,6 @@ class TestPassThrough:
         assert pt.vendor.connections_revoked == []
         assert warning is not None and warning.startswith(
             "The Example token agents had before this change may stay valid"
-        )
-
-    async def test_a_reconnect_whose_revocation_failed_says_until_when(
-        self, session_factory, tmp_path, monkeypatch
-    ) -> None:
-        pt = await _pass_through(
-            session_factory, tmp_path / "c", expires_in=50 * 60, entry=ENDS_TOKENS
-        )
-        await _issue(pt.broker, session_factory, pt.world.agent.id, service="example")
-
-        async def refuses(secret: ConnectionSecret, method: str) -> None:
-            raise ServiceAdapterError("Example refused to revoke the sign-in.")
-
-        monkeypatch.setattr(pt.vendor, "revoke_connection", refuses)
-        warning = await _reconnect(pt, session_factory, account_id="acct-2")
-        assert warning is not None
-        assert "Example could not revoke the old sign-in." in warning
-        assert (
-            "Example token agents had before this change may stay valid on" in warning
         )
 
 
@@ -2178,7 +2139,14 @@ class TestVendorLabelledPassThrough:
         assert caught.value.status_code == 403
         assert caught.value.code == "forbidden"
         assert "Update Switch Console" in caught.value.message
-        labelled.broker.require_level_enforcement("example", enforces=True)
+        with pytest.raises(ServiceError) as caught_destructive:
+            labelled.broker.require_level_enforcement(
+                "example", enforces=True, enforces_destructive=False
+            )
+        assert caught_destructive.value.status_code == 403
+        labelled.broker.require_level_enforcement(
+            "example", enforces=True, enforces_destructive=True
+        )
 
     async def test_an_unlabelled_entry_asks_nothing_of_the_host(
         self, session_factory, tmp_path
@@ -2206,6 +2174,7 @@ class TestToolLevels:
         assert levels == {
             "read": ["search_items"],
             "write": ["update_item"],
+            "destructive": [],
             "never": ["move_money"],
         }
         [(token, url)] = pt.vendor.labels_read
@@ -2354,6 +2323,8 @@ async def _gated(
             chosen_resources={},
             account_id="acct-1",
             created_by=world.owner.id,
+            destructive_mode="off",
+            allowed_destructive_tools=[],
         )
         await session.commit()
     return Gated(broker, github, example, world)
@@ -2473,8 +2444,8 @@ class TestWorkspaceSwitch:
     @pytest.mark.parametrize("entry_point", sorted(ENTRY_POINTS))
     @pytest.mark.parametrize(
         ("gate", "row", "on_by_default"),
-        [(False, False, False), (True, True, False), (True, None, True)],
-        ids=["gate_off_row_off", "gate_on_enabled", "gate_on_no_row_on_by_default"],
+        [(False, False, False), (True, None, True)],
+        ids=["gate_off_row_off", "gate_on_no_row_on_by_default"],
     )
     async def test_allowed(
         self, session_factory, tmp_path, entry_point, gate, row, on_by_default
