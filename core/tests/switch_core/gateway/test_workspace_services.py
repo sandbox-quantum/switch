@@ -566,8 +566,9 @@ class TestSwitchingOff:
             ServiceBroker,
             SimpleNamespace(
                 catalog=CATALOG,
-                is_enabled=lambda slug: slug in CATALOG
-                and CATALOG[slug].definition.enabled,
+                is_enabled=lambda slug: (
+                    slug in CATALOG and CATALOG[slug].definition.enabled
+                ),
                 queue_revocation=queue_revocation,
                 revoke_withdrawn=revoke_withdrawn,
             ),
@@ -662,8 +663,9 @@ class TestSwitchingOff:
             ServiceBroker,
             SimpleNamespace(
                 catalog=CATALOG,
-                is_enabled=lambda slug: slug in CATALOG
-                and CATALOG[slug].definition.enabled,
+                is_enabled=lambda slug: (
+                    slug in CATALOG and CATALOG[slug].definition.enabled
+                ),
                 queue_revocation=queue_revocation,
                 revoke_withdrawn=revoke_withdrawn,
             ),
