@@ -202,6 +202,10 @@ class ZulipHeardOnce(RuleBasedStateMachine):
         self.processes: list[Process] = []
         self.world = World()
         self.handovers = 0
+        # A failure is planted only once the last one is settled, so stacked
+        # refusals never exhaust a relay's tries. This is the machine's own
+        # state: the fake's queue of failures empties on the adapter's clock.
+        self.failure_planted = False
         try:
             self.run(self._set_up())
         except BaseException:
@@ -364,11 +368,12 @@ class ZulipHeardOnce(RuleBasedStateMachine):
         self.zulip.expire_queues()
         COVERAGE["Zulip dropped the queue"] += 1
 
-    @precondition(lambda self: not self.zulip.failures)
+    @precondition(lambda self: not self.failure_planted)
     @rule(where=st.sampled_from(sorted(PLACES)), how=st.sampled_from(sorted(FAILURES)))
     def fail_a_call(self, where: str, how: str) -> None:
         method, path, which = PLACES[where]
         self.zulip.fail(method, path, FAILURES[how], when=which)
+        self.failure_planted = True
         COVERAGE[f"{how} at {where}"] += 1
 
     @precondition(lambda self: self.handovers < MAX_HANDOVERS)
@@ -392,6 +397,8 @@ class ZulipHeardOnce(RuleBasedStateMachine):
     @rule()
     def settle(self) -> None:
         self.run(self._check())
+        self.zulip.failures.clear()
+        self.failure_planted = False
 
     async def _check(self) -> None:
         bodies: Counter[str] = Counter()
