@@ -125,6 +125,20 @@ export const chatAgentChangeSettledSchema = z.object({
 });
 export type ChatAgentChangeSettled = z.infer<typeof chatAgentChangeSettledSchema>;
 
+/**
+ * On Switch's notice that an agent asked its owner for a secret (`asked`), and
+ * on the one telling the agent how it was answered: which request, which agent
+ * (null on a notice from before Switch said), and, asked, when it lapses.
+ * Never the name or the purpose.
+ */
+export const chatSecretRequestSchema = z.object({
+  requestId: z.string(),
+  agentId: z.string().nullable(),
+  state: z.enum(['asked', 'granted', 'declined']),
+  expiresAt: z.string().nullable(),
+});
+export type ChatSecretRequest = z.infer<typeof chatSecretRequestSchema>;
+
 export const chatMessageSchema = z.object({
   messageId: z.string(),
   seq: z.number().int(),
@@ -151,6 +165,8 @@ export const chatMessageSchema = z.object({
   /** Null on everything but such a notice, and from older servers. */
   agentChange: chatAgentChangeSchema.nullable().default(null),
   agentChangeSettled: chatAgentChangeSettledSchema.nullable().default(null),
+  /** Null on everything but such a notice, and from older servers. */
+  secretRequest: chatSecretRequestSchema.nullable().catch(null).default(null),
   /**
    * On an agent's message carrying a card: its spec. Null on everything else,
    * from older servers, and for a spec this client cannot read, which leaves

@@ -69,6 +69,43 @@ function deliveryNote(delivery: SecretDelivery, name: string): string {
   return `The agent gets it as a file named ${name} in its secrets folder.`;
 }
 
+/**
+ * A secret's value, masked, several lines allowed, and how the agent gets it
+ * (`inferDelivery`). Password managers are told to leave it alone.
+ */
+export function SecretValueField({
+  id,
+  name,
+  value,
+  onChange,
+}: {
+  id: string;
+  /** What the secret is called, for the line saying how the agent gets it. */
+  name: string;
+  value: string;
+  onChange: (value: string) => void;
+}) {
+  return (
+    <Field>
+      <FieldLabel htmlFor={id}>Value</FieldLabel>
+      <Textarea
+        id={id}
+        rows={1}
+        value={value}
+        autoComplete="off"
+        spellCheck={false}
+        data-1p-ignore
+        data-lpignore="true"
+        className="min-h-8 font-mono [-webkit-text-security:disc]"
+        onChange={(event) => onChange(event.target.value)}
+      />
+      <FieldDescription className="text-foreground-muted">
+        {deliveryNote(inferDelivery(value), name)}
+      </FieldDescription>
+    </Field>
+  );
+}
+
 const EXPIRY_NOTE = 'Expiry stops delivery. It does not revoke the key at its vendor.';
 
 /** An ISO time as a `datetime-local` input shows it, in this computer's zone; empty for none. */
@@ -670,23 +707,12 @@ function GiveSecretDialog({
                 </FieldDescription>
               ) : null}
             </Field>
-            <Field>
-              <FieldLabel htmlFor="secret-value">Value</FieldLabel>
-              <Textarea
-                id="secret-value"
-                rows={1}
-                value={value}
-                autoComplete="off"
-                spellCheck={false}
-                data-1p-ignore
-                data-lpignore="true"
-                className="min-h-8 font-mono [-webkit-text-security:disc]"
-                onChange={(event) => setValue(event.target.value)}
-              />
-              <FieldDescription className="text-foreground-muted">
-                {deliveryNote(delivery, trimmed || 'NAME')}
-              </FieldDescription>
-            </Field>
+            <SecretValueField
+              id="secret-value"
+              name={trimmed || 'NAME'}
+              value={value}
+              onChange={setValue}
+            />
             {!existing && (
               <div>
                 <DisclosureRow

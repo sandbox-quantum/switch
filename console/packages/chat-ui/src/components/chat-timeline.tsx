@@ -227,7 +227,7 @@ export const ChatTimelineView = observer(function ChatTimelineView({
   disabled = false,
   direct,
 }: Props) {
-  const { chats, isOwnBuddy, sent } = useChatHost();
+  const { chats, isOwnBuddy, sent, AnswerSecretRequest } = useChatHost();
   const held = useEntranceHeld();
   const chat = chats.chat?.(timeline.roomId);
   // Preset cards always render the current app's wording so existing users get
@@ -381,6 +381,14 @@ export const ChatTimelineView = observer(function ChatTimelineView({
         message.threadRootId,
         (agentChangeAnswers.get(message.threadRootId) ?? 0) + 1
       );
+  /** How each secret request was answered, by request, from Switch's word to the agent. */
+  const secretAnswers = new Map(
+    timeline.messages.flatMap((message) =>
+      message.secretRequest && message.secretRequest.state !== 'asked'
+        ? [[message.secretRequest.requestId, message.secretRequest.state] as const]
+        : []
+    )
+  );
   /**
    * Each card's answer, by card, from the first press posted under it: the
    * press reaches the timeline before the card's own read says it is answered.
@@ -625,6 +633,21 @@ export const ChatTimelineView = observer(function ChatTimelineView({
                   </div>
                 </AgentRow>
               </Entrance>
+            ) : AnswerSecretRequest &&
+              message.secretRequest?.state === 'asked' &&
+              (message.secretRequest.agentId === null ||
+                agentOf(message.secretRequest.agentId)?.ownedByViewer) ? (
+              <div id={messageAnchorId(message.messageId)} className={spacing()}>
+                <AnswerSecretRequest
+                  serverId={serverId}
+                  agentId={message.secretRequest.agentId}
+                  requestId={message.secretRequest.requestId}
+                  askedAt={message.sentAt}
+                  expiresAt={message.secretRequest.expiresAt}
+                  outcome={secretAnswers.get(message.secretRequest.requestId) ?? null}
+                  notice={<ChatMarkdown>{message.body}</ChatMarkdown>}
+                />
+              </div>
             ) : message.body.includes('\n') || message.agentChange ? (
               // Multi-line / list system notices (such as held-change confirmations)
               // render left-aligned in a subtle card so bullets and wrapped lines

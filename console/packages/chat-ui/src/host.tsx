@@ -21,6 +21,23 @@ export type AgentAvatarProps = {
 };
 
 /**
+ * Switch's notice that an agent asked for a secret, drawn by an app that can
+ * answer one for the agent's owner (`SecretRequestCard`). `agentId` is null on
+ * a notice from before Switch said which agent asked; otherwise the chat has
+ * already checked the viewer owns it.
+ */
+export type AnswerSecretRequestProps = {
+  serverId: string;
+  agentId: string | null;
+  requestId: string;
+  askedAt: string;
+  expiresAt: string | null;
+  /** How Switch's answer in the chat says it ended; null while none does. */
+  outcome: 'granted' | 'declined' | null;
+  notice: ReactNode;
+};
+
+/**
  * What the app showing a chat provides: its chats and activity stores, wired
  * to however it reaches Switch, and the pieces of its own UI a chat draws
  * (avatars, messaging-app icons, toasts, links). Switch Console and the web
@@ -88,6 +105,8 @@ export type ChatHost = {
   rename: (chat: { roomId: string; currentName: string }) => Promise<string | null>;
   /** Reconnect the chat feed after it went offline. */
   reconnectFeed: (serverId: string) => Promise<void>;
+  /** Answers an agent's secret request in the chat; absent where the app cannot seal one. */
+  AnswerSecretRequest?: ComponentType<AnswerSecretRequestProps>;
   /** Restart an agent's session: only for local sessions the app can reach. */
   restartSession?: (sessionId: string) => Promise<void>;
   /** Navigate after a chat is removed: home, or to an agent's page. */
