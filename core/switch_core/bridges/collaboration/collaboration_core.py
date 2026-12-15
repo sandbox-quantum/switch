@@ -5020,6 +5020,7 @@ class CollaborationCore:
             )
             return await suggested_invites(
                 session,
+                tenant_id=self._bridge_tenant_id,
                 room_id=room_id,
                 sender_id=account.id if account is not None else None,
                 claimant_ids=claimants,

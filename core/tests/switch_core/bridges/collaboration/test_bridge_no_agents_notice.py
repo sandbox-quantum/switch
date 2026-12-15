@@ -430,12 +430,17 @@ async def test_suggestions_judge_the_adder_as_the_invite_rule_will(
 ) -> None:
     """By the account's record and everyone who linked it, as a press from it
     is judged; an account Switch has not seen is nobody known."""
-    judged: list[tuple[str | None, list[str]]] = []
+    judged: list[tuple[str, str | None, list[str]]] = []
 
     async def suggested(
-        session: object, *, room_id: str, sender_id: str | None, claimant_ids: list[str]
+        session: object,
+        *,
+        tenant_id: str,
+        room_id: str,
+        sender_id: str | None,
+        claimant_ids: list[str],
     ) -> list[InviteOffer]:
-        judged.append((sender_id, claimant_ids))
+        judged.append((tenant_id, sender_id, claimant_ids))
         return []
 
     class _Accounts:
@@ -467,4 +472,8 @@ async def test_suggestions_judge_the_adder_as_the_invite_rule_will(
     for added_by in ("U1", "U-never-seen", None):
         await CollaborationCore._suggested_invites(bridge, "room-uuid", added_by)
 
-    assert judged == [("ext-row-1", ["user-1", "user-2"]), (None, []), (None, [])]
+    assert judged == [
+        ("tenant-1", "ext-row-1", ["user-1", "user-2"]),
+        ("tenant-1", None, []),
+        ("tenant-1", None, []),
+    ]
