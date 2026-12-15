@@ -223,6 +223,18 @@ async def test_a_question_with_a_line_break_is_still_one_poll_line(
     assert len(poll.splitlines()) == 3
 
 
+async def test_a_polls_question_shows_code_without_backticks(zulip: FakeZulip) -> None:
+    adapter, _ = await _listening(zulip, listened_before())
+    await _card(
+        zulip,
+        adapter,
+        _titled(open_request(), "Run `deploy --env staging` (`` a`b ``)"),
+    )
+    await adapter.stop()
+    poll = zulip.posted()[-1]["content"]
+    assert poll.splitlines()[0] == "/poll deployer: Run deploy --env staging (a`b)"
+
+
 async def test_mentions_in_a_polls_question_and_options_notify_nobody(
     zulip: FakeZulip,
 ) -> None:

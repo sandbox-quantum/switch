@@ -21,7 +21,7 @@ from switch_core.bridges.collaboration.session.renderers import (
     Control,
     numbered_label,
 )
-from switch_core.bridges.collaboration.zulip.text import cut, one_line
+from switch_core.bridges.collaboration.zulip.text import cut, one_line, unmarked
 from switch_core.sessions.contract import ApprovalContent, SnapshotRequest
 
 #: How long a poll's question may be before it is cut. Zulip sets no limit
@@ -47,8 +47,9 @@ def one_poll_line(text: str) -> bool:
 def poll_question(agent_label: str, question: str) -> str:
     """The poll's question: the agent's name and what it asks, on one line.
     A poll must start with `/poll`, so the name can't head the message.
-    Folding whitespace also folds every line break Zulip splits at."""
-    return cut(one_line(f"{agent_label}: {question}"), QUESTION_LIMIT)
+    Folding whitespace also folds every line break Zulip splits at. A poll
+    shows its question as written, so Markdown in it would show its marks."""
+    return cut(one_line(f"{agent_label}: {unmarked(question)}"), QUESTION_LIMIT)
 
 
 def poll_labels(controls: list[Control]) -> list[str] | None:

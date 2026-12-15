@@ -292,10 +292,7 @@ def _topic_words(line: str) -> str:
     row = _TABLE_ROW.match(line)
     line = _cells(line[row.end() :]) if row else _BLOCK_MARKERS.sub("", line)
     line = _LINK.sub(r"\1", _LEADING_MENTIONS.sub("", line))
-    line = _INLINE_CODE.sub(
-        lambda code: code.group(0)[len(code.group(1)) : -len(code.group(1))],
-        _outside_inline_code(line, _undrawn),
-    )
+    line = _INLINE_CODE.sub(_code_text, _outside_inline_code(line, _undrawn))
     words = " ".join("".join(char for char in line if _shows(char)).split())
     return "" if _MARKUP_ONLY.fullmatch(words) else words
 
@@ -362,6 +359,21 @@ def fit_edit(content: str, limit: int) -> str:
     if len(content) <= limit:
         return content
     return content[: limit - len(EDIT_CUT_MARKER)] + EDIT_CUT_MARKER
+
+
+def unmarked(text: str) -> str:
+    """`text` for a place Zulip shows as written, a poll's question: its code
+    spans without the backticks, which there would read as clutter."""
+    return _INLINE_CODE.sub(_code_text, text)
+
+
+def _code_text(span: re.Match[str]) -> str:
+    """A code span's text, without the one space each side CommonMark drops."""
+    fence = len(span.group(1))
+    inner = span.group(0)[fence:-fence]
+    if inner.startswith(" ") and inner.endswith(" ") and inner.strip():
+        return inner[1:-1]
+    return inner
 
 
 def one_line(text: str) -> str:
