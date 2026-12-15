@@ -5,6 +5,7 @@ import {
   SKILL_NAME_NEEDS_ALNUM_MESSAGE,
   setFrontmatterKeyInPlace,
   skillHeaderProblem,
+  slugifySkillTitle,
 } from './skill-frontmatter';
 
 describe('setFrontmatterKeyInPlace', () => {
@@ -113,5 +114,14 @@ describe('reading a header from a dropped file', () => {
     const started = performance.now();
     hasSkillHeader(content);
     expect(performance.now() - started).toBeLessThan(200);
+  });
+});
+
+describe('slugifySkillTitle', () => {
+  it('trims leading and trailing dashes, and is quick on a long run of them', () => {
+    expect(slugifySkillTitle('--Release notes!--')).toBe('release-notes');
+    const started = performance.now();
+    expect(slugifySkillTitle('a' + '-'.repeat(32_000) + 'b')).toBe('a' + '-'.repeat(63));
+    expect(performance.now() - started).toBeLessThan(50);
   });
 });

@@ -13,12 +13,16 @@ const FRONTMATTER_RE = /^---[ \t]*(\r?\n)(?:([\s\S]*?)(\r?\n))?---[ \t]*(?:\r?\n
 const KEY_LINE_RE = /^([A-Za-z0-9_-]+)\s*:(.*)$/;
 
 export function slugifySkillTitle(input: string): string {
-  return input
+  const dashed = input
     .toLowerCase()
     .trim()
-    .replace(/[^a-z0-9_-]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, 64);
+    .replace(/[^a-z0-9_-]+/g, '-');
+  // Trim dashes with a loop: `/-+$/` retries from every dash in a long run.
+  let start = 0;
+  let end = dashed.length;
+  while (start < end && dashed[start] === '-') start++;
+  while (end > start && dashed[end - 1] === '-') end--;
+  return dashed.slice(start, end).slice(0, 64);
 }
 
 export function validateSkillNameInput(value: string): string | null {
