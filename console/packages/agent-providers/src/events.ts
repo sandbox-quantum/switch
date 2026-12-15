@@ -89,12 +89,13 @@ export interface ProviderItem {
 
 /**
  * One compaction of the conversation's context. `trigger` is `auto` when the
- * provider decided on its own and `manual` when it was asked. The token counts
+ * provider decided on its own, `manual` when it was asked, and `early` when
+ * the session host compacted past the agent's threshold. The token counts
  * are the context's size before and after, null where the provider does not
  * say.
  */
 export interface Compaction {
-  trigger: 'auto' | 'manual';
+  trigger: 'auto' | 'manual' | 'early';
   tokensBefore: number | null;
   tokensAfter: number | null;
 }

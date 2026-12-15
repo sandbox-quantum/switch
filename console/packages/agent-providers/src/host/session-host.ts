@@ -94,7 +94,7 @@ export const hostInboxRecordSchema = z.discriminatedUnion('type', [
     compactions: z
       .array(
         z.object({
-          trigger: z.enum(['auto', 'manual']),
+          trigger: z.enum(['auto', 'manual', 'early']),
           tokensBefore: z.number().int().nonnegative().nullable(),
           tokensAfter: z.number().int().nonnegative().nullable(),
         })
@@ -982,36 +982,48 @@ export class HostedSession {
         code: 'EARLY_COMPACTION_STALLED',
         message: `Compacting left ${tokenCount(after.usedTokens)} tokens in context, still past ${tokenCount(threshold)}; it is not compacted early again until it is under that.`,
       });
-    await this.tellCompactedEarly(turnId, context, after, threshold);
+    await this.noteCompactedEarly(turnId, context, after);
   }
 
-  /** Tells the room the turn came from that the session compacted early. */
-  private async tellCompactedEarly(
+  /**
+   * Adds an early compaction to the turn that set it off, with the context it
+   * left, and reports the turn again: its summary says it, rather than a
+   * message of its own.
+   */
+  private async noteCompactedEarly(
     turnId: string,
     before: ContextFill,
-    after: ContextFill | null,
-    threshold: number
+    after: ContextFill | null
   ): Promise<void> {
-    const reply = this.config.replyToRoom;
-    const origin = this.commands.get(turnId)?.origin;
-    if (!reply || !origin?.roomId || this.shuttingDown || this.stopped || this.resetting) return;
-    const roomId = origin.roomId;
-    try {
-      await reply({
-        roomId,
-        threadId: origin.threadId,
-        body: earlyCompactionLine(before, after, threshold),
-      });
-    } catch (error) {
-      const reason = error instanceof Error ? error.message : String(error);
-      console.warn(`Could not tell room ${roomId} the session compacted early: ${reason}`);
-      await this.publish({
-        type: 'notice',
-        level: 'warning',
-        code: 'ROOM_REPLY_FAILED',
-        message: `The session compacted early, and the host could not say so in room ${roomId}: ${reason}`,
-      });
-    }
+    const turn = this.snapshot().turns.find((entry) => entry.turnId === turnId);
+    if (!turn || this.shuttingDown || this.stopped || this.resetting) return;
+    const compactions = [
+      ...(this.compactions.get(turnId) ?? []),
+      {
+        trigger: 'early' as const,
+        tokensBefore: before.usedTokens,
+        tokensAfter: after?.usedTokens ?? null,
+      },
+    ];
+    const context = after ?? this.contexts.get(turnId) ?? null;
+    const usage = this.usage.get(turnId) ?? [];
+    const errorKind = this.errorKinds.get(turnId) ?? null;
+    await this.inbox.append({
+      type: 'finished',
+      commandId: turnId,
+      ...(errorKind !== null ? { errorKind } : {}),
+      ...(usage.length > 0 ? { usage } : {}),
+      ...(context ? { context } : {}),
+      compactions,
+    });
+    this.compactions.set(turnId, compactions);
+    if (context) this.contexts.set(turnId, context);
+    await this.publish({
+      type: 'turn.upsert',
+      turnId,
+      commandId: turn.commandId,
+      status: turn.status,
+    });
   }
 
   private async refreshModels(): Promise<void> {
@@ -2381,17 +2393,6 @@ const HISTORY_BATCH_BYTES = 64 * 1024;
  * The most recent turns that together hold no more than `limit` items, oldest
  * first. A latest turn larger than that on its own keeps its last `limit`.
  */
-/** What the room is told when a session compacted early, past `threshold` tokens. */
-export function earlyCompactionLine(
-  before: ContextFill,
-  after: ContextFill | null,
-  threshold: number
-): string {
-  const line = `Compacted my context early${compactedSize(before, after)}, since it was past the ${tokenCount(threshold)} tokens I'm set to compact at.`;
-  if (after === null || after.usedTokens < threshold) return line;
-  return `${line} It still holds ${tokenCount(after.usedTokens)}, so I won't compact early again until it's under that.`;
-}
-
 /** The context's size before and after a compaction, for its notice; empty when unknown. */
 export function compactedSize(before: ContextFill | null, after: ContextFill | null): string {
   if (!before || !after) return '';
