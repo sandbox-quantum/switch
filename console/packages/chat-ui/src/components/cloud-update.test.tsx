@@ -405,6 +405,16 @@ describe('refusals', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent(text);
   });
 
+  it('a refusal goes once the update moves on', async () => {
+    const { rerender } = show(updating('waiting'), {
+      outcome: { kind: 'refused', refusal: 'busy' },
+    });
+    fireEvent.click(button('Update now instead'));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Lots of updates are running');
+    rerender(updating('done', { current: '0.4.0', target: null, up_to_date: true }));
+    await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
+  });
+
   it('a changed target refreshes quietly', async () => {
     const { onChanged } = show(version(), {
       outcome: { kind: 'refused', refusal: 'target_changed' },

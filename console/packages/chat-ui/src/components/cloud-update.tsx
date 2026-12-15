@@ -70,6 +70,9 @@ export function CloudUpdateSection({
   const [confirming, setConfirming] = useState(false);
   const [pending, setPending] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
+  // A refusal said once the update has moved on is stale: it goes with the change.
+  const updateStateNow = update?.state ?? null;
+  useEffect(() => setProblem(null), [updateStateNow]);
   // Set when Switch chose to wait for an agent that began replying after the person chose "now".
   const [downgraded, setDowngraded] = useState(false);
   useEffect(() => {
