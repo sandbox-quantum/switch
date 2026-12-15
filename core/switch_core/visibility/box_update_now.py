@@ -1070,7 +1070,9 @@ async def _step(
             return False  # the operator hasn't been heard from just now: wait for it
         await _advisory_lock(session, "box-update-now-in-flight")
         if await _in_flight(session, besides=request.id) >= IN_FLIGHT_LIMIT:
-            return False  # its turn comes when one finishes
+            # Its turn comes when one finishes; counted, so a full cluster shows.
+            record_update_now("waiting_for_slot", "none")
+            return False
         request.was_asleep = asleep
         request.previous_image = running_image(machine) or request.previous_image
         _to_restarting(request, "forward", now)

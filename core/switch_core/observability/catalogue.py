@@ -1354,7 +1354,8 @@ HOSTED_UPDATE_NOW = _spec(
     "`accepted`, `downgraded` (asked to go now by someone not shown that agents "
     "were busy while a turn ran, so it waits), `changed` (a waiting update asked "
     "to go now or keep waiting), the refusals `not_owner`, `not_available`, "
-    "`target_changed`, `in_progress`, `limit`, `daily_limit` and `busy`, then "
+    "`target_changed`, `in_progress`, `limit`, `daily_limit` and `busy`, "
+    "`waiting_for_slot` (ready to restart, held at the 20 restarting at once), then "
     "`done` or `failed`; a `failed` one by `reason` (`not_available`, `stopped`, "
     "`update_failed`, `start_failed`, `rollback_failed`, `stayed_busy`, "
     "`newer_testing`, `move_unconfirmed`), any other `none`. Never which box or who.",

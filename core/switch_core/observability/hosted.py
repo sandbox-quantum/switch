@@ -1283,6 +1283,7 @@ UPDATE_NOW_RESULTS = (
     "limit",
     "daily_limit",
     "busy",
+    "waiting_for_slot",
     "done",
     "failed",
 )
