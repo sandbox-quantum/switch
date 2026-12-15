@@ -2343,7 +2343,8 @@ LOG_LINES: list[dict[str, Any]] = [
      "source": "box_image_rollout.py", "pages": True},
     {"service": "switch-hosted-provisioner", "words": "Box operator ALERT: the cluster refused bringing a box's agent-egress up to date",
      "source": "box_operator.py", "pages": True},
-    {"service": "switch-hosted-provisioner", "words": "Box operator ALERT: the box image update progress doesn't fit",
+    # The saved rollout progress: it can't be read (the rollout held), or doesn't fit its ConfigMap.
+    {"service": "switch-hosted-provisioner", "words": "Box operator ALERT: the box image update progress",
      "source": "box_operator.py", "pages": True},
     {"service": "switch-hosted-provisioner", "words": "Box operator ALERT: the claim with its box lists was too large",
      "source": "box_operator.py", "pages": True},
@@ -2359,6 +2360,8 @@ LOG_LINES: list[dict[str, Any]] = [
     {"service": "switch-hosted-reaper", "words": "List shards ALERT", "source": "list_shards.py", "pages": True},
     {"service": "switch-hosted-remover", "words": "List shards ALERT", "source": "list_shards.py", "pages": True},
     {"service": "switch-egress-lists", "words": "List shards ALERT", "source": "list_shards.py", "pages": True},
+    {"service": "switch-hosted-workers", "words": "List shards ALERT", "source": "list_shards.py", "pages": True},
+    {"service": "switch-drain", "words": "List shards ALERT", "source": "list_shards.py", "pages": True},
     {"service": "switch-node-gate", "words": "Node gate ALERT", "source": "node_gate_main.py", "pages": True},
     # The drain holding every step while its box map can't be read whole (`drain_main.BoxMap`).
     {"service": "switch-drain", "words": "Drain ALERT", "source": "drain_main.py", "pages": True},

@@ -220,3 +220,32 @@ def test_the_only_calls_across_every_namespace_on_box_objects_are_the_statefulse
         (contract.ACCOUNT["controller"], "list", "apps", "statefulsets", "", ""),
         (contract.ACCOUNT["provisioner"], "list", "apps", "statefulsets", "", ""),
     }
+
+
+@pytest.mark.parametrize(
+    ("service", "words"),
+    [
+        ("switch-hosted-workers", "List shards ALERT"),
+        ("switch-drain", "List shards ALERT"),
+        (
+            "switch-hosted-provisioner",
+            "Box operator ALERT: the box image update progress (%s) can't be read",
+        ),
+        (
+            "switch-hosted-provisioner",
+            "Box operator ALERT: the box image update progress doesn't fit",
+        ),
+    ],
+)
+def test_f4_every_service_reading_a_list_and_the_rollout_progress_alerts_page(
+    service: str, words: str
+) -> None:
+    """Each service that reads a list logs `List shards ALERT` (`list_shards.py`), and the operator's saved
+    rollout progress alerts when it can't be read or doesn't fit: each must page for its own service."""
+    assert any(
+        line["service"] == service
+        and words.startswith(line["words"])
+        and line["pages"]
+        and not line.get("only_with_any_of")
+        for line in contract.LOG_LINES
+    )

@@ -79,7 +79,7 @@
     "pages": true,
     "service": "switch-hosted-provisioner",
     "source": "box_operator.py",
-    "words": "Box operator ALERT: the box image update progress doesn't fit"
+    "words": "Box operator ALERT: the box image update progress"
   },
   {
     "pages": true,
@@ -132,6 +132,18 @@
   {
     "pages": true,
     "service": "switch-egress-lists",
+    "source": "list_shards.py",
+    "words": "List shards ALERT"
+  },
+  {
+    "pages": true,
+    "service": "switch-hosted-workers",
+    "source": "list_shards.py",
+    "words": "List shards ALERT"
+  },
+  {
+    "pages": true,
+    "service": "switch-drain",
     "source": "list_shards.py",
     "words": "List shards ALERT"
   },
