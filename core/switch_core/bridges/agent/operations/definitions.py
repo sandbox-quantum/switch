@@ -1315,29 +1315,29 @@ async def remove_reaction(
         # emoji on `target_event_id` so shared-bot platforms (Slack/Discord)
         # don't remove a reaction still held by another actor.
         remaining_same_emoji = (
-            (
-                await session.execute(
-                    select(Message.id).where(
-                        Message.tenant_id == tenant_id,
-                        Message.room_id == room.id,
-                        Message.event_type == "m.reaction",
-                        Message.content["m.relates_to"]["event_id"].astext
-                        == target_event_id,
-                        Message.content["m.relates_to"]["key"].astext == display_emoji,
-                    )
+            await session.execute(
+                select(Message.id).where(
+                    Message.tenant_id == tenant_id,
+                    Message.room_id == room.id,
+                    Message.event_type == "m.reaction",
+                    Message.content["m.relates_to"]["event_id"].astext
+                    == target_event_id,
+                    Message.content["m.relates_to"]["key"].astext == display_emoji,
                 )
             )
-            .scalars()
-            .first()
-            is not None
-        )
+        ).scalars().first() is not None
 
         bridge_id = room.bridge_id
         external_channel_id = room.external_channel_id
         agent_name = agent.name
 
     platform_removed = False
-    if bridge_id and external_channel_id and external_post_id and not remaining_same_emoji:
+    if (
+        bridge_id
+        and external_channel_id
+        and external_post_id
+        and not remaining_same_emoji
+    ):
         room_svc = getattr(protocol, "room_service", None)
         collab_lifecycle = getattr(room_svc, "_collab_lifecycle", None)
         adapter = (

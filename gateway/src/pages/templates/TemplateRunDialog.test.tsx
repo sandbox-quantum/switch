@@ -7,6 +7,11 @@ import * as gatewayFetch from "../../data/gatewayFetch";
 
 vi.mock("../../data/api");
 vi.mock("../../data/gatewayFetch");
+vi.mock("../../data/AuthContext", () => ({
+  useAuth: () => ({
+    capabilities: { features: { workflows: false } },
+  }),
+}));
 
 describe("TemplateRunDialog", () => {
   beforeEach(() => {

@@ -284,7 +284,8 @@ class TestIssue:
             "controller-1",
         )
         assert record.permissions == {
-            "permissions": {"contents": "write", "pull_requests": "write"}
+            "permissions": {"contents": "write", "pull_requests": "write"},
+            "optional_permissions": {"checks": "read"},
         }
         assert record.resources == RESOURCES
         assert record.expires_at == token.expires_at
@@ -643,7 +644,8 @@ class TestChecks:
         await _issue(broker, session_factory, world.agent.id)
         [record] = await _issuances(session_factory)
         assert record.permissions == {
-            "permissions": {"contents": "read", "pull_requests": "read"}
+            "permissions": {"contents": "read", "pull_requests": "read"},
+            "optional_permissions": {"checks": "read"},
         }
 
 

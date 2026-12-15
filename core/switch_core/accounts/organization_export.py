@@ -182,6 +182,7 @@ EXPORTED: dict[str, Scope] = {
     "template_installs": "workspace",
     "template_install_resources": "workspace",
     "template_run_records": "workspace",
+    "workflow_drafts": "workspace",
     # Connectors and messaging integrations.
     "service_connections": "workspace",
     "custom_connectors": "workspace",

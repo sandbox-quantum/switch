@@ -484,9 +484,7 @@ class TestSwitchBuddyWorkflowTools:
                         with pytest.raises(PermissionError, match="Workflow-managed"):
                             await workflow_create_draft(spec=_two_room_spec_dict())
 
-                    await _connect_service(
-                        session, owner.id, "datadog", consent="read"
-                    )
+                    await _connect_service(session, owner.id, "datadog", consent="read")
 
                     ctx = CallContext(
                         agent_id=buddy.id, session_key="buddy-sess", session=None
@@ -674,7 +672,8 @@ class TestSwitchBuddyWorkflowTools:
                         )
 
                         with pytest.raises(
-                            WorkflowPromoteBlockedError, match="Connect required service"
+                            WorkflowPromoteBlockedError,
+                            match="Connect required service",
                         ):
                             await wf_service.promote(
                                 session, workflow_id=wf_id, user=owner

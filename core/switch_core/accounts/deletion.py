@@ -204,6 +204,7 @@ USER_REFERENCES: dict[tuple[str, str], Handling] = {
     ("provider_connections", "user_id"): "database cascades",
     ("organization_members", "user_id"): "database cascades",
     ("template_installs", "owner_id"): "database cascades",
+    ("workflow_drafts", "owner_id"): "database cascades",
     ("external_user_claims", "user_id"): "database cascades",
     ("external_user_link_requests", "user_id"): "database cascades",
     ("external_user_link_requests", "requested_by_user_id"): "database clears",

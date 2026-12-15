@@ -1,9 +1,9 @@
 import {
   AREAS,
   PAGES,
-  RAIL,
   REDIRECTS,
   SETTINGS_MENUS,
+  railForPersona,
   settingsMenu,
   stateAt,
   type MatrixSettingsArea,
@@ -231,9 +231,13 @@ export async function checkRedirects(
 }
 
 /** The rail's labels, in order. */
-export async function checkRail(ui: GatewayUi, persona: Persona): Promise<string[]> {
+export async function checkRail(
+  ui: GatewayUi,
+  persona: Persona,
+  flags: ReadonlySet<string>
+): Promise<string[]> {
   const rail = (await ui.navLinks()).map((link) => link.label);
-  const expected = RAIL[persona];
+  const expected = railForPersona(persona, flags);
   return sameList(rail, expected) ? [] : [`rail: wanted ${list(expected)}, got ${list(rail)}`];
 }
 

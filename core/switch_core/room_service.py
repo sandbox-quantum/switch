@@ -2996,7 +2996,9 @@ class RoomService:
                             )
                         await session.commit()
                     except IntegrityError as error:
-                        raise self._channel_in_use(error, external_channel_id) from error
+                        raise self._channel_in_use(
+                            error, external_channel_id
+                        ) from error
 
                 collaboration_core.add_room_mapping(
                     room.id, room.transport_room_id, external_channel_id, room.tenant_id

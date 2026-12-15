@@ -5869,7 +5869,9 @@ class SlackAdapter(PlatformAdapter):
                 if el.get("type") == "link" and el.get("url"):
                     url = str(el["url"])
                     label = str(el.get("text") or "").strip()
-                    out.append(f"<{url}|{label}>" if label and label != url else f"<{url}>")
+                    out.append(
+                        f"<{url}|{label}>" if label and label != url else f"<{url}>"
+                    )
                 elif el.get("text"):
                     out.append(str(el["text"]))
                 if "elements" in el:

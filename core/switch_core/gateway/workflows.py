@@ -7,9 +7,9 @@ layer, optimistic locking, ceiling checks, and sandbox/live guards.
 
 from __future__ import annotations
 
-from typing import Annotated
+from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -27,8 +27,6 @@ from switch_core.gateway.auth import (
     get_tenant_is_admin,
 )
 from switch_core.gateway.dependencies import get_protocol, get_session
-from switch_core.management.dependencies import get_management, get_management_optional
-from switch_core.management.service import ManagementService
 from switch_core.workflows.compiler import parse_imported_workflow_yaml
 from switch_core.workflows.models import (
     ConnectorTier,
@@ -60,12 +58,18 @@ def get_optional_service_broker(request: Request) -> ServiceBroker | None:
     return broker if isinstance(broker, ServiceBroker) else None
 
 
-def get_optional_management(request: Request) -> ManagementService | None:
-    mgmt = get_management_optional()
-    if isinstance(mgmt, ManagementService):
-        return mgmt
-    fallback = getattr(request.app.state, "management", None)
-    return fallback if isinstance(fallback, ManagementService) else None
+def get_optional_management(request: Request) -> Any | None:
+    return getattr(request.app.state, "management", None)
+
+
+def get_required_management(request: Request) -> Any:
+    mgmt = getattr(request.app.state, "management", None)
+    if mgmt is None:
+        raise HTTPException(
+            status_code=503,
+            detail="Agent management is not enabled.",
+        )
+    return mgmt
 
 
 def get_optional_protocol(request: Request) -> AgentCore | None:
@@ -266,7 +270,7 @@ async def patch_workflow(
     session: Annotated[AsyncSession, Depends(get_session)],
     service: Annotated[WorkflowService, Depends(get_workflow_service)],
     broker: Annotated[ServiceBroker | None, Depends(get_optional_service_broker)],
-    management: Annotated[ManagementService | None, Depends(get_optional_management)],
+    management: Annotated[Any | None, Depends(get_optional_management)],
     protocol: Annotated[AgentCore | None, Depends(get_optional_protocol)],
 ) -> WorkflowDetailView:
     principal = caller_principal(user, is_admin)
@@ -291,7 +295,7 @@ async def archive_workflow(
     session: Annotated[AsyncSession, Depends(get_session)],
     service: Annotated[WorkflowService, Depends(get_workflow_service)],
     broker: Annotated[ServiceBroker | None, Depends(get_optional_service_broker)],
-    management: Annotated[ManagementService | None, Depends(get_optional_management)],
+    management: Annotated[Any | None, Depends(get_optional_management)],
     protocol: Annotated[AgentCore | None, Depends(get_optional_protocol)],
     permanent: bool = Query(default=False),
 ) -> WorkflowSummaryView:
@@ -392,7 +396,7 @@ async def provision_workflow_sandbox_agents(
     user: Annotated[User, Depends(get_current_user)],
     session: Annotated[AsyncSession, Depends(get_session)],
     service: Annotated[WorkflowService, Depends(get_workflow_service)],
-    management: Annotated[ManagementService, Depends(get_management)],
+    management: Annotated[Any, Depends(get_required_management)],
     protocol: Annotated[AgentCore, Depends(get_protocol)],
     broker: Annotated[ServiceBroker | None, Depends(get_optional_service_broker)],
     req: SandboxAgentsProvisionRequest | None = None,
@@ -417,7 +421,7 @@ async def promote_workflow(
     session: Annotated[AsyncSession, Depends(get_session)],
     service: Annotated[WorkflowService, Depends(get_workflow_service)],
     broker: Annotated[ServiceBroker | None, Depends(get_optional_service_broker)],
-    management: Annotated[ManagementService | None, Depends(get_optional_management)],
+    management: Annotated[Any | None, Depends(get_optional_management)],
     protocol: Annotated[AgentCore | None, Depends(get_optional_protocol)],
 ) -> WorkflowPromoteResult:
     principal = caller_principal(user, is_admin)
@@ -463,7 +467,7 @@ async def apply_workflow_fork_to_live(
     session: Annotated[AsyncSession, Depends(get_session)],
     service: Annotated[WorkflowService, Depends(get_workflow_service)],
     broker: Annotated[ServiceBroker | None, Depends(get_optional_service_broker)],
-    management: Annotated[ManagementService | None, Depends(get_optional_management)],
+    management: Annotated[Any | None, Depends(get_optional_management)],
     protocol: Annotated[AgentCore | None, Depends(get_optional_protocol)],
 ) -> WorkflowDetailView:
     principal = caller_principal(user, is_admin)

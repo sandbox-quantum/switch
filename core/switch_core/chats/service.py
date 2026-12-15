@@ -3321,9 +3321,7 @@ class ChatService:
                                     .where(
                                         Message.tenant_id == tenant_id,
                                         Message.room_id == target_room_row.id,
-                                        Message.content[
-                                            "handoff_correlation_id"
-                                        ].astext
+                                        Message.content["handoff_correlation_id"].astext
                                         == correlation_id,
                                     )
                                     .limit(1)
@@ -3403,9 +3401,7 @@ class ChatService:
                                     )
                                 ).scalar_one_or_none()
                                 if admin_client is not None:
-                                    sender_transport_id = (
-                                        admin_client.transport_user_id
-                                    )
+                                    sender_transport_id = admin_client.transport_user_id
                                     sender_client_id = admin_client.id
                                     sender_label = admin_client.display_name
                                     handoff_content[PLATFORM_MARKER] = {

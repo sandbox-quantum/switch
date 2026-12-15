@@ -310,8 +310,14 @@ class TestCrossPlatformEmojiAndUrlEdgeCases:
         # 🔄 <-> arrows_counterclockwise (Slack vs Discord re-check trigger)
         assert canonicalize_reaction("🔄") == "arrows_counterclockwise"
         assert canonicalize_reaction("🔄️") == "arrows_counterclockwise"
-        assert canonicalize_reaction("arrows_counterclockwise") == "arrows_counterclockwise"
-        assert canonicalize_reaction(":arrows_counterclockwise:") == "arrows_counterclockwise"
+        assert (
+            canonicalize_reaction("arrows_counterclockwise")
+            == "arrows_counterclockwise"
+        )
+        assert (
+            canonicalize_reaction(":arrows_counterclockwise:")
+            == "arrows_counterclockwise"
+        )
         assert to_slack_shortcode("🔄") == "arrows_counterclockwise"
         assert to_unicode_emoji("arrows_counterclockwise") == "🔄"
         assert to_unicode_emoji(":arrows_counterclockwise:") == "🔄"

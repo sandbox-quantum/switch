@@ -154,6 +154,7 @@ WORKSPACE_TABLES: dict[str, Handling] = {
     "sign_in_flows": "deleted",
     "template_installs": "deleted",
     "template_run_records": "deleted",
+    "workflow_drafts": "deleted",
     "hidden_official_templates": "deleted",
     "tenant_data_moves": "deleted",
     "tenant_join_domains": "deleted",

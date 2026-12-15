@@ -4385,7 +4385,9 @@ class CollaborationCore:
                         "com.switch.workflow_reaction_trigger": True,
                         "workflow_reaction": rx_name,
                         **(
-                            {"workflow_reaction_target_event_id": target_source_event_id}
+                            {
+                                "workflow_reaction_target_event_id": target_source_event_id
+                            }
                             if target_source_event_id
                             else {}
                         ),
@@ -4422,9 +4424,7 @@ class CollaborationCore:
             )
             summary = source_preview or f"Triggered by :{rx_name}: reaction ({label})."
             handoff_body = (
-                f"{header}\n"
-                f"{summary}\n\n"
-                f"(correlation_id={correlation_id}, hop=1/2)"
+                f"{header}\n{summary}\n\n(correlation_id={correlation_id}, hop=1/2)"
             )
             await admin_actor.send_platform_message(
                 target_transport_id,

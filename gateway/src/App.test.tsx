@@ -509,7 +509,6 @@ describe("the layout", () => {
       "Chats",
       "Agents",
       "Rooms",
-      "Workflows",
       "Templates",
       "Connectors",
       "Resources",

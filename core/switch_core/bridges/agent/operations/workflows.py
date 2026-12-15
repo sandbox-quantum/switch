@@ -55,7 +55,6 @@ from switch_core.delivery.room_triggers import (
     TriggerDeduplicator,
 )
 from switch_core.delivery.router import MessageRouter
-from switch_core.management.dependencies import get_management_optional
 from switch_core.messages.row import message_row, new_event_id
 from switch_core.workflows.models import (
     ConnectorTier,
@@ -575,7 +574,7 @@ async def workflow_update_spec(
                 is_admin=is_admin,
                 is_operator=is_operator,
                 broker=getattr(protocol, "service_broker", None),
-                management=get_management_optional(),
+                management=getattr(protocol, "management_service", None),
                 protocol=protocol,
             )
         except WorkflowError as exc:

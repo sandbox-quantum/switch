@@ -1235,7 +1235,8 @@ class WorkflowService:
                 tmpl = Template(
                     owner_id=user.id,
                     name=resolved_template_name,
-                    description=spec.description or f"Workflow template for {spec.title}",
+                    description=spec.description
+                    or f"Workflow template for {spec.title}",
                     kind=template_kind(draft.compiled_yaml),
                     read_visibility="private",
                     write_visibility="private",
@@ -1580,9 +1581,7 @@ class WorkflowService:
         # Cleanly sweep and archive the fork's sandbox rooms and mark fork archived.
         fork_rooms = await self._workflows.list_workflow_rooms(session, fork.id)
         sandbox_fork_rooms = [r for r in fork_rooms if r.is_sandbox]
-        await self._sweep_rooms_in_tx(
-            session, sandbox_fork_rooms, workflow_id=fork.id
-        )
+        await self._sweep_rooms_in_tx(session, sandbox_fork_rooms, workflow_id=fork.id)
         now = datetime.now(UTC)
         for room in sandbox_fork_rooms:
             await session.execute(
@@ -1661,9 +1660,7 @@ class WorkflowService:
         rooms = await self._workflows.list_workflow_rooms(session, draft.id)
         sandbox_rooms = [r for r in rooms if r.is_sandbox]
         if sandbox_rooms:
-            await self._sweep_rooms_in_tx(
-                session, sandbox_rooms, workflow_id=draft.id
-            )
+            await self._sweep_rooms_in_tx(session, sandbox_rooms, workflow_id=draft.id)
         now = datetime.now(UTC)
         tenant_id = require_tenant_id()
         spec_for_schedules = WorkflowSpec.model_validate(draft.spec_json)
@@ -1754,9 +1751,7 @@ class WorkflowService:
         rooms = await self._workflows.list_workflow_rooms(session, draft.id)
         sandbox_rooms = [r for r in rooms if r.is_sandbox]
         if sandbox_rooms:
-            await self._sweep_rooms_in_tx(
-                session, sandbox_rooms, workflow_id=draft.id
-            )
+            await self._sweep_rooms_in_tx(session, sandbox_rooms, workflow_id=draft.id)
 
         tenant_id = require_tenant_id()
         # Clear any lingering workflow schedules before detaching/deleting.
@@ -2568,7 +2563,9 @@ class WorkflowService:
             )
             if row_pair is not None:
                 row, bridge_type = row_pair
-                platform = (bridge_type or "switch").lower() if row.bridge_id else "switch"
+                platform = (
+                    (bridge_type or "switch").lower() if row.bridge_id else "switch"
+                )
                 room_summaries.append(
                     WorkflowSummaryRoomView(
                         key=rspec.key,
@@ -2745,11 +2742,6 @@ class WorkflowService:
         broker: Any = None,
     ) -> SandboxAgentsProvisionResult:
         """Provision this workflow's dedicated agents on an online Switch device and join them to their rooms."""
-        from switch_core.management.errors import ManagementError
-        from switch_core.management.schemas import (
-            CreateManagedAgentRequest,
-            DefinitionV1,
-        )
 
         draft = await self._require_owned(session, workflow_id, user.id)
         if draft.lifecycle == "archived":
@@ -2861,22 +2853,13 @@ class WorkflowService:
                     a_id, a_name = existing_by_token[declared.lower()]
                     # Best-effort refresh of managed agent instructions when re-syncing.
                     try:
-                        existing_def, _ = await management._owned_definition(
-                            session, tenant_id, user.id, a_id
-                        )
-                        raw_def = dict(existing_def.definition or {})
-                        raw_def["instructions"] = agent_instructions
-                        await management.patch_managed_agent(
+                        await management.update_workflow_agent_definition(
                             session,
                             tenant_id,
                             user.id,
                             a_id,
-                            definition=DefinitionV1.model_validate(raw_def),
-                            desired_state=None,
-                            controller_id=None,
-                            controller_id_given=False,
+                            instructions=agent_instructions,
                             protocol=protocol,
-                            expected_revision=None,
                         )
                     except Exception as exc:
                         logger.warning(
@@ -2951,37 +2934,36 @@ class WorkflowService:
                 last_err: Exception | None = None
                 for cand in candidates:
                     try:
-                        created_view = await management.create_managed_agent(
+                        created_view = await management.create_workflow_agent(
                             session,
                             tenant_id,
                             user.id,
-                            CreateManagedAgentRequest(
-                                name=cand,
-                                description=room_spec.role
-                                or f"Workflow agent for {room_spec.name}",
-                                display_name=declared,
-                                controller_id=target_id,
-                                desired_state="running",
-                                definition=DefinitionV1(
-                                    provider=cast(Any, chosen_provider),
-                                    instructions=agent_instructions,
-                                    auto_approve=agent_spec.auto_approve,
-                                ),
-                            ),
-                            protocol,
-                            from_template=True,
+                            name=cand,
+                            description=room_spec.role
+                            or f"Workflow agent for {room_spec.name}",
+                            display_name=declared,
+                            controller_id=target_id,
+                            provider=chosen_provider,
+                            instructions=agent_instructions,
+                            auto_approve=agent_spec.auto_approve,
+                            protocol=protocol,
                         )
                         chosen_name = cand
                         break
-                    except ManagementError as exc:
-                        last_err = exc
-                        if exc.status_code == 409:
-                            continue
-                        raise WorkflowError(
-                            exc.message,
-                            status_code=exc.status_code,
-                            code=exc.code,
-                        ) from exc
+                    except Exception as exc:
+                        status_code = getattr(exc, "status_code", None)
+                        err_code = getattr(exc, "code", None)
+                        err_msg = getattr(exc, "message", None)
+                        if isinstance(status_code, int) and isinstance(err_msg, str):
+                            last_err = exc
+                            if status_code == 409:
+                                continue
+                            raise WorkflowError(
+                                err_msg,
+                                status_code=status_code,
+                                code=str(err_code or "management_error"),
+                            ) from exc
+                        raise
 
                 if created_view is None:
                     raise WorkflowError(
@@ -3299,9 +3281,7 @@ class WorkflowService:
             return []
 
         notes: list[str] = []
-        active_services = {
-            c.service for c in room_spec.connectors if c.tier != "off"
-        }
+        active_services = {c.service for c in room_spec.connectors if c.tier != "off"}
 
         async def _revoke_agent_grant(agent_id: str, service_slug: str) -> None:
             existing = await self._connections.get_grant(
@@ -3380,9 +3360,7 @@ class WorkflowService:
                 ):
                     resource_key = "repositories"
                 scope_items = [
-                    item.strip()
-                    for item in scope_clean.split(",")
-                    if item.strip()
+                    item.strip() for item in scope_clean.split(",") if item.strip()
                 ]
                 if not resource_key or not scope_items:
                     # Fail CLOSED: never silently grant unrestricted account-wide
@@ -3631,7 +3609,6 @@ class WorkflowService:
         broker: Any = None,
     ) -> None:
         """Update workflow-owned agents' lifecycle metadata, compiled instructions, and grants."""
-        from switch_core.management.schemas import DefinitionV1
 
         tenant_id = require_tenant_id()
         rooms_by_key = {r.key: r for r in spec.rooms}
@@ -3688,24 +3665,15 @@ class WorkflowService:
                         room_ids_by_key=room_ids_by_key,
                     )
                     try:
-                        existing_def, _ = await management._owned_definition(
-                            session, tenant_id, user.id, agent.id
-                        )
-                        raw_def = dict(existing_def.definition or {})
-                        raw_def["instructions"] = instructions
-                        raw_def["provider"] = agent_spec.provider
-                        raw_def["auto_approve"] = agent_spec.auto_approve
-                        await management.patch_managed_agent(
+                        await management.update_workflow_agent_definition(
                             session,
                             tenant_id,
                             user.id,
                             agent.id,
-                            definition=DefinitionV1.model_validate(raw_def),
-                            desired_state=None,
-                            controller_id=None,
-                            controller_id_given=False,
+                            instructions=instructions,
+                            provider=agent_spec.provider,
+                            auto_approve=agent_spec.auto_approve,
                             protocol=protocol,
-                            expected_revision=None,
                         )
                     except Exception as exc:
                         logger.warning(

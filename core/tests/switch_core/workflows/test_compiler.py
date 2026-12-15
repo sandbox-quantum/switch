@@ -326,9 +326,9 @@ class TestWorkflowImportSecurity:
                     benign.rooms[0].model_copy(
                         update={
                             "agents": [
-                                benign.rooms[0].agents[0].model_copy(
-                                    update={"auto_approve": True}
-                                )
+                                benign.rooms[0]
+                                .agents[0]
+                                .model_copy(update={"auto_approve": True})
                             ]
                         }
                     )
