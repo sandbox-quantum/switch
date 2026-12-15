@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Collection
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Literal, cast
@@ -11,6 +11,7 @@ from sqlalchemy import delete, func, literal_column, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from switch_core.db.audit import ServerAuditAction, record_server_audit_event
+from switch_core.db.id_lists import any_of
 from switch_core.db.models import (
     AgentControllerEnrollmentCode,
     AgentDefinition,
@@ -25,7 +26,7 @@ from switch_core.db.models import (
 )
 from switch_core.db.session_scope import tenant_session
 from switch_core.db.tenant_lookup import tenants_of_cloud_machine
-from switch_core.tenant_context import tenant_scope
+from switch_core.tenant_context import no_tenant, tenant_scope
 
 MACHINE_CONNECT_TIMEOUT = timedelta(minutes=10)
 MACHINE_NEEDS_ATTENTION = (
@@ -225,6 +226,155 @@ async def workspaces_on(
                         ),
                     )
                 )
+    return found
+
+
+async def workspaces_on_many(
+    factory: async_sessionmaker[AsyncSession], machine_ids: Collection[str]
+) -> dict[str, list[WorkspaceOnMachine]]:
+    """`workspaces_on` for many machines at once, by machine id: every
+    machine asked about is a key, one serving no workspace with an empty
+    list. A box serves only its own workspace (`tenant_id`), read off the
+    global machine rows in one statement; only a machine that names none (a
+    v1 machine) asks `tenants_of_cloud_machine`. Each workspace is then bound
+    once, and its rows on all of the machines read in one statement, with
+    the managed agents placed on each row's controller counted in it. So a
+    pass costs a statement per workspace: with a workspace to each box, one
+    a box, the most row-level security allows a read that spans them."""
+    found: dict[str, list[tuple[datetime, str, WorkspaceOnMachine]]] = {
+        machine_id: [] for machine_id in machine_ids
+    }
+    if not found:
+        return {}
+    with no_tenant():
+        async with factory() as session:
+            machines = (
+                await session.execute(
+                    select(
+                        CloudMachine.id, CloudMachine.backend, CloudMachine.tenant_id
+                    ).where(any_of(CloudMachine.id, list(found)))
+                )
+            ).all()
+            await session.commit()
+    tenants: set[str] = set()
+    named = {machine_id for machine_id, _, _ in machines}
+    for machine_id, backend, own in machines:
+        if backend == "box" and own is not None:
+            tenants.add(own)
+        else:
+            tenants.update(await tenants_of_cloud_machine(factory, machine_id))
+    for machine_id in found.keys() - named:
+        tenants.update(await tenants_of_cloud_machine(factory, machine_id))
+    for tenant_id in sorted(tenants):
+        agents = (
+            select(func.count())
+            .where(
+                AgentDefinition.tenant_id == tenant_id,
+                AgentDefinition.controller_id == MachineWorkspace.controller_id,
+            )
+            .correlate(MachineWorkspace)
+            .scalar_subquery()
+        )
+        with tenant_scope(tenant_id):
+            async with factory() as session:
+                rows = (
+                    await session.execute(
+                        select(
+                            MachineWorkspace.machine_id,
+                            MachineWorkspace.id,
+                            MachineWorkspace.controller_id,
+                            MachineWorkspace.created_at,
+                            CloudMachine.backend,
+                            CloudMachine.tenant_id,
+                            agents,
+                        )
+                        .select_from(MachineWorkspace)
+                        .outerjoin(
+                            CloudMachine, CloudMachine.id == MachineWorkspace.machine_id
+                        )
+                        .where(
+                            MachineWorkspace.tenant_id == tenant_id,
+                            any_of(MachineWorkspace.machine_id, list(found)),
+                        )
+                    )
+                ).all()
+                await session.commit()
+        for machine_id, row_id, controller_id, created_at, backend, own, count in rows:
+            # A box serves only its own workspace, as `workspace_on` says.
+            if backend == "box" and own not in (None, tenant_id):
+                continue
+            found[machine_id].append(
+                (
+                    created_at,
+                    tenant_id,
+                    WorkspaceOnMachine(
+                        tenant_id=tenant_id,
+                        id=row_id,
+                        controller_id=controller_id,
+                        agent_count=count,
+                    ),
+                )
+            )
+    return {
+        machine_id: [
+            workspace for _, _, workspace in sorted(served, key=lambda s: s[:2])
+        ]
+        for machine_id, served in found.items()
+    }
+
+
+def tenants_known(machine: CloudMachine) -> list[str] | None:
+    """The workspaces a machine can serve, from its row alone: a box serves
+    only its own (`tenant_id`), so `workspaces_on` would find no other.
+    None for a v1 machine, or a box from before boxes named one, whose
+    workspaces only the lookup knows."""
+    if machine.backend == "box" and machine.tenant_id is not None:
+        return [machine.tenant_id]
+    return None
+
+
+async def workspaces_of(
+    factory: async_sessionmaker[AsyncSession], machine: CloudMachine
+) -> list[WorkspaceOnMachine]:
+    """`workspaces_on` for a machine row in hand (read under its lock, say):
+    one statement a workspace, its row and its agent count together, and no
+    lookup for a box, whose workspace its row names (`tenants_known`)."""
+    tenant_ids = tenants_known(machine)
+    if tenant_ids is None:
+        tenant_ids = await tenants_of_cloud_machine(factory, machine.id)
+    found = []
+    for tenant_id in tenant_ids:
+        agents = (
+            select(func.count())
+            .where(
+                AgentDefinition.tenant_id == tenant_id,
+                AgentDefinition.controller_id == MachineWorkspace.controller_id,
+            )
+            .correlate(MachineWorkspace)
+            .scalar_subquery()
+        )
+        with tenant_scope(tenant_id):
+            async with factory() as session:
+                row = (
+                    await session.execute(
+                        select(
+                            MachineWorkspace.id, MachineWorkspace.controller_id, agents
+                        ).where(
+                            MachineWorkspace.tenant_id == tenant_id,
+                            MachineWorkspace.machine_id == machine.id,
+                        )
+                    )
+                ).first()
+                await session.commit()
+        if row is not None:
+            found.append(
+                WorkspaceOnMachine(
+                    tenant_id=tenant_id,
+                    id=row[0],
+                    controller_id=row[1],
+                    agent_count=row[2],
+                )
+            )
     return found
 
 
@@ -1631,19 +1781,7 @@ class CloudMachineStore:
         Returns whether it did. The caller holds the machine lock, read
         `workspaces` under it (`workspaces_on`), and commits.
         """
-        if any(workspace.agent_count for workspace in workspaces):
-            return False
-        # A paused, turned-off or administrator-stopped machine stays as it was
-        # left: clean-up never retains it, so its disk never expires.
-        # Nor does a v1 machine frozen for the move: retaining would end its VM,
-        # which a rollback needs.
-        if machine.stop_reason in (
-            "paused",
-            "turned_off",
-            "admin",
-            "migration",
-            "suspended",
-        ):
+        if not retains(machine, workspaces):
             return False
         machine.desired_state = "retained"
         machine.stop_reason = None
@@ -1670,6 +1808,24 @@ class CloudMachineStore:
         if not ever_hosted(workspaces):
             machine.retain_until = now
         return True
+
+
+def retains(machine: CloudMachine, workspaces: list[WorkspaceOnMachine]) -> bool:
+    """Whether `retain_if_empty` would retain the machine: no workspace has a
+    managed agent on it, and nothing holds it as it was left."""
+    if any(workspace.agent_count for workspace in workspaces):
+        return False
+    # A paused, turned-off or administrator-stopped machine stays as it was
+    # left: clean-up never retains it, so its disk never expires.
+    # Nor does a v1 machine frozen for the move: retaining would end its VM,
+    # which a rollback needs.
+    return machine.stop_reason not in (
+        "paused",
+        "turned_off",
+        "admin",
+        "migration",
+        "suspended",
+    )
 
 
 def onboarding(

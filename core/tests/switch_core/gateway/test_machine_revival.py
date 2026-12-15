@@ -403,6 +403,7 @@ async def _expire_retention(harness: Harness, machine_id: str) -> None:
             7,
             now,
             factory,
+            False,
         )
         await session.commit()
 
