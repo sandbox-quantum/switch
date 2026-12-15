@@ -4,8 +4,11 @@ security and a signal-cli daemon faked over HTTP.
 The health check tells the operator first and the workspace second, and
 never ends an install. The sweep deletes only accounts a link of Switch's
 made that nothing uses: never one any workspace installed, never one a link
-is busy with or ended recently, never on a partial answer from the daemon or
-the database, and never many at once.
+is busy with or ended recently, never while a link holds the daemon or may
+start beside it, never on a partial answer from the daemon or the database,
+and never many at once. An account a phone made after Switch stopped
+waiting is traced to the one link it can have come from. An unconfirmed
+account is deleted only for the connection its install belongs to.
 """
 
 from __future__ import annotations
@@ -16,15 +19,18 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
+from switch_core.bridges.collaboration.device_links import LinkBusy
 from switch_core.bridges.collaboration.signal.install import (
     ACCOUNT_MISSING_SINCE,
     RELINK_NEEDED_SINCE,
 )
 from switch_core.bridges.collaboration.signal.upkeep import (
     MAX_DELETIONS_PER_PASS,
+    UNBRIDGED_ERROR,
     own_signal_upkeep,
 )
 from switch_core.db.session_scope import tenant_session
+from switch_core.db.stores.messaging_link_lease_store import UPKEEP_HOLDER
 from switch_core.observability.catalogue import (
     SIGNAL_ACCOUNTS_DELETED,
     SIGNAL_ACCOUNTS_MISSING,
@@ -239,9 +245,38 @@ class TestDeletingAbandonedAccounts:
             )
             await session.commit()
 
-        await world.upkeep.run_once()
+        done = await world.upkeep.run_once()
 
+        assert done.daemon_busy
         assert deleted(world.fake) == []
+
+    async def test_no_link_starts_while_the_pass_deletes(
+        self, world: World, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The pass holds the daemon's lease from deciding until its last
+        deletion, so a link cannot start, and make an account, meanwhile."""
+        world.fake.add_account(ACI_A, None)
+        await world.ended_flow(world.tenant_a, ACI_A, user_id=world.admin_a)
+        seen: list[object] = []
+        delete = world.upkeep._daemon.delete_local_account_data
+
+        async def deleting(account: str) -> None:
+            lease = await world.lease()
+            seen.append(None if lease is None else lease.holder)
+            with pytest.raises(LinkBusy, match="tidying up"):
+                await world.links.start(
+                    tenant_id=world.tenant_b, user_id=world.admin_b, target=None
+                )
+            await delete(account)
+
+        monkeypatch.setattr(world.upkeep._daemon, "delete_local_account_data", deleting)
+
+        done = await world.upkeep.run_once()
+
+        assert done.deleted_abandoned == [ACI_A]
+        assert seen == [UPKEEP_HOLDER]
+        assert (await world.lease()) is None, "let go once the pass is done"
+        assert world.fake.sent("startLink") == []
 
     async def test_never_an_account_no_link_made(self, world: World) -> None:
         world.fake.add_account(ACI_A, None)
@@ -302,12 +337,14 @@ class TestDeletingUnconfirmedAccounts:
         self, world: World, registry: MetricsRegistry
     ) -> None:
         world.fake.add_account(ACI_A, None)
-        await world.install(world.tenant_a, ACI_A, user_id=world.admin_a)
-        await world.shared_bridge(
+        bridge_id = await world.shared_bridge(
             world.tenant_a,
             ACI_A,
             issued_at=datetime.now(UTC) - timedelta(hours=25),
             confirmed=False,
+        )
+        await world.install(
+            world.tenant_a, ACI_A, user_id=world.admin_a, bridge_id=bridge_id
         )
 
         done = await world.upkeep.run_once()
@@ -325,15 +362,253 @@ class TestDeletingUnconfirmedAccounts:
         self, world: World, age: timedelta, confirmed: bool
     ) -> None:
         world.fake.add_account(ACI_A, None)
-        await world.install(world.tenant_a, ACI_A, user_id=world.admin_a)
-        await world.shared_bridge(
+        bridge_id = await world.shared_bridge(
             world.tenant_a,
             ACI_A,
             issued_at=datetime.now(UTC) - age,
             confirmed=confirmed,
         )
+        await world.install(
+            world.tenant_a, ACI_A, user_id=world.admin_a, bridge_id=bridge_id
+        )
         await world.upkeep.run_once()
         assert deleted(world.fake) == []
+
+    async def test_never_an_account_another_workspace_installed(
+        self, world: World
+    ) -> None:
+        """Workspace A's connection never confirmed the account and is left
+        over; workspace B has since installed it, confirmed, on its own
+        connection. A's overdue code is not a reason to take B's account."""
+        world.fake.add_account(ACI_A, None)
+        await world.shared_bridge(
+            world.tenant_a,
+            ACI_A,
+            issued_at=datetime.now(UTC) - timedelta(hours=25),
+            confirmed=False,
+        )
+        theirs = await world.shared_bridge(
+            world.tenant_b,
+            ACI_A,
+            issued_at=datetime.now(UTC) - timedelta(hours=25),
+            confirmed=True,
+        )
+        await world.install(
+            world.tenant_b, ACI_A, user_id=world.admin_b, bridge_id=theirs
+        )
+
+        done = await world.upkeep.run_once()
+
+        assert done.deleted_unconfirmed == []
+        assert deleted(world.fake) == []
+
+    async def test_never_for_a_connection_its_install_does_not_point_at(
+        self, world: World
+    ) -> None:
+        world.fake.add_account(ACI_A, None)
+        await world.shared_bridge(
+            world.tenant_a,
+            ACI_A,
+            issued_at=datetime.now(UTC) - timedelta(hours=25),
+            confirmed=False,
+        )
+        current = await world.shared_bridge(
+            world.tenant_a,
+            ACI_A,
+            issued_at=datetime.now(UTC) - timedelta(hours=2),
+            confirmed=True,
+        )
+        await world.install(
+            world.tenant_a, ACI_A, user_id=world.admin_a, bridge_id=current
+        )
+
+        await world.upkeep.run_once()
+
+        assert deleted(world.fake) == []
+
+    async def test_never_an_account_no_install_holds(self, world: World) -> None:
+        world.fake.add_account(ACI_A, None)
+        await world.shared_bridge(
+            world.tenant_a,
+            ACI_A,
+            issued_at=datetime.now(UTC) - timedelta(hours=25),
+            confirmed=False,
+        )
+        await world.upkeep.run_once()
+        assert deleted(world.fake) == []
+
+
+class TestLinksThatNamedNoConnection:
+    """A crash between the phone finishing an official link and its
+    connection being recorded on it leaves the link linked with none."""
+
+    async def _unbridged(self, world: World, aci: str, ago: timedelta) -> str:
+        world.fake.add_account(aci, None)
+        return await world.ended_flow(
+            world.tenant_a, aci, user_id=world.admin_a, status="linked", ago=ago
+        )
+
+    async def test_it_is_given_the_connection_its_install_has(
+        self, world: World
+    ) -> None:
+        flow_id = await self._unbridged(world, ACI_A, timedelta(minutes=10))
+        bridge_id = await world.shared_bridge(
+            world.tenant_a, ACI_A, issued_at=datetime.now(UTC), confirmed=False
+        )
+        await world.install(
+            world.tenant_a, ACI_A, user_id=world.admin_a, bridge_id=bridge_id
+        )
+
+        done = await world.upkeep.run_once()
+
+        assert done.bridged_links == [flow_id]
+        flow = await world.flow(world.tenant_a, flow_id)
+        assert (flow.status, flow.bridge_id) == ("linked", bridge_id)
+
+    async def test_it_fails_where_no_connection_was_made(self, world: World) -> None:
+        flow_id = await self._unbridged(world, ACI_A, timedelta(minutes=10))
+
+        done = await world.upkeep.run_once()
+
+        assert done.failed_links == [flow_id]
+        flow = await world.flow(world.tenant_a, flow_id)
+        assert (flow.status, flow.error) == ("failed", UNBRIDGED_ERROR)
+        # Its account is the abandoned-link rule's, once the grace passes.
+        assert ACI_A in world.fake.accounts
+        await world.date_flow(flow_id, timedelta(hours=2))
+        assert (await world.upkeep.run_once()).deleted_abandoned == [ACI_A]
+
+    async def test_one_still_being_made_is_left_alone(self, world: World) -> None:
+        flow_id = await self._unbridged(world, ACI_A, timedelta(minutes=2))
+
+        done = await world.upkeep.run_once()
+
+        assert (done.bridged_links, done.failed_links) == ([], [])
+        assert (await world.flow(world.tenant_a, flow_id)).status == "linked"
+
+
+class TestAccountsALinkLeftBehind:
+    """A phone finishing a link after Switch stopped waiting on it (the
+    process stopped; signal-cli kept the code) leaves an account no link
+    recorded. It is traced to the one link that can have made it."""
+
+    async def test_it_is_recorded_on_that_link_and_deleted_after_the_grace(
+        self, world: World
+    ) -> None:
+        await world.upkeep.run_once()
+        flow_id = await world.ended_flow(
+            world.tenant_a,
+            None,
+            user_id=world.admin_a,
+            status="expired",
+            ago=timedelta(seconds=60),
+        )
+        world.fake.add_account(ACI_A, NUMBER_A)
+
+        done = await world.upkeep.run_once()
+
+        assert done.attributed == [ACI_A]
+        flow = await world.flow(world.tenant_a, flow_id)
+        assert (flow.account_aci, flow.account_number) == (ACI_A, NUMBER_A)
+        assert deleted(world.fake) == [], "not before the grace"
+
+        await world.date_flow(flow_id, timedelta(hours=2))
+        assert (await world.upkeep.run_once()).deleted_abandoned == [ACI_A]
+
+    async def test_not_when_two_links_could_have_made_it(self, world: World) -> None:
+        await world.upkeep.run_once()
+        for tenant_id, admin in (
+            (world.tenant_a, world.admin_a),
+            (world.tenant_b, world.admin_b),
+        ):
+            await world.ended_flow(
+                tenant_id,
+                None,
+                user_id=admin,
+                status="expired",
+                ago=timedelta(seconds=60),
+            )
+        world.fake.add_account(ACI_A, None)
+
+        done = await world.upkeep.run_once()
+
+        assert done.attributed == []
+        flows = [
+            *await world.flows_of(world.tenant_a),
+            *await world.flows_of(world.tenant_b),
+        ]
+        assert [flow.account_aci for flow in flows] == [None, None]
+
+    async def test_not_one_already_there_when_this_process_first_looked(
+        self, world: World
+    ) -> None:
+        world.fake.add_account(ACI_A, None)
+        await world.ended_flow(
+            world.tenant_a,
+            None,
+            user_id=world.admin_a,
+            status="expired",
+            ago=timedelta(seconds=60),
+        )
+        assert (await world.upkeep.run_once()).attributed == []
+        assert (await world.upkeep.run_once()).attributed == []
+
+    async def test_not_one_that_showed_up_long_after_the_link(
+        self, world: World
+    ) -> None:
+        await world.upkeep.run_once()
+        await world.ended_flow(
+            world.tenant_a,
+            None,
+            user_id=world.admin_a,
+            status="expired",
+            ago=timedelta(minutes=10),
+        )
+        world.fake.add_account(ACI_A, None)
+
+        assert (await world.upkeep.run_once()).attributed == []
+
+    async def test_not_from_a_link_to_an_own_daemon(self, world: World) -> None:
+        await world.upkeep.run_once()
+        await world.ended_flow(
+            world.tenant_a,
+            None,
+            user_id=world.admin_a,
+            mode="own",
+            status="expired",
+            ago=timedelta(seconds=60),
+        )
+        world.fake.add_account(ACI_A, None)
+
+        assert (await world.upkeep.run_once()).attributed == []
+
+
+class TestPruning:
+    async def test_ended_links_go_after_a_few_days_unless_their_account_is_still_there(
+        self, world: World
+    ) -> None:
+        old = timedelta(days=4)
+        world.fake.add_account(ACI_A, None)
+        await world.install(world.tenant_a, ACI_A, user_id=world.admin_a)
+        on_daemon = await world.ended_flow(
+            world.tenant_a, ACI_A, user_id=world.admin_a, ago=old
+        )
+        gone = await world.ended_flow(
+            world.tenant_a, ACI_B, user_id=world.admin_a, ago=old
+        )
+        no_account = await world.ended_flow(
+            world.tenant_b, None, user_id=world.admin_b, ago=old
+        )
+        recent = await world.ended_flow(
+            world.tenant_b, None, user_id=world.admin_b, ago=timedelta(days=1)
+        )
+
+        done = await world.upkeep.run_once()
+
+        assert done.pruned_links == 2
+        assert [f.id for f in await world.flows_of(world.tenant_a)] == [on_daemon]
+        assert [f.id for f in await world.flows_of(world.tenant_b)] == [recent]
+        assert gone and no_account
 
 
 class TestOwnership:

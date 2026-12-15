@@ -17,8 +17,9 @@ What it models, from signal-cli 0.14.11:
 - The token proxy: 401 without the right Bearer token. And signal-cli's own
   Host rule (421), when asked to.
 - Linking: `startLink`, `finishLink` ("User already exists" for an account
-  it already has), and `deleteLocalAccountData`, which refuses without
-  `ignoreRegistered`.
+  it already has, unless that account's device was removed from the phone:
+  then signal-cli links it again over what it had), and
+  `deleteLocalAccountData`, which refuses without `ignoreRegistered`.
 
 `served_over_http` puts the same fake behind a real HTTP server on a loopback
 port, for tests that reach it the way Switch reaches signal-cli.
@@ -118,6 +119,9 @@ class FakeSignalCli:
         self.stream_requests: list[httpx.Request] = []
         #: What `finishLink` links next; None makes it time out (-3).
         self.next_link: tuple[str, str | None] | None = None
+        #: Accounts whose device the phone removed: Signal's servers refuse
+        #: them, so `finishLink` links them again rather than refusing.
+        self.revoked: set[str] = set()
         #: Set to refuse every connection, as a daemon that is down does.
         self.unreachable = False
         #: Seconds between keepalive comments on an idle stream; None for
@@ -420,8 +424,9 @@ class FakeSignalCli:
             if self.next_link is None:
                 raise _RpcError(-3, "Link request error: timeout")
             aci, number = self.next_link
-            if aci in self.accounts:
+            if aci in self.accounts and aci not in self.revoked:
                 raise _RpcError(-1, "User already exists")
+            self.revoked.discard(aci)
             self.add_account(aci, number)
             return {"number": number, "aci": aci}
         identifier = params.pop("account", None)

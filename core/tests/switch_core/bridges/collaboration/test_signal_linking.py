@@ -5,8 +5,10 @@ What a link promises: one at a time per workspace and per daemon, a capped
 number an hour, an install keyed by the account's ACI with its bridge, the
 same account linked again refreshing what is there, and never an account
 another workspace holds or a second account for one that has one. Every
-account a link made and nothing is to use is deleted, except one another
-workspace holds.
+account a link made on the server's daemon and nothing is to use is deleted,
+and so is one it linked over another workspace's install, which that
+workspace must not read. The daemon stays taken until signal-cli stops
+waiting on a code, whatever becomes of the process.
 """
 
 from __future__ import annotations
@@ -35,10 +37,15 @@ from switch_core.bridges.collaboration.signal.install import (
     ACCOUNT_MISSING_SINCE,
     RELINK_NEEDED_SINCE,
 )
-from switch_core.bridges.collaboration.signal.linking import LINKS_PER_HOUR, SignalLinks
+from switch_core.bridges.collaboration.signal.linking import (
+    OFFICIAL_LINKS_PER_HOUR,
+    OWN_LINKS_PER_HOUR,
+    SignalLinks,
+)
 from switch_core.db.models import AuditEvent, CollaborationBridge, MessagingLinkLease
 from switch_core.db.session_scope import tenant_session
 from switch_core.db.stores.messaging_link_flow_store import OwnDaemon
+from switch_core.db.stores.messaging_link_lease_store import UPKEEP_HOLDER
 from switch_core.gateway.collaborations import check_signal_daemon
 from switch_core.gateway.messaging_installs import (
     LinkStart,
@@ -56,6 +63,7 @@ from .signal_fakes import FakeSignalCli
 from .signal_world import (
     ACI_A,
     ACI_B,
+    ACI_C,
     NUMBER_A,
     NUMBER_B,
     PRIVATE,
@@ -301,7 +309,7 @@ class TestTheHourlyCap:
     async def test_a_workspace_over_the_cap_is_told_when_it_may_try_again(
         self, world: World
     ) -> None:
-        for _ in range(LINKS_PER_HOUR):
+        for _ in range(OFFICIAL_LINKS_PER_HOUR):
             await world.ended_flow(
                 world.tenant_a,
                 None,
@@ -315,7 +323,7 @@ class TestTheHourlyCap:
         assert world.fake.sent("startLink") == []
 
     async def test_another_workspace_is_not_held_to_it(self, world: World) -> None:
-        for _ in range(LINKS_PER_HOUR):
+        for _ in range(OFFICIAL_LINKS_PER_HOUR):
             await world.ended_flow(
                 world.tenant_a, None, user_id=world.admin_a, status="cancelled"
             )
@@ -324,7 +332,7 @@ class TestTheHourlyCap:
         await world.settle()
 
     async def test_links_older_than_an_hour_do_not_count(self, world: World) -> None:
-        for _ in range(LINKS_PER_HOUR):
+        for _ in range(OFFICIAL_LINKS_PER_HOUR):
             await world.ended_flow(
                 world.tenant_a,
                 None,
@@ -334,6 +342,35 @@ class TestTheHourlyCap:
             )
         await linked(world, ACI_A)
         assert len(await world.active_installs(world.tenant_a)) == 1
+
+    async def test_links_to_an_own_daemon_have_a_cap_of_their_own(
+        self, world: World, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        own = _own_fake(monkeypatch)
+        daemon = OwnDaemon(daemon_url=OWN_URL, daemon_secret=own.secret)
+        for _ in range(OFFICIAL_LINKS_PER_HOUR):
+            await world.ended_flow(
+                world.tenant_a,
+                None,
+                user_id=world.admin_a,
+                status="cancelled",
+                ago=timedelta(minutes=30),
+            )
+        own.next_link = (ACI_B, None)
+        await link(world, world.tenant_a, world.admin_a, target=daemon)
+        await world.settle()
+
+        for _ in range(OWN_LINKS_PER_HOUR - 1):
+            await world.ended_flow(
+                world.tenant_a,
+                None,
+                user_id=world.admin_a,
+                mode="own",
+                status="cancelled",
+                ago=timedelta(minutes=30),
+            )
+        with pytest.raises(LinkRateLimited, match="to your own daemon"):
+            await link(world, world.tenant_a, world.admin_a, target=daemon)
 
 
 class TestCancelling:
@@ -383,16 +420,48 @@ class TestCancelling:
         world.fake.link_gate.set()
         await world.settle()
 
-    async def test_stopping_the_process_lets_go_of_the_daemon(
+    async def test_stopping_the_process_keeps_the_daemon_until_signal_cli_gives_up(
         self, world: World
     ) -> None:
         world.fake.link_gate = asyncio.Event()
         flow_id = await link(world, world.tenant_a, world.admin_a)
         await world.fake.finishing.wait()
         await world.links.aclose()
-        assert (await world.lease()) is None
+
+        # signal-cli still waits on the code, so no other link may start yet.
+        assert (await world.lease()) is not None
+        async with world.factory() as session:
+            held = await world.leases.held_for(session, "server")
+        assert held is not None and timedelta(seconds=100) < held <= timedelta(
+            seconds=126
+        )
+        with pytest.raises(LinkBusy):
+            await link(world, world.tenant_b, world.admin_b)
         # The flow is left waiting; the sweep ends it once its heartbeat stops.
         assert (await world.flow(world.tenant_a, flow_id)).status == "waiting_for_scan"
+
+
+class TestAWaitThatFails:
+    async def test_the_daemon_stays_taken_while_signal_cli_still_waits(
+        self, world: World, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The database failing under the heartbeat ends the wait, but not
+        signal-cli's: the lease stays until it gives up on the code."""
+        world.fake.link_gate = asyncio.Event()
+
+        async def broken(link: object) -> bool:
+            raise RuntimeError("database went away")
+
+        monkeypatch.setattr(world.links, "_beat", broken)
+        flow_id = await link(world, world.tenant_a, world.admin_a)
+        await world.settle()
+
+        flow = await world.flow(world.tenant_a, flow_id)
+        assert flow.status == "failed"
+        async with world.factory() as session:
+            held = await world.leases.held_for(session, "server")
+        assert held is not None and held > timedelta(seconds=100)
+        world.fake.link_gate.set()
 
 
 class TestLinkingAgain:
@@ -478,8 +547,15 @@ class TestLinkingAgain:
         assert world.lifecycle.restarted == []
 
 
+TAKEN = (
+    "That Signal account is already connected to another Switch workspace on "
+    "this server, so Switch removed what this link made. Remove the new "
+    "“Switch” device under Linked devices on the phone too."
+)
+
+
 class TestAnotherWorkspacesAccount:
-    async def test_it_fails_the_link_and_leaves_that_workspace_alone(
+    async def test_it_fails_the_link_and_removes_what_the_link_made(
         self, world: World
     ) -> None:
         await linked(world, ACI_A)
@@ -493,10 +569,7 @@ class TestAnotherWorkspacesAccount:
 
         flow = await world.flow(world.tenant_b, flow_id)
         assert flow.status == "failed"
-        assert flow.error == (
-            "That Signal account is already connected to another Switch "
-            "workspace on this server."
-        )
+        assert flow.error == TAKEN
         assert await world.active_installs(world.tenant_b) == []
         (still,) = await world.active_installs(world.tenant_a)
         assert (still.id, still.bridge_id, still.status) == (
@@ -504,7 +577,45 @@ class TestAnotherWorkspacesAccount:
             theirs.bridge_id,
             "active",
         )
-        # Workspace A's account: never deleted by B's link.
+        # What B's link made is not A's to read, though A's install names it.
+        assert ACI_A not in world.fake.accounts
+        assert world.fake.sent("deleteLocalAccountData") == [
+            {"ignoreRegistered": True, "account": ACI_A}
+        ]
+
+    async def test_a_phone_that_removed_switch_is_not_handed_back_to_that_workspace(
+        self, world: World
+    ) -> None:
+        """Workspace A's account, its device removed from the phone, and the
+        phone then scanning workspace B's code: signal-cli links it again over
+        A's copy. B is refused, and A must not read it either: what B's link
+        made is deleted, and A's install is told to link again."""
+        await linked(world, ACI_A)
+        world.fake.revoked.add(ACI_A)
+        world.fake.next_link = (ACI_A, NUMBER_A)
+
+        flow_id = await link(world, world.tenant_b, world.admin_b)
+        await world.settle()
+
+        assert (await world.flow(world.tenant_b, flow_id)).error == TAKEN
+        assert ACI_A not in world.fake.accounts
+        assert await world.active_installs(world.tenant_b) == []
+        await world.upkeep.run_once()
+        second = await world.upkeep.run_once()
+        assert second.relink_needed == [ACI_A]
+        assert await world.installer.relink_needed(world.tenant_a, ACI_A)
+
+    async def test_this_workspaces_own_account_linked_again_is_kept(
+        self, world: World
+    ) -> None:
+        """The same rule never deletes the account for the workspace that
+        holds it: that is linking its own connection again."""
+        await linked(world, ACI_A)
+        world.fake.revoked.add(ACI_A)
+
+        again = await linked(world, ACI_A)
+
+        assert (await world.flow(world.tenant_a, again)).status == "linked"
         assert ACI_A in world.fake.accounts
         assert world.fake.sent("deleteLocalAccountData") == []
 
@@ -540,11 +651,33 @@ class TestOwnDaemon:
         assert world.lifecycle.registered == []
         assert world.fake.calls == [], "the server's daemon is not touched"
         flow = await world.flow(world.tenant_a, flow_id)
+        assert flow.encrypted_own_daemon is None, "its secret goes as it ends"
+        async with world.factory() as session:
+            assert await world.leases.get(session, OWN_URL) is None
+
+    async def test_the_daemon_is_kept_encrypted_only_while_the_link_waits(
+        self, world: World, own: FakeSignalCli
+    ) -> None:
+        own.link_gate = asyncio.Event()
+        flow_id = await link(
+            world,
+            world.tenant_a,
+            world.admin_a,
+            target=OwnDaemon(daemon_url=OWN_URL, daemon_secret=own.secret),
+        )
+        await own.finishing.wait()
+        flow = await world.flow(world.tenant_a, flow_id)
         assert world.flows.own_daemon(flow) == OwnDaemon(
             daemon_url=OWN_URL, daemon_secret=own.secret
         )
-        async with world.factory() as session:
-            assert await world.leases.get(session, OWN_URL) is None
+        assert own.secret is not None
+        assert own.secret not in str(flow.encrypted_own_daemon)
+
+        await world.links.cancel(tenant_id=world.tenant_a, flow_id=flow_id)
+
+        assert world.flows.own_daemon(await world.flow(world.tenant_a, flow_id)) is None
+        own.link_gate.set()
+        await world.settle()
 
     async def test_an_own_daemon_has_its_own_lease(
         self, world: World, own: FakeSignalCli
@@ -666,9 +799,7 @@ class TestLinkingAnOwnConnectionAgain:
         assert ACI_A in own.accounts
         assert world.fake.calls == [], "the server's daemon is not touched"
         flow = await world.flow(world.tenant_a, started.id)
-        assert world.flows.own_daemon(flow) == OwnDaemon(
-            daemon_url=OWN_URL, daemon_secret=own.secret
-        )
+        assert world.flows.own_daemon(flow) is None
 
     async def test_another_account_is_refused_and_left_on_the_daemon(
         self, world: World, own: FakeSignalCli
@@ -888,9 +1019,85 @@ class TestNewCodeAfterCancelling:
         with pytest.raises(LinkBusy) as busy:
             await link(world, world.tenant_a, world.admin_a)
         assert str(busy.value) == (
-            "The Signal daemon is linking another phone right now. Try again in "
-            "a moment."
+            "The server's Signal daemon is linking a phone for another "
+            "workspace, and links one phone at a time. A new code can be made "
+            "as soon as it's done."
         )
-        assert busy.value.retry_after_seconds <= 60
+        # Until signal-cli gives up on their code, not the lease's next renewal.
+        assert 100 <= busy.value.retry_after_seconds <= 126
         world.fake.link_gate.set()
         await world.settle()
+
+    async def test_the_daemons_upkeep_holding_it_is_said_so(self, world: World) -> None:
+        async with world.factory() as session:
+            assert await world.leases.try_acquire(
+                session,
+                daemon="server",
+                flow_id="upkeep-pass",
+                holder=UPKEEP_HOLDER,
+                ttl=timedelta(seconds=30),
+            )
+            await session.commit()
+        with pytest.raises(LinkBusy) as busy:
+            await link(world, world.tenant_a, world.admin_a)
+        assert str(busy.value) == (
+            "Switch is tidying up the server's Signal daemon. Try again in a moment."
+        )
+        assert busy.value.retry_after_seconds <= 30
+
+
+class TestStoppingWhileTheConnectionIsMade:
+    async def test_the_install_and_its_connection_are_finished_together(
+        self, world: World
+    ) -> None:
+        """Shutdown arriving while the connection is registered: both the
+        install and the connection are made and point at each other, never
+        an install holding the account with no connection."""
+        world.lifecycle.register_gate = asyncio.Event()
+        world.fake.next_link = (ACI_A, NUMBER_A)
+        flow_id = await link(world, world.tenant_a, world.admin_a)
+        await world.lifecycle.registering.wait()
+
+        closing = asyncio.create_task(world.links.aclose())
+        await asyncio.sleep(0.05)
+        world.lifecycle.register_gate.set()
+        await asyncio.wait_for(closing, timeout=10)
+
+        (install,) = await world.active_installs(world.tenant_a)
+        assert install.bridge_id is not None
+        flow = await world.flow(world.tenant_a, flow_id)
+        assert flow.bridge_id == install.bridge_id
+        assert len(world.lifecycle.registered) == 1
+
+
+class TestPruningOnStart:
+    async def test_starting_a_link_prunes_this_workspaces_old_ended_links(
+        self, world: World
+    ) -> None:
+        """Where no upkeep runs, starting a link is what prunes: old links
+        with no account or on an own daemon go; an official one that linked
+        an account stays, since only the upkeep can tell whether that account
+        is still on the daemon."""
+        old = timedelta(days=4)
+        no_account = await world.ended_flow(
+            world.tenant_a, None, user_id=world.admin_a, ago=old
+        )
+        own = await world.ended_flow(
+            world.tenant_a, ACI_B, user_id=world.admin_a, mode="own", ago=old
+        )
+        official = await world.ended_flow(
+            world.tenant_a, ACI_C, user_id=world.admin_a, ago=old
+        )
+        recent = await world.ended_flow(
+            world.tenant_a, None, user_id=world.admin_a, ago=timedelta(days=1)
+        )
+        theirs = await world.ended_flow(
+            world.tenant_b, None, user_id=world.admin_b, ago=old
+        )
+
+        started = await linked(world, ACI_A)
+
+        kept = {flow.id for flow in await world.flows_of(world.tenant_a)}
+        assert kept == {official, recent, started}
+        assert no_account not in kept and own not in kept
+        assert [flow.id for flow in await world.flows_of(world.tenant_b)] == [theirs]

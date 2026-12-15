@@ -53,7 +53,8 @@ NUMBER_B = "+15550100002"
 class FakeLifecycle:
     """Registers real bridge rows on a plain session, as the real lifecycle
     does, letting the tenant bound around the call decide where each lands;
-    restarts and removes are recorded."""
+    restarts and removes are recorded. With `register_gate` set, a register
+    waits for it, having set `registering`."""
 
     def __init__(self, factory: async_sessionmaker[AsyncSession]) -> None:
         self._factory = factory
@@ -61,11 +62,16 @@ class FakeLifecycle:
         self.restarted: list[str] = []
         self.removed: list[str] = []
         self.fail_next: Exception | None = None
+        self.register_gate: asyncio.Event | None = None
+        self.registering = asyncio.Event()
 
     async def register(self, **kwargs: Any) -> CollaborationBridge:
         if self.fail_next is not None:
             failure, self.fail_next = self.fail_next, None
             raise failure
+        self.registering.set()
+        if self.register_gate is not None:
+            await self.register_gate.wait()
         self.registered.append(kwargs)
         async with self._factory() as session:
             client = Client(
@@ -228,6 +234,10 @@ class World:
                 await self.flows.fail(session, flow_id, error="refused")
             elif status == "cancelled":
                 await self.flows.cancel(session, flow_id)
+            elif status == "expired":
+                await self.flows.expire(session, flow_id)
+            elif status == "linked":
+                await self.flows.mark_linked(session, flow_id)
             await session.commit()
         await self.date_flow(flow_id, ago)
         return flow_id
