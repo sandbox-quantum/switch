@@ -304,6 +304,9 @@ class ServerAuditAction(StrEnum):
     # What a run of the purge did at WorkOS, or that it could not (no API
     # key), and what it had Switch Trust delete (`accounts/purge_elsewhere.py`).
     ORGANIZATION_PURGE_WORKOS = "organization.purge_workos"
+    # Operator skill storage commands (`switch-skill-storage migrate/sweep --execute`).
+    SKILL_STORAGE_MIGRATED = "skill_storage.migrated"
+    SKILL_STORAGE_SWEPT = "skill_storage.swept"
     ORGANIZATION_PURGE_TRUST = "organization.purge_trust"
     # The operator exported everything Switch holds for an organization at
     # its owner's request (`accounts/organization_export.py`): the archive's

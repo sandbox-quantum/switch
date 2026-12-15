@@ -72,6 +72,7 @@ switch-room-moderation = "switch_core.room_moderation_admin:main"
 switch-suspend = "switch_core.suspension_admin:main"
 switch-auto-route = "switch_core.auto_route_admin:main"
 switch-hosted-migration = "switch_core.hosted_migration_cli:main"
+switch-skill-storage = "switch_core.skill_storage_admin:main"
 
 [build-system]
 requires = ["hatchling"]
