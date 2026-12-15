@@ -122,8 +122,12 @@ State = Literal["waiting", "still_busy", "restarting", "starting", "done", "fail
 
 #: How long `when_idle` waits for running turns before asking the person.
 WAIT_FOR_IDLE = timedelta(minutes=30)
-#: How long after the press a request still waiting for turns ends.
+#: How long after the press a request that hasn't started restarting ends,
+#: whatever holds it up (turns still running, or the operator not heard from).
 WAIT_AT_MOST = timedelta(hours=2)
+#: How recent the operator's report must be for Core to put a box to sleep
+#: for it: one that has gone quiet would leave the box asleep, unmoved.
+OPERATOR_HEARD_WITHIN = timedelta(seconds=60)
 #: How long the box may take to be seen asleep once Core asked.
 STOP_WITHIN = timedelta(minutes=10)
 #: How long the operator may take to move it once the action is written.
@@ -210,16 +214,18 @@ class Rollout:
     names: Mapping[str, str]
     on_hold: bool
     testing: bool
+    #: When the operator last reported; None when it hasn't lately.
+    seen_at: datetime | None
 
 
 async def read_rollout(session: AsyncSession, now: datetime) -> Rollout:
     report = await operator(session)
     if report is None or now - report.seen_at > OPERATOR_FRESH:
-        return Rollout(None, False, {}, False, False)
+        return Rollout(None, False, {}, False, False, None)
     rollout = report.rollout or {}
     short = rollout.get("image")
     if not isinstance(short, str):
-        return Rollout(None, False, {}, False, False)
+        return Rollout(None, False, {}, False, False, None)
     names = rollout.get("image_names")
     blocked = set(rollout.get("blocked") or [])
     on_hold = bool(blocked & ROLLOUT_HELD)
@@ -242,6 +248,7 @@ async def read_rollout(session: AsyncSession, now: datetime) -> Rollout:
         },
         on_hold,
         canaries and not on_hold and not is_open,
+        report.seen_at,
     )
 
 
@@ -887,6 +894,17 @@ async def _step(
         if _runs(machine, request.target_image):
             _finish(session, request, "done", now)
             return False
+        if now - request.started_at >= WAIT_AT_MOST:
+            # Never forced, never left waiting for good: it ends and says why,
+            # its agents still busy or the operator never heard from.
+            _finish(
+                session,
+                request,
+                "failed",
+                now,
+                "stayed_busy" if running_turns else "not_available",
+            )
+            return False
         rollout = await read_rollout(session, now)
         if rollout.target is not None and rollout.target != request.target_image:
             if rollout.open:
@@ -909,10 +927,6 @@ async def _step(
         asleep = _asleep(machine)
         interrupt = not asleep and running_turns and request.may_interrupt
         if not asleep and running_turns and not interrupt:
-            if now - request.started_at >= WAIT_AT_MOST:
-                # Never forced without a press: it ends, and says why.
-                _finish(session, request, "failed", now, "stayed_busy")
-                return False
             if request.mode == "now" and not request.downgraded:
                 # Asked from a dialog that showed no agent busy, and one has
                 # begun replying since: it waits, and the device list says so.
@@ -926,8 +940,12 @@ async def _step(
                 request.state = "still_busy"
                 request.updated_at = now
             return False
-        if rollout.target is None:
-            return False  # the operator hasn't been heard from lately: wait for it
+        if (
+            rollout.target is None
+            or rollout.seen_at is None
+            or now - rollout.seen_at > OPERATOR_HEARD_WITHIN
+        ):
+            return False  # the operator hasn't been heard from just now: wait for it
         await _advisory_lock(session, "box-update-now-in-flight")
         if await _in_flight(session, besides=request.id) >= IN_FLIGHT_LIMIT:
             return False  # its turn comes when one finishes

@@ -761,12 +761,23 @@ async def test_a_waiting_update_waits_for_an_operator_not_heard_from_lately(
     app,
 ) -> None:  # type: ignore[no-untyped-def]
     await _press(app)
-    await _sweep(app, datetime.now(UTC) + timedelta(minutes=10))
+    # Not heard from in the last minute: the box isn't put to sleep for it.
+    await _sweep(app, datetime.now(UTC) + timedelta(minutes=2))
     request = await _request(app)
     assert request.state == "waiting"
     assert (await _machine(app)).desired_state == "running"
     await _sweep(app)
     assert (await _request(app)).state == "restarting"
+
+
+async def test_an_operator_quiet_for_two_hours_ends_the_request(app) -> None:  # type: ignore[no-untyped-def]
+    """Never left waiting for good: 2 hours after the press it ends, nothing
+    changed, whether or not anything was busy."""
+    await _press(app)
+    await _sweep(app, datetime.now(UTC) + timedelta(hours=2, minutes=1))
+    request = await _request(app)
+    assert (request.state, request.error) == ("failed", "not_available")
+    assert (await _machine(app)).desired_state == "running"
 
 
 async def test_a_box_paused_mid_wait_is_left_alone(app) -> None:  # type: ignore[no-untyped-def]
