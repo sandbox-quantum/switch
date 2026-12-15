@@ -83,7 +83,8 @@ SECRET_REQUEST_KEY = "com.switch.secret_request"
 # On both notices, for Switch Console to draw the owner's form under the first
 # and its outcome once the second arrives: {"request_id", "agent_id",
 # "state": "asked", "granted" or "declined"}, and "expires_at" (ISO-8601) on
-# the one that asked.
+# the one that asked. The answer also carries "brief", the line a collaboration
+# bridge posts in place of the agent-facing body.
 SECRET_REQUEST_STATE_KEY = "com.switch.secret_request_state"
 
 

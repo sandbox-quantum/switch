@@ -22,7 +22,12 @@ from typing import Any
 import pytest
 
 from switch_core.agent_secrets.forms import answer_card
-from switch_core.agent_secrets.requests import requested_text, with_answer_button
+from switch_core.agent_secrets.requests import (
+    answer_text,
+    answered_text,
+    requested_text,
+    with_answer_button,
+)
 from switch_core.bridges.agent.agent_change_requests import again_card, notice_card
 from switch_core.bridges.collaboration.collaboration_core import (
     ADMIN_MARKER,
@@ -31,7 +36,9 @@ from switch_core.bridges.collaboration.collaboration_core import (
 from switch_core.clients.admin_messages import (
     AGENT_CHANGE_KEY,
     AGENT_CHANGE_SETTLED_KEY,
+    SECRET_REQUEST_FOR_KEY,
     SECRET_REQUEST_KEY,
+    SECRET_REQUEST_STATE_KEY,
 )
 from switch_core.transport import InboundMessage, RoomRef
 from switch_core.ui_spec import UI_CONTENT_KEY, UISpec, parse_ui_spec
@@ -461,3 +468,30 @@ async def test_a_secret_request_gets_an_answer_button_only_where_a_form_opens(
         assert adapter.card_calls == []
         assert adapter.admin_calls == [text]
         assert text.endswith("Only Ada can answer, in Switch Console.")
+
+
+@pytest.mark.parametrize(
+    ("granted", "line"),
+    [
+        (True, "Ada gave the secret helper asked for."),
+        (False, "Ada declined the secret helper asked for."),
+    ],
+)
+async def test_the_room_sees_who_answered_a_secret_request_not_the_agent_text(
+    granted: bool, line: str
+) -> None:
+    adapter = _RecordingAdapter()
+    adapter.opens_forms = True
+    event = replace(_event(admin=True), body=answer_text("req-1", granted))
+    event.content[SECRET_REQUEST_FOR_KEY] = "agent-1"
+    event.content[SECRET_REQUEST_STATE_KEY] = {
+        "request_id": "req-1",
+        "agent_id": "agent-1",
+        "state": "granted" if granted else "declined",
+        "brief": answered_text("helper", "Ada", granted),
+    }
+
+    await _bridge(adapter).handle_outbound_message(RoomRef("!r:switch.local"), event)
+
+    assert adapter.admin_calls == [line]
+    assert adapter.card_calls == []

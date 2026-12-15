@@ -129,6 +129,7 @@ from switch_core.clients.admin_messages import (
     RELAY_FAILED_ABOUT_KEY,
     SAID_FOR_AGENT_FLAG,
     SECRET_REQUEST_KEY,
+    SECRET_REQUEST_STATE_KEY,
     SENDER_IS_APP_MARKER,
     AdminMessageType,
     OnBehalfOf,
@@ -6875,6 +6876,9 @@ class CollaborationCore:
                     body = f"{body[: said.start()]}{named}{body[said.end() :]}"
                 elif named not in body:
                     body = f"On behalf of {named}:\n\n{body}"
+            answered = event_content.get(SECRET_REQUEST_STATE_KEY)
+            if isinstance(answered, dict) and isinstance(answered.get("brief"), str):
+                body = answered["brief"]
             asking = event_content.get(SECRET_REQUEST_KEY)
             if (
                 isinstance(asking, str)

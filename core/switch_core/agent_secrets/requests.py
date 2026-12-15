@@ -22,6 +22,7 @@ from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from switch_core.agent_display_name import agent_label_with_identifier
 from switch_core.clients.actor import SystemActor
 from switch_core.clients.admin_messages import (
     AUTO_REPLY_FLAG,
@@ -30,7 +31,13 @@ from switch_core.clients.admin_messages import (
     SECRET_REQUEST_STATE_KEY,
     AdminMessageType,
 )
-from switch_core.db.models import Agent, PendingAgentRequest, Room, require_tenant_id
+from switch_core.db.models import (
+    Agent,
+    PendingAgentRequest,
+    Room,
+    User,
+    require_tenant_id,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -306,6 +313,11 @@ def answer_text(request_id: str, granted: bool) -> str:
     )
 
 
+def answered_text(agent_label: str, owner_name: str, granted: bool) -> str:
+    """What the room is told of the answer in place of `answer_text`: nothing private."""
+    return f"{owner_name} {'gave' if granted else 'declined'} the secret {agent_label} asked for."
+
+
 def admin_actor(client_lifecycle: Any, tenant_id: str) -> SystemActor:
     """The tenant's admin actor, which posts Switch's notices."""
     admin = next(
@@ -364,13 +376,23 @@ async def tell_answer(
     try:
         if room is None:
             raise RuntimeError(f"Room {request.room_id} is gone.")
+        agent = await session.get(Agent, request.agent_id)
+        owner = await session.get(User, request.owner_id)
+        if agent is None or owner is None:
+            raise RuntimeError("The agent or its owner is gone.")
+        brief = answered_text(
+            agent_label_with_identifier(agent.display_name, agent.name),
+            owner.name,
+            granted,
+        )
         await post_notice(
             client_lifecycle,
             room.transport_room_id,
             answer_text(request.request_id, granted),
             addressed_to=request.agent_id,
             asking=None,
-            state=request.state("granted" if granted else "declined"),
+            state=request.state("granted" if granted else "declined")
+            | {"brief": brief},
         )
     except Exception:
         logger.error(

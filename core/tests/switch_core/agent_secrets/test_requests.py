@@ -351,6 +351,7 @@ class TestOwnerAnswers:
             "request_id": request_id,
             "agent_id": world.agent_id,
             "state": "declined",
+            "brief": "ada declined the secret builder asked for.",
         }
         [event] = await _audit(world.harness, AuditAction.AGENT_SECRET_DECLINED)
         assert event.actor_user_id == world.owner.id
@@ -391,6 +392,7 @@ class TestOwnerAnswers:
             "request_id": request_id,
             "agent_id": world.agent_id,
             "state": "granted",
+            "brief": "ada gave the secret builder asked for.",
         }
         assert scope["controllerId"] == world.controller.controller_id
         assert scope["expiresAt"] == secret["expires_at"]
