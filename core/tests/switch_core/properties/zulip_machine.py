@@ -43,7 +43,7 @@ import json
 import time
 import uuid
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any, ClassVar
 
@@ -167,6 +167,19 @@ class Gate:
         await self.released.wait()
 
 
+async def _within(waiting: Awaitable[None], what: Callable[[], str]) -> None:
+    """Wait for `waiting`, or fail saying `what` once `TIMEOUT` has passed.
+    The failure is raised outside the timeout's handler, so it carries no
+    context: where the wait was cancelled differs from one replay to the
+    next, and Hypothesis would report one failure as flaky."""
+    try:
+        await asyncio.wait_for(waiting, TIMEOUT)
+        return
+    except TimeoutError:
+        pass
+    raise AssertionError(f"waited {TIMEOUT}s for {what()}")
+
+
 def _looks_up(topic: str) -> Callable[[httpx.Request], bool]:
     """Whether a request is the lookup of `topic`'s first message."""
 
@@ -232,7 +245,8 @@ class ZulipHeardOnce(RuleBasedStateMachine):
         self.zulip.on("GET", "/api/v1/messages", self._poison_topics)
         self.zulip.on("POST", "/api/v1/messages/flags", self._read_marks)
         # Where a step holds the holder's next catch-up page, or its next read
-        # mark of one message (by id), until it lets go.
+        # mark of one message (by id), until it lets go. Each holds one call:
+        # the ones after it, a stopping holder's included, go through.
         self.catching_up: Gate | None = None
         self.marking: tuple[int, Gate] | None = None
         self._unpatch = self.zulip.patch()
@@ -287,8 +301,10 @@ class ZulipHeardOnce(RuleBasedStateMachine):
         narrow = json.loads(request.url.params.get("narrow", "[]"))
         if {"operator": "topic", "operand": POISON_TOPIC} in narrow:
             return error("BAD_REQUEST", "This topic breaks the bridge")
-        if self.catching_up is not None and UNREAD in narrow:
-            await self.catching_up.hold()
+        gate = self.catching_up
+        if gate is not None and UNREAD in narrow:
+            self.catching_up = None
+            await gate.hold()
         return await self.zulip._route(request)
 
     async def _read_marks(self, request: httpx.Request) -> httpx.Response:
@@ -297,6 +313,7 @@ class ZulipHeardOnce(RuleBasedStateMachine):
         message_id, gate = self.marking
         if message_id not in json.loads(form(request)["messages"]):
             return await self.zulip._route(request)
+        self.marking = None
         await gate.hold()
         answer = await self.zulip._route(request)
         gate.passed.set()
@@ -395,10 +412,7 @@ class ZulipHeardOnce(RuleBasedStateMachine):
             while not done():
                 await asyncio.sleep(0.01)
 
-        try:
-            await asyncio.wait_for(wait(), TIMEOUT)
-        except TimeoutError:
-            raise AssertionError(f"waited {TIMEOUT}s for {what}") from None
+        await _within(wait(), lambda: what)
 
     async def _room_bodies(self) -> Counter[str]:
         async with self.session_factory() as session:
@@ -429,7 +443,7 @@ class ZulipHeardOnce(RuleBasedStateMachine):
         it."""
         holders = [p for p in self.processes if p.bridges.holds(self.bridge_id)]
         for holder in holders:
-            await holder.stop()
+            await _within(holder.stop(), lambda: "the holder to shut down")
             self.processes.remove(holder)
 
     async def _stall_holder(self) -> Process:
@@ -554,6 +568,10 @@ class ZulipHeardOnce(RuleBasedStateMachine):
             # A queue registered after the message never had it.
             return queue_id not in events or last_event_id >= events[queue_id]
 
+        async def until_saved_past(events: dict[str, int]) -> None:
+            while not await saved_past(events):
+                await asyncio.sleep(0.01)
+
         async def go() -> None:
             relay_retry_seconds = ZulipAdapter.relay_retry_seconds
             ZulipAdapter.relay_retry_seconds = REWALK_HELD_OFF_SECONDS
@@ -576,14 +594,13 @@ class ZulipHeardOnce(RuleBasedStateMachine):
                     lambda: refusal not in self.zulip.failures,
                     "the holder to fail to relay the message",
                 )
-                async with asyncio.timeout(TIMEOUT):
-                    while not await saved_past(events):
-                        await asyncio.sleep(0.01)
-            except TimeoutError:
-                raise AssertionError(
-                    f"waited {TIMEOUT}s for the holder to save its position "
-                    "past a message whose relay failed"
-                ) from None
+                await _within(
+                    until_saved_past(events),
+                    lambda: (
+                        "the holder to save its position past a message "
+                        "whose relay failed"
+                    ),
+                )
             finally:
                 ZulipAdapter.relay_retry_seconds = relay_retry_seconds
             await self._stop_holders()
@@ -681,18 +698,25 @@ class ZulipHeardOnce(RuleBasedStateMachine):
                     return
                 await asyncio.sleep(0.02)
 
-        try:
-            await asyncio.wait_for(read(), TIMEOUT)
-        except TimeoutError:
-            missing = [t for t in self.world.said if bodies.get(t, 0) == 0]
-            raise AssertionError(
-                f"waited {TIMEOUT}s for every message to be in the room; "
-                f"missing {missing}, unread on Zulip {sorted(self.zulip.unread)}"
-            ) from None
-        await self._until(
-            lambda: not self.zulip.unread,
-            f"the bot's unread to drain, poison messages {self.world.poison} "
-            f"given up on; unread is {sorted(self.zulip.unread)}",
+        await _within(
+            read(),
+            lambda: (
+                "every message to be in the room; missing "
+                f"{[t for t in self.world.said if bodies.get(t, 0) == 0]}, unread on "
+                f"Zulip {sorted(self.zulip.unread)}"
+            ),
+        )
+
+        async def drained() -> None:
+            while self.zulip.unread:
+                await asyncio.sleep(0.02)
+
+        await _within(
+            drained(),
+            lambda: (
+                f"the bot's unread to drain; still unread "
+                f"{sorted(self.zulip.unread)}, poison messages {self.world.poison}"
+            ),
         )
         await asyncio.sleep(QUIET_SECONDS)
         bodies = await self._room_bodies()
