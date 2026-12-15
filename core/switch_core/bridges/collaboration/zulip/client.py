@@ -56,6 +56,24 @@ _ALREADY_PRUNED = "has already been pruned"
 # bot can do nothing until that changes. A proxy's per-request refusal (413
 # for a large upload, 429 for a burst) says nothing of the kind.
 _PROXY_PAGE_STATUSES = frozenset({401, 403, 404, 405})
+#: Zulip's own words for each reason it refuses the bot's credentials. It
+#: answers every one of them with the code UNAUTHORIZED (its
+#: `authenticated_rest_api_view` re-raises whatever the key's check raised
+#: that way), so only the words tell them apart. The last two have no code
+#: of their own in Zulip.
+_UNAUTHORIZED_BECAUSE = (
+    ("Invalid API key", "INVALID_API_KEY"),
+    ("Malformed API key", "INVALID_API_KEY"),
+    ("Account is deactivated", "USER_DEACTIVATED"),
+    ("This organization has been deactivated", "REALM_DEACTIVATED"),
+    ("Account is not associated with this subdomain", "OTHER_ORGANIZATION"),
+    ("This API is not available to incoming webhook bots", "INCOMING_WEBHOOK_BOT"),
+)
+# Where a workspace admin gives a running connection the bot's new key.
+_REPLACE_KEY = (
+    "into Replace token on this connection, under Settings, Messaging apps "
+    "in Switch Console"
+)
 
 
 class ZulipError(Exception):
@@ -227,6 +245,17 @@ def _proxy_page(found: ZulipError) -> bool:
     )
 
 
+def refusal_code(found: ZulipError) -> str:
+    """Zulip's code for why it refused, an UNAUTHORIZED answer read by its
+    words (`_UNAUTHORIZED_BECAUSE`). One in words not listed there stays
+    UNAUTHORIZED."""
+    if found.code == "UNAUTHORIZED":
+        for words, code in _UNAUTHORIZED_BECAUSE:
+            if words in found.msg:
+                return code
+    return found.code
+
+
 def dead_bot(exc: BaseException) -> bool:
     """Whether `exc` says the bot itself can no longer act."""
     found = zulip_error_in(exc)
@@ -235,33 +264,61 @@ def dead_bot(exc: BaseException) -> bool:
 
 def dead_bot_attention(exc: BaseException, server_url: str) -> str | None:
     """What a workspace admin has to do when the bot can no longer act, or
-    None when `exc` says nothing of the kind."""
+    None when `exc` says nothing of the kind: never None where `dead_bot`
+    is True."""
     found = zulip_error_in(exc)
     if found is None:
         return None
-    if found.code in ("INVALID_API_KEY", "UNAUTHORIZED", "UNAUTHENTICATED_USER"):
+    code = refusal_code(found)
+    if code == "INVALID_API_KEY":
         return (
             "Zulip no longer accepts the bot's API key: it was regenerated, or "
-            "the bot was deactivated and reactivated, which gives it a new key. "
-            "Paste the bot's new zuliprc into this connection's settings."
+            "the bot was reactivated under a new owner, which gives it a new "
+            "key. Paste the new key (the key= line of the bot's zuliprc) "
+            f"{_REPLACE_KEY}."
         )
-    if found.code == "USER_DEACTIVATED":
+    if code == "USER_DEACTIVATED":
         return (
             "The Zulip bot is deactivated, so Switch can neither hear nor post. "
             "Zulip deactivates a bot when its owner is deactivated. A Zulip "
-            "admin can reactivate it under Organization settings, Bots; that "
-            "gives it a new key, so then paste the bot's new zuliprc into this "
-            "connection's settings."
+            "admin can reactivate it under Organization settings, Bots, which "
+            "makes them its owner and gives it a new key. Paste that key (the "
+            f"key= line of the bot's zuliprc) {_REPLACE_KEY}."
         )
-    if found.code == "REALM_DEACTIVATED":
+    server = server_attention(found, server_url)
+    if server is not None:
+        return server
+    if found.code in DEAD_BOT_CODES:
+        return (
+            f"Zulip at {server_url} refused the bot's credentials: {found.msg}. "
+            "If the bot has a new key, paste it (the key= line of the bot's "
+            f"zuliprc) {_REPLACE_KEY}."
+        )
+    return None
+
+
+def server_attention(exc: BaseException, server_url: str) -> str | None:
+    """What a refusal says is wrong with the Zulip organization, or with the
+    address Switch reaches it at, or None for neither; worded for a
+    connection being set up and a running one alike."""
+    found = zulip_error_in(exc)
+    if found is None:
+        return None
+    code = refusal_code(found)
+    if code == "REALM_DEACTIVATED":
         return (
             f"The Zulip organization at {server_url} is deactivated, so Switch "
             "can't reach it. Reactivate it in Zulip, or remove this connection."
         )
-    if found.code == "NONEXISTENT_SUBDOMAIN":
+    if code == "NONEXISTENT_SUBDOMAIN":
         return (
             f"Zulip says there is no organization at {server_url}. Check the "
             "address: it's the site in the bot's zuliprc."
+        )
+    if code == "OTHER_ORGANIZATION":
+        return (
+            "The bot belongs to another Zulip organization than the one at "
+            f"{server_url}. Check the address: it's the site in the bot's zuliprc."
         )
     if _proxy_page(found):
         return (

@@ -40,7 +40,11 @@ from switch_core.bridges.collaboration.zulip.adapter import (
     _passing,
 )
 from switch_core.bridges.collaboration.zulip.client import zulip_error_in
-from switch_core.bridges.collaboration.zulip.setup import CLIENT_CAPABILITIES, WRONG_KEY
+from switch_core.bridges.collaboration.zulip.setup import (
+    BOT_DEACTIVATED,
+    CLIENT_CAPABILITIES,
+    WRONG_KEY,
+)
 from switch_core.outbound import GuardedAsyncClient, OutboundPolicy, OutboundURLRefused
 
 from .session_fixtures import _item, _turn, open_request
@@ -287,17 +291,61 @@ async def test_an_alias_of_the_organization_is_refused(zulip: FakeZulip) -> None
         )
 
 
-async def test_a_wrong_key_is_refused_with_what_to_do(zulip: FakeZulip) -> None:
-    zulip.fail(
-        "GET",
-        "/api/v1/users/me",
-        lambda: error("INVALID_API_KEY", "Invalid API key", status=401),
-    )
+@pytest.mark.parametrize(
+    ("code", "msg"),
+    [
+        ("UNAUTHORIZED", "Invalid API key"),
+        ("UNAUTHORIZED", "Malformed API key"),
+        ("INVALID_API_KEY", "Invalid API key"),
+    ],
+)
+async def test_a_wrong_key_is_refused_with_what_to_do(
+    zulip: FakeZulip, code: str, msg: str
+) -> None:
+    """Zulip answers a key it refuses with UNAUTHORIZED and its reason in
+    words, as it answers every refusal of a bot's credentials."""
+    zulip.fail("GET", "/api/v1/users/me", lambda: error(code, msg, status=401))
     with pytest.raises(BridgeCredentialError) as refused:
         await ZulipAdapter.verify_credentials(
             CONFIG, outbound_policy=OutboundPolicy.parse("")
         )
     assert str(refused.value) == WRONG_KEY
+
+
+@pytest.mark.parametrize(
+    ("msg", "said"),
+    [
+        ("Account is deactivated", BOT_DEACTIVATED),
+        (
+            "This organization has been deactivated",
+            f"The Zulip organization at {SERVER} is deactivated",
+        ),
+        (
+            "Account is not associated with this subdomain",
+            "another Zulip organization",
+        ),
+        (
+            "This API is not available to incoming webhook bots.",
+            "This bot is an incoming webhook bot",
+        ),
+        (
+            "Missing authorization header for basic auth",
+            "Missing authorization header for basic auth",
+        ),
+    ],
+)
+async def test_credentials_zulip_refuses_for_another_reason_are_not_a_wrong_key(
+    zulip: FakeZulip, msg: str, said: str
+) -> None:
+    zulip.fail(
+        "GET", "/api/v1/users/me", lambda: error("UNAUTHORIZED", msg, status=401)
+    )
+    with pytest.raises(BridgeCredentialError) as refused:
+        await ZulipAdapter.verify_credentials(
+            CONFIG, outbound_policy=OutboundPolicy.parse("")
+        )
+    assert said in str(refused.value)
+    assert str(refused.value) != WRONG_KEY
 
 
 async def test_an_empty_key_is_refused_before_asking_zulip(zulip: FakeZulip) -> None:
@@ -385,6 +433,41 @@ def test_a_page_in_front_of_zulip_is_sorted_by_its_status(
     assert client.transient(page) is passing
     assert client.dead_bot(page) is dead
     assert (client.dead_bot_attention(page, SERVER) is not None) is dead
+
+
+@pytest.mark.parametrize(
+    ("msg", "said"),
+    [
+        ("Invalid API key", "Zulip no longer accepts the bot's API key"),
+        ("Malformed API key", "Zulip no longer accepts the bot's API key"),
+        ("Account is deactivated", "The Zulip bot is deactivated"),
+        (
+            "This organization has been deactivated",
+            f"The Zulip organization at {SERVER} is deactivated",
+        ),
+        (
+            "Account is not associated with this subdomain",
+            "another Zulip organization",
+        ),
+        (
+            "Missing authorization header for basic auth",
+            "refused the bot's credentials: Missing authorization header",
+        ),
+    ],
+)
+def test_what_zulip_says_of_the_bots_credentials_is_what_the_admin_is_told(
+    msg: str, said: str
+) -> None:
+    """Zulip answers every refusal of a bot's credentials with UNAUTHORIZED,
+    the reason in its words. A new key goes in where Switch Console takes
+    one: Replace token, which asks for the key alone."""
+    attention = client.dead_bot_attention(
+        _zulip("UNAUTHORIZED", msg, status=401), SERVER
+    )
+    assert attention is not None and said in attention
+    if "key" in said or "bot is deactivated" in said or "credentials" in said:
+        assert "Replace token" in attention and "key=" in attention
+    assert "settings." not in attention
 
 
 @pytest.mark.timeout(5)

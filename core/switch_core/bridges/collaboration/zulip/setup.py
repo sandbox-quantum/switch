@@ -38,8 +38,9 @@ CLIENT_CAPABILITIES = {
     "bulk_message_deletion": True,
 }
 
+_INCOMING_WEBHOOK_BOT = 2
 _BOT_KINDS = {
-    2: "an incoming webhook bot",
+    _INCOMING_WEBHOOK_BOT: "an incoming webhook bot",
     3: "an outgoing webhook bot",
     4: "an embedded bot",
 }
@@ -74,13 +75,16 @@ def bot_refusal(me: dict[str, Any]) -> str | None:
     bot_type = me.get("bot_type")
     if bot_type != GENERIC_BOT:
         kind = _BOT_KINDS.get(bot_type if isinstance(bot_type, int) else -1)
-        named = kind or "not a Generic bot"
-        return (
-            f"This bot is {named}, which hears only some messages. Switch needs "
-            "a Generic bot: add one under Personal settings, Bots, with the "
-            "type Generic, and use its zuliprc."
-        )
+        return _not_generic(kind or "not a Generic bot")
     return None
+
+
+def _not_generic(named: str) -> str:
+    return (
+        f"This bot is {named}, which hears only some messages. Switch needs "
+        "a Generic bot: add one under Personal settings, Bots, with the "
+        "type Generic, and use its zuliprc."
+    )
 
 
 def address_refusal(configured: str, realm_url: str) -> str:
@@ -220,13 +224,15 @@ def _first_error(exc: ValueError) -> str:
     return str(exc)
 
 
-_WRONG_KEY_CODES = frozenset(
-    {"INVALID_API_KEY", "UNAUTHORIZED", "UNAUTHENTICATED_USER"}
-)
-
 WRONG_KEY = (
     "Zulip doesn't accept that bot email and API key together. Copy both "
     "again from the bot's zuliprc, under Personal settings, Bots."
+)
+
+BOT_DEACTIVATED = (
+    "This bot is deactivated in Zulip, so it can't connect. A Zulip admin can "
+    "reactivate it under Organization settings, Bots; reactivating a bot whose "
+    "owner is gone gives it a new key, so copy its zuliprc again afterwards."
 )
 
 
@@ -243,7 +249,6 @@ async def _asked(server_url: str, request: Any, *, bot: bool) -> dict[str, Any]:
             f"Could not reach Zulip at {server_url}: {exc}"
         ) from exc
     except ZulipError as exc:
-        dead = zulip_client.dead_bot_attention(exc, server_url)
         if exc.code == "NOT_JSON" and not bot:
             raise BridgeCredentialError(
                 f"{server_url} doesn't answer as a Zulip server does. Check the "
@@ -254,9 +259,22 @@ async def _asked(server_url: str, request: Any, *, bot: bool) -> dict[str, Any]:
                 f"Zulip at {server_url} answered: {exc.msg}. Check the address: "
                 "it's the site in the bot's zuliprc."
             ) from exc
-        if exc.code in _WRONG_KEY_CODES:
+        code = zulip_client.refusal_code(exc)
+        if code == "INVALID_API_KEY":
             raise BridgeCredentialError(WRONG_KEY) from exc
-        if dead is not None:
-            raise BridgeCredentialError(dead) from exc
+        if code == "USER_DEACTIVATED":
+            raise BridgeCredentialError(BOT_DEACTIVATED) from exc
+        if code == "INCOMING_WEBHOOK_BOT":
+            raise BridgeCredentialError(
+                _not_generic(_BOT_KINDS[_INCOMING_WEBHOOK_BOT])
+            ) from exc
+        server = zulip_client.server_attention(exc, server_url)
+        if server is not None:
+            raise BridgeCredentialError(server) from exc
+        if code in zulip_client.DEAD_BOT_CODES:
+            raise BridgeCredentialError(
+                f"Zulip refused the bot's email and API key: {exc.msg}. Copy "
+                "both again from the bot's zuliprc, under Personal settings, Bots."
+            ) from exc
         raise BridgeCredentialError(f"Zulip refused the bot: {exc.msg}") from exc
     return answer
