@@ -163,7 +163,7 @@ export default function OrganizationGuardrails({ organizationName }: { organizat
               }
               label="Share agent instructions"
             />
-            <Typography variant="caption" color="text.secondary">
+            <Typography variant="caption" sx={{ color: "text.secondary" }}>
               Include each managed agent's instructions in the inventory, so Switch Trust can assess
               them. Off: the inventory lists agents without their instructions.
             </Typography>
