@@ -106,10 +106,12 @@ class RemoverKubeApi:
         return quote(namespace)
 
     def removals(self) -> ShardedList:
-        """`box-removals`, every shard by name (`list_shards`). A list not made yet is empty; any other error is
-        raised (nothing is deleted)."""
+        """`box-removals`, every shard by name (`list_shards`), and only whole (`list_shards.require_complete`). A
+        list not made yet is empty; any other error is raised (nothing is deleted). A short list would only mean
+        fewer deletes, but the remover holds to the rule every reader does: past the base's seal, a list it can't
+        read whole is acted on not at all (a removal waits a pass; it's never decided from a part)."""
         try:
-            return list_shards.read_list(
+            read = list_shards.read_list(
                 REMOVALS_SECRET,
                 lambda shard: self._call(
                     "GET", f"/api/v1/namespaces/{HOME_NAMESPACE}/secrets/{shard}"
@@ -120,6 +122,7 @@ class RemoverKubeApi:
             if error.code == 404:
                 return list_shards.merged(REMOVALS_SECRET, [])
             raise
+        return list_shards.require_complete(read)
 
     def get_namespace(self, name: str) -> dict[str, Any] | None:
         try:

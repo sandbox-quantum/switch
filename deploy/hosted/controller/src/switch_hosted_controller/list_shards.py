@@ -145,7 +145,7 @@ class ShardedList:
         """Every entry the list can hold was read. Only in doubt when the cluster refused `<list>-1` and the base is
         past its seal: on today's cluster nothing made a shard, so it's the base alone, but an account refused a
         shard another may make can't be sure. What deletes on a list's word checks this."""
-        return self.shards_allowed or not self.shards[0].sealed
+        return self.shards_allowed or not self.shards or not self.shards[0].sealed
 
     def keys_anywhere(self) -> set[str]:
         return set(self.entries) | set(self.conflicts)

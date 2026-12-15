@@ -1295,14 +1295,17 @@ class EgressKubeApi:
         return _decoded(name, self._call("GET", f"/api/v1/namespaces/{namespace}/secrets/{name}"))
 
     def _list(self, base: str, decode: Callable[[dict], dict[str, str]]) -> ShardedList:
-        """One of the add-only lists in `switch-hosted`, every shard by name (`list_shards`): any error but a later
-        shard's 404 is raised as it is."""
-        return list_shards.read_list(
-            base,
-            lambda shard: self._call(
-                "GET", f"/api/v1/namespaces/{self._hosted_ns}/secrets/{shard}"
-            ),
-            decode,
+        """One of the add-only lists in `switch-hosted`, every shard by name (`list_shards`), and only whole
+        (`list_shards.require_complete`): past its base's seal, a list whose shards this account may not read
+        changes nothing on squid. Any error but a later shard's 404 is raised as it is."""
+        return list_shards.require_complete(
+            list_shards.read_list(
+                base,
+                lambda shard: self._call(
+                    "GET", f"/api/v1/namespaces/{self._hosted_ns}/secrets/{shard}"
+                ),
+                decode,
+            )
         )
 
     def box_map(self) -> dict[str, str]:
