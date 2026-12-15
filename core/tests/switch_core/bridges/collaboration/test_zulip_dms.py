@@ -6,14 +6,16 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from typing import Any
 
 import pytest
+from sqlalchemy import exc as sa_exc
 
 from switch_core.bridges.collaboration.adapter import (
     ChannelNotBindable,
     PrivateNoticeRefused,
 )
-from switch_core.bridges.collaboration.models import InboundCommand
+from switch_core.bridges.collaboration.models import InboundAppJoin, InboundCommand
 from switch_core.bridges.collaboration.zulip.adapter import (
     GROUP_DM_POINTER,
     ZulipAdapter,
@@ -104,6 +106,25 @@ async def test_a_group_dm_gets_one_pointer_per_conversation_in_a_while(
     assert len(pointers) == 1
     assert json.loads(pointers[0]["to"]) == [PERSON, OTHER]
     assert [m.content for m in heard.messages] == ["now just us"]
+
+
+async def test_one_person_opening_group_dms_gets_one_pointer_in_a_while(
+    zulip: FakeZulip,
+) -> None:
+    zulip.add_user(12, "Third Person")
+    zulip.add_user(13, "Fourth Person")
+    adapter, heard = await _listening(zulip)
+    zulip.dm(PERSON, "one", others=(OTHER,))
+    zulip.dm(PERSON, "two", others=(12,))
+    zulip.dm(PERSON, "three", others=(13,))
+    zulip.dm(OTHER, "four", others=(12,))
+    zulip.dm(PERSON, "now just us")
+    await until(lambda: len(heard.messages) == 1)
+    await adapter.stop()
+    pointed = [
+        json.loads(p["to"]) for p in _dms(zulip) if p["content"] == GROUP_DM_POINTER
+    ]
+    assert pointed == [[PERSON, OTHER], [OTHER, 12]]
 
 
 async def test_a_post_to_the_buddy_chat_is_a_direct_message(zulip: FakeZulip) -> None:
@@ -299,6 +320,38 @@ async def test_a_linked_members_mention_in_a_public_channel_brings_the_bot_in(
     assert heard.app_joins[0].added_by_external_user_id == str(PERSON)
 
 
+async def test_a_mention_that_brought_the_bot_in_joins_again_if_switch_was_out(
+    zulip: FakeZulip,
+) -> None:
+    ops = zulip.add_stream("ops", bot_in=False, members=(PERSON,))
+    adapter, heard = make_adapter(listened_before(), listening=True)
+    heard.linked.add(str(PERSON))
+    tries = 0
+
+    async def joined(join: InboundAppJoin) -> None:
+        nonlocal tries
+        tries += 1
+        if tries == 1:
+            raise sa_exc.OperationalError("SELECT 1", {}, Exception("refused"))
+        heard.app_joins.append(join)
+
+    async def into(items: list[Any], item: Any) -> None:
+        items.append(item)
+
+    async def ignore(item: object) -> None:
+        return None
+
+    await adapter.start(
+        lambda m: into(heard.messages, m), ignore, ignore, ignore, joined
+    )
+    await until(lambda: adapter._queue_id in zulip.queues)
+    zulip.post(PERSON, ops, "deploys", "@**Switch** come help")
+    await until(lambda: len(heard.messages) == 1)
+    await asyncio.sleep(0.05)
+    await adapter.stop()
+    assert [j.added_by_external_user_id for j in heard.app_joins] == [str(PERSON)]
+
+
 async def test_anyone_elses_mention_where_the_bot_isnt_is_answered_by_dm_once(
     zulip: FakeZulip,
 ) -> None:
@@ -314,3 +367,24 @@ async def test_anyone_elses_mention_where_the_bot_isnt_is_answered_by_dm_once(
     assert "isn't in that channel" in _dms(zulip)[0]["content"]
     assert BOT_ID not in zulip.streams[ops]["subscribers"]
     assert form(zulip.sent("POST", "/api/v1/messages")[0])["to"] == json.dumps([PERSON])
+
+
+@pytest.mark.parametrize("linked", [False, True], ids=["anyone", "a linked member"])
+async def test_a_mention_in_a_private_channel_the_bot_isnt_in_is_answered_by_dm(
+    zulip: FakeZulip, linked: bool, caplog: pytest.LogCaptureFixture
+) -> None:
+    secret = zulip.add_stream("secret", private=True, bot_in=False, members=(PERSON,))
+    adapter, heard = await _listening(zulip)
+    if linked:
+        heard.linked.add(str(PERSON))
+    with caplog.at_level(logging.ERROR):
+        mention = zulip.post(PERSON, secret, "ops", "@**Switch** help")
+        await until(lambda: len(_dms(zulip)) == 1 and mention not in zulip.unread)
+        await asyncio.sleep(0.1)
+    await adapter.stop()
+    assert heard.messages == [] and heard.app_joins == []
+    dm = _dms(zulip)[0]
+    assert json.loads(dm["to"]) == [PERSON]
+    assert "#**secret**" in dm["content"] and "isn't in that channel" in dm["content"]
+    assert BOT_ID not in zulip.streams[secret]["subscribers"]
+    assert "could not be relayed" not in caplog.text

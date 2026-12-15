@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 import itertools
 import json
+import re
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
@@ -60,6 +61,9 @@ CONFIG: dict[str, object] = {
 
 #: The bot the stored state of a bridge on `CONFIG` is kept under.
 CLAIM = f"Zulip bot {BOT_EMAIL} on {SERVER}"
+
+# A link to an upload, as Zulip finds the ones a message attaches.
+_UPLOAD_LINK = re.compile(r"\]\(/user_uploads/([^)\s]+)\)")
 
 Handler = Callable[[httpx.Request], Awaitable[httpx.Response] | httpx.Response]
 
@@ -152,6 +156,10 @@ class FakeZulip:
         self.overrides: dict[tuple[str, str], Handler] = {}
         self.failures: list[Failure] = []
         self.uploads: dict[str, tuple[bytes, str]] = {}
+        # Uploads Zulip won't attach to anyone's message, as for an upload
+        # its sender can no longer open; and the messages it attached any to.
+        self.withheld_uploads: set[str] = set()
+        self.attached: set[int] = set()
         self.typing: list[dict[str, str]] = []
         # An organization admin sees every channel, private ones it is not in
         # too; any other bot sees a private channel only while it is in it.
@@ -413,6 +421,34 @@ class FakeZulip:
                 },
             )
 
+    def move_topic_to_channel(self, stream_id: int, topic: str, to_stream: int) -> None:
+        """Move a whole topic, under its name, into another channel."""
+        moved = [
+            m["id"]
+            for m in self.messages.values()
+            if m.get("stream_id") == stream_id and m["subject"].lower() == topic.lower()
+        ]
+        for message_id in moved:
+            self.messages[message_id]["stream_id"] = to_stream
+            self.messages[message_id]["display_recipient"] = self.streams[to_stream][
+                "name"
+            ]
+        if moved:
+            self._emit(
+                "update_message",
+                {
+                    "user_id": OWNER_ID,
+                    "message_id": moved[0],
+                    "message_ids": moved,
+                    "rendering_only": False,
+                    "stream_id": stream_id,
+                    "new_stream_id": to_stream,
+                    "orig_subject": topic,
+                    "propagate_mode": "change_all",
+                    "flags": [],
+                },
+            )
+
     def delete(self, message_id: int) -> None:
         message = self.messages.pop(message_id)
         self.unread.discard(message_id)
@@ -500,6 +536,13 @@ class FakeZulip:
             },
         )
 
+    def rename_user(self, user_id: int, name: str) -> None:
+        self.users[user_id]["full_name"] = name
+        self._emit(
+            "realm_user",
+            {"op": "update", "person": {"user_id": user_id, "full_name": name}},
+        )
+
     def make_private(self, stream_id: int) -> None:
         self.streams[stream_id]["invite_only"] = True
         self._emit(
@@ -548,6 +591,11 @@ class FakeZulip:
             **fields,
         }
         self.messages[message_id] = message
+        if any(
+            path in self.uploads and path not in self.withheld_uploads
+            for path in _UPLOAD_LINK.findall(content)
+        ):
+            self.attached.add(message_id)
         if content.startswith("/poll"):
             self._add_submessage(
                 sender,
@@ -558,7 +606,8 @@ class FakeZulip:
         return message
 
     def _mentions_bot(self, content: str) -> bool:
-        return f"@**{BOT_NAME}**" in content or f"@**{BOT_NAME}|{BOT_ID}**" in content
+        name = self.users[BOT_ID]["full_name"]
+        return f"@**{name}**" in content or f"@**{name}|{BOT_ID}**" in content
 
     def _deliver_message(self, message: dict[str, Any], mentioned: bool) -> None:
         flags = ["mentioned"] if mentioned else []
@@ -785,7 +834,7 @@ class FakeZulip:
                     return error("BAD_REQUEST", "Invalid channel ID")
                 return ok(stream={k: v for k, v in shown.items() if k != "subscribers"})
             case ("GET", ["streams", stream_id, "members"]):
-                listed = self.streams.get(int(stream_id))
+                listed = self._described(int(stream_id))
                 if listed is None:
                     return error("BAD_REQUEST", "Invalid channel ID")
                 return ok(subscribers=sorted(listed["subscribers"]))
@@ -882,12 +931,24 @@ class FakeZulip:
         return found
 
     def _readable(self, message: dict[str, Any]) -> bool:
+        """Whether the bot may read a message: a private channel's when it is
+        in the channel, or the message mentions it, which hands it a copy."""
         if message["type"] == "private":
             return any(r["id"] == BOT_ID for r in message["display_recipient"])
         stream = self.streams.get(message["stream_id"])
         return stream is not None and (
-            not stream["invite_only"] or BOT_ID in stream["subscribers"]
+            not stream["invite_only"]
+            or BOT_ID in stream["subscribers"]
+            or self._mentions_bot(str(message["content"]))
         )
+
+    def _described(self, stream_id: int) -> dict[str, Any] | None:
+        """A channel as Zulip describes it to the bot: not a private one the
+        bot isn't in, which Zulip answers as if there were no such channel."""
+        stream = self.streams.get(stream_id)
+        if stream is None or not self._bot_sees(stream):
+            return None
+        return stream
 
     def _matches(self, message: dict[str, Any], term: dict[str, Any]) -> bool:
         operator, operand = term["operator"], term["operand"]
@@ -895,6 +956,10 @@ class FakeZulip:
             return message["id"] in self.unread
         if operator in ("channel", "stream"):
             return message.get("stream_id") == int(operand)
+        if operator == "id":
+            return message["id"] == int(operand)
+        if operator == "has" and operand == "attachment":
+            return message["id"] in self.attached
         if operator == "topic":
             return (
                 message["type"] == "stream"

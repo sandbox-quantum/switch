@@ -62,6 +62,7 @@ from switch_core.bridges.collaboration.adapter import (
     TurnActivity,
 )
 from switch_core.bridges.collaboration.chunking import split_markdown
+from switch_core.bridges.collaboration.inbound_files import read_capped, too_large
 from switch_core.bridges.collaboration.models import (
     Attachment,
     AttachmentFailure,
@@ -82,6 +83,7 @@ from switch_core.bridges.collaboration.models import (
     InboundUserJoin,
     InboundUserLeave,
     OutboundAttachment,
+    PendingFile,
     PrivateNoticeDelivery,
     RetireOutcome,
     error_kind_for_status,
@@ -410,8 +412,9 @@ class ZulipAdapter(PlatformAdapter):
     #: The longest rate-limit wait a send sits out itself, rather than handing
     #: the message back to be sent later.
     send_throttle_wait_seconds: float = 5.0
-    #: Seconds between pointers to the same group DM, and between notes to one
-    #: person about the same channel the bot isn't in.
+    #: Seconds between pointers to the same group DM, and to any group DM one
+    #: person writes in, and between notes to one person about the same
+    #: channel the bot isn't in.
     pointer_seconds: float = 600.0
 
     def __init__(self, *, config: ZulipConnectionConfig) -> None:
@@ -1501,6 +1504,17 @@ class ZulipAdapter(PlatformAdapter):
         topic = str(message.get("subject", ""))
         channel_id = str(stream_id)
         root = await self._root_of(message_id, stream_id, topic, raw)
+        if root != message_id and self._channels_of.get(root) not in (
+            None,
+            channel_id,
+        ):
+            # The root was relayed into another channel's room and has been
+            # moved here since: the conversation starts again in this room.
+            root = message_id
+            if topic:
+                self._topic_roots.put((stream_id, topic.lower()), message_id)
+            else:
+                self._general_roots.put(message_id, message_id)
         self._places.put(message_id, (stream_id, topic))
         self._channels_of.put(message_id, channel_id)
         stream = await self._stream(stream_id)
@@ -1526,7 +1540,7 @@ class ZulipAdapter(PlatformAdapter):
                 )
             )
             return
-        attachments, failures = await self._attachments(raw)
+        pending, failures = await self._uploads(message_id, raw)
         await self._on_message(
             InboundMessage(
                 channel_id=channel_id,
@@ -1537,7 +1551,7 @@ class ZulipAdapter(PlatformAdapter):
                 message_ref=str(message_id),
                 root_id=root_id,
                 channel_name=stream.name or None,
-                attachments=attachments,
+                pending_files=pending,
                 attachment_failures=failures,
                 self_mention_token=(
                     self._bot_name
@@ -1559,7 +1573,7 @@ class ZulipAdapter(PlatformAdapter):
         )
         others = ids - {sender_id, self._bot_user_id or -1}
         if others:
-            await self._point_group(sorted(ids - {self._bot_user_id or -1}))
+            await self._point_group(sender_id, sorted(ids - {self._bot_user_id or -1}))
             return
         if self._on_message is None:
             return
@@ -1584,7 +1598,7 @@ class ZulipAdapter(PlatformAdapter):
                 )
             )
             return
-        attachments, failures = await self._attachments(raw)
+        pending, failures = await self._uploads(message_id, raw)
         await self._on_message(
             InboundMessage(
                 channel_id=channel_id,
@@ -1594,7 +1608,7 @@ class ZulipAdapter(PlatformAdapter):
                 content=content,
                 message_ref=str(message_id),
                 channel_name=sender_name or None,
-                attachments=attachments,
+                pending_files=pending,
                 attachment_failures=failures,
             )
         )
@@ -1614,7 +1628,12 @@ class ZulipAdapter(PlatformAdapter):
         self._pointed_at[key] = now
         return False
 
-    async def _point_group(self, user_ids: list[int]) -> None:
+    async def _point_group(self, sender_id: int, user_ids: list[int]) -> None:
+        """Point a group DM elsewhere, once in a while for each group and for
+        each sender whatever the group: every pointer is a post of the bot's,
+        which a person opening new groups must not be able to spend."""
+        if self._paced(f"group-sender:{sender_id}"):
+            return
         if self._paced("group:" + ",".join(map(str, user_ids))):
             return
         await self._post_message(
@@ -1631,12 +1650,25 @@ class ZulipAdapter(PlatformAdapter):
     ) -> bool:
         """A mention of the bot in a channel it isn't in. A linked member's
         mention in a public channel brings the bot in, and the message is
-        relayed; anyone else is told by DM that the bot isn't there."""
+        relayed; anyone else is told by DM that the bot isn't there.
+
+        Zulip hands a mentioned bot the message even in a private channel it
+        isn't in, but won't describe that channel to it, so its name is read
+        off the message."""
         if "mentioned" not in flags or not self._mentions_bot(str(message["content"])):
             return False
         sender_id = str(message["sender_id"])
-        stream = await self._stream(stream_id)
-        if not stream.private and await self.is_linked_member(sender_id):
+        try:
+            stream: _Stream | None = await self._stream(stream_id)
+        except ZulipError as exc:
+            if transient(exc) or dead_bot(exc):
+                raise
+            stream = None
+        if (
+            stream is not None
+            and not stream.private
+            and await self.is_linked_member(sender_id)
+        ):
             await self._call(
                 "POST",
                 "/api/v1/users/me/subscriptions",
@@ -1646,23 +1678,31 @@ class ZulipAdapter(PlatformAdapter):
             if self._subscribed is not None:
                 self._subscribed.add(stream_id)
             if self._on_app_joined is not None:
-                await self._on_app_joined(
-                    InboundAppJoin(
-                        channel_id=str(stream_id),
-                        channel_type="channel_public",
-                        channel_name=stream.name or None,
-                        added_by_external_user_id=sender_id,
+                try:
+                    await self._on_app_joined(
+                        InboundAppJoin(
+                            channel_id=str(stream_id),
+                            channel_type="channel_public",
+                            channel_name=stream.name or None,
+                            added_by_external_user_id=sender_id,
+                        )
                     )
-                )
+                except Exception as exc:
+                    if _passing(exc):
+                        self._self_subscribed.discard(stream_id)
+                        if self._subscribed is not None:
+                            self._subscribed.discard(stream_id)
+                    raise
             return True
         if self._paced(f"absent:{sender_id}:{stream_id}"):
             return False
+        name = stream.name if stream is not None else str(message["display_recipient"])
         await self._post_message(
             {
                 "type": "direct",
                 "to": json.dumps([int(sender_id)]),
                 "content": (
-                    f"You mentioned me in #**{stream.name}**, but Switch isn't in "
+                    f"You mentioned me in #**{name}**, but Switch isn't in "
                     "that channel, so it didn't see your message. Ask someone who "
                     "can to subscribe the Switch bot to the channel, then mention "
                     "me again."
@@ -1672,89 +1712,108 @@ class ZulipAdapter(PlatformAdapter):
         )
         return False
 
-    async def _attachments(
-        self, content: str
-    ) -> tuple[list[Attachment], list[AttachmentFailure]]:
-        """The files a message attaches itself, fetched through the bot's own
-        access. One too large, too slow or that can't be fetched is reported
-        rather than dropped, so the room says what it is missing."""
-        links = ztext.upload_links(content)
-        if not links:
-            return [], []
-        attachments: list[Attachment] = []
+    async def _uploads(
+        self, message_id: int, content: str
+    ) -> tuple[list[PendingFile], list[AttachmentFailure]]:
+        """The files a message attaches itself, each once however often it
+        links it, for the bridge to download once it admits the message
+        (`download_inbound_file`). A link that is not a Zulip upload, or one
+        Zulip didn't attach, is reported rather than dropped, so the room
+        says what it is missing."""
+        pending: list[PendingFile] = []
         failures: list[AttachmentFailure] = []
-        async with zulip_client.download_client(self.outbound_policy) as download:
-            for link in links:
-                filename = link.name or link.path.rsplit("/", 1)[-1]
-                if not ztext.UPLOAD_PATH.fullmatch(link.path):
-                    failures.append(
-                        AttachmentFailure(
-                            filename=filename, reason="its link is not a Zulip upload"
-                        )
+        seen: set[str] = set()
+        for link in ztext.upload_links(content):
+            if link.path in seen:
+                continue
+            seen.add(link.path)
+            filename = link.name or link.path.rsplit("/", 1)[-1]
+            if not ztext.UPLOAD_PATH.fullmatch(link.path):
+                failures.append(
+                    AttachmentFailure(
+                        filename=filename, reason="its link is not a Zulip upload"
                     )
-                    continue
-                try:
-                    async with asyncio.timeout(self.download_seconds):
-                        grant = await self._call(
-                            "GET", f"/api/v1/user_uploads/{link.path}"
-                        )
-                        fetched = await self._download(
-                            download,
-                            urljoin(self._config.server_url, str(grant["url"])),
-                        )
-                except TimeoutError:
-                    logger.warning(
-                        "Zulip attachment %s took over %gs to download",
-                        filename,
-                        self.download_seconds,
-                    )
-                    failures.append(
-                        AttachmentFailure(
-                            filename=filename,
-                            reason=f"it took over {self.download_seconds:g} seconds to download",
-                        )
-                    )
-                    continue
-                except (ZulipError, httpx.HTTPError, ValueError) as exc:
-                    logger.warning(
-                        "Could not download Zulip attachment %s: %s", filename, exc
-                    )
-                    failures.append(AttachmentFailure.not_downloaded(filename, "Zulip"))
-                    continue
-                if fetched is None:
-                    failures.append(
-                        AttachmentFailure(
-                            filename=filename,
-                            reason=f"larger than the {self._max_attachment_bytes // (1024 * 1024)} MiB Switch relays",
-                        )
-                    )
-                    continue
-                data, mimetype = fetched
-                attachments.append(
-                    Attachment(filename=filename, mimetype=mimetype, data=data)
                 )
-        return attachments, failures
+                continue
+            pending.append(
+                PendingFile(
+                    filename=filename,
+                    mimetype="application/octet-stream",
+                    size=None,
+                    source=link.path,
+                )
+            )
+        if pending and not await self._attached_any(message_id):
+            failures.extend(
+                AttachmentFailure(
+                    filename=file.filename,
+                    reason="Zulip didn't attach it to the message, which it does "
+                    "only for a file the sender can open",
+                )
+                for file in pending
+            )
+            return [], failures
+        return pending, failures
 
-    async def _download(
-        self, client: httpx.AsyncClient, url: str
-    ) -> tuple[bytes, str] | None:
-        """A file's bytes and type, or None once it outgrows what Switch
-        relays. The link Zulip grants is temporary and needs no credentials,
-        so none are sent with it, nor to wherever it redirects."""
+    async def _attached_any(self, message_id: int) -> bool:
+        """Whether Zulip attached any upload to a message. Zulip attaches only
+        the uploads its sender can open, but says only whether it attached
+        any: this keeps out a message whose links it attached none of, not
+        one link the sender can't open beside one they can."""
+        answer = await self._call(
+            "GET",
+            "/api/v1/messages",
+            params={
+                "anchor": str(message_id),
+                "num_before": "0",
+                "num_after": "0",
+                "apply_markdown": "false",
+                "narrow": json.dumps(
+                    [
+                        {"operator": "id", "operand": message_id},
+                        {"operator": "has", "operand": "attachment"},
+                    ]
+                ),
+            },
+        )
+        return bool(answer.get("messages"))
+
+    async def download_inbound_file(self, file: PendingFile) -> Attachment:
+        """An upload a message linked (`_uploads`), through the temporary
+        link Zulip grants the bot for it, read no further than the size limit
+        and for no longer than `download_seconds`. The path was read out of
+        the message, so it is checked again before the bot asks for it with
+        its own credentials."""
+        if not ztext.UPLOAD_PATH.fullmatch(file.source):
+            raise ValueError(f"{file.source!r} is not the path of a Zulip upload")
+        try:
+            async with asyncio.timeout(self.download_seconds):
+                grant = await self._call("GET", f"/api/v1/user_uploads/{file.source}")
+                async with zulip_client.download_client(
+                    self.outbound_policy
+                ) as download:
+                    data, mimetype = await self._download(
+                        download, urljoin(self._config.server_url, str(grant["url"]))
+                    )
+        except TimeoutError as exc:
+            raise TimeoutError(
+                f"Zulip upload {file.filename} took over "
+                f"{self.download_seconds:g}s to download"
+            ) from exc
+        return Attachment(filename=file.filename, mimetype=mimetype, data=data)
+
+    async def _download(self, client: httpx.AsyncClient, url: str) -> tuple[bytes, str]:
+        """A file's bytes and type, raising `FileTooLarge` once it outgrows
+        what Switch relays. The link Zulip grants is temporary and needs no
+        credentials, so none are sent with it, nor to wherever it redirects."""
         async with client.stream("GET", url) as response:
             response.raise_for_status()
             declared = response.headers.get("content-length")
             if declared is not None and int(declared) > self._max_attachment_bytes:
-                return None
-            chunks: list[bytes] = []
-            size = 0
-            async for chunk in response.aiter_bytes():
-                size += len(chunk)
-                if size > self._max_attachment_bytes:
-                    return None
-                chunks.append(chunk)
+                raise too_large(int(declared), self._max_attachment_bytes)
+            data = await read_capped(response.aiter_bytes(), self._max_attachment_bytes)
             mimetype = response.headers.get("content-type", "application/octet-stream")
-        return b"".join(chunks), mimetype
+        return data, mimetype
 
     def _mentions_bot(self, content: str) -> bool:
         if f"|{self._bot_user_id}**" in content:
@@ -1764,9 +1823,10 @@ class ZulipAdapter(PlatformAdapter):
     # ── Events beyond messages ───────────────────────────────────────────────
 
     async def _on_update_message(self, event: dict[str, Any]) -> None:
-        """An edit reaches the room, unless Zulip only re-rendered the message
-        (a link preview, a thumbnail). A topic moved or renamed is forgotten,
-        so its root is read again; the thread stays with its root message."""
+        """An edit reaches the room the message was relayed into, wherever it
+        has been moved since, unless Zulip only re-rendered the message (a
+        link preview, a thumbnail). A topic moved or renamed is forgotten, so
+        its root is read again; the thread stays with its root message."""
         if event.get("rendering_only"):
             return
         message_id = int(event["message_id"])
@@ -1780,10 +1840,8 @@ class ZulipAdapter(PlatformAdapter):
                         self._topic_roots.drop((stream_id, topic.lower()))
         if "content" not in event or event.get("user_id") == self._bot_user_id:
             return
-        channel_id = (
-            str(stream_id)
-            if isinstance(stream_id, int)
-            else self._channels_of.get(message_id)
+        channel_id = self._channels_of.get(message_id) or (
+            str(stream_id) if isinstance(stream_id, int) else None
         )
         if channel_id is None:
             return
@@ -1792,16 +1850,16 @@ class ZulipAdapter(PlatformAdapter):
         )
 
     async def _on_delete_message(self, event: dict[str, Any]) -> None:
+        """A deletion reaches the room the message was relayed into, wherever
+        it has been moved since."""
         ids = event.get("message_ids") or [event.get("message_id")]
         stream_id = event.get("stream_id")
         for raw in ids:
             if raw is None:
                 continue
             message_id = int(raw)
-            channel_id = (
-                str(stream_id)
-                if isinstance(stream_id, int)
-                else self._channels_of.get(message_id)
+            channel_id = self._channels_of.get(message_id) or (
+                str(stream_id) if isinstance(stream_id, int) else None
             )
             self._places.drop(message_id)
             self._topic_roots.drop_value(message_id)
@@ -1839,7 +1897,9 @@ class ZulipAdapter(PlatformAdapter):
                     self._subscribed.add(stream_id)
                 if was_in or stream_id in self._self_subscribed:
                     continue
-                if self._on_app_joined is not None:
+                if self._on_app_joined is None:
+                    continue
+                try:
                     await self._on_app_joined(
                         InboundAppJoin(
                             channel_id=str(stream_id),
@@ -1849,6 +1909,10 @@ class ZulipAdapter(PlatformAdapter):
                             channel_name=str(sub.get("name") or "") or None,
                         )
                     )
+                except Exception as exc:
+                    if _passing(exc) and self._subscribed is not None:
+                        self._subscribed.discard(stream_id)
+                    raise
         elif op == "remove":
             for sub in event.get("subscriptions", []):
                 stream_id = int(sub["stream_id"])
@@ -1973,6 +2037,8 @@ class ZulipAdapter(PlatformAdapter):
         if op == "add":
             self._learn_person(person, system=False)
         elif op == "update":
+            if user_id == self._bot_user_id and "full_name" in person:
+                self._bot_name = str(person["full_name"])
             known = self._people.get(user_id)
             if known is not None and "full_name" in person:
                 self._people[user_id] = _Person(
