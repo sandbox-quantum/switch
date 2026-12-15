@@ -183,6 +183,7 @@ async def _operator(
     app,  # type: ignore[no-untyped-def]
     *,
     canaries_passed: bool | None = True,
+    canaries_configured: bool | None = True,
     blocked: tuple[str, ...] = (),
     capabilities: tuple[str, ...] = ("box_keyed_names", "pool", "bind", "update"),
     names: dict[str, str] | None = None,
@@ -196,6 +197,8 @@ async def _operator(
     }
     if canaries_passed is not None:
         rollout["canaries_passed"] = canaries_passed
+    if canaries_configured is not None:
+        rollout["canaries_configured"] = canaries_configured
     rollout["image_names"] = {NEW: "0.3.0", OLD: "0.2.9"} if names is None else names
     async with app.factory() as session:
         await record_operator(
@@ -324,6 +327,7 @@ async def _claim(app, capabilities=("box_keyed_names", "pool", "bind", "update")
                 "blocked": [],
             },
             "rollout_canaries_passed": True,
+            "rollout_canaries_configured": True,
             "image_names": {NEW: "0.3.0", OLD: "0.2.9"},
         },
     )
@@ -384,6 +388,8 @@ async def test_the_list_shows_the_versions_by_name_and_offers_update_to_the_owne
     assert await _version(app) == {
         "current": "0.2.9",
         "target": "0.3.0",
+        "up_to_date": False,
+        "on_hold": False,
         "update_available": True,
         "can_update": True,
         "busy_agents": 0,
@@ -393,19 +399,23 @@ async def test_the_list_shows_the_versions_by_name_and_offers_update_to_the_owne
     assert (await _version(app))["busy_agents"] == 1
 
 
-async def test_an_unnamed_image_shows_a_short_digest_and_no_target_once_current(
+async def test_an_unnamed_image_is_never_shown_as_a_digest(
     app,
 ) -> None:  # type: ignore[no-untyped-def]
+    """No release name (an operator with none configured): "an older
+    version" in the apps, never a digest."""
     await _operator(app, names={})
     version = await _version(app)
-    assert (version["current"], version["target"]) == ("b" * 12, NEW_SHORT)
+    assert (version["current"], version["target"]) == (None, None)
+    assert version["update_available"] is True
     await _box(app, image=NEW)
     version = await _version(app)
-    assert (version["current"], version["target"], version["update_available"]) == (
-        NEW_SHORT,
-        None,
-        False,
-    )
+    assert (
+        version["current"],
+        version["target"],
+        version["update_available"],
+        version["up_to_date"],
+    ) == (None, None, False, True)
 
 
 async def test_an_operator_from_before_offers_no_update(app) -> None:  # type: ignore[no-untyped-def]
@@ -449,6 +459,11 @@ async def test_someone_else_never_may_update_it(app) -> None:  # type: ignore[no
         {"blocked": ("paused",)},
         {"blocked": ("stopped_box_not_ready",)},
         {"blocked": ("waiting_on_canaries",)},
+        # No canaries configured: never offered, though the rollout itself
+        # goes ahead without them (and so says they passed).
+        {"canaries_configured": False},
+        {"canaries_configured": None},
+        {"canaries_configured": False, "stage": "critical"},
     ],
 )
 async def test_update_waits_for_the_canaries_and_never_runs_while_paused_or_stopped(
@@ -459,6 +474,7 @@ async def test_update_waits_for_the_canaries_and_never_runs_while_paused_or_stop
     version = await _version(app)
     assert version["target"] == "0.3.0"
     assert (version["update_available"], version["can_update"]) == (False, False)
+    assert version["on_hold"] is bool(set(rollout.get("blocked", ())) - {"waiting_on_canaries"})
     refused = await _press(app, "now", True)
     assert refused.status_code == 409
     assert refused.json()["code"] == "not_available"
@@ -499,6 +515,7 @@ async def test_an_idle_box_sleeps_moves_wakes_and_is_done(app) -> None:  # type:
     assert claimed["kind"] == "update"
     assert claimed["direction"] == "forward"
     assert claimed["image_digest"] is None
+    assert claimed["target_image"] == f"sha256:{NEW_SHORT}"
     assert claimed["user_keyed_id"] is None
     assert claimed["box_keyed_id"] == box_keyed_id_at(KEY, app.machine_id, 0)
 
@@ -608,6 +625,8 @@ async def test_now_from_someone_not_shown_busy_agents_waits_instead(app) -> None
     assert pressed.status_code == 202
     assert pressed.json()["downgraded"] is True
     assert pressed.json()["version"]["update"]["mode"] == "when_idle"
+    # Said on the card after a reload too, not only in the press's answer.
+    assert (await _version(app))["update"]["downgraded"] is True
     await _sweep(app)
     assert (await _request(app)).state == "waiting"
     assert (await _machine(app)).desired_state == "running"
@@ -623,6 +642,15 @@ async def test_now_never_cuts_off_a_turn_that_started_after_an_unwarned_press(
     await _sweep(app)
     assert (await _request(app)).state == "waiting"
     assert (await _machine(app)).desired_state == "running"
+    # The card says an agent started replying, and offers Update now instead,
+    # which, warned now, is the same request.
+    assert (await _version(app))["update"]["downgraded"] is True
+    instead = await _press(app, "now", True)
+    assert instead.status_code == 202
+    assert instead.json()["version"]["update"]["downgraded"] is False
+    await _sweep(app)
+    assert (await _request(app)).state == "restarting"
+    assert len(await _requests(app)) == 1
 
 
 async def test_asking_a_waiting_update_to_go_now_is_the_same_press(app) -> None:  # type: ignore[no-untyped-def]
@@ -686,8 +714,10 @@ async def test_five_updates_a_day_per_box_and_person(app) -> None:  # type: igno
         await session.commit()
     refused = await _press(app)
     assert refused.status_code == 429
-    assert refused.json()["code"] == "limit"
-    assert "tomorrow" in refused.json()["detail"]
+    assert refused.json()["code"] == "daily_limit"
+    assert refused.json()["detail"] == (
+        "You've updated this cloud device 5 times today. Try again tomorrow."
+    )
 
 
 async def test_too_many_updates_at_once_across_the_server(app, monkeypatch) -> None:  # type: ignore[no-untyped-def]
@@ -720,6 +750,7 @@ async def test_a_waiting_update_fails_plainly_once_the_rollout_pauses(app) -> No
         "started_at": request.started_at.isoformat(),
         "wait_until": None,
         "error": "not_available",
+        "downgraded": False,
     }
 
 
@@ -943,3 +974,134 @@ async def test_a_v1_machine_shows_no_version_and_cannot_be_updated(app) -> None:
     assert "version" not in machine
     refused = await _press(app)
     assert refused.json()["code"] == "not_available"
+
+
+# ── decisions of 15 Dec ─────────────────────────────────────────────────────
+
+NEWER = "sha256:" + "c" * 64
+NEWER_SHORT = "c" * 12
+
+
+async def _newer(app, **rollout) -> None:  # type: ignore[no-untyped-def]
+    """The operator now targets NEWER (named 0.4.0)."""
+    await _operator(app, names={NEWER: "0.4.0", NEW: "0.3.0", OLD: "0.2.9"}, **rollout)
+    async with app.factory() as session:
+        report = await box_update_now.operator(session)
+        assert report is not None
+        report.rollout = {**(report.rollout or {}), "image": NEWER_SHORT}
+        await session.commit()
+
+
+async def test_a_newer_version_while_waiting_moves_the_request_to_it(app) -> None:  # type: ignore[no-untyped-def]
+    await _turn(app)
+    await _press(app, "when_idle", True)
+    await _newer(app)
+    await _sweep(app)
+    request = await _request(app)
+    assert (request.state, request.target_image, request.mode) == (
+        "waiting",
+        f"sha256:{NEWER_SHORT}",
+        "when_idle",
+    )
+    assert (await _version(app))["target"] == "0.4.0"
+    assert len(await _requests(app)) == 1
+
+
+async def test_a_newer_version_while_waiting_keeps_a_force(app) -> None:  # type: ignore[no-untyped-def]
+    await _turn(app)
+    await _press(app, "now", True)
+    await _newer(app)
+    await _sweep(app)
+    request = await _request(app)
+    assert (request.state, request.target_image, request.may_interrupt) == (
+        "restarting",
+        f"sha256:{NEWER_SHORT}",
+        True,
+    )
+
+
+async def test_a_newer_version_still_on_its_canaries_ends_the_request(app) -> None:  # type: ignore[no-untyped-def]
+    await _turn(app)
+    await _press(app, "when_idle", True)
+    await _newer(app, canaries_passed=False, blocked=("waiting_on_canaries",))
+    await _sweep(app)
+    request = await _request(app)
+    assert (request.state, request.error) == ("failed", "newer_testing")
+    assert (await _version(app))["update"]["error"] == "newer_testing"
+
+
+async def test_a_newer_version_once_restarting_finishes_on_the_one_pressed(app) -> None:  # type: ignore[no-untyped-def]
+    await _press(app)
+    await _sweep(app)
+    assert (await _request(app)).state == "restarting"
+    await _newer(app)
+    await _to_action(app)
+    claimed = await _moved(app)
+    assert claimed["target_image"] == f"sha256:{NEW_SHORT}"
+    await _sweep(app)
+    await _box(
+        app,
+        image=NEW,
+        state="ready",
+        reported_at=datetime.now(UTC) + timedelta(seconds=1),
+    )
+    await _sweep(app)
+    assert (await _request(app)).state == "done"
+    await _newer(app)  # the claims above reported the operator's target too
+    version = await _version(app)
+    # Then the newer one is offered as usual.
+    assert (version["current"], version["target"], version["update_available"]) == (
+        "0.3.0",
+        "0.4.0",
+        True,
+    )
+
+
+async def test_still_busy_two_hours_after_the_press_ends_without_forcing(app) -> None:  # type: ignore[no-untyped-def]
+    later = datetime.now(UTC) + timedelta(hours=2, minutes=1)
+    await _turn(app, at=later + timedelta(minutes=1))
+    await _press(app, "when_idle", True)
+    await _sweep(app, datetime.now(UTC) + WAIT_FOR_IDLE + timedelta(minutes=1))
+    await _press(app, "when_idle", True, keep_waiting=True)
+    await _sweep(app, later)
+    request = await _request(app)
+    assert (request.state, request.error) == ("failed", "stayed_busy")
+    assert (await _machine(app)).desired_state == "running"
+    assert app.posts.calls == []
+    # Try again counts as a new press.
+    await _turn(app)
+    again = await _press(app, "when_idle", True)
+    assert again.status_code == 202
+    assert len(await _requests(app)) == 2
+
+
+async def test_a_box_that_cant_be_moved_back_never_claims_its_old_version(app) -> None:  # type: ignore[no-untyped-def]
+    await _press(app)
+    await _sweep(app)
+    await _to_action(app)
+    await _moved(app)
+    await _sweep(app)
+    await _sweep(app, datetime.now(UTC) + START_WITHIN + timedelta(minutes=1))
+    assert (await _request(app)).phase == "back"
+    await _to_action(app)
+    await _moved(app, "failed", "update_image_not_allowed")
+    await _sweep(app)
+    request = await _request(app)
+    assert (request.state, request.error) == ("failed", "rollback_failed")
+
+
+async def test_a_press_for_a_version_no_longer_offered_is_refused(app) -> None:  # type: ignore[no-untyped-def]
+    refused = await _press(app, "now", False, target="0.2.0")
+    assert refused.status_code == 409
+    assert refused.json()["code"] == "target_changed"
+    assert await _requests(app) == []
+    assert (await _press(app, "now", False, target="0.3.0")).status_code == 202
+
+
+async def test_switching_choices_never_counts_toward_the_daily_limit(app) -> None:  # type: ignore[no-untyped-def]
+    await _turn(app, at=datetime.now(UTC) + WAIT_FOR_IDLE + timedelta(minutes=2))
+    await _press(app, "when_idle", True)
+    for _ in range(DAILY_LIMIT + 1):
+        kept = await _press(app, "when_idle", True, keep_waiting=True)
+        assert kept.status_code == 202, kept.text
+    assert len(await _requests(app)) == 1

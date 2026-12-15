@@ -666,6 +666,10 @@ class MachineUpdateRequest(BaseModel):
     seen_busy: bool
     # With `when_idle` on an update that is `still_busy`: wait again.
     keep_waiting: bool = False
+    # The release the person's page offered (its `version.target`), where the
+    # app says: a press for another is refused `target_changed`. Never an
+    # image or digest; optional, as an app from before doesn't send it.
+    target: str | None = Field(default=None, max_length=32)
 
 
 # A box route: without a box cluster it answers as a route that isn't there.
@@ -684,8 +688,9 @@ async def update_now(
     """Update the cloud device now, or once its agents are idle
     (`box_update_now`): 202 with its `version` and whether `now` was taken
     as `when_idle` (`downgraded`). Only its owner may; refusals answer a
-    plain `detail` and a fixed `code`: 403 `not_owner`, 409 `not_available`
-    or `in_progress`, 429 `limit` or `busy`."""
+    plain `detail` and a fixed `code`: 403 `not_owner`, 409 `not_available`,
+    `target_changed` or `in_progress`, 429 `limit`, `daily_limit` or
+    `busy`."""
     machine = await CloudMachineStore().locked(session, machine_id)
     if machine is None or (
         machine.backend == "box" and machine.tenant_id != require_tenant_id()
@@ -704,6 +709,7 @@ async def update_now(
             body.mode,
             body.seen_busy,
             body.keep_waiting,
+            body.target,
             process_keyed_id_key(),
             now,
         )

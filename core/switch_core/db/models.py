@@ -1096,6 +1096,12 @@ class BoxUpdateRequest(Base):
     was_asleep: Mapped[bool] = mapped_column(
         Boolean, nullable=False, server_default="false"
     )
+    # The person asked from a dialog that showed no agent busy while one was
+    # replying, or one began before it restarted: it waits for the reply
+    # instead, and the device list says so.
+    downgraded: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default="false"
+    )
     # A wake held while the box was being moved, owed once it's moved.
     wake_held_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     error: Mapped[str | None] = mapped_column(Text)

@@ -9,17 +9,27 @@ press it: decided here from the box's owner and the caller's session.
 its canaries, and never while it is paused, stopped or holding on its
 canaries, whatever the update's urgency: the operator says so in its claim
 report (`canaries_passed`, `blocked`) and only an operator that can carry out
-the move (`update` capability) offers it at all. Never for a box that is
-paused, suspended, stopped by an administrator, turned off or being moved.
+the move (`update` capability) offers it at all. Never where no canaries are
+configured (`canaries_configured`), even when the rollout itself goes ahead
+without them. Never for a box that is paused, suspended, stopped by an
+administrator, turned off or being moved.
 
 **Two modes.** `when_idle` waits for the box's running turns to end, up to
 `WAIT_FOR_IDLE`; past it the request is `still_busy` until the person
-chooses `now` or to keep waiting another `WAIT_FOR_IDLE`. `now` stops running
+chooses `now` or to keep waiting another `WAIT_FOR_IDLE`. It is never forced
+without a press: still busy `WAIT_AT_MOST` after the press, it ends
+(`stayed_busy`). `now` stops running
 turns straight away, each room told in a fixed line (`UPDATE_NOTICE_TEXT`).
 The server decides from its own view: `now` from someone whose dialog showed
 no agent busy (`seen_busy` false) while a turn is running is taken as
 `when_idle` (`downgraded`), and such a request never stops a turn that
 starts later either. A reply nobody was warned about is never cut off.
+
+**A newer version meanwhile.** While a request waits, a newer target the
+rollout has opened to presses moves the request to it, keeping its mode; one
+still on its canaries ends it (`newer_testing`). Once the box is restarting
+it finishes on the version it was pressed for (the operator is told which),
+and the newer one is offered after as usual.
 
 **How the box moves.** Core puts the box to sleep (an ordinary idle sleep),
 and once it is seen asleep hands the operator an `update` action on the
@@ -33,10 +43,11 @@ next time. A message that would wake the box mid-move is held for at most
 **Failure.** A box that doesn't start on the new image within `START_WITHIN`
 is put to sleep again and moved back to the image it ran (`phase` `back`,
 an image the operator still allows), woken, and the request is `failed` with
-a plain code. A move the operator refuses, or that takes too long, leaves
+a plain code; `rollback_failed` when it couldn't be moved back, so nothing
+claims it runs its old version. A move the operator refuses, or that takes too long, leaves
 the box on its old image and is `failed` too. Try again is a new press.
 
-**Limits.** `DAILY_LIMIT` presses per box per person per day (asking a
+**Limits.** `DAILY_LIMIT` presses per box per rolling day (asking a
 waiting request to go now, or to keep waiting, is the same press),
 `IN_FLIGHT_LIMIT` boxes restarting at once across the server, and
 `PRESSES_PER_MINUTE` calls a minute per person. Every press is audited
@@ -110,6 +121,8 @@ State = Literal["waiting", "still_busy", "restarting", "starting", "done", "fail
 
 #: How long `when_idle` waits for running turns before asking the person.
 WAIT_FOR_IDLE = timedelta(minutes=30)
+#: How long after the press a request still waiting for turns ends.
+WAIT_AT_MOST = timedelta(hours=2)
 #: How long the box may take to be seen asleep once Core asked.
 STOP_WITHIN = timedelta(minutes=10)
 #: How long the operator may take to move it once the action is written.
@@ -134,8 +147,21 @@ IN_FLIGHT: tuple[State, ...] = ("restarting", "starting")
 #: `stopped` the box was paused, suspended, stopped by an administrator,
 #: turned off or moved meanwhile, `update_failed` it couldn't be moved (it
 #: runs its old version), `start_failed` it didn't start on the new version
-#: and was moved back.
-ERRORS = frozenset({"not_available", "stopped", "update_failed", "start_failed"})
+#: and was moved back, `rollback_failed` it didn't start on the new version
+#: and couldn't be moved back, `stayed_busy` its agents were still replying
+#: `WAIT_AT_MOST` after the press, `newer_testing` a newer version came out
+#: while it waited and is still on its canaries.
+ERRORS = frozenset(
+    {
+        "not_available",
+        "stopped",
+        "update_failed",
+        "start_failed",
+        "rollback_failed",
+        "stayed_busy",
+        "newer_testing",
+    }
+)
 #: What the operator may name as the step an `update` action failed at.
 ACTION_FAILED_AT = frozenset(
     {
@@ -151,6 +177,8 @@ ACTION_FAILED_AT = frozenset(
 HELD_STOPS = frozenset({"paused", "turned_off", "admin", "migration", "suspended"})
 #: What the operator says closes the rollout to a press.
 ROLLOUT_CLOSED = frozenset({"paused", "stopped_box_not_ready", "waiting_on_canaries"})
+#: What the operator says puts the rollout on hold, as a person reads it.
+ROLLOUT_HELD = frozenset({"paused", "stopped_box_not_ready"})
 #: A move that has ended, either way.
 MIGRATION_ENDED = ("done", "rolled_back", "cleaned")
 
@@ -158,8 +186,9 @@ NOT_OWNER = "Only the person whose cloud device this is can update it."
 NOT_AVAILABLE = "There's no update for this cloud device right now."
 IN_PROGRESS = "This cloud device is already updating."
 DAILY_LIMIT_REACHED = (
-    f"This cloud device has been updated {DAILY_LIMIT} times today. Try again tomorrow."
+    f"You've updated this cloud device {DAILY_LIMIT} times today. Try again tomorrow."
 )
+TARGET_CHANGED = "There's a newer version for this cloud device. Have a look first."
 TOO_MANY = "Too many update requests. Try again in a minute."
 BUSY = "Lots of updates are running. Try again in a few minutes."
 
@@ -171,26 +200,35 @@ BUSY = "Lots of updates are running. Try again in a few minutes."
 class Rollout:
     """The operator's target (`sha256:` and its first 12 hex characters),
     None when it hasn't reported one lately; whether a press is taken now;
-    and the release names it gave its images, by full digest."""
+    the release names it gave its images, by full digest; whether it is on
+    hold (paused, or stopped on a box that didn't come ready); and whether
+    its target is still on its canaries."""
 
     target: str | None
     open: bool
     names: Mapping[str, str]
+    on_hold: bool
+    testing: bool
 
 
 async def read_rollout(session: AsyncSession, now: datetime) -> Rollout:
     report = await operator(session)
     if report is None or now - report.seen_at > OPERATOR_FRESH:
-        return Rollout(None, False, {})
+        return Rollout(None, False, {}, False, False)
     rollout = report.rollout or {}
     short = rollout.get("image")
     if not isinstance(short, str):
-        return Rollout(None, False, {})
+        return Rollout(None, False, {}, False, False)
     names = rollout.get("image_names")
     blocked = set(rollout.get("blocked") or [])
+    on_hold = bool(blocked & ROLLOUT_HELD)
+    # Canaries configured, said in so many words: an operator that doesn't
+    # say (one from before) never has Update offered.
+    canaries = rollout.get("canaries_configured") is True
+    passed = canaries and rollout.get("canaries_passed") is True
     is_open = (
         "update" in (report.capabilities or [])
-        and rollout.get("canaries_passed") is True
+        and passed
         and not blocked & ROLLOUT_CLOSED
     )
     return Rollout(
@@ -201,16 +239,18 @@ async def read_rollout(session: AsyncSession, now: datetime) -> Rollout:
             for digest, name in (names.items() if isinstance(names, dict) else [])
             if isinstance(digest, str) and isinstance(name, str)
         },
+        on_hold,
+        canaries and not on_hold and not is_open,
     )
 
 
-def release_name(names: Mapping[str, str], digest: str) -> str:
-    """A digest's release name, as the operator named it, or its first 12
-    hex characters."""
+def named_release(names: Mapping[str, str], digest: str) -> str | None:
+    """A digest's release name, as the operator named it; None for one it
+    gave no name (shown as "an older version", never a digest)."""
     for full, name in names.items():
         if full.startswith(digest) or digest.startswith(full):
             return name
-    return digest.removeprefix("sha256:")[:12]
+    return None
 
 
 def running_image(machine: CloudMachine) -> str | None:
@@ -328,6 +368,7 @@ def request_view(request: BoxUpdateRequest) -> dict[str, Any]:
         if waits and request.wait_until is not None
         else None,
         "error": request.error,
+        "downgraded": request.downgraded and waits,
     }
 
 
@@ -342,7 +383,8 @@ async def version_view(
     the box's workspace: what it runs and the rollout's target while it is
     behind, by release name; whether an update is offered and whether the
     viewer may press it (only its owner); how many of its agents are busy;
-    and the update under way, or lately finished."""
+    and the update under way, or lately finished. `current` is None for a
+    digest the operator gave no release name: "an older version"."""
     rollout = await read_rollout(session, now)
     current = running_image(machine)
     behind = (
@@ -353,10 +395,14 @@ async def version_view(
     available = behind and rollout.open
     request = await _shown_request(session, machine, now)
     return {
-        "current": None if current is None else release_name(rollout.names, current),
-        "target": release_name(rollout.names, rollout.target)
+        "current": None if current is None else named_release(rollout.names, current),
+        "target": named_release(rollout.names, rollout.target)
         if behind and rollout.target is not None
         else None,
+        "up_to_date": rollout.target is not None
+        and current is not None
+        and current.startswith(rollout.target),
+        "on_hold": behind and rollout.on_hold,
         "update_available": available,
         "can_update": available
         and viewer_id == machine.owner_id
@@ -464,7 +510,10 @@ def _change(
     if mode == "now":
         if busy and not seen_busy:
             # Not warned that agents are busy: it keeps waiting.
-            return request.mode != "now" or not request.may_interrupt
+            downgraded = request.mode != "now" or not request.may_interrupt
+            request.downgraded = request.downgraded or downgraded
+            return downgraded
+        request.downgraded = False
         request.mode = "now"
         request.may_interrupt = request.may_interrupt or seen_busy
         request.state = "waiting"
@@ -487,13 +536,16 @@ async def press(
     mode: Mode,
     seen_busy: bool,
     keep_waiting: bool,
+    seen_target: str | None,
     key: KeyedIdKey | None,
     now: datetime,
 ) -> Pressed:
     """A press of Update on `machine` by `user_id`, with the machine locked
     and `session` bound to its workspace: a new request, or the one under way
-    changed. Raises `PressRefused`, audited, for one Core won't take. The
-    caller commits either way."""
+    changed. `seen_target` is the release the person's page offered, where
+    the app says: another target now is refused (`target_changed`) so the
+    page can show it first. Raises `PressRefused`, audited, for one Core
+    won't take. The caller commits either way."""
     if machine.owner_id != user_id:
         raise await _refuse(
             session,
@@ -543,12 +595,22 @@ async def press(
             mode,
             PressRefused(409, "not_available", NOT_AVAILABLE),
         )
+    if seen_target is not None and seen_target != named_release(
+        rollout.names, rollout.target
+    ):
+        raise await _refuse(
+            session,
+            key,
+            machine,
+            user_id,
+            mode,
+            PressRefused(409, "target_changed", TARGET_CHANGED),
+        )
     today = await session.scalar(
         select(func.count())
         .select_from(BoxUpdateRequest)
         .where(
             BoxUpdateRequest.machine_id == machine.id,
-            BoxUpdateRequest.requested_by == user_id,
             BoxUpdateRequest.started_at > now - timedelta(days=1),
         )
     )
@@ -559,7 +621,7 @@ async def press(
             machine,
             user_id,
             mode,
-            PressRefused(429, "limit", DAILY_LIMIT_REACHED),
+            PressRefused(429, "daily_limit", DAILY_LIMIT_REACHED),
         )
     await _advisory_lock(session, "box-update-now-in-flight")
     if await _in_flight(session) >= IN_FLIGHT_LIMIT:
@@ -573,6 +635,7 @@ async def press(
         requested_by=user_id,
         mode="when_idle" if downgraded else mode,
         may_interrupt=mode == "now" and seen_busy,
+        downgraded=downgraded,
         state="waiting",
         phase="forward",
         target_image=rollout.target,
@@ -665,7 +728,9 @@ def _to_restarting(
 
 
 def _failed_move(request: BoxUpdateRequest) -> str:
-    return "start_failed" if request.phase == "back" else "update_failed"
+    """A move that didn't happen: forward, the box runs its old version; back,
+    it is on neither for sure."""
+    return "rollback_failed" if request.phase == "back" else "update_failed"
 
 
 async def _step(
@@ -689,14 +754,36 @@ async def _step(
             _finish(session, request, "done", now)
             return False
         rollout = await read_rollout(session, now)
-        if rollout.target is not None and (
-            not rollout.open or rollout.target != request.target_image
-        ):
+        if rollout.target is not None and rollout.target != request.target_image:
+            if rollout.open:
+                # A newer version the rollout takes presses for: the same
+                # request, moved to it, its mode kept.
+                request.target_image = rollout.target
+                request.updated_at = now
+            else:
+                _finish(
+                    session,
+                    request,
+                    "failed",
+                    now,
+                    "newer_testing" if rollout.testing else "not_available",
+                )
+                return False
+        if rollout.target is not None and not rollout.open:
             _finish(session, request, "failed", now, "not_available")
             return False
         asleep = _asleep(machine)
         interrupt = not asleep and running_turns and request.may_interrupt
         if not asleep and running_turns and not interrupt:
+            if now - request.started_at >= WAIT_AT_MOST:
+                # Never forced without a press: it ends, and says why.
+                _finish(session, request, "failed", now, "stayed_busy")
+                return False
+            if request.mode == "now" and not request.downgraded:
+                # Asked from a dialog that showed no agent busy, and one has
+                # begun replying since: it waits, and the device list says so.
+                request.downgraded = True
+                request.updated_at = now
             if (
                 request.state == "waiting"
                 and request.wait_until is not None
@@ -786,7 +873,7 @@ async def _step(
     late = request.woken_at is not None and now - request.woken_at > START_WITHIN
     if machine.state == "error" or late:
         if request.previous_image is None:
-            _finish(session, request, "failed", now, "start_failed")
+            _finish(session, request, "failed", now, "rollback_failed")
             return False
         logger.error(
             "A box didn't start on its new image after its owner's update; "
@@ -1006,10 +1093,14 @@ class ClaimedUpdate:
     namespace: str
     lease_seconds: int
     claim_token: str
-    # `forward`: to the rollout's target, which the operator chooses. `back`:
-    # to `image_digest`, the box's previous image, which it must still allow.
+    # `forward`: to the rollout's target, which the operator chooses, so long
+    # as it is still `target_image` (`sha256:` and 12 hex characters), the
+    # version pressed for; or that one, if the operator still allows it.
+    # `back`: to `image_digest`, the box's previous image, which it must
+    # still allow.
     direction: Literal["forward", "back"]
     image_digest: str | None
+    target_image: str | None
 
 
 def _token_hash(token: str) -> str:
@@ -1070,6 +1161,7 @@ async def claim_update(
             claim_token=token,
             direction="back" if request.phase == "back" else "forward",
             image_digest=request.previous_image if request.phase == "back" else None,
+            target_image=request.target_image if request.phase == "forward" else None,
         )
     return None
 

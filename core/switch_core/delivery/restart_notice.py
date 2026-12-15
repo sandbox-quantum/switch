@@ -13,10 +13,9 @@ RESTART_NOTICE_TEXT = (
 
 # What a room is told of a turn its owner's Update stopped (`box_update_now`),
 # under the same key, so the box's own line when it comes back isn't a second.
-UPDATE_NOTICE_TEXT = (
-    "I was stopped for an update while working on this and lost my reply. "
-    "Please send it again."
-)
+# The apps draw it on the stopped reply itself, as its last row; a bridge
+# shows it as it is, in italics.
+UPDATE_NOTICE_TEXT = "_Interrupted: your cloud device restarted for an update._"
 
 # Turn ids are the controller's command ids; bounded so a key stays a key.
 MAX_TURN_ID_LENGTH = 200

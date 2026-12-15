@@ -118,6 +118,10 @@ class ProvisionClaim(BaseModel):
     # the target. Absent on every other kind.
     direction: Literal["forward", "back"] | None = None
     image_digest: str | None = None
+    # `forward` only: the version the owner pressed for (`sha256:` and 12 hex
+    # characters). The operator moves the box to it only while it is its
+    # target, or an image it still allows.
+    target_image: str | None = None
 
 
 # The rollout summary's fixed words: `observability.hosted.ROLLOUT_*`.
@@ -215,6 +219,11 @@ class ClaimRequest(BaseModel):
     # an owner's Update is offered only then (`box_update_now`). Optional:
     # an operator from before doesn't say, and then Update is never offered.
     rollout_canaries_passed: bool | None = None
+    # Whether its rollout has canary boxes configured at all. Update is never
+    # offered without them, even when the rollout itself goes ahead without
+    # canaries. Optional: an operator from before doesn't say, and then
+    # Update is never offered.
+    rollout_canaries_configured: bool | None = None
     # The release name of each image it may run, by its full digest
     # (`sha256:` and 64 hex characters), as its configuration names them, for
     # the device list. Optional: unnamed images show a short digest.
@@ -237,6 +246,8 @@ def _stored_rollout(report: ClaimRequest) -> dict | None:
         stored["movable"] = sorted(set(report.rollout_movable))
     if report.rollout_canaries_passed is not None:
         stored["canaries_passed"] = report.rollout_canaries_passed
+    if report.rollout_canaries_configured is not None:
+        stored["canaries_configured"] = report.rollout_canaries_configured
     if report.image_names is not None:
         stored["image_names"] = dict(sorted(report.image_names.items()))
     return stored
@@ -419,6 +430,7 @@ async def _claim_update(
         namespace=claimed.namespace,
         direction=claimed.direction,
         image_digest=claimed.image_digest,
+        target_image=claimed.target_image,
     )
 
 
