@@ -21,9 +21,11 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import subprocess
 import sys
 import tempfile
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 SPECS = Path(__file__).resolve().parent
@@ -173,34 +175,50 @@ def check(module: str, invariants: list[str]) -> tuple[str, str]:
     return "error", f"status {status!r}, exit {run.returncode}\n{said}"
 
 
-def verify(modules: list[tuple[str, list[str]]]) -> int:
+def _default_jobs() -> int:
+    return max(1, min(os.cpu_count() or 1, 4))
+
+
+def verify(modules: list[tuple[str, list[str]]], jobs: int = 1) -> int:
     failures = 0
-    for module, invariants in modules:
-        status, said = check(module, invariants)
-        if status == "ok":
-            print(f"ok     {module}: {', '.join(invariants)}")
-            continue
-        failures += 1
-        print(f"FAILED {module}: {status}", file=sys.stderr)
-        print(said[-4000:], file=sys.stderr)
+    with ThreadPoolExecutor(max_workers=jobs) as pool:
+        futures = {
+            pool.submit(check, module, invariants): (module, invariants)
+            for module, invariants in modules
+        }
+        for future in as_completed(futures):
+            module, invariants = futures[future]
+            status, said = future.result()
+            if status == "ok":
+                print(f"ok     {module}: {', '.join(invariants)}", flush=True)
+                continue
+            failures += 1
+            print(f"FAILED {module}: {status}", file=sys.stderr, flush=True)
+            print(said[-4000:], file=sys.stderr, flush=True)
     return failures
 
 
-def mutants() -> int:
+def mutants(jobs: int = 1) -> int:
     failures = 0
-    for module, invariant in MUTANTS:
-        status, said = check(module, [invariant])
-        if status == "violation":
-            print(f"ok     {module} violates {invariant}")
-            continue
-        failures += 1
-        reason = (
-            f"{invariant} held, so it cannot see this bug"
-            if status == "ok"
-            else "the check did not run to a conclusion"
-        )
-        print(f"FAILED {module}: {reason}", file=sys.stderr)
-        print(said[-4000:], file=sys.stderr)
+    with ThreadPoolExecutor(max_workers=jobs) as pool:
+        futures = {
+            pool.submit(check, module, [invariant]): (module, invariant)
+            for module, invariant in MUTANTS
+        }
+        for future in as_completed(futures):
+            module, invariant = futures[future]
+            status, said = future.result()
+            if status == "violation":
+                print(f"ok     {module} violates {invariant}", flush=True)
+                continue
+            failures += 1
+            reason = (
+                f"{invariant} held, so it cannot see this bug"
+                if status == "ok"
+                else "the check did not run to a conclusion"
+            )
+            print(f"FAILED {module}: {reason}", file=sys.stderr, flush=True)
+            print(said[-4000:], file=sys.stderr, flush=True)
     return failures
 
 
@@ -210,12 +228,20 @@ def main() -> int:
         "mode", nargs="?", choices=["verify", "mutants", "all"], default="all"
     )
     parser.add_argument("--deep", action="store_true", help="also the larger bounds")
+    parser.add_argument(
+        "-j",
+        "--jobs",
+        type=int,
+        default=_default_jobs(),
+        help="number of Quint/TLC checks to run in parallel (default: min(cpus, 4))",
+    )
     args = parser.parse_args()
+    jobs = max(1, args.jobs)
     failures = 0
     if args.mode in ("verify", "all"):
-        failures += verify(CHECKS + (DEEP_CHECKS if args.deep else []))
+        failures += verify(CHECKS + (DEEP_CHECKS if args.deep else []), jobs=jobs)
     if args.mode in ("mutants", "all"):
-        failures += mutants()
+        failures += mutants(jobs=jobs)
     return 1 if failures else 0
 
 
