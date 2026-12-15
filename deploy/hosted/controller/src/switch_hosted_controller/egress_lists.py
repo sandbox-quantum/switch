@@ -36,6 +36,7 @@ from typing import Protocol
 from urllib.error import HTTPError
 from uuid import UUID
 
+from . import list_shards
 from .box_names import (
     KEYED_ID_RE,
     REMOVALS_SECRET,
@@ -45,6 +46,7 @@ from .box_names import (
     user_namespace,
 )
 from .box_scaler import EGRESS_HELD_CONFIGMAP, NAMESPACE_RE, ScalerConfigError, removals_from_secret
+from .list_shards import ShardedList
 
 logger = logging.getLogger(__name__)
 
@@ -901,6 +903,49 @@ def reconcile_once(
 # ---- the Kubernetes calls, and no others ----
 
 
+def _decoded(name: str, secret: object) -> dict[str, str]:
+    data = secret.get("data") if isinstance(secret, dict) else None
+    out = {}
+    for key, value in (data or {}).items():
+        try:
+            out[key] = base64.b64decode(value, validate=True).decode()
+        except (ValueError, UnicodeDecodeError):
+            raise EgressConfigError(f"{name}: a value is not valid base64 text") from None
+    return out
+
+
+def _box_map_entries(secret: dict) -> dict[str, str]:
+    """One `box-map` shard: machine id to box namespace, refused whole if any entry is off."""
+    boxes: dict[str, str] = {}
+    for key, value in _decoded(BOX_MAP_SECRET, secret).items():
+        namespace = value.strip()
+        if not NAMESPACE_RE.fullmatch(namespace):
+            raise EgressConfigError("box-map: an entry is not a user box namespace")
+        try:
+            boxes[str(UUID(key))] = namespace
+        except ValueError:
+            raise EgressConfigError("box-map: a key is not a machine id") from None
+    return boxes
+
+
+def _owner_entries(secret: dict) -> dict[str, str]:
+    """One `box-owners` shard: box-keyed namespace to its owner's keyed id, a bad entry skipped with an alert."""
+    owners: dict[str, str] = {}
+    for key, value in _decoded(BOX_OWNERS_SECRET, secret).items():
+        owner = value.strip()
+        if not is_box_keyed(key):
+            logger.error("box-owners ALERT: an entry is not a box-keyed namespace; skipped.")
+            continue
+        if not KEYED_ID_RE.fullmatch(owner):
+            logger.error(
+                "box-owners ALERT: %s's owner is not a keyed id; skipped, so it gets no egress.",
+                key,
+            )
+            continue
+        owners[key] = owner
+    return owners
+
+
 class EgressKubeApi:
     """get and patch on three named objects: each box's login Secret, and squid's ConfigMap and Secret in
     `egress-proxy`. Never a list, a create, or squid's pods."""
@@ -919,69 +964,50 @@ class EgressKubeApi:
 
     def _secret_data(self, namespace: str, name: str) -> dict[str, str]:
         """A Secret's data, each value base64-decoded strictly. Any error (a 403, a 404) is raised as it is."""
-        secret = self._call("GET", f"/api/v1/namespaces/{namespace}/secrets/{name}")
-        data = secret.get("data") if isinstance(secret, dict) else None
-        out = {}
-        for key, value in (data or {}).items():
-            try:
-                out[key] = base64.b64decode(value, validate=True).decode()
-            except (ValueError, UnicodeDecodeError):
-                raise EgressConfigError(f"{name}: a value is not valid base64 text") from None
-        return out
+        return _decoded(name, self._call("GET", f"/api/v1/namespaces/{namespace}/secrets/{name}"))
+
+    def _list(self, base: str, decode: Callable[[dict], dict[str, str]]) -> ShardedList:
+        """One of the add-only lists in `switch-hosted`, every shard by name (`list_shards`): any error but a later
+        shard's 404 is raised as it is."""
+        return list_shards.read_list(
+            base,
+            lambda shard: self._call(
+                "GET", f"/api/v1/namespaces/{self._hosted_ns}/secrets/{shard}"
+            ),
+            decode,
+        )
 
     def box_map(self) -> dict[str, str]:
-        """`box-map`, read by name (the generator's `get` on that one name): machine id to box namespace,
-        refused whole if any entry is off, as the mounted map is."""
-        boxes: dict[str, str] = {}
-        for key, value in self._secret_data(self._hosted_ns, BOX_MAP_SECRET).items():
-            namespace = value.strip()
-            if not NAMESPACE_RE.fullmatch(namespace):
-                raise EgressConfigError("box-map: an entry is not a user box namespace")
-            try:
-                boxes[str(UUID(key))] = namespace
-            except ValueError:
-                raise EgressConfigError("box-map: a key is not a machine id") from None
+        """`box-map`, every shard read by name (the generator's `get` on those names): machine id to box namespace,
+        refused whole if any entry is off, as the mounted map is. A machine id in two shards with different
+        namespaces is left out, so neither gets a login."""
+        boxes = dict(self._list(BOX_MAP_SECRET, _box_map_entries).entries)
         if len(set(boxes.values())) != len(boxes):
             raise EgressConfigError("box-map: a namespace is listed more than once")
         return boxes
 
     def box_owners(self) -> dict[str, str]:
-        """`box-owners`, read by name (the generator's `get` on that one name): box-keyed namespace to its owner's
-        keyed id.
+        """`box-owners`, every shard read by name (the generator's `get` on those names): box-keyed namespace to its
+        owner's keyed id.
 
         Unlike the box map, a bad entry is skipped, not the whole list refused. The list is add-only, so a bad entry
         could never be taken out again, and refusing the whole list would hold every box's egress at the last good
         pass for good (and give none at all after a restart). Skipped, the bad entry's box has no owner here, so it
         gets no login (fail closed, as `parse_egress` does for any box-keyed box with no owner), and every other box
         is unaffected. Each skip is logged as an alert, naming the namespace only when it is a box-keyed name, and
-        never the value."""
-        owners: dict[str, str] = {}
-        for key, value in self._secret_data(self._hosted_ns, BOX_OWNERS_SECRET).items():
-            owner = value.strip()
-            if not is_box_keyed(key):
-                logger.error("box-owners ALERT: an entry is not a box-keyed namespace; skipped.")
-                continue
-            if not KEYED_ID_RE.fullmatch(owner):
-                logger.error(
-                    "box-owners ALERT: %s's owner is not a keyed id; skipped, so it gets no egress.",
-                    key,
-                )
-                continue
-            owners[key] = owner
-        return owners
+        never the value. A namespace in two shards with different owners is left out the same way."""
+        return dict(self._list(BOX_OWNERS_SECRET, _owner_entries).entries)
 
-    def box_removals(self) -> dict[str, str]:
-        """`box-removals` in `switch-hosted`, by name: retired box namespaces, which get no login. A list not made yet
-        is empty; any other error is raised, and the caller keeps every box."""
+    def box_removals(self) -> set[str]:
+        """`box-removals` in `switch-hosted`, every shard by name: retired box namespaces, which get no login. A
+        namespace in two shards (whatever their machine ids) is retired all the same. A list not made yet is empty;
+        any other error is raised, and the caller keeps every box."""
         try:
-            secret = self._call(
-                "GET", f"/api/v1/namespaces/{self._hosted_ns}/secrets/{REMOVALS_SECRET}"
-            )
+            return self._list(REMOVALS_SECRET, removals_from_secret).keys_anywhere()
         except HTTPError as error:
             if error.code == 404:
-                return {}
+                return set()
             raise
-        return removals_from_secret(secret)
 
     def live_box_map(self) -> dict[str, str]:
         """The box map less its retired boxes. If `box-removals` can't be read, the whole map, logged."""

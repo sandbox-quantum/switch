@@ -4,7 +4,9 @@ A person's deleted box is named for removal by Core. The box operator claims it 
 add-only `box-removals` (namespace to machine id), which retires it everywhere. The remover is the only program that
 deletes a person's box, on its own account and its own Core credential (`remover_token`), and it never decides:
 
-- It acts only on `box-removals`, which it can't write.
+- It acts only on `box-removals`, which it can't write, read whole, every shard (`list_shards`). A shard that can't
+  be read fails the pass before anything is deleted, and a namespace in two shards with different machine ids is
+  never deleted (an alert).
 - Before each delete it checks on the cluster that the namespace's `machine-id` annotation is the entry's machine, so
   a wrong entry can't delete another box; then it asks Core, on its own credential, whether that machine's removal is
   claimed, not cancelled, of a deleted machine, under this namespace (`removable`). Anything else: skipped, alerted.
@@ -19,11 +21,11 @@ namespaces, machine ids and fixed words only.
 from __future__ import annotations
 
 import logging
-from collections.abc import Mapping
 from typing import Any, Protocol
 from uuid import UUID
 
 from .box_names import BOX_NAMESPACE_RE
+from .list_shards import ShardedList
 
 logger = logging.getLogger(__name__)
 
@@ -37,7 +39,7 @@ class RemoverCore(Protocol):
 
 
 class RemoverKube(Protocol):
-    def removals(self) -> Mapping[str, str]: ...  # `box-removals`: namespace -> machine id
+    def removals(self) -> ShardedList: ...  # `box-removals`, every shard: namespace -> machine id
     def get_namespace(self, name: str) -> dict[str, Any] | None: ...
     def delete_namespace(self, name: str) -> None: ...
 
@@ -55,7 +57,14 @@ def remove_once(core: RemoverCore, kube: RemoverKube) -> dict[str, int]:
 
     A list that can't be read raises: nothing is deleted on a list this couldn't read."""
     counts = {"deleted": 0, "gone": 0, "waiting": 0, "refused": 0, "failed": 0}
-    removals = dict(kube.removals())
+    listed = kube.removals()
+    removals = dict(listed.entries)
+    for namespace in sorted(listed.conflicts):
+        counts["refused"] += 1
+        logger.error(
+            "Remover ALERT: %s is in two box-removals shards with different machine ids; not deleted.",
+            namespace if BOX_NAMESPACE_RE.fullmatch(namespace) else "an entry",
+        )
     entries = [{"namespace": ns, "machine_id": m} for ns, m in sorted(removals.items())]
     if entries:
         try:

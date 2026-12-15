@@ -9,7 +9,9 @@ from typing import Any
 from urllib.error import HTTPError
 
 import pytest
+from fake_cluster import one_shard
 
+from switch_hosted_controller.list_shards import ShardedList
 from switch_hosted_controller.remover import remove_once
 
 M1 = "11111111-1111-4111-8111-111111111111"
@@ -48,10 +50,10 @@ class Kube:
         self._removals, self.namespaces = removals, namespaces
         self.deleted: list[str] = []
 
-    def removals(self) -> dict[str, str]:
+    def removals(self) -> ShardedList:
         if isinstance(self._removals, Exception):
             raise self._removals
-        return self._removals
+        return one_shard("box-removals", self._removals)
 
     def get_namespace(self, name: str) -> dict[str, Any] | None:
         return self.namespaces.get(name)
@@ -163,8 +165,8 @@ def test_the_kube_client_touches_only_box_namespaces_and_reads_the_list_by_name(
         return answer
 
     api._call = call  # type: ignore[method-assign]
-    assert dict(api.removals()) == {NS1: M1}
-    assert dict(api.removals()) == {}  # not made yet
+    assert api.removals().entries == {NS1: M1}
+    assert api.removals().entries == {}  # not made yet
     api.delete_namespace(NS1)
     assert calls == [
         ("GET", "/api/v1/namespaces/switch-hosted/secrets/box-removals"),

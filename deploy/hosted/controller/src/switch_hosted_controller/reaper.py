@@ -8,6 +8,9 @@ and its own Core credential (`reaper_token`), which Core accepts only on its two
 - For each, before deleting anything, it checks on the cluster that the namespace is an exact box-keyed name, is in
   `pool-map` under that pool box's id, and is in neither `box-map` nor `box-owners`: so nothing of a person's is
   ever deleted, even if Core asked. The cluster's admission policy checks the same, and is the last word.
+- Each list is read whole, every shard (`list_shards`). A shard that can't be read fails the pass before anything
+  is deleted. An id in two shards with different values counts against the delete: a conflicting pool-map entry
+  isn't this pool box's, and a conflicting box-map or box-owners entry still names its namespace.
 - It deletes the namespace (its only write right). The disks go with their claims (`reclaimPolicy: Delete`).
 - Only once the namespace is gone and no persistent volume still names it (read rights only) does it tell Core
   (`POST …/pool/{id}/gone`). A box still going is looked at again on the next pass.
@@ -18,10 +21,11 @@ Logs carry pool box ids, namespaces and fixed words only. The `stop_after` hook 
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable, Mapping
+from collections.abc import Callable
 from typing import Any, Protocol
 
 from .box_names import BOX_KEYED_NAMESPACE_RE
+from .list_shards import ShardedList
 
 logger = logging.getLogger(__name__)
 
@@ -35,7 +39,7 @@ class ReaperCore(Protocol):
 
 
 class ReaperKube(Protocol):
-    def read_list(self, name: str) -> Mapping[str, str]: ...
+    def read_list(self, name: str) -> ShardedList: ...  # every shard; raises if any can't be read
     def namespace_exists(self, name: str) -> bool: ...
     def delete_namespace(self, name: str) -> None: ...
     def volumes_left(
@@ -46,19 +50,21 @@ class ReaperKube(Protocol):
 def reapable(
     namespace: str,
     pool_box_id: str,
-    pool_map: Mapping[str, str],
-    box_map: Mapping[str, str],
-    owners: Mapping[str, str],
+    pool_map: ShardedList,
+    box_map: ShardedList,
+    owners: ShardedList,
 ) -> str | None:
     """Why this namespace must not be deleted, or None when it may: an exact box-keyed name, this pool box's own
-    `pool-map` entry, and nothing of a person's (no `box-map` entry, no `box-owners` entry)."""
+    `pool-map` entry, and nothing of a person's (no `box-map` entry, no `box-owners` entry), in any shard."""
     if not BOX_KEYED_NAMESPACE_RE.fullmatch(namespace):
         return "not a box-keyed name"
-    if pool_map.get(pool_box_id) != namespace:
+    if pool_box_id in pool_map.conflicts:
+        return "its pool-map entry conflicts"
+    if pool_map.entries.get(pool_box_id) != namespace:
         return "not this pool box's"
-    if namespace in box_map.values():
+    if namespace in box_map.values_anywhere():
         return "in the box map"
-    if namespace in owners:
+    if namespace in owners.keys_anywhere():
         return "has an owner"
     return None
 
@@ -73,6 +79,7 @@ def reap_once(
     retiring = core.retiring()
     if not retiring:
         return counts
+    # Every shard of all three, before anything is deleted: any that can't be read raises, and nothing is.
     pool_map = kube.read_list(POOL_MAP_SECRET)
     box_map = kube.read_list(BOX_MAP_SECRET)
     owners = kube.read_list(BOX_OWNERS_SECRET)

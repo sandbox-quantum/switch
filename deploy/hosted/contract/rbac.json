@@ -273,6 +273,30 @@
       },
       {
         "group": "",
+        "name": "(box-map-shard)",
+        "namespace": "switch-hosted",
+        "resource": "secrets",
+        "subresource": "",
+        "verb": "get"
+      },
+      {
+        "group": "",
+        "name": "(box-owners-shard)",
+        "namespace": "switch-hosted",
+        "resource": "secrets",
+        "subresource": "",
+        "verb": "get"
+      },
+      {
+        "group": "",
+        "name": "(box-removals-shard)",
+        "namespace": "switch-hosted",
+        "resource": "secrets",
+        "subresource": "",
+        "verb": "get"
+      },
+      {
+        "group": "",
         "name": "box-map",
         "namespace": "switch-hosted",
         "resource": "secrets",
@@ -433,6 +457,22 @@
         "group": "",
         "name": "switch-enrol",
         "namespace": "(box)",
+        "resource": "secrets",
+        "subresource": "",
+        "verb": "get"
+      },
+      {
+        "group": "",
+        "name": "(box-map-shard)",
+        "namespace": "switch-hosted",
+        "resource": "secrets",
+        "subresource": "",
+        "verb": "get"
+      },
+      {
+        "group": "",
+        "name": "(box-removals-shard)",
+        "namespace": "switch-hosted",
         "resource": "secrets",
         "subresource": "",
         "verb": "get"
@@ -602,6 +642,14 @@
       {
         "group": "",
         "name": "",
+        "namespace": "switch-hosted",
+        "resource": "secrets",
+        "subresource": "",
+        "verb": "create"
+      },
+      {
+        "group": "",
+        "name": "",
         "namespace": "(box)",
         "resource": "serviceaccounts",
         "subresource": "",
@@ -684,6 +732,38 @@
         "name": "no-shared-services-priority",
         "namespace": "(box)",
         "resource": "resourcequotas",
+        "subresource": "",
+        "verb": "get"
+      },
+      {
+        "group": "",
+        "name": "(box-map-shard)",
+        "namespace": "switch-hosted",
+        "resource": "secrets",
+        "subresource": "",
+        "verb": "get"
+      },
+      {
+        "group": "",
+        "name": "(box-owners-shard)",
+        "namespace": "switch-hosted",
+        "resource": "secrets",
+        "subresource": "",
+        "verb": "get"
+      },
+      {
+        "group": "",
+        "name": "(box-removals-shard)",
+        "namespace": "switch-hosted",
+        "resource": "secrets",
+        "subresource": "",
+        "verb": "get"
+      },
+      {
+        "group": "",
+        "name": "(pool-map-shard)",
+        "namespace": "switch-hosted",
+        "resource": "secrets",
         "subresource": "",
         "verb": "get"
       },
@@ -793,6 +873,38 @@
       },
       {
         "group": "",
+        "name": "(box-map-shard)",
+        "namespace": "switch-hosted",
+        "resource": "secrets",
+        "subresource": "",
+        "verb": "update"
+      },
+      {
+        "group": "",
+        "name": "(box-owners-shard)",
+        "namespace": "switch-hosted",
+        "resource": "secrets",
+        "subresource": "",
+        "verb": "update"
+      },
+      {
+        "group": "",
+        "name": "(box-removals-shard)",
+        "namespace": "switch-hosted",
+        "resource": "secrets",
+        "subresource": "",
+        "verb": "update"
+      },
+      {
+        "group": "",
+        "name": "(pool-map-shard)",
+        "namespace": "switch-hosted",
+        "resource": "secrets",
+        "subresource": "",
+        "verb": "update"
+      },
+      {
+        "group": "",
         "name": "box-map",
         "namespace": "switch-hosted",
         "resource": "secrets",
@@ -851,6 +963,30 @@
       },
       {
         "group": "",
+        "name": "(box-map-shard)",
+        "namespace": "switch-hosted",
+        "resource": "secrets",
+        "subresource": "",
+        "verb": "get"
+      },
+      {
+        "group": "",
+        "name": "(box-owners-shard)",
+        "namespace": "switch-hosted",
+        "resource": "secrets",
+        "subresource": "",
+        "verb": "get"
+      },
+      {
+        "group": "",
+        "name": "(pool-map-shard)",
+        "namespace": "switch-hosted",
+        "resource": "secrets",
+        "subresource": "",
+        "verb": "get"
+      },
+      {
+        "group": "",
         "name": "box-map",
         "namespace": "switch-hosted",
         "resource": "secrets",
@@ -901,6 +1037,14 @@
       },
       {
         "group": "",
+        "name": "(box-removals-shard)",
+        "namespace": "switch-hosted",
+        "resource": "secrets",
+        "subresource": "",
+        "verb": "get"
+      },
+      {
+        "group": "",
         "name": "box-removals",
         "namespace": "switch-hosted",
         "resource": "secrets",
@@ -915,9 +1059,13 @@
     ]
   },
   "names": {
+    "(box-map-shard)": "box-map-([1-9]|1[0-5])",
+    "(box-owners-shard)": "box-owners-([1-9]|1[0-5])",
+    "(box-removals-shard)": "box-removals-([1-9]|1[0-5])",
     "(drain-room)": "drain-room-[a-z0-9]{1,20}",
     "(migration-content)": "migration-copy-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}",
     "(node)": "[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*",
+    "(pool-map-shard)": "pool-map-([1-9]|1[0-5])",
     "(pv)": "pvc-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
   },
   "unrecorded": [

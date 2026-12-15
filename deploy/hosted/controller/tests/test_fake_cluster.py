@@ -31,6 +31,10 @@ from switch_hosted_controller.reaper import reap_once
 from switch_hosted_controller.remover import remove_once
 
 ACCOUNTS = (OPERATOR, REAPER, REMOVER)
+OTHER_POOL_ID, OTHER_POOL_NS = (
+    "55555555-5555-4555-8555-555555555555",
+    "agents-box-k1-00000000000000c5",
+)
 
 
 def _samples(kind: str) -> list[Path]:
@@ -117,7 +121,7 @@ def test_a_stale_put_is_a_conflict_before_admission_judges_it() -> None:
     _, version = kube.read_list("pool-map")
     kube.write_list("pool-map", {POOL_ID: POOL_NS}, version)
     with pytest.raises(BoxMapConflict):
-        kube.write_list("pool-map", {}, version)
+        kube.write_list("pool-map", {OTHER_POOL_ID: OTHER_POOL_NS}, version)
     assert cluster.policy_refusals == []
 
 

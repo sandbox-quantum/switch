@@ -1692,19 +1692,21 @@ class OperatorKube(Protocol):
     def get_policy(
         self, namespace: str, name: str
     ) -> dict | None: ...  # a box's network policy, None when there is none
-    def box_map(self) -> tuple[dict[str, str], str]: ...  # the map and its resourceVersion
-    def write_box_map(
-        self, boxes: dict[str, str], resource_version: str
-    ) -> None: ...  # BoxMapConflict on 409
+    def box_map(
+        self,
+    ) -> tuple[dict[str, str], Any]: ...  # the map, and the map as read for the write
+    def write_box_map(self, boxes: dict[str, str], read: Any) -> None: ...  # BoxMapConflict on 409
     def admits(
         self, obj: dict
     ) -> bool | None: ...  # a dry-run create: True, False (refused), None (unknown)
     def read_list(
         self, name: str
-    ) -> tuple[dict[str, str], str]: ...  # an add-only list and its resourceVersion
+    ) -> tuple[
+        dict[str, str], Any
+    ]: ...  # an add-only list, every shard, and the list as read for the write
     def write_list(
-        self, name: str, data: dict[str, str], resource_version: str
-    ) -> None: ...  # BoxMapConflict on 409
+        self, name: str, data: dict[str, str], read: Any
+    ) -> None: ...  # one entry added or changed; BoxMapConflict on 409
     def get_namespace(self, name: str) -> dict | None: ...  # None when there's none
     def get_box(
         self, namespace: str

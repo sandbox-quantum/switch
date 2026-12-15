@@ -99,8 +99,10 @@ def test_every_recorded_call_is_a_services(files):
     assert people == {"contract-migration-operator": ["switch:migration-runners"]}
 
 
-# Every list the policies keep add-only: each has a sample that removes an entry, and one that changes one.
+# Every list the policies keep add-only, and its first later shard: each has a sample that removes an entry, and one
+# that changes one.
 ADD_ONLY_LISTS = {"box-map", "pool-map", "box-owners", "box-removals"}
+ADD_ONLY_SHARDS = ADD_ONLY_LISTS | {f"{name}-1" for name in ADD_ONLY_LISTS}
 
 
 def test_each_entry_removed_sample_drops_an_entry_the_list_already_held(files):
@@ -111,7 +113,7 @@ def test_each_entry_removed_sample_drops_an_entry_the_list_already_held(files):
         for n, d in files.items()
         if n.startswith("admission/bad/") and "entry-removed" in n
     }
-    assert {s["name"] for s in removed.values()} == ADD_ONLY_LISTS
+    assert {s["name"] for s in removed.values()} == ADD_ONLY_SHARDS
     for name, sample in removed.items():
         path = sample["request"]["path"]
         (old,) = [o["object"] for o in sample["setup"] if o["path"] == path]
@@ -126,7 +128,7 @@ def test_each_value_changed_sample_rewrites_an_entry_the_list_already_held(files
         for n, d in files.items()
         if n.startswith("admission/bad/") and "entry-value-changed" in n
     }
-    assert {s["name"] for s in changed.values()} == ADD_ONLY_LISTS
+    assert {s["name"] for s in changed.values()} == ADD_ONLY_SHARDS
     for name, sample in changed.items():
         path = sample["request"]["path"]
         (old,) = [o["object"] for o in sample["setup"] if o["path"] == path]
