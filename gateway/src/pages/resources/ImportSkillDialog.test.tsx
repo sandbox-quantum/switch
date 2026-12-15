@@ -34,9 +34,9 @@ describe("ImportSkillDialog", () => {
     });
   });
 
-  it("renders zip/folder dropzone with server limit and no GitHub input", async () => {
+  it("renders the dropzone with server limit and no GitHub input", async () => {
     render(<ImportSkillDialog open onClose={vi.fn()} />);
-    expect(screen.getByText(/Drop a folder or a \.zip here/i)).toBeTruthy();
+    expect(screen.getByText(/Drop a folder, a \.zip or a skill's \.md file here/i)).toBeTruthy();
     expect(screen.queryByLabelText(/GitHub link/i)).toBeNull();
     await waitFor(() => {
       expect(screen.getByText(/up to 10 MB/i)).toBeTruthy();
@@ -57,7 +57,7 @@ describe("ImportSkillDialog", () => {
     );
 
     render(<ImportSkillDialog open onClose={vi.fn()} />);
-    const zipInput = document.querySelector('input[accept=".zip"]') as HTMLInputElement;
+    const zipInput = document.querySelector('input[accept=".zip,.md"]') as HTMLInputElement;
     const file = new File(["PK"], "bundle.zip", { type: "application/zip" });
     fireEvent.change(zipInput, { target: { files: [file] } });
     fireEvent.click(screen.getByRole("button", { name: "Continue" }));
@@ -95,7 +95,7 @@ describe("ImportSkillDialog", () => {
     );
 
     render(<ImportSkillDialog open onClose={vi.fn()} />);
-    const zipInput = document.querySelector('input[accept=".zip"]') as HTMLInputElement;
+    const zipInput = document.querySelector('input[accept=".zip,.md"]') as HTMLInputElement;
     const file = new File(["PK"], "release.zip", { type: "application/zip" });
     fireEvent.change(zipInput, { target: { files: [file] } });
     fireEvent.click(screen.getByRole("button", { name: "Continue" }));
@@ -117,7 +117,7 @@ describe("ImportSkillDialog", () => {
 
   it("snapshots dropped .zip before await and resets file input values on change", async () => {
     render(<ImportSkillDialog open onClose={vi.fn()} />);
-    const dropzone = screen.getByText(/Drop a folder or a \.zip here/i).closest("div")!;
+    const dropzone = screen.getByText(/Drop a folder, a \.zip or a skill's \.md file here/i).closest("div")!;
     const zipFile = new File(["PK"], "dropped.zip", { type: "application/zip" });
 
     // Simulate browser clearing DataTransfer.files after the synchronous drop handler returns.
@@ -136,7 +136,7 @@ describe("ImportSkillDialog", () => {
     });
 
     // Hidden inputs must clear value so re-picking the same file fires onChange.
-    const zipInput = document.querySelector('input[accept=".zip"]') as HTMLInputElement;
+    const zipInput = document.querySelector('input[accept=".zip,.md"]') as HTMLInputElement;
     fireEvent.change(zipInput, { target: { files: [zipFile] } });
     expect(zipInput.value).toBe("");
   });
@@ -187,7 +187,7 @@ describe("ImportSkillDialog", () => {
     });
 
     render(<ImportSkillDialog open onClose={vi.fn()} />);
-    const zipInput = document.querySelector('input[accept=".zip"]') as HTMLInputElement;
+    const zipInput = document.querySelector('input[accept=".zip,.md"]') as HTMLInputElement;
     fireEvent.change(zipInput, {
       target: { files: [new File(["PK"], "alpha.zip", { type: "application/zip" })] },
     });
@@ -213,5 +213,135 @@ describe("ImportSkillDialog", () => {
       expect(importSkillMock).toHaveBeenCalledTimes(2);
       expect(reimportSkillMock).toHaveBeenCalledTimes(1);
     });
+  });
+  const pickFile = (file: File) => {
+    const input = document.querySelector('input[accept=".zip,.md"]') as HTMLInputElement;
+    fireEvent.change(input, { target: { files: [file] } });
+  };
+  const SKILL_MD = "---\nname: release-notes\ndescription: Write release notes\n---\n\n# Release\n";
+  const HEADER_MESSAGE = /doesn't have a skill header \(name and description at the top\)/i;
+
+  it("imports a lone .md, whatever its name or case, as a one-file skill", async () => {
+    importSkillMock.mockResolvedValueOnce({
+      requires_confirmation: true,
+      preview_sha256: "sha-md",
+      slug: "release-notes",
+      suggested_slug: "release-notes",
+      existing_skill_id: null,
+      title: "Release",
+      description: "Write release notes",
+      source_kind: "folder",
+      files: [{ path: "SKILL.md", size_bytes: 60 }],
+      total_size_bytes: 60,
+      skipped_files: [],
+    });
+    render(<ImportSkillDialog open onClose={vi.fn()} />);
+    const file = new File([SKILL_MD], "Notes.MD", { type: "text/markdown" });
+    pickFile(file);
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: /^Import 1 file$/i })).toBeTruthy();
+    });
+    expect(screen.getByText("From Notes.MD")).toBeTruthy();
+    expect(importSkillMock).toHaveBeenCalledWith(
+      { kind: "md", file },
+      expect.objectContaining({ preview: true }),
+    );
+  });
+
+  it.each([
+    ["no header", "# Just notes\n"],
+    ["a name but no description", "---\nname: notes\n---\n\n# Notes\n"],
+  ])("keeps a .md with %s on step 1 and asks if it is a skill", async (_label, content) => {
+    render(<ImportSkillDialog open onClose={vi.fn()} />);
+    pickFile(new File([content], "notes.md", { type: "text/markdown" }));
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+
+    await waitFor(() => {
+      expect(screen.getByText(HEADER_MESSAGE)).toBeTruthy();
+    });
+    expect(importSkillMock).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "Continue" })).toBeTruthy();
+  });
+
+  it("shows the header message when the server finds no description in the .md", async () => {
+    importSkillMock.mockResolvedValueOnce({
+      requires_confirmation: true,
+      preview_sha256: "sha-md",
+      slug: "notes",
+      suggested_slug: "notes",
+      existing_skill_id: null,
+      title: "notes",
+      description: "",
+      source_kind: "folder",
+      files: [{ path: "SKILL.md", size_bytes: 60 }],
+      total_size_bytes: 60,
+      skipped_files: [],
+    });
+    render(<ImportSkillDialog open onClose={vi.fn()} />);
+    pickFile(new File([SKILL_MD], "notes.md", { type: "text/markdown" }));
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+
+    await waitFor(() => {
+      expect(screen.getByText(HEADER_MESSAGE)).toBeTruthy();
+    });
+    expect(screen.queryByRole("button", { name: /^Import 1 file$/i })).toBeNull();
+  });
+
+  it("refuses a dropped single file that is not a .zip or .md", async () => {
+    render(<ImportSkillDialog open onClose={vi.fn()} />);
+    const dropzone = screen.getByText(/Drop a folder, a \.zip/i).closest("div")!;
+    const txt = new File(["hello"], "notes.txt", { type: "text/plain" });
+    fireEvent.drop(dropzone, {
+      dataTransfer: { items: [{ webkitGetAsEntry: () => null }], files: [txt] },
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText(/Only a folder, a \.zip archive, or a \.md skill file/i)).toBeTruthy();
+    });
+    expect(screen.queryByText(/Selected:/i)).toBeNull();
+    expect((screen.getByRole("button", { name: "Continue" }) as HTMLButtonElement).disabled).toBe(
+      true,
+    );
+  });
+
+  it("re-imports from a lone .md", async () => {
+    reimportSkillMock.mockResolvedValueOnce({
+      requires_confirmation: true,
+      preview_sha256: "sha-reimp",
+      skill_id: "sk-rel",
+      slug: "release-notes",
+      title: "Release",
+      source_kind: "folder",
+      file_count: 1,
+      total_size_bytes: 60,
+      files: [{ path: "SKILL.md", size_bytes: 60 }],
+      diff: { changed: 1, added: 0, removed: 2 },
+      skipped_files: [],
+      renamed_from: null,
+      edited_since_import: false,
+      description_preserved: false,
+      attached_agents: [],
+    });
+    render(
+      <ImportSkillDialog
+        open
+        reimportTarget={{ id: "sk-rel", title: "Release", slug: "release-notes" }}
+        onClose={vi.fn()}
+      />,
+    );
+    const file = new File([SKILL_MD], "release.md", { type: "text/markdown" });
+    pickFile(file);
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+
+    await waitFor(() => {
+      expect(screen.getByText(/replaced with the 1 file from release\.md/i)).toBeTruthy();
+    });
+    expect(reimportSkillMock).toHaveBeenCalledWith(
+      "sk-rel",
+      { kind: "md", file },
+      expect.objectContaining({ confirm: false }),
+    );
   });
 });

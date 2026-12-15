@@ -25,8 +25,14 @@ import {
   importSkill,
   reimportSkill,
 } from "../../data/api";
+import {
+  SKILL_HEADER_MISSING_MESSAGE,
+  hasSkillHeader,
+} from "@switch-console/chat-ui/model/skill-frontmatter";
 import { MONO_SX } from "../../theme/format";
 import {
+  UNSUPPORTED_SKILL_FILE_MESSAGE,
+  classifySkillImportFile,
   filterWebFolderFiles,
   formatSkillApiError,
   formatSkillBytes,
@@ -51,8 +57,8 @@ interface Props {
 
 function sourceDisplayLabel(source: WebSkillImportSource | null): string {
   if (!source) return "";
-  if (source.kind === "zip") return source.file.name;
-  return source.folderName;
+  if (source.kind === "folder") return source.folderName;
+  return source.file.name;
 }
 
 class LocalSourceChangedError extends Error {
@@ -69,7 +75,7 @@ class LocalSourceChangedError extends Error {
  * ERR_UPLOAD_FILE_CHANGED -> TypeError: Failed to fetch) surfaces a clear
  * preview-changed message instead of a raw network failure. */
 async function assertSourceReadable(source: WebSkillImportSource): Promise<void> {
-  const files = source.kind === "zip" ? [source.file] : source.entries.map((e) => e.file);
+  const files = source.kind === "folder" ? source.entries.map((e) => e.file) : [source.file];
   for (const file of files) {
     if (typeof file.slice !== "function") continue;
     try {
@@ -236,7 +242,7 @@ export default function ImportSkillDialog({
   const [reimportPreview, setReimportPreview] = useState<SkillReimportConfirmation | null>(null);
   const [showAllSkipped, setShowAllSkipped] = useState(false);
 
-  const zipInputRef = useRef<HTMLInputElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const folderInputRef = useRef<HTMLInputElement | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const closedRef = useRef(false);
@@ -267,17 +273,23 @@ export default function ImportSkillDialog({
   const limits = useSkillLimits(open);
   const effectiveSource: WebSkillImportSource | null = source;
 
-  const handleZipPicked = (fileList: FileList | File[] | null) => {
+  const handleFilePicked = (fileList: FileList | File[] | null) => {
     const file = fileList?.[0];
     if (!file) return;
+    const kind = classifySkillImportFile(file.name);
+    if (!kind) {
+      setError(UNSUPPORTED_SKILL_FILE_MESSAGE);
+      setCandidatePaths([]);
+      return;
+    }
     if (file.size > limits.uploadMaxBytes) {
       setError(
-        `That zip is too big to upload (more than ${formatSkillBytes(limits.uploadMaxBytes)}).`,
+        `That file is too big to upload (more than ${formatSkillBytes(limits.uploadMaxBytes)}).`,
       );
       setCandidatePaths([]);
       return;
     }
-    setSource({ kind: "zip", file });
+    setSource({ kind, file });
     setError(null);
     setCandidatePaths([]);
   };
@@ -322,8 +334,8 @@ export default function ImportSkillDialog({
           return;
         }
       }
-      if (droppedFiles.length === 1 && droppedFiles[0].name.toLowerCase().endsWith(".zip")) {
-        handleZipPicked(droppedFiles);
+      if (droppedFiles.length === 1) {
+        handleFilePicked(droppedFiles);
       } else if (droppedFiles.length > 0) {
         handleFolderPicked(droppedFiles);
       }
@@ -348,13 +360,26 @@ export default function ImportSkillDialog({
     setBusy(true);
     setError(null);
     setCandidatePaths([]);
+    // A lone .md must look like a skill. The server would otherwise name it
+    // after the file and import it with no description.
+    const isMd = effectiveSource.kind === "md";
     try {
+      if (isMd && !hasSkillHeader(await effectiveSource.file.text())) {
+        if (closedRef.current || ctrl.signal.aborted) return;
+        setError(SKILL_HEADER_MISSING_MESSAGE);
+        return;
+      }
       if (isReimport && target) {
         const res = await reimportSkill(target.id, effectiveSource, {
           confirm: false,
           signal: ctrl.signal,
         });
         if (closedRef.current || ctrl.signal.aborted) return;
+        // The server found no description in the header after all.
+        if (isMd && "requires_confirmation" in res && res.description_preserved) {
+          setError(SKILL_HEADER_MISSING_MESSAGE);
+          return;
+        }
         if ("requires_confirmation" in res && res.requires_confirmation) {
           setReimportPreview(res);
           setShowAllSkipped(false);
@@ -368,6 +393,10 @@ export default function ImportSkillDialog({
           signal: ctrl.signal,
         });
         if (closedRef.current || ctrl.signal.aborted) return;
+        if (isMd && "requires_confirmation" in res && !res.description) {
+          setError(SKILL_HEADER_MISSING_MESSAGE);
+          return;
+        }
         if ("requires_confirmation" in res && res.requires_confirmation) {
           setImportPreview(res);
           setShowAllSkipped(false);
@@ -527,7 +556,7 @@ export default function ImportSkillDialog({
               >
                 <Upload size={20} />
                 <Typography variant="body2" sx={{ fontWeight: 500, mt: 0.5 }}>
-                  Drop a folder or a .zip here
+                  Drop a folder, a .zip or a skill&apos;s .md file here
                 </Typography>
                 <Typography variant="caption" sx={{ color: "text.secondary" }}>
                   or{" "}
@@ -542,9 +571,9 @@ export default function ImportSkillDialog({
                   <Link
                     component="button"
                     type="button"
-                    onClick={() => zipInputRef.current?.click()}
+                    onClick={() => fileInputRef.current?.click()}
                   >
-                    choose a zip
+                    choose a file
                   </Link>
                 </Typography>
                 {source && (
@@ -553,12 +582,12 @@ export default function ImportSkillDialog({
                   </Typography>
                 )}
                 <input
-                  ref={zipInputRef}
+                  ref={fileInputRef}
                   type="file"
-                  accept=".zip"
+                  accept=".zip,.md"
                   style={{ display: "none" }}
                   onChange={(e) => {
-                    handleZipPicked(e.target.files);
+                    handleFilePicked(e.target.files);
                     e.target.value = "";
                   }}
                 />

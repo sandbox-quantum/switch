@@ -3801,6 +3801,8 @@ export interface SkillReimportResult extends SkillDetail {
 
 export type WebSkillImportSource =
   | { kind: "zip"; file: File }
+  /** A lone skill `.md` file, uploaded as a one-file folder holding SKILL.md. */
+  | { kind: "md"; file: File }
   | {
       kind: "folder";
       folderName: string;
@@ -3860,6 +3862,12 @@ function buildWebImportFormData(
   }
   if (source.kind === "zip") {
     form.append("file", source.file, source.file.name);
+    return form;
+  }
+  if (source.kind === "md") {
+    form.append("folder_name", source.file.name);
+    form.append("paths", "SKILL.md");
+    form.append("files", source.file, "SKILL.md");
     return form;
   }
   form.append("folder_name", source.folderName);

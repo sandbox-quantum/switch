@@ -145,7 +145,7 @@ export function setFrontmatterKeyInPlace(
   const formatted = `${key}: ${formatYamlScalar(value)}`;
   const match = FRONTMATTER_RE.exec(content);
   if (!match) {
-    const body = content.replace(/^\r?\n+/, '');
+    const body = content.replace(/^\uFEFF/, '');
     return body ? `---\n${formatted}\n---\n\n${body}` : `---\n${formatted}\n---\n`;
   }
   const nl = match[1]!;
@@ -187,4 +187,15 @@ export function setFrontmatterKeyInPlace(
   const body = content.slice(match[0].length).replace(/^\r?\n+/, '');
   const header = out.join(nl);
   return body ? `---${nl}${header}${nl}---${nl}${nl}${body}` : `---${nl}${header}${nl}---${nl}`;
+}
+
+export const SKILL_HEADER_MISSING_MESSAGE =
+  "This file doesn't have a skill header (name and description at the top). Are you sure it's a skill?";
+
+/** True when a lone `.md` file has the header a skill needs: frontmatter with
+ * a non-empty `name` and `description`. The server stays the authority on the
+ * header's details; this only spots files that aren't skills at all. */
+export function hasSkillHeader(content: string): boolean {
+  const parsed = parseSkillFrontmatter(content.replace(/^\uFEFF/, ''));
+  return Boolean(parsed.name?.trim() && parsed.description?.trim());
 }
