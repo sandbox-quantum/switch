@@ -532,6 +532,23 @@ async def test_a_long_post_is_split_at_a_line_and_answers_with_its_first_part(
     assert ref is not None and zulip.messages[int(ref)]["content"] == contents[0]
 
 
+async def test_a_split_that_leaves_only_blank_lines_between_parts_skips_them(
+    zulip: FakeZulip,
+) -> None:
+    ops = zulip.add_stream("ops")
+    adapter, _ = await _quiet(zulip)
+    adapter._message_limit = 100
+    first = "a" * (100 - len("**deployer:** "))
+    try:
+        await adapter.send_message(str(ops), "deployer", f"{first}\n\n\n\n{'b' * 100}")
+    finally:
+        await adapter.stop()
+    assert [p["content"] for p in zulip.posted()] == [
+        f"**deployer:** {first}",
+        "b" * 100,
+    ]
+
+
 async def test_a_turn_is_drawn_as_its_status_not_the_agents_words(
     zulip: FakeZulip,
 ) -> None:

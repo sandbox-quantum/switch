@@ -2184,7 +2184,7 @@ class ZulipAdapter(PlatformAdapter):
 
         A refusal of the first part is raised as Zulip's own error, nothing
         having gone out; one part way through is `MessagePartlySent`."""
-        parts = split_markdown(body, self._message_limit)
+        parts = self._parts(body)
         first: str | None = None
         for index, part in enumerate(parts):
             try:
@@ -2208,6 +2208,13 @@ class ZulipAdapter(PlatformAdapter):
                 self._after_post(channel_id, topic, int(first), thread_root_id)
         assert first is not None
         return first
+
+    def _parts(self, body: str) -> list[str]:
+        """`body` split at Zulip's limit, without a part of blank lines alone
+        where a split left one: Zulip refuses an empty message."""
+        return [
+            part for part in split_markdown(body, self._message_limit) if part.strip()
+        ]
 
     def _after_post(
         self, channel_id: str, topic: str, message_id: int, thread_root_id: str | None
@@ -2826,7 +2833,7 @@ class ZulipAdapter(PlatformAdapter):
             body = f"About your message in {where}:\n\n{body}"
         if not user_id.isdigit():
             raise PrivateNoticeRefused(f"{user_id} is not a Zulip user id")
-        for part in split_markdown(body, self._message_limit):
+        for part in self._parts(body):
             try:
                 await self._post_message(
                     {
