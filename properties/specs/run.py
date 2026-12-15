@@ -22,6 +22,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import queue
 import subprocess
 import sys
 import tempfile
@@ -129,7 +130,12 @@ MUTANTS = [
 ]
 
 
-def check(module: str, invariants: list[str]) -> tuple[str, str]:
+_BASE_SERVER_PORT = 18822
+
+
+def check(
+    module: str, invariants: list[str], port: int = _BASE_SERVER_PORT
+) -> tuple[str, str]:
     """What `quint verify` concluded for a module, from the JSON it writes with
     `--out` rather than from what it prints: `ok`, `violation`, or `error` when
     it concluded nothing (a type error, a crash of TLC or Java, a changed
@@ -146,6 +152,7 @@ def check(module: str, invariants: list[str]) -> tuple[str, str]:
                 "quint",
                 "verify",
                 "--backend=tlc",
+                f"--server-endpoint=127.0.0.1:{port}",
                 f"--main={module}",
                 "--init=init",
                 "--step=step",
@@ -179,11 +186,32 @@ def _default_jobs() -> int:
     return max(1, min(os.cpu_count() or 1, 4))
 
 
+def _check_with_port(
+    ports: queue.Queue[int], module: str, invariants: list[str]
+) -> tuple[str, str]:
+    port = ports.get()
+    try:
+        return check(module, invariants, port=port)
+    finally:
+        ports.put(port)
+
+
+def _port_pool(jobs: int) -> queue.Queue[int]:
+    ports: queue.Queue[int] = queue.Queue()
+    for offset in range(jobs):
+        ports.put(_BASE_SERVER_PORT + offset)
+    return ports
+
+
 def verify(modules: list[tuple[str, list[str]]], jobs: int = 1) -> int:
     failures = 0
+    ports = _port_pool(jobs)
     with ThreadPoolExecutor(max_workers=jobs) as pool:
         futures = {
-            pool.submit(check, module, invariants): (module, invariants)
+            pool.submit(_check_with_port, ports, module, invariants): (
+                module,
+                invariants,
+            )
             for module, invariants in modules
         }
         for future in as_completed(futures):
@@ -200,9 +228,13 @@ def verify(modules: list[tuple[str, list[str]]], jobs: int = 1) -> int:
 
 def mutants(jobs: int = 1) -> int:
     failures = 0
+    ports = _port_pool(jobs)
     with ThreadPoolExecutor(max_workers=jobs) as pool:
         futures = {
-            pool.submit(check, module, [invariant]): (module, invariant)
+            pool.submit(_check_with_port, ports, module, [invariant]): (
+                module,
+                invariant,
+            )
             for module, invariant in MUTANTS
         }
         for future in as_completed(futures):
