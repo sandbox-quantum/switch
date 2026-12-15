@@ -5,6 +5,9 @@ import {
   cancelLinkRequest,
   claimBridgeIdentity,
   changePassword,
+  checkSlackTokens,
+  checkZulipBot,
+  checkZulipServer,
   createApiKey,
   createBridge,
   detachLinkedRoom,
@@ -25,6 +28,7 @@ import {
   revealApiKey,
   setDefaultTeamsTeam,
 } from "./api";
+import { REQUEST_TIMEOUT_MS } from "./gatewayFetch";
 
 describe("oidcLoginUrl", () => {
   it("leaves the choice to the provider without a login option", () => {
@@ -379,6 +383,46 @@ describe("a write refused as invalid", () => {
     const failed = await send().catch((err: unknown) => err);
     expect(failed).toBeInstanceOf(ApiError);
     expect((failed as ApiError).message).toBe("String should have at most 200 characters");
+  });
+});
+
+describe("a check the server makes with a platform", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it.each([
+    ["checkZulipServer", () => checkZulipServer("https://zulip.example.com")],
+    [
+      "checkZulipBot",
+      () =>
+        checkZulipBot({
+          serverUrl: "https://zulip.example.com",
+          botEmail: "switch-bot@zulip.example.com",
+          apiKey: "not-a-real-key",
+        }),
+    ],
+    ["checkSlackTokens", () => checkSlackTokens("not-a-real-bot-token", "not-a-real-app-token")],
+  ])("%s waits past the usual 30 seconds for the server's own sentence", async (_name, send) => {
+    vi.useFakeTimers();
+    const refusal = "Could not reach the platform at its address.";
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        (_url: string, init?: RequestInit) =>
+          new Promise<Response>((resolve, reject) => {
+            init?.signal?.addEventListener("abort", () => reject(init.signal?.reason));
+            setTimeout(
+              () => resolve(new Response(JSON.stringify({ detail: refusal }), { status: 422 })),
+              REQUEST_TIMEOUT_MS + 5_000,
+            );
+          }),
+      ),
+    );
+    const failed = expect(send()).rejects.toThrow(refusal);
+    await vi.advanceTimersByTimeAsync(REQUEST_TIMEOUT_MS + 5_000);
+    await failed;
   });
 });
 

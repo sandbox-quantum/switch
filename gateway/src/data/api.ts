@@ -1247,12 +1247,25 @@ export async function fetchSlackOwnAppSetup(): Promise<{
   return jsonRequest("/collaborations/setup/slack", "GET");
 }
 
+/** A check the server makes with the platform itself, which can take several of the platform's calls, each with a time
+ * limit of its own on the server. It waits as long as a long request does, so a platform that does not answer gets the
+ * server's sentence rather than a timeout here. */
+async function ownAppCheck<T>(path: string, body: Record<string, string>): Promise<T> {
+  const res = await gatewayFetch(
+    `${BASE}${path}`,
+    { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) },
+    LONG_REQUEST_TIMEOUT_MS,
+  );
+  if (!res.ok) throw await failure(res);
+  return (await res.json()) as T;
+}
+
 /** Whether a Slack app's two tokens work, and its workspace. A refusal says which token is wrong. */
 export async function checkSlackTokens(
   botToken: string,
   appToken: string,
 ): Promise<{ workspace_id: string; workspace_name: string; bot_name: string }> {
-  return jsonRequest("/collaborations/setup/slack/check", "POST", {
+  return ownAppCheck("/collaborations/setup/slack/check", {
     bot_token: botToken,
     app_token: appToken,
   });
@@ -1261,14 +1274,14 @@ export async function checkSlackTokens(
 /** A Zulip organization as its server describes itself, and whether Switch works with it. A refusal says why in plain words. */
 export async function checkZulipServer(serverUrl: string): Promise<ZulipServerInfo> {
   return zulipServerInfoFromJson(
-    await jsonRequest<unknown>("/collaborations/setup/zulip/server", "POST", zulipServerBody(serverUrl)),
+    await ownAppCheck<unknown>("/collaborations/setup/zulip/server", zulipServerBody(serverUrl)),
   );
 }
 
 /** Whether a Zulip bot's email and key work, its owner and the turn mode. A refusal says what is wrong with the bot. */
 export async function checkZulipBot(bot: ZulipBot): Promise<ZulipBotChecked> {
   return zulipBotCheckedFromJson(
-    await jsonRequest<unknown>("/collaborations/setup/zulip/check", "POST", zulipBotBody(bot)),
+    await ownAppCheck<unknown>("/collaborations/setup/zulip/check", zulipBotBody(bot)),
   );
 }
 
