@@ -158,8 +158,19 @@ describe('skill sharing words', () => {
   });
 
   it('tells the admin when the owner made it private just before the removal', () => {
-    expect(removedText('Triage', { sourceDeleted: false, ownerName: 'Ada' })).toBe(
+    expect(removedText('Triage', { sourceDeleted: false, ownerKept: true, ownerName: 'Ada' })).toBe(
       'Ada made "Triage" private just before. It\'s been removed from everyone else\'s agents, including frozen copies; Ada still has it as a private skill.'
+    );
+  });
+
+  it('never says the owner still has a skill they deleted', () => {
+    expect(
+      removedText('Triage', { sourceDeleted: false, ownerKept: false, ownerName: 'Ada' })
+    ).toBe(
+      'Ada deleted "Triage" just before. It\'s been removed from everyone else\'s agents, including frozen copies.'
+    );
+    expect(removedText('Triage', { sourceDeleted: false, ownerKept: false, ownerName: null })).toBe(
+      'Its owner deleted "Triage" just before. It\'s been removed from everyone else\'s agents, including frozen copies.'
     );
   });
 });

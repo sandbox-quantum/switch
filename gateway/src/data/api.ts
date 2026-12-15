@@ -3875,6 +3875,8 @@ export interface SkillRemovalResult {
   people_count: number;
   /** False when its owner made it private a moment before. */
   source_deleted: boolean;
+  /** Not removed, because its owner made it private just before: they still have it. */
+  owner_kept?: boolean;
   /** Whose skill it was; null once that account is gone. */
   owner_name?: string | null;
 }

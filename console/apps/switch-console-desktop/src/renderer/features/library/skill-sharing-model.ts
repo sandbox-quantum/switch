@@ -202,14 +202,17 @@ export function removeQuestionText(
   return { title: `Remove "${title}" from the workspace?`, body };
 }
 
-/** Said once it is done. Its owner may have made it private just before the
- * removal took hold: then only everyone else's agents lost it. */
+/** Said once it is done. Its owner may have made it private, or deleted it,
+ * just before the removal took hold: then only everyone else's agents lost it. */
 export function removedText(
   title: string,
-  result: { sourceDeleted: boolean; ownerName: string | null }
+  result: { sourceDeleted: boolean; ownerKept: boolean; ownerName: string | null }
 ): string {
   if (result.sourceDeleted) return `Removed "${title}" from the workspace.`;
   const owner = result.ownerName ?? 'Its owner';
+  if (!result.ownerKept) {
+    return `${owner} deleted "${title}" just before. It's been removed from everyone else's agents, including frozen copies.`;
+  }
   const still = result.ownerName ?? 'its owner';
   return `${owner} made "${title}" private just before. It's been removed from everyone else's agents, including frozen copies; ${still} still has it as a private skill.`;
 }

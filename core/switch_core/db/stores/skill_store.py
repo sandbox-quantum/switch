@@ -125,6 +125,9 @@ class RemovalTargets:
 
     source: Skill | None
     kept_copies: list[Skill]
+    # Only copies are removed, and the owner still has the skill: they made it
+    # private just before. False when it is being removed, or is gone.
+    owner_kept: bool
     # The agents that have any of them, with each one's owner (None for an
     # agent nobody owns) and name.
     agents: list[tuple[str, str | None, str]]
@@ -1235,6 +1238,7 @@ class SkillStore:
         return RemovalTargets(
             source=source if shared else None,
             kept_copies=copies,
+            owner_kept=source is not None and not shared,
             agents=[
                 (agent_id, owner_id, display_name or name)
                 for agent_id, owner_id, display_name, name in rows.all()

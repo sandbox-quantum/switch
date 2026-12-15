@@ -150,8 +150,17 @@ describe("skill sharing words", () => {
     expect(removedText("Triage", { source_deleted: true, owner_name: "Ada" })).toBe(
       'Removed "Triage" from the workspace.',
     );
-    expect(removedText("Triage", { source_deleted: false, owner_name: "Ada" })).toBe(
+    expect(removedText("Triage", { source_deleted: false, owner_kept: true, owner_name: "Ada" })).toBe(
       'Ada made "Triage" private just before. It\'s been removed from everyone else\'s agents, including frozen copies; Ada still has it as a private skill.',
+    );
+  });
+
+  it("never says the owner still has a skill they deleted", () => {
+    expect(removedText("Triage", { source_deleted: false, owner_kept: false, owner_name: "Ada" })).toBe(
+      'Ada deleted "Triage" just before. It\'s been removed from everyone else\'s agents, including frozen copies.',
+    );
+    expect(removedText("Triage", { source_deleted: false, owner_kept: false, owner_name: null })).toMatch(
+      /^Its owner deleted "Triage" just before\./,
     );
   });
 });

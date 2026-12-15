@@ -1068,9 +1068,13 @@ class SkillRemovalPreview(BaseModel):
 class SkillRemovalResult(BaseModel):
     agents_count: int
     people_count: int
-    # False when its owner made it private a moment before: only the copies
-    # other people kept went, and the owner still has the skill.
+    # False when the skill itself was no longer there to remove: its owner
+    # made it private or deleted it a moment before, and only the copies
+    # other people kept went.
     source_deleted: bool
+    # Of those, whether the owner still has it as a private skill (made
+    # private), rather than having deleted it.
+    owner_kept: bool = False
     # Whose skill it was, for saying who still has it: null once that
     # account is gone.
     owner_name: str | None = None
@@ -1796,6 +1800,7 @@ async def remove_skill_from_workspace(
                 "files": removed.files,
                 "content_sha256": removed.content_sha256,
                 "source_deleted": targets.source_deleted,
+                "owner_kept": targets.owner_kept,
                 "kept_copies_deleted": len(targets.kept_copies),
                 "agents_detached": targets.agents_count,
                 "people_affected": targets.people_count,
@@ -1825,6 +1830,7 @@ async def remove_skill_from_workspace(
         agents_count=targets.agents_count,
         people_count=targets.people_count,
         source_deleted=targets.source_deleted,
+        owner_kept=targets.owner_kept,
         owner_name=owner_name,
     )
 

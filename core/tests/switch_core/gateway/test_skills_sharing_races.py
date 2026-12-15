@@ -42,6 +42,7 @@ from switch_core.gateway.skills import (
     SkillSummary,
     attach_skill_to_agent,
     create_skill,
+    delete_skill,
     put_skill_sharing_setting,
     remove_skill_from_workspace,
     share_skill,
@@ -357,6 +358,7 @@ async def test_a_removal_that_runs_into_an_unshare_takes_only_the_kept_copies(
         "agents_count": 1,
         "people_count": 1,
         "source_deleted": False,
+        "owner_kept": True,
         "owner_name": "ada",
     }
     assert await _on_agent(session_factory, grace_bot) == []
@@ -380,6 +382,7 @@ async def test_a_removal_that_runs_into_an_unshare_takes_only_the_kept_copies(
         for key in (
             "owner_user_id",
             "source_deleted",
+            "owner_kept",
             "kept_copies_deleted",
             "agents_detached",
             "people_affected",
@@ -387,6 +390,7 @@ async def test_a_removal_that_runs_into_an_unshare_takes_only_the_kept_copies(
     } == {
         "owner_user_id": ada.id,
         "source_deleted": False,
+        "owner_kept": True,
         "kept_copies_deleted": 1,
         "agents_detached": 1,
         "people_affected": 1,
@@ -413,3 +417,49 @@ async def test_an_attach_that_runs_into_a_removal_finds_the_skill_gone(
     assert isinstance(refused, HTTPException), refused
     assert (refused.status_code, refused.detail) == (404, "Skill not found")
     assert await _on_agent(session_factory, grace_bot) == []
+
+
+async def test_a_removal_that_runs_into_the_owners_delete_says_the_skill_is_gone(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """The owner deleted it a moment before (or an admin's list was stale):
+    the copies other people kept still go, and nobody is told the owner
+    still has it."""
+    ada, grace, grace_bot, skill_id = await _setup(session_factory)
+    async with session_factory() as session:
+        admin = await _member(session, "admin")
+        await session.commit()
+        await _attach(grace_bot.id, skill_id, grace)(session)
+    held = _HeldStore("unshared")
+    deleted = _request(
+        session_factory, lambda session: delete_skill(skill_id, ada, session, held)
+    )
+    await asyncio.wait_for(held.reached.wait(), 10)
+    remove = _request(session_factory, _remove(skill_id, admin))
+    await _waiting_for_a_lock(session_factory)
+    held.go.set()
+    _, removed = await asyncio.wait_for(asyncio.gather(deleted, remove), 10)
+
+    assert removed.model_dump() == {  # type: ignore[attr-defined]
+        "agents_count": 1,
+        "people_count": 1,
+        "source_deleted": False,
+        "owner_kept": False,
+        "owner_name": "ada",
+    }
+    assert await _on_agent(session_factory, grace_bot) == []
+    async with session_factory() as session:
+        assert await session.get(Skill, skill_id) is None
+        kept = await session.scalars(
+            select(Skill).where(Skill.kept_from_skill_id == skill_id)
+        )
+        assert kept.all() == []
+        [details] = (
+            await session.scalars(
+                select(AuditEvent.details).where(
+                    AuditEvent.action == "skill.removed_by_admin"
+                )
+            )
+        ).all()
+    assert (details["source_deleted"], details["owner_kept"]) == (False, False)
+    assert details["kept_copies_deleted"] == 1

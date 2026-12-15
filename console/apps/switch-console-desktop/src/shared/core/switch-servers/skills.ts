@@ -30,6 +30,8 @@ export type SkillRemovalResult = {
   agentsCount: number;
   peopleCount: number;
   sourceDeleted: boolean;
+  /** Not removed, because its owner made it private just before: they still have it. */
+  ownerKept: boolean;
   /** Whose skill it was; null once that account is gone. */
   ownerName: string | null;
 };
