@@ -26,3 +26,50 @@ properties:
       they are fixed: a card the person answered keeps their name on its post
       mapping, and a detached direct room of a former participant keeps their
       name.
+  - id: retention.window-records-drops
+    title: Retention message deletion records agent_event_drops atomically
+    statement: >
+      Deleting expired messages and their `agent_events` during a retention
+      window pass always records `agent_event_drops` in the same transaction so
+      `delivery.no-silent-loss` continues to hold.
+    kind: safety
+    formality: semi-formal
+    levels: [code]
+    owner: platform
+    status: checked
+    notes: >
+      Checked at the code level by `test_retention_domain.py` against Postgres
+      `RetentionService.apply`: after deleting aged messages and agent copies,
+      `agent_event_drops` advances through the deleted events and the
+      `delivery.no-silent-loss` history check reports zero violations.
+  - id: retention.orphan-sweep-safe
+    title: Orphan file cleanup never deletes a referenced file
+    statement: >
+      Orphaned file cleanup deletes only unreferenced files and never deletes a
+      file still referenced by any live message or message attachment.
+    kind: safety
+    formality: semi-formal
+    levels: [code]
+    owner: platform
+    status: checked
+    notes: >
+      Checked at the code level by `test_retention_domain.py` against Postgres
+      `RetentionStore.delete_unreferenced_files`: live files referenced by
+      `messages` or `message_attachments` always survive while unreferenced
+      files are removed.
+  - id: retention.org-purge-complete
+    title: Organization purge removes all tenant-scoped rows cleanly
+    statement: >
+      Purging an organization removes all of its tenant-scoped rows, rooms,
+      messages, agents, and credentials with no dangling foreign keys while
+      leaving other organizations untouched.
+    kind: safety
+    formality: semi-formal
+    levels: [code]
+    owner: platform
+    status: checked
+    notes: >
+      Checked at the code level by `test_retention_domain.py` against Postgres
+      `purge_organization`: after purging a populated organization, zero rows
+      belonging to its tenant remain across tenant-scoped tables and a sibling
+      organization's data is intact.

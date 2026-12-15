@@ -1,0 +1,62 @@
+properties:
+  - id: rooms.yaml-reconcile-idempotent
+    title: Applying rooms.yaml repeatedly converges to the same state
+    statement: >
+      Reconciling the same `rooms.yaml` document repeatedly converges to the
+      same database state with no duplicate rooms and no lost memberships.
+    kind: safety
+    formality: semi-formal
+    levels: [code]
+    owner: platform
+    status: checked
+    notes: >
+      Checked at the code level by `test_rooms_domain.py` against Postgres
+      `rooms_yaml.sync_rooms_from_yaml`: running reconciliation multiple times
+      with the same document produces identical room counts, room ids, and
+      agent memberships with zero duplicates.
+  - id: rooms.schedule-fires-once
+    title: A room schedule fires at most once per due slot
+    statement: >
+      A one-off or recurring room schedule claims and fires at most once per
+      scheduled slot, even when multiple replicas race to claim due schedules.
+    kind: safety
+    formality: semi-formal
+    levels: [code, system]
+    owner: platform
+    status: checked
+    notes: >
+      Checked at the code level by `test_rooms_domain.py` against Postgres
+      `RoomScheduleStore.claim`: competing claim attempts on the same due slot
+      succeed at most once and advance `next_run_at` atomically (or disable a
+      one-off). Checked at the system level by
+      `console/tooling-e2e/src/fast/room-schedules.ts`.
+  - id: rooms.visibility-enforced
+    title: Room visibility rules hold uniformly across reads
+    statement: >
+      Private and direct rooms are visible only to their members and owners;
+      outsiders — including workspace admins who are not members — cannot read
+      them.
+    kind: safety
+    formality: semi-formal
+    levels: [code, system]
+    owner: platform
+    status: checked
+    notes: >
+      Checked at the code level by `test_rooms_domain.py` (private room
+      visibility across members, non-members, and non-member workspace admins)
+      and at the system level by
+      `console/tooling-e2e/src/fast/room-visibility.ts`.
+  - id: rooms.moderation-and-suspension-enforced
+    title: Frozen and archived rooms reject writes and do not wake agents
+    statement: >
+      A frozen or archived room refuses new message writes and never stores new
+      own events or wakes agents until unfrozen or unarchived.
+    kind: safety
+    formality: semi-formal
+    levels: [code]
+    owner: platform
+    status: checked
+    notes: >
+      Checked at the code level by `test_rooms_domain.py`: both `frozen_at`
+      and `archived_at` cause the delivery router to refuse writes with
+      `RoomReadOnlyError`, leaving `messages` and `agent_events` unchanged.

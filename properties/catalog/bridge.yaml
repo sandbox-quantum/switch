@@ -71,3 +71,72 @@ properties:
       may write Slack markup, and no `&` goes out unescaped. An entity a body
       spells out (`&amp;`) is left out: it shows decoded on Slack, a known
       issue.
+  - id: bridge.no-echo-loop
+    title: An outbound bridged post never re-enters Switch as inbound
+    statement: >
+      A message written to an external collaboration platform by Switch never
+      re-enters the message bus as a new inbound message for any agent.
+    kind: safety
+    formality: semi-formal
+    levels: [code, system]
+    owner: platform
+    status: checked
+    notes: >
+      Checked at the code level by `test_bridge_domain.py` and
+      `bridge_machine.py` (outbound agent posts claimed via
+      `bridge_message_map_store` and echoed back by the platform are suppressed
+      and never stored as new room rows). Checked at the system level by
+      `console/tooling-e2e/src/fast/mattermost-roundtrip.ts`: an agent reply
+      lands in the Mattermost channel without echoing back to the agent stream.
+  - id: bridge.thread-map-bijective
+    title: Bridge message mappings preserve thread identity bijectively
+    statement: >
+      Thread roots and replies mapped through `bridge_message_map_store`
+      preserve one-to-one mapping between Switch `transport_event_id` and
+      platform `external_post_id` across retries and concurrent threads without
+      cross-threading.
+    kind: safety
+    formality: semi-formal
+    levels: [code]
+    owner: platform
+    status: checked
+    notes: >
+      Checked at the code level by `test_bridge_domain.py` against Postgres
+      `BridgeMessageMapStore`: generated multi-thread claim/fill/retry sequences
+      preserve bijection in both directions (`get_by_transport_event_id` and
+      `get_by_external_post_id`) and never cross-wire thread roots or replies.
+  - id: bridge.delete-and-edit-propagated
+    title: Platform edits and deletes propagate idempotently without resurrection
+    statement: >
+      Edits and deletes propagate idempotently to the mapped Switch message,
+      and a deleted message is never recreated by a duplicate delete or late
+      edit.
+    kind: safety
+    formality: semi-formal
+    levels: [code]
+    owner: platform
+    status: checked
+    notes: >
+      Checked at the code level by `test_bridge_domain.py` against Postgres
+      `MessageStore` and `BridgeMessageMapStore`: repeated edits converge to
+      the latest body and timestamp, deleting removes both the message row and
+      its mapping idempotently, and a subsequent edit on the deleted id is a
+      no-op that never resurrects the row.
+  - id: bridge.platform-format-parity
+    title: Formatting, splitting, and attachment limits hold across all five platforms
+    statement: >
+      Message splitting and platform inbound/outbound formatting preserve
+      content within each platform's character limit across Slack, Mattermost,
+      Discord, Microsoft Teams, and Telegram, and attachment count/size limits
+      are enforced uniformly.
+    kind: safety
+    formality: semi-formal
+    levels: [code]
+    owner: platform
+    status: checked
+    notes: >
+      Checked at the code level by `test_bridge_domain.py` using Hypothesis:
+      `split_markdown` respects every platform's message length cap without
+      dropping text or leaving fenced code open, Mattermost/Discord/Teams/Telegram
+      adapters preserve text across outbound/inbound translation, and
+      `InboundLimits` enforces file count caps.

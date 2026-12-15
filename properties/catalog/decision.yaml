@@ -1,0 +1,33 @@
+properties:
+  - id: decision.explicit-mention-precedence
+    title: Explicit mentions and addressing policies take precedence over auto-routing
+    statement: >
+      A message that explicitly `@mentions` an agent is never sent to the
+      decision service, and auto-routing never overrides an agent's addressing
+      policy constraints.
+    kind: safety
+    formality: semi-formal
+    levels: [code]
+    owner: platform
+    status: checked
+    notes: >
+      Checked at the code level by `test_decision_domain.py` using Hypothesis:
+      messages containing explicit mentions always bypass `pending_decisions`
+      and policy-restricted agents are never delivered messages from disallowed
+      senders through auto-routing.
+  - id: decision.unavailable-fails-visibly
+    title: An unreachable decision service falls back or warns visibly
+    statement: >
+      When the decision service is unavailable, auto-routing either delivers to
+      the configured fallback triage agent or surfaces a visible unavailability
+      notice rather than failing silently.
+    kind: safety
+    formality: semi-formal
+    levels: [code, system]
+    owner: platform
+    status: checked
+    notes: >
+      Checked at the code level by `test_decision_domain.py` (unreachable
+      decision service routes to fallback agent with `routed_reason="fallback"`
+      when set, or posts the unavailability notice when unset) and at the
+      system level by `console/tooling-e2e/src/fast/decision-settings.ts`.
