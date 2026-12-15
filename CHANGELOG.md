@@ -322,21 +322,15 @@ version of their own to them without also giving them a release of their own.
   and a throttle or outage delays a reply rather than dropping it.
 
 #### Fixed
-- **A Slack slash command reaches the Switch app that runs the channel.**
-  Slack doesn't namespace slash commands: where several Switch apps share a
-  Slack workspace, it gives `/invite-agent` and the rest to the app installed
-  most recently, whichever app is in the channel. That app then answered
-  "Add it to this channel", or made a second room for the channel. Now, when
-  another Slack connection in the same Switch workspace runs the channel, the
-  command is handed to it and runs as if it had arrived there. When none
-  does, the reply explains why and suggests typing the `!` command, which
-  every app in the channel receives. `/link-account` goes to the app the link
-  is waiting in, and `/unlink-account` to the one the account is linked in,
-  so a code from one app no longer fails in another.
 - **A Slack slash command that fails is answered.** A room command that
   failed partway left the person with no reply at all, as Slack never sends a
-  slash command again. They are now told Switch couldn't process it, as an
-  account command already was.
+  slash command again. They are now told Switch couldn't process it, as a
+  failed `/link-account` already was.
+- **A Slack slash command that reaches the wrong Switch app says what to do.**
+  Slack gives a slash command to the Switch app installed most recently,
+  whichever app is in the channel. Where that app isn't in the channel, its
+  reply now says so and suggests typing the `!` command instead, which every
+  app in the channel receives.
 - **The dashboard's Agents page shows your agents online once your Switch
   Cloud device is awake.** The page read the agent list once, while the
   device slept, so its agents went from "Waking up" to "Offline" and stayed

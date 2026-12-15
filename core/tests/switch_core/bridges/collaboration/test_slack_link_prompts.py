@@ -42,7 +42,6 @@ def _adapter() -> SlackAdapter:
         )
     )
     adapter.set_tenant_id("tenant-1")
-    adapter.set_other_bridge_lookup(lambda channel_id: None)
     return adapter
 
 

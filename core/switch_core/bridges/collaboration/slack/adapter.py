@@ -846,7 +846,6 @@ class SlackAdapter(PlatformAdapter):
     # Events API opens none anywhere: Slack posts each event to one process.
     keeps_quiet_unless_listening: ClassVar[bool] = True
     direct_chats_are_buddy_chats: ClassVar[bool] = True
-    shares_slash_commands: ClassVar[bool] = True
     # Agents' user groups are made and kept in line by the process holding
     # the bridge; a quiet copy only reads them (`learn_agent_identities`).
     provisions_identities_when_quiet: ClassVar[bool] = False
@@ -5532,37 +5531,13 @@ class SlackAdapter(PlatformAdapter):
         passed as the command's `message_ref`, so the bridged command event maps
         back to it and the result threads underneath rather than landing at the
         channel root.
-
-        Slack does not namespace slash commands: where several Switch apps in
-        one Slack workspace register the same command, Slack gives it to the
-        one installed last, whichever app is in the channel. So a command for
-        a channel another Slack bridge here runs is handed to that bridge,
-        which runs it as if it had arrived there: no room is made for the
-        channel beside the one it has, and the person is not told to add an
-        app the channel does not need. An account command is about the
-        account that sent it, not the channel, so it is not handed on by
-        channel: the bridge it reached finds the one the account's link is
-        in (`CollaborationCore._handle_account_command`).
         """
         command = str(payload.get("command", "")).lstrip("/")
         channel_id = str(payload.get("channel_id", ""))
         if not command or not channel_id:
             return
-        runner = self
-        if command not in ACCOUNT_COMMANDS:
-            other = self.other_bridge_for_channel(channel_id)
-            if isinstance(other, SlackAdapter):
-                logger.info(
-                    "/%s in %s reached bridge %s, but bridge %s runs that "
-                    "channel; handing the command to it",
-                    command,
-                    channel_id,
-                    self._bridge_id,
-                    other._bridge_id,
-                )
-                runner = other
         try:
-            await runner._run_slash_command(payload)
+            await self._run_slash_command(payload)
         except Exception as error:
             # Slack never sends a slash command again, so one that fails here
             # is otherwise answered with nothing at all.
@@ -5578,7 +5553,7 @@ class SlackAdapter(PlatformAdapter):
                 await self._answer_by_response_url(response_url, COULD_NOT_PROCESS)
 
     async def _run_slash_command(self, payload: dict[str, object]) -> None:
-        """Run a slash command as this bridge's (`_handle_slash_command`)."""
+        """Run a slash command (`_handle_slash_command`)."""
         command = str(payload.get("command", "")).lstrip("/")
         text = str(payload.get("text", ""))
         channel_id = str(payload.get("channel_id", ""))

@@ -1272,46 +1272,6 @@ class CollaborationBridgeLifecycleService:
             return None
         return bridge
 
-    def _other_bridges(self, bridge_id: str) -> list[CollaborationCore]:
-        """The other bridges serving in this process in `bridge_id`'s tenant
-        and on its platform, ordered by id: never one in another tenant.
-
-        Several apps of one platform can share a workspace there, and the
-        platform can hand one of them what is meant for another: Slack gives
-        a slash command to whichever app with that command was installed
-        last."""
-        own = self._running(bridge_id)
-        if own is None:
-            return []
-        others = []
-        for other_id in sorted(self._connected - {bridge_id}):
-            other = self._running(other_id)
-            if (
-                other is not None
-                and other.tenant_id == own.tenant_id
-                and other.bridge_type == own.bridge_type
-            ):
-                others.append(other)
-        return others
-
-    def _other_bridge_for_channel(
-        self, bridge_id: str, channel_id: str
-    ) -> PlatformAdapter | None:
-        """`PlatformAdapter.other_bridge_for_channel` for `bridge_id`: the
-        adapter of the first of `_other_bridges` with a room for `channel_id`,
-        or None when `bridge_id` has one itself."""
-        own = self._running(bridge_id)
-        if own is None or own.runs_channel(channel_id):
-            return None
-        return next(
-            (
-                other.adapter
-                for other in self._other_bridges(bridge_id)
-                if other.runs_channel(channel_id)
-            ),
-            None,
-        )
-
     async def start(self, bridge_id: str) -> None:
         """Start a bridge here, listening if this process holds it and quietly
         otherwise. One already running in that form is left as it is, and one
@@ -1472,9 +1432,6 @@ class CollaborationBridgeLifecycleService:
             adapter.set_holder_relay(
                 lambda request: self._relay_to_holder(bridge_id, request)
             )
-            adapter.set_other_bridge_lookup(
-                lambda channel_id: self._other_bridge_for_channel(bridge_id, channel_id)
-            )
             adapter.set_max_attachment_bytes(self._config.agent_media_max_bytes)
             adapter.set_third_party_avatars(self._config.third_party_avatars_enabled)
             adapter.set_gateway_public_url(self._config.gateway_public_url)
@@ -1533,7 +1490,6 @@ class CollaborationBridgeLifecycleService:
             collaboration_core.set_inbound_limits(
                 InboundLimits.from_config(self._config)
             )
-            collaboration_core.set_other_bridges(lambda: self._other_bridges(bridge_id))
             if active and read_back_from is not None:
                 collaboration_core.read_back_from(read_back_from)
 

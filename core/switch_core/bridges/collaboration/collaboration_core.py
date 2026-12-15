@@ -794,8 +794,6 @@ class CollaborationCore:
         self._bridge_type = bridge_type
         self._bridge_display_name = bridge_display_name
         self._adapter = adapter
-        # Set by the lifecycle (`set_other_bridges`).
-        self._other_bridges: Callable[[], list[CollaborationCore]] | None = None
         self._room_store = room_store
         # The bridge's rooms as `reload_channel_map` last read them here.
         self._channel_map_fingerprint: Fingerprint | None = None
@@ -948,11 +946,6 @@ class CollaborationCore:
         room it has no channel for is dropped by `handle_outbound_message`, so
         being registered is not the same as relaying."""
         return self._find_channel(room_id=room_id) is not None
-
-    def runs_channel(self, channel_id: str) -> bool:
-        """Whether this bridge has a room for the platform channel
-        `channel_id`."""
-        return channel_id in self._channel_to_room
 
     @property
     def tenant_id(self) -> str:
@@ -3153,14 +3146,6 @@ class CollaborationCore:
             AdminMessageType.MESSAGE_REFUSED,
         )
 
-    def set_other_bridges(
-        self, other_bridges: Callable[[], list[CollaborationCore]]
-    ) -> None:
-        """How this bridge finds the other bridges serving in this process in
-        its tenant and on its platform, in the same order each time. Set by
-        the lifecycle before the bridge starts."""
-        self._other_bridges = other_bridges
-
     def set_inbound_limits(self, limits: InboundLimits) -> None:
         """What this bridge takes in from its platform (`inbound_limits.py`).
         Set by the lifecycle before the bridge starts."""
@@ -3477,19 +3462,6 @@ class CollaborationCore:
             "direct",
             "lobby",
         )
-        if cmd.reply_ref is not None and self._adapter.shares_slash_commands:
-            elsewhere = await CollaborationCore._account_command_elsewhere(self, cmd)
-            if elsewhere is not None:
-                logger.info(
-                    "%s from %s reached bridge %s, but bridge %s has what it is "
-                    "about; handing the command to it",
-                    cmd.command,
-                    cmd.sender_name,
-                    self._bridge_id,
-                    elsewhere._bridge_id,
-                )
-                await elsewhere._handle_account_command(cmd)
-                return
         reply: str | None
         # The link the command confirmed is in this app: the way back says so.
         linked_here = False
@@ -3579,55 +3551,6 @@ class CollaborationCore:
                 ),
             ),
         )
-
-    async def _account_command_elsewhere(
-        self, cmd: InboundCommand
-    ) -> CollaborationCore | None:
-        """Another bridge here that has what an account slash command is
-        about, when this one has nothing: the link the code was issued for,
-        or the links to drop. None when this bridge has it, or no other does.
-
-        Slack gives a slash command to whichever Switch app with that command
-        was installed last (`PlatformAdapter.shares_slash_commands`), so where
-        several apps of one Switch workspace share a Slack workspace, a code
-        issued in one app can reach another. A person's id is the same in
-        each, but their account in each app is not, and only the one the link
-        waits for can confirm it. A command typed in a channel reaches every
-        app there itself, and one typed to an app directly was meant for it,
-        so neither is handed on."""
-        if self._other_bridges is None:
-            raise RuntimeError("set_other_bridges was not called before start")
-        others = self._other_bridges()
-        if not others:
-            return None
-        async with tenant_session(
-            self._session_factory, self._bridge_tenant_id
-        ) as session:
-            if await CollaborationCore._has_what_it_is_about(
-                self, session, self._bridge_id, cmd
-            ):
-                return None
-            for other in others:
-                if await CollaborationCore._has_what_it_is_about(
-                    self, session, other._bridge_id, cmd
-                ):
-                    return other
-        return None
-
-    async def _has_what_it_is_about(
-        self, session: AsyncSession, bridge_id: str, cmd: InboundCommand
-    ) -> bool:
-        """Whether the sender's account on `bridge_id` has a link waiting, for
-        `link-account`, or any links, for `unlink-account`."""
-        account = await self._external_user_store.get_by_external_id(
-            session, bridge_id, cmd.sender_id
-        )
-        if account is None:
-            return False
-        if cmd.command == "link-account":
-            return await self._external_user_store.has_link_request(session, account)
-        claims = await self._external_user_store.claims_for(session, [account.id])
-        return bool(claims.get(account.id))
 
     async def _handle_inbound_command(self, cmd: InboundCommand) -> None:
         # Reported as its sender's, a room made for its channel included.
