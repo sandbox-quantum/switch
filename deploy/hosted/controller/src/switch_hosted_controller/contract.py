@@ -44,7 +44,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 from urllib.error import HTTPError
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 from . import (
     box_image_update,
@@ -362,6 +362,8 @@ class Cluster:
                     replicas = found.get("spec", {}).get("replicas", 0)
                     return {"spec": {"replicas": replicas}, "status": {"replicas": replicas}}
                 return copy.deepcopy(found)
+            if target.resource == "statefulsets" and not target.namespace:
+                return self._list_everywhere(path, target)
             prefix = urlsplit(path).path.rstrip("/") + "/"
             return {
                 "items": [copy.deepcopy(o) for p, o in self.objects.items() if p.startswith(prefix)]
@@ -414,6 +416,29 @@ class Cluster:
                     del self.objects[p]
             return {}
         raise ValueError(method)
+
+    def _list_everywhere(self, path: str, target: Target) -> dict:
+        """A LIST across every namespace (the box StatefulSets'), with its label selector (`key=value`, comma
+        separated) and its pages (`limit`, `continue`), as the API server answers one."""
+        query = parse_qs(urlsplit(path).query)
+        wanted = [
+            tuple(term.split("=", 1))
+            for term in (query.get("labelSelector") or [""])[0].split(",")
+            if term
+        ]
+        items = []
+        for p, o in sorted(self.objects.items()):
+            t = parse_path(p)
+            labels = (o.get("metadata") or {}).get("labels") or {}
+            if (t.group, t.resource) == (target.group, target.resource) and all(
+                labels.get(k) == v for k, v in wanted
+            ):
+                items.append(copy.deepcopy(o))
+        start = int((query.get("continue") or ["0"])[0])
+        limit = int((query.get("limit") or [str(len(items) or 1)])[0])
+        page = items[start : start + limit]
+        more = start + limit < len(items)
+        return {"items": page, "metadata": {"continue": str(start + limit) if more else ""}}
 
     def _record(
         self, method: str, path: str, body: Any, target: Target, content_type: str | None = None
@@ -656,6 +681,10 @@ def run_services() -> Cluster:
     with cluster.acting(ACCOUNT["controller"], "scaler: the lists read"):
         scaler.box_map()
         scaler.box_removals()
+    with cluster.acting(ACCOUNT["controller"], "scaler: every box's StatefulSet listed"):
+        scaler.begin_round()
+        assert scaler.from_listing(base)
+        scaler.end_round()
     with cluster.acting(ACCOUNT["controller"], "scaler: a box looked at"):
         scaler.scale(base)
         scaler.box_pods(base)
@@ -803,10 +832,14 @@ def run_services() -> Cluster:
 
     # A box moved to the next image (the update pass, while it's asleep): only its containers' images change. Late,
     # so no earlier sample's setup carries the new image.
+    images = box_image_update.BoxImageKubeApi(
+        lambda method, path, body=None, **_: cluster.call(method, path, body)
+    )
+    with cluster.acting(ACCOUNT["provisioner"], "provisioner: every box's StatefulSet listed"):
+        listed = images.statefulsets()
+        assert listed is not None and boxes[list(boxes)[-1]] in listed
     with cluster.acting(ACCOUNT["provisioner"], "provisioner: a box moved to the next image"):
-        box_image_update.BoxImageKubeApi(
-            lambda method, path, body=None, **_: cluster.call(method, path, body)
-        ).update_image(boxes[list(boxes)[-1]], IMAGE_NEXT)
+        images.update_image(boxes[list(boxes)[-1]], IMAGE_NEXT)
 
     _migration_copy(cluster, 6, box_keyed=False)
     _migration_copy(cluster, 7, box_keyed=True)
