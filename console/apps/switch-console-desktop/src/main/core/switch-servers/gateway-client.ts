@@ -2987,7 +2987,10 @@ export async function checkZulipBot(server: SwitchServer, bot: ZulipBot): Promis
  * It waits as long as a long call does, so a platform that does not answer
  * gets the server's sentence rather than a timeout here. A refusal is raised
  * with that sentence; `missing`, where given, is said instead when the server
- * is older than the route.
+ * is older than the route. Only a 404 without a sentence of its own (FastAPI's
+ * bare "Not Found", or a proxy's page) means the route is missing: a current
+ * server answers its own 404s with a sentence, such as that it doesn't offer
+ * the platform.
  */
 async function ownAppCheck(
   server: SwitchServer,
@@ -3003,10 +3006,19 @@ async function ownAppCheck(
       long: true,
     });
   } catch (error) {
-    if (missing !== null && isNotFound(error)) throw new Error(missing);
+    if (missing !== null && isMissingRoute(error)) throw new Error(missing);
     if (error instanceof GatewayError && error.detail) throw new Error(error.detail);
     throw error;
   }
+}
+
+/** Whether `cause` is the 404 of a route the server doesn't have. */
+function isMissingRoute(cause: unknown): boolean {
+  return (
+    cause instanceof GatewayError &&
+    cause.status === 404 &&
+    (cause.detail === undefined || cause.detail === 'Not Found')
+  );
 }
 
 export async function createBridge(

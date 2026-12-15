@@ -7375,8 +7375,10 @@ version of their own to them without also giving them a release of their own.
   message's `thread_id`, or its `message_id` when it came without one, since
   a post with neither starts a new topic; name a person by their full name,
   since Zulip shows the bot no e-mail addresses; and expect a notice in the
-  room when Zulip, or Google Chat, refuses a post. An agent on an older
-  Console starts a new Zulip topic with each answer.
+  room when Zulip, or Google Chat, refuses a post. On an older Console, an
+  agent's answer to a message that starts a conversation (a topic's first,
+  or one in general chat that quotes nothing) starts a new Zulip topic; its
+  answers later in a conversation stay in it.
 - **Everything new for the experimental providers shows only where a server
   turns on `additional_agent_providers`:** the key form on This computer and
   Meet switch-buddy, a login given to This computer (its controller is given
@@ -10766,8 +10768,10 @@ tags; see RELEASING.md.
   pasted would be. A request for a code GitHub refuses is asked once more.
 - **The agents the controller runs answer in the Zulip topic they were
   asked in.** They get the Switch skill's Zulip rules, as in Switch Console,
-  including naming a person by their full name. Agents on an older
-  controller start a new Zulip topic with each answer.
+  including naming a person by their full name. On an older controller, an
+  agent's answer to a message that starts a conversation (a topic's first,
+  or one in general chat that quotes nothing) starts a new Zulip topic; its
+  answers later in a conversation stay in it.
 
 #### Fixed
 - **Antigravity runs again when it signs in through Vertex AI.** agy 1.5.30

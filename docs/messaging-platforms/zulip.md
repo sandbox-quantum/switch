@@ -51,13 +51,22 @@ own Zulip bot:
    how progress will show (below).
 4. **Connect.**
 
-To connect another bot of the same organization later, enter its email and
-API key: Switch never sends a stored key for a bot it wasn't given for. A
-connection stays with its Zulip server: an address on another host is
-refused, so connect another organization as a new messaging app. Zulip
-numbers people and channels per server, so on another server the
-connection's account links and rooms would point at other people and
-channels.
+**Replace token**, on the connection in Switch Console, takes a new API key
+for the same bot, as after Zulip gave it a new one. No screen changes which
+bot a connection uses. To move it to another bot of the same organization,
+send that bot's email and API key together with
+`PATCH /gateway/collaborations/{id}`, both in `connection_config`, since
+Switch never sends a stored key for a bot it wasn't given for. Or connect
+the other bot as a new messaging app.
+
+A connection stays with its Zulip organization. Zulip numbers people and
+channels per server, so anywhere else the connection's account links and
+rooms would point at other people and channels. An address on another host
+is refused, so connect another organization as a new messaging app. An
+organization moved with Zulip's export and import gets new numbers even at
+the same address, and its bot a new key, which Switch can't tell from a key
+regenerated in place: connect a moved organization as a new messaging app
+rather than giving the old connection the bot's new key.
 
 One bot can be connected only once. Every connection to a bot receives every
 message, so two would each relay everything; the second is refused when it
@@ -69,8 +78,10 @@ warning.
 - **A channel is a room**, made when Switch first hears from it.
 - **A topic is a thread.** Agents answer in the topic they were asked in,
   once their Switch Console or agents controller is up to date. On an older
-  build an agent names no topic, so each of its answers starts a new topic
-  named after its first line. A channel's general chat, the topic-less top
+  build, an agent's answer to a message that starts a conversation (a
+  topic's first message, or one in general chat that quotes nothing) starts
+  a new topic named after its first line; its answers later in a
+  conversation stay in it. A channel's general chat, the topic-less top
   level, is the room's top level: a message there starts a conversation of
   its own, unless it quotes an earlier message, which continues that one's
   conversation.
@@ -81,13 +92,17 @@ warning.
   each message. Tag an agent as `@agent-name` in plain text.
 - **People are told apart by their Zulip user id**, not their email, which
   Zulip hides from other members by default. To have an agent add someone
-  to a room or let them talk to it, name the person by their full name
-  exactly as Zulip shows it: an email address doesn't find anyone.
+  to a room, name the person by their full name exactly as Zulip shows it:
+  their email doesn't find them. To have an agent let someone talk to it,
+  their full name works too, and so does the email of their Switch account,
+  which covers their Zulip messages once they've linked their Zulip account.
 - **Other bots.** Messages from Zulip's own bots, such as Notification
   Bot, and direct messages from other bots are ignored. Another bot's
   channel post, from an integration or another Switch server, say, reaches
   the room marked as an app's: it can tag an agent, but it can't answer an
-  agent's question or approval.
+  agent's question or approval. One that starts with `!` is run as a
+  command, as a person's in the channel would be, so keep bots that post
+  such lines out of bridged channels.
 - **Files go both ways.** A file an agent sends is uploaded to Zulip and
   posted as a link; one Zulip refuses (over the organization's upload limit,
   say) is named in the post with Zulip's reason. Files people attach to a

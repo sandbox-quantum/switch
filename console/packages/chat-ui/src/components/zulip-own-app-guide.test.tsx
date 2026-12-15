@@ -337,4 +337,37 @@ describe('ZulipOwnAppGuide', () => {
       expect.objectContaining({ serverUrl: 'https://other.example.com' })
     );
   });
+
+  it('drops a zuliprc file still being read when the address changes', async () => {
+    const host = hostWith({
+      checkServer: vi.fn((serverUrl: string) =>
+        Promise.resolve({ ...SERVER, realmUrl: serverUrl })
+      ),
+    });
+    const config = renderGuide(host);
+    await enterAddress('zulip.example.com');
+    const box = await screen.findByLabelText("The bot's zuliprc");
+    let finishReading: (text: string) => void = () => {};
+    const slowFile = new File([ZULIPRC], 'zuliprc');
+    slowFile.text = () =>
+      new Promise<string>((resolve) => {
+        finishReading = resolve;
+      });
+    await act(async () => {
+      fireEvent.drop(box, { dataTransfer: { files: [slowFile], getData: () => '' } });
+    });
+
+    fireEvent.change(screen.getByLabelText('Organization address'), {
+      target: { value: 'other.example.com' },
+    });
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Continue' })));
+    expect(await screen.findByText(/at https:\/\/other\.example\.com, on Zulip/)).toBeTruthy();
+    await act(async () => finishReading(ZULIPRC));
+    await act(() => new Promise((resolve) => setTimeout(resolve, 1000)));
+
+    expect(config.current.bot_email).toBeUndefined();
+    expect(config.current.api_key).toBeUndefined();
+    expect(screen.queryByText(/Read the email and key of/)).toBeNull();
+    expect(host.checkBot).not.toHaveBeenCalled();
+  });
 });
