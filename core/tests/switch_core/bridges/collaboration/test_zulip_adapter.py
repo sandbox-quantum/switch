@@ -936,6 +936,42 @@ async def test_a_mark_rate_limited_is_tried_again_and_a_refusal_is_for_good(
         await adapter.stop()
 
 
+async def test_a_card_press_is_not_marked_as_if_it_were_a_message(
+    zulip: FakeZulip,
+) -> None:
+    ops = zulip.add_stream("ops")
+    adapter, _ = await _quiet(zulip)
+    try:
+        for on in (True, False):
+            await adapter.mark_activity(
+                str(ops),
+                "sw_card#press:apple:9",
+                agent_name="deployer",
+                mark="working",
+                on=on,
+            )
+    finally:
+        await adapter.stop()
+    assert not [r for r in zulip.requests if "reactions" in r.url.path]
+    assert adapter._dead is None
+
+
+async def test_a_card_press_is_neither_edited_nor_deleted_as_a_message(
+    zulip: FakeZulip,
+) -> None:
+    ops = zulip.add_stream("ops")
+    adapter, _ = await _quiet(zulip)
+    try:
+        with pytest.raises(BridgeOperationError, match="not a Zulip message id"):
+            await adapter.update_message(str(ops), "sw_card#press:apple:9", "x")
+        with pytest.raises(BridgeOperationError, match="not a Zulip message id"):
+            await adapter.delete_message(str(ops), "sw_card#press:apple:9")
+    finally:
+        await adapter.stop()
+    assert not zulip.sent("PATCH", "/api/v1/messages/sw_card")
+    assert adapter._dead is None
+
+
 async def test_a_file_is_uploaded_and_posted_as_a_link(zulip: FakeZulip) -> None:
     ops = zulip.add_stream("ops")
     adapter, _ = await _quiet(zulip)

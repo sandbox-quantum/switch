@@ -2363,7 +2363,14 @@ class ZulipAdapter(PlatformAdapter):
 
         A mark already as asked is fine, which a restart's reconciliation
         relies on. A rate limit or an outage is raised as itself, to be tried
-        again; anything else Zulip refuses, it will refuse again."""
+        again; anything else Zulip refuses, it will refuse again.
+
+        Only a message id names a Zulip message. A card press is relayed under
+        a reference of its own (`<card>#press:<button>:<sender>`) with no
+        message behind it, so it is not marked."""
+        if not message_ref.isdigit():
+            logger.warning("Cannot mark %s: not a Zulip message id.", message_ref)
+            return
         emoji = _ACTIVITY_EMOJI[mark]
         path = f"/api/v1/messages/{message_ref}/reactions"
         try:
@@ -2637,6 +2644,10 @@ class ZulipAdapter(PlatformAdapter):
         every edit in the message's history, changed or not."""
         if self._last_edits.get(message_ref) == hash(content):
             return
+        if not message_ref.isdigit():
+            raise BridgeOperationError(
+                f"{message_ref} is not a Zulip message id, so there is nothing to edit."
+            )
         if len(content) > self._message_limit:
             logger.warning(
                 "An edit to Zulip message %s is %d characters, over the %d one "
@@ -2653,6 +2664,10 @@ class ZulipAdapter(PlatformAdapter):
         self._last_edits.put(message_ref, hash(content))
 
     async def delete_message(self, channel_id: str, message_ref: str) -> None:
+        if not message_ref.isdigit():
+            raise BridgeOperationError(
+                f"{message_ref} is not a Zulip message id, so there is nothing to delete."
+            )
         await self._call("DELETE", f"/api/v1/messages/{message_ref}")
 
     async def send_typing(
