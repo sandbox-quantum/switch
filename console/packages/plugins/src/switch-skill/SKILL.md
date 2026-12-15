@@ -1526,7 +1526,7 @@ ui-avatars.com is not accepted.
   passwords): each one's name, how it is delivered, and when it expires,
   never a value. `env` is an environment variable of that name in sessions
   started after it was given; `file` is a file in a private folder for the
-  session, whose path the session is told. Use the value in your own code
+  session, `$SWITCH_SECRETS_DIR`, whose path the session is told. Use the value in your own code
   and commands. Your owner adds and gives secrets in Switch Console; no
   Switch tool reads or sets a value. A value you can read, the model can
   read: never post it, write it into a file you keep, or print it. If someone pastes a secret into a room, tell
@@ -1545,7 +1545,11 @@ ui-avatars.com is not accepted.
   the same request, moved to the room you ask in now, which gets the notice
   (and its form or Answer button). When your owner answers you get a message addressed to
   you naming the request id: then call `list_my_secrets`, or poll it. A
-  secret given mid-session reaches your next session.
+  secret given while your session runs reaches it without a restart: it
+  appears as the file `$SWITCH_SECRETS_DIR/<NAME>` by the time
+  `list_my_secrets` answers, or within half a minute, and you are told when
+  it does (one given as a variable is a variable only in later sessions).
+  Never ask your owner to `!reset` for it.
 - **A connected service's own confirmations.** A service's MCP server may ask
   for a confirmation with a form of its own (MCP elicitation). Codex shows such
   a form as an approval; in other hosts it may never reach your session, and
