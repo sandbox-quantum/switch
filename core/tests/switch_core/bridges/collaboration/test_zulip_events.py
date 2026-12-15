@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 
+import httpx
 import pytest
 
 from switch_core.bridges.collaboration.zulip.adapter import ZulipAdapter
@@ -163,6 +164,66 @@ async def test_a_channel_switch_creates_is_not_reported_as_the_bot_added(
     created = await adapter.create_channel("new-room", "")
     zulip.post(PERSON, int(created.id), "t", "hello")
     await until(lambda: len(heard.messages) == 1)
+    await adapter.stop()
+    assert heard.app_joins == []
+
+
+async def test_a_channel_being_created_is_not_reported_while_zulip_is_asked_its_id(
+    zulip: FakeZulip,
+) -> None:
+    zulip.clock_offset = -3600.0
+    adapter, heard = await _listening(zulip)
+
+    async def after_the_listener_heard(request: httpx.Request) -> httpx.Response:
+        made = [sid for sid, s in zulip.streams.items() if s["name"] == "new-room"]
+        if made:
+            await until(lambda: made[0] in (adapter._subscribed or set()))
+        return await zulip._route(request)
+
+    zulip.on("GET", "/api/v1/get_stream_id", after_the_listener_heard)
+    created = await adapter.create_channel("new-room", "")
+    zulip.post(PERSON, int(created.id), "t", "hello")
+    await until(lambda: len(heard.messages) == 1)
+    await adapter.stop()
+    assert heard.app_joins == []
+
+
+async def test_a_channel_another_process_creates_is_not_reported_as_the_bot_added(
+    zulip: FakeZulip,
+) -> None:
+    holder, heard = await _listening(zulip)
+    quiet, quiet_heard = make_adapter(None, listening=False)
+    await start(quiet, quiet_heard)
+    try:
+        created = await quiet.create_channel("new-room", "")
+    finally:
+        await quiet.stop()
+    zulip.post(PERSON, int(created.id), "t", "hello")
+    await until(lambda: len(heard.messages) == 1)
+    await holder.stop()
+    assert heard.app_joins == []
+
+
+async def test_the_bot_added_back_to_a_channel_it_made_long_ago_bridges_it(
+    zulip: FakeZulip,
+) -> None:
+    old = zulip.add_stream("old-room", bot_in=False, creator=BOT_ID)
+    zulip.streams[old]["date_created"] -= 3600
+    adapter, heard = await _listening(zulip)
+    zulip.subscribe(BOT_ID, old)
+    await until(lambda: len(heard.app_joins) == 1)
+    await adapter.stop()
+    assert heard.app_joins[0].channel_id == str(old)
+
+
+async def test_the_bot_added_to_an_archived_channel_does_not_bridge_it(
+    zulip: FakeZulip,
+) -> None:
+    old = zulip.add_stream("old", bot_in=False)
+    zulip.streams[old]["is_archived"] = True
+    adapter, heard = await _listening(zulip)
+    zulip.subscribe(BOT_ID, old)
+    await until(lambda: old in (adapter._subscribed or set()))
     await adapter.stop()
     assert heard.app_joins == []
 

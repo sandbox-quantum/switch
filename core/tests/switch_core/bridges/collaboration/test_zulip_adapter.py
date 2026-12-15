@@ -1158,6 +1158,72 @@ async def test_a_new_room_never_adopts_an_existing_channel(zulip: FakeZulip) -> 
     assert len(zulip.sent("POST", "/api/v1/users/me/subscriptions")) == 1
 
 
+async def test_a_new_room_never_joins_an_archived_channel_of_its_name(
+    zulip: FakeZulip,
+) -> None:
+    archived = zulip.add_stream("project-x", bot_in=False)
+    zulip.streams[archived]["is_archived"] = True
+    adapter, _ = await _quiet(zulip)
+    try:
+        with pytest.raises(BridgeOperationError, match="archived channel named"):
+            await adapter.create_channel("Project-X", "")
+    finally:
+        await adapter.stop()
+    assert zulip.sent("POST", "/api/v1/users/me/subscriptions") == []
+    assert BOT_ID not in zulip.streams[archived]["subscribers"]
+
+
+async def test_a_long_room_name_and_description_are_cut_to_what_zulip_takes(
+    zulip: FakeZulip,
+) -> None:
+    adapter, _ = await _quiet(zulip)
+    try:
+        created = await adapter.create_channel(
+            "x" * 70, "first line\nsecond line " + "d" * 1500
+        )
+    finally:
+        await adapter.stop()
+    assert created.name == "x" * 59 + "…"
+    assert zulip.streams[int(created.id)]["name"] == created.name
+    assert ZulipAdapter.channel_name_for(f"  {'x' * 70}  ") == created.name
+    asked = json.loads(
+        form(zulip.sent("POST", "/api/v1/users/me/subscriptions")[0])["subscriptions"]
+    )
+    description = asked[0]["description"]
+    assert len(description) == 1024 and description.endswith("…")
+    assert description.startswith("first line second line d")
+
+
+async def test_a_channel_made_whose_id_zulip_wont_give_says_it_was_made(
+    zulip: FakeZulip,
+) -> None:
+    adapter, _ = await _quiet(zulip)
+
+    def made(name: str) -> bool:
+        return any(s["name"] == name for s in zulip.streams.values())
+
+    zulip.fail(
+        "GET",
+        "/api/v1/get_stream_id",
+        lambda: html(502),
+        times=2,
+        when=lambda r: made("flaky"),
+    )
+    zulip.fail(
+        "GET",
+        "/api/v1/get_stream_id",
+        lambda: error("BAD_REQUEST", "Invalid channel name 'lost'"),
+        when=lambda r: made("lost"),
+    )
+    try:
+        flaky = await adapter.create_channel("flaky", "")
+        with pytest.raises(BridgeOperationError, match="made the channel 'lost'"):
+            await adapter.create_channel("lost", "")
+    finally:
+        await adapter.stop()
+    assert zulip.streams[int(flaky.id)]["name"] == "flaky"
+
+
 async def test_a_retired_channel_is_left_to_its_people(zulip: FakeZulip) -> None:
     ops = zulip.add_stream("ops", members=(PERSON,))
     adapter, _ = await _quiet(zulip)

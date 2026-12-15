@@ -183,6 +183,14 @@ _DEFAULT_TOPIC_LIMIT = 60
 _LABEL_ROOM = 200
 # How long a channel's settings are trusted before they are asked again.
 _STREAM_TTL_SECONDS = 300.0
+# Zulip's limits on a channel's name and description (`Stream`).
+_CHANNEL_NAME_LIMIT = 60
+_CHANNEL_DESCRIPTION_LIMIT = 1024
+# How long after the bot made a channel its subscription to it is taken for
+# `create_channel`'s, wherever that ran: the bot makes channels nowhere else.
+_SELF_MADE_SECONDS = 600.0
+# How many times the id of a channel just made is asked for.
+_CREATED_LOOKUP_TRIES = 3
 # A mention by user id alone, `@**|9**`, as `defuse_mentions` leaves it.
 _DEFUSED_ID_MENTION = re.compile(rf"@{ZERO_WIDTH_SPACE}\*\*\|(\d+)\*\*")
 # What each work mark is drawn as. Only the working mark is drawn
@@ -437,6 +445,8 @@ class ZulipAdapter(PlatformAdapter):
         self._mention_pattern: re.Pattern[str] | None = None
         self._subscribed: set[int] | None = None
         self._self_subscribed: set[int] = set()
+        # The names (lowercased) of channels `create_channel` is making.
+        self._creating: set[str] = set()
         self._streams: dict[int, tuple[_Stream, float]] = {}
         self._topic_roots: _Recent[tuple[int, str], int] = _Recent(_REMEMBERED)
         self._places: _Recent[int, tuple[int, str]] = _Recent(_REMEMBERED)
@@ -1642,7 +1652,7 @@ class ZulipAdapter(PlatformAdapter):
                 was_in = self._subscribed is not None and stream_id in self._subscribed
                 if self._subscribed is not None:
                     self._subscribed.add(stream_id)
-                if was_in or stream_id in self._self_subscribed:
+                if was_in or self._not_news(sub, stream_id):
                     continue
                 if self._on_app_joined is not None:
                     await self._on_app_joined(
@@ -1664,6 +1674,31 @@ class ZulipAdapter(PlatformAdapter):
                 await self._mark_stream_read(stream_id)
         elif op in ("peer_add", "peer_remove"):
             await self._on_peers(event, joined=op == "peer_add")
+
+    def _not_news(self, sub: dict[str, Any], stream_id: int) -> bool:
+        """Whether the bot's subscription to a channel is not core's to
+        bridge: a channel `create_channel` made for a room, in this process
+        or another, or an archived channel, where no room could post."""
+        if stream_id in self._self_subscribed:
+            return True
+        if str(sub.get("name") or "").strip().lower() in self._creating:
+            return True
+        created = sub.get("date_created")
+        if (
+            self._bot_user_id is not None
+            and sub.get("creator_id") == self._bot_user_id
+            and isinstance(created, int)
+            and time.time() - created < _SELF_MADE_SECONDS
+        ):
+            return True
+        if sub.get("is_archived"):
+            logger.warning(
+                "The Switch bot was subscribed to archived Zulip channel %s, "
+                "which is not bridged: no room could post there",
+                stream_id,
+            )
+            return True
+        return False
 
     async def _on_peers(self, event: dict[str, Any], *, joined: bool) -> None:
         streams = [int(s) for s in event.get("stream_ids", [])]
@@ -2918,6 +2953,12 @@ class ZulipAdapter(PlatformAdapter):
 
     # ── Channels ─────────────────────────────────────────────────────────────
 
+    @classmethod
+    def channel_name_for(cls, room_name: str) -> str:
+        """The room's name as Zulip keeps a channel's: stripped, and cut with
+        an ellipsis to the 60 characters Zulip allows."""
+        return ztext.cut(room_name.strip(), _CHANNEL_NAME_LIMIT)
+
     async def create_channel(
         self,
         name: str,
@@ -2927,38 +2968,104 @@ class ZulipAdapter(PlatformAdapter):
         owner_external_id: str | None = None,
     ) -> CreatedChannel:
         """A new channel, never an existing one of the same name: subscribing
-        to a name Zulip already has would join that channel instead."""
+        to a name Zulip already has, an archived channel's too, would join
+        that channel instead. A name or description longer than Zulip allows
+        is cut with an ellipsis (`channel_name_for`).
+
+        The bot's subscription to the new channel is not reported as the bot
+        added to it (`_not_news`): the channel is the room's being made."""
+        channel_name = self.channel_name_for(name)
+        description = ztext.cut(
+            " ".join(topic.splitlines()).strip(), _CHANNEL_DESCRIPTION_LIMIT
+        )
         try:
-            await self._call("GET", "/api/v1/get_stream_id", params={"stream": name})
+            await self._call(
+                "GET", "/api/v1/get_stream_id", params={"stream": channel_name}
+            )
         except ZulipError as exc:
             if transient(exc) or dead_bot(exc):
                 raise
         else:
             raise BridgeOperationError(
-                f"Zulip already has a channel named {name!r}. Pick another name, "
+                f"Zulip already has a channel named {channel_name!r}. Pick another name, "
                 "or connect the room to that channel instead."
             )
+        await self._refuse_archived_name(channel_name)
+        key = channel_name.lower()
+        self._creating.add(key)
         try:
-            await self._call(
-                "POST",
-                "/api/v1/users/me/subscriptions",
-                data={
-                    "subscriptions": json.dumps([{"name": name, "description": topic}]),
-                    "invite_only": json.dumps(channel_type == "channel_private"),
-                },
-            )
-            found = await self._call(
-                "GET", "/api/v1/get_stream_id", params={"stream": name}
+            try:
+                await self._call(
+                    "POST",
+                    "/api/v1/users/me/subscriptions",
+                    data={
+                        "subscriptions": json.dumps(
+                            [{"name": channel_name, "description": description}]
+                        ),
+                        "invite_only": json.dumps(channel_type == "channel_private"),
+                    },
+                )
+            except ZulipError as exc:
+                raise BridgeOperationError(
+                    f"Zulip would not create the channel {channel_name!r}: {exc.msg}"
+                ) from exc
+            stream_id = await self._created_stream_id(channel_name)
+            self._self_subscribed.add(stream_id)
+            if self._subscribed is not None:
+                self._subscribed.add(stream_id)
+        finally:
+            self._creating.discard(key)
+        return CreatedChannel(id=str(stream_id), name=channel_name)
+
+    async def _refuse_archived_name(self, name: str) -> None:
+        """Refuse a name an archived channel has: Zulip keeps it, and a
+        subscription to the name would subscribe the bot to that channel."""
+        try:
+            answer = await self._call(
+                "GET", "/api/v1/streams", params={"exclude_archived": "false"}
             )
         except ZulipError as exc:
+            if transient(exc) or dead_bot(exc):
+                raise
             raise BridgeOperationError(
-                f"Zulip would not create the channel {name!r}: {exc.msg}"
+                f"Zulip would not list its channels, so whether {name!r} is free "
+                f"can't be told: {exc.msg}"
             ) from exc
-        stream_id = int(found["stream_id"])
-        self._self_subscribed.add(stream_id)
-        if self._subscribed is not None:
-            self._subscribed.add(stream_id)
-        return CreatedChannel(id=str(stream_id), name=name)
+        key = name.lower()
+        for stream in answer.get("streams", []):
+            if stream.get("is_archived") and str(stream.get("name", "")).lower() == key:
+                raise BridgeOperationError(
+                    f"Zulip has an archived channel named {name!r}, and keeps its "
+                    "name. Pick another name, or unarchive that channel in Zulip "
+                    "and connect the room to it."
+                )
+
+    async def _created_stream_id(self, name: str) -> int:
+        """The id of the channel named `name` the bot has just made, asked
+        again where Zulip could not be reached."""
+        tries = 1
+        while True:
+            try:
+                found = await self._call(
+                    "GET", "/api/v1/get_stream_id", params={"stream": name}
+                )
+                return int(found["stream_id"])
+            except (ZulipError, httpx.HTTPError) as exc:
+                passing = not isinstance(exc, ZulipError) or transient(exc)
+                if not passing or tries >= _CREATED_LOOKUP_TRIES:
+                    raise BridgeOperationError(
+                        f"Zulip made the channel {name!r} but would not say which "
+                        f"channel it is: {exc}. Connect the room to that channel "
+                        "instead."
+                    ) from exc
+                logger.warning(
+                    "Zulip made channel %r but could not be asked its id, "
+                    "asking again: %s",
+                    name,
+                    exc,
+                )
+            tries += 1
+            await asyncio.sleep(self.retry_seconds)
 
     async def retire_channel(self, external_channel_id: str) -> RetireOutcome:
         """Unsubscribe the bot from the channel, which stays with its people."""

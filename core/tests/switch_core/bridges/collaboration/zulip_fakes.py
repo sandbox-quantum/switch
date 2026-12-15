@@ -154,6 +154,8 @@ class FakeZulip:
         self.uploads: dict[str, tuple[bytes, str]] = {}
         self.typing: list[dict[str, str]] = []
         self.poll_wait = 0.01
+        # Seconds the server's clock is ahead of this machine's.
+        self.clock_offset = 0.0
         # Called once, after the next page of unread messages is read: for
         # something to happen while the bridge catches up.
         self.after_unread_page: Callable[[], None] | None = None
@@ -252,6 +254,7 @@ class FakeZulip:
         members: tuple[int, ...] = (),
         bot_in: bool = True,
         topics_policy: str = "inherit",
+        creator: int | None = None,
     ) -> int:
         stream_id = next(self._stream_ids)
         subscribers = set(members) | ({BOT_ID} if bot_in else set())
@@ -261,6 +264,8 @@ class FakeZulip:
             "invite_only": private,
             "is_archived": False,
             "topics_policy": topics_policy,
+            "creator_id": creator,
+            "date_created": int(time.time() + self.clock_offset),
             "subscribers": subscribers,
         }
         return stream_id
@@ -577,6 +582,9 @@ class FakeZulip:
             "stream_id": stream_id,
             "name": stream["name"],
             "invite_only": stream["invite_only"],
+            "is_archived": stream["is_archived"],
+            "creator_id": stream["creator_id"],
+            "date_created": stream["date_created"],
         }
 
     def _submessage(self, sender: int, message_id: int, content: dict[str, Any]) -> int:
@@ -741,10 +749,23 @@ class FakeZulip:
                 return ok()
             case ("GET", ["get_stream_id"]):
                 for sid, stream in self.streams.items():
-                    if stream["name"].lower() == params["stream"].lower():
+                    if (
+                        stream["name"].lower() == params["stream"].lower()
+                        and not stream["is_archived"]
+                    ):
                         return ok(stream_id=sid)
                 return error(
                     "BAD_REQUEST", f"Invalid channel name '{params['stream']}'"
+                )
+            case ("GET", ["streams"]):
+                archived = not json.loads(params.get("exclude_archived", "true"))
+                return ok(
+                    streams=[
+                        {k: v for k, v in s.items() if k != "subscribers"}
+                        for s in self.streams.values()
+                        if (not s["invite_only"] or BOT_ID in s["subscribers"])
+                        and (archived or not s["is_archived"])
+                    ]
                 )
             case ("GET", ["streams", stream_id]):
                 shown = self.streams.get(int(stream_id))
@@ -991,7 +1012,17 @@ class FakeZulip:
     def _subscribe(self, data: dict[str, str]) -> httpx.Response:
         principals = [int(p) for p in json.loads(data.get("principals", f"[{BOT_ID}]"))]
         for sub in json.loads(data["subscriptions"]):
-            found = [sid for sid, s in self.streams.items() if s["name"] == sub["name"]]
+            if len(sub["name"]) > 60:
+                return error(
+                    "BAD_REQUEST", "Channel name too long (limit: 60 characters)."
+                )
+            if len(sub.get("description", "")) > 1024:
+                return error("BAD_REQUEST", "description is too long (limit: 1024)")
+            found = [
+                sid
+                for sid, s in self.streams.items()
+                if s["name"].lower() == sub["name"].lower()
+            ]
             if found:
                 stream_id = found[0]
             else:
@@ -999,6 +1030,7 @@ class FakeZulip:
                     sub["name"],
                     private=json.loads(data.get("invite_only", "false")),
                     bot_in=False,
+                    creator=BOT_ID,
                 )
             for principal in principals:
                 if principal not in self.users:
