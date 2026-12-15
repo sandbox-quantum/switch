@@ -1132,7 +1132,10 @@ async def hold_service_grant(
             agent_name=agent.name,
             agent_id=agent.id,
             asks_to=(
-                f"give **{agent_label_with_identifier(agent.display_name, agent.name)}** "
+                "use a service itself"
+                if caller.id == agent.id
+                else "give "
+                f"**{agent_label_with_identifier(agent.display_name, agent.name)}** "
                 "access to a service"
             ),
             fields=("service",),

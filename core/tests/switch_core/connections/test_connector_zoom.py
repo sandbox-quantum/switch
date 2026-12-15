@@ -21,7 +21,7 @@ from switch_core.connections.adapters.oauth import (
     OAuthClientCredentials,
     StaticClient,
 )
-from switch_core.connections.broker import ServiceBroker, ServiceError
+from switch_core.connections.broker import ServiceBroker
 from switch_core.connections.flows import FlowError, ServiceFlows, connect_levels
 from switch_core.connections.loader import CATALOG, SKILL_FORBIDDEN
 from switch_core.connections.sign_in_flows import FlowUsedError, StoredFlow, digest
@@ -63,7 +63,7 @@ def test_zoom_catalog_gating_scopes_and_skill() -> None:
     entry = CATALOG["zoom"]
     defn = entry.definition
     assert defn.enabled is True
-    assert defn.feature_flag == BETA_CONNECTORS
+    assert defn.feature_flag is None
     assert defn.adapter == "oauth"
     assert defn.auth.refresh == "rotating"
     assert defn.auth.oauth is not None
@@ -128,15 +128,9 @@ def test_zoom_catalog_gating_scopes_and_skill() -> None:
     for phrase in SKILL_FORBIDDEN:
         assert phrase.lower() not in skill.lower()
 
-    broker_off = _broker(False)
-    assert broker_off.is_enabled("zoom") is False
-    with pytest.raises(ServiceError) as exc:
-        broker_off._entry("zoom")
-    assert exc.value.status_code == 404
-
-    broker_on = _broker(True)
-    assert broker_on.is_enabled("zoom") is True
-    assert broker_on.is_beta("zoom") is True
+    broker = _broker(False)
+    assert broker.is_enabled("zoom") is True
+    assert broker.is_beta("zoom") is False
 
 
 async def test_zoom_prm_discovery_basic_auth_pkce_levels_identity_rotation_and_revocation() -> (

@@ -15,7 +15,7 @@ from switch_core.connections.adapters.oauth import (
     OAuthClientCredentials,
     StaticClient,
 )
-from switch_core.connections.broker import ServiceBroker, ServiceError
+from switch_core.connections.broker import ServiceBroker
 from switch_core.connections.loader import CATALOG
 from switch_core.db.stores.service_connection_store import ServiceConnectionStore
 from switch_core.db.stores.workspace_service_store import WorkspaceServiceStore
@@ -48,7 +48,7 @@ def _broker(flag_on: bool) -> ServiceBroker:
 def test_canva_catalog_gating_and_minimal_scopes() -> None:
     defn = CATALOG["canva"].definition
     assert defn.enabled is True
-    assert defn.feature_flag == BETA_CONNECTORS
+    assert defn.feature_flag is None
     assert defn.auth.oauth is not None
     assert defn.auth.oauth.registration == "dynamic"
     assert defn.auth.oauth.redirect == ["loopback"]
@@ -64,15 +64,9 @@ def test_canva_catalog_gating_and_minimal_scopes() -> None:
     assert "brandtemplate:content:write" not in defn.access.write.scopes
     assert "help:answers:write" not in defn.access.write.scopes
 
-    broker_off = _broker(False)
-    assert broker_off.is_enabled("canva") is False
-    with pytest.raises(ServiceError) as exc:
-        broker_off._entry("canva")
-    assert exc.value.status_code == 404
-
-    broker_on = _broker(True)
-    assert broker_on.is_enabled("canva") is True
-    assert broker_on.is_beta("canva") is True
+    broker = _broker(False)
+    assert broker.is_enabled("canva") is True
+    assert broker.is_beta("canva") is False
 
 
 async def test_canva_oauth_discovery_pkce_mcp_identity_refresh_and_revocation() -> None:

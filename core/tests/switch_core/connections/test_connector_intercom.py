@@ -23,7 +23,7 @@ from switch_core.connections.adapters.oauth import (
     OAuthClientCredentials,
     StaticClient,
 )
-from switch_core.connections.broker import ServiceBroker, ServiceError
+from switch_core.connections.broker import ServiceBroker
 from switch_core.connections.flows import (
     FlowError,
     PasteEndedError,
@@ -151,7 +151,7 @@ def test_intercom_catalog_gating_minimal_scopes_and_tiers() -> None:
     defn = entry.definition
 
     assert defn.enabled is True
-    assert defn.feature_flag == BETA_CONNECTORS
+    assert defn.feature_flag is None
     assert defn.category == "Customer support"
     assert defn.publisher == "Intercom"
     assert defn.adapter == "oauth"
@@ -238,15 +238,9 @@ def test_intercom_catalog_gating_minimal_scopes_and_tiers() -> None:
     assert "add_internal_note" in skill
     assert "unsnooze" in skill.lower()
 
-    broker_off = _broker(False)
-    assert broker_off.is_enabled("intercom") is False
-    with pytest.raises(ServiceError) as exc:
-        broker_off._entry("intercom")
-    assert exc.value.status_code == 404
-
-    broker_on = _broker(True)
-    assert broker_on.is_enabled("intercom") is True
-    assert broker_on.is_beta("intercom") is True
+    broker = _broker(False)
+    assert broker.is_enabled("intercom") is True
+    assert broker.is_beta("intercom") is False
 
 
 def test_intercom_adapter_registers_only_loopback_ports_and_mcp_scope() -> None:
@@ -258,25 +252,14 @@ def test_intercom_adapter_registers_only_loopback_ports_and_mcp_scope() -> None:
     )
     http = httpx.AsyncClient()
 
-    adapters_off = build_adapters(
+    adapters = build_adapters(
         CATALOG,
         github_app=None,
         oauth_clients={},
         http=http,
         registration=reg,
-        feature_flags={BETA_CONNECTORS: False},
     )
-    assert "intercom" not in adapters_off
-
-    adapters_on = build_adapters(
-        CATALOG,
-        github_app=None,
-        oauth_clients={},
-        http=http,
-        registration=reg,
-        feature_flags={BETA_CONNECTORS: True},
-    )
-    adapter = adapters_on["intercom"]
+    adapter = adapters["intercom"]
     assert isinstance(adapter, OAuthAdapter)
     client = adapter._client
     assert isinstance(client, RegisteredClient)

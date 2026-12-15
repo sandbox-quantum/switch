@@ -81,9 +81,12 @@ def test_github_gets_its_adapter_where_the_app_is_set_up(tmp_path: Path) -> None
         "amplitude",
         "atlassian",
         "bitbucket",
+        "canva",
         "cloudflare",
         "datadog",
+        "intercom",
         "linear",
+        "miro",
         "monday",
         "notion",
         "pendo",
@@ -93,6 +96,22 @@ def test_github_gets_its_adapter_where_the_app_is_set_up(tmp_path: Path) -> None
     }
     assert isinstance(adapters["github"], GitHubAdapter)
     assert adapters["github"].can_issue is True
+    # Without GATEWAY_PUBLIC_URL, core-only dynamic connectors (calendly) and
+    # CIMD connectors (vercel) gracefully degrade to None instead of crashing startup.
+    assert "calendly" not in adapters
+    assert "vercel" not in adapters
+
+    ga_with_public_url = build_adapters(
+        CATALOG,
+        github_app=app,
+        oauth_clients={},
+        http=HTTP,
+        registration=replace(REG, public_url="https://switch.example.com"),
+    )
+    assert {"calendly", "vercel"} <= set(ga_with_public_url)
+    assert not (
+        {"grafana", "launchdarkly", "marketo", "stripe"} & set(ga_with_public_url)
+    )
 
     beta_adapters = build_adapters(
         CATALOG,
@@ -102,20 +121,8 @@ def test_github_gets_its_adapter_where_the_app_is_set_up(tmp_path: Path) -> None
         registration=replace(REG, public_url="https://switch.example.com"),
         feature_flags={"beta_connectors": True},
     )
-    assert {
-        "calendly",
-        "grafana",
-        "intercom",
-        "launchdarkly",
-        "marketo",
-        "miro",
-        "stripe",
-        "vercel",
-    } <= set(beta_adapters)
+    assert {"grafana", "launchdarkly", "marketo", "stripe"} <= set(beta_adapters)
 
-    # Without GATEWAY_PUBLIC_URL, core-only dynamic connectors (calendly) and
-    # CIMD connectors gracefully degrade to None (unavailable: needs_public_url)
-    # instead of crashing server startup.
     beta_without_public_url = build_adapters(
         CATALOG,
         github_app=app,
@@ -124,8 +131,6 @@ def test_github_gets_its_adapter_where_the_app_is_set_up(tmp_path: Path) -> None
         registration=replace(REG, public_url=None),
         feature_flags={"beta_connectors": True},
     )
-    assert "calendly" not in beta_without_public_url
-    assert "vercel" not in beta_without_public_url
     assert {"grafana", "launchdarkly", "stripe"} <= set(beta_without_public_url)
 
 

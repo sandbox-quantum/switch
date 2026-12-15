@@ -193,7 +193,8 @@ def refuse_managing_self(agent_id: str) -> None:
             "owner approves it in the room. To run with another model, advanced "
             "settings or instructions, call request_room_settings for the room "
             "you are in alone or request_own_settings for everywhere: your "
-            "owner approves either in the room."
+            "owner approves either in the room. To use a service your owner "
+            "connected, call request_own_service: your owner approves that too."
         )
 
 
