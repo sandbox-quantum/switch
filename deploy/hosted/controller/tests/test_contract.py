@@ -194,3 +194,27 @@ def test_each_bad_sample_has_its_own_name():
     """Two bad samples of one name would write one file, and the earlier would silently go."""
     slugs = [bad.slug for bad in contract.BAD]
     assert len(slugs) == len(set(slugs)), sorted({s for s in slugs if slugs.count(s) > 1})
+
+
+def test_the_only_calls_across_every_namespace_on_box_objects_are_the_statefulset_list(files):
+    """The one cluster-wide read on a namespaced box object: `list` on `apps/statefulsets`, by the scaler and the
+    provisioner alone, with no name. No `get` or `watch` across namespaces, and no other namespaced resource read
+    across them, so the grant the cluster gives for it can stay that narrow."""
+    rbac = json.loads(files["rbac.json"])
+    cluster_scoped = {
+        "namespaces",
+        "nodes",
+        "persistentvolumes",
+        "volumesnapshotcontents",
+        "storageclasses",
+    }
+    across = {
+        (account, c["verb"], c["group"], c["resource"], c["subresource"], c["name"])
+        for account, calls in rbac["calls"].items()
+        for c in calls
+        if c["namespace"] == "" and c["resource"] not in cluster_scoped
+    }
+    assert across == {
+        (contract.ACCOUNT["controller"], "list", "apps", "statefulsets", "", ""),
+        (contract.ACCOUNT["provisioner"], "list", "apps", "statefulsets", "", ""),
+    }
