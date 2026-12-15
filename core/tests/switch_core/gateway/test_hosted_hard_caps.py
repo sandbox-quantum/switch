@@ -4,6 +4,7 @@ past 20,000 and at the edge."""
 from __future__ import annotations
 
 import json
+import logging
 
 import httpx
 import pytest
@@ -24,6 +25,7 @@ from switch_core.gateway.hosted_provisioner import (
     ClaimRequest,
     ListedReport,
 )
+from switch_core.security_events import LOGGER_NAME
 from switch_core.visibility.cluster_report import MAX_NODES, ClusterReport
 from tests.switch_core.gateway.test_cloud_controller_machines import (
     HEADERS,
@@ -38,6 +40,7 @@ from tests.switch_core.gateway.test_hosted_box_removal import (  # noqa: F401
 )
 from tests.switch_core.gateway.test_hosted_network import (  # noqa: F401
     NETWORK,
+    _logged,
     network_app,
 )
 from tests.switch_core.gateway.test_hosted_provisioner import (  # noqa: F401
@@ -283,3 +286,36 @@ async def test_a_full_cluster_report_is_taken(harness: Harness) -> None:
         )
     assert response.status_code == 200, response.text[:200]
     assert size < MAX_CLUSTER_REPORT_BYTES < REQUEST_MAX_BYTES  # about 2.3 MB
+
+
+async def test_one_window_in_several_posts_is_counted_whole_and_once(
+    network_app,  # noqa: F811
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Core keeps nothing per window: each post's boxes are their own lines
+    (the monitors sum the lines), so a window split across posts loses or
+    replaces nothing. The reporter puts the window's unattributed and dropped
+    counts on its first post only, so they're counted once. Nothing limits how
+    many posts a reporter makes: the gateway only bounds requests at once, and
+    the reporter sends one at a time."""
+    caplog.set_level(logging.INFO, logger=LOGGER_NAME)
+    first = [_box(i) for i in range(MAX_BOXES)]
+    second = [_box(MAX_BOXES + i) for i in range(5)]
+    for boxes, unattributed in ((first, 4), (second, 0)):
+        sent = await network_app.client.post(
+            "/hosted-network/report",
+            headers=_bearer(NETWORK),
+            json={
+                "window_seconds": 60,
+                "boxes": boxes,
+                "unattributed_requests": unattributed,
+            },
+        )
+        assert sent.status_code == 204, sent.text[:200]
+    lines = _logged(caplog, "hosted.box_network")
+    assert len(lines) == MAX_BOXES + 5
+    assert {details["box"] for _, details in lines} == {
+        b["box"] for b in first + second
+    }
+    [(_, gap)] = _logged(caplog, "hosted.box_network_unattributed")
+    assert gap["requests"] == 4

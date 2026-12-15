@@ -699,6 +699,11 @@ ROLLOUT_MAX_BYTES = 1_000_000
 ROLLOUT_UNPACKED_MAX_BYTES = 32 * 1024 * 1024
 
 
+class ClaimTooLarge(ValueError):
+    """A claim too large for Core or a proxy in front of it even without its box list: nothing was claimed (a
+    ValueError, so the run loop logs it and tries again after its pause)."""
+
+
 class RolloutTooLarge(ValueError):
     """The progress doesn't fit its ConfigMap even packed (past about 70,000 boxes moved and not yet ready)."""
 
@@ -1872,6 +1877,7 @@ class BoxOperator:
         self._t2_refused_until = 0.0
         self._inventory_refused_until = 0.0
         self._movable_refused_until = 0.0
+        self._boxes_refused_until = 0.0
         self._removal: dict[str, Any] | None = (
             None  # the removal this operator holds: machine, namespace, token
         )
@@ -1919,6 +1925,10 @@ class BoxOperator:
         }
         if self._clock() >= self._inventory_refused_until:
             report.update(self._inventory())
+            if self._clock() < self._boxes_refused_until:
+                report.pop(
+                    "boxes", None
+                )  # too large for a proxy in front of Core (`_claim_smaller`)
             if self._rollout_summary is not None:
                 if self._clock() >= self._movable_refused_until:
                     report["rollout"] = self._rollout_summary
@@ -1953,26 +1963,12 @@ class BoxOperator:
         try:
             return self._core.claim(report)
         except HTTPError as error:
-            if error.code not in (413, 422) or not (
+            if error.code == 413:
+                return self._claim_smaller(report)
+            if error.code != 422 or not (
                 MOVABLE_KEY in report or any(key in report for key in INVENTORY_KEYS)
             ):
                 raise
-            if error.code == 413:
-                # Too large for Core or a proxy in front of it: the box lists go, the claim never does.
-                logger.error(
-                    "Box operator ALERT: the claim with its box lists was too large (413): boxes=%d"
-                    " movable=%d; claiming without them for an hour.",
-                    len(report.get("boxes") or []),
-                    len(report.get(MOVABLE_KEY) or []),
-                )
-                self._inventory_refused_until = self._clock() + INVENTORY_RETRY_S
-                return self._core.claim(
-                    {
-                        k: v
-                        for k, v in report.items()
-                        if k not in INVENTORY_KEYS and k != MOVABLE_KEY
-                    }
-                )
         if MOVABLE_KEY in report:
             # Most likely a Core from before the movable list and the `critical` stage: try again in the words it
             # takes, keeping the inventory.
@@ -2002,6 +1998,32 @@ class BoxOperator:
         self._inventory_refused_until = self._clock() + INVENTORY_RETRY_S
         logger.info("Core doesn't take the box map report; claiming without it for an hour.")
         return self._core.claim({k: v for k, v in report.items() if k not in INVENTORY_KEYS})
+
+    def _claim_smaller(self, report: dict) -> dict | None:
+        """A claim too large for Core or a proxy in front of it (413): claimed again without `boxes`, the larger
+        list, which isn't offered again for an hour. The rollout and its movable list stay: without them Core would
+        put every box behind the update to sleep. Still too large, nothing is claimed (an ALERT, raised): a claim is
+        never sent without the movable list it had."""
+        if "boxes" in report:
+            logger.error(
+                "Box operator ALERT: the claim with its box lists was too large (413): boxes=%d movable=%d;"
+                " claiming without the box list for an hour.",
+                len(report["boxes"]),
+                len(report.get(MOVABLE_KEY) or []),
+            )
+            self._boxes_refused_until = self._clock() + INVENTORY_RETRY_S
+            report = {k: v for k, v in report.items() if k != "boxes"}
+            try:
+                return self._core.claim(report)
+            except HTTPError as error:
+                if error.code != 413:
+                    raise
+        logger.error(
+            "Box operator ALERT: the claim was too large even without its box list (413): movable=%d; nothing"
+            " claimed.",
+            len(report.get(MOVABLE_KEY) or []),
+        )
+        raise ClaimTooLarge()
 
     def run_once(self) -> bool:
         """Takes the held removal one step on, then claims and makes at most one box. False when Core had nothing
