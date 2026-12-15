@@ -79,7 +79,11 @@ PREFIX = "SWITCH_NETWORK_REPORT_"
 WINDOW_S = 60.0
 MAX_HOSTS = 10  # Core's own limit per box
 MAX_HOST_IDS = 100_000  # past it, every host gets a new id
-MAX_BOXES = 60_000  # Core's own limit per window; past it, a box's requests count as unattributed
+MAX_BOXES = 60_000  # per window, above the box ceiling's limit; past it, a box's requests count as unattributed
+# A window is sent in posts of at most this many boxes (Core's own limit per post) and this many bytes, so a large
+# one is never one huge body: under the 1 MiB a proxy in front of Core may allow by default.
+POST_MAX_BOXES = 2000
+POST_MAX_BYTES = 512 * 1024
 MAX_HOSTS_TRACKED = 5000  # per box per window; beyond it, a new host counts but isn't kept
 CALL_TIMEOUT_S = 10.0
 DEFAULT_FILE = "/var/log/squid/box.log"
@@ -471,25 +475,59 @@ class HostIds:
         return new
 
 
+def _box_entry(box: str, entry: BoxWindow, ids: HostIds) -> dict[str, Any]:
+    busiest = sorted(
+        entry.hosts.items(), key=lambda kv: (-(kv[1].bytes_up + kv[1].bytes_down), kv[0])
+    )[:MAX_HOSTS]
+    return {
+        "box": box,
+        **vars(entry.totals),
+        "distinct_hosts": entry.distinct,
+        "hosts": [{"host": ids.of(host), **vars(totals)} for host, totals in busiest],
+    }
+
+
+def report_bodies(
+    window: Window, window_s: float, dropped_windows: int, ids: HostIds
+) -> list[tuple[dict[str, Any], list[str]]]:
+    """The window as posts to Core, each with the boxes it names: at most `POST_MAX_BOXES` boxes and about
+    `POST_MAX_BYTES` each. The first carries the window's unattributed requests and dropped windows; the others carry
+    none, so Core never counts them twice. Always at least one."""
+    seconds = max(1, min(3600, round(window_s)))
+    posts: list[tuple[list[dict[str, Any]], list[str]]] = [([], [])]
+    size = 0
+    for box, entry in sorted(window.boxes.items()):
+        line = _box_entry(box, entry, ids)
+        line_size = len(json.dumps(line, separators=(",", ":"))) + 1
+        boxes, names = posts[-1]
+        if boxes and (len(boxes) >= POST_MAX_BOXES or size + line_size > POST_MAX_BYTES):
+            posts.append(([], []))
+            boxes, names = posts[-1]
+            size = 0
+        boxes.append(line)
+        names.append(box)
+        size += line_size
+    return [
+        (
+            {
+                "window_seconds": seconds,
+                "boxes": boxes,
+                "unattributed_requests": window.unattributed if i == 0 else 0,
+                "dropped_windows": dropped_windows if i == 0 else 0,
+            },
+            names,
+        )
+        for i, (boxes, names) in enumerate(posts)
+    ]
+
+
 def report_body(
     window: Window, window_s: float, dropped_windows: int, ids: HostIds
 ) -> dict[str, Any]:
-    boxes = []
-    for box, entry in sorted(window.boxes.items()):
-        busiest = sorted(
-            entry.hosts.items(), key=lambda kv: (-(kv[1].bytes_up + kv[1].bytes_down), kv[0])
-        )[:MAX_HOSTS]
-        boxes.append(
-            {
-                "box": box,
-                **vars(entry.totals),
-                "distinct_hosts": entry.distinct,
-                "hosts": [{"host": ids.of(host), **vars(totals)} for host, totals in busiest],
-            }
-        )
+    """The whole window as one body (a window small enough for one post)."""
     return {
         "window_seconds": max(1, min(3600, round(window_s))),
-        "boxes": boxes,
+        "boxes": [_box_entry(box, entry, ids) for box, entry in sorted(window.boxes.items())],
         "unattributed_requests": window.unattributed,
         "dropped_windows": dropped_windows,
     }
@@ -556,9 +594,19 @@ class Reporter:
         if window.empty() and not self._dropped:
             self._carried = None
             return True
+        sent: set[str] = set()
+        head_sent = False
         try:
-            self._send(report_body(window, window_s, self._dropped, self._ids))
+            for body, names in report_bodies(window, window_s, self._dropped, self._ids):
+                self._send(body)
+                head_sent = True
+                sent.update(names)
         except Exception as error:
+            if head_sent:
+                # Core took the first post (the unattributed and dropped counts) and the boxes before this one:
+                # only the boxes after it are left.
+                self._dropped = 0
+                window = Window(boxes={b: e for b, e in window.boxes.items() if b not in sent})
             if self._carried is not None:
                 # Already carried once: this window goes, and is counted.
                 self._dropped += 1

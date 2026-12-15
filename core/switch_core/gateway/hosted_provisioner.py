@@ -151,9 +151,14 @@ RolloutBlocked = Literal[
 ]
 # The most boxes a rollout count may say: well above any ceiling.
 MAX_ROLLOUT_BOXES = 100_000
-# The most box namespaces one operator report lists: above the box ceiling's
-# limit (`hosted_box_ceiling`, 50,000) with room for boxes being removed.
-MAX_REPORTED_BOXES = 60_000
+# The most box namespaces a claim's `boxes` or `rollout_movable` lists: the box
+# ceiling's limit (`hosted_box_ceiling`, 50,000) with a tenth more. Both lists
+# full are about 3.8 MB, under the 4 MiB every request is held to
+# (`request_max_bytes`).
+MAX_REPORTED_BOXES = 55_000
+# The most entries the remover's report lists: `box-removals` is one Secret
+# (1 MiB, about 11,000 entries), so this is well above what it can hold.
+MAX_LISTED_REMOVALS = 20_000
 
 
 def _rollout_count() -> int:
@@ -694,7 +699,7 @@ class ListedEntry(BaseModel):
 class ListedReport(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    entries: list[ListedEntry] = Field(max_length=MAX_REPORTED_BOXES)
+    entries: list[ListedEntry] = Field(max_length=MAX_LISTED_REMOVALS)
 
 
 class ListedAnswer(BaseModel):

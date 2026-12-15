@@ -77,6 +77,24 @@
   },
   {
     "pages": true,
+    "service": "switch-hosted-provisioner",
+    "source": "box_operator.py",
+    "words": "Box operator ALERT: the box image update progress doesn't fit"
+  },
+  {
+    "pages": true,
+    "service": "switch-hosted-provisioner",
+    "source": "box_operator.py",
+    "words": "Box operator ALERT: the claim with its box lists was too large"
+  },
+  {
+    "pages": true,
+    "service": "switch-hosted-workers",
+    "source": "cluster_watch.py",
+    "words": "Cluster report ALERT: too large for Core or a proxy in front of it"
+  },
+  {
+    "pages": true,
     "service": "switch-egress-lists",
     "source": "egress_lists.py",
     "words": "box-owners ALERT"

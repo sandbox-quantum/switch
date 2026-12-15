@@ -49,7 +49,7 @@ SHARED_SERVICES: dict[str, int] = {
 }
 
 
-MAX_NODES = 10_000
+MAX_NODES = 5_000
 
 
 class ClusterNode(BaseModel):
@@ -86,7 +86,7 @@ class ClusterService(BaseModel):
 class ClusterReport(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    # 50,000 boxes (the box ceiling's limit) at five or more a node, with room over.
+    # 50,000 boxes (the box ceiling's limit) at ten or more a node.
     nodes: list[ClusterNode] = Field(max_length=MAX_NODES)
     services: list[ClusterService] = Field(max_length=50)
 
