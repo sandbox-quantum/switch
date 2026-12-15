@@ -218,7 +218,7 @@ function FailedPickCard({
   return (
     <div className="flex w-full flex-col gap-2.5 text-left">
       <div className="flex items-center gap-3">
-        <span className="bg-primary/10 dark:bg-primary/20 text-primary flex size-9 shrink-0 items-center justify-center rounded-md">
+        <span className="flex size-9 shrink-0 items-center justify-center rounded-md bg-[var(--jade-4)] text-[var(--jade-11)]">
           <Icon className="size-[18px]" />
         </span>
         <span className="flex min-w-0 flex-1 flex-col">
@@ -586,9 +586,9 @@ export function SkillImportDialog({
                   shownFailure ? 'px-3 py-3' : 'px-4 py-6'
                 } ${
                   dragOver
-                    ? 'bg-primary/10 border-primary border-dashed'
+                    ? 'border-dashed border-[var(--jade-8)] bg-[var(--jade-3)]'
                     : shownFailure
-                      ? 'bg-primary/5 dark:bg-primary/15 border-primary border-solid'
+                      ? 'border-solid border-[var(--jade-8)] bg-[var(--jade-3)]'
                       : 'bg-muted/20 border-dashed border-border'
                 }`}
               >

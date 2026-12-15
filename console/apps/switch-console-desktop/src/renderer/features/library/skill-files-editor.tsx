@@ -642,7 +642,7 @@ export function SkillFilesEditor({
         }}
         className={`flex items-center justify-center gap-2 rounded-lg border border-dashed text-center transition-colors ${
           rows.length === 0 ? 'flex-col px-4 py-6' : 'flex-wrap px-3 py-2'
-        } ${fileDragOver ? 'bg-primary/5 border-primary' : 'bg-muted/20 border-border'} ${
+        } ${fileDragOver ? 'border-[var(--jade-8)] bg-[var(--jade-3)]' : 'bg-muted/20 border-border'} ${
           dropBlocked ? 'opacity-60' : ''
         }`}
       >
