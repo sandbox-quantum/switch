@@ -58,6 +58,7 @@
     "remove_users_from_room",
     "request_agent_deletion",
     "request_agent_rule",
+    "request_own_service",
     "request_own_settings",
     "request_room_settings",
     "run_template",
