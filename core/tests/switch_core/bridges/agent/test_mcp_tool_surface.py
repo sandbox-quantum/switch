@@ -86,6 +86,8 @@ async def test_skill_library_tools_exist_only_with_their_group_enabled() -> None
     finally:
         disable_operation_group(SKILL_LIBRARY_OPERATIONS)
     assert SKILL_LIBRARY_TOOLS <= names
+
+
 async def test_task_tools_are_not_operations() -> None:
     """Not served over the HTTP front door either, which shares the operations."""
     assert not REMOVED_TASK_TOOLS & set(all_operations())
