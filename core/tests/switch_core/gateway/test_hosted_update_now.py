@@ -614,6 +614,8 @@ async def test_now_stops_running_turns_and_tells_their_rooms(app) -> None:  # ty
         )
     assert statuses == ["interrupted"]
     (post,) = app.posts.calls
+    # How many replies were stopped, as a number: never whose.
+    assert [p.get("replies_stopped") for p in await _presses(app)][-1] == 1
     assert post["body"] == UPDATE_NOTICE_TEXT
     assert post["room_id"] == room_id
     assert post["client_txn_id"] == "restart:cmd-1"

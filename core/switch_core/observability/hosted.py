@@ -1279,19 +1279,40 @@ UPDATE_NOW_RESULTS = (
     "not_owner",
     "not_available",
     "in_progress",
+    "target_changed",
     "limit",
+    "daily_limit",
     "busy",
     "done",
     "failed",
 )
+#: Why an update failed, as `box_update_now.ERRORS` names it; `none` for any
+#: other result.
+UPDATE_NOW_REASONS = (
+    "not_available",
+    "stopped",
+    "update_failed",
+    "start_failed",
+    "rollback_failed",
+    "stayed_busy",
+    "newer_testing",
+    "none",
+)
 
 
-def record_update_now(result: str) -> None:
-    """Count one press of Update, or one update's end, by a fixed `result`,
-    at once. Never which box or who."""
+def record_update_now(result: str, reason: str) -> None:
+    """Count one press of Update, or one update's end, by a fixed `result`
+    and, for `failed`, a fixed `reason` (otherwise `none`), at once. Never
+    which box or who."""
     if result not in UPDATE_NOW_RESULTS:
         return
-    metrics().increment(HOSTED_UPDATE_NOW, {"result": result})
+    metrics().increment(
+        HOSTED_UPDATE_NOW,
+        {
+            "result": result,
+            "reason": reason if reason in UPDATE_NOW_REASONS else "none",
+        },
+    )
 
 
 def record_update_now_seconds(seconds: float) -> None:
@@ -1349,7 +1370,9 @@ ROUTE_REFUSALS = (
     "not_owner",
     "not_available",
     "in_progress",
+    "target_changed",
     "limit",
+    "daily_limit",
     "busy",
     "other",
 )

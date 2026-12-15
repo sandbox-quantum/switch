@@ -620,7 +620,7 @@ async def _refuse(
 ) -> PressRefused:
     """The refusal, audited (the caller commits) and counted."""
     await _audit_press(session, key, machine, user_id, mode, refused.code)
-    record_update_now(refused.code)
+    record_update_now(refused.code, "none")
     return refused
 
 
@@ -712,7 +712,7 @@ async def press(
     if machine.owner_id != user_id:
         # As the lifecycle route answers someone else's machine: as if it
         # weren't there, and nothing recorded of a move nobody may make.
-        record_update_now("not_owner")
+        record_update_now("not_owner", "none")
         raise PressRefused(404, "not_found", NOT_FOUND)
     if await _presses_last_minute(session, user_id, now) >= PRESSES_PER_MINUTE:
         raise await _refuse(
@@ -732,7 +732,7 @@ async def press(
             mode,
             "downgraded" if downgraded else "changed",
         )
-        record_update_now("downgraded" if downgraded else "changed")
+        record_update_now("downgraded" if downgraded else "changed", "none")
         await session.flush()
         return Pressed(active, downgraded)
     rollout = await read_rollout(session, now)
@@ -807,7 +807,7 @@ async def press(
     await _audit_press(
         session, key, machine, user_id, mode, "downgraded" if downgraded else "accepted"
     )
-    record_update_now("downgraded" if downgraded else "accepted")
+    record_update_now("downgraded" if downgraded else "accepted", "none")
     await session.flush()
     return Pressed(request, downgraded)
 
@@ -837,7 +837,7 @@ def _finish(
     request.error = error
     request.finished_at = now
     request.updated_at = now
-    record_update_now(state)
+    record_update_now(state, error or "none")
     if state == "done":
         record_update_now_seconds((now - request.started_at).total_seconds())
 
@@ -1132,10 +1132,29 @@ async def advance(
     if box is not None and state in ("done", "failed"):
         await _alert_outcome(session_factory, box, state, error, now)
     if interrupt and tenant_id is not None:
-        await interrupt_turns(
+        stopped = await interrupt_turns(
             session_factory, _Interrupt(tenant_id, machine_id), post_as_agent, now
         )
+        await _audit_replies_stopped(session_factory, box, stopped)
     return state
+
+
+async def _audit_replies_stopped(
+    session_factory: async_sessionmaker[AsyncSession], box: str | None, stopped: int
+) -> None:
+    """Record how many replies a forced update stopped: a number, never whose
+    or where."""
+    with no_tenant():
+        async with session_factory() as session:
+            await record_server_audit_event(
+                session,
+                actor_user_id=None,
+                action=ServerAuditAction.HOSTED_BOX_UPDATE_NOW,
+                target_type="box",
+                target_id=box,
+                details={"phase": "replies_stopped", "replies_stopped": stopped},
+            )
+            await session.commit()
 
 
 #: The alert each failure that leaves the team something to look at raises.
