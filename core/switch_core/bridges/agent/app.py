@@ -40,6 +40,7 @@ from switch_core.db.stores.api_key_store import ApiKeyStore
 from switch_core.db.stores.collaboration_bridge_store import CollaborationBridgeStore
 from switch_core.db.stores.external_user_store import ExternalUserStore
 from switch_core.db.stores.room_store import RoomStore
+from switch_core.db.stores.skill_blob_store import SkillBlobStorageUnavailableError
 from switch_core.gateway.admission import WAIT_S
 from switch_core.gateway.ui import GatewayUi, GatewayUiMiddleware
 from switch_core.logging_context import log_context
@@ -54,6 +55,7 @@ from switch_core.session_activity.outcomes import ApprovalOutcomes
 from switch_core.sessions.errors import SessionError
 from switch_core.sessions.http import session_error_response
 from switch_core.skill_limits import set_skill_limits
+from switch_core.skill_storage import configure_skill_storage
 from switch_core.telemetry import TelemetryService
 from switch_core.telemetry.attribution import TelemetryAttributionMiddleware
 from switch_core.trust.client import TrustClient
@@ -179,6 +181,18 @@ def create_agent_bridge_app(
     app.add_exception_handler(HTTPException, log_http_exceptions)  # type: ignore[arg-type]
     app.add_exception_handler(RequestValidationError, log_validation_errors)  # type: ignore[arg-type]
     app.add_exception_handler(SessionError, session_error_response)
+
+    async def _skill_storage_unavailable_response(
+        _request: Request, _exc: Exception
+    ) -> JSONResponse:
+        return JSONResponse(
+            status_code=503,
+            content={"detail": "Skill storage is temporarily unavailable. Try again."},
+        )
+
+    app.add_exception_handler(
+        SkillBlobStorageUnavailableError, _skill_storage_unavailable_response
+    )
     app.include_router(activity_router, tags=["session activity"])
     app.include_router(api_router, prefix="/agents", tags=["api"])
     app.include_router(service_router, prefix="/agents", tags=["service connections"])
@@ -260,6 +274,7 @@ def create_agent_bridge_app(
     # Outermost, so an oversize body is refused before any layer reads it:
     # the refusal breaker reads a token exchange's body to name its caller.
     set_skill_limits(config.skill_limits)
+    configure_skill_storage(config, session_factory)
     app.add_middleware(
         BodyLimit,
         request_max_bytes=config.request_max_bytes,

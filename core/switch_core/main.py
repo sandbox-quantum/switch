@@ -291,6 +291,7 @@ from switch_core.session_activity.maintenance import own_restart_sweep
 from switch_core.session_activity.outcomes import ApprovalOutcomes
 from switch_core.session_activity.service import AgentSessionActivityService
 from switch_core.signals import SignalBus
+from switch_core.skill_storage import probe_skill_storage
 from switch_core.telemetry.messages import MessageTelemetry
 from switch_core.telemetry.reporter import DailyReporter
 from switch_core.telemetry.service import TelemetryService
@@ -1839,6 +1840,7 @@ async def run(config: SwitchConfig, process_id: str) -> bool:
             # A background task's exception nobody retrieved is counted
             # before asyncio logs it as it always has.
             install_task_exception_counter(asyncio.get_running_loop())
+            await probe_skill_storage(config)
             observability = start_observability(
                 config=config,
                 version=switch_core_version(),

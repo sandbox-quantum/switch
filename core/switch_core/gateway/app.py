@@ -2,8 +2,9 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
-from fastapi import Depends, FastAPI
+from fastapi import Depends, FastAPI, Request
 from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from starlette.middleware.sessions import SessionMiddleware
 
@@ -34,6 +35,7 @@ from switch_core.db.stores.join_domain_store import JoinDomainStore
 from switch_core.db.stores.organization_store import OrganizationStore
 from switch_core.db.stores.room_group_store import RoomGroupStore
 from switch_core.db.stores.room_store import RoomStore
+from switch_core.db.stores.skill_blob_store import SkillBlobStorageUnavailableError
 from switch_core.db.stores.template_store import TemplateStore
 from switch_core.db.stores.usage_store import UsageStore
 from switch_core.db.stores.user_store import UserStore
@@ -347,6 +349,18 @@ def create_gateway_app(
     app.add_exception_handler(RequestValidationError, validation_error_response)
     app.add_exception_handler(SessionError, session_error_response)
     app.add_exception_handler(ChatError, chat_error_response)
+
+    async def _skill_storage_unavailable_response(
+        _request: Request, _exc: Exception
+    ) -> JSONResponse:
+        return JSONResponse(
+            status_code=503,
+            content={"detail": "Skill storage is temporarily unavailable. Try again."},
+        )
+
+    app.add_exception_handler(
+        SkillBlobStorageUnavailableError, _skill_storage_unavailable_response
+    )
     app.include_router(
         agent_sessions_router, prefix="/agent-sessions", tags=["session activity"]
     )

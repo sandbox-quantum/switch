@@ -11,6 +11,7 @@ from switch_core.bridges.agent.operations.context import get_agent_id, get_proto
 from switch_core.bridges.agent.operations.registry import operation
 from switch_core.db.models import AgentDefinition, require_tenant_id
 from switch_core.db.session_scope import tenant_session
+from switch_core.db.stores.skill_blob_store import SkillBlobStorageUnavailableError
 from switch_core.db.stores.skill_store import SKILL_MAIN_PATH, SkillStore
 from switch_core.feature_flags import skills_enabled
 from switch_core.skill_validation import (
@@ -70,17 +71,22 @@ async def read_skill(name: str, path: str | None = None) -> dict[str, Any]:
         )
         # Library skills only when the deployment has skills on; a template's
         # own skills (switch-buddy's) are read either way.
-        bundles = (
-            (
-                await _SKILL_STORE.list_bundles_for_agents(
-                    session,
-                    [agent_id],
-                    sharing_on=await _SKILL_STORE.sharing_on(session),
-                )
-            ).get(agent_id, [])
-            if skills_enabled(protocol.config.feature_flags)
-            else []
-        )
+        try:
+            bundles = (
+                (
+                    await _SKILL_STORE.list_bundles_for_agents(
+                        session,
+                        [agent_id],
+                        sharing_on=await _SKILL_STORE.sharing_on(session),
+                    )
+                ).get(agent_id, [])
+                if skills_enabled(protocol.config.feature_flags)
+                else []
+            )
+        except SkillBlobStorageUnavailableError as exc:
+            raise RuntimeError(
+                "Skill storage is temporarily unavailable. Please try again."
+            ) from exc
         wire_attached: list[dict[str, Any]] = []
         for b in bundles:
             try:
