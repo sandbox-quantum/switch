@@ -1818,6 +1818,8 @@ class ZulipAdapter(PlatformAdapter):
         if op == "add":
             self._learn_person(person, system=False)
         elif op == "update":
+            if user_id == self._bot_user_id and "full_name" in person:
+                self._bot_name = str(person["full_name"])
             known = self._people.get(user_id)
             if known is not None and "full_name" in person:
                 self._people[user_id] = _Person(

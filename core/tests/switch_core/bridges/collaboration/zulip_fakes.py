@@ -505,6 +505,13 @@ class FakeZulip:
             },
         )
 
+    def rename_user(self, user_id: int, name: str) -> None:
+        self.users[user_id]["full_name"] = name
+        self._emit(
+            "realm_user",
+            {"op": "update", "person": {"user_id": user_id, "full_name": name}},
+        )
+
     def make_private(self, stream_id: int) -> None:
         self.streams[stream_id]["invite_only"] = True
         self._emit(
@@ -568,7 +575,8 @@ class FakeZulip:
         return message
 
     def _mentions_bot(self, content: str) -> bool:
-        return f"@**{BOT_NAME}**" in content or f"@**{BOT_NAME}|{BOT_ID}**" in content
+        name = self.users[BOT_ID]["full_name"]
+        return f"@**{name}**" in content or f"@**{name}|{BOT_ID}**" in content
 
     def _deliver_message(self, message: dict[str, Any], mentioned: bool) -> None:
         flags = ["mentioned"] if mentioned else []

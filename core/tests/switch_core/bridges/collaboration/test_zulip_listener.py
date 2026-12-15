@@ -704,6 +704,16 @@ async def test_tagging_the_bot_is_reported_by_its_name(zulip: FakeZulip) -> None
     assert heard.messages[0].content == "@Switch hello"
 
 
+async def test_the_bot_renamed_is_tagged_by_its_new_name(zulip: FakeZulip) -> None:
+    ops = zulip.add_stream("ops")
+    adapter, heard = await _listening(zulip, listened_before())
+    zulip.rename_user(BOT_ID, "Switch Agents")
+    zulip.post(PERSON, ops, "deploys", "@**Switch Agents** hello")
+    await until(lambda: len(heard.messages) == 1)
+    await adapter.stop()
+    assert heard.messages[0].self_mention_token == "Switch Agents"
+
+
 async def test_a_bang_command_is_relayed_as_a_command(zulip: FakeZulip) -> None:
     ops = zulip.add_stream("ops")
     adapter, heard = await _listening(zulip, listened_before())
