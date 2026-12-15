@@ -8,6 +8,7 @@ import { rpc } from '@renderer/lib/ipc';
 import { useParams } from '@renderer/lib/layout/navigation-provider';
 import { isCloudMachine, type ManagedAgentView } from '@shared/core/managed-agents/managed-agents';
 import { managedAgentLabel } from './managed-agent-state';
+import { rememberSecretRequests } from './seen-secret-requests';
 import { agentSecretsKey, MANAGED_AGENTS_KEY } from './use-managed-agents-key';
 
 // No notice is about secrets: they are reread after the owner's own changes,
@@ -23,7 +24,11 @@ const WATCHED_MS = 30_000;
 export function useAgentSecretRequests(serverId: string, watch: boolean) {
   return useQuery({
     queryKey: [...agentSecretsKey(serverId), 'requests'],
-    queryFn: () => rpc.managedAgents.agentSecretRequests(serverId),
+    queryFn: async () => {
+      const requests = await rpc.managedAgents.agentSecretRequests(serverId);
+      if (requests) rememberSecretRequests(serverId, requests);
+      return requests;
+    },
     retry: false,
     staleTime: WATCHED_MS,
     refetchInterval: watch ? WATCHED_MS : false,

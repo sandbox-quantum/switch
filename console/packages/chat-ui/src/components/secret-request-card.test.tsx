@@ -141,10 +141,19 @@ describe("a secret request's card in a chat", () => {
     [{ expiresAt: '2020-01-01T00:00:00+00:00' }, /^Expired$/],
     [{ expiresAt: '2099-01-01T00:00:00+00:00' }, /^Answered$/],
   ])('says how an answered request ended, %o', (extra, label) => {
-    renderCard({ kind: 'settled' }, extra);
+    renderCard({ kind: 'settled', asked: null }, extra);
     expect(header()).toBeInTheDocument();
     expect(screen.getByText(label)).toBeInTheDocument();
     expect(screen.queryByLabelText('Value')).toBeNull();
+  });
+
+  it('keeps the name and purpose on an answered card, with how it ended under them', () => {
+    renderCard({ kind: 'settled', asked: REQUEST }, { answer: GIVEN });
+    const name = screen.getByText('EXAMPLE_TEST_KEY');
+    expect(name.tagName).toBe('CODE');
+    expect(screen.getByText('to call the example API')).toBeInTheDocument();
+    const status = screen.getByText(/Given by Ada/);
+    expect(name.compareDocumentPosition(status) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
   it("says the outcome Switch's answer names over the open form", () => {

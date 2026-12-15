@@ -4,6 +4,7 @@ import type { AnswerSecretRequestProps } from '@switch-console/chat-ui/host';
 import { useEffect, useState } from 'react';
 import type { ManagedAgentView } from '@shared/core/managed-agents/managed-agents';
 import { useAgentSecretRequests, useSecretAnswers } from './agent-secrets-tab';
+import { seenSecretRequest } from './seen-secret-requests';
 import { useManagedAgents } from './use-managed-agents';
 
 /**
@@ -37,7 +38,11 @@ export function ChatSecretRequest(props: AnswerSecretRequestProps) {
       asker={asker}
       answer={answer}
       expiresAt={expiresAt}
-      state={{ kind: settled ? 'settled' : 'notice' }}
+      state={
+        settled
+          ? { kind: 'settled', asked: seenSecretRequest(serverId, requestId) }
+          : { kind: 'notice' }
+      }
     />
   );
 }
@@ -53,7 +58,7 @@ function WaitingSecretRequest(
         asker={props.asker}
         answer={props.answer}
         expiresAt={props.expiresAt}
-        state={{ kind: props.waiting ? 'notice' : 'settled' }}
+        state={props.waiting ? { kind: 'notice' } : { kind: 'settled', asked: props.request }}
       />
     );
   return <WaitingFor {...props} agent={agent} />;
@@ -81,7 +86,7 @@ function WaitingFor({
       state={
         waiting || answer !== null
           ? { kind: 'waiting', request, sealing, give, decline }
-          : { kind: 'settled' }
+          : { kind: 'settled', asked: request }
       }
     />
   );

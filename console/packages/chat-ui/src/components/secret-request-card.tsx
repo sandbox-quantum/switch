@@ -16,14 +16,18 @@ import type { RequestAsker } from './chat-approval-card';
 /** How Switch's word to the agent says a request was answered, and when. */
 export type SecretRequestAnswer = { state: 'granted' | 'declined'; at: string };
 
+/** What a request asked for, which only its owner's app knows. */
+export type SecretRequestAsked = Pick<AgentSecretRequest, 'name' | 'purpose'>;
+
 /**
  * What the person reading the chat can do about the request: nothing (it is
- * not theirs to answer, or that is not known yet), see that it waits no more,
- * or answer it. `sealing` is the app's, as the Secrets section takes it.
+ * not theirs to answer, or that is not known yet), see that it waits no more
+ * (and what it asked for, when the app still knows), or answer it. `sealing`
+ * is the app's, as the Secrets section takes it.
  */
 export type SecretRequestState =
   | { kind: 'notice' }
-  | { kind: 'settled' }
+  | { kind: 'settled'; asked: SecretRequestAsked | null }
   | {
       kind: 'waiting';
       request: AgentSecretRequest;
@@ -66,6 +70,8 @@ export function SecretRequestCard({
   const owner = asker.ownerName ?? 'its owner';
   const ended = answered ?? answer;
   const request = state.kind === 'waiting' && ended === null ? state : null;
+  const asked =
+    state.kind === 'waiting' ? state.request : state.kind === 'settled' ? state.asked : null;
   const run = async (
     action: () => Promise<SecretAnswerResult>,
     outcome: SecretRequestAnswer['state'],
@@ -167,11 +173,11 @@ export function SecretRequestCard({
           {asker.ownedByViewer ? ' · your agent' : asker.ownerName && ` · owned by ${owner}`}
         </span>
       </p>
-      {state.kind === 'waiting' && (
+      {asked && (
         <>
-          <code className="mt-2 block font-mono text-sm">{state.request.name}</code>
+          <code className="mt-2 block font-mono text-sm">{asked.name}</code>
           <p className="mt-1 text-sm [overflow-wrap:anywhere] text-foreground-muted">
-            {state.request.purpose}
+            {asked.purpose}
           </p>
         </>
       )}
