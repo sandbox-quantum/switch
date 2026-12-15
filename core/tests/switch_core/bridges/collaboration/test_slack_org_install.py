@@ -57,6 +57,7 @@ class _Slack:
         self.listed: list[str | None] = []
         self.created: list[dict[str, Any]] = []
         self.group_teams: list[str | None] = []
+        self.users: dict[str, dict[str, Any]] = {}
 
     async def auth_test(self) -> _Response:
         return _Response({"ok": True, **self.auth})
@@ -87,6 +88,9 @@ class _Slack:
         return _Response(
             {"members": self.members.get(team_id, []), "response_metadata": {}}
         )
+
+    async def users_info(self, *, user: str) -> _Response:
+        return _Response({"user": self.users[user]})
 
     async def usergroups_list(
         self, *, include_disabled: bool, team_id: str | None
@@ -470,6 +474,21 @@ class TestStreamsAndLinks:
 
         assert requester == _Requester(user_id="U1", team_id="T2")
         assert adapter._stream_team(requester) == "T2"
+
+    async def test_a_message_read_back_without_its_workspace_uses_the_senders(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A message read back after a reconnect carries no `user_team`."""
+        slack = _Slack(auth=ORG_AUTH, teams=[["T1", "T2"]])
+        adapter = await _started(slack, monkeypatch)
+        slack.users = {"U1": {"id": "U1", "name": "ada", "team_id": "T2"}}
+
+        assert adapter._event_team({"user_team": "T1"}, "U1") == "T1"
+        assert adapter._event_team({"team": "T1"}, "U1") == "T1"
+        assert adapter._event_team({}, "U1") == ""
+        await adapter._resolve_user_name("U1")
+        assert adapter._event_team({}, "U1") == "T2"
+        assert adapter._event_team({}, None) == ""
 
     async def test_an_app_in_one_workspace_streams_to_its_own(
         self, monkeypatch: pytest.MonkeyPatch

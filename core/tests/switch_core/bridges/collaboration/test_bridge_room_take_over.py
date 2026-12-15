@@ -67,6 +67,7 @@ def _taken(*people: SimpleNamespace, complete: bool = True) -> TakenOver:
 class _Adapter:
     def __init__(self, *, refuse_notices: bool = False) -> None:
         self.notices: list[tuple[str, str]] = []
+        self.threads: list[str | None] = []
         self.answers: list[tuple[InboundCommand, str]] = []
         self._refuse_notices = refuse_notices
 
@@ -84,6 +85,7 @@ class _Adapter:
         if self._refuse_notices:
             raise RuntimeError("not_in_channel")
         self.notices.append((channel_id, content))
+        self.threads.append(thread_root_id)
         return f"{channel_id}:1.1"
 
     async def answer_command(self, cmd: InboundCommand, text: str) -> None:
@@ -183,7 +185,16 @@ def _core(
     return core
 
 
-def _command(command: str, args: str = "") -> InboundCommand:
+def _command(
+    command: str,
+    args: str = "",
+    *,
+    slash: bool = True,
+    running_post: str | None = "C1:9.9",
+) -> InboundCommand:
+    """A slash command, which reaches this app alone, under the "Running" post
+    it made; or, `slash=False`, one typed in the channel, which every app
+    there gets."""
     return InboundCommand(
         channel_id=CHANNEL,
         channel_type="channel_public",
@@ -191,6 +202,8 @@ def _command(command: str, args: str = "") -> InboundCommand:
         sender_name="ada",
         command=command,
         args=args,
+        message_ref=running_post if slash else "C1:8.8",
+        only_this_app=slash,
     )
 
 
@@ -379,11 +392,40 @@ async def test_a_command_where_another_app_runs_the_room_says_to_type_it(
 
     core._room_service.take_over_room.assert_not_awaited()
     core._room_service.create_room.assert_not_awaited()
-    assert len(core._adapter.answers) == 1
-    answered, text = core._adapter.answers[0]
-    assert answered.command == command
+    # Under the "Running" post, where the command said its result would be.
+    assert core._adapter.answers == []
+    assert core._adapter.threads == ["C1:9.9"]
+    [(channel, text)] = core._adapter.notices
+    assert channel == CHANNEL
     assert "runs through another Switch app here" in text
     assert typed in text
+
+
+async def test_a_slash_command_with_no_post_of_its_own_is_answered_privately() -> None:
+    core = _core()
+
+    await CollaborationCore._handle_inbound_command(
+        core, _command("invite-agent", "@helper", running_post=None)
+    )
+
+    assert core._adapter.notices == []
+    [(answered, text)] = core._adapter.answers
+    assert answered.command == "invite-agent"
+    assert "`!invite-agent @helper`" in text
+
+
+async def test_a_typed_command_is_left_to_the_app_with_the_room() -> None:
+    """Typed, it reached the other app too, which runs it: telling the person
+    to type what they just typed would only confuse them."""
+    core = _core()
+
+    await CollaborationCore._handle_inbound_command(
+        core, _command("invite-agent", "@helper", slash=False)
+    )
+
+    assert core._adapter.answers == []
+    assert core._adapter.notices == []
+    core._room_service.create_room.assert_not_awaited()
 
 
 async def test_a_command_with_no_room_for_another_reason_gets_no_such_answer() -> None:

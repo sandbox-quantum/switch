@@ -1486,6 +1486,8 @@ def test_typed_command_translates_slack_mention() -> None:
     assert len(commands) == 1
     assert commands[0].command == "invite-agent"
     assert commands[0].args == "@worker"
+    # Every app in the channel read it, so another Switch app may run it too.
+    assert commands[0].only_this_app is False
 
 
 def test_slash_command_maps_to_in_room_command() -> None:
@@ -1519,6 +1521,28 @@ def test_slash_command_maps_to_in_room_command() -> None:
     assert "username" not in fake.posts[0]
     assert "/reset @worker" in fake.posts[0]["text"]
     assert cmd.message_ref == "C123:111.1"
+
+
+def test_slash_command_reached_this_app_alone() -> None:
+    """Unlike a typed `!` command, which every app in the channel reads."""
+    adapter = _adapter()
+    adapter._web_client = _FakeSlashWebClient()  # type: ignore[assignment]
+    commands = _capture_commands(adapter)
+
+    _run(
+        adapter._handle_slash_command(
+            {
+                "command": "/reset",
+                "text": "@worker",
+                "channel_id": "C123",
+                "user_id": "U123",
+                "response_url": "https://hooks.slack.com/commands/T123/1/abc",
+            }
+        )
+    )
+
+    [cmd] = commands
+    assert cmd.only_this_app is True
 
 
 def test_slash_command_where_the_app_is_not_in_the_channel_asks_to_add_it(

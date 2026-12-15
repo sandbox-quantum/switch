@@ -1126,6 +1126,11 @@ class SlackAdapter(PlatformAdapter):
         self._granted_scopes: frozenset[str] | None = None
         self._tenant_id: str | None = None
         self._user_cache: dict[str, SlackUser] = {}
+        # Each person's workspace as Slack last described them, for a message
+        # that does not say which one it came from (one read back after a
+        # reconnect carries no `user_team`): an org-wide install's stream has
+        # to name it (`_stream_team`).
+        self._user_teams: dict[str, str] = {}
         # Whether each Slack user seen in a channel's member list is a bot (an
         # app's bot user, Slackbot) or a deactivated account, so lining a room
         # up with its channel asks Slack once per person, not on every pass.
@@ -2442,6 +2447,16 @@ class SlackAdapter(PlatformAdapter):
             return None
         channel_id = (thread_root_id or "").split(":", 1)[0]
         return self._thread_requester.get((channel_id, thread_ts))
+
+    def _event_team(self, event: Mapping[str, Any], user_id: str | None) -> str:
+        """The workspace a message's sender wrote from: the event says, or a
+        message read back after a reconnect, which does not, falls back on
+        the one Slack last described them in. Empty when neither knows."""
+        return str(
+            event.get("user_team")
+            or event.get("team")
+            or self._user_teams.get(user_id or "", "")
+        )
 
     def _stream_team(self, requester: _Requester) -> str:
         """The workspace a stream to `requester` names: the token's own, or
@@ -4150,6 +4165,8 @@ class SlackAdapter(PlatformAdapter):
                 user.get("is_bot") or user.get("deleted") or user_id == "USLACKBOT"
             )
             self._not_a_person[user_id] = excluded
+            if user.get("team_id"):
+                self._user_teams[user_id] = str(user["team_id"])
             if not excluded and user_id not in self._user_cache:
                 name = user.get("name", user_id)
                 self._user_cache[user_id] = SlackUser(
@@ -5796,7 +5813,7 @@ class SlackAdapter(PlatformAdapter):
                 thread_ts,
                 user_id,
                 bot_id,
-                str(event.get("user_team") or event.get("team") or ""),
+                self._event_team(event, user_id),
             )
         message_ref = f"{channel_id}:{message_ts}"
         stripped = text.strip()
@@ -5917,6 +5934,7 @@ class SlackAdapter(PlatformAdapter):
                     args=args,
                     channel_name=channel_name,
                     reply_ref=str(payload.get("response_url", "")) or None,
+                    only_this_app=True,
                 )
                 await self._on_command(inbound)
             return
@@ -5967,6 +5985,7 @@ class SlackAdapter(PlatformAdapter):
                     args=args,
                     message_ref=running_ref,
                     channel_name=channel_name,
+                    only_this_app=True,
                 )
             )
 
@@ -6221,6 +6240,8 @@ class SlackAdapter(PlatformAdapter):
             )
             resolved = SlackUser(name=name, display_name=display_name)
             self._user_cache[slack_user_id] = resolved
+            if user.get("team_id"):
+                self._user_teams[slack_user_id] = str(user["team_id"])
             self._remember_mention_target(name, slack_user_id)
             return resolved
         except SlackApiError as e:

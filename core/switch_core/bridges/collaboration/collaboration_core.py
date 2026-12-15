@@ -3295,10 +3295,17 @@ class CollaborationCore:
         )
 
     async def _tell_command_served_elsewhere(self, cmd: InboundCommand) -> None:
-        """Answer a command this app got in a channel whose room runs through
-        another app of the same channel (`_create_room_for_channel`), which
-        is otherwise left with no answer: the `!` form reaches every app in
-        the channel, the one with the room among them."""
+        """Answer a slash command this app got in a channel whose room runs
+        through another app of the same channel (`_create_room_for_channel`),
+        which is otherwise left with no answer: the `!` form reaches every app
+        in the channel, the one with the room among them.
+
+        Only a command that reached this app alone (`only_this_app`): a typed
+        one reached the other app too, which runs it. The answer goes under
+        the post the command made, where it said its result would be, when
+        there is one."""
+        if not cmd.only_this_app:
+            return
         with tenant_scope(self._bridge_tenant_id):
             elsewhere = await self._room_service.room_for_channel_elsewhere(
                 self._bridge_id, cmd.channel_id
@@ -3306,12 +3313,15 @@ class CollaborationCore:
         if elsewhere is None:
             return
         typed = f"!{cmd.command} {cmd.args}".rstrip()
-        await self._adapter.answer_command(
-            cmd,
+        text = (
             "This channel's Switch room runs through another Switch app here, "
             f"so this one can't run `{cmd.command}`. Type `{typed}` instead, "
-            "which reaches that app too.",
+            "which reaches that app too."
         )
+        if cmd.message_ref is not None:
+            await self._say_in_channel(cmd.channel_id, text, cmd.message_ref)
+        else:
+            await self._adapter.answer_command(cmd, text)
 
     async def _tell_command_refused(
         self, cmd: InboundCommand, refused: MessageRefused, transport_room_id: str
@@ -4845,6 +4855,7 @@ class CollaborationCore:
                     "Switch couldn't move this channel's room over to this app, "
                     "so it still runs through the other Switch app here. A "
                     "Switch admin can find why in the server's log.",
+                    None,
                 )
                 return None
             carried, links = await self._carry_people(taken)
@@ -4868,6 +4879,7 @@ class CollaborationCore:
             f"of {taken.from_display_name}, but part of the move failed, so "
             "some of it may not work here yet. A Switch admin can find why in "
             "the server's log.",
+            None,
         )
         # Anyone in the channel the old app never saw is in the room too.
         self._sync_members_soon([channel_id])
@@ -4949,11 +4961,13 @@ class CollaborationCore:
         await self._room_service.let_go_of_people(taken.room_id, taken.people)
         return carried, links
 
-    async def _say_in_channel(self, channel_id: str, text: str) -> None:
+    async def _say_in_channel(
+        self, channel_id: str, text: str, thread_root_id: str | None
+    ) -> None:
         """Post a notice as the app, logging rather than raising when the
         platform will not take it: what it reports has already happened."""
         try:
-            await self._adapter.admin_message(channel_id, text)
+            await self._adapter.admin_message(channel_id, text, thread_root_id)
         except Exception:
             logger.warning(
                 "Could not tell %s channel %s: %s",
