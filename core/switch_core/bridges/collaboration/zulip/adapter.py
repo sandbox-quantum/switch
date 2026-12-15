@@ -381,7 +381,9 @@ class ZulipAdapter(PlatformAdapter):
     first_catch_up_hours: float = 24.0
     #: Seconds before unread messages whose relay failed are read again.
     relay_retry_seconds: float = 30.0
-    #: Seconds between saves of the queue position while events arrive.
+    #: Seconds between saves of the queue position while each poll brings new
+    #: events. Once one brings none, the position is saved at once: until it
+    #: is, Zulip answers every poll at once with the events already handled.
     position_save_seconds: float = 2.0
     #: Seconds one attached file may take to download.
     download_seconds: float = 60.0
