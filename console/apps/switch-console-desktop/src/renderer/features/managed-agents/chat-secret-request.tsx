@@ -3,8 +3,9 @@ import type { AgentSecretRequest } from '@switch-console/chat-ui/contracts/agent
 import type { AnswerSecretRequestProps } from '@switch-console/chat-ui/host';
 import { useEffect, useState } from 'react';
 import type { ManagedAgentView } from '@shared/core/managed-agents/managed-agents';
-import { secretRequestsOwner, useAgentSecretRequests, useSecretAnswers } from './agent-secrets-tab';
+import { useSecretAnswers } from './agent-secrets-tab';
 import { seenSecretRequest } from './seen-secret-requests';
+import { secretRequestsOwner, useAgentSecretRequests } from './use-agent-secret-requests';
 import { useManagedAgents } from './use-managed-agents';
 
 /**
