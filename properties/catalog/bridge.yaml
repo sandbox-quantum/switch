@@ -64,11 +64,28 @@ properties:
       always fails on, and post while the bridge catches up after Zulip
       dropped its queue; Zulip drops the queue and fails calls (a bad
       gateway, a rate limit, a dropped connection, a refusal) at the queue,
-      catch-up, topic and channel lookups and read marks; the bridge is
-      handed over. Each message must be in the room once, the hour-old one
-      included, and a poison or two-day-old one never; the bot's unread
-      must drain to poison messages, and every poll of the queue must come
-      from the process holding the bridge. Acknowledging the queue ahead of
+      catch-up, topic and channel lookups and read marks, and at the people
+      list and the bot's channels as a new holder resumes the stored queue;
+      Switch's database fails a save of the bridge's state, before it is
+      written or once it is. The bridge is handed over: plainly; right after
+      a failed relay's position was saved, before the holder reads it
+      again; while the holder catches up after a dropped queue; and while a
+      relayed message is marked read, the holder shut down, killed, or
+      stalled past its lease and taken over while it still runs. The holder
+      is also killed at any step: its work stops where it is, with no last
+      save, and the next holder resumes from the position saved before. Each
+      message must be in the room once, the hour-old one included, and a
+      poison or two-day-old one never; the bot's unread must drain
+      completely, poison messages marked read after their tries; and every
+      poll of the queue must come from the process the bridge's lease row in
+      Postgres names at that poll. Not covered: a kill while a failed read
+      mark waits for the next mark, since that mark is kept in memory, not
+      in the saved state, so the message stays unread (though in the room
+      once) until a catch-up reads it again; a database failure while a
+      message is written into its room; votes, commands and the bridge's
+      rooms; and a queue Zulip idles out, or two copies polling one queue,
+      so a poll handed back and "already pruned" after another copy's
+      acknowledgement are never reached. Acknowledging the queue ahead of
       the saved position, or not taking Zulip's "already pruned" as a lost
       queue, delays messages rather than losing them, since catch-up relays
       them, so the machine misses both; unit tests in
