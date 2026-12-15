@@ -87,3 +87,19 @@ export function startButtons(
     START_BUTTONS
   );
 }
+
+/**
+ * Whether a provider is ready on this computer, for which place the location
+ * switch starts on: yes as soon as one is; no once the preferred ones
+ * (Claude Code, Codex) are known and neither is, or every check is back, or
+ * `outOfPatience`. The others' checks are slow and rarely change the answer,
+ * so the page does not wait on them to offer the cloud box. Null meanwhile.
+ */
+export function readyHere(providers: BuddyProvider[], outOfPatience: boolean): boolean | null {
+  if (providers.some((provider) => provider.state === 'ready')) return true;
+  const known = (provider: BuddyProvider) => provider.state !== 'checking';
+  const preferred = providers.filter((provider) => PREFERRED.includes(provider.id));
+  if (outOfPatience || providers.every(known) || (preferred.length > 0 && preferred.every(known)))
+    return false;
+  return null;
+}

@@ -1268,6 +1268,13 @@ class TestAuthConfigEndpoint:
         assert result.password_login_enabled is False
 
     @pytest.mark.parametrize("enabled", [False, True])
+    async def test_reports_account_deletion_support(self, enabled: bool) -> None:
+        result = await auth_config(
+            config=_config(gateway_allow_account_deletion=enabled)
+        )
+        assert result.account_deletion_enabled is enabled
+
+    @pytest.mark.parametrize("enabled", [False, True])
     async def test_reports_test_account_reset_support(self, enabled: bool) -> None:
         result = await auth_config(
             config=_config(gateway_allow_test_account_reset=enabled)

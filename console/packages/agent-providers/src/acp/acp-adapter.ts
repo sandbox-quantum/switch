@@ -727,12 +727,20 @@ export class AcpAdapter implements ProviderAdapter {
         this.complete(state, 'interrupted', 'Interrupted.');
         return;
       }
-      const said = String(answer.error);
+      const said = promptErrorText(answer.error);
       const explained = this.hooks.explainFailure?.(said);
       this.complete(state, 'error', explained ? `${said}\n${explained}` : said);
       return;
     }
     const { reason } = answer;
+    const failed =
+      reason === 'end_turn' && !state.interrupted && state.messageText
+        ? this.hooks.failedReply?.(state.messageText)
+        : undefined;
+    if (failed) {
+      this.complete(state, 'error', failed);
+      return;
+    }
     // `cancelled` answers our own `session/cancel`, or follows a request
     // someone cancelled or declined; an agent that cancels unasked (Junie,
     // when every model refuses it) has failed.
@@ -1550,4 +1558,22 @@ export class AcpAdapter implements ProviderAdapter {
 
 export function createAcpAdapter(hooks: AcpProviderHooks, options: AcpAdapterOptions): AcpAdapter {
   return new AcpAdapter(hooks, options);
+}
+
+/**
+ * What a failed prompt said, for the room: the agent's own words, without the
+ * class name `String()` puts in front. ACP agents built on the SDK answer an
+ * error thrown in their handler with "Internal error" and the real message in
+ * `data.details`, which is then all that is worth saying.
+ */
+export function promptErrorText(error: unknown): string {
+  if (!(error instanceof JsonRpcError))
+    return error instanceof Error ? error.message : String(error);
+  const data = error.data;
+  const details =
+    typeof data === 'object' && data !== null && 'details' in data && data.details != null
+      ? String(data.details).trim()
+      : '';
+  if (!details) return error.message;
+  return error.message === 'Internal error' ? details : `${error.message}: ${details}`;
 }

@@ -332,6 +332,7 @@ def _core(
         "GATEWAY_ADMIN_EMAIL": "admin@lane.invalid",
         "FRONTEND_BASE_URL": BOX_CORE_URL,
         "GATEWAY_COOKIE_SECURE": "true",
+        "GATEWAY_ALLOW_ACCOUNT_DELETION": "true",
         "FEATURE_FLAGS_ENABLED": "hosted_agents",
         "HOSTED_LAUNCH_CAPACITY": str(CEILING - 1),
         "HOSTED_BOX_CEILING": str(CEILING),
