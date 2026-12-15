@@ -1953,10 +1953,26 @@ class BoxOperator:
         try:
             return self._core.claim(report)
         except HTTPError as error:
-            if error.code != 422 or not (
+            if error.code not in (413, 422) or not (
                 MOVABLE_KEY in report or any(key in report for key in INVENTORY_KEYS)
             ):
                 raise
+            if error.code == 413:
+                # Too large for Core or a proxy in front of it: the box lists go, the claim never does.
+                logger.error(
+                    "Box operator ALERT: the claim with its box lists was too large (413): boxes=%d"
+                    " movable=%d; claiming without them for an hour.",
+                    len(report.get("boxes") or []),
+                    len(report.get(MOVABLE_KEY) or []),
+                )
+                self._inventory_refused_until = self._clock() + INVENTORY_RETRY_S
+                return self._core.claim(
+                    {
+                        k: v
+                        for k, v in report.items()
+                        if k not in INVENTORY_KEYS and k != MOVABLE_KEY
+                    }
+                )
         if MOVABLE_KEY in report:
             # Most likely a Core from before the movable list and the `critical` stage: try again in the words it
             # takes, keeping the inventory.

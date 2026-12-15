@@ -4,26 +4,38 @@ what's kept under it still fits where it's kept."""
 from __future__ import annotations
 
 import base64
+import copy
 import json
 import zlib
+from email.message import Message
+from urllib.error import HTTPError
 
 import pytest
-from test_box_image_rollout import NEW
-from test_box_operator import cfg
+from test_box_image_rollout import NEW, OLD, Kube, settings
+from test_box_operator import FakeCore, FakeKube, cfg
 from test_cluster_watch import node
 
 from switch_hosted_controller import box_operator, cluster_watch, network_report
-from switch_hosted_controller.box_image_rollout import Moved, Rollout, kept_moves
+from switch_hosted_controller.box_image_rollout import Moved, Rollout, kept_moves, rollout_pass
 from switch_hosted_controller.box_operator import (
     MAX_CEILING,
     ROLLOUT_MAX_BYTES,
     ROLLOUT_PLAIN_MAX_BYTES,
+    BoxOperator,
     ConfigError,
     RolloutTooLarge,
     rollout_from_json,
     rollout_to_json,
 )
-from switch_hosted_controller.network_report import Aggregator, Reporter
+from switch_hosted_controller.cluster_watch import ClusterWatch
+from switch_hosted_controller.network_report import (
+    POST_MAX_BOXES,
+    POST_MAX_BYTES,
+    Aggregator,
+    Reporter,
+)
+
+CORE_MAX_BOXES = 2000  # Core's `hosted_network.MAX_BOXES`, per post
 
 
 def box_ns(i: int) -> str:
@@ -197,16 +209,64 @@ def test_packed_progress_with_more_boxes_than_ever_saved_is_refused(monkeypatch)
 # ---- the network report ----
 
 
-def test_the_network_report_keeps_boxes_well_past_20000() -> None:
+def _busy_window(boxes: int, hosts: int = 10) -> Aggregator:
+    """`boxes` boxes, each reaching `hosts` hosts with two categories: a large, realistic box line."""
+    agg = Aggregator()
+    for i in range(boxes):
+        for h in range(hosts):
+            for tag in ("allow:code", "watch:ai"):
+                agg.add_line(
+                    f"1795680000.123 box-k1-{i:016x} TCP_TUNNEL/200 host{h}.example.com 443 1234567 7654321 {tag}"
+                )
+    return agg
+
+
+def test_a_window_of_60000_boxes_is_kept_and_sent_in_posts_core_takes() -> None:
     assert network_report.MAX_BOXES == 60_000
     sent: list[dict] = []
     agg = Aggregator()
+    agg.add_line("1795680000.123 - TCP_DENIED/403 blocked.example 443 0 0 -")  # unattributed
     reporter = Reporter(agg, sent.append, clock=iter([0.0, 60.0]).__next__)
-    for i in range(20_001):
+    for i in range(60_000):
         agg.add_line(f"1795680000.123 box-k1-{i:016x} TCP_TUNNEL/200 github.com 443 1 1 -")
     assert reporter.tick()
-    [body] = sent
-    assert len(body["boxes"]) == 20_001 and body["unattributed_requests"] == 0
+    assert sum(len(body["boxes"]) for body in sent) == 60_000
+    assert all(len(body["boxes"]) <= POST_MAX_BOXES == CORE_MAX_BOXES for body in sent)
+    assert all(len(json.dumps(body)) <= POST_MAX_BYTES + 4096 for body in sent)
+    # The window's own counts go once, with the first post.
+    assert [body["unattributed_requests"] for body in sent] == [1] + [0] * (len(sent) - 1)
+    assert len({b["box"] for body in sent for b in body["boxes"]}) == 60_000
+
+
+def test_large_box_lines_split_by_size_too() -> None:
+    sent: list[dict] = []
+    agg = _busy_window(3_000)
+    reporter = Reporter(agg, sent.append, clock=iter([0.0, 60.0]).__next__)
+    assert reporter.tick()
+    sizes = [len(json.dumps(body, separators=(",", ":"))) for body in sent]
+    assert len(sent) > 2 and max(sizes) <= POST_MAX_BYTES + 4096
+    assert sum(len(body["boxes"]) for body in sent) == 3_000
+
+
+def test_a_post_core_misses_carries_only_the_boxes_not_yet_sent() -> None:
+    posts: list[dict] = []
+    fail = {"at": 2}
+
+    def send(body):  # type: ignore[no-untyped-def]
+        if len(posts) == fail["at"]:
+            fail["at"] = -1
+            raise OSError("down")
+        posts.append(body)
+
+    agg = Aggregator()
+    for i in range(5_000):
+        agg.add_line(f"1795680000.123 box-k1-{i:016x} TCP_TUNNEL/200 github.com 443 1 1 -")
+    reporter = Reporter(agg, send, clock=iter([0.0, 60.0, 120.0]).__next__)
+    assert not reporter.tick()  # the third post failed
+    assert reporter.tick()  # the rest, carried once
+    names = [b["box"] for body in posts for b in body["boxes"]]
+    assert len(names) == len(set(names)) == 5_000  # each box once, none lost or doubled
+    assert all(body["dropped_windows"] == 0 for body in posts)
 
 
 def test_a_box_past_the_network_limit_counts_as_unattributed(monkeypatch) -> None:
@@ -223,8 +283,98 @@ def test_a_box_past_the_network_limit_counts_as_unattributed(monkeypatch) -> Non
 # ---- the cluster report ----
 
 
-def test_the_cluster_report_names_up_to_10000_nodes() -> None:
-    assert cluster_watch.MAX_NODES == 10_000
+def test_the_cluster_report_names_up_to_5000_nodes() -> None:
+    assert cluster_watch.MAX_NODES == 5_000
     nodes = [node(name=f"ip-10-0-{i // 250}-{i % 250}") for i in range(cluster_watch.MAX_NODES + 1)]
     entries = cluster_watch.node_entries(nodes, {}, {}, 0.0)
     assert len(entries) == cluster_watch.MAX_NODES
+
+
+def test_a_cluster_report_too_large_for_core_is_an_alert(caplog) -> None:  # type: ignore[no-untyped-def]
+    class TooLarge:
+        def report_cluster(self, report):  # type: ignore[no-untyped-def]
+            raise HTTPError("https://core/x", 413, "too large", Message(), None)
+
+    watch = ClusterWatch.__new__(ClusterWatch)
+    watch._core = TooLarge()
+    watch._last = None
+    watch._interval = 60.0
+    watch._monotonic = lambda: 0.0
+    watch.build = lambda: {"nodes": [{}] * 3, "services": []}  # type: ignore[method-assign]
+    assert watch.tick() is False
+    assert "Cluster report ALERT: too large" in caplog.text and "nodes=3" in caplog.text
+
+
+# ---- the claim's box lists ----
+
+
+class TooLargeCore(FakeCore):
+    """Core, or a proxy in front of it, refusing a claim body that's too large."""
+
+    def claim(self, report=None):  # type: ignore[no-untyped-def]
+        self.reports.append(report)
+        if report and "boxes" in report:
+            raise HTTPError("https://core/x", 413, "too large", Message(), None)
+        return self.actions.pop(0) if self.actions else None
+
+
+def test_a_claim_too_large_with_its_box_lists_still_claims_without_them(caplog) -> None:  # type: ignore[no-untyped-def]
+    clock = {"now": 0.0}
+    core = TooLargeCore()
+    op = BoxOperator(core, FakeKube(), cfg(), clock=lambda: clock["now"], sleep=lambda s: None)
+    op.run_once()
+    assert "boxes" in core.reports[0] and "boxes" not in core.reports[1]
+    assert "ALERT: the claim with its box lists was too large (413)" in caplog.text
+    op.run_once()
+    assert "boxes" not in core.reports[-1]  # not offered again within the hour
+    clock["now"] += 3601
+    op.run_once()
+    assert "boxes" in core.reports[-2]  # offered again
+
+
+# ---- a restart with the ready boxes dropped decides the same ----
+
+
+def _restarted(state: Rollout, now: float) -> Rollout:
+    """The state as a restarted operator reads it back: ready boxes (not canaries) gone."""
+    return rollout_from_json(rollout_to_json(state, now=now, wall=now), now=now, wall=now)
+
+
+@pytest.mark.parametrize("comes_ready", [True, False])
+@pytest.mark.parametrize("urgency", ["low", "critical"])
+def test_a_restart_mid_rollout_makes_the_same_stop_and_stage_decisions(
+    comes_ready: bool, urgency: str
+) -> None:
+    """Several boxes moved and come ready, one moved and woken: with and without a restart in between (which drops
+    the ready boxes from the saved progress), the pass stops on the same box, or doesn't, at the same stage and with
+    the same boxes left to move. No decision in the pass counts the boxes already done."""
+    boxes = {box_ns(i): OLD for i in range(1, 12)}
+    kube = Kube(boxes)
+    s = settings(ready_within_s=60, urgency=urgency)
+    state = rollout_pass(kube, boxes, s, Rollout(), now=0.0)
+    for _ in range(3):  # the canary proves the image, then the rest move
+        for ns in kube.updated:
+            kube.wake(ns)
+        state = rollout_pass(kube, boxes, s, state, now=10.0)
+    # Every box has moved; most have come ready. Put the late ones back to sleep, then wake one that never comes
+    # ready (or does).
+    kube.sts[box_ns(11)]["spec"]["replicas"] = 0
+    kube.sts[box_ns(11)]["status"] = {}
+    state.moved[box_ns(11)].ready = False
+    state.moved[box_ns(11)].came_ready = False
+    state.moved[box_ns(11)].at = 20.0
+    state = rollout_pass(kube, boxes, s, state, now=21.0)
+    assert sum(m.ready for m in state.moved.values()) >= 9
+    restarted = _restarted(state, now=22.0)
+    assert len(restarted.moved) < len(state.moved)  # ready boxes gone from the saved progress
+
+    kube.wake(box_ns(11), ready=comes_ready)
+
+    kube_b = copy.deepcopy(kube)
+    kept = rollout_pass(kube, boxes, s, state, now=30.0)
+    back = rollout_pass(kube_b, boxes, s, restarted, now=30.0)
+    kept = rollout_pass(kube, boxes, s, kept, now=200.0)
+    back = rollout_pass(kube_b, boxes, s, back, now=200.0)
+    assert kept.stopped == back.stopped == (None if comes_ready else box_ns(11))
+    assert (kept.stage, kept.blocked, kept.movable) == (back.stage, back.blocked, back.movable)
+    assert kube.updated == kube_b.updated
