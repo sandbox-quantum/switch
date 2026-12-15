@@ -387,6 +387,36 @@ async def test_an_outcome_zulip_refuses_is_said_on_the_next_try(
     assert len(_outcomes(zulip)) == 1
 
 
+async def test_a_settled_mark_that_cannot_be_stored_is_no_card_that_failed_to_show(
+    zulip: FakeZulip,
+) -> None:
+    adapter, heard = await _listening(zulip, listened_before())
+    ops, root, ref = await _card(zulip, adapter, open_request())
+    settled = RequestCard(_closed(open_request()), REFERENCE)
+    refusing = True
+
+    async def persist(state: dict[str, object]) -> None:
+        if refusing:
+            raise RuntimeError("the database pool timed out")
+        heard.saved.append(state)
+
+    adapter.set_adapter_state_persister(persist)
+    with pytest.raises(Exception) as unsaved:
+        await adapter.update_rich(str(ops), "deployer", ref, settled, str(root))
+    assert not isinstance(unsaved.value, RichContentFailed)
+    assert ZulipAdapter.classify_refusal(unsaved.value) == "transient"
+    with pytest.raises(RichContentFailed):
+        await adapter.post_request_outcome(
+            str(ops), "deployer", settled, ref, str(root)
+        )
+    assert _outcomes(zulip) == []
+    refusing = False
+    await adapter.update_rich(str(ops), "deployer", ref, settled, str(root))
+    await adapter.stop()
+    assert len(_outcomes(zulip)) == 1
+    assert len(zulip.sent("POST", "/api/v1/submessage")) == 1
+
+
 async def test_a_rate_limited_retitle_names_the_outcome_and_is_tried_again(
     zulip: FakeZulip,
 ) -> None:

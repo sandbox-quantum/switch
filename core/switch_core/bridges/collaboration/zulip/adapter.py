@@ -3127,7 +3127,7 @@ class ZulipAdapter(PlatformAdapter):
                 "resolved",
                 "closed",
             ) and not self._poll_records[message_ref].get("settled"):
-                await self.post_request_outcome(
+                await self._say_outcome(
                     channel_id, agent_name, content, message_ref, thread_root_id
                 )
             return
@@ -3166,7 +3166,8 @@ class ZulipAdapter(PlatformAdapter):
 
         A poll's outcome is said once, whichever way turns are drawn: the poll
         is marked settled, and that stored, before anything is sent, so that
-        neither a restart nor a hand-over says it again. The mark is taken
+        neither a restart nor a hand-over says it again; a mark that can't
+        be stored raises `RichContentFailed`, nothing sent. The mark is taken
         back where nothing reached Zulip, for the reply to be sent again. A
         poll already settled, its record kept or not, has said its outcome,
         so it is not said again and the poll's own reference is returned.
@@ -3174,6 +3175,29 @@ class ZulipAdapter(PlatformAdapter):
         The retitle only changes how the poll reads: one Zulip refuses or
         never answers is logged and the reply sent all the same, but a rate
         limit is waited out with the reply."""
+        try:
+            return await self._say_outcome(
+                channel_id, agent_name, card, card_ref, thread_root_id
+            )
+        except (_HoldLost, _StateNotSaved) as exc:
+            raise RichContentFailed(
+                f"Zulip poll {card_ref} could not be stored as settled, so the "
+                f"outcome of request {card.reference.handle} is not said yet",
+                text=self._outcome_line(channel_id, card),
+            ) from exc
+
+    async def _say_outcome(
+        self,
+        channel_id: str,
+        agent_name: str,
+        card: RequestCard,
+        card_ref: str,
+        thread_root_id: str | None,
+    ) -> str:
+        """`post_request_outcome`, with a settled mark that can't be stored
+        raised as it is, nothing sent. A redraw (`update_rich`) lets it
+        through to be tried again: as a `RichContentFailed`, the publisher
+        would say under the card that it could not be updated."""
         poll = self._poll_records.get(card_ref)
         if poll is None and not self._settled_polls.get(card_ref):
             return await super().post_request_outcome(
@@ -3189,13 +3213,9 @@ class ZulipAdapter(PlatformAdapter):
         poll["settled"] = True
         try:
             await self._save_state()
-        except (_HoldLost, _StateNotSaved) as exc:
+        except BaseException:
             poll["settled"] = False
-            raise RichContentFailed(
-                f"Zulip poll {card_ref} could not be stored as settled, so the "
-                f"outcome of request {card.reference.handle} is not said yet",
-                text=self._outcome_line(channel_id, card),
-            ) from exc
+            raise
         try:
             try:
                 await self._settle_poll(card_ref, poll, card)
