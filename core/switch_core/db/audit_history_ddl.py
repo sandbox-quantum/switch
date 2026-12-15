@@ -54,6 +54,9 @@ from switch_core.db.tenant_lookup import SECURE_SEARCH_PATH
 #: How long a deleted workspace's audit history is kept after the deletion.
 AUDIT_HISTORY_HORIZON = timedelta(days=730)
 
+#: How long organization audit history is kept before automatic purge (5 years).
+ORG_AUDIT_HISTORY_HORIZON = timedelta(days=1825)
+
 #: The server audit action deleting a workspace writes. Defined here and taken
 #: by `db.audit.ServerAuditAction.WORKSPACE_DELETED`, since `db.audit` imports
 #: the models and the models import this module.
@@ -62,8 +65,12 @@ WORKSPACE_DELETED_ACTION = "workspace.deleted"
 assert AUDIT_HISTORY_HORIZON == timedelta(days=AUDIT_HISTORY_HORIZON.days), (
     "AUDIT_HISTORY_HORIZON is written into the purge function in whole days"
 )
+assert ORG_AUDIT_HISTORY_HORIZON == timedelta(days=ORG_AUDIT_HISTORY_HORIZON.days), (
+    "ORG_AUDIT_HISTORY_HORIZON is written into the purge function in whole days"
+)
 
 PURGE_FUNCTION_NAME = "purge_deleted_workspace_audit_history"
+ORG_AUDIT_PURGE_FUNCTION_NAME = "purge_expired_organization_audit_history"
 
 CREATE_PURGE_FUNCTION = f"""
 CREATE OR REPLACE FUNCTION {PURGE_FUNCTION_NAME}()
@@ -91,25 +98,53 @@ GROUP BY purged.tenant_id ORDER BY purged.tenant_id
 $$
 """
 
+CREATE_ORG_AUDIT_PURGE_FUNCTION = f"""
+CREATE OR REPLACE FUNCTION {ORG_AUDIT_PURGE_FUNCTION_NAME}()
+    RETURNS TABLE (purged_organization_id text, purged_rows bigint)
+    LANGUAGE sql VOLATILE SECURITY DEFINER
+    SET search_path = {SECURE_SEARCH_PATH}
+AS $$
+WITH purged AS (
+    DELETE FROM organization_audit_events
+    WHERE occurred_at < now() - interval '{ORG_AUDIT_HISTORY_HORIZON.days} days'
+    RETURNING organization_id
+)
+SELECT purged.organization_id, count(*) FROM purged
+GROUP BY purged.organization_id ORDER BY purged.organization_id
+$$
+"""
+
 REVOKE_PURGE_FUNCTION_FROM_PUBLIC = (
     f"REVOKE EXECUTE ON FUNCTION {PURGE_FUNCTION_NAME}() FROM PUBLIC"
 )
+REVOKE_ORG_AUDIT_PURGE_FUNCTION_FROM_PUBLIC = (
+    f"REVOKE EXECUTE ON FUNCTION {ORG_AUDIT_PURGE_FUNCTION_NAME}() FROM PUBLIC"
+)
 
 DROP_PURGE_FUNCTION = f"DROP FUNCTION IF EXISTS {PURGE_FUNCTION_NAME}()"
+DROP_ORG_AUDIT_PURGE_FUNCTION = (
+    f"DROP FUNCTION IF EXISTS {ORG_AUDIT_PURGE_FUNCTION_NAME}()"
+)
 
 
 def attach_audit_history_purge(metadata: MetaData) -> None:
-    """Create the function after `create_all`, drop it before `drop_all`.
+    """Create the purge functions after `create_all`, drop them before `drop_all`.
 
     After the tables, for the reason `tenant_lookup.attach_tenant_lookups`
     gives: a `LANGUAGE sql` body has its names resolved at creation.
     """
-    for statement in (CREATE_PURGE_FUNCTION, REVOKE_PURGE_FUNCTION_FROM_PUBLIC):
+    for statement in (
+        CREATE_PURGE_FUNCTION,
+        REVOKE_PURGE_FUNCTION_FROM_PUBLIC,
+        CREATE_ORG_AUDIT_PURGE_FUNCTION,
+        REVOKE_ORG_AUDIT_PURGE_FUNCTION_FROM_PUBLIC,
+    ):
         event.listen(
             metadata, "after_create", DDL(statement).execute_if(dialect="postgresql")
         )
-    event.listen(
-        metadata,
-        "before_drop",
-        DDL(DROP_PURGE_FUNCTION).execute_if(dialect="postgresql"),
-    )
+    for statement in (DROP_PURGE_FUNCTION, DROP_ORG_AUDIT_PURGE_FUNCTION):
+        event.listen(
+            metadata,
+            "before_drop",
+            DDL(statement).execute_if(dialect="postgresql"),
+        )

@@ -113,6 +113,10 @@ class SupportMailer(Protocol):
     async def send_support_request(self, email: SupportRequestEmail) -> None: ...
 
 
+class PlainNoticeMailer(Protocol):
+    async def send_plain_notice(self, *, to: str, subject: str, body: str) -> None: ...
+
+
 class InviteMailer(Protocol):
     async def send_invitation(self, invite: InviteEmail) -> None: ...
 
@@ -405,6 +409,14 @@ class SmtpInviteMailer:
 
     async def send_email_confirmation(self, email: EmailConfirmationEmail) -> None:
         await self._deliver(build_email_confirmation_message(email, self._sender))
+
+    async def send_plain_notice(self, *, to: str, subject: str, body: str) -> None:
+        message = EmailMessage()
+        message["From"] = self._sender
+        message["To"] = _one_line(to)
+        message["Subject"] = _one_line(subject)
+        message.set_content(body)
+        await self._deliver(message)
 
     async def _deliver(self, message: EmailMessage) -> None:
         try:
