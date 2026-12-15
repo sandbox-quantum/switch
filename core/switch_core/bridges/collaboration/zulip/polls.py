@@ -71,21 +71,21 @@ def button_labels(labels: list[str]) -> list[str] | None:
     """A card's button labels as a poll's options, or None where Zulip would
     show one changed, merged, split or missing: a label on more than one
     line, blank, with spaces around it or a leading `-` or `*` Zulip strips,
-    or the same as another."""
+    or the same as another once both are cut to `LABEL_LIMIT`."""
     if not labels:
         return None
-    seen: set[str] = set()
     for label in labels:
         if (
             not one_poll_line(label)
             or not label.strip()
             or label != label.strip()
             or label[0] in "-*"
-            or label in seen
         ):
             return None
-        seen.add(label)
-    return [cut(label, LABEL_LIMIT) for label in labels]
+    shown = [cut(label, LABEL_LIMIT) for label in labels]
+    if len(set(shown)) != len(shown):
+        return None
+    return shown
 
 
 def poll_content(question: str, labels: list[str]) -> str:

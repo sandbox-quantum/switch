@@ -1918,6 +1918,13 @@ class ZulipAdapter(PlatformAdapter):
             },
         )
 
+    def _poll_text(self, text: str) -> str:
+        """A poll's question or option as every agent post is written: a
+        mention in it, of anyone but the bot or of everyone, shown as written
+        without notifying anyone. Zulip notifies for mentions anywhere in a
+        poll's message, its options included."""
+        return self.defuse_mass_mentions(self._render_outbound(text))
+
     def _pollable(self, card: RequestCard) -> tuple[str, list[str]] | None:
         """The card's detail and its poll's options, or None where the card
         stays text: no single choice to make, labels a poll would change, or
@@ -1941,7 +1948,7 @@ class ZulipAdapter(PlatformAdapter):
         )
         if not drawn.answerable:
             return None
-        return drawn.text, labels
+        return drawn.text, [self._poll_text(label) for label in labels]
 
     async def _post_poll_card(
         self,
@@ -1958,15 +1965,12 @@ class ZulipAdapter(PlatformAdapter):
             channel_id, agent_name, detail, thread_root_id
         )
         agent = await self.agent_rendering(agent_name)
-        question = ztext.defuse_mass_mentions(
-            ztext.defuse_mentions(
-                polls.poll_question(agent.field_label, polls.question_of(card.request)),
-                "",
-            )
+        question = self._poll_text(
+            polls.poll_question(agent.field_label, polls.question_of(card.request))
         )
         thread = thread_root_id or detail_ref
         try:
-            topic = await self._topic_for(channel_id, thread, "")
+            topic = await self._topic_for(channel_id, detail_ref, "")
             sent = await self._post_to(
                 channel_id, topic, polls.poll_content(question, labels)
             )
@@ -2445,9 +2449,12 @@ class ZulipAdapter(PlatformAdapter):
         """The card as Markdown in place of the body, as on Slack, then its
         buttons as a poll in the same place, where a vote is a press. Buttons
         a poll can't show as written are listed in the card instead, to be
-        answered in words. The card's post is the Markdown one; the poll is
-        kept with it (`card_ref`)."""
-        labels = polls.button_labels([b.label for b in card_buttons(spec)])
+        answered in words, and so are those of a poll Zulip refuses, under
+        the card. The card's post is the Markdown one; the poll is kept with
+        it (`card_ref`)."""
+        labels = polls.button_labels(
+            [self._poll_text(b.label) for b in card_buttons(spec)]
+        )
         text = _card_markdown(spec, with_buttons=labels is None)
         if room_wide_mention and self.channel_mention:
             text = f"{self.channel_mention} {text}"
@@ -2463,25 +2470,25 @@ class ZulipAdapter(PlatformAdapter):
         root = spec.elements[spec.root].props
         title = root.title if isinstance(root, CardProps) and root.title else None
         agent = await self.agent_rendering(sender_name)
-        question = ztext.defuse_mass_mentions(
-            ztext.defuse_mentions(
-                polls.poll_question(agent.field_label, title or "Choose one"), ""
-            )
+        question = self._poll_text(
+            polls.poll_question(agent.field_label, title or "Choose one")
         )
         thread = thread_root_id or card_ref
         try:
-            topic = await self._topic_for(channel_id, thread, "")
+            topic = await self._topic_for(channel_id, card_ref, "")
             sent = await self._post_to(
                 channel_id, topic, polls.poll_content(question, labels)
             )
         except (ZulipError, httpx.HTTPError) as exc:
             logger.error(
                 "Zulip would not take the poll for the buttons of card %s in "
-                "channel %s, so they can't be pressed there: %s",
+                "channel %s, so they can't be pressed there and are listed "
+                "under it instead: %s",
                 card_ref,
                 channel_id,
                 exc,
             )
+            await self._list_buttons(channel_id, card_ref, thread, labels)
             return card_ref
         poll_ref = str(sent["id"])
         self._after_post(channel_id, topic, int(poll_ref), thread)
@@ -2499,6 +2506,32 @@ class ZulipAdapter(PlatformAdapter):
             f"card {card_ref}",
         )
         return card_ref
+
+    async def _list_buttons(
+        self, channel_id: str, card_ref: str, thread: str, labels: list[str]
+    ) -> None:
+        """Say under a card whose poll Zulip refused what its buttons were,
+        to be answered in words."""
+        notice = "\n".join(
+            [
+                "_Zulip would not show the buttons of the card above as a poll, "
+                "so they can't be pressed. Reply with one instead:_",
+                *(f"[{label}]" for label in labels),
+            ]
+        )
+        try:
+            topic = await self._topic_for(channel_id, card_ref, "")
+            sent = await self._post_to(channel_id, topic, notice)
+        except (ZulipError, httpx.HTTPError) as exc:
+            logger.error(
+                "Could not list the buttons of card %s in Zulip channel %s "
+                "either, so nothing there shows them: %s",
+                card_ref,
+                channel_id,
+                exc,
+            )
+            return
+        self._after_post(channel_id, topic, int(sent["id"]), thread)
 
     async def settle_card_press(
         self,

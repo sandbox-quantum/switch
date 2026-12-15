@@ -78,6 +78,12 @@ def _closed(request: SnapshotRequest) -> SnapshotRequest:
     return request.model_copy(update={"state": "closed"})
 
 
+def _titled(request: SnapshotRequest, title: str) -> SnapshotRequest:
+    return request.model_copy(
+        update={"content": request.content.model_copy(update={"title": title})}
+    )
+
+
 async def _card(
     zulip: FakeZulip, adapter: ZulipAdapter, request: SnapshotRequest
 ) -> tuple[int, int, str]:
@@ -192,6 +198,22 @@ async def test_a_question_with_a_line_break_is_still_one_poll_line(
     assert len(poll.splitlines()) == 3
 
 
+async def test_mentions_in_a_polls_question_and_options_notify_nobody(
+    zulip: FakeZulip,
+) -> None:
+    adapter, _ = await _listening(zulip, listened_before())
+    request = _titled(
+        _with_labels("Ask @**Test Person**", "@**all** of us"), "Tell @*ops*?"
+    )
+    await _card(zulip, adapter, request)
+    await adapter.stop()
+    assert zulip.posted()[-1]["content"] == (
+        "/poll deployer: Tell @\u200b*ops*?\n"
+        "1. Ask @\u200b**Test Person**\n"
+        "2. @\u200ball of us"
+    )
+
+
 async def test_a_poll_zulip_refuses_leaves_the_detail_as_the_card(
     zulip: FakeZulip,
 ) -> None:
@@ -210,6 +232,22 @@ async def test_a_poll_zulip_refuses_leaves_the_detail_as_the_card(
     await adapter.stop()
     assert calls == 1
     assert "R7" in zulip.messages[int(ref)]["content"]
+
+
+async def test_a_poll_follows_its_detail_when_the_thread_root_is_gone(
+    zulip: FakeZulip,
+) -> None:
+    ops = zulip.add_stream("ops")
+    root = zulip.post(PERSON, ops, "deploys", "please run the tests")
+    zulip.delete(root)
+    adapter, _ = await _listening(zulip, listened_before())
+    await adapter.post_rich(
+        str(ops), "deployer", RequestCard(open_request(), REFERENCE), str(root)
+    )
+    await adapter.stop()
+    detail, poll = zulip.posted()
+    assert poll["content"].startswith("/poll")
+    assert poll["topic"] == detail["topic"]
 
 
 async def test_a_settled_card_retitles_its_poll_and_says_so_once(
@@ -484,6 +522,55 @@ async def test_a_cards_buttons_are_a_poll_under_its_markdown(
     assert isinstance(stored, dict) and stored[poll_ref]["card_ref"] == ref
 
 
+async def test_mentions_in_a_cards_buttons_notify_nobody(zulip: FakeZulip) -> None:
+    adapter, _ = await _listening(zulip, listened_before())
+    await _ui_posted(zulip, adapter, _ui_card("@**all** Apple", "Ask @*fruit*"))
+    await adapter.stop()
+    assert zulip.posted()[-1]["content"] == (
+        "/poll deployer: Pick a fruit\n@\u200ball Apple\nAsk @\u200b*fruit*"
+    )
+
+
+async def test_a_cards_poll_follows_the_card_when_the_thread_root_is_gone(
+    zulip: FakeZulip,
+) -> None:
+    ops = zulip.add_stream("ops")
+    root = zulip.post(PERSON, ops, "fruit", "which fruit?")
+    zulip.delete(root)
+    adapter, _ = await _listening(zulip, listened_before())
+    await adapter.send_ui_message(
+        str(ops),
+        "deployer",
+        _ui_card("Apple", "Banana"),
+        "fallback",
+        str(root),
+        room_wide_mention=False,
+    )
+    await adapter.stop()
+    card, poll = zulip.posted()
+    assert poll["content"].startswith("/poll")
+    assert poll["topic"] == card["topic"]
+
+
+async def test_the_buttons_of_a_poll_zulip_refuses_are_listed_under_the_card(
+    zulip: FakeZulip,
+) -> None:
+    adapter, _ = await _listening(zulip, listened_before())
+
+    async def refuse_polls(request: httpx.Request) -> httpx.Response:
+        if form(request)["content"].startswith("/poll"):
+            return error("BAD_REQUEST", "Widgets are disabled")
+        return await zulip._route(request)
+
+    zulip.on("POST", "/api/v1/messages", refuse_polls)
+    await _ui_posted(zulip, adapter, _ui_card("Apple", "Banana"))
+    await adapter.stop()
+    card, notice = [p for p in zulip.posted() if not p["content"].startswith("/poll")]
+    assert notice["topic"] == card["topic"] == "fruit"
+    assert notice["content"].endswith("Reply with one instead:_\n[Apple]\n[Banana]")
+    assert adapter._poll_records == {}
+
+
 async def test_a_vote_on_a_cards_poll_presses_that_button_on_the_card(
     zulip: FakeZulip,
 ) -> None:
@@ -541,3 +628,8 @@ async def test_buttons_a_poll_would_change_are_listed_in_the_card_instead(
     (card,) = zulip.posted()
     assert all(f"[{label}]" in card["content"] for label in labels)
     assert adapter._poll_records == {}
+
+
+def test_button_labels_the_same_once_cut_are_no_poll() -> None:
+    long = "Deploy " + "x" * polls.LABEL_LIMIT
+    assert polls.button_labels([f"{long} to staging", f"{long} to prod"]) is None
