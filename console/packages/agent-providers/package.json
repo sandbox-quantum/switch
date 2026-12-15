@@ -29,7 +29,7 @@
     "./shared-host-daemon": "./dist/shared-host-daemon.mjs"
   },
   "scripts": {
-    "dev": "tsdown --watch",
+    "dev": "tsdown --watch --no-clean",
     "build": "tsdown",
     "test": "vitest run --exclude '**/*.integration.test.ts'",
     "test:integration": "vitest run",
