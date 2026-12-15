@@ -941,3 +941,38 @@ def test_squid_reads_each_layout_and_lets_each_login_reach_its_own_list(
         )
     finally:
         subprocess.run(["docker", "rm", "-f", name], capture_output=True)
+
+
+# ---- QA's two lows ----
+
+
+@pytest.mark.parametrize("layout", GROUPED)
+def test_two_groups_with_the_same_tag_are_refused_before_anything_is_written(monkeypatch, layout):
+    """Two groups whose tags came out the same would share acl names and files: the pass is refused, nothing
+    written."""
+    boxes = every_kind_of_box(False, False)
+    kube = FakeKube(_logins(boxes))
+    monkeypatch.setattr(egress_lists, "group_tag", lambda key: "gsame")
+    with pytest.raises(EgressConfigError):
+        _run(kube, boxes, layout)
+    assert not any(w[0] in ("shard", "files", "passwd") for w in kube.writes)
+
+
+def test_a_boxs_login_shard_and_login_stay_when_its_parts_change():
+    """The shard is from the box's id alone: new parts move its rules to another group, never its hash lines to
+    another shard, and never give it a new login."""
+    before = BoxEgress("agents-user-k1-move", ("github",), split=True)
+    after = replace(before, parts=("github", "python"), open_web=True)
+    assert before.shard == after.shard and before.group_key != after.group_key
+    kube = FakeKube(_logins([before]))
+    _run(kube, [before], "sharded")
+    logins = {ns: dict(v) for ns, v in kube.logins.items()}
+    held = [n for n, s in enumerate(kube.shards) if before.user in s.get(f"passwd-{n}", "")]
+    kube.writes.clear()
+    _run(kube, [after], "sharded")
+    assert kube.logins == logins and not any(w[0] == "login" for w in kube.writes)
+    assert (
+        [n for n, s in enumerate(kube.shards) if after.user in s.get(f"passwd-{n}", "")]
+        == held
+        == [before.shard]
+    )
