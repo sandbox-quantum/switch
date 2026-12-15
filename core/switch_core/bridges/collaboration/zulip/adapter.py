@@ -940,11 +940,12 @@ class ZulipAdapter(PlatformAdapter):
         start, and until its first position is saved."""
         stored = self._stored_position
         if self._resume_stored and stored is not None:
-            self._resume_stored = False
-            self._queue_id, self._last_event_id = stored
-            self._acked_event_id = self._last_event_id
             await self._load_people()
             await self._load_subscriptions()
+            self._resume_stored = False
+            self._dead = None
+            self._queue_id, self._last_event_id = stored
+            self._acked_event_id = self._last_event_id
             return
         self._resume_stored = False
         data = {
@@ -956,6 +957,7 @@ class ZulipAdapter(PlatformAdapter):
         if self._feature_level >= _IDLE_QUEUE_TIMEOUT_LEVEL:
             data["idle_queue_timeout"] = str(_IDLE_QUEUE_TIMEOUT_SECONDS)
         registered = await self._call("POST", "/api/v1/register", data=data)
+        self._dead = None
         queue_id = str(registered["queue_id"])
         last_event_id = int(registered["last_event_id"])
         self._learn_registered(registered)

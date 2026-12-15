@@ -466,6 +466,25 @@ async def test_a_new_holder_resumes_the_stored_queue(zulip: FakeZulip) -> None:
     assert len(zulip.registrations) == 1
 
 
+async def test_a_resume_that_could_not_load_the_bots_channels_is_tried_again(
+    zulip: FakeZulip,
+) -> None:
+    ops = zulip.add_stream("ops")
+    elsewhere = zulip.add_stream("elsewhere", bot_in=False)
+    queue = zulip.open_queue()
+    zulip.fail("GET", "/api/v1/users/me/subscriptions", lambda: html(502))
+    state = {"bot": CLAIM, "queue_id": queue, "last_event_id": -1}
+    adapter, heard = await _listening(zulip, state)
+    zulip.subscribe(PERSON, elsewhere)
+    zulip.subscribe(PERSON, ops)
+    await until(lambda: len(heard.user_joins) == 1)
+    await asyncio.sleep(0.03)
+    await adapter.stop()
+    assert [j.channel_id for j in heard.user_joins] == [str(ops)]
+    assert zulip.registrations == []
+    assert len(zulip.sent("GET", "/api/v1/users/me/subscriptions")) == 2
+
+
 async def test_zulip_is_told_only_of_the_position_saved(zulip: FakeZulip) -> None:
     ops = zulip.add_stream("ops")
     adapter, heard = await _listening(zulip, listened_before())
@@ -620,6 +639,38 @@ async def test_a_deactivated_bot_becomes_an_attention_and_recovers(
     )
     await until(lambda: adapter._dead is None)
     await adapter.stop()
+
+
+async def test_a_dead_bot_attention_clears_once_a_new_queue_is_registered(
+    zulip: FakeZulip,
+) -> None:
+    ops = zulip.add_stream("ops")
+    adapter, heard = make_adapter(listened_before(), listening=True)
+    catching_up = asyncio.Event()
+    release = asyncio.Event()
+
+    async def hear(message: InboundMessage) -> None:
+        catching_up.set()
+        await release.wait()
+        heard.messages.append(message)
+
+    await _start_hearing(zulip, hear, heard, adapter)
+
+    def deactivated() -> httpx.Response:
+        zulip.expire_queues()
+        zulip.post(PERSON, ops, "deploys", "while it was deactivated")
+        return error(
+            "REALM_DEACTIVATED", "This organization has been deactivated", status=401
+        )
+
+    zulip.fail("GET", "/api/v1/events", deactivated)
+    await until(catching_up.is_set)
+    attention = await adapter.attention()
+    release.set()
+    await until(lambda: _content(heard) == ["while it was deactivated"])
+    await adapter.stop()
+    assert len(zulip.registrations) == 2
+    assert attention is None
 
 
 async def test_a_sign_in_page_instead_of_the_api_is_an_attention(
