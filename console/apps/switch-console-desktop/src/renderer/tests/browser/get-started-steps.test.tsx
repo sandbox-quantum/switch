@@ -266,6 +266,18 @@ async function shot(name: string): Promise<void> {
   await page.screenshot({ path: `${SHOTS}/console-${name}.png`, element: container! });
 }
 
+/** No AI provider is signed in here, so buddy starts on the cloud box. */
+function nothingReadyHere(): void {
+  state.early = [signedOut('claude'), signedOut('codex')];
+}
+
+/** Where buddy will run, as the location switch has it. */
+function place(): string | undefined {
+  return container!
+    .querySelector('[data-testid="run-place-switch"] [aria-pressed="true"]')
+    ?.textContent?.trim();
+}
+
 /** What buddy says, bubble by bubble. */
 function lines(): string[] {
   return [...container!.querySelectorAll('[aria-live] p')].map((line) => line.textContent ?? '');
@@ -295,8 +307,9 @@ describe('getting started, as the window draws it', () => {
     expect(container!.querySelectorAll('button')).toHaveLength(0);
   });
 
-  it('meet-limit: the cloud box limit, with this computer as the way on', async () => {
+  it('meet-limit: the cloud box limit, with the switch to this computer above it', async () => {
     state.cloudMachines = [];
+    nothingReadyHere();
     state.cloudState = {
       kind: 'full',
       notice: {
@@ -311,16 +324,28 @@ describe('getting started, as the window draws it', () => {
     await shot('meet-limit');
   });
 
-  it('provider-choice: Set up an AI provider for the cloud box, this computer at the foot', async () => {
+  it('provider-choice: Set up an AI provider for the cloud box, under the location switch', async () => {
     state.cloudMachines = [];
+    nothingReadyHere();
     await render(true);
     expect(lines()).toEqual(['To start things off, let’s set up an AI provider for me!']);
     expect(container!.querySelector('h1')?.textContent).toBe('Set up an AI provider');
-    expect(container!.textContent).toContain('switch-buddy runs on your Switch Cloud.');
+    expect(place()).toBe('Switch Cloud');
+    expect(container!.textContent).toContain('Keeps running when this computer is off.');
     // As the dashboard has it: no line over the cards on Switch Cloud.
     expect(container!.textContent).not.toContain('starts with no AI logins');
     expect(container!.textContent).not.toContain('Pick an AI provider to power switch-buddy:');
     await shot('provider-choice');
+  });
+
+  it('place-default: a provider signed in here starts buddy on this computer, the box a click away', async () => {
+    state.cloudMachines = [];
+    await render(true);
+    expect(place()).toBe('This computer');
+    expect(container!.textContent).toContain('Signed in on this computer');
+    await click('Switch Cloud');
+    expect(place()).toBe('Switch Cloud');
+    await shot('place-default');
   });
 
   it('provider-choice-local: the other providers on this computer, a page further, as found here', async () => {
@@ -343,6 +368,7 @@ describe('getting started, as the window draws it', () => {
 
   it('login-form-browser: a browser sign-in first, named for the account it signs in with', async () => {
     state.cloudMachines = [];
+    nothingReadyHere();
     await render(true);
     await click('Claude Code');
     expect(
@@ -359,6 +385,7 @@ describe('getting started, as the window draws it', () => {
 
   it('login-form: the login for the provider picked, alone above it', async () => {
     state.cloudMachines = [];
+    nothingReadyHere();
     await render(true);
     await click('Claude Code');
     expect(container!.textContent).toContain('All providers');
@@ -371,6 +398,7 @@ describe('getting started, as the window draws it', () => {
 
   it('setting-up: buddy sets itself up on the box, stage by stage', async () => {
     state.cloudMachines = [];
+    nothingReadyHere();
     await render(true);
     await click('Claude Code');
     await click('Sign in with Claude');
@@ -388,6 +416,7 @@ describe('getting started, as the window draws it', () => {
       needsCode: false,
     });
     state.cloudMachines = [];
+    nothingReadyHere();
     state.cloudState = { kind: 'ready', machine: box(signedOut('codex')) };
     await render(true);
     await click('OpenAI Codex');
@@ -430,6 +459,7 @@ describe('getting started, as the window draws it', () => {
 
   it('login-form-opencode: how to make the OpenCode Go key, with the console a click away', async () => {
     state.cloudMachines = [];
+    nothingReadyHere();
     state.cloudState = { kind: 'ready', machine: box(signedOut('opencode')) };
     await render(true);
     await click('OpenCode');
@@ -443,6 +473,7 @@ describe('getting started, as the window draws it', () => {
 
   it('done: buddy says everything is set up', async () => {
     state.cloudMachines = [];
+    nothingReadyHere();
     state.cloudState = { kind: 'ready', machine: box(ready('claude')) };
     state.createBuddy.mockResolvedValue({ agentId: 'a-1', name: 'switch-buddy-louis' });
     await render(true);
@@ -454,6 +485,7 @@ describe('getting started, as the window draws it', () => {
 
   it('error: why the box failed, under the providers, with Try again', async () => {
     state.cloudMachines = [];
+    nothingReadyHere();
     state.cloudState = { kind: 'failed', error: 'Your cloud box did not start.', retryable: true };
     await render(true);
     expect(container!.querySelector('[role="alert"]')?.textContent).toBe(
@@ -464,6 +496,7 @@ describe('getting started, as the window draws it', () => {
 
   it('setting-up-error: why buddy could not be made, with Try again', async () => {
     state.cloudMachines = [];
+    nothingReadyHere();
     state.cloudState = { kind: 'ready', machine: box(ready('claude')) };
     state.createBuddy.mockRejectedValue(new Error('Every switch-buddy name is taken.'));
     await render(true);
