@@ -65,6 +65,8 @@ def _core(provision: Any) -> tuple[CollaborationCore, _FakeAdapter]:
     core = object.__new__(CollaborationCore)
     adapter = _FakeAdapter()
     core._bridge_type = "slack"  # type: ignore[attr-defined]
+    core._bridge_id = "bridge-1"  # type: ignore[attr-defined]
+    core._bridge_display_name = "Test workspace"  # type: ignore[attr-defined]
     core._adapter = adapter  # type: ignore[attr-defined]
     core._identity_task = None  # type: ignore[attr-defined]
     core._identities_stale = True  # type: ignore[attr-defined]
@@ -111,20 +113,6 @@ async def test_start_returns_without_waiting_for_provisioning() -> None:
     assert adapter.started
     assert not finished
     assert core._identity_task is not None
-    await core.stop()
-
-
-async def test_provisioning_still_runs_after_start_returns() -> None:
-    done = asyncio.Event()
-
-    async def _provision() -> None:
-        done.set()
-
-    core, _ = _core(_provision)
-
-    await core.start()
-    await asyncio.wait_for(done.wait(), timeout=1)
-
     await core.stop()
 
 

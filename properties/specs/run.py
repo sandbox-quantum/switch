@@ -20,12 +20,14 @@ Java.
 from __future__ import annotations
 
 import argparse
-import concurrent.futures
 import json
+import os
+import queue
 import subprocess
 import sys
 import tempfile
 import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 SPECS = Path(__file__).resolve().parent
@@ -158,7 +160,12 @@ MUTANTS = [
 ]
 
 
-def check(module: str, invariants: list[str]) -> tuple[str, str]:
+_BASE_SERVER_PORT = 18822
+
+
+def check(
+    module: str, invariants: list[str], port: int = _BASE_SERVER_PORT
+) -> tuple[str, str]:
     """What `quint verify` concluded for a module, from the JSON it writes with
     `--out` rather than from what it prints: `ok`, `violation`, or `error` when
     it concluded nothing (a type error, a crash of TLC or Java, a changed
@@ -175,6 +182,7 @@ def check(module: str, invariants: list[str]) -> tuple[str, str]:
                 "quint",
                 "verify",
                 "--backend=tlc",
+                f"--server-endpoint=127.0.0.1:{port}",
                 f"--main={module}",
                 "--init=init",
                 "--step=step",
@@ -223,66 +231,92 @@ def _take_shard[T](items: list[T], shard: tuple[int, int] | None) -> list[T]:
     return items[index - 1 :: total]
 
 
-def verify(modules: list[tuple[str, list[str]]], *, jobs: int = 1) -> int:
-    def _one(entry: tuple[str, list[str]]) -> tuple[str, list[str], str, str, float]:
-        module, invariants = entry
-        started = time.monotonic()
-        status, said = check(module, invariants)
-        return module, invariants, status, said, time.monotonic() - started
+def _default_jobs() -> int:
+    return max(1, min(os.cpu_count() or 1, 4))
 
+
+def _check_with_port(
+    ports: queue.Queue[int], module: str, invariants: list[str]
+) -> tuple[str, str, float]:
+    port = ports.get()
+    started = time.monotonic()
+    try:
+        status, said = check(module, invariants, port=port)
+        return status, said, time.monotonic() - started
+    finally:
+        ports.put(port)
+
+
+def _port_pool(jobs: int) -> queue.Queue[int]:
+    ports: queue.Queue[int] = queue.Queue()
+    for offset in range(jobs):
+        ports.put(_BASE_SERVER_PORT + offset)
+    return ports
+
+
+def verify(modules: list[tuple[str, list[str]]], jobs: int = 1) -> int:
     failures = 0
-    if jobs <= 1:
-        results = (_one(entry) for entry in modules)
-    else:
-        with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as pool:
-            results = iter(list(pool.map(_one, modules)))
-    for module, invariants, status, said, elapsed in results:
-        if status == "ok":
+    ports = _port_pool(jobs)
+    with ThreadPoolExecutor(max_workers=jobs) as pool:
+        futures = {
+            pool.submit(_check_with_port, ports, module, invariants): (
+                module,
+                invariants,
+            )
+            for module, invariants in modules
+        }
+        for future in as_completed(futures):
+            module, invariants = futures[future]
+            status, said, elapsed = future.result()
+            if status == "ok":
+                print(
+                    f"ok     {module} ({elapsed:.1f}s): {', '.join(invariants)}",
+                    flush=True,
+                )
+                continue
+            failures += 1
             print(
-                f"ok     {module} ({elapsed:.1f}s): {', '.join(invariants)}",
+                f"FAILED {module} ({elapsed:.1f}s): {status}",
+                file=sys.stderr,
                 flush=True,
             )
-            continue
-        failures += 1
-        print(
-            f"FAILED {module} ({elapsed:.1f}s): {status}", file=sys.stderr, flush=True
-        )
-        print(said[-4000:], file=sys.stderr, flush=True)
+            print(said[-4000:], file=sys.stderr, flush=True)
     return failures
 
 
 def mutants(entries: list[tuple[str, str]] | None = None, *, jobs: int = 1) -> int:
     selected = MUTANTS if entries is None else entries
-
-    def _one(entry: tuple[str, str]) -> tuple[str, str, str, str, float]:
-        module, invariant = entry
-        started = time.monotonic()
-        status, said = check(module, [invariant])
-        return module, invariant, status, said, time.monotonic() - started
-
     failures = 0
-    if jobs <= 1:
-        results = (_one(entry) for entry in selected)
-    else:
-        with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as pool:
-            results = iter(list(pool.map(_one, selected)))
-    for module, invariant, status, said, elapsed in results:
-        if status == "violation":
+    ports = _port_pool(jobs)
+    with ThreadPoolExecutor(max_workers=jobs) as pool:
+        futures = {
+            pool.submit(_check_with_port, ports, module, [invariant]): (
+                module,
+                invariant,
+            )
+            for module, invariant in selected
+        }
+        for future in as_completed(futures):
+            module, invariant = futures[future]
+            status, said, elapsed = future.result()
+            if status == "violation":
+                print(
+                    f"ok     {module} ({elapsed:.1f}s) violates {invariant}",
+                    flush=True,
+                )
+                continue
+            failures += 1
+            reason = (
+                f"{invariant} held, so it cannot see this bug"
+                if status == "ok"
+                else "the check did not run to a conclusion"
+            )
             print(
-                f"ok     {module} ({elapsed:.1f}s) violates {invariant}",
+                f"FAILED {module} ({elapsed:.1f}s): {reason}",
+                file=sys.stderr,
                 flush=True,
             )
-            continue
-        failures += 1
-        reason = (
-            f"{invariant} held, so it cannot see this bug"
-            if status == "ok"
-            else "the check did not run to a conclusion"
-        )
-        print(
-            f"FAILED {module} ({elapsed:.1f}s): {reason}", file=sys.stderr, flush=True
-        )
-        print(said[-4000:], file=sys.stderr, flush=True)
+            print(said[-4000:], file=sys.stderr, flush=True)
     return failures
 
 
@@ -299,18 +333,20 @@ def main() -> int:
         help="run only shard K/N (1-indexed round-robin across checks and mutants)",
     )
     parser.add_argument(
+        "-j",
         "--jobs",
         type=int,
-        default=1,
-        help="concurrent quint/TLC processes within this worker (default: 1)",
+        default=_default_jobs(),
+        help="number of Quint/TLC checks to run in parallel (default: min(cpus, 4))",
     )
     args = parser.parse_args()
+    jobs = max(1, args.jobs)
     failures = 0
     if args.mode in ("verify", "all"):
         modules = _take_shard(CHECKS + (DEEP_CHECKS if args.deep else []), args.shard)
-        failures += verify(modules, jobs=args.jobs)
+        failures += verify(modules, jobs=jobs)
     if args.mode in ("mutants", "all"):
-        failures += mutants(_take_shard(MUTANTS, args.shard), jobs=args.jobs)
+        failures += mutants(_take_shard(MUTANTS, args.shard), jobs=jobs)
     return 1 if failures else 0
 
 

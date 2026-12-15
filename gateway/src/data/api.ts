@@ -9,6 +9,16 @@ import {
   defaultRoutingFromJson,
 } from "@switch-console/chat-ui/client/decision-routing-wire";
 import type { RoomAutoRouteJson, RoomRoutingJson } from "@switch-console/chat-ui/client/room-settings-client";
+import type { CustomConnectorFacts } from "@switch-console/chat-ui/contracts/connectors";
+import type {
+  CustomConnectorAuth,
+  CustomConnectorEdit,
+  CustomInspection,
+  CustomLinks,
+  CustomTestResult,
+  CustomTool,
+  NewCustomConnector,
+} from "@switch-console/chat-ui/model/custom-connectors";
 import type {
   DecisionSaveResult,
   DecisionSettings,
@@ -1967,6 +1977,8 @@ export interface AuthConfig {
   password_login_enabled: boolean;
   /** Whether this page offers sign-up; absent from older servers. */
   web_signup_enabled?: boolean;
+  /** Whether this server allows self-service account deletion; absent from older servers. */
+  account_deletion_enabled?: boolean;
   /** Whether this is a test server, which offers test tools; absent from older servers. */
   test_account_reset_enabled?: boolean;
   oidc_enabled: boolean;
@@ -3693,6 +3705,9 @@ export interface SkillSummary {
   owner_name?: string | null;
   attached_agents_count: number;
   file_count: number;
+  source_kind?: string | null;
+  imported_at?: string | null;
+  delivery_warning?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -3701,6 +3716,7 @@ export interface SkillDetail extends SkillSummary {
   content: string;
   files: Record<string, string>;
   attached_agents: SkillAttachedAgent[];
+  edited_since_import?: boolean;
 }
 
 export interface SkillCreateInput {
@@ -3708,6 +3724,7 @@ export interface SkillCreateInput {
   title?: string;
   description: string;
   content: string;
+  files?: Record<string, string>;
 }
 
 export interface SkillUpdateInput {
@@ -3715,6 +3732,84 @@ export interface SkillUpdateInput {
   title?: string;
   description?: string;
   content?: string;
+  files?: Record<string, string>;
+}
+
+export interface SkillLimitsResponse {
+  upload_max_bytes: number;
+  max_skill_bytes: number;
+  max_file_bytes: number;
+  max_total_bytes: number;
+  max_extra_files: number;
+  max_skills_per_agent: number;
+}
+
+export interface SkillImportSkippedFile {
+  path: string;
+  reason: string;
+}
+
+export interface SkillImportPreviewFile {
+  path: string;
+  size_bytes: number;
+  runnable?: boolean;
+}
+
+export interface SkillReimportDiff {
+  changed: number;
+  added: number;
+  removed: number;
+}
+
+export interface SkillImportConfirmation {
+  requires_confirmation: true;
+  preview_sha256: string;
+  slug: string;
+  suggested_slug: string;
+  existing_skill_id?: string | null;
+  title: string;
+  description: string;
+  source_kind: string;
+  files: SkillImportPreviewFile[];
+  total_size_bytes: number;
+  skipped_files: SkillImportSkippedFile[];
+}
+
+export interface SkillReimportConfirmation {
+  requires_confirmation: true;
+  preview_sha256: string;
+  skill_id: string;
+  slug: string;
+  title: string;
+  source_kind: string;
+  file_count: number;
+  total_size_bytes: number;
+  files: SkillImportPreviewFile[];
+  diff: SkillReimportDiff;
+  skipped_files: SkillImportSkippedFile[];
+  renamed_from?: string | null;
+  edited_since_import: boolean;
+  description_preserved?: boolean;
+  attached_agents: SkillAttachedAgent[];
+}
+
+export interface SkillReimportResult extends SkillDetail {
+  diff: SkillReimportDiff;
+  renamed_from?: string | null;
+  skipped_files: SkillImportSkippedFile[];
+}
+
+export type WebSkillImportSource =
+  | { kind: "zip"; file: File }
+  | {
+      kind: "folder";
+      folderName: string;
+      entries: { path: string; file: File }[];
+      skippedFiles?: SkillImportSkippedFile[];
+    };
+
+export async function loadSkillLimits(): Promise<SkillLimitsResponse> {
+  return jsonRequest<SkillLimitsResponse>("/skills/limits", "GET");
 }
 
 export async function loadSkills(): Promise<SkillSummary[]> {
@@ -3726,11 +3821,110 @@ export async function loadSkill(id: string): Promise<SkillDetail> {
 }
 
 export async function createSkill(input: SkillCreateInput): Promise<SkillDetail> {
-  return jsonRequest<SkillDetail>("/skills", "POST", input);
+  const res = await gatewayFetch(
+    `${BASE}/skills`,
+    {
+      method: "POST",
+      credentials: "include",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(input),
+    },
+    LONG_REQUEST_TIMEOUT_MS,
+  );
+  if (!res.ok) throw await failure(res);
+  return (await res.json()) as SkillDetail;
 }
 
 export async function updateSkill(id: string, input: SkillUpdateInput): Promise<SkillDetail> {
-  return jsonRequest<SkillDetail>(`/skills/${encodeURIComponent(id)}`, "PATCH", input);
+  const res = await gatewayFetch(
+    `${BASE}/skills/${encodeURIComponent(id)}`,
+    {
+      method: "PATCH",
+      credentials: "include",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(input),
+    },
+    LONG_REQUEST_TIMEOUT_MS,
+  );
+  if (!res.ok) throw await failure(res);
+  return (await res.json()) as SkillDetail;
+}
+
+function buildWebImportFormData(
+  source: WebSkillImportSource,
+  fields: Record<string, string>,
+): FormData {
+  const form = new FormData();
+  for (const [k, v] of Object.entries(fields)) {
+    form.append(k, v);
+  }
+  if (source.kind === "zip") {
+    form.append("file", source.file, source.file.name);
+    return form;
+  }
+  form.append("folder_name", source.folderName);
+  if (source.skippedFiles && source.skippedFiles.length > 0) {
+    form.append("locally_skipped", JSON.stringify(source.skippedFiles));
+  }
+  for (const entry of source.entries) {
+    form.append("paths", entry.path);
+    form.append("files", entry.file, entry.file.name);
+  }
+  return form;
+}
+
+export async function importSkill(
+  source: WebSkillImportSource,
+  opts: {
+    preview?: boolean;
+    confirm?: boolean;
+    confirmSkipped?: boolean;
+    previewSha256?: string;
+    signal?: AbortSignal;
+  } = {},
+): Promise<SkillImportConfirmation | SkillDetail> {
+  const form = buildWebImportFormData(source, {
+    ...(opts.preview ? { preview: "true" } : {}),
+    ...(opts.confirm ? { confirm: "true" } : {}),
+    ...(opts.confirmSkipped ? { confirm_skipped: "true" } : {}),
+    ...(opts.previewSha256 ? { preview_sha256: opts.previewSha256 } : {}),
+  });
+  const res = await gatewayFetch(
+    `${BASE}/skills/import`,
+    {
+      method: "POST",
+      credentials: "include",
+      body: form,
+      signal: opts.signal,
+    },
+    LONG_REQUEST_TIMEOUT_MS,
+  );
+  if (!res.ok) throw await failure(res);
+  return (await res.json()) as SkillImportConfirmation | SkillDetail;
+}
+
+export async function reimportSkill(
+  skillId: string,
+  source: WebSkillImportSource,
+  opts: { confirm?: boolean; previewSha256?: string; signal?: AbortSignal } = {},
+): Promise<SkillReimportConfirmation | SkillReimportResult> {
+  const endpoint = `/skills/${encodeURIComponent(skillId)}/reimport`;
+  const form = buildWebImportFormData(source, {
+    confirm: opts.confirm ? "true" : "false",
+    ...(opts.previewSha256 ? { preview_sha256: opts.previewSha256 } : {}),
+  });
+  const res = await gatewayFetch(
+    `${BASE}${endpoint}`,
+    {
+      method: "POST",
+      credentials: "include",
+      body: form,
+      signal: opts.signal,
+    },
+    LONG_REQUEST_TIMEOUT_MS,
+  );
+  if (!res.ok) throw await failure(res);
+  return (await res.json()) as SkillReimportConfirmation | SkillReimportResult;
 }
 
 export async function deleteSkill(id: string): Promise<void> {
@@ -4412,7 +4606,8 @@ export type ConnectLevel = "read" | "write";
 export interface ServiceConnection {
   slug: string;
   name: string;
-  category: string;
+  /** Null for a custom connector filed under none. */
+  category: string | null;
   description: string;
   enabled: boolean;
   connectable: boolean;
@@ -4460,13 +4655,14 @@ export interface ServiceConnection {
   /** What a person pastes to connect a service connected with a key, and
    * where they make one; null for any other. */
   key: ServiceKeyForm | null;
-  auth_type: "oauth" | "api_key";
+  /** `none`: a custom connector to a server that takes no credentials. */
+  auth_type: "oauth" | "api_key" | "none";
   /** Whether the server can grant it here; `unavailable_reason` says why not. */
   configured: boolean;
   unavailable_code: string | null;
-  /** Who makes it, and its own pages; null for one not built yet. */
+  /** Who makes it, and its own pages; null for one not built yet. A custom one may name only some pages. */
   publisher: string | null;
-  links: { documentation: string; support: string; privacy: string } | null;
+  links: CustomLinks | null;
   /** The vendor's MCP servers its agents' sessions call, if any. */
   mcp_urls: string[];
   /** Whether it is on in this workspace. */
@@ -4524,6 +4720,8 @@ export interface ServiceConnection {
   /** What a pasted credential reaches, said in place of an access level;
    * null for a sign-in. */
   access_note: string | null;
+  /** A remote MCP server added in the workspace; null for a catalogue connector. */
+  custom: CustomConnectorFacts | null;
 }
 
 /** A credential a person may paste in place of signing in: its fields, and
@@ -4592,7 +4790,7 @@ export interface WorkspaceService {
   name: string;
   category: string;
   description: string;
-  auth_type: "oauth" | "api_key";
+  auth_type: ServiceConnection["auth_type"];
   enabled: boolean;
   decided_by: WorkspaceServiceDecider;
   organization_locked: boolean;
@@ -5172,4 +5370,48 @@ export async function connectServiceWithKey(
   fields: Record<string, string>,
 ): Promise<{ warning: string | null; external_identity: string }> {
   return jsonRequest(`/service-connections/${service}/key`, "PUT", { fields });
+}
+
+// ── Custom connectors: a remote MCP server someone adds by its address ────
+
+export async function inspectCustomConnector(url: string): Promise<CustomInspection> {
+  return jsonRequest("/custom-connectors/inspect", "POST", { url });
+}
+
+/** A key or no credentials: its tools. A sign-in: whether it can start (`sign_in_ready`). */
+export async function testCustomConnector(
+  auth: CustomConnectorAuth,
+): Promise<CustomTestResult> {
+  return jsonRequest("/custom-connectors/test", "POST", auth);
+}
+
+/** A custom connector's server's own icon, fetched by Switch (never a third party), as a `data:` URL. */
+export async function fetchCustomConnectorIcon(url: string): Promise<{ icon_data_url: string | null }> {
+  return jsonRequest("/custom-connectors/icon", "POST", { url });
+}
+
+/** Add one; with a key or no credentials the person adding it is connected. The new entry, as listed. */
+export async function createCustomConnector(connector: NewCustomConnector): Promise<ServiceConnection> {
+  return jsonRequest("/custom-connectors", "POST", connector);
+}
+
+export async function updateCustomConnector(slug: string, edit: CustomConnectorEdit): Promise<ServiceConnection> {
+  return jsonRequest(`/custom-connectors/${encodeURIComponent(slug)}`, "PATCH", edit);
+}
+
+/** Remove it: every person's connection and every agent's grant on it go too.
+ * `warnings` says what Switch could not revoke at the server. */
+export async function removeCustomConnector(slug: string): Promise<{ warnings: string[] }> {
+  return jsonRequest(`/custom-connectors/${encodeURIComponent(slug)}`, "DELETE");
+}
+
+/** Its tools, listed live with the person's own connection. */
+export async function fetchCustomConnectorTools(slug: string): Promise<CustomTool[]> {
+  return (await jsonRequest<{ tools: CustomTool[] }>(`/custom-connectors/${encodeURIComponent(slug)}/tools`, "GET"))
+    .tools;
+}
+
+/** Connect one that takes no credentials. */
+export async function connectCustomConnector(slug: string): Promise<void> {
+  return noContentRequest(`/custom-connectors/${encodeURIComponent(slug)}/connect`, "POST");
 }

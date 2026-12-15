@@ -301,12 +301,20 @@ contracts:
     # `StartWebFlow`). A client sends it only for an entry whose
     # `connect_levels` the server listed, which a server without it never does.
     #
+    # Revision 16 adds custom connectors: inspecting and testing an address
+    # (`AddressBody`, `TestBody`), and adding and changing one (`CreateBody`,
+    # `PatchBody`, with its `Links`).
+    #
+    # Revision 17 adds Library skill import/re-import routes (with preview_sha256
+    # confirmation), configurable skill limits (`GET /skills/limits`), and
+    # source_kind/edited_since_import/delivery_warning fields on skills.
+    #
     # A strict request body changing is the change most easily missed, so
     # core/tests/switch_core/gateway/test_gateway_api_revision.py fails until
     # it is recorded against a raised `speaks`.
     artifacts:
-      switch-core: { speaks: 15, accepts: 2 }
-      switch-console: { speaks: 15, accepts: 1 }
+      switch-core: { speaks: 17, accepts: 2 }
+      switch-console: { speaks: 17, accepts: 1 }
 
   stack-compose:
     description: >-

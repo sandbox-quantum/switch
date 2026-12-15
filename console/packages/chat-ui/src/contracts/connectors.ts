@@ -18,6 +18,8 @@ export function throughApp(app: SignInApp): string {
 
 export type ConnectorTone = 'muted' | 'problem' | 'good';
 
+export type ConnectorTag = { label: string; tone: ConnectorTone };
+
 /** The badge variant for a card's tone. */
 export const TONE_BADGE = {
   problem: 'destructive',
@@ -44,18 +46,94 @@ export type ConnectorCardView = {
   /** Can't be used here as things stand: listed after the usable ones in its section. */
   blocked: boolean;
   /** Its state, where the control does not already say it. */
-  badge: { label: string; tone: ConnectorTone } | null;
+  badge: ConnectorTag | null;
+  /** Small tags after the badge: a custom connector's, saying so and who can use it. */
+  tags: ConnectorTag[];
   /** Why, under the badge; null when the badge says it all. */
   detail: string | null;
   quick: ConnectorQuickAction;
   /** Its control's action is under way. */
   busy: boolean;
+  /** A logo to draw in place of the app's own marks (a custom connector's); null for none. */
+  iconUrl: string | null;
 };
+
+/**
+ * A remote MCP server someone added to the workspace themselves, as
+ * `GET /service-connections` describes it on its entry (`custom`, null on a
+ * catalogue connector). Its icon is inline, so no app needs an authenticated
+ * image request to draw it.
+ */
+export type CustomConnectorFacts = {
+  /** `personal`: the one who added it alone; `workspace`: everyone in it. */
+  audience: 'personal' | 'workspace';
+  added_by: { id: string; name: string };
+  added_at: string;
+  url: string;
+  header_name: string | null;
+  header_prefix: string | null;
+  icon_data_url: string | null;
+  /** The person looking added it or administers the workspace. */
+  can_edit: boolean;
+  /** The person looking administers the workspace. */
+  can_change_audience: boolean;
+};
+
+/** "Custom", then who can use it: "Only you" for one person's own, "Shared" for everyone's. */
+export function customTags(custom: Pick<CustomConnectorFacts, 'audience'>): ConnectorTag[] {
+  return [
+    { label: 'Custom', tone: 'muted' },
+    { label: custom.audience === 'workspace' ? 'Shared' : 'Only you', tone: 'good' },
+  ];
+}
+
+/** How a custom connector signs in, as its page's facts say it. */
+export function customSignInLabel(
+  authType: 'oauth' | 'api_key' | 'none',
+  custom: Pick<CustomConnectorFacts, 'url' | 'header_name'>
+): string {
+  if (authType === 'oauth') return `Sign in at ${new URL(custom.url).hostname}`;
+  if (authType === 'api_key')
+    return `API key in the ${custom.header_name ?? 'Authorization'} header`;
+  return 'None';
+}
+
+/** Who can use a custom connector: only its adder sees a personal one, so that is the viewer. */
+export function audienceLabel(
+  custom: Pick<CustomConnectorFacts, 'audience'>,
+  workspaceName: string
+): string {
+  return custom.audience === 'workspace' ? `Everyone in ${workspaceName}` : 'Only you';
+}
+
+/**
+ * A custom connector's card: its own icon, its server's host where it has no
+ * description, its tags in place of the state's badge unless that state is
+ * a problem, and who added it where nothing more pressing is said.
+ */
+export function customCardView(
+  card: ConnectorCardView,
+  custom: CustomConnectorFacts
+): ConnectorCardView {
+  return {
+    ...card,
+    description: card.description || new URL(custom.url).hostname,
+    iconUrl: custom.icon_data_url,
+    badge: card.badge?.tone === 'problem' ? card.badge : null,
+    tags: customTags(custom),
+    detail: card.detail ?? `Added by ${custom.added_by.name}`,
+  };
+}
 
 export type ConnectorIconSize = 'sm' | 'md' | 'lg' | 'xl';
 
-/** A connector's logo on its tile, drawn by the app from its own marks. */
-export type ConnectorIcon = ComponentType<{ slug: string; name: string; size: ConnectorIconSize }>;
+/** A connector's logo on its tile, drawn by the app from its own marks, or from `iconUrl` where given. */
+export type ConnectorIcon = ComponentType<{
+  slug: string;
+  name: string;
+  size: ConnectorIconSize;
+  iconUrl?: string | null;
+}>;
 
 /** The app's search box. */
 export type ConnectorSearch = ComponentType<

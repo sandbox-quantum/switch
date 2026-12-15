@@ -118,6 +118,7 @@ def _middleware(session_factory: Any) -> tuple[BearerAuthMiddleware, dict]:
         captured["tenant_id"] = current_tenant_id()
         captured["agent_id"] = scope.get("agent_id")
         captured["api_key_tenant_id"] = getattr(scope.get("api_key"), "tenant_id", None)
+        captured["api_key_type"] = getattr(scope.get("api_key"), "type", None)
 
     mw = BearerAuthMiddleware(
         _app,
@@ -210,8 +211,10 @@ class TestBearerAuthBindsARegistrationTokensTenant:
         )
         mw, captured = _middleware(session_factory)
 
-        await _dispatch(mw, "boot-tok")
+        sent = await _dispatch(mw, "boot-tok")
 
+        assert sent == []
+        assert captured["api_key_type"] == "bootstrap"
         assert captured["tenant_id"] == TENANT_B
 
     @pytest.mark.no_ambient_tenant
@@ -226,13 +229,22 @@ class TestBearerAuthBindsARegistrationTokensTenant:
         assert current_tenant_id() is None
 
     @pytest.mark.no_ambient_tenant
+    @pytest.mark.parametrize(
+        ("key_type", "path"),
+        [("registration", "/mcp/messages"), ("bootstrap", "/mcp")],
+    )
     async def test_mcp_still_refuses_a_registration_token_and_binds_nothing(
-        self, session_factory: async_sessionmaker[AsyncSession]
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        key_type: str,
+        path: str,
     ) -> None:
-        await _seed_registration_key(session_factory, "reg-tok", TENANT_B)
+        await _seed_registration_key(
+            session_factory, "reg-tok", TENANT_B, key_type=key_type
+        )
         mw, captured = _middleware(session_factory)
 
-        sent = await _dispatch(mw, "reg-tok", path="/mcp/messages")
+        sent = await _dispatch(mw, "reg-tok", path=path)
 
         assert sent[0]["status"] == 401
         assert captured == {}

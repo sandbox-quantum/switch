@@ -5,6 +5,7 @@ import {
   execProvider,
   findOnPath,
   keepsSignInFiles,
+  modelProviderLabel,
   type ProviderReadiness,
   providerRuntime,
   providerUnsupportedReason,
@@ -14,18 +15,24 @@ import {
   worthTrying,
 } from '@switch-console/agent-providers';
 import { pluginRegistry } from '@switch-console/plugins/agents';
+import type { BoxModelLogins } from './box/box-model-logins';
 import type { LoginCheck, LoginVerdict } from './box/login-check';
 import type { MeminfoReading } from './box/meminfo';
 import type { RestState } from './box/rest';
 import { bypassWithheldDetail, type DefinitionContext } from './device-policy';
+import { ReasonedError } from './errors';
 import { errorMessage, type Logger } from './log';
+import { loginChecker } from './model-logins';
 import type { AgentObservation, AgentRuntime, ProbeOptions } from './runtime';
 import {
   type AgentAssignment,
   type AgentStatus,
   type Assignment,
+  BOX_CONTROLLER_FEATURES,
   CONTROLLER_FEATURES,
   type Platform,
+  RESTART_FEATURE,
+  UNSUPERVISED_FEATURE,
   type ProcessState,
   isProvider,
   PROTOCOL_VERSION,
@@ -40,6 +47,18 @@ import type { GivenLogin, LoginProblem, SealedLogins } from './sealed-logins';
 import type { AgentRow, ControllerStore } from './store';
 
 export const PROVIDER_TTL_MS = 10 * 60 * 1000;
+/**
+ * How long a check that found no CLI stands: looking again is only PATH
+ * lookups, so a CLI installed while the controller runs is found within about
+ * a minute rather than at the next ten-minute check.
+ */
+export const MISSING_PROVIDER_TTL_MS = 60 * 1000;
+/**
+ * A check this close to its expiry counts as expired, so a sweep that runs a
+ * little early (a timer firing on the TTL itself) does not leave it a whole
+ * further period.
+ */
+export const STALE_SLACK_MS = 5_000;
 // A first run may unpack the CLI's own runtime (OpenCode's Bun) before printing.
 const VERSION_TIMEOUT_MS = 30_000;
 const DETAIL_LIMIT = 1000;
@@ -324,7 +343,23 @@ type ProviderEntry = {
     | null;
   /** Which check this is, in the order they started. */
   sequence: number;
+  /**
+   * The sign-in check of a given login did not run: checked again before the
+   * login is next used, but swept no sooner than any other check.
+   */
+  unchecked: boolean;
 };
+
+/** Whether a check has outlived its TTL (shorter for a CLI not found), less the slack. */
+function expired(entry: Pick<ProviderEntry, 'status' | 'at'>, now: number): boolean {
+  const ttl = entry.status.installed ? PROVIDER_TTL_MS : MISSING_PROVIDER_TTL_MS;
+  return now - entry.at >= ttl - STALE_SLACK_MS;
+}
+
+/** Whether a check is to be made again before what it found is used. */
+function due(entry: ProviderEntry | undefined, now: number): boolean {
+  return !entry || entry.unchecked || expired(entry, now);
+}
 
 /**
  * Why a given login can't be used on this machine, and what to give instead, in
@@ -338,35 +373,86 @@ export function unusableLoginMessage(login: Pick<GivenLogin, 'provider' | 'kind'
   if (login.provider === 'claude' && login.kind === 'vertex')
     return "Switch Cloud can't use Vertex AI in this login's region. Give it a Claude setup token or API key, or a Vertex AI login in a region with its own endpoint.";
   if (login.kind === 'model-key')
-    return `Switch Cloud runs ${login.provider} only on an Anthropic or OpenAI API key, with no endpoint of its own. Give it one of those instead.`;
+    return `Switch Cloud can't run ${login.provider} on this model provider login: on Switch Cloud it takes only the model providers its Sign in lists, with no endpoint of its own, and Bedrock only in a region the gateway calls. Give it one of those instead.`;
+  if (login.provider === 'claude' && login.kind === 'bedrock')
+    return "Switch Cloud can't use Amazon Bedrock for Claude Code here: its region isn't one the box's gateway calls, or this server doesn't offer it. Give it a Claude setup token or API key instead.";
   return `Switch Cloud can't use this ${login.provider} login. Give it an API key instead.`;
 }
 
-/** Fixed words, by who checked the key: nothing the provider said, and nothing of the key. */
-export function loginRejected(provider: Provider, verdict: 'rejected' | 'unsubscribed'): string {
+/**
+ * Fixed words, by who checked the key (`checker`, as `loginChecker` names
+ * them; Google for a Vertex AI login): nothing the provider said, and nothing
+ * of the key.
+ */
+export function loginRejected(
+  provider: Provider,
+  verdict: 'rejected' | 'unsubscribed',
+  checker: string | null = null
+): string {
   if (provider === 'opencode')
     return verdict === 'unsubscribed'
       ? 'This key works, but its OpenCode account has no OpenCode Go subscription. Subscribe at opencode.ai, or use a key from an account that has one.'
       : "OpenCode Go didn't accept this key. Check it's copied in full and still active.";
-  return provider === 'codex'
-    ? "OpenAI didn't accept this key. Check it's copied in full and still active."
-    : "Google didn't accept this key.";
+  if (provider === 'codex')
+    return "OpenAI didn't accept this key. Check it's copied in full and still active.";
+  if (checker && checker !== 'Google')
+    return `${checker} didn't accept this key. Check it's copied in full, still active, and can use the model it names.`;
+  return "Google didn't accept this key.";
 }
 
-function loginNotChecked(provider: Provider): string {
+/**
+ * `status` for a given login its provider turned down before it ever signed in
+ * here: not signed in, saying why, rather than expired.
+ */
+function notAccepted(status: ProviderStatus, message: string): ProviderStatus {
+  return {
+    ...status,
+    auth: 'missing',
+    auth_source: 'sealed',
+    reason: 'provider_login_missing',
+    auth_problem: message.slice(0, 300),
+  };
+}
+
+function loginNotChecked(provider: Provider, checker: string | null): string {
   if (provider === 'opencode')
     return "Couldn't reach OpenCode Go to check this key. It will be checked again.";
-  return provider === 'codex'
-    ? "Couldn't reach OpenAI to check this key. It will be checked again."
-    : "Couldn't reach Google to check this key. It will be checked again.";
+  if (provider === 'codex')
+    return "Couldn't reach OpenAI to check this key. It will be checked again.";
+  return `Couldn't reach ${checker ?? 'Google'} to check this key. It will be checked again.`;
 }
 
 /** The least time between two checks of one provider prompted by refused turns. */
 export const REFUSAL_RECHECK_GAP_MS = 5 * 60 * 1000;
 
+/** A box model login's key among those refused (`ProviderStatuses.refusedBoxLogins`). */
+function boxLoginKey(provider: Provider, revision: string): string {
+  return `${provider}\n${revision}`;
+}
+
+/** Whether a check's problem says the login was refused: not taken here, rejected, or not signing in. */
+function refusedBy(problem: { code: string } | null): boolean {
+  return (
+    problem?.code === 'login_rejected' ||
+    problem?.code === 'provider_login_expired' ||
+    problem?.code === 'provider_login_missing'
+  );
+}
+
+/**
+ * The box model login an agent picked (`modelLogin`) was refused: its start
+ * fails saying so, rather than running on another login.
+ */
+export class ChosenBoxLoginRefused extends ReasonedError {
+  constructor(message: string) {
+    super('provider_login_expired', message);
+    this.name = 'ChosenBoxLoginRefused';
+  }
+}
+
 /**
  * Each provider's installation and login, checked at most every ten minutes
- * unless a recheck is forced. A check that finds something different calls
+ * (a CLI not found, every minute) unless a recheck is forced. A check that finds something different calls
  * `onChange`, so the next status report carries it.
  *
  * The machine's own login comes first: an agent uses a login Switch gave the
@@ -386,6 +472,16 @@ export class ProviderStatuses {
     Provider,
     { revision: string; verdict: Exclude<LoginVerdict, 'unreachable'> }
   >();
+  /**
+   * The verdict on each box model login an agent picked over its provider's
+   * (`chosenBoxLogin`), by provider and revision, until a forced check of the
+   * provider (`check` with `verify`).
+   */
+  private readonly chosenVerdicts = new Map<string, LoginVerdict>();
+  /** The box model logins whose check refused them for a provider, by provider and revision (`boxLoginKey`). */
+  private readonly refusedBoxLogins = new Set<string>();
+  /** The revision of each provider's given login once it has signed in here. */
+  private readonly accepted = new Map<Provider, string>();
   private givenDisabled = false;
   private checks = 0;
   /** The last refusal each agent reported (`signInRefused`), so each is acted on once. */
@@ -431,6 +527,11 @@ export class ProviderStatuses {
        * check is the whole check.
        */
       checkLogin?: LoginCheck;
+      /**
+       * Box mode: the box's model logins, which a provider with no login of
+       * its own signs in with (`box-model-logins.ts`). Absent: none.
+       */
+      boxModelLogins?: Pick<BoxModelLogins, 'resolve' | 'refusal'>;
       probeCwd: string;
       now: () => number;
       log: Logger;
@@ -465,7 +566,7 @@ export class ProviderStatuses {
       const own = status.auth === 'ok' && status.auth_source === 'local';
       if (!own && status.installed) continue;
       const at = Date.parse(status.checked_at);
-      if (!Number.isFinite(at) || this.deps.now() - at >= PROVIDER_TTL_MS) continue;
+      if (!Number.isFinite(at) || expired({ status, at }, this.deps.now())) continue;
       this.entries.set(status.provider, {
         status,
         path,
@@ -474,6 +575,7 @@ export class ProviderStatuses {
         login: null,
         problem: null,
         sequence: 0,
+        unchecked: false,
       });
       changed = true;
     }
@@ -512,6 +614,7 @@ export class ProviderStatuses {
       login: null,
       problem: null,
       sequence: ++this.checks,
+      unchecked: false,
     });
     if (fingerprintProvider(previous.status) !== fingerprintProvider(status)) this.deps.onChange();
     return status;
@@ -537,6 +640,10 @@ export class ProviderStatuses {
    */
   async check(provider: Provider, options: { verify?: boolean } = {}): Promise<ProviderStatus> {
     const sequence = ++this.checks;
+    // A forced check (a login given or rechecked, a refusal an agent reported)
+    // asks again of the box model logins agents picked, too: one refused may
+    // have been fixed since, one accepted revoked.
+    if (options.verify === true) this.forgetChosenVerdicts(provider);
     const at = this.deps.now();
     const checkedAt = new Date(at).toISOString();
     const unasked = this.testDue(provider) && options.verify !== false;
@@ -563,154 +670,38 @@ export class ProviderStatuses {
     let problem: ProviderEntry['problem'] = null;
     // The sign-in check of a given login did not run: not cached (see below).
     let unchecked = false;
+    // The box's model logins could not be fetched: not cached either.
+    let boxUnreached = false;
     if (
       located &&
       readiness?.status !== 'authenticated' &&
       this.deps.sealed &&
       !this.givenDisabled
     ) {
-      const given = await this.fetchGiven(provider);
-      if (
-        this.deps.box &&
-        given &&
-        'login' in given &&
-        this.deps.usable &&
-        !this.deps.usable(given.login)
-      ) {
-        // A login this machine can't use (with the provider gateway on, one it
-        // can't front) is refused at once, saying why and what to give instead,
-        // rather than as a sign-in check that "did not run".
-        const message = unusableLoginMessage(given.login);
-        problem = { code: 'provider_login_missing', message };
-        status = {
-          ...status,
-          auth: 'missing',
-          auth_source: 'sealed',
-          reason: 'provider_login_missing',
-          auth_problem: message,
-        };
-      } else if (given && 'login' in given) {
-        // A login given or rechecked is also tried with a real request
-        // (Claude's test prompt): the CLI's own check only says it is there.
-        let signedIn = await this.probe(provider, located.path, given.login, {
-          verify: options.verify === true,
-        });
-        const heldTest = this.givenTests.get(provider);
-        if (options.verify === true) {
-          if (signedIn && signedIn.status !== 'unknown')
-            this.givenTests.set(provider, { revision: given.login.revision, verdict: signedIn });
-        } else if (
-          signedIn?.status === 'authenticated' &&
-          heldTest?.revision === given.login.revision &&
-          heldTest.verdict.status !== 'authenticated'
-        )
-          // The test this login failed when it was given or rechecked stands:
-          // a periodic check sends none, and the CLI's own check takes a key as given.
-          signedIn = heldTest.verdict;
-        let verdict: LoginVerdict = 'ok';
-        if (this.deps.box && signedIn?.status === 'authenticated') {
-          verdict = await this.loginVerdict(provider, given.login, options.verify === true);
-          if (verdict === 'unreachable')
-            // Nothing is known about the key: handled as a check that didn't run.
-            signedIn = { status: 'unknown', message: '', models: [] };
-        }
-        if (verdict === 'rejected' || verdict === 'unsubscribed') {
-          problem = { code: 'login_rejected', message: loginRejected(provider, verdict) };
-          status = {
-            ...status,
-            auth: 'expired',
-            auth_source: 'sealed',
-            reason: 'provider_login_expired',
-            auth_problem: loginRejected(provider, verdict),
-          };
-        } else if (signedIn?.status === 'authenticated') {
-          login = given.login;
-          // What the machine's own check said is not about the login agents
-          // use now; what the check with that login warns of is (a login kept
-          // on the machine that wins over the given key, say).
-          status = {
-            ...status,
-            auth: 'ok',
-            auth_source: 'sealed',
-            reason: undefined,
-            auth_problem: signedIn.warning?.slice(0, 300),
-          };
-        } else if (this.deps.box && (signedIn === null || signedIn.status === 'unknown')) {
-          // The sign-in check did not run: on a split box, the agents
-          // container's launcher isn't linked yet, as just after the box wakes.
-          // That says nothing about the login, so it isn't marked expired. A
-          // login held from a check that signed in, at this revision, is kept;
-          // otherwise none is used yet. Either way the result isn't cached, so
-          // the next use checks again (login-after-wake defect, 1 Nov).
-          unchecked = true;
-          const held = this.entries.get(provider);
-          const kept =
-            held?.login &&
-            held.status.auth === 'ok' &&
-            held.status.auth_source === 'sealed' &&
-            held.login.revision === given.login.revision
-              ? held.login
-              : null;
-          login = kept;
-          // A revision Google already accepted stays in use meanwhile.
-          if (verdict === 'unreachable' && !kept)
-            problem = { code: 'login_not_checked', message: loginNotChecked(provider) };
-          status = kept
-            ? {
-                ...status,
-                auth: 'ok',
-                auth_source: 'sealed',
-                reason: undefined,
-                auth_problem: undefined,
-              }
-            : {
-                ...status,
-                auth: 'unknown',
-                auth_source: 'sealed',
-                reason: undefined,
-                auth_problem:
-                  verdict === 'unreachable'
-                    ? loginNotChecked(provider)
-                    : `The sign-in check of the ${provider} login given to this machine did not run.`,
-              };
-        } else {
-          problem = {
-            code: 'provider_login_expired',
-            message: `The ${provider} login given to this machine does not sign in${signedIn?.message ? `: ${signedIn.message}` : '.'}`,
-          };
-          status = {
-            ...status,
-            auth: 'expired',
-            auth_source: 'sealed',
-            reason: 'provider_login_expired',
-            auth_problem: problem.message.slice(0, 300),
-          };
-        }
-      } else if (given) {
-        // A provider whose browser sign-in a box keeps (Cursor, Antigravity) is never given one there: its own check is the whole answer.
-        const keptOnBox =
-          this.deps.box &&
-          given.problem.code === 'provider_login_missing' &&
-          keepsSignInFiles(providerRuntime(provider).box);
-        if (!keptOnBox) {
-          problem = given.problem;
-          // A check that says signing in would not help (Node too old for the
-          // CLI, say) says what to fix; that no login was given does not.
-          if (status.login_helps !== false || problem.code !== 'provider_login_missing')
-            status = { ...status, auth_problem: problem.message.slice(0, 300) };
-        }
-      } else {
-        const held = this.entries.get(provider);
-        login = held?.login ?? null;
-        problem = held?.problem ?? null;
-        if (held?.status.auth_source === 'sealed')
-          status = {
-            ...status,
-            auth: held.status.auth,
-            auth_source: 'sealed',
-            reason: held.status.reason,
-            ...(held.status.auth_problem ? { auth_problem: held.status.auth_problem } : {}),
-          };
+      // A box model login its check refused is skipped for the next one that
+      // fits, if any; with none, the refusal is what the provider shows.
+      if (options.verify === true) this.forgetRefusedBoxLogins(provider);
+      const base = status;
+      const tried = new Set<string>();
+      const unreached = () => {
+        boxUnreached = true;
+      };
+      let given = await this.givenOrBox(provider, unreached);
+      for (;;) {
+        ({ status, login, problem, unchecked } = await this.applyGiven(
+          provider,
+          located.path,
+          base,
+          given,
+          options
+        ));
+        const fromBox = given && 'login' in given && given.login.boxModelLogin ? given.login : null;
+        if (!fromBox || !refusedBy(problem)) break;
+        this.refusedBoxLogins.add(boxLoginKey(provider, fromBox.revision));
+        tried.add(fromBox.revision);
+        const next = await this.givenOrBox(provider, unreached);
+        if (!next || !('login' in next) || tried.has(next.login.revision)) break;
+        given = next;
       }
     }
     // On Switch Cloud nobody can run the CLI's login command, which is what
@@ -732,12 +723,14 @@ export class ProviderStatuses {
     this.entries.set(provider, {
       status,
       path: located?.path ?? null,
-      // A check that couldn't try the given login is stale at once.
-      at: unchecked ? at - PROVIDER_TTL_MS : at,
+      at,
       tested,
       login,
       problem,
       sequence,
+      // One that couldn't fetch the box's model logins is checked again
+      // before its next use too: the login it keeps may have been removed.
+      unchecked: unchecked || boxUnreached,
     });
     if (
       !previous ||
@@ -749,14 +742,338 @@ export class ProviderStatuses {
   }
 
   /**
+   * What a check makes of `given`, the provider's own login or the box's
+   * model login it would sign in with, over `base`, what its CLI said of the
+   * machine's own login: the status, the login its agents use, the problem
+   * shown, and whether the sign-in check did not run.
+   */
+  private async applyGiven(
+    provider: Provider,
+    path: string,
+    base: ProviderStatus,
+    given: { login: GivenLogin } | { problem: LoginProblem } | null,
+    options: { verify?: boolean }
+  ): Promise<{
+    status: ProviderStatus;
+    login: GivenLogin | null;
+    problem: ProviderEntry['problem'];
+    unchecked: boolean;
+  }> {
+    let status = base;
+    let login: GivenLogin | null = null;
+    let problem: ProviderEntry['problem'] = null;
+    let unchecked = false;
+    if (
+      this.deps.box &&
+      given &&
+      'login' in given &&
+      this.deps.usable &&
+      !this.deps.usable(given.login)
+    ) {
+      // A login this machine can't use (with the provider gateway on, one it
+      // can't front) is refused at once, saying why and what to give instead,
+      // rather than as a sign-in check that "did not run".
+      const message = unusableLoginMessage(given.login);
+      problem = { code: 'provider_login_missing', message };
+      status = {
+        ...status,
+        auth: 'missing',
+        auth_source: 'sealed',
+        reason: 'provider_login_missing',
+        auth_problem: message,
+      };
+    } else if (given && 'login' in given) {
+      // A login given or rechecked is also tried with a real request
+      // (Claude's test prompt): the CLI's own check only says it is there.
+      let signedIn = await this.probe(provider, path, given.login, {
+        verify: options.verify === true,
+      });
+      const heldTest = this.givenTests.get(provider);
+      if (options.verify === true) {
+        if (signedIn && signedIn.status !== 'unknown')
+          this.givenTests.set(provider, { revision: given.login.revision, verdict: signedIn });
+      } else if (
+        signedIn?.status === 'authenticated' &&
+        heldTest?.revision === given.login.revision &&
+        heldTest.verdict.status !== 'authenticated'
+      )
+        // The test this login failed when it was given or rechecked stands:
+        // a periodic check sends none, and the CLI's own check takes a key as given.
+        signedIn = heldTest.verdict;
+      let verdict: LoginVerdict = 'ok';
+      if (this.deps.box && signedIn?.status === 'authenticated') {
+        verdict = await this.loginVerdict(provider, given.login, options.verify === true);
+        if (verdict === 'unreachable')
+          // Nothing is known about the key: handled as a check that didn't run.
+          signedIn = { status: 'unknown', message: '', models: [] };
+      }
+      // Expired only once it has worked here: a login that never signed in
+      // was not accepted, which the person who gave it is told as such.
+      const workedBefore = this.accepted.get(provider) === given.login.revision;
+      if (verdict === 'rejected' || verdict === 'unsubscribed') {
+        const rejected = loginRejected(provider, verdict, loginChecker(given.login));
+        problem = { code: 'login_rejected', message: rejected };
+        status = workedBefore
+          ? {
+              ...status,
+              auth: 'expired',
+              auth_source: 'sealed',
+              reason: 'provider_login_expired',
+              auth_problem: rejected,
+            }
+          : notAccepted(status, rejected);
+      } else if (signedIn?.status === 'authenticated') {
+        login = given.login;
+        this.accepted.set(provider, given.login.revision);
+        // What the machine's own check said is not about the login agents
+        // use now; what the check with that login warns of is (a login kept
+        // on the machine that wins over the given key, say).
+        status = {
+          ...status,
+          auth: 'ok',
+          auth_source: 'sealed',
+          reason: undefined,
+          auth_problem: signedIn.warning?.slice(0, 300),
+        };
+      } else if (this.deps.box && (signedIn === null || signedIn.status === 'unknown')) {
+        // The sign-in check did not run: on a split box, the agents
+        // container's launcher isn't linked yet, as just after the box wakes.
+        // That says nothing about the login, so it isn't marked expired. A
+        // login held from a check that signed in, at this revision, is kept;
+        // otherwise none is used yet. Either way the result isn't cached, so
+        // the next use checks again (login-after-wake defect, 1 Nov).
+        unchecked = true;
+        const held = this.entries.get(provider);
+        const kept =
+          held?.login &&
+          held.status.auth === 'ok' &&
+          held.status.auth_source === 'sealed' &&
+          held.login.revision === given.login.revision
+            ? held.login
+            : null;
+        login = kept;
+        // A revision Google already accepted stays in use meanwhile.
+        const notChecked = loginNotChecked(provider, loginChecker(given.login));
+        if (verdict === 'unreachable' && !kept)
+          problem = { code: 'login_not_checked', message: notChecked };
+        status = kept
+          ? {
+              ...status,
+              auth: 'ok',
+              auth_source: 'sealed',
+              reason: undefined,
+              auth_problem: undefined,
+            }
+          : {
+              ...status,
+              auth: 'unknown',
+              auth_source: 'sealed',
+              reason: undefined,
+              auth_problem:
+                verdict === 'unreachable'
+                  ? notChecked
+                  : `The sign-in check of the ${provider} login given to this machine did not run.`,
+            };
+      } else if (signedIn?.status === 'unauthenticated' && !workedBefore) {
+        problem = {
+          code: 'login_rejected',
+          message: `The ${provider} login given to this machine was not accepted${signedIn.message ? `: ${signedIn.message}` : '.'}`,
+        };
+        status = notAccepted(status, problem.message);
+      } else {
+        problem = {
+          code: 'provider_login_expired',
+          message: `The ${provider} login given to this machine does not sign in${signedIn?.message ? `: ${signedIn.message}` : '.'}`,
+        };
+        status = {
+          ...status,
+          auth: 'expired',
+          auth_source: 'sealed',
+          reason: 'provider_login_expired',
+          auth_problem: problem.message.slice(0, 300),
+        };
+      }
+    } else if (given) {
+      // A provider whose browser sign-in a box keeps (Cursor, Antigravity) is never given one there: its own check is the whole answer.
+      const keptOnBox =
+        this.deps.box &&
+        given.problem.code === 'provider_login_missing' &&
+        keepsSignInFiles(providerRuntime(provider).box);
+      if (!keptOnBox) {
+        problem = given.problem;
+        // A check that says signing in would not help (Node too old for the
+        // CLI, say) says what to fix; that no login was given does not.
+        if (status.login_helps !== false || problem.code !== 'provider_login_missing')
+          status = { ...status, auth_problem: problem.message.slice(0, 300) };
+      }
+    } else {
+      const held = this.entries.get(provider);
+      login = held?.login ?? null;
+      problem = held?.problem ?? null;
+      if (held?.status.auth_source === 'sealed')
+        status = {
+          ...status,
+          auth: held.status.auth,
+          auth_source: 'sealed',
+          reason: held.status.reason,
+          ...(held.status.auth_problem ? { auth_problem: held.status.auth_problem } : {}),
+          ...(held.status.box_model_login ? { box_model_login: held.status.box_model_login } : {}),
+        };
+    }
+    // Signed in (or not) through the box's model login, not one of its own.
+    const fromBox = given && 'login' in given ? given.login.boxModelLogin : undefined;
+    if (fromBox && status.auth_source === 'sealed') {
+      status = { ...status, box_model_login: fromBox };
+      // Said as the box's login failing: the provider has no login of its own to fix.
+      if (status.auth !== 'ok' && status.auth_problem)
+        status = {
+          ...status,
+          auth_problem:
+            `The box's ${modelProviderLabel(fromBox)} login didn't work: ${status.auth_problem}`.slice(
+              0,
+              300
+            ),
+        };
+    }
+    return { status, login, problem, unchecked };
+  }
+  /**
    * The login Switch gave the machine for `provider`, when that is what its
    * agents use: null when they use the machine's own, or there is none.
    * Checks first when the provider never was, or the check is stale.
    */
-  async givenLogin(provider: Provider): Promise<GivenLogin | null> {
+  async givenLogin(provider: Provider, modelLogin?: string): Promise<GivenLogin | null> {
+    if (due(this.entries.get(provider), this.deps.now())) await this.check(provider);
+    const checked = this.entries.get(provider);
+    const login = checked?.login ?? null;
+    // An agent's own pick among the box's model logins (`modelLogin`), where
+    // the provider signs in with one of those: never over its own login.
+    // A pick its check refuses is said as that box login failing, never
+    // swapped for another.
+    const fromBox = login ? login.boxModelLogin : checked?.status.box_model_login;
+    if (modelLogin === undefined || !fromBox) return login;
+    if (fromBox === modelLogin) {
+      // Refused: expired once it worked here, not accepted before it ever did.
+      if (
+        !login &&
+        (checked?.status.auth === 'expired' || checked?.problem?.code === 'login_rejected')
+      )
+        throw new ChosenBoxLoginRefused(
+          checked.status.auth_problem ?? "The box's model login this agent uses didn't work."
+        );
+      return login;
+    }
+    const chosen = await this.chosenBoxLogin(provider, modelLogin);
+    if (chosen && 'refused' in chosen) throw new ChosenBoxLoginRefused(chosen.refused);
+    return chosen?.login ?? login;
+  }
+
+  /** What the checks said of the box model logins `provider`'s agents picked, forgotten. */
+  private forgetChosenVerdicts(provider: Provider): void {
+    const prefix = `${provider}\n`;
+    for (const key of [...this.chosenVerdicts.keys()])
+      if (key.startsWith(prefix)) this.chosenVerdicts.delete(key);
+  }
+
+  /** A recheck tries again the box model logins once refused for `provider`. */
+  private forgetRefusedBoxLogins(provider: Provider): void {
+    const prefix = boxLoginKey(provider, '');
+    for (const key of [...this.refusedBoxLogins])
+      if (key.startsWith(prefix)) this.refusedBoxLogins.delete(key);
+  }
+
+  /**
+   * The provider's login, or else the box's model login it signs in with
+   * (`boxModelLogins`); null when Switch could not be asked, keeping what was
+   * held, and `{ boxUnreached }` when that was the box's model logins.
+   */
+  private async givenOrBoxLogin(
+    provider: Provider
+  ): Promise<{ login: GivenLogin } | { problem: LoginProblem } | { boxUnreached: true } | null> {
+    const own = await this.fetchGiven(provider);
+    const box = this.deps.boxModelLogins;
+    if (!box || !own || !('problem' in own) || own.problem.code !== 'provider_login_missing')
+      return own;
+    try {
+      const resolved = await box.resolve(provider, undefined, (login) =>
+        this.refusedBoxLogins.has(boxLoginKey(provider, login.revision))
+      );
+      for (const problem of resolved?.problems ?? [])
+        this.deps.log.error('A box model login cannot be opened', {
+          provider,
+          error: problem.message,
+        });
+      return resolved ? { login: resolved.login } : own;
+    } catch (error) {
+      this.deps.log.warn('Could not fetch the box’s model logins; keeping the login held', {
+        provider,
+        error: errorMessage(error),
+      });
+      return { boxUnreached: true };
+    }
+  }
+
+  /** The check `check` makes of `givenOrBoxLogin`, noting a box it could not ask. */
+  private async givenOrBox(
+    provider: Provider,
+    noteUnreached: () => void
+  ): Promise<{ login: GivenLogin } | { problem: LoginProblem } | null> {
+    const got = await this.givenOrBoxLogin(provider);
+    if (got && 'boxUnreached' in got) {
+      noteUnreached();
+      return null;
+    }
+    return got;
+  }
+
+  /**
+   * The provider's last check stands no longer: its next use, or the next
+   * sweep of expired checks (`refreshStale`, every status poll), checks it again.
+   */
+  markStale(provider: Provider): void {
     const entry = this.entries.get(provider);
-    if (!entry || this.deps.now() - entry.at >= PROVIDER_TTL_MS) await this.check(provider);
-    return this.entries.get(provider)?.login ?? null;
+    if (entry) entry.at = Math.min(entry.at, this.deps.now() - PROVIDER_TTL_MS);
+  }
+
+  /**
+   * The box's model login for `modelProvider` as `provider` signs in with it,
+   * once the gateway can front it and its own check passes (each revision
+   * checked once); why not where the gateway can't front it or its check
+   * refuses it; null when the box has none, or it could not be checked.
+   */
+  private async chosenBoxLogin(
+    provider: Provider,
+    modelProvider: string
+  ): Promise<{ login: GivenLogin } | { refused: string } | null> {
+    const box = this.deps.boxModelLogins;
+    if (!box) return null;
+    let login: GivenLogin | undefined;
+    try {
+      login = (await box.resolve(provider, modelProvider))?.login;
+    } catch {
+      return null;
+    }
+    if (!login || login.boxModelLogin !== modelProvider) return null;
+    const failed = (why: string) => ({
+      refused: `The box's ${modelProviderLabel(modelProvider)} login didn't work: ${why}`.slice(
+        0,
+        300
+      ),
+    });
+    if (this.deps.usable && !this.deps.usable(login)) return failed(unusableLoginMessage(login));
+    const key = `${provider}\n${login.revision}`;
+    let verdict = this.chosenVerdicts.get(key);
+    if (verdict === undefined) {
+      try {
+        verdict = this.deps.checkLogin ? await this.deps.checkLogin(login) : 'ok';
+      } catch {
+        verdict = 'unreachable';
+      }
+      if (verdict !== 'unreachable') this.chosenVerdicts.set(key, verdict);
+    }
+    if (verdict === 'rejected' || verdict === 'unsubscribed')
+      return failed(loginRejected(provider, verdict, loginChecker(login)));
+    return verdict === 'ok' ? { login } : null;
   }
 
   /**
@@ -814,6 +1131,50 @@ export class ProviderStatuses {
     }
     // Only the verdict: never the key, nor anything the provider said.
     this.deps.log.info('Checked a login sent only to be checked', { provider, verdict });
+    return { verdict };
+  }
+
+  /**
+   * Checks a box model login sent only to be checked (`model:<model
+   * provider>`), before anyone gives it to the box: opened here, refused if
+   * the box couldn't use it (`BoxModelLogins.refusal`), then put to the
+   * given-login check as a model provider key. Nothing of it is kept.
+   */
+  async checkModelCandidate(
+    id: string,
+    sealed: unknown
+  ): Promise<{ verdict: LoginVerdict } | { problem: { code: string; message: string } }> {
+    const check = this.deps.checkLogin;
+    if (!this.deps.box || !check || !this.deps.sealed || this.givenDisabled)
+      return {
+        problem: {
+          code: 'operation_unsupported',
+          message: 'This machine checks logins only once they are given to it.',
+        },
+      };
+    const opened = this.deps.sealed.openModelLogin(id, sealed, 'unsaved', null);
+    if ('problem' in opened)
+      return {
+        problem: {
+          code: 'validation_error',
+          message: `The ${id} login sent to be checked could not be opened.`,
+        },
+      };
+    const refusal = this.deps.boxModelLogins?.refusal(opened.login.key) ?? null;
+    if (refusal) return { problem: { code: 'validation_error', message: refusal } };
+    let verdict: LoginVerdict;
+    try {
+      verdict = await check({
+        status: 'connected',
+        provider: id,
+        revision: 'unsaved',
+        kind: 'model-key',
+        credential: opened.login.credential,
+      } as GivenLogin);
+    } catch {
+      verdict = 'unreachable';
+    }
+    this.deps.log.info('Checked a box model login sent only to be checked', { id, verdict });
     return { verdict };
   }
 
@@ -960,13 +1321,17 @@ export class ProviderStatuses {
     await Promise.all(this.offered().map((provider) => this.check(provider, options)));
   }
 
-  /** Checks every provider whose last check is older than the TTL, all at once. */
+  /**
+   * Checks every provider never checked or whose last check has expired
+   * (`expired`), all at once, unless a sweep is already running. Cheap enough
+   * to call every few seconds: most sweeps find nothing to check.
+   */
   async refreshStale(): Promise<void> {
     this.refreshing ??= Promise.all(
       this.offered()
         .filter((provider) => {
           const entry = this.entries.get(provider);
-          return !entry || this.deps.now() - entry.at >= PROVIDER_TTL_MS;
+          return !entry || expired(entry, this.deps.now());
         })
         .map((provider) => this.check(provider))
     )
@@ -988,7 +1353,7 @@ export class ProviderStatuses {
   /** The provider's CLI as last located, checking first when it never was or the check is stale. */
   async binaryPath(provider: Provider): Promise<string | null> {
     const entry = this.entries.get(provider);
-    if (entry && this.deps.now() - entry.at < PROVIDER_TTL_MS && entry.path) return entry.path;
+    if (!due(entry, this.deps.now()) && entry?.path) return entry.path;
     const located = await this.deps.locator.locate(provider);
     return located?.path ?? null;
   }
@@ -1002,6 +1367,7 @@ function fingerprintProvider(status: ProviderStatus): string {
     status.reason ?? null,
     status.auth_problem ?? null,
     status.login_helps ?? null,
+    status.box_model_login ?? null,
   ]);
 }
 
@@ -1185,6 +1551,8 @@ export class StatusCollector {
       deviceId: string | null;
       version: string;
       updatedBy: UpdatedBy;
+      /** Whether something starts this controller again once it ends (`RESTART_FEATURE`, else `UNSUPERVISED_FEATURE`). */
+      supervised: boolean;
       now: () => number;
       /** Told each agent's awake count from its health, for the box valve's floor. */
       onAgentAwake?: (agentId: string, awake: number) => void;
@@ -1329,7 +1697,11 @@ export class StatusCollector {
         assignment_revision: assignment?.revision ?? 0,
         updated_by: this.deps.updatedBy,
         started_at: this.startedAt,
-        features: [...CONTROLLER_FEATURES],
+        features: [
+          ...CONTROLLER_FEATURES,
+          ...(box ? BOX_CONTROLLER_FEATURES : []),
+          this.deps.supervised ? RESTART_FEATURE : UNSUPERVISED_FEATURE,
+        ],
       },
       machine: {
         platform: contractPlatform(),

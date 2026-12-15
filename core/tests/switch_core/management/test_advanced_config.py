@@ -19,7 +19,7 @@ def test_a_definition_refuses_a_provider_switch_does_not_run() -> None:
     assert (
         "unknown provider 'gemini'; one of claude, codex, opencode, antigravity, cursor, "
         "deepseek-harness, pi, copilot, kiro, mistral-vibe, goose, qwen, droid, cline, junie, "
-        "hermes" in str(raised.value)
+        "hermes, muse" in str(raised.value)
     )
 
 
@@ -43,6 +43,7 @@ def test_the_served_provider_list() -> None:
         ("cline", "Cline CLI"),
         ("junie", "Junie"),
         ("hermes", "Hermes Agent"),
+        ("muse", "Muse Code"),
     ]
     by_id = {provider["id"]: provider for provider in providers}
     served = advanced_config_schema()["providers"]
@@ -98,6 +99,7 @@ def test_the_served_schema() -> None:
         "cline",
         "junie",
         "hermes",
+        "muse",
     }
     assert [field["key"] for field in providers["claude"]["fields"]] == [
         "tools",
@@ -246,6 +248,18 @@ def test_a_definition_holds_its_settings_to_its_provider() -> None:
     assert accepted.model_dump()["advanced_config"] == {"effort": "high"}
     assert DefinitionV1(provider="claude").advanced_config == {}
     assert "opencode has no setting 'effort'" in str(raised.value)
+
+
+def test_a_definition_names_the_box_model_login_its_agent_uses() -> None:
+    validate_advanced_config("goose", {"modelLogin": "anthropic"})
+    validate_advanced_config("qwen", {"modelLogin": "openai"})
+
+    with pytest.raises(ValueError, match="'modelLogin' must be one of"):
+        validate_advanced_config("goose", {"modelLogin": "mistral"})
+    with pytest.raises(ValueError, match="'modelLogin' must be one of"):
+        validate_advanced_config("goose", {"modelLogin": ["anthropic"]})
+    with pytest.raises(ValueError, match="kiro uses no box model login"):
+        validate_advanced_config("kiro", {"modelLogin": "anthropic"})
 
 
 def test_a_definition_refuses_model_options() -> None:

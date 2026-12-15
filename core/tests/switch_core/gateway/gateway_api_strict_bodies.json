@@ -1,5 +1,5 @@
 {
-  "revision": 15,
+  "revision": 17,
   "bodies": {
     "switch_core.gateway.agent_sessions.AnswerBody": [
       "answer",
@@ -74,6 +74,42 @@
       "only_owner",
       "organization",
       "redirect_url"
+    ],
+    "switch_core.gateway.custom_connectors.AddressBody": [
+      "url"
+    ],
+    "switch_core.gateway.custom_connectors.CreateBody": [
+      "api_key",
+      "audience",
+      "auth_type",
+      "category",
+      "description",
+      "header_name",
+      "header_prefix",
+      "icon_data_url",
+      "links",
+      "name",
+      "url"
+    ],
+    "switch_core.gateway.custom_connectors.Links": [
+      "documentation",
+      "privacy",
+      "support"
+    ],
+    "switch_core.gateway.custom_connectors.PatchBody": [
+      "audience",
+      "category",
+      "description",
+      "icon_data_url",
+      "links",
+      "name"
+    ],
+    "switch_core.gateway.custom_connectors.TestBody": [
+      "api_key",
+      "auth_type",
+      "header_name",
+      "header_prefix",
+      "url"
     ],
     "switch_core.gateway.github_connections.CompleteFlow": [
       "code",

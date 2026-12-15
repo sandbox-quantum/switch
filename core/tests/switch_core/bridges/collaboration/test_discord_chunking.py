@@ -28,18 +28,6 @@ def test_message_at_the_limit_is_not_split() -> None:
     assert chunk_message(exact) == [exact]
 
 
-def test_every_chunk_fits_the_limit() -> None:
-    body = "\n".join(f"line {i} " + "y" * 60 for i in range(200))
-    chunks = chunk_message(body)
-    assert len(chunks) > 1
-    assert all(len(c) <= MAX_MESSAGE for c in chunks)
-
-
-def test_nothing_is_lost_when_splitting_on_lines() -> None:
-    body = "\n".join(f"line {i}" for i in range(1000))
-    assert _rejoin(chunk_message(body)) == body
-
-
 def test_splits_prefer_line_boundaries() -> None:
     body = "\n".join(f"line {i}" for i in range(1000))
     for chunk in chunk_message(body):

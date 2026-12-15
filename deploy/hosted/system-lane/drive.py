@@ -422,7 +422,7 @@ def _start_turn(machine_id: str, run: str) -> tuple[str, str]:
         f"INSERT INTO agent_definitions (id, tenant_id, agent_id, owner_id, controller_id, revision, "
         f"desired_state, definition, created_at, updated_at) "
         f"VALUES ('{def_id}', '{tenant_id}', '{agent_id}', '{owner_id}', '{controller_id}', 1, 'running', "
-        f"'{{\"provider\": \"claude\"}}'::jsonb, now(), now()); "
+        f'\'{{"provider": "claude"}}\'::jsonb, now(), now()); '
         f"INSERT INTO session_activity_items (tenant_id, agent_id, session_id, turn_id, item_id, "
         f"kind, revision, status, title, text, occurred_at, updated_at) "
         f"VALUES ('{tenant_id}', '{agent_id}', 's1', 'rollout-turn', 'turn', 'turn', 1, 'running', "
@@ -488,7 +488,10 @@ def rollout(state: Path, forward: Forward, timeout_s: float) -> int:
     def moved_and_up(name: str) -> bool:
         if _machine_row(boxes[name])["image"] == new:
             return True
-        if _box_spec(ns[name]) == (0, new) and _machine_row(boxes[name])["desired"] != "running":
+        if (
+            _box_spec(ns[name]) == (0, new)
+            and _machine_row(boxes[name])["desired"] != "running"
+        ):
             _wake(people[name][2], boxes[name])
         return False
 

@@ -146,6 +146,14 @@
       "flags": []
     },
     {
+      "route": "DELETE /gateway/custom-connectors/{slug}",
+      "auth": "session",
+      "flags": [
+        "custom_connectors",
+        "service_connections"
+      ]
+    },
+    {
       "route": "DELETE /gateway/decision-settings",
       "auth": "session",
       "flags": []
@@ -588,6 +596,14 @@
       "route": "GET /gateway/connector-apps/{service}/impact",
       "auth": "session",
       "flags": []
+    },
+    {
+      "route": "GET /gateway/custom-connectors/{slug}/tools",
+      "auth": "session",
+      "flags": [
+        "custom_connectors",
+        "service_connections"
+      ]
     },
     {
       "route": "GET /gateway/decision-settings",
@@ -1063,6 +1079,13 @@
       ]
     },
     {
+      "route": "GET /gateway/skills/limits",
+      "auth": "session",
+      "flags": [
+        "skills"
+      ]
+    },
+    {
       "route": "GET /gateway/skills/{skill_id}",
       "auth": "session",
       "flags": [
@@ -1203,6 +1226,14 @@
       "route": "PATCH /gateway/collaborations/{bridge_id}",
       "auth": "session",
       "flags": []
+    },
+    {
+      "route": "PATCH /gateway/custom-connectors/{slug}",
+      "auth": "session",
+      "flags": [
+        "custom_connectors",
+        "service_connections"
+      ]
     },
     {
       "route": "PATCH /gateway/documents/{document_id}",
@@ -1532,6 +1563,46 @@
       "route": "POST /gateway/connector-apps/{service}/manifest/conversion",
       "auth": "session",
       "flags": []
+    },
+    {
+      "route": "POST /gateway/custom-connectors",
+      "auth": "session",
+      "flags": [
+        "custom_connectors",
+        "service_connections"
+      ]
+    },
+    {
+      "route": "POST /gateway/custom-connectors/icon",
+      "auth": "session",
+      "flags": [
+        "custom_connectors",
+        "service_connections"
+      ]
+    },
+    {
+      "route": "POST /gateway/custom-connectors/inspect",
+      "auth": "session",
+      "flags": [
+        "custom_connectors",
+        "service_connections"
+      ]
+    },
+    {
+      "route": "POST /gateway/custom-connectors/test",
+      "auth": "session",
+      "flags": [
+        "custom_connectors",
+        "service_connections"
+      ]
+    },
+    {
+      "route": "POST /gateway/custom-connectors/{slug}/connect",
+      "auth": "session",
+      "flags": [
+        "custom_connectors",
+        "service_connections"
+      ]
     },
     {
       "route": "POST /gateway/decision-settings/test",
@@ -2004,6 +2075,20 @@
     },
     {
       "route": "POST /gateway/skills",
+      "auth": "session",
+      "flags": [
+        "skills"
+      ]
+    },
+    {
+      "route": "POST /gateway/skills/import",
+      "auth": "session",
+      "flags": [
+        "skills"
+      ]
+    },
+    {
+      "route": "POST /gateway/skills/{skill_id}/reimport",
       "auth": "session",
       "flags": [
         "skills"

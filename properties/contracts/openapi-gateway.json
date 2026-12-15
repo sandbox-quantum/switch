@@ -1853,6 +1853,108 @@
         ]
       }
     },
+    "/custom-connectors": {
+      "POST": {
+        "has_request_body": true,
+        "parameters": [],
+        "responses": [
+          "201",
+          "422"
+        ]
+      }
+    },
+    "/custom-connectors/icon": {
+      "POST": {
+        "has_request_body": true,
+        "parameters": [],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/custom-connectors/inspect": {
+      "POST": {
+        "has_request_body": true,
+        "parameters": [],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/custom-connectors/test": {
+      "POST": {
+        "has_request_body": true,
+        "parameters": [],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/custom-connectors/{slug}": {
+      "DELETE": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      },
+      "PATCH": {
+        "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/custom-connectors/{slug}/connect": {
+      "POST": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true
+          }
+        ],
+        "responses": [
+          "204",
+          "422"
+        ]
+      }
+    },
+    "/custom-connectors/{slug}/tools": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
     "/decision-settings": {
       "DELETE": {
         "has_request_body": false,
@@ -5350,6 +5452,24 @@
         ]
       }
     },
+    "/skills/import": {
+      "POST": {
+        "has_request_body": false,
+        "parameters": [],
+        "responses": [
+          "200"
+        ]
+      }
+    },
+    "/skills/limits": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [],
+        "responses": [
+          "200"
+        ]
+      }
+    },
     "/skills/{skill_id}": {
       "DELETE": {
         "has_request_body": false,
@@ -5381,6 +5501,22 @@
       },
       "PATCH": {
         "has_request_body": true,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "skill_id",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
+    "/skills/{skill_id}/reimport": {
+      "POST": {
+        "has_request_body": false,
         "parameters": [
           {
             "in": "path",
@@ -6266,5 +6402,5 @@
       }
     }
   },
-  "route_count": 426
+  "route_count": 437
 }

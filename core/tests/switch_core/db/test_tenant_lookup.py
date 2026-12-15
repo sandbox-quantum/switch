@@ -46,7 +46,10 @@ from sqlalchemy import select, text
 from sqlalchemy.exc import DBAPIError, IntegrityError
 
 import switch_core
-from switch_core.db.audit_history_ddl import PURGE_FUNCTION_NAME
+from switch_core.db.audit_history_ddl import (
+    ORG_AUDIT_PURGE_FUNCTION_NAME,
+    PURGE_FUNCTION_NAME,
+)
 from switch_core.db.models import (
     Agent,
     AgentController,
@@ -148,6 +151,7 @@ _ADDED_SINCE = {
     "tenants_with_room_schedules_due": "6ad4b2e3b0ea",
     "tenants_with_agent_changes_lapsed": "b8d3f1a6c2e4",
     "tenants_with_login_checks_to_sweep": "038de743f2c5",
+    "tenants_with_custom_connectors": "82b2eb7cd84f",
 }
 
 # A third kind of change, and the quietest: a lookup whose body a later
@@ -367,7 +371,8 @@ class TestTheCatalogueIsWhatIsInstalled:
             ).scalars()
             installed = set(rows)
         assert installed == {lookup.name for lookup in TENANT_LOOKUPS} | {
-            PURGE_FUNCTION_NAME
+            PURGE_FUNCTION_NAME,
+            ORG_AUDIT_PURGE_FUNCTION_NAME,
         }
 
     async def test_each_one_is_stable_and_cannot_have_its_tables_shadowed(

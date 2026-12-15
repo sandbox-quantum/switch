@@ -121,28 +121,6 @@ class TestTheToolRenames:
         assert "can manage agents" in response.json()["detail"]
         assert (await _agent(harness, target_id)).name == "notes-taker"
 
-    async def test_without_the_capability_other_fields_still_change(
-        self, harness: Harness, client: httpx.AsyncClient
-    ) -> None:
-        owner = await add_member(harness.session_factory, "ada")
-        helper_id, key = await _agent_with_key(
-            harness, owner, "helper", can_manage_agents=False
-        )
-        target_id, _ = await _agent_with_key(
-            harness, owner, "notes-taker", can_manage_agents=False
-        )
-
-        response = await _call(
-            client,
-            helper_id,
-            "update_agent_detail",
-            bearer(key),
-            {"agent_id": target_id, "description": "Takes the notes"},
-        )
-
-        assert response.status_code == 200, response.text
-        assert (await _agent(harness, target_id)).description == "Takes the notes"
-
     async def test_a_name_and_display_name_change_together(
         self, harness: Harness, client: httpx.AsyncClient
     ) -> None:

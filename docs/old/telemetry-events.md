@@ -753,7 +753,7 @@ that as `false` would misfile a lookup failure as a failed setup.
 |---|---|
 | `agent_ref` | keyed id of the agent (see [The rule](#the-rule-events-amplitude-counts-never-specifics)) |
 | `agent_type` | `always_on` \| `session_addressable` \| `session_passive` \| `auto_session` |
-| `known_agent_type` | the runtime Switch offers it as: `claude-code` \| `codex` \| `opencode` \| `antigravity` \| `cursor` \| `deepseek-harness` \| `pi` \| `copilot` \| `kiro` \| `mistral-vibe` \| `goose` \| `qwen` \| `droid` \| `cline` \| `junie` \| `hermes`; `other` for a runtime Switch does not offer, `none` when it declared none. The same values wherever `known_agent_type` appears |
+| `known_agent_type` | the runtime Switch offers it as: `claude-code` \| `codex` \| `opencode` \| `antigravity` \| `cursor` \| `deepseek-harness` \| `pi` \| `copilot` \| `kiro` \| `mistral-vibe` \| `goose` \| `qwen` \| `droid` \| `cline` \| `junie` \| `hermes` \| `muse`; `other` for a runtime Switch does not offer, `none` when it declared none. The same values wherever `known_agent_type` appears |
 | `registration_path` | `bootstrap` \| `personal_key` \| `gateway` \| `managed` (made by agent management to run on one of its owner's devices) \| `other` |
 | `has_parent` | boolean — a subagent rather than a top-level agent |
 | `placement` | where Switch runs it: `console` (on Switch Console's own device) \| `daemon` (a headless controller) \| `ec2` (a Switch Cloud machine) — the kinds `agent_controllers.kind` holds; `none` for an agent no device runs for Switch (registered by hand, a subagent, or a managed agent not placed on a device); `unknown` when that could not be read. The same values wherever `placement` appears |
@@ -1009,6 +1009,9 @@ whose request it was, unless it says otherwise.
 | `device_removed` | `kind` · `age_days` | a device was removed |
 | `managed_agent_state_changed` | `desired_state`: `running` / `stopped` · `placement` | a person started or stopped a managed agent |
 | `provider_login_given` | `provider`: the provider id (`claude`, `codex`, … as `providers/registry.py` names them; `other` for any other) · `placement` | a person gave a device a login for an AI provider |
+| `box_model_login_given` | `model_provider`: the model provider the login is for, `anthropic` / `openai` / `google` (the Gemini API) / `vertex` / `amazon-bedrock` / `xai` / `openrouter` / `groq` · `replaced` (boolean): it took the place of the box's login for that model provider | a person gave their Switch Cloud box a model login, which every provider on the box that can use that model provider then signs in with. Never anything of the key itself |
+| `box_model_login_removed` | `model_provider` | a person took a model login back from their box |
+| `box_model_login_fetched` | `model_provider` | their box's controller fetched a box model login, which it does when a provider there signs in with it; reported as the person who gave the login |
 
 ### switch-buddy — reported as its owner's
 

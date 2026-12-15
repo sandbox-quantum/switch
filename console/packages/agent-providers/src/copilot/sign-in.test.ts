@@ -78,3 +78,24 @@ it('reads a prompt its model provider refused, from a run that exited 1', async 
     })
   ).toMatchObject({ status: 'unauthenticated' });
 });
+
+it('tells a token given through Switch that Copilot refused it plainly, and a machine’s own login how to sign in', async () => {
+  const stderr = await readFile(join(FIXTURES, 'prompt-signed-out.stderr'), 'utf8');
+  const binaryPath = await writeNodeCli(
+    dir,
+    'copilot',
+    `process.stderr.write(${JSON.stringify(stderr)});\nprocess.exit(1);`
+  );
+  const env = { PATH: process.env.PATH ?? '', COPILOT_HOME: join(dir, 'copilot-home') };
+  const given = await verifyCopilotSignIn({
+    binaryPath,
+    cwd: dir,
+    env: { ...env, COPILOT_GITHUB_TOKEN: 'not-a-github-token' },
+  });
+  expect(given.status).toBe('unauthenticated');
+  expect(given.message).toMatch(/^GitHub Copilot didn't accept the token it was given\./);
+  expect(given.message).toContain('Copilot Requests');
+  expect(given.message).not.toMatch(/copilot login|COPILOT_/);
+  const own = await verifyCopilotSignIn({ binaryPath, cwd: dir, env });
+  expect(own.message).toContain('Run copilot login on this device');
+});

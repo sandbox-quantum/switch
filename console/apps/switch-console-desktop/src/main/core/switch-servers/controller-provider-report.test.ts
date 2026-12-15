@@ -20,6 +20,14 @@ describe('providerReport', () => {
     });
   });
 
+  it('reads the box model login the controller says the provider runs on', () => {
+    expect(providerReport({ ...entry, box_model_login: 'amazon-bedrock' })?.boxModelLogin).toBe(
+      'amazon-bedrock'
+    );
+    expect(providerReport(entry)).not.toHaveProperty('boxModelLogin');
+    expect(providerReport({ ...entry, box_model_login: 7 })).not.toHaveProperty('boxModelLogin');
+  });
+
   it('leaves out an entry that does not say which provider, or whether it is installed', () => {
     expect(providerReport({ installed: true, auth: 'ok' })).toBeNull();
     expect(providerReport({ provider: 'codex', auth: 'ok' })).toBeNull();

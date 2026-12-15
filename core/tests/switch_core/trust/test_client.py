@@ -160,36 +160,6 @@ async def test_dynamic_client_checks_against_the_current_row() -> None:
 
 
 @pytest.mark.asyncio
-async def test_each_workspace_is_checked_against_its_own_organizations_policy() -> None:
-    policies: list[str | None] = []
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        policies.append(request.headers.get("x-guardrails-policy-id"))
-        return _ok(request)
-
-    store = _FakeStore(_ROW)
-    store.organizations.update({"tenant-2": "org-2", "tenant-3": "org-3"})
-    store.rows.update(
-        {
-            "org-2": _FakeRow(
-                endpoint="https://trust.example",
-                policy_id="pol_other",
-                api_key_encrypted="enc:k2",
-            ),
-            "org-3": None,
-        }
-    )
-    client = _dynamic_client(None, handler, store=store)
-
-    results = [await _check(client, tenant) for tenant in ("tenant-1", "tenant-2")]
-    unchecked = await _check(client, "tenant-3")
-
-    assert policies == ["pol_123", "pol_other"]
-    assert [result.outcome for result in results] == ["ok", "ok"]
-    assert unchecked.policy_id is None
-
-
-@pytest.mark.asyncio
 async def test_a_workspace_in_no_organization_is_not_checked_and_asked_about_once() -> (
     None
 ):

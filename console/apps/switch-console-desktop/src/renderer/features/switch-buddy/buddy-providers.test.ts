@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { OwnedMachine } from '@shared/core/managed-agents/managed-agents';
-import { type BuddyProvider, buddyProviders, startButtons } from './buddy-providers';
+import { type BuddyProvider, buddyProviders, readyHere, startButtons } from './buddy-providers';
 
 const PROVIDERS = [
   { id: 'claude', name: 'Claude Code' },
@@ -168,5 +168,36 @@ describe('startButtons', () => {
   it('offers what is ready once out of patience', () => {
     expect(ids(startButtons(states({ codex: 'ready' }), true))).toEqual(['codex']);
     expect(ids(startButtons(states({}), true))).toEqual([]);
+  });
+});
+
+describe('readyHere', () => {
+  const p = (id: string, state: BuddyProvider['state']): BuddyProvider => ({
+    id,
+    name: id,
+    state,
+    detail: null,
+    loginHelps: true,
+  });
+
+  it('is yes as soon as any provider is ready here, whatever is still being checked', () => {
+    expect(readyHere([p('claude', 'checking'), p('cursor', 'ready')], false)).toBe(true);
+  });
+
+  it('is no once Claude Code and Codex are known and neither is ready, without waiting on the rest', () => {
+    expect(
+      readyHere([p('claude', 'sign-in'), p('codex', 'install'), p('cursor', 'checking')], false)
+    ).toBe(false);
+  });
+
+  it('waits while a preferred provider is still being checked, unless out of patience', () => {
+    const providers = [p('claude', 'checking'), p('codex', 'sign-in')];
+    expect(readyHere(providers, false)).toBeNull();
+    expect(readyHere(providers, true)).toBe(false);
+  });
+
+  it('waits on every check where neither preferred provider is offered', () => {
+    expect(readyHere([p('cursor', 'checking')], false)).toBeNull();
+    expect(readyHere([p('cursor', 'sign-in')], false)).toBe(false);
   });
 });

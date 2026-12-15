@@ -1,4 +1,10 @@
 import {
+  DEFAULT_SKILL_LIMITS,
+  formatSkillBytes,
+  type SkillLimits,
+  utf8ByteLength,
+} from '@switch-console/chat-ui/model/skill-files';
+import {
   parseSkillFrontmatter,
   setFrontmatterKeyInPlace,
   slugifySkillTitle,
@@ -14,7 +20,16 @@ import {
   DropdownMenuTrigger,
 } from '@switch-console/chat-ui/primitives/dropdown-menu';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowLeft, Bot, MoreVertical, Plus, Sparkles, Trash2 } from 'lucide-react';
+import {
+  ArrowLeft,
+  Bot,
+  MoreVertical,
+  Plus,
+  RefreshCw,
+  Sparkles,
+  Trash2,
+  Upload,
+} from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { failureText } from '@renderer/lib/errors/describe-failure';
 import { rpc } from '@renderer/lib/ipc';
@@ -23,6 +38,14 @@ import { useShowModal } from '@renderer/lib/modal/modal-provider';
 import { appState } from '@renderer/lib/stores/app-state';
 import { SearchInput } from '@renderer/lib/ui/search-input';
 import type { LibrarySkillSummary } from '@shared/core/switch-servers/skills';
+import {
+  type EditableCompanionFile,
+  filesMapFromRows,
+  hasCompanionFileErrors,
+  rowsFromFilesMap,
+  SkillFilesEditor,
+} from './skill-files-editor';
+import { SkillImportDialog } from './skill-import-dialog';
 
 export const skillsListKey = (workspaceId: string) => ['library-skills', workspaceId] as const;
 export const skillDetailKey = (workspaceId: string, skillId: string) =>
@@ -37,22 +60,30 @@ export function SkillsPanel({
   workspaceId,
   skillId,
   createNonce,
+  importNonce = 0,
   resetNonce = 0,
+  supportsImport = true,
 }: {
   serverId: string;
   workspaceId: string | null;
   skillId: string | null;
   /** Incremented by the Resources page header's "New skill" button. */
   createNonce: number;
+  /** Incremented by the Resources page header's "Import…" menu item. */
+  importNonce?: number;
   /** Incremented when clicking the active Skills tab to return to the list. */
   resetNonce?: number;
+  /** Whether the connected server speaks gateway-api >= 17. */
+  supportsImport?: boolean;
 }) {
   const queryClient = useQueryClient();
   const { navigate } = useNavigate();
   const confirm = useShowModal('confirmActionModal');
   const [query, setQuery] = useState('');
   const [creating, setCreating] = useState(false);
+  const [importOpen, setImportOpen] = useState(false);
   const lastCreateNonceRef = useRef(createNonce);
+  const lastImportNonceRef = useRef(importNonce);
   const lastResetNonceRef = useRef(resetNonce);
 
   useEffect(() => {
@@ -62,6 +93,15 @@ export function SkillsPanel({
       if (skillId) navigate('library', { serverId, kind: 'skills' });
     }
   }, [createNonce, navigate, serverId, skillId]);
+
+  useEffect(() => {
+    if (importNonce > lastImportNonceRef.current) {
+      lastImportNonceRef.current = importNonce;
+      setCreating(false);
+      setImportOpen(true);
+      if (skillId) navigate('library', { serverId, kind: 'skills' });
+    }
+  }, [importNonce, navigate, serverId, skillId]);
 
   useEffect(() => {
     if (resetNonce > lastResetNonceRef.current) {
@@ -75,6 +115,14 @@ export function SkillsPanel({
       setCreating(false);
     }
   }, [skillId]);
+
+  const limitsQuery = useQuery({
+    queryKey: ['skill-limits', workspaceId],
+    queryFn: () => rpc.workspaces.getSkillLimits({ workspaceId: workspaceId as string }),
+    staleTime: 60_000,
+    enabled: supportsImport && workspaceId !== null,
+  });
+  const limits = limitsQuery.data ?? DEFAULT_SKILL_LIMITS;
 
   const list = useQuery({
     queryKey: skillsListKey(workspaceId ?? ''),
@@ -107,6 +155,7 @@ export function SkillsPanel({
         key={skillId}
         workspaceId={workspaceId}
         skillId={skillId}
+        supportsImport={supportsImport}
         onBack={() => navigate('library', { serverId, kind: 'skills' })}
         onChanged={invalidateAll}
       />
@@ -118,6 +167,8 @@ export function SkillsPanel({
       <SkillEditor
         heading="New skill"
         submitLabel="Create skill"
+        supportsFiles={supportsImport}
+        limits={limits}
         onBack={() => setCreating(false)}
         onSubmit={async (values) => {
           const created = await rpc.workspaces.createSkill({ workspaceId, input: values });
@@ -189,10 +240,18 @@ export function SkillsPanel({
               No skills here yet. Write a reusable skill and attach it to any of your managed
               agents.
             </p>
-            <Button size="sm" variant="outline" onClick={() => setCreating(true)}>
-              <Plus className="size-3.5" />
-              New skill
-            </Button>
+            <div className="flex items-center gap-2">
+              <Button size="sm" variant="outline" onClick={() => setCreating(true)}>
+                <Plus className="size-3.5" />
+                New skill
+              </Button>
+              {supportsImport && (
+                <Button size="sm" variant="outline" onClick={() => setImportOpen(true)}>
+                  <Upload className="size-3.5" />
+                  Import…
+                </Button>
+              )}
+            </div>
           </div>
         ) : (
           <p className="py-2 text-sm text-foreground-muted">No skill matches.</p>
@@ -221,6 +280,14 @@ export function SkillsPanel({
                   <Sparkles className="size-4.5 shrink-0 text-foreground-muted" />
                   <h3 className="min-w-0 truncate font-medium text-foreground">{skill.title}</h3>
                   <Badge variant="secondary">Yours</Badge>
+                  {skill.deliveryWarning && (
+                    <Badge
+                      variant="outline"
+                      className="border-amber-500/50 bg-amber-500/10 text-amber-800 dark:text-amber-200"
+                    >
+                      Header error
+                    </Badge>
+                  )}
                 </div>
                 <p className="line-clamp-2 text-sm text-foreground-muted">
                   {skill.description || <span className="italic">No description.</span>}
@@ -268,6 +335,22 @@ export function SkillsPanel({
           ))}
         </div>
       )}
+      {importOpen && (
+        <SkillImportDialog
+          workspaceId={workspaceId}
+          onClose={() => setImportOpen(false)}
+          onImported={async (created) => {
+            await invalidateAll();
+            setImportOpen(false);
+            navigate('library', { serverId, kind: 'skills', skillId: created.id });
+          }}
+          onReimported={async (updated) => {
+            await invalidateAll();
+            setImportOpen(false);
+            navigate('library', { serverId, kind: 'skills', skillId: updated.id });
+          }}
+        />
+      )}
     </div>
   );
 }
@@ -275,11 +358,13 @@ export function SkillsPanel({
 function SkillDetailView({
   workspaceId,
   skillId,
+  supportsImport = true,
   onBack,
   onChanged,
 }: {
   workspaceId: string;
   skillId: string;
+  supportsImport?: boolean;
   onBack: () => void;
   onChanged: () => Promise<void>;
 }) {
@@ -287,7 +372,34 @@ function SkillDetailView({
     queryKey: skillDetailKey(workspaceId, skillId),
     queryFn: () => rpc.workspaces.getSkill({ workspaceId, skillId }),
   });
+  const limitsQuery = useQuery({
+    queryKey: ['skill-limits', workspaceId],
+    queryFn: () => rpc.workspaces.getSkillLimits({ workspaceId: workspaceId as string }),
+    staleTime: 60_000,
+    enabled: supportsImport && workspaceId !== null,
+  });
+  const limits = limitsQuery.data ?? DEFAULT_SKILL_LIMITS;
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [reimportOpen, setReimportOpen] = useState(false);
+  const [reimportNonce, setReimportNonce] = useState(0);
+  const [hasUnsavedEdits, setHasUnsavedEdits] = useState(false);
+  const confirm = useShowModal('confirmActionModal');
+
+  const handleOpenReimport = () => {
+    if (!hasUnsavedEdits) {
+      setReimportOpen(true);
+      return;
+    }
+    confirm({
+      title: 'Discard unsaved edits?',
+      description: 'You have unsaved changes to this skill. Re-importing will discard them.',
+      cancelLabel: 'Stay',
+      confirmLabel: 'Discard and re-import',
+      onSuccess: () => {
+        setReimportOpen(true);
+      },
+    });
+  };
 
   const remove = useMutation({
     mutationFn: () => rpc.workspaces.deleteSkill({ workspaceId, skillId }),
@@ -324,18 +436,64 @@ function SkillDetailView({
         </div>
       )}
       <SkillEditor
-        key={skill.id}
+        key={`${skill.id}-${reimportNonce}`}
         heading={skill.title}
         submitLabel="Save changes"
+        supportsFiles={supportsImport}
+        limits={limits}
+        deliveryWarning={skill.deliveryWarning}
+        onDirtyChange={setHasUnsavedEdits}
+        headerRight={
+          supportsImport ? (
+            <Button type="button" variant="outline" size="sm" onClick={handleOpenReimport}>
+              <RefreshCw className="size-3.5" />
+              Re-import…
+            </Button>
+          ) : undefined
+        }
         initial={{
           slug: skill.slug,
           title: skill.title,
           description: skill.description,
           content: skill.content,
+          files: skill.files,
         }}
         onBack={onBack}
         onSubmit={async (values) => {
-          await rpc.workspaces.updateSkill({ workspaceId, skillId, changes: values });
+          const changes: {
+            slug?: string;
+            title?: string;
+            description?: string;
+            content?: string;
+            files?: Record<string, string>;
+          } = {};
+          if (values.slug !== skill.slug) changes.slug = values.slug;
+          if (values.title !== skill.title) changes.title = values.title;
+          if (values.description !== skill.description) changes.description = values.description;
+          let syncedInitial = skill.content;
+          if (values.slug.trim()) {
+            syncedInitial = setFrontmatterKeyInPlace(syncedInitial, 'name', values.slug.trim());
+          }
+          if (values.description.trim()) {
+            syncedInitial = setFrontmatterKeyInPlace(
+              syncedInitial,
+              'description',
+              values.description.trim()
+            );
+          }
+          if (values.content !== skill.content && values.content !== syncedInitial) {
+            changes.content = values.content;
+          }
+          if (values.files !== undefined) {
+            const prevFiles = skill.files ?? {};
+            const nextKeys = Object.keys(values.files);
+            const prevKeys = Object.keys(prevFiles);
+            const filesChanged =
+              nextKeys.length !== prevKeys.length ||
+              nextKeys.some((k) => values.files?.[k] !== prevFiles[k]);
+            if (filesChanged) changes.files = values.files;
+          }
+          await rpc.workspaces.updateSkill({ workspaceId, skillId, changes });
           await onChanged();
         }}
         footerLeft={
@@ -406,6 +564,23 @@ function SkillDetailView({
           </ul>
         )}
       </div>
+      {reimportOpen && (
+        <SkillImportDialog
+          workspaceId={workspaceId}
+          reimportTarget={{
+            id: skill.id,
+            title: skill.title,
+            slug: skill.slug,
+          }}
+          onClose={() => setReimportOpen(false)}
+          onReimported={async () => {
+            setHasUnsavedEdits(false);
+            await onChanged();
+            setReimportNonce((n) => n + 1);
+            setReimportOpen(false);
+          }}
+        />
+      )}
     </div>
   );
 }
@@ -413,20 +588,37 @@ function SkillDetailView({
 function SkillEditor({
   heading,
   submitLabel,
+  supportsFiles = true,
+  limits = DEFAULT_SKILL_LIMITS,
+  deliveryWarning,
+  headerRight,
   initial,
+  onDirtyChange,
   onBack,
   onSubmit,
   footerLeft,
 }: {
   heading: string;
   submitLabel: string;
-  initial?: { slug: string; title: string; description: string; content: string };
+  supportsFiles?: boolean;
+  limits?: SkillLimits;
+  deliveryWarning?: string | null;
+  headerRight?: React.ReactNode;
+  initial?: {
+    slug: string;
+    title: string;
+    description: string;
+    content: string;
+    files?: Record<string, string>;
+  };
+  onDirtyChange?: (dirty: boolean) => void;
   onBack: () => void;
   onSubmit: (values: {
     slug: string;
     title: string;
     description: string;
     content: string;
+    files?: Record<string, string>;
   }) => Promise<void>;
   footerLeft?: React.ReactNode;
 }) {
@@ -435,12 +627,19 @@ function SkillEditor({
   const [slugTouched, setSlugTouched] = useState(Boolean(initial?.slug));
   const [description, setDescription] = useState(initial?.description ?? '');
   const [content, setContent] = useState(initial?.content ?? '');
+  const [fileRows, setFileRows] = useState<EditableCompanionFile[]>(() =>
+    rowsFromFilesMap(initial?.files ?? {})
+  );
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [dirty, setDirty] = useState(false);
   const confirm = useShowModal('confirmActionModal');
   const isNew = initial === undefined;
+
+  useEffect(() => {
+    onDirtyChange?.(dirty);
+  }, [dirty, onDirtyChange]);
 
   useEffect(() => {
     if (!dirty) return;
@@ -471,10 +670,26 @@ function SkillEditor({
 
   const nameError = slug || dirty ? validateSkillNameInput(slug) : null;
   const descriptionError = description || dirty ? validateSkillDescriptionInput(description) : null;
+  const mainBytes = utf8ByteLength(content);
+  const syncedInitialContent = (() => {
+    if (!initial) return null;
+    let next = initial.content;
+    if (slug.trim()) next = setFrontmatterKeyInPlace(next, 'name', slug.trim());
+    if (description.trim())
+      next = setFrontmatterKeyInPlace(next, 'description', description.trim());
+    return next;
+  })();
+  const contentUnchanged =
+    initial !== undefined && (content === initial.content || content === syncedInitialContent);
+  const mainTooBig = !contentUnchanged && mainBytes > limits.maxSkillBytes;
+  const filesHaveErrors =
+    supportsFiles && hasCompanionFileErrors(fileRows, content, limits, initial?.files);
   const formValid =
     !validateSkillNameInput(slug) &&
     !validateSkillDescriptionInput(description) &&
-    Boolean(content.trim());
+    Boolean(content.trim()) &&
+    !mainTooBig &&
+    !filesHaveErrors;
 
   const handleTitleChange = (next: string) => {
     setTitle(next);
@@ -556,11 +771,15 @@ function SkillEditor({
         title: title.trim() || slug.trim(),
         description: description.trim(),
         content,
+        ...(supportsFiles ? { files: filesMapFromRows(fileRows) } : {}),
       });
+      if (supportsFiles) {
+        setFileRows((prev) => prev.filter((r) => !r.removed));
+      }
       setDirty(false);
       setSaved(true);
     } catch (err) {
-      setError(failureText(err, 'Could not save skill.'));
+      setError(failureText(err, 'Could not save the skill.'));
     } finally {
       setSaving(false);
     }
@@ -575,7 +794,17 @@ function SkillEditor({
             Back to skills
           </Button>
         </div>
-        <h2 className="text-base font-semibold text-foreground">{heading}</h2>
+        <div className="flex items-start justify-between gap-3">
+          <div className="min-w-0">
+            <h2 className="text-base font-semibold text-foreground">{heading}</h2>
+          </div>
+          {headerRight}
+        </div>
+        {deliveryWarning && (
+          <div className="rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-950 dark:text-amber-100">
+            {deliveryWarning}
+          </div>
+        )}
       </div>
 
       {error && (
@@ -639,6 +868,7 @@ function SkillEditor({
           SKILL.md
           <textarea
             value={content}
+            disabled={saving}
             onChange={(e) => handleContentChange(e.target.value)}
             rows={14}
             placeholder={
@@ -647,7 +877,32 @@ function SkillEditor({
             className="border-input rounded-md border bg-background p-3 font-mono text-xs leading-relaxed text-foreground"
             required
           />
+          {mainTooBig ? (
+            <span className="font-normal text-destructive">
+              SKILL.md is {formatSkillBytes(mainBytes)}. It can be up to{' '}
+              {formatSkillBytes(limits.maxSkillBytes)}: move some detail into another file.
+            </span>
+          ) : (
+            <span className="text-muted-foreground font-normal">
+              Up to {formatSkillBytes(limits.maxSkillBytes)}.
+            </span>
+          )}
         </label>
+
+        {supportsFiles && (
+          <SkillFilesEditor
+            rows={fileRows}
+            mainContent={content}
+            limits={limits}
+            unchangedFiles={initial?.files}
+            disabled={saving}
+            onChange={(next) => {
+              setFileRows(next);
+              setDirty(true);
+              setSaved(false);
+            }}
+          />
+        )}
       </div>
 
       <div className="flex items-center justify-between gap-3">

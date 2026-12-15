@@ -55,6 +55,7 @@ export function machineProvider(report: ControllerProviderReport): MachineProvid
         ? null
         : report.problem,
     loginHelps: report.loginHelps,
+    ...(report.boxModelLogin ? { boxModelLogin: report.boxModelLogin } : {}),
   };
 }
 
@@ -83,6 +84,8 @@ function ownedMachine(controller: ManagementController, local: LocalControllers)
       controller.sealingKey !== null &&
       (where?.kind !== 'this-computer' || local.thisComputerKeyed === true),
     browserSignIn: controller.browserSignIn,
+    // Said only by a server that knows box model logins.
+    ...(typeof controller.modelLogins === 'boolean' ? { modelLogins: controller.modelLogins } : {}),
     cloud,
     workspacesDir: controller.workspacesDir,
     os: controller.os,

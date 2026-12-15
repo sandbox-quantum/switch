@@ -111,29 +111,6 @@ async def test_the_room_owner_creates_and_lists_a_schedule(
     assert created.next_run_at > datetime.now(UTC)
 
 
-async def test_someone_who_may_read_the_room_but_not_change_it_sees_and_cannot_add(
-    session_factory: async_sessionmaker[AsyncSession],
-) -> None:
-    async with session_factory() as session:
-        owner = await _user(session, "owner")
-        reader = await _user(session, "reader")
-        room = await _room(session, owner, write="private")
-        agent = await _agent_in(session, room, owner)
-        await create_room_schedule(
-            room.id, _weekdays(agent), session, ROOMS, owner, False, CONFIG
-        )
-
-        assert (
-            len(await list_room_schedules(room.id, session, ROOMS, reader, False)) == 1
-        )
-        with pytest.raises(HTTPException) as refused:
-            await create_room_schedule(
-                room.id, _weekdays(agent), session, ROOMS, reader, False, CONFIG
-            )
-
-    assert refused.value.status_code == 403
-
-
 @pytest.mark.parametrize(
     ("overrides", "said"),
     [

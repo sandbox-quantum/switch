@@ -268,6 +268,10 @@ each kind, use the `testing` skill (`.claude/skills/testing/SKILL.md`).
   message-retention window, the orphaned-file sweep, the leftover records
   pruned after a grace period, how erasing a person works, and a GDPR design
   note for what is not built (export, audit-log horizon)
+- `docs/design/test-suite-consolidation.md` — cleaning up the existing core
+  test suite now that properties check the same behaviour: the gates a
+  deletion must pass (mutation parity, PR-gating checkers only), the phases
+  by area, and progress
 - `docs/design/property-testing-v1.md` — the plan for property-based testing:
   the catalog of properties in `properties/`, the model, code, system and UI
   checkers that hold Switch to them, and the first slice

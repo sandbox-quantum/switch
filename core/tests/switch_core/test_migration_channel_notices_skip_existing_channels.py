@@ -33,7 +33,7 @@ def _bind(room_id: str, channel_id: str) -> str:
 async def test_channels_bound_before_it_are_not_told_and_new_ones_are(
     postgres_url: str,
 ) -> None:
-    engine = await _fixture_engine(postgres_url)
+    engine = await _fixture_engine(postgres_url, _PRE_MIGRATION_REVISION)
     try:
         async with engine.begin() as connection:
             await connection.run_sync(_upgrade_to(_PRE_MIGRATION_REVISION))

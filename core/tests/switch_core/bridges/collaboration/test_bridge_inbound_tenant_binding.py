@@ -61,6 +61,7 @@ def _bridge() -> CollaborationCore:
     bridge._bridge_id = "bridge-1"
     bridge._bridge_tenant_id = BRIDGE_TENANT
     bridge._bridge_type = "mattermost"
+    bridge._bridge_display_name = "Test workspace"
     bridge._channel_to_room = {}
     bridge._room_to_channel = {}
     bridge._mapping_stamps = 0
@@ -74,27 +75,6 @@ def _bridge() -> CollaborationCore:
 
 def _event(channel_id: str) -> SimpleNamespace:
     return SimpleNamespace(channel_id=channel_id)
-
-
-async def test_a_room_created_after_the_bridge_started_resolves_its_tenant() -> None:
-    """The defect this replaces: `add_room_mapping` filled the channel maps
-    and not the tenant map, so every room created after boot missed the cache
-    and fell into a database read under whatever was ambient."""
-    bridge = _bridge()
-    seen: list[str | None] = []
-
-    async def _handler(event: object) -> None:
-        seen.append(current_tenant_id())
-
-    traced = bridge._traced("message", _handler)
-
-    # Exactly what room creation does once the room exists (room_service),
-    # long after `_load_channel_map` ran.
-    bridge.add_room_mapping("room-new", "!new:test", "C-new", ROOM_TENANT)
-
-    await traced(_event("C-new"))
-
-    assert seen == [ROOM_TENANT]
 
 
 async def test_an_unmapped_channel_binds_the_bridges_own_tenant() -> None:
@@ -196,6 +176,7 @@ class TestAHumanActorIsMintedInTheBridgesTenant:
         bridge._bridge_id = "bridge-1"
         bridge._bridge_tenant_id = BRIDGE_TENANT
         bridge._bridge_type = "mattermost"
+        bridge._bridge_display_name = "Test workspace"
         bridge._human_actor_locks = {}
         bridge._human_actors = {}
         bridge._human_user_ids = set()
@@ -267,6 +248,7 @@ class TestBridgeLevelWorkBindsTheBridgesTenant:
         bridge._bridge_id = "bridge-1"
         bridge._bridge_tenant_id = BRIDGE_TENANT
         bridge._bridge_type = "mattermost"
+        bridge._bridge_display_name = "Test workspace"
         bridge._agent_store = _AgentStore()  # type: ignore[assignment]
         bridge._session_factory = _Session  # type: ignore[assignment]
         return bridge

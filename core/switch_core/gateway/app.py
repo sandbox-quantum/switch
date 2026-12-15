@@ -37,7 +37,7 @@ from switch_core.db.stores.room_store import RoomStore
 from switch_core.db.stores.template_store import TemplateStore
 from switch_core.db.stores.usage_store import UsageStore
 from switch_core.db.stores.user_store import UserStore
-from switch_core.feature_flags import skills_enabled
+from switch_core.feature_flags import CUSTOM_CONNECTORS, skills_enabled
 from switch_core.gateway.admission import GatewayAdmission, controller_bearers
 from switch_core.gateway.agent_key_rotation import router as agent_key_rotation_router
 from switch_core.gateway.agent_sessions import router as agent_sessions_router
@@ -51,6 +51,7 @@ from switch_core.gateway.chats import router as chats_router
 from switch_core.gateway.collaborations import router as collaborations_router
 from switch_core.gateway.connection_catalog import router as connection_catalog_router
 from switch_core.gateway.connector_apps import router as connector_apps_router
+from switch_core.gateway.custom_connectors import router as custom_connectors_router
 from switch_core.gateway.decision_settings import router as decision_settings_router
 from switch_core.gateway.dependencies import init_dependencies
 from switch_core.gateway.documents import router as documents_router
@@ -293,6 +294,8 @@ def create_gateway_app(
     )
     app.include_router(service_connections_router, tags=["service-connections"])
     app.include_router(service_flows_router, tags=["service-connections"])
+    if config.feature_flags[CUSTOM_CONNECTORS]:
+        app.include_router(custom_connectors_router, tags=["service-connections"])
     app.include_router(workspace_services_router, tags=["service-connections"])
     app.include_router(connector_apps_router, tags=["connector-apps"])
     app.include_router(organization_connector_apps_router, tags=["connector-apps"])
@@ -331,6 +334,7 @@ def create_gateway_app(
         GatewayAdmission,
         limit=config.gateway_requests_at_once,
         per_caller=config.gateway_requests_per_caller,
+        caller_burst=config.gateway_requests_per_caller_burst,
         anonymous=config.gateway_anonymous_requests_at_once,
         body_timeout_s=config.gateway_request_body_timeout_s,
         read_timeout=config.gateway_read_statement_timeout,

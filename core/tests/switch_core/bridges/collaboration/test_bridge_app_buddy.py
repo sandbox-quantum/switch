@@ -126,6 +126,9 @@ def _bridge(
         _room_to_channel={},
         _room_tenants={},
         _channel_locks={},
+        _mapping_stamps=0,
+        _mapping_stamped={},
+        _reloaded_stamp=0,
         _lobby_notice_sent={},
         _senders_buddy=senders_buddy,
         _member_claimants=member_claimants,
@@ -145,7 +148,15 @@ def _bridge(
         added=added,
         unlinked=unlinked,
     )
-    for method in ("remove_room_mapping", "add_room_mapping", "_let_go_of_lobby_room"):
+    for method in (
+        "remove_room_mapping",
+        "add_room_mapping",
+        "_map",
+        "_unmap",
+        "_let_go_of_lobby_room",
+        "_next_mapping_stamp",
+        "_mapping_newer",
+    ):
         setattr(
             bridge,
             method,

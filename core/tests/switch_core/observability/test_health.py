@@ -125,17 +125,28 @@ async def test_the_stale_report_still_shows_what_was_last_known(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_message_listener_check_follows_the_connection():
+@pytest.mark.parametrize(
+    "build, name, gates_readiness",
+    [
+        # The room and session-activity listeners reconnect themselves with
+        # backoff, so restarting the pod would not help.
+        (message_listener_check, "message_listener", False),
+        (session_activity_listener_check, "session_activity_listener", False),
+        (agent_event_listener_check, "agent_event_listener", True),
+        (signal_bus_check, "signal_bus", True),
+    ],
+)
+async def test_each_listener_check_follows_its_connection(build, name, gates_readiness):
     connected = [True]
-    check = message_listener_check(lambda: connected[0], gates_readiness=False)
+    check = build(lambda: connected[0], gates_readiness=gates_readiness)
 
     assert (await check.probe()).healthy is True
     connected[0] = False
     outcome = await check.probe()
     assert outcome.healthy is False
     assert "LISTEN" in outcome.detail
-    # Reconnects itself with backoff, so restarting the pod would not help.
-    assert check.gates_readiness is False
+    assert outcome.name == name
+    assert check.gates_readiness is gates_readiness
 
 
 @pytest.mark.asyncio
@@ -236,37 +247,3 @@ async def test_ready_waits_the_whole_interval(monkeypatch):
         task.cancel()
 
     assert calls[0] == 1
-
-
-@pytest.mark.asyncio
-async def test_session_activity_listener_check_follows_the_connection():
-    connected = [True]
-    check = session_activity_listener_check(lambda: connected[0], gates_readiness=False)
-
-    assert (await check.probe()).healthy is True
-    connected[0] = False
-    outcome = await check.probe()
-    assert outcome.healthy is False
-    assert "LISTEN" in outcome.detail
-    assert check.gates_readiness is False
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "build, name",
-    [
-        (agent_event_listener_check, "agent_event_listener"),
-        (signal_bus_check, "signal_bus"),
-    ],
-)
-async def test_the_cross_process_listeners_follow_their_connections(build, name):
-    connected = [True]
-    check = build(lambda: connected[0], gates_readiness=True)
-
-    assert (await check.probe()).healthy is True
-    connected[0] = False
-    outcome = await check.probe()
-    assert outcome.name == name
-    assert outcome.healthy is False
-    assert "LISTEN" in outcome.detail
-    assert check.gates_readiness is True

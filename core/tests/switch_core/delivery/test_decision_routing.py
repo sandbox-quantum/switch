@@ -1302,17 +1302,6 @@ class TestTheRoomIsTold:
         assert room.room_notices == [DECISION_NOTICE]
         assert await room.reached(told) == set()
 
-    async def test_a_second_failure_within_the_hour_does_not(
-        self, room: Journey, service: DecisionService
-    ) -> None:
-        service.error = httpx.ConnectError("connection refused")
-
-        await room.say("bob", "can someone check the deploy?", at=10)
-        await room.say("alice", "is anyone looking at the gateway?", at=600)
-
-        assert room.room_notices == [DECISION_NOTICE]
-        assert len(service.requests) == 2
-
     async def test_a_failure_an_hour_later_tells_it_again(
         self, world: World, room: Journey, service: DecisionService
     ) -> None:

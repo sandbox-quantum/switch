@@ -440,15 +440,6 @@ def test_a_copy_that_only_learned_the_agents_resolves_a_group_mention() -> None:
     assert client.created == []
 
 
-def test_unknown_group_mention_falls_back_to_its_label() -> None:
-    adapter, _ = _adapter()
-
-    assert (
-        adapter._translate_usergroup_mentions("<!subteam^S999|@designers> ping")
-        == "@designers ping"
-    )
-
-
 def test_outbound_agent_mention_renders_as_a_group_pill() -> None:
     adapter, _ = _adapter(groups=[_agent_group("S001", "flint-tracker")])
     _run(adapter._load_agent_usergroups())
@@ -457,12 +448,6 @@ def test_outbound_agent_mention_renders_as_a_group_pill() -> None:
         adapter._translate_mentions_to_slack("hey @flint-tracker")
         == "hey <!subteam^S001>"
     )
-
-
-def test_outbound_leaves_unknown_names_alone() -> None:
-    adapter, _ = _adapter()
-
-    assert adapter._translate_mentions_to_slack("hey @nobody") == "hey @nobody"
 
 
 def test_outbound_prefers_a_real_person_over_an_agent_group() -> None:
@@ -961,6 +946,18 @@ def test_a_failed_disable_raises_so_the_delete_can_say_so() -> None:
 
     with pytest.raises(SlackApiError):
         _run(adapter.remove_agent_identity(_identity("flint-tracker")))
+
+
+def test_a_group_already_disabled_elsewhere_counts_as_retired() -> None:
+    adapter, client = _adapter(groups=[_tagged_group("S001", "flint-tracker")])
+    _run(adapter.create_agent_identity(_identity("flint-tracker")))
+    client.disable_error = "already_disabled"
+
+    _run(adapter.remove_agent_identity(_identity("flint-tracker")))
+
+    assert "flint-tracker" not in adapter._agent_group_ids
+    assert adapter._groups["S001"].disabled
+    assert adapter.translate_inbound("<!subteam^S001> hi") != "@flint-tracker hi"
 
 
 def test_a_new_agent_with_a_deleted_agents_name_gets_a_fresh_group() -> None:

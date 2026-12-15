@@ -1,4 +1,4 @@
-import { ArrowLeft, Trash2 } from "lucide-react";
+import { ArrowLeft, RefreshCw, Trash2 } from "lucide-react";
 import {
   Alert,
   Box,
@@ -26,10 +26,31 @@ import {
   validateSkillDescriptionInput,
   validateSkillNameInput,
 } from "@switch-console/chat-ui/model/skill-frontmatter";
+import ImportSkillDialog from "./ImportSkillDialog";
+import SkillFilesEditor, {
+  type EditableCompanionFile,
+  hasWebCompanionFileErrors,
+  webFilesMapFromRows,
+  webRowsFromFilesMap,
+} from "./SkillFilesEditor";
+import {
+  formatSkillApiError,
+  formatSkillBytes,
+  utf8ByteLength,
+} from "./skillFiles";
+import { useSkillLimits } from "./useSkillLimits";
+
+function filesMapsEqual(a: Record<string, string>, b: Record<string, string>): boolean {
+  const keysA = Object.keys(a);
+  const keysB = Object.keys(b);
+  if (keysA.length !== keysB.length) return false;
+  return keysA.every((k) => Object.prototype.hasOwnProperty.call(b, k) && a[k] === b[k]);
+}
 
 export default function SkillDetailPage() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
+  const limits = useSkillLimits();
   const [skill, setSkill] = useState<SkillDetail | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -38,12 +59,15 @@ export default function SkillDetailPage() {
   const [slug, setSlug] = useState("");
   const [description, setDescription] = useState("");
   const [content, setContent] = useState("");
+  const [fileRows, setFileRows] = useState<EditableCompanionFile[]>([]);
   const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  const [reimportOpen, setReimportOpen] = useState(false);
+  const [reimportUnsavedOpen, setReimportUnsavedOpen] = useState(false);
 
   const fetchDetail = useCallback(async () => {
     if (!id) return;
@@ -56,6 +80,7 @@ export default function SkillDetailPage() {
       setSlug(data.slug);
       setDescription(data.description);
       setContent(data.content);
+      setFileRows(webRowsFromFilesMap(data.files ?? {}));
       setDirty(false);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not load skill.");
@@ -70,7 +95,32 @@ export default function SkillDetailPage() {
 
   const nameError = validateSkillNameInput(slug);
   const descriptionError = validateSkillDescriptionInput(description);
-  const formValid = !nameError && !descriptionError && Boolean(content.trim());
+  const mainBytes = utf8ByteLength(content);
+  const syncedSkillContent = (() => {
+    if (!skill) return null;
+    let next = skill.content;
+    if (slug.trim()) next = setFrontmatterKeyInPlace(next, "name", slug.trim());
+    if (description.trim()) {
+      next = setFrontmatterKeyInPlace(next, "description", description.trim());
+    }
+    return next;
+  })();
+  const contentUnchanged =
+    skill !== null && (content === skill.content || content === syncedSkillContent);
+  const mainTooBig = !contentUnchanged && mainBytes > limits.maxSkillBytes;
+  const filesHaveErrors = hasWebCompanionFileErrors(fileRows, content, limits, skill?.files);
+  const formValid =
+    !nameError && !descriptionError && Boolean(content.trim()) && !mainTooBig && !filesHaveErrors;
+  const hasNetChanges =
+    skill !== null &&
+    (title !== skill.title ||
+      slug !== skill.slug ||
+      description !== skill.description ||
+      content !== skill.content ||
+      !filesMapsEqual(webFilesMapFromRows(fileRows), skill.files ?? {}));
+  useEffect(() => {
+    setDirty(hasNetChanges);
+  }, [hasNetChanges]);
 
   const handleSlugChange = (next: string) => {
     setSlug(next);
@@ -114,21 +164,33 @@ export default function SkillDetailPage() {
     setSaved(false);
     setSaving(true);
     try {
-      const updated = await updateSkill(id, {
-        slug: slug.trim(),
-        title: title.trim() || slug.trim(),
-        description: description.trim(),
-        content,
-      });
+      const nextSlug = slug.trim();
+      const nextTitle = title.trim() || nextSlug;
+      const nextDesc = description.trim();
+      const nextFiles = webFilesMapFromRows(fileRows);
+      const patch: {
+        slug?: string;
+        title?: string;
+        description?: string;
+        content?: string;
+        files?: Record<string, string>;
+      } = {};
+      if (!skill || nextSlug !== skill.slug) patch.slug = nextSlug;
+      if (!skill || nextTitle !== skill.title) patch.title = nextTitle;
+      if (!skill || nextDesc !== skill.description) patch.description = nextDesc;
+      if (!contentUnchanged) patch.content = content;
+      if (!skill || !filesMapsEqual(nextFiles, skill.files ?? {})) patch.files = nextFiles;
+      const updated = await updateSkill(id, patch);
       setSkill(updated);
       setTitle(updated.title);
       setSlug(updated.slug);
       setDescription(updated.description);
       setContent(updated.content);
+      setFileRows(webRowsFromFilesMap(updated.files ?? {}));
       setDirty(false);
       setSaved(true);
     } catch (err) {
-      setSaveError(err instanceof Error ? err.message : "Could not save skill.");
+      setSaveError(formatSkillApiError(err, "Could not save skill."));
     } finally {
       setSaving(false);
     }
@@ -207,14 +269,29 @@ export default function SkillDetailPage() {
             </Stack>
           }
           actions={
-            <Button
-              color="error"
-              variant="outlined"
-              startIcon={<Trash2 size="1em" />}
-              onClick={() => setDeleteOpen(true)}
-            >
-              Delete
-            </Button>
+            <Stack direction="row" spacing={1}>
+              <Button
+                variant="outlined"
+                startIcon={<RefreshCw size="1em" />}
+                onClick={() => {
+                  if (dirty) {
+                    setReimportUnsavedOpen(true);
+                  } else {
+                    setReimportOpen(true);
+                  }
+                }}
+              >
+                Re-import
+              </Button>
+              <Button
+                color="error"
+                variant="outlined"
+                startIcon={<Trash2 size="1em" />}
+                onClick={() => setDeleteOpen(true)}
+              >
+                Delete
+              </Button>
+            </Stack>
           }
         />
         <Typography variant="caption" sx={{ color: "text.secondary" }}>
@@ -224,6 +301,9 @@ export default function SkillDetailPage() {
 
       <form onSubmit={handleSave}>
         <Stack spacing={2.5}>
+          {skill.delivery_warning && (
+            <Alert severity="warning">{skill.delivery_warning}</Alert>
+          )}
           {saveError && <Alert severity="error">{saveError}</Alert>}
           <Stack direction={{ xs: "column", sm: "row" }} spacing={2}>
             <TextField
@@ -259,12 +339,30 @@ export default function SkillDetailPage() {
           <TextField
             label="SKILL.md"
             value={content}
+            disabled={saving}
             onChange={(e) => handleContentChange(e.target.value)}
+            error={mainTooBig}
+            helperText={
+              mainTooBig
+                ? `SKILL.md is ${formatSkillBytes(mainBytes)}. It can be up to ${formatSkillBytes(limits.maxSkillBytes)}: move some detail into another file.`
+                : `Up to ${formatSkillBytes(limits.maxSkillBytes)}.`
+            }
             multiline
             minRows={14}
             required
             fullWidth
             sx={{ "& textarea": MONO_SX }}
+          />
+          <SkillFilesEditor
+            rows={fileRows}
+            mainContent={content}
+            limits={limits}
+            unchangedFiles={skill.files}
+            disabled={saving}
+            onChange={(next) => {
+              setFileRows(next);
+              setSaved(false);
+            }}
           />
           <Stack direction="row" spacing={2} sx={{ alignItems: "center", justifyContent: "flex-end" }}>
             {saved && (
@@ -359,6 +457,50 @@ export default function SkillDetailPage() {
           </Button>
         </DialogActions>
       </Dialog>
+
+      <Dialog
+        open={reimportUnsavedOpen}
+        onClose={() => setReimportUnsavedOpen(false)}
+        maxWidth="xs"
+        fullWidth
+      >
+        <DialogTitle>You have unsaved changes</DialogTitle>
+        <DialogContent>
+          <Typography variant="body2">
+            Re-importing replaces this skill&apos;s files, so your unsaved edits will be lost.
+          </Typography>
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setReimportUnsavedOpen(false)}>Stay</Button>
+          <Button
+            color="error"
+            variant="contained"
+            onClick={() => {
+              setReimportUnsavedOpen(false);
+              setReimportOpen(true);
+            }}
+          >
+            Discard and re-import
+          </Button>
+        </DialogActions>
+      </Dialog>
+
+      {reimportOpen && (
+        <ImportSkillDialog
+          open
+          reimportTarget={{
+            id: skill.id,
+            title: skill.title,
+            slug: skill.slug,
+          }}
+          onClose={() => setReimportOpen(false)}
+          onReimported={() => {
+            setDirty(false);
+            setReimportOpen(false);
+            void fetchDetail();
+          }}
+        />
+      )}
     </Stack>
   );
 }
