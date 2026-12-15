@@ -461,7 +461,6 @@ def _client(
     )
     ns._agent_settings_url = AgentRecipient._agent_settings_url.__get__(ns)
     ns._is_available = AgentRecipient._is_available.__get__(ns)
-    ns._wake_for_follow_up = AgentRecipient._wake_for_follow_up.__get__(ns)
     ns._reply_when_unavailable_here = (
         AgentRecipient._reply_when_unavailable_here.__get__(ns)
     )
@@ -912,26 +911,6 @@ class TestTheAgentClientsReplies:
             "I can't answer until they release it."
         )
 
-    async def test_a_follow_up_wakes_a_revoked_controllers_box_too(self) -> None:
-        registry = AgentConnectionRegistry()
-        _bind(registry, "auto")
-        registry.controllers.revoke_controller(CONTROLLER)
-        client = _client(registry, "auto")
-        await client._wake_for_follow_up()
-        assert (client.woken_lifted, client.woken) == ([CONTROLLER], [])
-        # A controller that isn't revoked takes the ordinary wake.
-        live = AgentConnectionRegistry()
-        _bind(live, "auto")
-        asleep = _client(live, "auto")
-        await asleep._wake_for_follow_up()
-        assert (asleep.woken_lifted, asleep.woken) == ([], [CONTROLLER])
-        # A stopped agent's box is still left alone.
-        stopped = AgentConnectionRegistry()
-        _bind(stopped, "auto", running=False)
-        idle = _client(stopped, "auto")
-        await idle._wake_for_follow_up()
-        assert (idle.woken_lifted, idle.woken) == ([], [])
-
     async def test_an_always_on_agent_is_available_while_its_controller_is(
         self,
     ) -> None:
@@ -1021,6 +1000,8 @@ def _addressing_client(
     ns._sender_handle = AgentRecipient._sender_handle.__get__(ns)
     ns._post_auto_reply = AgentRecipient._post_auto_reply.__get__(ns)
     ns._after_message = AgentRecipient._after_message.__get__(ns)
+    ns._unavailable_now = AgentRecipient._unavailable_now.__get__(ns)
+    ns._post_unavailable = AgentRecipient._post_unavailable.__get__(ns)
     return ns, sent, enqueued
 
 
