@@ -380,9 +380,9 @@ def _check_zip_member_count(stream: IO[bytes], max_members: int) -> None:
         stream.seek(0)
 
     # Find the EOCD the way CPython's zipfile._EndRecData does: try the last
-    # 22 bytes first (no comment), then scan backwards verifying that the
-    # declared comment length matches the remaining bytes. Refuse when no whole
-    # EOCD record is found rather than falling through unchecked to zipfile.
+    # 22 bytes first (no comment), otherwise take ONLY the last PK\x05\x06
+    # signature in the tail with no stepping back, and refuse unless its
+    # declared comment ends exactly at EOF.
     eocd_pos = -1
     if (
         len(tail) >= 22
@@ -391,17 +391,11 @@ def _check_zip_member_count(stream: IO[bytes], max_members: int) -> None:
     ):
         eocd_pos = len(tail) - 22
     else:
-        search_end = len(tail)
-        while True:
-            pos = tail.rfind(b"PK\x05\x06", 0, search_end)
-            if pos == -1:
-                break
-            if pos + 22 <= len(tail):
-                comment_len = struct.unpack_from("<H", tail, pos + 20)[0]
-                if pos + 22 + comment_len == len(tail):
-                    eocd_pos = pos
-                    break
-            search_end = pos
+        pos = tail.rfind(b"PK\x05\x06")
+        if pos != -1 and pos + 22 <= len(tail):
+            comment_len = struct.unpack_from("<H", tail, pos + 20)[0]
+            if pos + 22 + comment_len == len(tail):
+                eocd_pos = pos
     if eocd_pos == -1:
         raise SkillImportError(
             "That file isn't a valid .zip archive.",

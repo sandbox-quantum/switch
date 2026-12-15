@@ -787,6 +787,36 @@ def test_zip_decoy_central_directory_cannot_bypass_precheck() -> None:
     assert exc_info.value.error_code == "invalid_archive"
 
 
+def test_zip_two_end_records_cannot_step_back_to_decoy_eocd() -> None:
+    """Two-record bypass: an earlier decoy EOCD whose comment_len happens to
+    reach EOF followed by a real EOCD + 1 trailing byte must be refused (422)
+    instead of stepping back from the last EOCD signature to the decoy."""
+    import io
+
+    from switch_core.skill_import import _check_zip_member_count
+
+    # One valid 47-byte decoy central-directory header placed at offset 0.
+    decoy_cd = (
+        b"PK\x01\x02"
+        + struct.pack(
+            "<HHHHHHIIIHHHHHII", 20, 20, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0
+        )
+        + b"a"
+    )
+    # Real EOCD (22 bytes) + 1 trailing byte = 23 bytes that decoy_eocd claims as its comment.
+    real_eocd = b"PK\x05\x06" + struct.pack("<HHHHIIH", 0, 0, 10_000, 10_000, 0, 0, 0)
+    trailing = b"\n"
+    decoy_comment_len = len(real_eocd) + len(trailing)
+    decoy_eocd = b"PK\x05\x06" + struct.pack(
+        "<HHHHIIH", 0, 0, 1, 1, len(decoy_cd), 0, decoy_comment_len
+    )
+    crafted = decoy_cd + decoy_eocd + real_eocd + trailing
+    with pytest.raises(SkillImportError) as exc_info:
+        _check_zip_member_count(io.BytesIO(crafted), max_members=100)
+    assert exc_info.value.status_code == 422
+    assert exc_info.value.error_code == "invalid_archive"
+
+
 async def test_parse_import_request_releases_slot_when_form_close_raises() -> None:
     """Finding 2 (gateway/skills.py): if `await form.close()` raises or is
     cancelled in `_parse_import_request`'s finally block, the held import slot
