@@ -102,6 +102,8 @@ export function givenLoginCheck(
       return keyVerdict(login.credential, openAiModels, 'rejected');
     if (login.provider === 'opencode' && login.kind === 'api-key')
       return keyVerdict(login.credential, openCodeGoUsage, 'unsubscribed');
+    if (login.provider === 'muse' && login.kind === 'api-key')
+      return museKeyVerdict(login.credential, ask);
     if (login.kind === 'model-key' || (login.provider === 'claude' && login.kind === 'bedrock')) {
       let key: ModelKeyLogin;
       try {
@@ -127,6 +129,28 @@ export function givenLoginCheck(
     if (login.provider !== 'claude' || login.kind !== 'vertex') return 'ok';
     return vertexToken(() => parseVertexLogin(login.credential).credentials);
   };
+}
+
+/** The request that tries a Muse Code API key (`META_API_KEY`) against Meta's model catalog. */
+export function museKeyAsk(key: string): KeyAsk {
+  return {
+    url: `${upstreamFor('muse')}/muse-code/models`,
+    method: 'GET',
+    headers: { authorization: `Bearer ${key}`, accept: 'application/json' },
+  };
+}
+
+/** Verdict on a Muse Code API key from Meta's model catalog answer: 401/403 is rejected, anything else non-2xx is unreachable. */
+export async function museKeyVerdict(key: string, ask: AskProvider): Promise<LoginVerdict> {
+  let answer: KeyAnswer;
+  try {
+    answer = await ask(museKeyAsk(key));
+  } catch {
+    return 'unreachable';
+  }
+  if (answer.status >= 200 && answer.status < 300) return 'ok';
+  if (answer.status === 401 || answer.status === 403) return 'rejected';
+  return 'unreachable';
 }
 
 /** The model provider login a check tries: a `model-key` login's, or Claude Code's Bedrock key as one. */

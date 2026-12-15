@@ -93,6 +93,7 @@ on:
           - kiro
           - deepseek-harness
           - hermes
+          - muse
         default: claude-code
       explore_time_limit:
         description: How long the explore lane explores
@@ -137,6 +138,7 @@ jobs:
               inputs.agent_type == 'kiro' && secrets.PROVIDER_ENV_KIRO ||
               inputs.agent_type == 'deepseek-harness' && secrets.PROVIDER_ENV_DEEPSEEK_HARNESS ||
               inputs.agent_type == 'hermes' && secrets.PROVIDER_ENV_HERMES ||
+              inputs.agent_type == 'muse' && secrets.PROVIDER_ENV_MUSE ||
               ''
             }}
         run: |
@@ -252,6 +254,7 @@ jobs:
               inputs.agent_type == 'kiro' && secrets.PROVIDER_ENV_KIRO ||
               inputs.agent_type == 'deepseek-harness' && secrets.PROVIDER_ENV_DEEPSEEK_HARNESS ||
               inputs.agent_type == 'hermes' && secrets.PROVIDER_ENV_HERMES ||
+              inputs.agent_type == 'muse' && secrets.PROVIDER_ENV_MUSE ||
               ''
             }}
         run: |
