@@ -1,6 +1,7 @@
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { DEFAULT_SKILL_LIMITS } from '@switch-console/chat-ui/model/skill-files';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { SwitchServer } from '@shared/core/switch-servers/switch-servers';
 import { clearPickedSkillFilePaths, recordPickedSkillFilePath } from './skill-fs-picker';
@@ -76,7 +77,29 @@ describe('importSkill from a lone .md file', () => {
 
     await expect(
       importSkill(server, { source: { kind: 'md', filePath }, preview: true })
-    ).rejects.toThrow(/doesn't have a skill header/);
+    ).rejects.toMatchObject({
+      name: 'SkillFileRefusedError',
+      message: expect.stringMatching(/doesn't have a skill header/),
+    });
+    expect(gatewayFetchMock).not.toHaveBeenCalledWith(server, '/skills/import', expect.anything());
+  });
+
+  it('refuses a .md bigger than a SKILL.md may be before uploading anything', async () => {
+    const filePath = await pickedMd(
+      'big.md',
+      '---\nname: big\ndescription: Big\n---\n' + 'x'.repeat(DEFAULT_SKILL_LIMITS.maxSkillBytes)
+    );
+    gatewayFetchMock.mockImplementation((_server: unknown, url: string) => {
+      if (url === '/skills/limits') throw new Error('limits unavailable');
+      throw new Error('should not upload');
+    });
+
+    await expect(
+      importSkill(server, { source: { kind: 'md', filePath }, preview: true })
+    ).rejects.toMatchObject({
+      name: 'SkillFileRefusedError',
+      message: expect.stringMatching(/too big for a skill/),
+    });
     expect(gatewayFetchMock).not.toHaveBeenCalledWith(server, '/skills/import', expect.anything());
   });
 });

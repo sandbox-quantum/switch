@@ -104,14 +104,14 @@ export function describeFailure(error: unknown, fallback: string): FailureDescri
       case 'RedirectedAddressError':
       case 'PasswordChangedSessionNotSavedError':
       case 'DirectorySignInRequiredError':
-      case 'NotASkillFileError':
+      case 'SkillFileRefusedError':
         // Already a modeled, actionable sentence: the server and the page to
         // fix it on, who is changing the server and when to try again, which
         // agents to bring back first, which address to enter instead (a
         // redirect included), that a
         // password changed but its new session could not be kept, the
-        // server's own word that signing in again comes first, or that a
-        // picked .md file is not a skill.
+        // server's own word that signing in again comes first, or why a
+        // picked .md file can't be imported.
         return { headline: error.message, detail: null };
       case 'ChatApiError':
         // A coded refusal from `/chats`: the server wrote its message for the

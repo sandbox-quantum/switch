@@ -346,4 +346,72 @@ describe("ImportSkillDialog", () => {
       expect.objectContaining({ confirm: false }),
     );
   });
+  it.each([
+    {
+      flow: "import",
+      reimport: false,
+      serverMessage: "Invalid YAML frontmatter in SKILL.md: mapping values are not allowed here",
+      shown: HEADER_MESSAGE,
+    },
+    {
+      flow: "re-import",
+      reimport: true,
+      serverMessage: "SKILL.md frontmatter has duplicate key 'name'",
+      shown: HEADER_MESSAGE,
+    },
+    {
+      flow: "import",
+      reimport: false,
+      serverMessage: "skill description must be at most 1024 characters",
+      shown: /at most 1024 characters/,
+    },
+  ])(
+    "on $flow, shows $shown when the server refuses the .md with: $serverMessage",
+    async ({ reimport, serverMessage, shown }) => {
+      const refusal = new ApiError(
+        422,
+        { error_code: "invalid_skill_md", message: serverMessage },
+        serverMessage,
+      );
+      (reimport ? reimportSkillMock : importSkillMock).mockRejectedValueOnce(refusal);
+      render(
+        <ImportSkillDialog
+          open
+          reimportTarget={reimport ? { id: "sk-rel", title: "Release", slug: "release-notes" } : null}
+          onClose={vi.fn()}
+        />,
+      );
+      pickFile(new File([SKILL_MD], "notes.md", { type: "text/markdown" }));
+      fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+
+      await waitFor(() => {
+        expect(screen.getByText(shown)).toBeTruthy();
+      });
+      expect(screen.getByRole("button", { name: "Continue" })).toBeTruthy();
+    },
+  );
+
+  it("refuses a .md bigger than a SKILL.md may be, before reading it", async () => {
+    render(<ImportSkillDialog open onClose={vi.fn()} />);
+    await waitFor(() => expect(loadSkillLimitsMock).toHaveBeenCalled());
+    const big = new File([SKILL_MD + "x".repeat(64 * 1024)], "big.md", { type: "text/markdown" });
+    const text = vi.spyOn(big, "text");
+    pickFile(big);
+
+    expect(await screen.findByText(/That file is too big for a skill \(more than 64 KB\)/)).toBeTruthy();
+    expect(screen.queryByText(/Selected:/i)).toBeNull();
+    expect(text).not.toHaveBeenCalled();
+  });
+
+  it("drops the earlier pick when a folder can't be read", async () => {
+    render(<ImportSkillDialog open onClose={vi.fn()} />);
+    pickFile(new File([SKILL_MD], "release.md", { type: "text/markdown" }));
+    const folderInput = document.querySelector("input[webkitdirectory]") as HTMLInputElement;
+    const stray = new File(["# hi"], "README.md");
+    Object.defineProperty(stray, "webkitRelativePath", { value: "docs/README.md" });
+    fireEvent.change(folderInput, { target: { files: [stray] } });
+
+    expect(await screen.findByText(/no SKILL\.md in that folder/i)).toBeTruthy();
+    expect(screen.queryByText(/Selected:/i)).toBeNull();
+  });
 });

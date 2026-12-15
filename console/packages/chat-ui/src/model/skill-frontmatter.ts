@@ -145,7 +145,7 @@ export function setFrontmatterKeyInPlace(
   const formatted = `${key}: ${formatYamlScalar(value)}`;
   const match = FRONTMATTER_RE.exec(content);
   if (!match) {
-    const body = content.replace(/^\uFEFF/, '');
+    const body = content.replace(/^\r?\n+/, '');
     return body ? `---\n${formatted}\n---\n\n${body}` : `---\n${formatted}\n---\n`;
   }
   const nl = match[1]!;
@@ -198,4 +198,14 @@ export const SKILL_HEADER_MISSING_MESSAGE =
 export function hasSkillHeader(content: string): boolean {
   const parsed = parseSkillFrontmatter(content.replace(/^\uFEFF/, ''));
   return Boolean(parsed.name?.trim() && parsed.description?.trim());
+}
+
+/** True when the server refused an imported SKILL.md because its header
+ * doesn't parse (bad YAML, duplicate keys and the like). A lone .md refused
+ * this way gets {@link SKILL_HEADER_MISSING_MESSAGE} rather than parser text;
+ * other refusals, such as an over-long description, keep the server's words. */
+export function isSkillHeaderRejection(errorCode: unknown, message: unknown): boolean {
+  return (
+    errorCode === 'invalid_skill_md' && typeof message === 'string' && /frontmatter/i.test(message)
+  );
 }

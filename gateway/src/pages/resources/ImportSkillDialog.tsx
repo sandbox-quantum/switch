@@ -28,6 +28,7 @@ import {
 import {
   SKILL_HEADER_MISSING_MESSAGE,
   hasSkillHeader,
+  isSkillHeaderRejection,
 } from "@switch-console/chat-ui/model/skill-frontmatter";
 import { MONO_SX } from "../../theme/format";
 import {
@@ -38,6 +39,7 @@ import {
   formatSkillBytes,
   isExecutableSkillFile,
   readDroppedWebFolder,
+  skillFileTooBigMessage,
 } from "./skillFiles";
 import { useSkillLimits } from "./useSkillLimits";
 
@@ -100,6 +102,15 @@ function extractCandidatePaths(err: unknown): string[] {
     }
   }
   return [];
+}
+
+/** The server refused a SKILL.md because its header doesn't parse. */
+function isHeaderRejection(err: unknown): boolean {
+  if (err instanceof ApiError && err.detail && typeof err.detail === "object") {
+    const detail = err.detail as { error_code?: unknown; message?: unknown };
+    return isSkillHeaderRejection(detail.error_code, detail.message);
+  }
+  return false;
 }
 
 function isPreviewChangedError(err: unknown): boolean {
@@ -291,6 +302,12 @@ export default function ImportSkillDialog({
       setCandidatePaths([]);
       return;
     }
+    if (kind === "md" && file.size > limits.maxSkillBytes) {
+      setSource(null);
+      setError(skillFileTooBigMessage(limits.maxSkillBytes));
+      setCandidatePaths([]);
+      return;
+    }
     setSource({ kind, file });
     setError(null);
     setCandidatePaths([]);
@@ -309,6 +326,7 @@ export default function ImportSkillDialog({
       setError(null);
       setCandidatePaths([]);
     } catch (err) {
+      setSource(null);
       setError(formatSkillApiError(err, "Could not read folder."));
       setCandidatePaths([]);
     }
@@ -343,6 +361,7 @@ export default function ImportSkillDialog({
       }
     } catch (err) {
       if (!closedRef.current) {
+        setSource(null);
         setError(formatSkillApiError(err, "Could not read dropped folder."));
         setCandidatePaths([]);
       }
@@ -366,6 +385,11 @@ export default function ImportSkillDialog({
     // after the file and import it with no description.
     const isMd = effectiveSource.kind === "md";
     try {
+      // Checked again here: the server's limits may have loaded after the pick.
+      if (isMd && effectiveSource.file.size > limits.maxSkillBytes) {
+        setError(skillFileTooBigMessage(limits.maxSkillBytes));
+        return;
+      }
       if (isMd && !hasSkillHeader(await effectiveSource.file.text())) {
         if (closedRef.current || ctrl.signal.aborted) return;
         setError(SKILL_HEADER_MISSING_MESSAGE);
@@ -409,6 +433,10 @@ export default function ImportSkillDialog({
       }
     } catch (err) {
       if (closedRef.current || ctrl.signal.aborted) return;
+      if (isMd && isHeaderRejection(err)) {
+        setError(SKILL_HEADER_MISSING_MESSAGE);
+        return;
+      }
       setError(formatSkillApiError(err, "Could not read that skill."));
       setCandidatePaths(extractCandidatePaths(err));
     } finally {

@@ -3,6 +3,7 @@ import {
   DEFAULT_SKILL_LIMITS,
   formatSkillBytes,
   type SkillLimits,
+  skillFileTooBigMessage,
 } from '@switch-console/chat-ui/model/skill-files';
 import {
   hasSkillHeader,
@@ -22,7 +23,11 @@ import type {
 } from '@shared/core/switch-servers/skills';
 import type { SwitchServer } from '@shared/core/switch-servers/switch-servers';
 import { gatewayFetch } from './gateway-client';
-import { readRegularFileNoFollow, readSkillFolderSafe } from './skill-folder-reader';
+import {
+  readRegularFileNoFollow,
+  readSkillFolderSafe,
+  SkillFileTooLargeError,
+} from './skill-folder-reader';
 import { confineUserSkillPath } from './skill-fs-picker';
 
 type SkillSummaryJson = {
@@ -304,12 +309,13 @@ export async function deleteSkill(server: SwitchServer, skillId: string): Promis
   });
 }
 
-/** A lone .md picked for import has no skill header. Its message is the
- * sentence the import dialog shows. */
-export class NotASkillFileError extends Error {
-  constructor() {
-    super(SKILL_HEADER_MISSING_MESSAGE);
-    this.name = 'NotASkillFileError';
+/** A lone .md picked for import that Console refuses before uploading: no
+ * skill header, or too big for a SKILL.md. Its message is the sentence the
+ * import dialog shows. */
+export class SkillFileRefusedError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'SkillFileRefusedError';
   }
 }
 
@@ -345,12 +351,17 @@ async function buildImportFormData(
       kind: 'md',
       allowPickedFile: true,
     });
+    // The size is checked before anything is read.
     const raw = await readRegularFileNoFollow(confinedMd, {
-      maxBytes: limits.uploadMaxBytes,
-      tooLargeMessage: `That file is too big to upload (more than ${formatSkillBytes(limits.uploadMaxBytes)}).`,
+      maxBytes: limits.maxSkillBytes,
+    }).catch((err: unknown) => {
+      if (err instanceof SkillFileTooLargeError) {
+        throw new SkillFileRefusedError(skillFileTooBigMessage(limits.maxSkillBytes));
+      }
+      throw err;
     });
     if (!hasSkillHeader(raw.toString('utf8'))) {
-      throw new NotASkillFileError();
+      throw new SkillFileRefusedError(SKILL_HEADER_MISSING_MESSAGE);
     }
     form.append('folder_name', path.basename(confinedMd));
     form.append('paths', 'SKILL.md');

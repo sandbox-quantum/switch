@@ -173,9 +173,14 @@ describe('Console SkillImportDialog & SkillFilesEditor (interactive)', () => {
     expect(findButton(/^Import 1 file$/i)).toBeTruthy();
   });
 
-  it('refuses a dropped file that is not a .zip or .md', async () => {
+  it('refuses a dropped file that is not a .zip or .md, dropping the earlier pick', async () => {
     window.electronAPI.getPathForFile = () => '/home/user/notes.txt';
+    rpcMock.pickSkillFile.mockResolvedValue('/home/user/release.md');
     await mount(<SkillImportDialog workspaceId="ws-1" onClose={vi.fn()} />);
+    await act(async () => {
+      findButton(/choose a file/i).click();
+    });
+    expect(document.body.textContent).toContain('Selected: release.md');
     const dropzone = Array.from(document.querySelectorAll('p')).find((p) =>
       /Drop a folder, a \.zip or a skill's \.md file here/.test(p.textContent ?? '')
     )!.parentElement!;
@@ -198,6 +203,48 @@ describe('Console SkillImportDialog & SkillFilesEditor (interactive)', () => {
     expect(document.body.textContent).not.toContain('Selected:');
     expect(findButton(/^Continue$/i).disabled).toBe(true);
   });
+
+  it.each([
+    { flow: 'import', reimport: false },
+    { flow: 're-import', reimport: true },
+  ])(
+    'on $flow, shows the header message when the server finds the .md header broken',
+    async ({ reimport }) => {
+      rpcMock.pickSkillFile.mockResolvedValue('/home/user/notes.md');
+      const refusal = new RpcError({
+        __switchConsoleRpcError: true,
+        code: 'GatewayError',
+        message: 'Switch gateway returned 422: Invalid YAML frontmatter in SKILL.md',
+        data: {
+          kind: 'http',
+          status: 422,
+          code: 'invalid_skill_md',
+          detail: 'Invalid YAML frontmatter in SKILL.md: mapping values are not allowed here',
+        },
+      });
+      (reimport ? rpcMock.reimportSkill : rpcMock.importSkill).mockRejectedValueOnce(refusal);
+
+      await mount(
+        <SkillImportDialog
+          workspaceId="ws-1"
+          reimportTarget={reimport ? { id: 'sk-1', title: 'Notes', slug: 'notes' } : null}
+          onClose={vi.fn()}
+        />
+      );
+      await act(async () => {
+        findButton(/choose a file/i).click();
+      });
+      await act(async () => {
+        findButton(/^Continue$/i).click();
+      });
+
+      expect(document.body.textContent).toContain(
+        "This file doesn't have a skill header (name and description at the top). Are you sure it's a skill?"
+      );
+      expect(document.body.textContent).not.toContain('HTTP 422');
+      expect(findButton(/^Continue$/i)).toBeTruthy();
+    }
+  );
 
   it('handles stale 409 preview_changed on re-import confirm and returns cleanly to Step 1', async () => {
     rpcMock.pickSkillFolder.mockResolvedValue('/home/user/demo-folder');

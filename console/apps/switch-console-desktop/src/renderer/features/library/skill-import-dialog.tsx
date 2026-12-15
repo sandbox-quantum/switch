@@ -5,7 +5,10 @@ import {
   isExecutableSkillFile,
   UNSUPPORTED_SKILL_FILE_MESSAGE,
 } from '@switch-console/chat-ui/model/skill-files';
-import { SKILL_HEADER_MISSING_MESSAGE } from '@switch-console/chat-ui/model/skill-frontmatter';
+import {
+  isSkillHeaderRejection,
+  SKILL_HEADER_MISSING_MESSAGE,
+} from '@switch-console/chat-ui/model/skill-frontmatter';
 import { Button } from '@switch-console/chat-ui/primitives/button';
 import {
   Dialog,
@@ -52,6 +55,12 @@ function extractCandidatePaths(err: unknown): string[] {
     // ignore non-JSON bodies
   }
   return [];
+}
+
+/** The server refused a SKILL.md because its header doesn't parse. */
+function isHeaderRejection(err: unknown): boolean {
+  if (!(err instanceof RpcError) || err.code !== 'GatewayError') return false;
+  return isSkillHeaderRejection(err.stringField('code'), err.stringField('detail'));
 }
 
 function isPreviewChangedError(err: unknown): boolean {
@@ -279,6 +288,10 @@ export function SkillImportDialog({
       }
     } catch (err) {
       if (closedRef.current || reqIdRef.current !== reqId) return;
+      if (isMd && isHeaderRejection(err)) {
+        setError(SKILL_HEADER_MISSING_MESSAGE);
+        return;
+      }
       setError(failureText(err, 'Could not read that skill.'));
       setCandidatePaths(extractCandidatePaths(err));
     } finally {

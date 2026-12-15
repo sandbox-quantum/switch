@@ -27,6 +27,7 @@ export {
   MAX_FOLDER_WALK_ENTRIES,
   pathCollisionKey,
   SCRIPT_SKILL_FILE_EXTENSIONS,
+  skillFileTooBigMessage,
   UNSUPPORTED_SKILL_FILE_MESSAGE,
   utf8ByteLength,
   validateCompanionFilePath,

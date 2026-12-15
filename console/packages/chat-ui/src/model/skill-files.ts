@@ -307,3 +307,8 @@ export function classifySkillImportFile(name: string): 'zip' | 'md' | null {
   if (lower.endsWith('.md')) return 'md';
   return null;
 }
+
+/** Step 1 error for a lone skill .md bigger than a SKILL.md may be. */
+export function skillFileTooBigMessage(maxSkillBytes: number): string {
+  return `That file is too big for a skill (more than ${formatSkillBytes(maxSkillBytes)}).`;
+}

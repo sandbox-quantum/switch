@@ -163,6 +163,44 @@ describe('confineUserSkillPath & picked-zip set', () => {
     ).toBe(await realpath(zip));
   });
 
+  it('accepts a picked .md only as an md file', async () => {
+    const home = await makeTemp('skill-home-');
+    const outside = await makeTemp('skill-external-');
+    const md = path.join(outside, 'Notes.MD');
+    const zip = path.join(outside, 'bundle.zip');
+    await writeFile(md, '# notes');
+    await writeFile(zip, 'PK');
+    recordPickedSkillFilePath(md);
+    recordPickedSkillFilePath(zip);
+
+    expect(
+      await confineUserSkillPath(md, { kind: 'md', homeDir: home, allowPickedFile: true })
+    ).toBe(await realpath(md));
+    await expect(
+      confineUserSkillPath(zip, { kind: 'md', homeDir: home, allowPickedFile: true })
+    ).rejects.toThrow(/must be a \.md file/);
+    await expect(
+      confineUserSkillPath(md, { kind: 'zip', homeDir: home, allowPickedFile: true })
+    ).rejects.toThrow(/must be a \.zip archive/);
+  });
+
+  it('refuses an unpicked .md outside home or under a dot folder', async () => {
+    const home = await makeTemp('skill-home-');
+    const outside = await makeTemp('skill-external-');
+    const outsideMd = path.join(outside, 'skill.md');
+    await writeFile(outsideMd, '# skill');
+    await mkdir(path.join(home, '.ssh'), { recursive: true });
+    const hiddenMd = path.join(home, '.ssh', 'skill.md');
+    await writeFile(hiddenMd, '# skill');
+
+    await expect(
+      confineUserSkillPath(outsideMd, { kind: 'md', homeDir: home, allowPickedFile: true })
+    ).rejects.toThrow(/inside your home folder/);
+    await expect(
+      confineUserSkillPath(hiddenMd, { kind: 'md', homeDir: home, allowPickedFile: true })
+    ).rejects.toThrow(/Hidden folders/);
+  });
+
   it('rejects missing paths cleanly', async () => {
     const home = await makeTemp('skill-home-');
     await expect(
