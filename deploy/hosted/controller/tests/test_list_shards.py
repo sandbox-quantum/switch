@@ -862,3 +862,67 @@ def test_on_todays_cluster_a_base_past_its_hard_limit_takes_nothing_more(
         kube.write_list("pool-map", {**entries, _id(5): _box(5)}, read)
     assert cluster.list_entries("pool-map") == before and len(before) == 4
     assert "hard limit" in caplog.text
+
+
+# ---- F1: the scaler never reports a box missing on a map it can't read whole ----
+
+
+def _expected_running(machine_id: str) -> dict[str, Any]:
+    return {
+        "machine_id": machine_id,
+        "desired_state": "running",
+        "revision": 3,
+        "box_expected": True,
+    }
+
+
+def test_f1_a_box_map_whose_shards_the_scaler_cant_read_reports_nobody_missing(
+    small_seals: None, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The workers refused `box-map-1` (403) after it exists, the base past its seal: a box listed only in `-1`
+    must never be reported missing (Core would error it and ask for it again). The map isn't used, with an
+    alert."""
+    from test_workers_main import SCALER as SCALER_ENV
+    from test_workers_main import FakeCore as WorkersCore
+    from test_workers_main import MissingKube
+
+    from switch_hosted_controller.workers_main import Workers
+
+    cluster = FakeCluster.deployed(enforce_policies=True)
+    base = _packed("box-map", [(_id(n), _box(n)) for n in range(1, 20)])[0]
+    _lay_in(cluster, "box-map", [base, {_id(500): _box(500)}])
+    scaler = _scaler(cluster)
+    real = scaler._call
+
+    def refused(method: str, path: str, body: Any = None, timeout: float = 0.0) -> Any:
+        if path.endswith("/box-map-1"):
+            raise _http(path, 403)
+        return real(method, path, body, timeout)
+
+    scaler._call = refused  # type: ignore[method-assign]
+    with pytest.raises(list_shards.ListIncomplete):
+        scaler.box_map()
+    core = WorkersCore([_expected_running(_id(500))])
+    with caplog.at_level(logging.ERROR):
+        Workers(core, MissingKube(), scaler.box_map, SCALER_ENV).run_round()
+    assert [m for m, o in core.observed if o.get("error_code") == "box_missing"] == []
+    assert "box-map is past its seal and the cluster refused reading its shards" in caplog.text
+
+
+def test_f1_a_machine_id_held_in_two_shards_is_never_reported_missing(small_seals: None) -> None:
+    from test_workers_main import SCALER as SCALER_ENV
+    from test_workers_main import FakeCore as WorkersCore
+    from test_workers_main import MissingKube
+
+    from switch_hosted_controller.workers_main import Workers
+
+    cluster = FakeCluster.deployed(enforce_policies=True)
+    base = _packed("box-map", [(_id(n), _box(n)) for n in range(1, 20)])[0]
+    _lay_in(cluster, "box-map", [base, {_id(1): _box(77_777)}])
+    scaler = _scaler(cluster)
+    read = scaler.box_map()
+    assert _id(1) not in read and read.unsure == {_id(1)}
+    core = WorkersCore([_expected_running(_id(1)), _expected_running(_id(600))])
+    Workers(core, MissingKube(), scaler.box_map, SCALER_ENV).run_round()
+    # The id the map can't say for is never missing; one in no shard at all still is.
+    assert [m for m, o in core.observed if o.get("error_code") == "box_missing"] == [_id(600)]

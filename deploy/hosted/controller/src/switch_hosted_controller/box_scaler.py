@@ -77,6 +77,15 @@ class ScalerConfigError(ValueError):
     pass
 
 
+class BoxMapRead(dict[str, str]):
+    """The box map as read: machine id to namespace, and the machine ids it can't say for (`unsure`: each held in two
+    shards with different namespaces). An unsure id is in no box's map, but is never reported missing either."""
+
+    def __init__(self, entries: Mapping[str, str], unsure: frozenset[str] = frozenset()):
+        super().__init__(entries)
+        self.unsure = unsure
+
+
 def load_boxes(path: Path) -> dict[str, str]:
     """The scaler's own machine-to-namespace map. Core never chooses a namespace.
 

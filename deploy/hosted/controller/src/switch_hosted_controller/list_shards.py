@@ -71,6 +71,11 @@ class ShardRefused(ValueError):
     """A shard isn't `Opaque`, or carries a service account annotation: never read, whatever it holds."""
 
 
+class ListIncomplete(ValueError):
+    """A list past its base's seal whose shards this account may not read (403): a shard may hold entries it can't
+    see, so nothing is decided from it."""
+
+
 class ShardNotReady(ValueError):
     """A mounted list can't be read whole: a shard isn't mounted, or one is empty before another that isn't."""
 
@@ -245,6 +250,26 @@ def read_list(
             raise
         shards.append(_shard(name, index, _checked(name, secret), decode))
     return merged(base, shards, allowed)
+
+
+_INCOMPLETE_ALERTED: set[str] = set()
+
+
+def require_complete(read: ShardedList) -> ShardedList:
+    """`read` if it holds every entry the list can (`ShardedList.complete`); else `ListIncomplete`, with an alert
+    once per list and process. For every reader that acts on a list's contents: past the base's seal, a list that
+    isn't complete is not ready."""
+    if read.complete:
+        _INCOMPLETE_ALERTED.discard(read.base)
+        return read
+    if read.base not in _INCOMPLETE_ALERTED:
+        _INCOMPLETE_ALERTED.add(read.base)
+        logger.error(
+            "List shards ALERT: %s is past its seal and the cluster refused reading its shards; it isn't used until"
+            " it can be read whole.",
+            read.base,
+        )
+    raise ListIncomplete(read.base)
 
 
 def _no_shard_after(base: str, missing: int, fetch: Callable[[str], Any]) -> None:
