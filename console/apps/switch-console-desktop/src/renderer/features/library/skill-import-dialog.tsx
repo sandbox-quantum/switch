@@ -3,6 +3,7 @@ import {
   DEFAULT_SKILL_LIMITS,
   formatSkillBytes,
   isExecutableSkillFile,
+  skillFileTooBigMessage,
   UNSUPPORTED_SKILL_FILE_MESSAGE,
 } from '@switch-console/chat-ui/model/skill-files';
 import {
@@ -49,6 +50,7 @@ function sourceDisplayLabel(
   source: SkillImportSource | { kind: 'file'; filePath: string } | null
 ): string {
   if (!source) return '';
+  if (source.kind === 'mdText') return source.fileName;
   const raw = source.kind === 'folder' ? source.dirPath : source.filePath;
   const parts = raw.split(/[\\/]/).filter(Boolean);
   return parts[parts.length - 1] ?? raw;
@@ -170,7 +172,7 @@ function describePick(
   source: SkillImportSource | { kind: 'file'; filePath: string },
   sizeBytes?: number
 ): FailedPick {
-  const kind = source.kind;
+  const kind = source.kind === 'mdText' ? 'md' : source.kind;
   return {
     kind,
     name: sourceDisplayLabel(source),
@@ -335,7 +337,7 @@ export function SkillImportDialog({
     const stale = () => closedRef.current || reqIdRef.current !== reqId;
     // These catch a header the server read differently and found no
     // description in.
-    const isMd = picked.kind === 'md';
+    const isMd = picked.kind === 'md' || picked.kind === 'mdText';
     try {
       if (isReimport && target) {
         const outcome = await rpc.workspaces.reimportSkill({
@@ -412,23 +414,48 @@ export function SkillImportDialog({
     if (filePath && !closedRef.current) pickFilePath(filePath);
   };
 
+  /** A dropped .md is read here and sent as text, so the main process never
+   * opens a dropped path: it imports from any folder, hidden ones included. */
+  const dropMarkdown = async (file: File) => {
+    const what = describePick({ kind: 'md', filePath: file.name }, file.size);
+    if (file.size > limits.maxSkillBytes) {
+      refuse(skillFileTooBigMessage(limits.maxSkillBytes), what);
+      return;
+    }
+    let text: string;
+    try {
+      text = await file.text();
+    } catch {
+      if (!closedRef.current) {
+        refuse("Switch Console couldn't read that file. Use choose a file instead.", what);
+      }
+      return;
+    }
+    if (!closedRef.current)
+      void checkSource({ kind: 'mdText', fileName: file.name, text }, file.size);
+  };
+
   const handleDrop = (e: React.DragEvent<HTMLDivElement>) => {
     e.preventDefault();
     setDragOver(false);
     if (busy || !hasDraggedFiles(e.dataTransfer)) return;
+    const dropped = e.dataTransfer.files[0];
+    const entry = e.dataTransfer.items?.[0]?.webkitGetAsEntry?.() ?? null;
+    if (dropped && !entry?.isDirectory && classifySkillImportFile(dropped.name) === 'md') {
+      void dropMarkdown(dropped);
+      return;
+    }
     const paths = getDraggedFilePaths(e.dataTransfer);
     const droppedPath = paths[0];
     if (!droppedPath) {
       // Electron gives no path for some drag sources. Say so rather than
       // leaving the dialog looking as if nothing happened.
-      const dropped = e.dataTransfer.files[0];
       refuse(
         "Switch Console couldn't read what was dropped. Use choose a folder or choose a file instead.",
         dropped ? describePick({ kind: 'file', filePath: dropped.name }, dropped.size) : null
       );
       return;
     }
-    const entry = e.dataTransfer.items?.[0]?.webkitGetAsEntry?.() ?? null;
     if (entry?.isFile || (!entry?.isDirectory && classifySkillImportFile(droppedPath))) {
       pickFilePath(droppedPath, e.dataTransfer.files[0]?.size);
     } else {

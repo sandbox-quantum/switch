@@ -235,15 +235,45 @@ describe('Console SkillImportDialog & SkillFilesEditor (interactive)', () => {
     expect(findButton(/^Import 1 file$/i)).toBeTruthy();
   });
 
-  it('says so when a drop gives no path, instead of leaving the dialog empty', async () => {
+  it('says so when a dropped zip gives no path, instead of leaving the dialog empty', async () => {
     window.electronAPI.getPathForFile = () => '';
     await mount(<SkillImportDialog workspaceId="ws-1" onClose={vi.fn()} />);
     await act(async () => {
-      dropFile(new File(['# x'], 'Notes.MD'));
+      dropFile(new File(['PK'], 'bundle.zip'));
     });
 
     expect(document.body.textContent).toContain("Switch Console couldn't read what was dropped.");
-    expect(document.body.textContent).toContain('Notes.MD');
+    expect(document.body.textContent).toContain('bundle.zip');
+    expect(rpcMock.importSkill).not.toHaveBeenCalled();
+  });
+
+  it('sends a dropped .md as text, so one in a hidden folder imports without a path read', async () => {
+    const getPath = vi.fn(() => '/home/user/.claude/skills/notes/SKILL.md');
+    window.electronAPI.getPathForFile = getPath;
+    rpcMock.importSkill.mockResolvedValueOnce(mdConfirmation);
+    const text = '---\nname: release-notes\ndescription: Write release notes\n---\n';
+    await mount(<SkillImportDialog workspaceId="ws-1" onClose={vi.fn()} />);
+    await act(async () => {
+      dropFile(new File([text], 'SKILL.md'));
+    });
+
+    await vi.waitFor(() => expect(findButton(/^Import 1 file$/i)).toBeTruthy());
+    expect(rpcMock.importSkill).toHaveBeenCalledWith(
+      expect.objectContaining({ source: { kind: 'mdText', fileName: 'SKILL.md', text } })
+    );
+    expect(getPath).not.toHaveBeenCalled();
+  });
+
+  it('refuses a dropped .md bigger than a SKILL.md may be, before reading it', async () => {
+    await mount(<SkillImportDialog workspaceId="ws-1" onClose={vi.fn()} />);
+    const big = new File(['x'.repeat(DEFAULT_SKILL_LIMITS.maxSkillBytes + 1)], 'big.md');
+    const read = vi.spyOn(big, 'text');
+    await act(async () => {
+      dropFile(big);
+    });
+
+    expect(document.body.textContent).toContain('That file is too big for a skill');
+    expect(read).not.toHaveBeenCalled();
     expect(rpcMock.importSkill).not.toHaveBeenCalled();
   });
 

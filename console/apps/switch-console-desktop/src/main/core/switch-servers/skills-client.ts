@@ -372,6 +372,21 @@ async function buildImportFormData(
     return { form, mdText };
   }
 
+  if (source.kind === 'mdText') {
+    // Read by the renderer from a drop: no path is opened here. The same
+    // size cap and header check apply as to a picked .md.
+    const mdText = typeof source.text === 'string' ? source.text : '';
+    if (Buffer.byteLength(mdText, 'utf8') > limits.maxSkillBytes) {
+      throw new SkillFileRefusedError(skillFileTooBigMessage(limits.maxSkillBytes));
+    }
+    if (!hasSkillHeader(mdText)) {
+      throw new SkillFileRefusedError(SKILL_HEADER_MISSING_MESSAGE);
+    }
+    form.append('paths', 'SKILL.md');
+    form.append('files', new Blob([mdText], { type: 'text/plain' }), 'SKILL.md');
+    return { form, mdText };
+  }
+
   const folder = await readSkillFolderSafe(source.dirPath, { limits });
   form.append('folder_name', folder.folderName);
   if (folder.skippedFiles.length > 0) {

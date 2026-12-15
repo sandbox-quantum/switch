@@ -103,6 +103,9 @@ export type SkillImportSource =
   | { kind: 'zip'; filePath: string }
   /** A lone skill `.md` file, uploaded as a one-file folder holding SKILL.md. */
   | { kind: 'md'; filePath: string }
+  /** A dropped `.md`, read in the renderer and sent as text, so the main
+   * process never opens a dropped path (it may sit in a hidden folder). */
+  | { kind: 'mdText'; fileName: string; text: string }
   | { kind: 'folder'; dirPath: string };
 
 export type SkillImportOutcome =

@@ -132,4 +132,50 @@ describe('importSkill from a lone .md file', () => {
       importSkill(server, { source: { kind: 'md', filePath }, preview: true })
     ).rejects.toMatchObject({ name: 'SkillFileRefusedError' });
   });
+
+  it('uploads a dropped .md from its text without opening any path', async () => {
+    let sent: FormData | undefined;
+    gatewayFetchMock.mockImplementation(
+      (_server: unknown, url: string, init?: { formData?: FormData }) => {
+        if (url === '/skills/limits') throw new Error('limits unavailable');
+        sent = init?.formData;
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              requires_confirmation: true,
+              preview_sha256: 'sha',
+              slug: 'notes',
+              suggested_slug: 'notes',
+              title: 'Notes',
+              description: 'Takes notes',
+              source_kind: 'folder',
+              files: [],
+              total_size_bytes: 1,
+            })
+          )
+        );
+      }
+    );
+    const text = '---\nname: notes\ndescription: Takes notes\n---\n';
+
+    await importSkill(server, {
+      source: { kind: 'mdText', fileName: 'SKILL.md', text },
+      preview: true,
+    });
+
+    expect(sent?.getAll('paths')).toEqual(['SKILL.md']);
+    expect(await (sent?.get('files') as File).text()).toBe(text);
+
+    const big =
+      '---\nname: big\ndescription: Big\n---\n' + 'x'.repeat(DEFAULT_SKILL_LIMITS.maxSkillBytes);
+    await expect(
+      importSkill(server, {
+        source: { kind: 'mdText', fileName: 'big.md', text: big },
+        preview: true,
+      })
+    ).rejects.toMatchObject({
+      name: 'SkillFileRefusedError',
+      message: expect.stringMatching(/too big for a skill/),
+    });
+  });
 });
