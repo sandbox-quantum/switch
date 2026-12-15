@@ -8,6 +8,8 @@ import type { SignedInServer } from '@renderer/features/settings/pages/settings-
 const capability = vi.hoisted(() => ({
   enabled: undefined as boolean | undefined,
   deleteEnabled: undefined as boolean | undefined,
+  configFailed: false,
+  configFailure: null as string | null,
   dev: true,
 }));
 vi.mock('@renderer/lib/ipc', () => ({ rpc: {} }));
@@ -19,6 +21,8 @@ vi.mock('@renderer/features/switch-servers/switch-servers-store', () => ({
       accountDeletionEnabled: capability.deleteEnabled,
       testAccountResetEnabled: capability.enabled,
     }),
+    authConfigCheckFailed: () => capability.configFailed,
+    authConfigFailure: () => capability.configFailure,
   },
 }));
 vi.mock('@renderer/features/settings/pages/settings-server', () => ({
@@ -66,7 +70,13 @@ describe('account deletion visibility', () => {
     [false, false],
     [undefined, false],
   ] as const)('server capability %s', (deleteEnabled, visible) => {
-    Object.assign(capability, { dev: false, enabled: false, deleteEnabled });
+    Object.assign(capability, {
+      dev: false,
+      enabled: false,
+      deleteEnabled,
+      configFailed: false,
+      configFailure: null,
+    });
     const html = renderToStaticMarkup(
       createElement(
         QueryClientProvider,
@@ -75,5 +85,25 @@ describe('account deletion visibility', () => {
       )
     );
     expect(html.includes('Delete my account')).toBe(visible);
+    expect(html).not.toContain("Couldn&#x27;t load account options");
+  });
+
+  it('warns when server account options failed to load', () => {
+    Object.assign(capability, {
+      dev: false,
+      enabled: false,
+      deleteEnabled: undefined,
+      configFailed: true,
+      configFailure: 'server unreachable',
+    });
+    const html = renderToStaticMarkup(
+      createElement(
+        QueryClientProvider,
+        { client: new QueryClient() },
+        createElement(AccountSettingsPage)
+      )
+    );
+    expect(html).toContain('load account options from the server (server unreachable)');
+    expect(html).not.toContain('Delete my account');
   });
 });

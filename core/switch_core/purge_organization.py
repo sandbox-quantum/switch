@@ -279,11 +279,7 @@ def _account_of(plan: PurgePlan, user_id: str) -> str:
 
 
 def _print_outcome(
-    plan: PurgePlan,
-    outcome: PurgeOutcome,
-    elsewhere: ElsewhereOutcome | None,
-    *,
-    workos_opt_in_skipped: bool = False,
+    plan: PurgePlan, outcome: PurgeOutcome, elsewhere: ElsewhereOutcome | None
 ) -> None:
     for warning in outcome.warnings:
         print(f"WARNING: {warning}")
@@ -325,15 +321,31 @@ def _print_outcome(
         assert leftover is not None
         if leftover.empty:
             print("  WorkOS: nothing there for this organization.")
-        else:
-            reason = (
-                "--delete-workos was not passed (confirm no Switch Trust tenant "
-                "depends on this WorkOS organization before deleting it)"
-                if workos_opt_in_skipped
-                else "This server has no WORKOS_API_KEY"
-            )
+        elif elsewhere.workos_skipped_by_operator:
             print(
-                f"  WorkOS: NOT CLEANED. {reason}. Remove "
+                "  WorkOS: NOT CLEANED. --delete-workos was not passed. Before "
+                "deleting the organization or any listed user at WorkOS, confirm "
+                "no Switch Trust tenant or other product still depends on them:"
+            )
+            if leftover.organization:
+                print(
+                    f"    - the organization {leftover.organization} "
+                    "(confirm no Switch Trust tenant or other product uses it)"
+                )
+            for user_id in leftover.users:
+                print(
+                    f"    - user {user_id}{_account_of(plan, user_id)} "
+                    "(confirm no Switch Trust tenant or other product still signs them in)"
+                )
+            for user_id in leftover.memberships_only:
+                print(
+                    f"    - only the membership of user {user_id}"
+                    f"{_account_of(plan, user_id)} in the organization: Switch "
+                    "still uses the user"
+                )
+        else:
+            print(
+                "  WorkOS: NOT CLEANED. This server has no WORKOS_API_KEY. Remove "
                 "these there by hand, if its sign-in is WorkOS:"
             )
             if leftover.organization:
@@ -398,11 +410,7 @@ def _print_trust_stopped(plan: PurgePlan, trust: TrustErasure) -> None:
 
 
 async def _print_dry_run_elsewhere(
-    plan: PurgePlan,
-    elsewhere: PurgeElsewhere,
-    trust_configured: bool,
-    *,
-    workos_opt_in_skipped: bool = False,
+    plan: PurgePlan, elsewhere: PurgeElsewhere, trust_configured: bool
 ) -> None:
     """What `--execute` would do outside Switch. Raises `WorkOSError` when
     WorkOS can't be read."""
@@ -416,7 +424,7 @@ async def _print_dry_run_elsewhere(
         reason = (
             "--delete-workos was not passed (pass it only after confirming no "
             "Switch Trust tenant depends on this WorkOS organization)"
-            if workos_opt_in_skipped
+            if elsewhere.workos_skipped_by_operator
             else "this server has no WORKOS_API_KEY"
         )
         print(
@@ -450,12 +458,7 @@ async def _print_dry_run_elsewhere(
 
 
 async def execute(
-    purge: OrganizationPurge,
-    elsewhere: PurgeElsewhere,
-    plan: PurgePlan,
-    request: str,
-    *,
-    workos_opt_in_skipped: bool = False,
+    purge: OrganizationPurge, elsewhere: PurgeElsewhere, plan: PurgePlan, request: str
 ) -> int:
     """Purge what `plan` found, print the receipt, and return the exit code.
 
@@ -473,12 +476,7 @@ async def execute(
         return 1
     outcome = await purge.delete(plan, request, outcome)
     elsewhere_outcome = await elsewhere.run(plan, request, trust)
-    _print_outcome(
-        plan,
-        outcome,
-        elsewhere_outcome,
-        workos_opt_in_skipped=workos_opt_in_skipped,
-    )
+    _print_outcome(plan, outcome, elsewhere_outcome)
     if outcome.failed_accounts or elsewhere_outcome.failed:
         return 1
     return EXIT_LEFT_BY_HAND if elsewhere_outcome.left_by_hand else 0
@@ -610,9 +608,6 @@ async def _run(config: SwitchConfig, arguments: argparse.Namespace) -> int:
                 _print_plan(plan)
                 # Read before the purge: the organization's Switch Trust
                 # settings go with its rows, so Trust is erased before them.
-                workos_opt_in_skipped = bool(
-                    config.workos_api_key and not arguments.delete_workos
-                )
                 elsewhere = PurgeElsewhere(
                     session_factory=session_factory,
                     workos=WorkOSOffboarding(
@@ -622,25 +617,19 @@ async def _run(config: SwitchConfig, arguments: argparse.Namespace) -> int:
                     else None,
                     trust=await trust_client.session_eraser(plan.organization_id),
                     sign_in_issuer=config.identity_issuer,
+                    workos_skipped_by_operator=bool(
+                        config.workos_api_key and not arguments.delete_workos
+                    ),
                 )
                 if not arguments.execute:
                     await _print_dry_run_elsewhere(
-                        plan,
-                        elsewhere,
-                        elsewhere.trust is not None,
-                        workos_opt_in_skipped=workos_opt_in_skipped,
+                        plan, elsewhere, elsewhere.trust is not None
                     )
                     print(
                         "\nNothing changed. Add --execute --request REFERENCE to purge."
                     )
                     return 1 if plan.refusals else 0
-                return await execute(
-                    purge,
-                    elsewhere,
-                    plan,
-                    arguments.request,
-                    workos_opt_in_skipped=workos_opt_in_skipped,
-                )
+                return await execute(purge, elsewhere, plan, arguments.request)
             except PurgeRefused as refused:
                 print(f"\nRefused: {refused}", file=sys.stderr)
                 return 1

@@ -182,12 +182,31 @@ describe("Your account", () => {
 describe("Deleting your account", () => {
   it("hides the delete account card when the server disables account deletion", async () => {
     signedIn();
-    answer({
+    const calls = answer({
       "GET /auth/config": { password_login_enabled: true, account_deletion_enabled: false },
       "GET /auth/me": me(),
     });
     render(<AccountPage />);
     await screen.findByRole("region", { name: "Sign out" });
+    await waitFor(() =>
+      expect(calls.some((call) => call.method === "GET" && call.path === "/auth/config")).toBe(
+        true,
+      ),
+    );
+    // Let the resolved auth config promise flush before asserting absence.
+    await act(async () => {});
+    expect(screen.queryByRole("button", { name: "Delete account" })).toBeNull();
+  });
+
+  it("warns when account options cannot be loaded from the server", async () => {
+    signedIn();
+    answer({
+      "GET /auth/config": [500, { detail: "config unavailable" }],
+      "GET /auth/me": me(),
+    });
+    render(<AccountPage />);
+    const alert = await screen.findByText(/Couldn't load account options from the server/);
+    expect(alert.textContent).toContain("config unavailable");
     expect(screen.queryByRole("button", { name: "Delete account" })).toBeNull();
   });
 

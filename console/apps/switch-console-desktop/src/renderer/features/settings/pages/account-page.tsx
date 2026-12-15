@@ -38,6 +38,8 @@ const Account = observer(function Account({
   user: SwitchUser;
 }) {
   const showDeleteAccount = useShowModal('deleteAccountModal');
+  const authConfigFailed = switchServersStore.authConfigCheckFailed(server.id);
+  const authConfigFailure = switchServersStore.authConfigFailure(server.id);
   const accountDeletionEnabled =
     switchServersStore.authConfigFor(server.id)?.accountDeletionEnabled === true;
   const resetEnabled =
@@ -79,6 +81,15 @@ const Account = observer(function Account({
       </div>
 
       <YourOrganizations server={server} />
+
+      {authConfigFailed && (
+        <Alert variant="warning">
+          <AlertTitle>
+            Couldn&apos;t load account options from the server
+            {authConfigFailure ? ` (${authConfigFailure})` : ''}; some actions may be hidden.
+          </AlertTitle>
+        </Alert>
+      )}
 
       {accountDeletionEnabled && (
         <div className="space-y-3 rounded-lg border border-destructive/40 p-4">

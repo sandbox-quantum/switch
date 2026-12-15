@@ -68,17 +68,26 @@ function AccountSections({ me, onRenamed }: { me: Me; onRenamed: (me: Me) => voi
   const [deleteOpen, setDeleteOpen] = useState<"delete" | "reset" | null>(null);
   const [accountDeletionEnabled, setAccountDeletionEnabled] = useState(false);
   const [testServer, setTestServer] = useState(false);
+  const [configError, setConfigError] = useState<string | null>(null);
   useEffect(() => {
+    let current = true;
     fetchAuthConfig().then(
       (config) => {
+        if (!current) return;
+        setConfigError(null);
         setAccountDeletionEnabled(config?.account_deletion_enabled === true);
         setTestServer(config?.test_account_reset_enabled === true);
       },
-      () => {
+      (err) => {
+        if (!current) return;
         setAccountDeletionEnabled(false);
         setTestServer(false);
+        setConfigError(err instanceof Error ? err.message : String(err));
       },
     );
+    return () => {
+      current = false;
+    };
   }, []);
   const [notice, setNotice] = useState<string | null>(null);
   // A sign-out that fails says so here, and this browser stays signed in.
@@ -153,6 +162,12 @@ function AccountSections({ me, onRenamed }: { me: Me; onRenamed: (me: Me) => voi
             Sign out
           </Button>
         </AccountCard>
+        {configError && (
+          <Alert severity="warning">
+            Couldn&apos;t load account options from the server ({configError}); some actions may be
+            hidden.
+          </Alert>
+        )}
         {accountDeletionEnabled && (
           <AccountCard
             title="Delete account"
