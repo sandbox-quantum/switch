@@ -180,7 +180,6 @@ async def _hold_grant(
         raise ValueError('access must be "read" or "write".')
     broker = _broker()
     protocol = get_protocol()
-    room_id = await require_connected_room()
     if known_agent_for(agent) is None:
         raise ValueError(
             f"{agent.name} runs on its own runtime, not one Switch starts, so "
@@ -226,6 +225,7 @@ async def _hold_grant(
         if warning:
             logger.warning("Granting %s to agent %s: %s", service, agent_id, warning)
 
+    room_id = await require_connected_room()
     return await hold_service_grant(
         protocol,
         room_id=room_id,
