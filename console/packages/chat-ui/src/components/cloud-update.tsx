@@ -209,7 +209,7 @@ export function CloudUpdateSection({
               >
                 Update now instead
               </WarningLink>{' '}
-              · stops their replies
+              · {busyCount === 1 ? 'stops its reply' : 'stops their replies'}
             </p>
           )}
         </>
@@ -219,36 +219,39 @@ export function CloudUpdateSection({
       body = (
         <>
           {steps('waiting')}
-          <div className="flex flex-wrap items-center gap-3 rounded-md bg-background-warning px-3 py-2">
-            <div role="status" className="min-w-0 flex-1">
-              <p className="text-[13px] font-medium text-foreground">Agents are still busy</p>
-              <p className="text-[12px] text-[var(--fg-dim)]">
-                After 30 minutes. Nothing has changed yet.
-              </p>
-            </div>
-            {mayAct && (
-              <div className="flex flex-wrap items-center gap-2">
-                <Button
-                  size="sm"
-                  variant="outline"
-                  disabled={pending}
-                  onClick={() =>
-                    void send({ mode: 'when_idle', seen_busy: true, keep_waiting: true })
-                  }
-                >
-                  Keep waiting
-                </Button>
-                <Button
-                  size="sm"
-                  variant="outline"
-                  className={WARNING_BUTTON}
-                  disabled={pending}
-                  onClick={() => void send({ mode: 'now', seen_busy: true })}
-                >
-                  Update now
-                </Button>
+          {/* The words on a line of their own; the buttons beside them only where there's room. */}
+          <div className="@container rounded-md bg-background-warning px-3 py-2">
+            <div className="flex flex-col gap-2 @[26rem]:flex-row @[26rem]:items-center">
+              <div role="status" className="min-w-0 flex-1">
+                <p className="text-[13px] font-medium text-foreground">Agents are still busy</p>
+                <p className="text-[12px] text-[var(--fg-dim)]">
+                  After 30 minutes. Nothing has changed yet.
+                </p>
               </div>
-            )}
+              {mayAct && (
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={pending}
+                    onClick={() =>
+                      void send({ mode: 'when_idle', seen_busy: true, keep_waiting: true })
+                    }
+                  >
+                    Keep waiting
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className={WARNING_BUTTON}
+                    disabled={pending}
+                    onClick={() => void send({ mode: 'now', seen_busy: true })}
+                  >
+                    Update now
+                  </Button>
+                </div>
+              )}
+            </div>
           </div>
         </>
       );

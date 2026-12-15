@@ -235,6 +235,11 @@ describe('waiting and progress', () => {
     );
   });
 
+  it('with one agent replying, the link says it stops its reply', () => {
+    show(updating('waiting', { busy_agents: 1 }));
+    expect(section()).toHaveTextContent('Update now instead · stops its reply');
+  });
+
   it('after 30 minutes, offers to keep waiting or update now', async () => {
     const { start } = show(updating('still_busy', { busy_agents: 1 }), {
       outcome: { kind: 'started', version: updating('still_busy'), downgraded: false },
