@@ -20,7 +20,15 @@ export const cloudVersionSchema = z.object({
     .object({
       target: z.string().nullable().optional(),
       mode: z.enum(['when_idle', 'now']),
-      state: z.enum(['waiting', 'still_busy', 'restarting', 'starting', 'done', 'failed']),
+      state: z.enum([
+        'waiting',
+        'still_busy',
+        'restarting',
+        'starting',
+        'ready_on_wake',
+        'done',
+        'failed',
+      ]),
       started_at: z.string(),
       wait_until: z.string().nullable(),
       error: z.string().nullable(),

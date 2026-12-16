@@ -90,11 +90,16 @@ describe('updateView', () => {
     });
     expect(
       updateView(
-        { ...updating('done'), update: { ...updating('done').update!, was_asleep: true } },
+        {
+          ...updating('ready_on_wake'),
+          update: { ...updating('ready_on_wake').update!, was_asleep: true },
+        },
         true,
         false
       )
     ).toEqual({ kind: 'asleep-queued' });
+    // Days ready on wake: nothing to poll for meanwhile.
+    expect(updateUnderway(updating('ready_on_wake'))).toBe(false);
   });
 
   it('follows each state of an update under way', () => {

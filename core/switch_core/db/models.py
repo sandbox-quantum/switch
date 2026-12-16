@@ -1046,6 +1046,7 @@ class BoxUpdateRequest(Base):
         ),
         CheckConstraint(
             "state IN ('waiting', 'still_busy', 'restarting', 'starting', "
+            "'ready_on_wake', "
             "'done', 'failed')",
             name="ck_box_update_request_state",
         ),
@@ -1061,7 +1062,8 @@ class BoxUpdateRequest(Base):
             "machine_id",
             unique=True,
             postgresql_where=text(
-                "state IN ('waiting', 'still_busy', 'restarting', 'starting')"
+                "state IN ('waiting', 'still_busy', 'restarting', 'starting', "
+                "'ready_on_wake')"
             ),
         ),
         Index(

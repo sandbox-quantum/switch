@@ -25,7 +25,7 @@ branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 expand_only: bool = True
 
-ACTIVE = "state IN ('waiting', 'still_busy', 'restarting', 'starting')"
+ACTIVE = "state IN ('waiting', 'still_busy', 'restarting', 'starting', 'ready_on_wake')"
 
 
 def upgrade() -> None:
@@ -74,6 +74,7 @@ def upgrade() -> None:
         ),
         sa.CheckConstraint(
             "state IN ('waiting', 'still_busy', 'restarting', 'starting', "
+            "'ready_on_wake', "
             "'done', 'failed')",
             name="ck_box_update_request_state",
         ),

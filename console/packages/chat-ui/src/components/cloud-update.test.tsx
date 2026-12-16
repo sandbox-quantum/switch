@@ -409,7 +409,7 @@ describe('an asleep device', () => {
   });
 
   it('says it is ready to wake on the new version', () => {
-    show(updating('done', {}, { was_asleep: true }), { sleeping: true });
+    show(updating('ready_on_wake', {}, { was_asleep: true }), { sleeping: true });
     expect(screen.getByText('Ready: it wakes on 0.4.0 next time.')).toBeInTheDocument();
     expect(screen.queryByRole('button')).toBeNull();
   });

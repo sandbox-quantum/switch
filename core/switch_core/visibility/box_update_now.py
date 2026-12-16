@@ -122,7 +122,15 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 Mode = Literal["when_idle", "now"]
-State = Literal["waiting", "still_busy", "restarting", "starting", "done", "failed"]
+State = Literal[
+    "waiting",
+    "still_busy",
+    "restarting",
+    "starting",
+    "ready_on_wake",
+    "done",
+    "failed",
+]
 
 #: How long `when_idle` waits for running turns before asking the person.
 WAIT_FOR_IDLE = timedelta(minutes=30)
@@ -156,7 +164,15 @@ PRESSES_PER_MINUTE = 10
 DONE_SHOWN_FOR = timedelta(minutes=15)
 FAILED_SHOWN_FOR = timedelta(hours=24)
 
-ACTIVE: tuple[State, ...] = ("waiting", "still_busy", "restarting", "starting")
+#: `ready_on_wake`: moved while asleep, and checked to start on its new
+#: version when it next wakes, as an awake box is.
+ACTIVE: tuple[State, ...] = (
+    "waiting",
+    "still_busy",
+    "restarting",
+    "starting",
+    "ready_on_wake",
+)
 IN_FLIGHT: tuple[State, ...] = ("restarting", "starting")
 #: Why an update failed, as the device list says it: fixed words only.
 #: `not_available` the rollout closed or moved on before it started,
@@ -418,8 +434,6 @@ def _shown_request(
         return latest
     finished = latest.finished_at or latest.updated_at
     if latest.state == "done":
-        if _ready_on_wake(machine, latest):
-            return latest
         return latest if now - finished <= DONE_SHOWN_FOR else None
     if now - finished > FAILED_SHOWN_FOR or _runs(machine, latest.target_image):
         return None
@@ -429,12 +443,7 @@ def _shown_request(
 def _ready_on_wake(machine: CloudMachine, request: BoxUpdateRequest) -> bool:
     """Moved while asleep and not woken since: it starts on its new version
     next time."""
-    return (
-        request.state == "done"
-        and request.was_asleep
-        and _asleep(machine)
-        and not _runs(machine, request.target_image)
-    )
+    return request.state == "ready_on_wake"
 
 
 def request_view(request: BoxUpdateRequest, names: Mapping[str, str]) -> dict[str, Any]:
@@ -1125,6 +1134,14 @@ async def _step(
         if not asleep:
             _sleep(store, session, machine, now)
         return interrupt
+    if request.state == "ready_on_wake":
+        if machine.desired_state == "running":
+            # Woken (a message, its owner): the same start check, and move
+            # back, as a box woken for its update.
+            request.state = "starting"
+            request.woken_at = now
+            request.updated_at = now
+        return False
     if request.state == "restarting":
         woken = machine.desired_state == "running"
         held_too_long = (
@@ -1178,7 +1195,9 @@ async def _step(
             _finish(session, request, "failed", now, _failed_move(request))
             return False
         if request.was_asleep and request.wake_held_at is None:
-            _finish(session, request, "done", now)
+            # Moved, not woken for it: it's checked when it next wakes.
+            request.state = "ready_on_wake"
+            request.updated_at = now
             return False
         _wake(store, session, machine, now)
         request.state = "starting"

@@ -878,7 +878,7 @@ async def test_an_asleep_box_moves_without_waking(app) -> None:  # type: ignore[
     await _sweep(app)
     await _moved(app)
     await _sweep(app)
-    assert (await _request(app)).state == "done"
+    assert (await _request(app)).state == "ready_on_wake"
     machine = await _machine(app)
     assert (machine.desired_state, machine.stop_reason) == ("stopped", "idle")
     # Until it wakes: ready, it wakes on the new version, nothing to press.
@@ -889,7 +889,7 @@ async def test_an_asleep_box_moves_without_waking(app) -> None:  # type: ignore[
         False,
     )
     assert (version["update"]["state"], version["update"]["was_asleep"]) == (
-        "done",
+        "ready_on_wake",
         True,
     )
 
@@ -1764,3 +1764,25 @@ async def test_a_reply_waiting_on_an_approval_is_busy(app) -> None:  # type: ign
         )
         await session.commit()
     assert (await _version(app))["busy_agents"] == 1
+
+
+async def test_an_asleep_box_moved_is_checked_when_it_next_wakes(app) -> None:  # type: ignore[no-untyped-def]
+    """Moved while asleep, it stays open, ready on wake; when it wakes and
+    doesn't start on the new version, it's moved back as an awake one is."""
+    await _box(app, desired_state="stopped", stop_reason="idle", state="stopped")
+    await _press(app)
+    await _sweep(app)
+    await _sweep(app)
+    await _moved(app)
+    await _sweep(app)
+    request = await _request(app)
+    assert request.state == "ready_on_wake"
+    assert (await _version(app))["update"]["state"] == "ready_on_wake"
+    # Days later, a message wakes it.
+    await _box(app, desired_state="running", stop_reason=None, state="provisioning")
+    await _sweep(app)
+    assert (await _request(app)).state == "starting"
+    await _box(app, state="error")
+    await _sweep(app)
+    request = await _request(app)
+    assert (request.state, request.phase) == ("restarting", "back")

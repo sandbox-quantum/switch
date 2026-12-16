@@ -467,7 +467,7 @@ it.each([
   ['asleep', cloudVersion(), true, 'Version 0.3.0 · 0.4.0 is available'],
   [
     'asleep-ready',
-    updating('done', { was_asleep: true }, { update_available: false, can_update: false }),
+    updating('ready_on_wake', { was_asleep: true }, { update_available: false, can_update: false }),
     true,
     'Ready: it wakes on 0.4.0 next time.',
   ],

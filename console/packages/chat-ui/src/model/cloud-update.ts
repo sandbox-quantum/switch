@@ -12,6 +12,8 @@ export type CloudUpdateState =
   | 'still_busy'
   | 'restarting'
   | 'starting'
+  /** Moved while asleep: checked to start on the new version when it next wakes. */
+  | 'ready_on_wake'
   | 'done'
   | 'failed';
 
@@ -168,7 +170,8 @@ export function releaseName(release: string | null): string {
 /** The update has not finished, one way or the other: the list is read more often. */
 export function updateUnderway(version: CloudVersion | null | undefined): boolean {
   const state = version?.update?.state;
-  return state !== undefined && state !== 'done' && state !== 'failed';
+  // Ready on wake may last days: nothing to follow until it wakes.
+  return state !== undefined && state !== 'done' && state !== 'failed' && state !== 'ready_on_wake';
 }
 
 /** Any of these machines is being updated. */
@@ -301,9 +304,9 @@ export function updateView(
         if (sleeping && update.was_asleep && update.state === 'restarting')
           return { kind: 'asleep-moving' };
         return { kind: 'steps', step: update.state };
+      case 'ready_on_wake':
+        return sleeping ? { kind: 'asleep-queued' } : { kind: 'steps', step: 'starting' };
       case 'done':
-        if (sleeping && update.was_asleep && version.target !== null)
-          return { kind: 'asleep-queued' };
         if (doneShown) return { kind: 'done' };
         break;
       case 'failed':
