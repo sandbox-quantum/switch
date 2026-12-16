@@ -322,6 +322,24 @@ async def test_a_turns_steps_are_read_in_the_order_first_reported(service):
             },
             "never negative",
         ),
+        (
+            {"plan": [{"content": "Run the tests", "status": "pending"}]},
+            "Only the turn's own row carries the plan",
+        ),
+        (
+            {
+                "item_id": "turn",
+                "kind": "turn",
+                "status": "running",
+                "title": "",
+                "text": "",
+                "background": [
+                    {"task_id": f"t{n}", "description": "x", "kind": "shell"}
+                    for n in range(21)
+                ],
+            },
+            "At most 20 background tasks",
+        ),
     ],
 )
 async def test_malformed_steps_are_refused(service, overrides, message):
@@ -909,6 +927,39 @@ async def test_a_calls_description_and_the_turns_tokens_are_kept(service):
     assert view is not None
     assert view.turn.output_tokens == 12_345
     assert [item.description for item in view.items] == ["Run the unit tests", None]
+
+
+async def test_a_turns_plan_and_background_work_are_kept(service):
+    plan = [
+        {"content": "Add the column", "status": "completed"},
+        {
+            "content": "Run the tests",
+            "active_form": "Running the tests",
+            "status": "in-progress",
+        },
+    ]
+    background = [{"task_id": "b1", "description": "Watch the build", "kind": "shell"}]
+    await service.report_item(
+        AGENT,
+        SESSION,
+        **_step(
+            item_id="turn",
+            kind="turn",
+            status="running",
+            title="",
+            text="",
+            plan=plan,
+            background=background,
+        ),
+    )
+
+    view = turn_view(await service.turn_items(AGENT, SESSION, "turn-1"))
+    assert view is not None
+    assert [entry.model_dump() for entry in view.turn.plan or []] == [
+        {"content": "Add the column", "active_form": None, "status": "completed"},
+        plan[1],
+    ]
+    assert [task.model_dump() for task in view.turn.background or []] == background
 
 
 async def test_subagent_progress_survives_duplicate_and_out_of_order_reports(service):
