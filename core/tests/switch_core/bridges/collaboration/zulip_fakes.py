@@ -157,6 +157,7 @@ class FakeZulip:
             "topics_policy": "allow_empty_topic",
             "max_message_length": 10_000,
             "max_topic_length": 60,
+            "require_unique_names": False,
         }
         self.users: dict[int, dict[str, Any]] = {}
         self.streams: dict[int, dict[str, Any]] = {}
@@ -1049,6 +1050,7 @@ class FakeZulip:
                     "message_content_edit_limit_seconds"
                 ],
                 realm_topics_policy=self.realm["topics_policy"],
+                realm_require_unique_names=self.realm["require_unique_names"],
                 max_message_length=self.realm["max_message_length"],
                 max_topic_length=self.realm["max_topic_length"],
             )
@@ -1289,14 +1291,30 @@ class FakeZulip:
 
     # ── Bots made by a person ───────────────────────────────────────────────
 
-    def _name_taken(self, name: str, *, but: int | None) -> bool:
-        folded = unicodedata.normalize("NFKC", name.strip()).casefold()
-        return any(
-            unicodedata.normalize("NFKC", u["full_name"].strip()).casefold() == folded
-            and u["is_active"]
-            and uid != but
+    def _name_refused(
+        self, name: str, *, but: int | None, unique: bool = True
+    ) -> str | None:
+        """Why Zulip refuses `name` for an account other than `but`, as it
+        does: held exactly by another active account
+        (`check_bot_name_available`), or, where the organization requires
+        unique names and `unique` (a reactivation isn't checked for them), by
+        any other account once NFKC-normalized and casefolded
+        (`check_full_name`)."""
+        if unique and self.realm["require_unique_names"]:
+            folded = unicodedata.normalize("NFKC", name.strip()).casefold()
+            if any(
+                unicodedata.normalize("NFKC", u["full_name"]).casefold() == folded
+                for uid, u in self.users.items()
+                if uid != but
+            ):
+                return "Unique names required in this organization."
+        if any(
+            u["full_name"] == name.strip() and u["is_active"]
             for uid, u in self.users.items()
-        )
+            if uid != but
+        ):
+            return "Name is already in use."
+        return None
 
     def _make_bot(
         self, request: httpx.Request, data: dict[str, str], caller: int
@@ -1305,12 +1323,13 @@ class FakeZulip:
         if maker["is_bot"]:
             return error("BAD_REQUEST", "This endpoint does not accept bot requests.")
         if maker.get("role") == _GUEST:
-            return error("BAD_REQUEST", "Insufficient permission")
+            return error("BAD_REQUEST", "Not allowed for guest users")
         if request.headers.get("content-type", "").startswith("multipart/"):
             data = _multipart_fields(request)
         name = data["full_name"]
-        if self._name_taken(name, but=None):
-            return error("BAD_REQUEST", "Name is already in use.")
+        refused = self._name_refused(name, but=None)
+        if refused is not None:
+            return error("BAD_REQUEST", refused)
         email = f"{data['short_name']}-bot@zulip.example.com"
         if any(u["email"] == email for u in self.users.values()):
             return error("BAD_REQUEST", "Email is already in use.")
@@ -1345,8 +1364,9 @@ class FakeZulip:
             self.avatars[bot_id] = self.avatars.get(bot_id, 0) + 1
             return ok()
         if "full_name" in data:
-            if self._name_taken(data["full_name"], but=bot_id):
-                return error("BAD_REQUEST", "Name is already in use.")
+            refused = self._name_refused(data["full_name"], but=bot_id)
+            if refused is not None:
+                return error("BAD_REQUEST", refused)
             self.rename_user(bot_id, data["full_name"])
         return ok()
 
@@ -1355,8 +1375,13 @@ class FakeZulip:
         if refused is not None:
             return refused
         user = self.users[user_id]
-        if self._name_taken(user["full_name"], but=user_id):
-            return error("BAD_REQUEST", "Name is already in use.")
+        if self._name_refused(user["full_name"], but=user_id, unique=False):
+            return error(
+                "BAD_REQUEST",
+                f'There is already an active bot named "{user["full_name"]}" in '
+                "this organization. To reactivate this bot, you must rename or "
+                "deactivate the other one first.",
+            )
         user["is_active"] = True
         return ok()
 

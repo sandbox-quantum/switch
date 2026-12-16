@@ -188,16 +188,25 @@ async def checked_owner(
             if not isinstance(exc.__cause__, ZulipError):
                 raise
             raise BridgeCredentialError(owner_refused(exc.__cause__)) from exc.__cause__
+    refusal = owner_refusal(me, switch_bot)
+    if refusal is not None:
+        raise BridgeCredentialError(refusal)
+    return me
+
+
+def owner_refusal(me: dict[str, Any], switch_bot: dict[str, Any]) -> str | None:
+    """Why the account `me` may not own the agents' bots beside `switch_bot`,
+    both as `GET /users/me` gives them, or None where it may."""
     if me.get("is_bot"):
-        raise BridgeCredentialError(OWNER_IS_A_BOT)
+        return OWNER_IS_A_BOT
     if me.get("role") == _GUEST_ROLE:
-        raise BridgeCredentialError(OWNER_IS_A_GUEST)
+        return OWNER_IS_A_GUEST
     if me.get("user_id") != switch_bot.get("bot_owner_id") and me.get("role") not in (
         _ORG_OWNER_ROLE,
         _ADMIN_ROLE,
     ):
-        raise BridgeCredentialError(OWNER_NOT_ALLOWED)
-    return me
+        return OWNER_NOT_ALLOWED
+    return None
 
 
 def owner_refused(exc: ZulipError) -> str:

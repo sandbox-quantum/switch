@@ -29,7 +29,7 @@ from switch_core.bridges.collaboration.adapter import (
     AgentIdentity,
     AgentIdentityConflict,
 )
-from switch_core.bridges.collaboration.zulip.client import call
+from switch_core.bridges.collaboration.zulip.client import ZulipError, call
 from switch_core.bridges.collaboration.zulip.config import GENERIC_BOT
 
 logger = logging.getLogger(__name__)
@@ -40,6 +40,24 @@ _NAME_REFUSED = frozenset('*`\\>"@')
 _NAME_LIMIT = 100
 _ENDS_LIKE_A_MENTION_ID = re.compile(r"\|\d+$")
 _AGENT_EMAIL = re.compile(r"^switch-[0-9a-f]{32}-bot@", re.IGNORECASE)
+# What Zulip answers a name another account keeps from being given
+# (`check_full_name`, `check_bot_name_available`).
+_NAME_HELD = (
+    "Name is already in use.",
+    "Unique names required in this organization.",
+    "There is already an active bot named ",
+)
+
+
+class AgentBotElsewhere(AgentIdentityConflict):
+    """The agent's bot exists, but not as a bot of the agent bots owner: made
+    by a former owner, or an account that took its address. Switch takes over
+    no account another person owns, so the agent posts through the Switch
+    bot until the bot is given to the owner."""
+
+    def __init__(self, message: str, *, owner_name: str | None) -> None:
+        super().__init__(message)
+        self.owner_name = owner_name
 
 
 @dataclass
@@ -52,14 +70,19 @@ class AgentBot:
     client: httpx.AsyncClient
 
 
-@dataclass(frozen=True)
 class Roster:
-    """The organization's accounts as one `GET /users` gives them: the names
-    (`_folded`) its active accounts hold, which no new bot may take, and
-    every account, deactivated too, by email."""
+    """The organization's accounts as one `GET /users` gives them, deactivated
+    too, indexed by the names Zulip checks a new or changed name against."""
 
-    taken: set[str]
-    by_email: dict[str, dict[str, Any]]
+    def __init__(self, members: Sequence[dict[str, Any]]) -> None:
+        self.by_email: dict[str, dict[str, Any]] = {}
+        self._by_id: dict[int, dict[str, Any]] = {}
+        # Active accounts by their name as written; every account by its
+        # name once folded (`_folded`).
+        self._named: dict[str, set[int]] = {}
+        self._folded: dict[str, set[int]] = {}
+        for member in members:
+            self.update(member)
 
     def of_short_name(self, short: str) -> dict[str, Any] | None:
         prefix = f"{short}-bot@"
@@ -67,6 +90,38 @@ class Roster:
             (user for email, user in self.by_email.items() if email.startswith(prefix)),
             None,
         )
+
+    def name_of(self, user_id: object) -> str | None:
+        member = self._by_id.get(user_id) if isinstance(user_id, int) else None
+        return str(member["full_name"]) if member is not None else None
+
+    def holder(
+        self, name: str, *, unique: bool, besides: int | None
+    ) -> dict[str, Any] | None:
+        """The account other than `besides` that keeps `name` from being
+        given: an active one named exactly so, and where the organization
+        requires unique names, any one whose name folds the same way."""
+        held = set(self._named.get(name.strip(), ()))
+        if unique:
+            held |= self._folded.get(_folded(name), set())
+        if besides is not None:
+            held.discard(besides)
+        return self._by_id[min(held)] if held else None
+
+    def update(self, member: dict[str, Any]) -> None:
+        """Take in an account as Zulip has it now: made, renamed or brought
+        back."""
+        user_id = int(member["user_id"])
+        before = self._by_id.get(user_id)
+        if before is not None:
+            self._named.get(str(before["full_name"]).strip(), set()).discard(user_id)
+            self._folded.get(_folded(str(before["full_name"])), set()).discard(user_id)
+        self._by_id[user_id] = member
+        self.by_email[str(member["email"]).lower()] = member
+        name = str(member["full_name"])
+        if member.get("is_active", True):
+            self._named.setdefault(name.strip(), set()).add(user_id)
+        self._folded.setdefault(_folded(name), set()).add(user_id)
 
 
 def is_agent_bot_email(email: str) -> bool:
@@ -85,39 +140,61 @@ def short_name(agent_id: str) -> str:
 
 def bot_name(agent: AgentIdentity) -> str:
     """The name the agent's bot shows: its display name, or its name, as far
-    as Zulip takes it."""
+    as Zulip takes it (`check_full_name`)."""
     for wanted in (agent.display_name or "", agent.name):
         name = "".join(
             character
             for character in wanted
-            if character not in _NAME_REFUSED and character.isprintable()
-        ).strip()
-        name = _ENDS_LIKE_A_MENTION_ID.sub("", name)[:_NAME_LIMIT].strip()
+            if character not in _NAME_REFUSED and _printable(character)
+        ).strip()[:_NAME_LIMIT]
+        while (ending := _ENDS_LIKE_A_MENTION_ID.search(name.rstrip())) is not None:
+            name = name[: ending.start()]
+        name = name.strip()
         if name:
             return name
     return short_name(agent.agent_id)
+
+
+def _printable(character: str) -> bool:
+    """Whether Zulip takes `character` in a name: anything but a control
+    character, half a surrogate pair, or a Unicode noncharacter."""
+    code = ord(character)
+    return (
+        unicodedata.category(character) not in ("Cc", "Cs")
+        and not 0xFDD0 <= code <= 0xFDEF
+        and code & 0xFFFE != 0xFFFE
+    )
 
 
 def _folded(name: str) -> str:
     return unicodedata.normalize("NFKC", name.strip()).casefold()
 
 
+def _name_held(exc: ZulipError) -> bool:
+    return exc.msg.startswith(_NAME_HELD)
+
+
 class AgentBots:
     """The agents' bots, as the owner account makes and finds them.
 
     `make_client` gives the client acting as one account, by its email and
-    key. Every call the owner makes raises Zulip's refusal as `ZulipError`.
-    One change at a time: two would each make the same bot, and Zulip would
-    refuse the second as a name in use."""
+    key; `unique_names` whether the organization requires every account's
+    name to differ from every other's once folded. Every call the owner
+    makes raises Zulip's refusal as `ZulipError`. One change at a time: two
+    would each make the same bot, and Zulip would refuse the second as a
+    name in use."""
 
     def __init__(
         self,
         *,
         owner: httpx.AsyncClient,
         make_client: Callable[[str, str], httpx.AsyncClient],
+        unique_names: Callable[[], bool],
     ) -> None:
         self._owner = owner
         self._make_client = make_client
+        self._unique_names = unique_names
+        self._owner_id: int | None = None
         self._bots: dict[str, AgentBot] = {}
         self._agent_of_user: dict[int, str] = {}
         # Each bot's key, kept apart from `AgentBot` so no log of one shows it.
@@ -151,15 +228,26 @@ class AgentBots:
 
     async def _roster(self) -> Roster:
         answer = await call(self._owner, "GET", "/api/v1/users")
-        members = answer.get("members", [])
-        return Roster(
-            taken={
-                _folded(str(member["full_name"]))
-                for member in members
-                if member.get("is_active", True)
-            },
-            by_email={str(member["email"]).lower(): member for member in members},
-        )
+        return Roster(answer.get("members", []))
+
+    async def owner_account(self) -> dict[str, Any]:
+        """The owner account as Zulip has it now."""
+        me = await call(self._owner, "GET", "/api/v1/users/me")
+        self._owner_id = int(me["user_id"])
+        return me
+
+    async def name_holder(self, agent: AgentIdentity) -> str | None:
+        """The name of the account that would keep the agent's bot from the
+        name it is to have, or None where it is free or the bot's own."""
+        name = bot_name(agent)
+        roster = await self._roster()
+        bot = self._bots.get(agent.agent_id)
+        own = bot.user_id if bot is not None else None
+        if own is None:
+            found = roster.of_short_name(short_name(agent.agent_id))
+            own = int(found["user_id"]) if found is not None else None
+        holder = roster.holder(name, unique=self._unique_names(), besides=own)
+        return str(holder["full_name"]) if holder is not None else None
 
     async def learn(self, agents: Sequence[AgentIdentity]) -> int:
         """Know the bots the owner made for `agents`, with their keys, making
@@ -233,20 +321,23 @@ class AgentBots:
                 bot = await self._take_up(agent, name, await roster())
             bot.agent_name = agent.name
             if bot.full_name != name:
+                # Until it is renamed: never under the name it had.
+                self._misnamed.add(agent.agent_id)
                 found = await roster()
-                try:
-                    self._check_free(agent, name, found, own=bot.full_name)
-                except AgentIdentityConflict:
-                    self._misnamed.add(agent.agent_id)
-                    raise
-                await call(
-                    self._owner,
-                    "PATCH",
-                    f"/api/v1/bots/{bot.user_id}",
-                    data={"full_name": name},
+                self._check_free(agent, name, found, besides=bot.user_id, unique=True)
+                await self._naming(
+                    agent,
+                    name,
+                    call(
+                        self._owner,
+                        "PATCH",
+                        f"/api/v1/bots/{bot.user_id}",
+                        data={"full_name": name},
+                    ),
                 )
-                found.taken.discard(_folded(bot.full_name))
-                found.taken.add(_folded(name))
+                member = found.by_email.get(bot.email.lower())
+                if member is not None:
+                    found.update({**member, "full_name": name})
                 logger.info("Renamed the Zulip bot of agent %s to %s", agent.name, name)
                 bot.full_name = name
             self._misnamed.discard(agent.agent_id)
@@ -294,6 +385,12 @@ class AgentBots:
         async with self._lock:
             await self._forget(agent_id)
 
+    async def forget_all(self) -> None:
+        """Stop posting as every agent's bot, changing nothing in Zulip."""
+        async with self._lock:
+            for agent_id in list(self._bots):
+                await self._forget(agent_id)
+
     async def close(self) -> None:
         for bot in self._bots.values():
             await bot.client.aclose()
@@ -314,24 +411,29 @@ class AgentBots:
         self, agent: AgentIdentity, name: str, roster: Roster
     ) -> AgentBot:
         """The agent's bot, as it is: made where it has none, brought back
-        where it was deactivated."""
+        where it was deactivated. One the owner doesn't own is
+        `AgentBotElsewhere`."""
         short = short_name(agent.agent_id)
         user = roster.of_short_name(short)
         if user is None:
-            self._check_free(agent, name, roster, own=None)
-            made = await call(
-                self._owner,
-                "POST",
-                "/api/v1/bots",
-                data={
-                    "full_name": name,
-                    "short_name": short,
-                    "bot_type": str(GENERIC_BOT),
-                },
+            self._check_free(agent, name, roster, besides=None, unique=True)
+            made = await self._naming(
+                agent,
+                name,
+                call(
+                    self._owner,
+                    "POST",
+                    "/api/v1/bots",
+                    data={
+                        "full_name": name,
+                        "short_name": short,
+                        "bot_type": str(GENERIC_BOT),
+                    },
+                ),
             )
             user_id = int(made["user_id"])
             found = await call(self._owner, "GET", f"/api/v1/users/{user_id}")
-            roster.taken.add(_folded(name))
+            roster.update(found["user"])
             logger.info("Made Zulip bot %s for agent %s", name, agent.name)
             return await self._remember(
                 agent,
@@ -342,10 +444,15 @@ class AgentBots:
             )
         user_id = int(user["user_id"])
         full_name = str(user["full_name"])
+        await self._check_owned(agent, user, roster)
         if not user.get("is_active", True):
-            self._check_free(agent, full_name, roster, own=None)
-            await call(self._owner, "POST", f"/api/v1/users/{user_id}/reactivate")
-            roster.taken.add(_folded(full_name))
+            self._check_free(agent, full_name, roster, besides=user_id, unique=False)
+            await self._naming(
+                agent,
+                full_name,
+                call(self._owner, "POST", f"/api/v1/users/{user_id}/reactivate"),
+            )
+            roster.update({**user, "is_active": True})
             logger.info("Brought back Zulip bot %s for agent %s", full_name, agent.name)
         key = await call(self._owner, "GET", f"/api/v1/bots/{user_id}/api_key")
         return await self._remember(
@@ -356,17 +463,61 @@ class AgentBots:
             api_key=str(key["api_key"]),
         )
 
-    def _check_free(
-        self, agent: AgentIdentity, name: str, roster: Roster, *, own: str | None
+    async def _check_owned(
+        self, agent: AgentIdentity, user: dict[str, Any], roster: Roster
     ) -> None:
-        if _folded(name) in roster.taken and (
-            own is None or _folded(own) != _folded(name)
-        ):
-            raise AgentIdentityConflict(
-                f"Zulip already has an account named {name!r}, so agent "
-                f"{agent.name} posts through the Switch bot. Rename the agent "
-                "or that account."
-            )
+        if self._owner_id is None:
+            await self.owner_account()
+        if user.get("is_bot") and user.get("bot_owner_id") == self._owner_id:
+            return
+        owner = roster.name_of(user.get("bot_owner_id")) if user.get("is_bot") else None
+        held_by = f"a bot {owner} owns" if owner else "an account Switch didn't make"
+        raise AgentBotElsewhere(
+            f"The Zulip address of agent {agent.name}'s bot ({user['email']}) "
+            f"belongs to {held_by}, not to the agent bots owner set on this "
+            "connection, so the agent posts through the Switch bot. A Zulip "
+            "admin can give the bot to the owner (Organization settings, then "
+            "Bots), or set its owner as the agent bots owner again.",
+            owner_name=owner,
+        )
+
+    def _check_free(
+        self,
+        agent: AgentIdentity,
+        name: str,
+        roster: Roster,
+        *,
+        besides: int | None,
+        unique: bool,
+    ) -> None:
+        """Refuse `name` where Zulip would: held by another active account
+        exactly, or where it requires unique names and `unique` says the
+        change is checked for them (not a reactivation), by any account once
+        folded."""
+        holder = roster.holder(
+            name, unique=unique and self._unique_names(), besides=besides
+        )
+        if holder is not None:
+            raise self._conflict(agent, name)
+
+    async def _naming[T](
+        self, agent: AgentIdentity, name: str, change: Awaitable[T]
+    ) -> T:
+        """`change` to the bot's name, Zulip's refusal of a name another
+        account holds raised as `AgentIdentityConflict`."""
+        try:
+            return await change
+        except ZulipError as exc:
+            if not _name_held(exc):
+                raise
+            raise self._conflict(agent, name) from exc
+
+    def _conflict(self, agent: AgentIdentity, name: str) -> AgentIdentityConflict:
+        return AgentIdentityConflict(
+            f"Zulip already has an account named {name!r}, so agent "
+            f"{agent.name} posts through the Switch bot. Rename the agent "
+            "or that account."
+        )
 
     async def _remember(
         self,

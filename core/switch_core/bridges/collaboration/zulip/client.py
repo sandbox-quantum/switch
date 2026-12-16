@@ -100,6 +100,18 @@ class ZulipError(Exception):
         self.retry_after = retry_after
 
 
+class AgentBotRefused(ZulipError):
+    """Zulip's error answer to a call an agent's own bot made, as it gave it:
+    what is wrong with an agent's bot is not wrong with the Switch bot, and
+    the Switch bot may still do what it was refused."""
+
+    @classmethod
+    def of(cls, found: ZulipError) -> AgentBotRefused:
+        return cls(
+            found.code, found.msg, status=found.status, retry_after=found.retry_after
+        )
+
+
 def api_client(
     config: ZulipConnectionConfig, policy: OutboundPolicy
 ) -> httpx.AsyncClient:

@@ -52,7 +52,7 @@ _SENTENCE_END = re.compile(r"[.!?](?= )")
 _INLINE_CODE = re.compile(r"(`+)(?:(?!\1).)+?\1")
 # `@**name**` and `@_**name**` (silent), each optionally `|user_id`. A name
 # may hold `|`, but Zulip lets none end in `|` and digits.
-_MENTION = re.compile(r"@_?\*\*([^*]+?)(?:\|(\d+))?\*\*")
+_MENTION = re.compile(r"@(_?)\*\*([^*]+?)(?:\|(\d+))?\*\*")
 # What marks a line as a block, at its start: a heading, a quote, or a list
 # item, any of them nested.
 _BLOCK_MARKERS = re.compile(
@@ -106,28 +106,27 @@ _MESSAGE_LINK = re.compile(
 
 
 def mentioned_names(content: str) -> list[str]:
-    return [match.group(1).strip() for match in _MENTION.finditer(content)]
+    return [match.group(2).strip() for match in _MENTION.finditer(content)]
 
 
-def translate_inbound(raw: str, named: Callable[[str, int | None], str]) -> str:
+def translate_inbound(raw: str, named: Callable[[str, int | None, bool], str]) -> str:
     """Zulip's mentions as the `@name` Switch addresses agents by, and each
     link to a file the message attaches (`upload_links`) as the file's name:
     the file goes with the message, and the link opens only in Zulip.
 
-    `named` gives the name a mention stands for, from the name and user id
-    it was written with (None for a mention by name alone): an agent's bot
-    stands for the agent, whatever the bot is called."""
+    `named` gives what a mention reads as, from the name and user id it was
+    written with (None for a mention by name alone) and whether it is
+    silent (`@_**…**`): an agent's bot stands for the agent, whatever the
+    bot is called."""
     linked = "\n".join(
         _outside_inline_code(line, _named_uploads) if prose else line
         for line, prose in _walk(raw)
     )
     return _MENTION.sub(
-        lambda match: (
-            "@"
-            + named(
-                match.group(1),
-                int(match.group(2)) if match.group(2) is not None else None,
-            )
+        lambda match: named(
+            match.group(2),
+            int(match.group(3)) if match.group(3) is not None else None,
+            match.group(1) == "_",
         ),
         linked,
     )
@@ -319,7 +318,7 @@ def _cells(row: str) -> str:
 
 def _undrawn(text: str) -> str:
     """`text` with its mentions as `@name` and without Zulip's emphasis."""
-    text = _MENTION.sub(lambda mention: f"@{mention.group(1)}", text)
+    text = _MENTION.sub(lambda mention: f"@{mention.group(2)}", text)
     for drawn in (_STRONG_EMPHASIS, _STRONG, _EMPHASIS, _STRIKETHROUGH):
         text = drawn.sub(r"\2", text)
     return text
