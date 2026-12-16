@@ -56,6 +56,7 @@ from switch_core.skill_validation import (
     compute_skill_bundle_sha256,
     extract_frontmatter_description,
     extract_frontmatter_name,
+    frontmatter_for_others,
     get_skill_delivery_warning_cached,
     is_executable_skill_file,
     render_skill_markdown,
@@ -121,6 +122,7 @@ class SkillKept(BaseModel):
     copy pins is the skill's own ``updated_at``.
     """
 
+    owner_id: str | None = None
     owner_name: str | None = None
     owner_in_workspace: bool = False
     kept_at: str | None = None
@@ -349,6 +351,7 @@ async def _describe_skills(
             usage=usage.get(s.id) or SkillUsage(),
             kept=(
                 SkillKept(
+                    owner_id=s.kept_from_owner_id,
                     owner_name=(
                         names.get(s.kept_from_owner_id)
                         if s.kept_from_owner_id is not None
@@ -1723,23 +1726,38 @@ async def duplicate_skill(
         slug, _taken_by = await _find_available_slug(
             session, store, user.id, source.skill.slug
         )
-        content: str | None = None
+        # Someone else's skill comes over without the header keys that change
+        # what an agent may do (tool permissions, hooks): only its name and
+        # description, as it reaches their agents. Its new owner can add them
+        # back by editing, having read them.
+        written_by_someone_else = (
+            source.skill.is_kept_copy or source.skill.owner_id != user.id
+        )
+        source_content = (
+            frontmatter_for_others(source.content)
+            if written_by_someone_else
+            else source.content
+        )
+        content: str | None = (
+            source_content if source_content != source.content else None
+        )
         if slug != source.skill.slug:
             # SKILL.md has to name the duplicate. One whose header can't be
             # rewritten, or that the longer name would push over a size limit,
             # is copied as it is, for its new owner to fix.
             try:
-                content = await asyncio.to_thread(
+                renamed = await asyncio.to_thread(
                     render_skill_markdown,
                     slug,
                     source.skill.description,
-                    source.content,
+                    source_content,
                     fallback_to_frontmatter=not bool(source.skill.description),
                 )
-                validate_skill_content(content)
-                validate_skill_total_bytes(content, source.files)
+                validate_skill_content(renamed)
+                validate_skill_total_bytes(renamed, source.files)
+                content = renamed
             except ValueError:
-                content = None
+                pass
         created = await store.duplicate(
             session, source.skill, owner_id=user.id, slug=slug, content=content
         )

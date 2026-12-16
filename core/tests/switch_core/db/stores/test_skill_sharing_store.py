@@ -14,7 +14,14 @@ import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from switch_core.db.models import Agent, Skill, SkillBlob, User
+from switch_core.db.models import (
+    Agent,
+    AgentDefinition,
+    Skill,
+    SkillBlob,
+    User,
+    require_tenant_id,
+)
 from switch_core.db.stores.skill_store import (
     KeptCopyNotAttachable,
     SkillBundle,
@@ -406,3 +413,46 @@ async def test_two_copies_kept_at_once_for_one_person_take_different_short_names
         )
         assert second.content == _TEXT_V1
         assert second.files == {"scripts/collect.sh": _SCRIPT_V1}
+
+
+async def test_sharing_again_leaves_a_copy_where_a_built_in_skill_has_the_name(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """Grace's copy is `postmortem-2`, since she has a `postmortem` of her own.
+    Her agent's template has since brought a built-in `postmortem`: the agent
+    can't take Ada's back under that name, so it keeps its copy."""
+    async with session_factory() as session:
+        ada, grace, _ada_bot, grace_bot = await _people(session)
+        await _STORE.create_with_files(
+            session,
+            Skill(owner_id=grace.id, slug="postmortem", title="Grace's own"),
+            content="# Mine\n",
+        )
+        skill = await _shared_skill(session, ada, grace_bot)
+        await session.commit()
+        await _unshare(session, skill.id)
+        session.add(
+            AgentDefinition(
+                tenant_id=require_tenant_id(),
+                agent_id=grace_bot.id,
+                owner_id=grace.id,
+                controller_id=None,
+                revision=1,
+                desired_state="running",
+                definition={
+                    "skills": [{"name": "postmortem", "content": "# Built in\n"}]
+                },
+            )
+        )
+        await session.commit()
+
+        locked = await _STORE.get(session, skill.id, for_update=True)
+        assert locked is not None
+        await _STORE.set_read_visibility(session, locked, "public")
+        assert await _STORE.rejoin_kept_copies(session, locked) == []
+        await session.commit()
+        [kept] = await _delivered(session, grace_bot)
+        assert (kept.skill.slug, kept.skill.kept_from_skill_id) == (
+            "postmortem-2",
+            skill.id,
+        )

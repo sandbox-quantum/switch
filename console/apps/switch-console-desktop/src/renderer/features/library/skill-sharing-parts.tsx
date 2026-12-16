@@ -269,6 +269,10 @@ export function detachKeptQuestion(
  * Copy a skill the caller can read into their own Library, and say so. The
  * copy is theirs and private; it is returned so the caller can open it.
  */
+/** After duplicating someone else's skill: the header keys that change what an agent may do stay behind. */
+export const HEADER_NOT_COPIED =
+  "Tool permissions and hooks from its header aren't copied: edit it to add them.";
+
 export async function duplicateToLibrary(
   queryClient: QueryClient,
   workspaceId: string,
@@ -280,7 +284,8 @@ export async function duplicateToLibrary(
   const updates = skill.kept ? '' : ` It won't get ${skillOwnerName(skill)}'s updates.`;
   toast({
     title: 'Duplicated to your Library.',
-    description: `"${copy.title}" is now yours and private.${updates}`,
+    // Someone else's skill comes over without those header keys (the server leaves them out).
+    description: `"${copy.title}" is now yours and private.${updates} ${HEADER_NOT_COPIED}`,
   });
   return copy;
 }

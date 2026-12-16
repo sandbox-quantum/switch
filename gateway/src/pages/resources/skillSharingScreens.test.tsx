@@ -148,7 +148,7 @@ describe("a skill's page, for everyone else", () => {
     fireEvent.click(screen.getByRole("button", { name: "Duplicate to my Library" }));
     // The copy is the viewer's own: it opens editable, and says what it gave up.
     await screen.findByText(
-      'Duplicated to your Library. "Release notes" is now yours and private. It won\'t get Ada Lovelace\'s updates.',
+      "Duplicated to your Library. \"Release notes\" is now yours and private. It won't get Ada Lovelace's updates. Tool permissions and hooks from its header aren't copied: edit it to add them.",
     );
     expect(shortName().value).toBe("release-notes-copy");
     save();

@@ -126,8 +126,11 @@ export function keptRowText(kept: SkillKept, updatedAt: string): string {
 export function keptPageText(kept: SkillKept): string {
   const text = `${keptCause(kept, "this skill")} Your agents keep this version, and nobody can change it. Duplicate it to make your own.`;
   // Shared again, it comes back to the agents that still have this copy.
-  if (kept.reason !== "unshared" || !kept.owner_in_workspace) return text;
-  return `${text} If ${skillOwnerName(kept)} shares it again, your agents go back to the live skill.`;
+  if (kept.reason === "deleted") return text;
+  if (kept.owner_in_workspace && kept.reason === "unshared") {
+    return `${text} If ${skillOwnerName(kept)} shares it again, your agents go back to the live skill.`;
+  }
+  return `${text} If its owner comes back and shares it again, your agents go back to the live skill.`;
 }
 
 /** Under a kept copy's title: whose it was, and which version this is. */
@@ -152,7 +155,8 @@ export function duplicatedText(
 ): string {
   // A kept copy gets no updates anyway, so there is nothing more to give up.
   const updates = from.kept ? "" : ` It won't get ${skillOwnerName(from)}'s updates.`;
-  return `Duplicated to your Library. "${copy.title}" is now yours and private.${updates}`;
+  // Someone else's skill comes over without those header keys (the server leaves them out).
+  return `Duplicated to your Library. "${copy.title}" is now yours and private.${updates} Tool permissions and hooks from its header aren't copied: edit it to add them.`;
 }
 
 /**

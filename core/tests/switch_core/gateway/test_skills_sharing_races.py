@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Awaitable, Callable
 
+import pytest
 from fastapi import HTTPException
 from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -83,6 +84,13 @@ class _HeldStore(SkillStore):
         # A removal reaches this with the skill and its kept copies locked.
         await self._hold("remove")
         await super()._leave_removal_notices(session, skill_id, removed)
+
+    async def rejoin_kept_copies(
+        self, session: AsyncSession, skill: Skill
+    ) -> list[str]:
+        moved = await super().rejoin_kept_copies(session, skill)
+        await self._hold("rejoined")
+        return moved
 
     async def keep_copies_for_others(
         self, session: AsyncSession, skill: Skill, reason: KeptReason
@@ -463,3 +471,106 @@ async def test_a_removal_that_runs_into_the_owners_delete_says_the_skill_is_gone
         ).all()
     assert (details["source_deleted"], details["owner_kept"]) == (False, False)
     assert details["kept_copies_deleted"] == 1
+
+
+def _share(
+    skill_id: str, user: User, store: SkillStore = _STORE
+) -> Callable[[AsyncSession], Awaitable[SkillDetail]]:
+    return lambda session: share_skill(skill_id, user, session, store)
+
+
+async def test_an_attach_and_a_share_again_never_leave_two_skills_of_one_name(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """Grace keeps Ada's `postmortem` as `postmortem-2`, since she has a
+    `postmortem` of her own. She attaches hers to the agent just as Ada shares
+    hers again: the share must not move the agent onto Ada's `postmortem`
+    beside Grace's."""
+    ada, grace, grace_bot, skill_id = await _setup(session_factory)
+    async with session_factory() as session:
+        own = await create_skill(
+            SkillCreateRequest(slug="postmortem", content="# Mine\n"),
+            grace,
+            session,
+            _STORE,
+        )
+        await _attach(grace_bot.id, skill_id, grace)(session)
+        await _unshare(skill_id, ada)(session)
+    [kept] = await _on_agent(session_factory, grace_bot)
+    assert kept.slug == "postmortem-2"
+
+    held = _HeldStore("attach")
+    attach = _request(session_factory, _attach(grace_bot.id, own.id, grace, held))
+    await asyncio.wait_for(held.reached.wait(), 10)
+    shared = _request(session_factory, _share(skill_id, ada))
+    await _waiting_for_a_lock(session_factory)
+    held.go.set()
+    await asyncio.wait_for(asyncio.gather(attach, shared), 10)
+
+    on_agent = await _on_agent(session_factory, grace_bot)
+    assert sorted((s.slug, s.id == own.id) for s in on_agent) == [
+        ("postmortem", True),
+        ("postmortem-2", False),
+    ]
+
+
+async def test_a_transfer_waiting_on_a_copy_a_share_again_deletes_still_finds_the_live_skill(
+    session_factory: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Ada shares again while Grace's agent, holding her kept copy, is being
+    transferred to Bob. The transfer was waiting on the copy, which the share
+    deletes; it has to find the live skill the agent is now on and lock it,
+    or an unshare before the transfer commits leaves Bob's agent on a copy
+    kept for Grace."""
+    ada, grace, grace_bot, skill_id = await _setup(session_factory)
+    async with session_factory() as session:
+        bob = await _member(session, "bob")
+        await session.commit()
+        await _attach(grace_bot.id, skill_id, grace)(session)
+        await _unshare(skill_id, ada)(session)
+
+    # Hold the transfer once it has decided what to detach, before it commits.
+    checked, finish = asyncio.Event(), asyncio.Event()
+    detach = SkillStore.detach_unreadable_from_agent
+
+    async def detach_then_wait(
+        self: SkillStore, session: AsyncSession, agent_id: str, owner_id: str
+    ) -> list[str]:
+        dropped = await detach(self, session, agent_id, owner_id)
+        checked.set()
+        await finish.wait()
+        return dropped
+
+    monkeypatch.setattr(SkillStore, "detach_unreadable_from_agent", detach_then_wait)
+
+    async def transfer(session: AsyncSession) -> None:
+        await transfer_ownership(
+            session,
+            tenant_id=require_tenant_id(),
+            kind="agent",
+            resource_id=grace_bot.id,
+            new_owner_id=bob.id,
+            caller=Principal(grace.id, is_admin=False, is_operator=False),
+            keyring=TEST_KEYRING,
+        )
+        await session.commit()
+
+    held = _HeldStore("rejoined")
+    shared = _request(session_factory, _share(skill_id, ada, held))
+    await asyncio.wait_for(held.reached.wait(), 10)
+    moved = _request(session_factory, transfer)
+    await _waiting_for_a_lock(session_factory)
+    held.go.set()
+    await asyncio.wait_for(shared, 10)
+    await asyncio.wait_for(checked.wait(), 10)
+    # The transfer holds the live skill now, so the unshare waits for it.
+    unshared = _request(session_factory, _unshare(skill_id, ada))
+    await _waiting_for_a_lock(session_factory)
+    finish.set()
+    await asyncio.wait_for(asyncio.gather(moved, unshared), 10)
+
+    # `_on_agent` also checks no agent holds someone else's private skill.
+    on_agent = await _on_agent(session_factory, grace_bot)
+    async with session_factory() as session:
+        assert (await session.get_one(Agent, grace_bot.id)).owner_id == bob.id
+    assert [s.owner_id for s in on_agent] == [bob.id]
