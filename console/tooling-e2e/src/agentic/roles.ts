@@ -27,6 +27,8 @@ export interface Turn {
   addressed?: string | null;
   /** Platform post ids backing this turn (used to reconcile out-of-window posts). */
   postIds?: string[];
+  /** Individual post texts when multiple posts were grouped into one turn. */
+  posts?: string[];
   /** Epoch ms timestamp of this turn (used to order reconciled out-of-window posts). */
   timestampMs?: number;
 }

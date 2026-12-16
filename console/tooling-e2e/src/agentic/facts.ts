@@ -29,14 +29,18 @@ export interface SilenceObservation {
 
 export function checkFacts(facts: readonly Fact[], turns: readonly Turn[]): FactResult[] {
   return facts.map((fact) => {
-    const replies = turns
-      .filter(
-        (turn) =>
-          turn.from === 'agent' &&
-          (fact.agent === undefined || turn.speaker === fact.agent) &&
-          (fact.room === undefined || turn.room === fact.room)
-      )
-      .map((turn) => turn.text);
+    const matchingTurns = turns.filter(
+      (turn) =>
+        turn.from === 'agent' &&
+        (fact.agent === undefined || turn.speaker === fact.agent) &&
+        (fact.room === undefined || turn.room === fact.room)
+    );
+    // For `turn: every`, check each individual post rather than grouped turn
+    // text so a multi-post turn where one post violates the rule still fails.
+    const replies =
+      fact.turn === 'every'
+        ? matchingTurns.flatMap((turn) => (turn.posts && turn.posts.length > 0 ? turn.posts : [turn.text]))
+        : matchingTurns.map((turn) => turn.text);
     return checkFact(fact, replies);
   });
 }
