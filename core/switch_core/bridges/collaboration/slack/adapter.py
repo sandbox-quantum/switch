@@ -1950,6 +1950,9 @@ class SlackAdapter(PlatformAdapter):
             activity.turn,
             elapsed_seconds=activity.elapsed_seconds,
             interrupt_turn_id=activity.interrupt_turn_id,
+            finished_order=activity.finished_order,
+            awaiting=activity.awaiting,
+            step_seconds=activity.step_seconds,
         )
 
     async def show_status_on_post(
@@ -2628,6 +2631,9 @@ class SlackAdapter(PlatformAdapter):
             content.turn,
             elapsed_seconds=content.elapsed_seconds,
             interrupt_turn_id=content.interrupt_turn_id,
+            finished_order=content.finished_order,
+            awaiting=content.awaiting,
+            step_seconds=content.step_seconds,
         )
         blocks = drawn.blocks
         spent = drawn.spent_control
@@ -2767,6 +2773,9 @@ class SlackAdapter(PlatformAdapter):
                     content.turn,
                     elapsed_seconds=content.elapsed_seconds,
                     interrupt_turn_id=content.interrupt_turn_id,
+                    finished_order=content.finished_order,
+                    awaiting=content.awaiting,
+                    step_seconds=content.step_seconds,
                 )
                 if not content.status_only
                 else render_activity(

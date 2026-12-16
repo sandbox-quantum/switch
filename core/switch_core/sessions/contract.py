@@ -129,6 +129,9 @@ class Item(_Model):
     # For a tool call: what it is for, in the agent's own words, where the
     # agent said ("Run the unit tests"). None where it did not.
     description: str | None = None
+    # For a tool call: the name of the tool called ("Bash", "Read",
+    # "mcp__switch__post_message"), where the host said.
+    tool: str | None = None
 
 
 class ApprovalOption(_Model):

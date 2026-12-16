@@ -310,6 +310,11 @@ async def test_a_turns_steps_are_read_in_the_order_first_reported(service):
             "Only a tool call carries the agent's description",
         ),
         ({"description": "x" * 501}, "description is at most"),
+        (
+            {"kind": "user-message", "status": "completed", "tool": "Bash"},
+            "Only a tool call names the tool it called",
+        ),
+        ({"tool": "x" * 501}, "A tool's name is at most"),
         ({"output_tokens": 12}, "Only the turn's own row counts the tokens"),
         (
             {
@@ -933,6 +938,26 @@ async def test_a_calls_description_and_the_turns_tokens_are_kept(service):
     assert [item.description for item in view.items] == ["Run the unit tests", None]
 
 
+async def test_the_tool_a_call_used_is_kept(service):
+    await service.report_item(
+        AGENT,
+        SESSION,
+        **_step(item_id="turn", kind="turn", status="running", title="", text=""),
+    )
+    await service.report_item(AGENT, SESSION, **_step(item_id="tool-1", tool="Bash"))
+    await service.report_item(AGENT, SESSION, **_step(item_id="tool-2"))
+
+    rows = await service.turn_items(AGENT, SESSION, "turn-1")
+    assert {row.item_id: row.tool for row in rows} == {
+        "turn": None,
+        "tool-1": "Bash",
+        "tool-2": None,
+    }
+    view = turn_view(rows)
+    assert view is not None
+    assert [item.tool for item in view.items] == ["Bash", None]
+
+
 async def test_a_turns_background_work_is_kept(service):
     background = [{"task_id": "b1", "description": "Watch the build", "kind": "shell"}]
     await service.report_item(
@@ -952,6 +977,50 @@ async def test_a_turns_background_work_is_kept(service):
     assert view is not None
     assert [task.model_dump() for task in view.turn.background or []] == background
     assert view.in_background
+
+
+async def _report_watched_build(service, *, ended_background):
+    await service.report_item(
+        AGENT,
+        SESSION,
+        **_step(item_id="tool-a", status="completed", description="Watch the build"),
+    )
+    await service.report_item(
+        AGENT,
+        SESSION,
+        **_step(item_id="tool-b", status="completed", description="Run the tests"),
+    )
+    turn = dict(item_id="turn", kind="turn", status="running", title="", text="")
+    await service.report_item(
+        AGENT,
+        SESSION,
+        **_step(
+            **turn,
+            background=[
+                {"task_id": "b1", "description": "Watch the build", "kind": "shell"}
+            ],
+        ),
+    )
+    await service.report_item(
+        AGENT, SESSION, **_step(**turn, revision=2, background=ended_background)
+    )
+    view = turn_view(await service.turn_items(AGENT, SESSION, "turn-1"))
+    assert view is not None
+    return view.finished_order
+
+
+async def test_a_call_finishes_when_the_background_work_it_started_ends(service):
+    assert await _report_watched_build(service, ended_background=[]) == (
+        "tool-b",
+        "tool-a",
+    )
+
+
+async def test_a_turn_reported_without_its_background_finishes_nothing(service):
+    assert await _report_watched_build(service, ended_background=None) == (
+        "tool-a",
+        "tool-b",
+    )
 
 
 async def test_subagent_progress_survives_duplicate_and_out_of_order_reports(service):

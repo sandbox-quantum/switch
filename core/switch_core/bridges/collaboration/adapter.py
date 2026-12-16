@@ -225,6 +225,13 @@ class TurnActivity:
     # without this a status reads as running the very thing it is waiting to
     # be allowed to run.
     awaiting: Literal["approval", "answer"] | None = None
+    # The turn's settled calls in the order they finished, by item id, for a
+    # card that lists what is done. Empty where nobody tracked it, and the
+    # items' own order stands.
+    finished_order: tuple[str, ...] = ()
+    # How long each tool call has run, or ran, by item id, measured when this
+    # was drawn. Empty where nobody measured.
+    step_seconds: dict[str, float] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)

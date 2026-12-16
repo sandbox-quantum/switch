@@ -59,6 +59,11 @@ WATCHED_CLOCK: ClockSchedule = (
 )
 
 
+#: For a status a platform takes updates to as fast as they come, as Slack does
+#: a message it is still streaming: every second.
+STREAMED_CLOCK: ClockSchedule = every(1.0)
+
+
 def clock_step(elapsed_seconds: float, schedule: ClockSchedule) -> float:
     """How far the clock moves at a time, this far into the turn."""
     return next(step for until, step in schedule if elapsed_seconds < until)

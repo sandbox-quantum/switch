@@ -6,6 +6,11 @@
           "block_id": "switch-request:tok-plan",
           "tasks": [
             {
+              "status": "in_progress",
+              "task_id": "switch-now",
+              "title": "Running a tool call"
+            },
+            {
               "details": {
                 "elements": [
                   {
@@ -13,25 +18,7 @@
                       {
                         "elements": [
                           {
-                            "text": "Running for 5s",
-                            "type": "text"
-                          }
-                        ],
-                        "type": "rich_text_section"
-                      },
-                      {
-                        "elements": [
-                          {
-                            "text": "Got 1 message",
-                            "type": "text"
-                          }
-                        ],
-                        "type": "rich_text_section"
-                      },
-                      {
-                        "elements": [
-                          {
-                            "text": "2 tool calls",
+                            "text": "Ran a tool call",
                             "type": "text"
                           }
                         ],
@@ -44,39 +31,17 @@
                 ],
                 "type": "rich_text"
               },
-              "status": "in_progress",
-              "task_id": "switch-session",
-              "title": "2 tool calls"
-            },
-            {
-              "status": "in_progress",
-              "task_id": "i2",
-              "title": "Working…"
-            },
-            {
-              "details": {
-                "elements": [
-                  {
-                    "elements": [
-                      {
-                        "style": {
-                          "italic": true
-                        },
-                        "text": "1 step was not described",
-                        "type": "text"
-                      }
-                    ],
-                    "type": "rich_text_section"
-                  }
-                ],
-                "type": "rich_text"
-              },
               "status": "complete",
               "task_id": "switch-done",
               "title": "Done: 1 tool call"
+            },
+            {
+              "status": "in_progress",
+              "task_id": "switch-session",
+              "title": "2 tool calls"
             }
           ],
-          "title": "Working… · 5s",
+          "title": "Running a tool call · 5s",
           "type": "plan"
         },
         {
@@ -104,7 +69,7 @@
         },
         "event_type": "switch_publication"
       },
-      "text": "Working… · 5s",
+      "text": "Running a tool call · 5s",
       "thread_ts": null,
       "unfurl_links": false,
       "unfurl_media": false,
@@ -126,7 +91,7 @@
                       {
                         "elements": [
                           {
-                            "text": "Running for 30s",
+                            "text": "Ran a tool call",
                             "type": "text"
                           }
                         ],
@@ -135,16 +100,7 @@
                       {
                         "elements": [
                           {
-                            "text": "Got 1 message",
-                            "type": "text"
-                          }
-                        ],
-                        "type": "rich_text_section"
-                      },
-                      {
-                        "elements": [
-                          {
-                            "text": "2 tool calls",
+                            "text": "Ran a tool call",
                             "type": "text"
                           }
                         ],
@@ -158,30 +114,13 @@
                 "type": "rich_text"
               },
               "status": "complete",
-              "task_id": "switch-session",
-              "title": "Switch session"
-            },
-            {
-              "details": {
-                "elements": [
-                  {
-                    "elements": [
-                      {
-                        "style": {
-                          "italic": true
-                        },
-                        "text": "2 steps were not described",
-                        "type": "text"
-                      }
-                    ],
-                    "type": "rich_text_section"
-                  }
-                ],
-                "type": "rich_text"
-              },
-              "status": "complete",
               "task_id": "switch-done",
               "title": "Done: 2 tool calls"
+            },
+            {
+              "status": "complete",
+              "task_id": "switch-session",
+              "title": "Switch session"
             }
           ],
           "title": "Worked for 42s. 2 tool calls.",

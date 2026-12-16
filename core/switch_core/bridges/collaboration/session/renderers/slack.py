@@ -70,6 +70,8 @@ from . import (
 )
 from .neutral import SAID_MARKER, in_activity_log
 from .subagents import (
+    background_is_working,
+    background_jobs,
     background_subagents,
     background_work,
     is_subagent,
@@ -279,13 +281,8 @@ _TOOL_ICON = "code"
 # The cards that hold the background work and what is done.
 _BACKGROUND_CARD = "switch-background"
 _DONE_CARD = "switch-done"
-# How many finished steps the done card lists, and how long each line runs.
-_MAX_LISTED = 5
-_BACKGROUND_KINDS = {
-    "subagent": "Subagent",
-    "shell": "Shell command",
-    "other": "Other task",
-}
+# The most entries a card lists, and how long each line runs.
+_MAX_LISTED = 30
 _MAX_LIST_LINE = 160
 # A call that started another agent, so a subagent stands apart from a tool.
 _SUBAGENT_ICON = "bot"
@@ -1158,9 +1155,9 @@ def render_activity(
     just said.
     """
     if status_only:
-        state = status_line(items, turn, elapsed_seconds=elapsed_seconds) or turn_state(
-            items, turn, tool_detail=True, elapsed_seconds=elapsed_seconds
-        )
+        state = status_line(
+            items, turn, elapsed_seconds=elapsed_seconds, awaiting=None
+        ) or turn_state(items, turn, tool_detail=True, elapsed_seconds=elapsed_seconds)
         if turn.status not in TURN_ENDED:
             return SlackMessage(
                 text=state,
@@ -1328,6 +1325,9 @@ def render_activity_plan(
     *,
     elapsed_seconds: float | None = None,
     interrupt_turn_id: str | None = None,
+    finished_order: tuple[str, ...] = (),
+    awaiting: str | None = None,
+    step_seconds: dict[str, float] | None = None,
 ) -> SlackMessage:
     """A turn's activity as one plan block: the header, and the steps behind it.
 
@@ -1356,14 +1356,18 @@ def render_activity_plan(
     appeared before the turn had done anything.
     """
     title = _truncate(
-        _activity_title(items, turn, elapsed_seconds=elapsed_seconds),
+        _activity_title(
+            items, turn, elapsed_seconds=elapsed_seconds, awaiting=awaiting
+        ),
         _MAX_PLAN_TITLE,
     )
     blocks: list[dict[str, Any]] = [
         {
             "type": "plan",
             "title": title,
-            "tasks": _now_cards(items, turn, elapsed_seconds=elapsed_seconds),
+            "tasks": _now_cards(
+                items, turn, finished_order, awaiting, step_seconds or {}
+            ),
         }
     ]
     _fit_details(blocks, _MAX_POST_BYTES)
@@ -1408,6 +1412,9 @@ def render_activity_stream(
     *,
     elapsed_seconds: float | None = None,
     interrupt_turn_id: str | None = None,
+    finished_order: tuple[str, ...] = (),
+    awaiting: str | None = None,
+    step_seconds: dict[str, float] | None = None,
 ) -> StreamedActivity:
     """The same turn as `render_activity_plan`, shaped for `chat.appendStream`.
 
@@ -1430,7 +1437,9 @@ def render_activity_stream(
     — so there is no invisible header left behind by dropping it.
     """
     title = _truncate(
-        _activity_title(items, turn, elapsed_seconds=elapsed_seconds),
+        _activity_title(
+            items, turn, elapsed_seconds=elapsed_seconds, awaiting=awaiting
+        ),
         _MAX_PLAN_TITLE,
     )
     blocks: list[dict[str, Any]] = [
@@ -1438,7 +1447,9 @@ def render_activity_stream(
             "type": "plan",
             "block_id": STREAM_SLOTS[0],
             "title": title,
-            "tasks": _now_cards(items, turn, elapsed_seconds=elapsed_seconds),
+            "tasks": _now_cards(
+                items, turn, finished_order, awaiting, step_seconds or {}
+            ),
         }
     ]
     _fit_details(blocks, _MAX_STREAM_BYTES)
@@ -1483,9 +1494,7 @@ def _live(items: list[Item], turn: TurnUpsert) -> bool:
     return turn.status not in TURN_ENDED or bool(background_work(items, turn))
 
 
-def _session_card(
-    *, live: bool, details: str | None, breakdown: list[str]
-) -> dict[str, Any]:
+def _session_card(*, live: bool, details: str | None) -> dict[str, Any]:
     """The first card of a section, which holds the section's glyph.
 
     `live` rather than the turn's status, because only the section holding the
@@ -1498,44 +1507,15 @@ def _session_card(
     it holds.
 
     Its title carries the live counts (`status_details`), which are for whoever
-    opens the section rather than for the line everyone reads, and it opens to
-    the `breakdown`, one figure a line.
+    opens the section rather than for the line everyone reads.
     """
-    card: dict[str, Any] = {
+    return {
         "task_id": _SESSION_CARD,
         "title": _truncate(details, _MAX_PLAN_TASK_TITLE)
         if details
         else "Switch session",
         "status": "in_progress" if live else "complete",
     }
-    if breakdown:
-        card["details"] = _listed(breakdown, notes=[])
-    return card
-
-
-def _breakdown(
-    items: list[Item], turn: TurnUpsert, *, elapsed_seconds: float | None
-) -> list[str]:
-    """Every figure the turn reports, one a line, for the counts card to open
-    to: how long it has run, the messages it is answering, the tokens written,
-    the tool calls and the subagents. A figure nobody reported is left out."""
-    calls = sum(1 for item in items if is_tool_call(item))
-    subagents = sum(
-        1 for item in items if item.kind == "tool-activity" and is_subagent(item)
-    )
-    received = 1 + sum(1 for item in items if is_steered(item))
-    lines = [
-        f"Running for {format_clock(clock_reading(elapsed_seconds, WATCHED_CLOCK))}"
-        if elapsed_seconds is not None
-        else None,
-        f"Got {received} message" + ("" if received == 1 else "s"),
-        f"Wrote {_tokens(turn.output_tokens)}" if turn.output_tokens else None,
-        f"{calls} tool call" + ("" if calls == 1 else "s") if calls else None,
-        f"{subagents} subagent" + ("" if subagents == 1 else "s")
-        if subagents
-        else None,
-    ]
-    return [line for line in lines if line]
 
 
 def _interrupt_block(
@@ -1602,81 +1582,281 @@ def _activity_title(
     items: list[Item],
     turn: TurnUpsert,
     *,
-    elapsed_seconds: float | None = None,
+    elapsed_seconds: float | None,
+    awaiting: str | None,
 ) -> str:
     """The one line a reader gets with the plan collapsed.
 
     While the agent works it is the `status_line`. Otherwise it is where the
     turn got to, which `turn_state` words for every platform.
     """
-    live = status_line(items, turn, elapsed_seconds=elapsed_seconds)
+    live = status_line(items, turn, elapsed_seconds=elapsed_seconds, awaiting=awaiting)
     if live is not None:
         return live
     return turn_state(items, turn, tool_detail=True, elapsed_seconds=elapsed_seconds)
 
 
 def _now_cards(
-    items: list[Item], turn: TurnUpsert, *, elapsed_seconds: float | None
+    items: list[Item],
+    turn: TurnUpsert,
+    finished_order: tuple[str, ...],
+    awaiting: str | None,
+    step_seconds: dict[str, float],
 ) -> list[dict[str, Any]]:
     """What the expanded status shows: where the turn stands now.
 
-    The counts first (`_session_card`), then what is running this moment, in
-    the agent's words, then the work left in the background, then one card
-    holding what is done, which opens to the list. Every card opens to
-    something. No command is shown, and none of the agent's narration, which
-    is in its own posts.
+    What the agent is doing this moment first (`_now_card`), then the work
+    left in the background, then one card holding what is done, then the
+    turn's totals (`_session_card`). A card opens only where it has something
+    to add. No command is shown, and none of the agent's narration, which is
+    in its own posts.
     """
-    cards = [
-        _session_card(
-            live=_live(items, turn),
-            details=status_details(items, turn),
-            breakdown=_breakdown(items, turn, elapsed_seconds=elapsed_seconds),
-        )
-    ]
-    cards += _running_cards(items, turn)
-    background = _background_card(items, turn)
+    cards: list[dict[str, Any]] = []
+    now = _now_card(items, turn, awaiting, step_seconds)
+    if now is not None:
+        cards.append(now)
+    background = _background_card(items, turn, step_seconds)
     if background is not None:
         cards.append(background)
-    done = _done_card(items, turn)
+    done = _done_card(items, turn, finished_order, step_seconds)
     if done is not None:
         cards.append(done)
+    cards.append(
+        _session_card(live=_live(items, turn), details=status_details(items, turn))
+    )
     return cards[:_MAX_PLAN_TASKS]
 
 
-def _running_cards(items: list[Item], turn: TurnUpsert) -> list[dict[str, Any]]:
-    """Each call still open while the turn runs, named in the agent's words,
-    or "Working…" where it gave none: never by its command. A subagent that is
-    also background work is left to the background card."""
+_NOW_CARD = "switch-now"
+# What each kind of tool call is doing, then what it did, by the tool's name.
+_TOOL_KINDS: dict[str, tuple[str, str]] = {
+    "Bash": ("Running a command", "Ran a command"),
+    "BashOutput": ("Reading a command's output", "Read a command's output"),
+    "KillShell": ("Stopping a command", "Stopped a command"),
+    "KillBash": ("Stopping a command", "Stopped a command"),
+    "Monitor": ("Watching for events", "Watched for events"),
+    "Task": ("Running a sub-agent", "Ran a sub-agent"),
+    "Agent": ("Running a sub-agent", "Ran a sub-agent"),
+    "Read": ("Reading a file", "Read a file"),
+    "Write": ("Writing a file", "Wrote a file"),
+    "Edit": ("Editing a file", "Edited a file"),
+    "MultiEdit": ("Editing a file", "Edited a file"),
+    "NotebookEdit": ("Editing a notebook", "Edited a notebook"),
+    "Glob": ("Finding files", "Found files"),
+    "Grep": ("Searching files", "Searched files"),
+    "LS": ("Listing files", "Listed files"),
+    "WebFetch": ("Fetching a web page", "Fetched a web page"),
+    "WebSearch": ("Searching the web", "Searched the web"),
+    "TodoWrite": ("Updating the to-do list", "Updated the to-do list"),
+    "Skill": ("Using a skill", "Used a skill"),
+    "ToolSearch": ("Looking up tools", "Looked up tools"),
+    "ExitPlanMode": ("Presenting a plan", "Presented a plan"),
+    "AskUserQuestion": ("Asking a question", "Asked a question"),
+}
+# Switch's own tools, in the words of what each does in the room.
+_SWITCH_TOOLS: dict[str, tuple[str, str]] = {
+    "post_message": ("Posting to the room", "Posted to the room"),
+    "send_targeted_message": (
+        "Messaging someone in the room",
+        "Messaged someone in the room",
+    ),
+    "send_attachment": ("Sending a file to the room", "Sent a file to the room"),
+    "download_attachment": ("Downloading a file", "Downloaded a file"),
+    "read_context": ("Reading the room", "Read the room"),
+    "connect_to_room": ("Joining a room", "Joined a room"),
+    "list_participants": ("Checking who is in the room", "Checked who is in the room"),
+    "list_rooms": ("Listing its rooms", "Listed its rooms"),
+    "list_all_rooms": ("Listing rooms", "Listed rooms"),
+    "get_room_detail": ("Looking up a room", "Looked up a room"),
+    "create_room": ("Creating a room", "Created a room"),
+    "list_agents": ("Listing agents", "Listed agents"),
+    "get_agent_detail": ("Looking up an agent", "Looked up an agent"),
+    "get_my_context": ("Looking up its owner's setup", "Looked up its owner's setup"),
+    "load_internal_documents": ("Reading room documents", "Read room documents"),
+    "list_references": (
+        "Listing the room's references",
+        "Listed the room's references",
+    ),
+    "assume_role": ("Taking on a role", "Took on a role"),
+    "release_role": ("Releasing a role", "Released a role"),
+    "read_skill": ("Reading a skill", "Read a skill"),
+}
+_BACKGROUND_KIND_SENTENCES = {
+    "subagent": "Running a sub-agent",
+    "shell": "Running a command",
+    "other": "Running a task",
+}
+
+
+def _demangled(name: str) -> str:
+    """A tool's name as words: `getJiraIssue` and `get_jira_issue` as
+    "get jira issue". A word in capitals stays as it is."""
+    words = re.findall(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|\d+", name)
+    said = [
+        word if word.isupper() and len(word) > 1 else word.lower() for word in words
+    ]
+    return " ".join(said) or name
+
+
+def _tool_kind(item: Item, *, done: bool) -> str:
+    """What kind of work a call is, in a few words, never its command: from the
+    name of the tool it called. Switch's own tools say what they do in the
+    room, another server's tools are named with their server, and a call whose
+    host did not name its tool is "a tool call"."""
+    if is_subagent(item):
+        return "Ran a sub-agent" if done else "Running a sub-agent"
+    tool = item.tool or ""
+    if tool in _TOOL_KINDS:
+        return _TOOL_KINDS[tool][done]
+    if tool.startswith("mcp__"):
+        _, _, rest = tool.partition("mcp__")
+        server, _, name = rest.partition("__")
+        if server == "switch" and name in _SWITCH_TOOLS:
+            return _SWITCH_TOOLS[name][done]
+        label = _demangled(name or server)
+        owner = " ".join(word.capitalize() for word in re.split(r"[-_]+", server))
+        return f"{owner}: {label}" if name else label
+    if tool:
+        sentence = _demangled(tool)
+        return sentence[:1].upper() + sentence[1:]
+    return "Ran a tool call" if done else "Running a tool call"
+
+
+def _step_label(item: Item, *, done: bool) -> str:
+    """A call named in the agent's words where it gave them, else by its kind."""
+    described = " ".join((item.description or "").split())
+    if is_subagent(item):
+        named = described or " ".join(item.title.split())
+        kind = _tool_kind(item, done=done)
+        return f"{kind}: {named}" if named else kind
+    return described or _tool_kind(item, done=done)
+
+
+def _duration(seconds: float | None, *, running: bool) -> str | None:
+    """How long a call has run, on the status clock's steps while it runs so
+    that it moves with the clock, or to the second once it has finished."""
+    if seconds is None:
+        return None
+    if running:
+        return format_clock(clock_reading(seconds, WATCHED_CLOCK))
+    return format_clock(seconds)
+
+
+def _outcome(item: Item, *, ended: bool) -> str | None:
+    """How a call ended where that was not simply done, as its host said."""
+    if is_subagent(item):
+        state = subagent_state(item)
+        return None if state in ("done", "running") else state
+    if item.status == "in-progress":
+        return "unfinished" if ended else None
+    if item.status in ("failed", "declined"):
+        return item.status
+    return None
+
+
+def _step_line(
+    item: Item, step_seconds: dict[str, float], *, done: bool, ended: bool
+) -> str:
+    running = item.status == "in-progress" and not ended
+    parts = [
+        _step_label(item, done=done),
+        _duration(step_seconds.get(item.item_id), running=running),
+        _outcome(item, ended=ended),
+    ]
+    return " · ".join(part for part in parts if part)
+
+
+def _open_items(items: list[Item], turn: TurnUpsert) -> list[Item]:
+    """The calls still open while the turn runs, less a subagent that is the
+    background card's."""
     if turn.status != "running":
         return []
     in_background = {
         " ".join(task.description.split()) for task in turn.background or []
     }
-    cards: list[dict[str, Any]] = []
-    for item in items:
-        if item.kind != "tool-activity" or item.status != "in-progress":
-            continue
-        described = " ".join((item.description or "").split())
-        if is_subagent(item):
-            named = described or " ".join(item.title.split())
-            if named in in_background:
-                continue
-            title = f"Subagent: {named or 'untitled'}"
-        else:
-            title = described or "Working…"
-        cards.append(
-            {
-                "task_id": _task_id(item.item_id),
-                "title": _truncate(title, _MAX_PLAN_TASK_TITLE),
-                "status": "in_progress",
-            }
+    return [
+        item
+        for item in items
+        if item.kind == "tool-activity"
+        and item.status == "in-progress"
+        and not (
+            is_subagent(item)
+            and " ".join((item.description or item.title).split()) in in_background
         )
-    return cards
+    ]
 
 
-def _background_card(items: list[Item], turn: TurnUpsert) -> dict[str, Any] | None:
-    """The work left running in the background, as one card: named on the card
-    when there is one job, listed inside it when there are more."""
+def _now_title(items: list[Item], turn: TurnUpsert, awaiting: str | None) -> str:
+    """What the agent is doing this moment, in a few words: waiting on a person;
+    the one call it has open, by its kind; how many it has open; or else
+    writing its reply, or thinking."""
+    if awaiting is not None:
+        return (
+            "Waiting for approval"
+            if awaiting == "approval"
+            else "Waiting for an answer"
+        )
+    open_items = _open_items(items, turn)
+    if len(open_items) == 1:
+        [item] = open_items
+        if is_subagent(item):
+            return _step_label(item, done=False)
+        return _tool_kind(item, done=False)
+    if open_items:
+        calls = sum(1 for item in open_items if not is_subagent(item))
+        subagents = len(open_items) - calls
+        parts = [
+            f"{calls} tool call" + ("" if calls == 1 else "s") if calls else None,
+            (
+                f"{subagents} sub-agent" + ("" if subagents == 1 else "s")
+                if subagents
+                else None
+            ),
+        ]
+        return "Running " + " · ".join(part for part in parts if part)
+    if any(
+        item.kind == "assistant-message" and item.status == "in-progress"
+        for item in items
+    ):
+        return "Writing the reply"
+    return "Thinking"
+
+
+def _now_card(
+    items: list[Item],
+    turn: TurnUpsert,
+    awaiting: str | None,
+    step_seconds: dict[str, float],
+) -> dict[str, Any] | None:
+    """What the agent is doing this moment, while the turn runs (`_now_title`).
+    One open call carries its time on the card; several open to each one, by
+    the agent's words or its kind, with its time."""
+    if turn.status != "running":
+        return None
+    title = _now_title(items, turn, awaiting)
+    open_items = [] if awaiting is not None else _open_items(items, turn)
+    card: dict[str, Any] = {"task_id": _NOW_CARD, "status": "in_progress"}
+    if len(open_items) == 1:
+        took = _duration(step_seconds.get(open_items[0].item_id), running=True)
+        title = " · ".join(part for part in (title, took) if part)
+    elif open_items:
+        card["details"] = _listed(
+            [
+                _step_line(item, step_seconds, done=False, ended=False)
+                for item in open_items
+            ],
+            notes=[],
+        )
+    card["title"] = _truncate(title, _MAX_PLAN_TASK_TITLE)
+    return card
+
+
+def _background_card(
+    items: list[Item], turn: TurnUpsert, step_seconds: dict[str, float]
+) -> dict[str, Any] | None:
+    """The work left running in the background, as one card, each job with how
+    long it has run: named on the card when there is one job, opening to its
+    kind and time; listed inside it when there are more."""
     if turn.background is not None:
         jobs = [
             (task.kind, " ".join(task.description.split())) for task in turn.background
@@ -1690,81 +1870,111 @@ def _background_card(items: list[Item], turn: TurnUpsert) -> dict[str, Any] | No
         jobs = []
     if not jobs:
         return None
+    started_by = {
+        " ".join((item.description or item.title).split()): item.item_id
+        for item in items
+        if item.kind == "tool-activity" and item.status != "failed"
+    }
+
+    def took(what: str) -> str | None:
+        item_id = started_by.get(what)
+        return _duration(step_seconds.get(item_id) if item_id else None, running=True)
+
     named = [
-        f"Subagent: {what or 'untitled'}"
-        if kind == "subagent"
-        else what or "Untitled task"
+        (
+            f"Sub-agent: {what or 'untitled'}"
+            if kind == "subagent"
+            else what or "Untitled task"
+        )
         for kind, what in jobs
     ]
     card: dict[str, Any] = {"task_id": _BACKGROUND_CARD, "status": "in_progress"}
     if len(named) == 1:
+        kind, what = jobs[0]
         card["title"] = _truncate(f"In background: {named[0]}", _MAX_PLAN_TASK_TITLE)
-        card["details"] = _listed([_BACKGROUND_KINDS[jobs[0][0]]], notes=[])
+        line = " · ".join(
+            part for part in (_BACKGROUND_KIND_SENTENCES[kind], took(what)) if part
+        )
+        card["details"] = _listed([line], notes=[])
     else:
         card["title"] = f"In background: {len(named)} tasks"
-        card["details"] = _listed(named, notes=[])
+        card["details"] = _listed(
+            [
+                " · ".join(part for part in (name, took(what)) if part)
+                for name, (_, what) in zip(named, jobs, strict=True)
+            ],
+            notes=[],
+        )
     return card
 
 
-def _done_card(items: list[Item], turn: TurnUpsert) -> dict[str, Any] | None:
-    """What the turn has finished, as one card: the count, opening to the steps
-    the agent described in its own words, newest last. A step it did not
-    describe is counted but never listed by its command. A call still open on
-    a turn that has stopped is listed as unfinished, since it never will be."""
+def _done_card(
+    items: list[Item],
+    turn: TurnUpsert,
+    finished_order: tuple[str, ...],
+    step_seconds: dict[str, float],
+) -> dict[str, Any] | None:
+    """What the turn has finished, as one card: the count, opening to every
+    finished call, in the agent's words where it gave them and by its kind
+    where it did not, with how long it took and how it ended where that was
+    not simply done. A call still open on a turn that has stopped is listed as
+    unfinished, since it never will be. A call that left work running in the
+    background is the background card's until that work ends, and is listed
+    here from then on. Listed in the order the calls finished
+    (`finished_order`); a call that order does not know keeps its place behind
+    those it does."""
+    rank = {item_id: index for index, item_id in enumerate(finished_order)}
+    items = sorted(items, key=lambda item: rank.get(item.item_id, len(rank)))
     ended = turn.status in TURN_ENDED
+    in_background = {
+        " ".join(task.description.split())
+        for task in turn.background or []
+        if task.kind != "subagent"
+    }
     lines: list[str] = []
-    calls = subagents = undescribed = 0
+    calls = subagents = 0
     for item in items:
         if item.kind != "tool-activity":
             continue
         if item.status == "in-progress" and (is_subagent(item) or not ended):
             continue
         described = " ".join((item.description or "").split())
+        if (
+            not is_subagent(item)
+            and item.status == "completed"
+            and described
+            and described in in_background
+        ):
+            continue
         if is_subagent(item):
             subagents += 1
-            named = described or " ".join(item.title.split()) or "untitled"
-            lines.append(f"Subagent: {named} — {subagent_state(item)}")
-            continue
-        calls += 1
-        if not described:
-            undescribed += 1
-            continue
-        if item.status == "in-progress":
-            described = f"Unfinished: {described}"
-        elif item.status in ("failed", "declined"):
-            described = f"{_ACTIVITY[item.status]} {described}"
-        lines.append(described)
+        else:
+            calls += 1
+        lines.append(_step_line(item, step_seconds, done=True, ended=ended))
     if not calls and not subagents:
         return None
     counted = [
         f"{calls} tool call" + ("" if calls == 1 else "s") if calls else None,
-        f"{subagents} subagent" + ("" if subagents == 1 else "s")
+        f"{subagents} sub-agent" + ("" if subagents == 1 else "s")
         if subagents
         else None,
     ]
-    card: dict[str, Any] = {
+    return {
         "task_id": _DONE_CARD,
         "title": "Done: " + " · ".join(part for part in counted if part),
         "status": "complete",
+        "details": _listed(lines, notes=[]),
     }
-    notes = (
-        [
-            f"{undescribed} step"
-            + (" was" if undescribed == 1 else "s were")
-            + " not described"
-        ]
-        if undescribed
-        else []
-    )
-    card["details"] = _listed(lines, notes=notes)
-    return card
 
 
 def _listed(lines: list[str], *, notes: list[str]) -> dict[str, Any]:
-    """A card's detail: the newest `_MAX_LISTED` lines as a bulleted list, then
-    in italics, outside the list, how many older ones it left out and any
-    `notes`."""
-    shown = lines[-_MAX_LISTED:]
+    """A card's detail: the lines as a bulleted list, newest first, then in
+    italics, outside the list, how many older ones it left out and any `notes`.
+
+    Slack folds a card's list to its first three entries behind "Show more", so
+    newest first is what puts the latest in view. `_MAX_LISTED` only keeps a
+    long turn's card inside what Slack accepts."""
+    shown = lines[-_MAX_LISTED:][::-1]
     hidden = len(lines) - len(shown)
     remarks = ([f"{hidden} more not shown"] if hidden else []) + notes
     elements: list[dict[str, Any]] = []
@@ -1795,15 +2005,20 @@ def _listed(lines: list[str], *, notes: list[str]) -> dict[str, Any]:
 
 
 def status_line(
-    items: list[Item], turn: TurnUpsert, *, elapsed_seconds: float | None
+    items: list[Item],
+    turn: TurnUpsert,
+    *,
+    elapsed_seconds: float | None,
+    awaiting: str | None,
 ) -> str | None:
     """The one line a reader watches while the agent works, or None where the
     turn's own state says more (queued, stopped, failed, or simply done).
 
-    What the agent is doing in its own words, then how long the turn has run.
-    Nothing technical: no command or tool, and none of the counts, which are
-    on the first card inside (`status_details`) for whoever opens it. With
-    nothing in the agent's words, it is "Working…".
+    What the agent is doing, then how long the turn has run: the step it has
+    open in its own words where it gave them, and otherwise what the first
+    card inside says (`_now_title`): waiting on a person, the kind of call it
+    has open, or thinking. Nothing technical: no command, and none of the
+    counts, which are on the last card inside.
 
     A turn that finished well while subagents it started carry on in the
     background stays up, saying so, until the last of them ends. Its clock keeps
@@ -1814,16 +2029,21 @@ def status_line(
         if elapsed_seconds is not None
         else None
     )
-    background = background_work(items, turn)
-    if background:
-        if len(background) > 1:
-            doing = f"Running {len(background)} background tasks…"
-        elif background[0]:
-            doing = f"Running in background · {background[0]}"
+    jobs = background_jobs(items, turn)
+    if jobs:
+        named = [what for _, what in jobs if what]
+        if named:
+            doing = named[-1]
+            if len(jobs) > 1:
+                doing += f" and {len(jobs) - 1} more"
+        elif len(jobs) == 1:
+            doing = "Background task"
         else:
-            doing = "Running background task…"
+            doing = f"{len(jobs)} background tasks"
+        if not background_is_working(items, turn):
+            clock = None
     elif turn.status == "running":
-        doing = _described(items) or "Working…"
+        doing = _described(items, turn) or _now_title(items, turn, awaiting)
     else:
         return None
     return " · ".join(part for part in (doing, clock) if part)
@@ -1849,22 +2069,17 @@ def status_details(items: list[Item], turn: TurnUpsert) -> str | None:
     return " · ".join(part for part in parts if part) or None
 
 
-def _described(items: list[Item]) -> str | None:
-    """What the agent said it is doing: the newest step still open that it
-    described, or failing that the last one it described, which holds the line
-    between two steps rather than dropping to "Working…" and back. A step it
-    did not describe is never named by its command."""
-    latest = None
-    for item in reversed(items):
-        if item.kind != "tool-activity":
+def _described(items: list[Item], turn: TurnUpsert) -> str | None:
+    """The newest open call the agent described in its own words, while it is
+    open. A call that has finished names nothing: what follows it is the
+    agent's next move, not that call."""
+    for item in reversed(_open_items(items, turn)):
+        if is_subagent(item):
             continue
         described = " ".join((item.description or "").split())
-        if not described:
-            continue
-        if item.status == "in-progress":
+        if described:
             return described
-        latest = latest or described
-    return latest
+    return None
 
 
 def _tokens(count: int) -> str:

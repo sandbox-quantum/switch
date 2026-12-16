@@ -1,7 +1,8 @@
-"""session activity: a tool call's description, a turn's tokens and background work
+"""session activity: a tool call's description and tool, a turn's tokens and background work
 
 `session_activity_items.description` holds what a tool call is for, in the
-agent's own words, where the agent said. `session_activity_items.output_tokens`
+agent's own words, where the agent said, and `tool` the name of the tool it
+called, where its host said. `session_activity_items.output_tokens`
 holds, on a turn's own row, the tokens the agent has written so far, where its
 host counts them as they stream. `background` holds, on a turn's own row, the
 work the agent has left running in the background, as it stands now. They are
@@ -35,6 +36,10 @@ def upgrade() -> None:
     )
     op.add_column(
         "session_activity_items",
+        sa.Column("tool", sa.Text(), nullable=True),
+    )
+    op.add_column(
+        "session_activity_items",
         sa.Column("output_tokens", sa.BigInteger(), nullable=True),
     )
     op.add_column(
@@ -46,4 +51,5 @@ def upgrade() -> None:
 def downgrade() -> None:
     op.drop_column("session_activity_items", "background")
     op.drop_column("session_activity_items", "output_tokens")
+    op.drop_column("session_activity_items", "tool")
     op.drop_column("session_activity_items", "description")

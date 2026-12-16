@@ -1428,6 +1428,8 @@ class AgentSessionActivityPublisher:
             elapsed,
             interrupt_turn_id=interrupt_turn_id,
             awaiting=awaiting,
+            finished_order=view.finished_order,
+            step_seconds=view.step_seconds(now),
         )
         state = status_state(
             view,
@@ -1599,6 +1601,8 @@ class AgentSessionActivityPublisher:
             elapsed,
             interrupt_turn_id=interrupt_turn_id,
             awaiting=awaiting,
+            finished_order=view.finished_order,
+            step_seconds=view.step_seconds(now),
         )
         shown = status_state(
             view,

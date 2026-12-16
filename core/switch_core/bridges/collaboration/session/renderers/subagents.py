@@ -42,9 +42,10 @@ def background_subagents(items: list[Item], turn: TurnUpsert) -> list[Item]:
     ]
 
 
-def background_work(items: list[Item], turn: TurnUpsert) -> list[str]:
-    """What is still running after a turn finished well, each in a few words
-    ("" where nothing names it).
+def background_jobs(items: list[Item], turn: TurnUpsert) -> list[tuple[str, str]]:
+    """What is still running after a turn finished well: each job's kind
+    ("subagent", "shell" or "other") and a few words naming it ("" where
+    nothing does), oldest first.
 
     The host's own list where it reports one (`TurnUpsert.background`), which
     covers shells as well as subagents and is the whole truth: a list that is
@@ -54,11 +55,25 @@ def background_work(items: list[Item], turn: TurnUpsert) -> list[str]:
     if turn.status != "completed":
         return []
     if turn.background is not None:
-        return [" ".join(task.description.split()) for task in turn.background]
+        return [
+            (task.kind, " ".join(task.description.split())) for task in turn.background
+        ]
     return [
-        " ".join((item.description or item.title).split())
+        ("subagent", " ".join((item.description or item.title).split()))
         for item in background_subagents(items, turn)
     ]
+
+
+def background_work(items: list[Item], turn: TurnUpsert) -> list[str]:
+    """The words naming each job `background_jobs` finds."""
+    return [what for _, what in background_jobs(items, turn)]
+
+
+def background_is_working(items: list[Item], turn: TurnUpsert) -> bool:
+    """Whether any of the background work is an agent at work, rather than a
+    shell or a task that may only be waiting on something outside it. Only an
+    agent's time is worth a clock."""
+    return any(kind == "subagent" for kind, _ in background_jobs(items, turn))
 
 
 def subagent_state(item: Item) -> str:

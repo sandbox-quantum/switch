@@ -1116,7 +1116,9 @@ def test_the_clock_stops_earning_redraws_where_the_platform_says_so():
     """Discord limits edits to older messages, so past its horizon a running
     turn is redrawn only when it changes."""
     view = SimpleNamespace(
-        turn=SimpleNamespace(status="running", plan=None, background=None), items=[]
+        turn=SimpleNamespace(status="running", plan=None, background=None),
+        items=[],
+        in_background=False,
     )
     state = partial(
         status_state,

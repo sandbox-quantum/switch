@@ -42,7 +42,8 @@ from switch_core.sessions.contract import (
     TurnUpsert,
 )
 
-from .session_fixtures import _item, _items, _turn, open_request
+from .session_fixtures import TURN, _item, _items, _turn, open_request
+from .test_slack_status_line import _listed, _remarks
 
 # What a whole streamed message may weigh, measured against a real workspace
 # and documented by Slack nowhere. A hundred cards — the two fifty-card pages a
@@ -75,15 +76,15 @@ def _plan(items: list[Item]) -> dict[str, Any]:
 
 
 def _turn_cards(block: dict[str, Any]) -> list[dict[str, Any]]:
-    """A plan block's cards without the session card that heads it.
+    """A plan block's cards without the session card that closes it.
 
-    The session card is the first row by design, so a test about what the turn
+    The session card is the last row by design, so a test about what the turn
     drew has to say which cards it means — otherwise every one of them is also
     a test of where the session card sits.
     """
     tasks = block["tasks"]
-    assert tasks[0]["task_id"] == "switch-session"
-    return list(tasks[1:])
+    assert tasks[-1]["task_id"] == "switch-session"
+    return list(tasks[:-1])
 
 
 def _cards(items: list[Item]) -> dict[str, dict[str, Any]]:
@@ -679,6 +680,12 @@ async def test_the_one_message_leads_with_the_step_it_is_on_and_its_clock() -> N
     jobs: what it is doing right now — in the agent's own words, never the
     tool's name — and how long the turn has run."""
     items = await _items()
+    earlier = _item(
+        itemId="earlier",
+        status="in-progress",
+        title="Grep",
+        description="Find the retry callers",
+    )
     running = _item(
         itemId="live",
         status="in-progress",
@@ -686,14 +693,14 @@ async def test_the_one_message_leads_with_the_step_it_is_on_and_its_clock() -> N
         description="Check the retry settings",
     )
 
-    drawn = render_activity_plan([*items, running], _turn(), elapsed_seconds=140)
+    drawn = render_activity_plan(
+        [*items, earlier, running], _turn(), elapsed_seconds=140
+    )
 
     plan = drawn.blocks[0]
     assert plan["type"] == "plan"
     assert plan["title"] == "Check the retry settings · 2m 15s"
-    running = [card for card in _turn_cards(plan) if card["status"] == "in_progress"]
-    assert running[-1]["title"] == "Check the retry settings"
-    assert "details" not in running[-1]
+    assert _listed(plan["tasks"][0])[0] == "Check the retry settings"
 
 
 async def test_a_turn_with_nothing_to_plan_yet_still_shows_it_is_working() -> None:
@@ -707,7 +714,10 @@ async def test_a_turn_with_nothing_to_plan_yet_still_shows_it_is_working() -> No
     ended = render_activity_plan([], _turn("completed"))
 
     assert running.blocks[0]["type"] == "plan"
-    assert [task["status"] for task in running.blocks[0]["tasks"]] == ["in_progress"]
+    assert [task["status"] for task in running.blocks[0]["tasks"]] == [
+        "in_progress",
+        "in_progress",
+    ]
     assert [task["status"] for task in ended.blocks[0]["tasks"]] == ["complete"]
 
 
@@ -722,17 +732,35 @@ def _said(text: str, *, item_id: str = "said", status: str = "completed") -> Ite
 
 
 def _worst_turn() -> list[Item]:
-    """More calls open at once than a plan block holds, each of them titled
+    """More calls open and more finished than a card lists, each of them titled
     and described at length in the costliest language there is to send."""
     return [
         _item(
-            itemId=f"call-{index}",
-            status="in-progress",
+            itemId=f"{status}-{index}",
+            status=status,
             title="漢" * 10_000,
             description="字" * 10_000,
         )
+        for status in ("in-progress", "completed")
         for index in range(60)
     ]
+
+
+def _worst_running() -> TurnUpsert:
+    """A running turn with more work left in the background than a card lists,
+    described at the same length."""
+    return TurnUpsert.model_validate(
+        {
+            "type": "turn.upsert",
+            "turnId": TURN,
+            "status": "running",
+            "commandId": None,
+            "background": [
+                {"taskId": f"bg-{index}", "description": "語" * 10_000, "kind": "shell"}
+                for index in range(60)
+            ],
+        }
+    )
 
 
 def _streamed_bytes(drawn: StreamedActivity) -> int:
@@ -751,9 +779,9 @@ async def test_the_worst_streamed_message_is_one_slack_would_accept() -> None:
     counter-intuitive: six bytes a character is the worst any prose can cost,
     and a margin that only survives ASCII is not a margin.
     """
-    drawn = render_activity_stream(_worst_turn(), _turn("running"), elapsed_seconds=90)
+    drawn = render_activity_stream(_worst_turn(), _worst_running(), elapsed_seconds=90)
 
-    assert [len(block["tasks"]) for block in drawn.blocks] == [50]
+    assert [len(block["tasks"]) for block in drawn.blocks] == [4]
     assert _streamed_bytes(drawn) < ACCEPTED_BYTES
 
 
@@ -761,18 +789,19 @@ async def test_the_worst_ordinary_post_is_one_slack_would_accept() -> None:
     """The same on the path a thread without a stream falls back to, which is
     refused by a different guard with a different error, and so is a separate
     measurement."""
-    drawn = render_activity_plan(_worst_turn(), _turn("running"), elapsed_seconds=90)
+    drawn = render_activity_plan(_worst_turn(), _worst_running(), elapsed_seconds=90)
 
-    assert len(drawn.blocks[0]["tasks"]) == 50
+    assert len(drawn.blocks[0]["tasks"]) == 4
     assert len(json.dumps(drawn.blocks).encode()) < POST_ACCEPTED_BYTES
 
 
-async def test_a_running_step_shows_its_description_and_never_its_command() -> None:
-    drawn = render_activity_plan(_worst_turn()[:1], _turn("running"))
+async def test_running_steps_are_listed_by_description_and_never_by_command() -> None:
+    drawn = render_activity_plan(_worst_turn()[:2], _turn("running"))
 
-    [card] = _turn_cards(drawn.blocks[0])
-    assert card["title"].startswith("字")
-    assert "details" not in card
+    now, _ = drawn.blocks[0]["tasks"]
+    assert now["title"] == "Running 2 tool calls"
+    assert [line[0] for line in _listed(now)] == ["字", "字"]
+    assert _remarks(now) == []
     assert "漢" not in json.dumps(drawn.blocks, ensure_ascii=False)
 
 
@@ -807,7 +836,7 @@ async def test_a_long_turn_heading_never_names_the_tool_it_is_running() -> None:
     [plan] = [block for block in drawn.blocks if block["type"] == "plan"]
     assert plan["title"] == "Find callers · 10s"
     assert [task["title"] for task in _turn_cards(plan)] == [
-        "Find callers",
+        "Running a tool call",
         "Done: 44 tool calls",
     ]
 
@@ -855,7 +884,7 @@ def test_activity_cards_identify_each_steered_message() -> None:
         render_activity_stream(items, _turn()),
     ):
         [plan] = drawn.blocks
-        assert plan["tasks"][0]["title"] == "Got 3 messages"
+        assert plan["tasks"][-1]["title"] == "Got 3 messages"
         assert "Original prompt" not in json.dumps(drawn.blocks)
 
     mention = _item(kind="user-message", delivery="steered", text="<!here>")
@@ -885,4 +914,4 @@ def test_activity_plan_fallback_text_escapes_mrkdwn_and_preserves_plain_title() 
         [_item(itemId="tool-2", status="in-progress", title="Read config.py")],
         _turn(),
     )
-    assert plain.text == "Working…"
+    assert plain.text == "Running a tool call"

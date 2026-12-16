@@ -250,6 +250,7 @@ class AgentSessionActivityService:
         delivery: str | None = None,
         error_kind: str | None = None,
         description: str | None = None,
+        tool: str | None = None,
         output_tokens: int | None = None,
         background: list[dict[str, str]] | None = None,
         announcer: Announcer | None = None,
@@ -281,6 +282,15 @@ class AgentSessionActivityService:
         if description is not None and kind != "tool-activity":
             raise SessionError(
                 "INVALID_EVENT", "Only a tool call carries the agent's description."
+            )
+        if tool is not None and kind != "tool-activity":
+            raise SessionError(
+                "INVALID_EVENT", "Only a tool call names the tool it called."
+            )
+        if tool is not None and len(tool) > MAX_TITLE_CHARS:
+            raise SessionError(
+                "INVALID_EVENT",
+                f"A tool's name is at most {MAX_TITLE_CHARS} characters.",
             )
         if description is not None and len(description) > MAX_TITLE_CHARS:
             raise SessionError(
@@ -345,12 +355,12 @@ class AgentSessionActivityService:
                 await db.execute(_WRITER_ANNOUNCES)
             if room_id is not None:
                 await self._require_member(db, agent_id, room_id)
-            prior_status = (
-                await self._activity.status_for_update(
+            prior_status, prior_background = (
+                await self._activity.prior_for_update(
                     db, agent_id, session_id, turn_id, item_id
                 )
                 if kind == "turn"
-                else None
+                else (None, None)
             )
             if (
                 kind == "turn"
@@ -377,6 +387,7 @@ class AgentSessionActivityService:
                         subagent=subagent,
                         delivery=delivery,
                         description=description,
+                        tool=tool,
                         output_tokens=output_tokens,
                         background=background,
                         revision=revision,
@@ -402,6 +413,13 @@ class AgentSessionActivityService:
                 and prior_status not in TURN_ENDED
             )
             if moved and kind == "turn":
+                await self._activity.mark_finished(
+                    db,
+                    agent_id,
+                    session_id,
+                    turn_id,
+                    _ended_background(prior_background, background),
+                )
                 if prior_status is None:
                     await self._meter_turn(db, tenant_id, agent_id)
                 if ended:
@@ -1118,3 +1136,15 @@ def _answer_fields(
 
 def _past(moment: datetime | None) -> bool:
     return moment is not None and moment <= datetime.now(UTC)
+
+
+def _ended_background(
+    before: list[dict[str, Any]] | None, after: list[dict[str, str]] | None
+) -> set[str]:
+    """The descriptions of the background work that ended between two reports
+    of a turn: on the earlier list and not the later. A report that carries no
+    list (None) says nothing about it, so nothing ended."""
+    if before is None or after is None:
+        return set()
+    still = {task["task_id"] for task in after}
+    return {task["description"] for task in before if task["task_id"] not in still}

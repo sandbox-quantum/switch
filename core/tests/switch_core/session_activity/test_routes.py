@@ -105,8 +105,10 @@ async def test_a_status_that_is_not_the_kinds_is_a_422_with_its_code(client):
         {"kind": "user-message", "status": "completed", "delivery": "sideways"},
         {"delivery": "steered"},
         {"description": "x" * 501},
+        {"tool": "x" * 501},
         {"output_tokens": -1},
         {"kind": "user-message", "status": "completed", "description": "Asks"},
+        {"kind": "user-message", "status": "completed", "tool": "Bash"},
         {"output_tokens": 12},
     ],
 )
@@ -160,6 +162,15 @@ async def test_a_calls_description_and_the_turns_tokens_are_recorded(client, ser
         "turn": (None, 356),
         "tool-1": ("Run the unit tests", None),
     }
+
+
+async def test_the_tool_a_call_used_is_recorded(client, service):
+    response = await client.post(
+        f"/agent-sessions/{SESSION}/activity", json=_activity(tool="Bash")
+    )
+    assert response.json() == {"recorded": True}
+    rows = await service.turn_items(AGENT, SESSION, "turn-1")
+    assert [(row.item_id, row.tool) for row in rows] == [("tool-1", "Bash")]
 
 
 async def test_a_turns_background_work_is_recorded(client, service):

@@ -28,12 +28,13 @@ from switch_core.sessions.contract import (
 
 from .session_fixtures import _item, _turn
 from .test_session_questions_cards import FORM, _requests
+from .test_slack_status_line import _listed, _remarks
 
 
 @pytest.mark.parametrize(
     ("status", "title", "counted"),
     [
-        ("running", "Step 59 · 1m 30s", "60 tool calls"),
+        ("running", "Thinking · 1m 30s", "60 tool calls"),
         ("completed", "Worked for 1m 30s", "Switch session"),
     ],
 )
@@ -42,7 +43,7 @@ def test_a_long_turn_draws_where_it_stands_and_counts_every_call(
 ):
     """A turn's finished calls fold into one done card that counts every call
     and lists only the newest, saying inside it how many it left out. The
-    header says nothing of lines left out: a running turn's first card counts
+    header says nothing of lines left out: a running turn's session card counts
     every call it made."""
     items = [
         _item(itemId=f"step-{i}", title=f"cmd {i}", description=f"Step {i}")
@@ -53,34 +54,42 @@ def test_a_long_turn_draws_where_it_stands_and_counts_every_call(
 
     assert title in plan["title"]
     assert "not shown" not in plan["title"]
-    assert [task["task_id"] for task in plan["tasks"]] == [
-        "switch-session",
+    assert [task["task_id"] for task in plan["tasks"]][-2:] == [
         "switch-done",
+        "switch-session",
     ]
-    assert plan["tasks"][0]["title"] == counted
-    done = plan["tasks"][1]
+    assert plan["tasks"][-1]["title"] == counted
+    done = plan["tasks"][-2]
     assert done["title"] == "Done: 60 tool calls"
     listing, remark = done["details"]["elements"]
     assert [line["elements"][0]["text"] for line in listing["elements"]] == [
-        f"Step {i}" for i in range(55, 60)
+        f"Step {i}" for i in range(59, 29, -1)
     ]
-    assert remark["elements"][0]["text"] == "55 more not shown"
+    assert remark["elements"][0]["text"] == "30 more not shown"
 
 
 @pytest.mark.parametrize("render", [render_activity_plan, render_activity_stream])
-def test_the_open_calls_are_cut_to_the_cards_slack_takes(render):
-    """Slack caps a plan block at fifty cards, so sixty calls open at once are
-    cut to fit, and the session card is still the first of them."""
+def test_sixty_open_calls_list_only_the_newest_on_the_now_card(render):
+    """Calls open at once are listed on the now card rather than drawn as
+    cards of their own, so sixty of them are one card listing the newest and
+    saying how many it left out."""
     items = [
-        _item(itemId=f"step-{i}", title=f"Step {i}", status="in-progress")
+        _item(
+            itemId=f"step-{i}",
+            title=f"cmd {i}",
+            description=f"Step {i}",
+            status="in-progress",
+        )
         for i in range(60)
     ]
 
     plan = render(items, _turn("running"), elapsed_seconds=90).blocks[0]
 
-    assert len(plan["tasks"]) == 50
-    assert plan["tasks"][0]["title"] == "60 tool calls"
-    assert all(task["status"] == "in_progress" for task in plan["tasks"])
+    now, session = plan["tasks"]
+    assert (now["title"], now["status"]) == ("Running 60 tool calls", "in_progress")
+    assert _listed(now) == [f"Step {i}" for i in range(59, 29, -1)]
+    assert _remarks(now) == ["30 more not shown"]
+    assert session["title"] == "60 tool calls"
 
 
 def test_a_finished_plan_counts_the_steps_it_ran_not_the_ones_it_shows():

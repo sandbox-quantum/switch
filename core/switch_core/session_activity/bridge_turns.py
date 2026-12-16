@@ -47,6 +47,13 @@ class TurnView:
     # The Switch messages people steered into this turn while it ran, in the
     # order they arrived: each carries the work marker until the turn ends.
     steered_messages: list[str]
+    # The turn's settled calls in the order they finished: when their row last
+    # moved, which for a call that left work in the background is when that
+    # work ended.
+    finished_order: tuple[str, ...]
+    # Each tool call's start, and its finish once it has settled (as in
+    # `finished_order`), by item id.
+    step_times: dict[str, tuple[datetime, datetime | None]]
 
     @property
     def ended(self) -> bool:
@@ -56,6 +63,29 @@ class TurnView:
     def in_background(self) -> bool:
         """Finished well, with subagents it started still at work."""
         return bool(background_work(self.items, self.turn))
+
+    def step_seconds(self, now: datetime) -> dict[str, float]:
+        """How long each tool call has run, or ran, by item id. One still open
+        measures to now, or to the turn's end once the turn has ended, and so
+        does one that started background work still running."""
+        until = self.row.updated_at if self.ended else now
+        running = set(background_work(self.items, self.turn))
+        starters = {
+            item.item_id
+            for item in self.items
+            if item.kind == "tool-activity"
+            and item.status == "completed"
+            and " ".join((item.description or "").split()) in running
+        }
+        return {
+            item_id: max(
+                0.0,
+                (
+                    (now if item_id in starters else finished or until) - started
+                ).total_seconds(),
+            )
+            for item_id, (started, finished) in self.step_times.items()
+        }
 
     def elapsed_seconds(self, now: datetime) -> float | None:
         """How long the turn has run, or ran; None where nothing measures it.
@@ -97,6 +127,7 @@ def turn_view(rows: list[AgentSessionActivityItem]) -> TurnView | None:
             origin=None,
             delivery=step.delivery,  # type: ignore[arg-type]
             description=step.description,
+            tool=step.tool,
         )
         for step in steps
     ]
@@ -124,6 +155,25 @@ def turn_view(rows: list[AgentSessionActivityItem]) -> TurnView | None:
             and step.delivery == "steered"
             and step.message_id is not None
         ],
+        step_times={
+            step.item_id: (
+                step.created_at,
+                step.updated_at if step.status != "in-progress" else None,
+            )
+            for step in steps
+            if step.kind == "tool-activity"
+        },
+        finished_order=tuple(
+            step.item_id
+            for step in sorted(
+                (
+                    step
+                    for step in steps
+                    if step.kind == "tool-activity" and step.status != "in-progress"
+                ),
+                key=lambda step: step.updated_at,
+            )
+        ),
     )
 
 
