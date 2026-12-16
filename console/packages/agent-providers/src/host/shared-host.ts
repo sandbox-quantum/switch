@@ -585,10 +585,7 @@ export async function runSharedHost(
     let refusesPlan = false;
     const sendCompatible = async (item: Report): Promise<void> => {
       let report = item;
-      if (
-        report.kind === 'activity' &&
-        (refusesDescription || refusesTokenCount || refusesPlan)
-      ) {
+      if (report.kind === 'activity' && (refusesDescription || refusesTokenCount || refusesPlan)) {
         const { description, output_tokens, plan, background, ...row } = report.row;
         report = {
           kind: 'activity',

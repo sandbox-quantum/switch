@@ -550,7 +550,11 @@ describe('ClaudeAdapter event translation', () => {
       });
 
     stream('a', { type: 'message_start', message: { id: 'msg_1' } });
-    stream('b', { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } });
+    stream('b', {
+      type: 'content_block_start',
+      index: 0,
+      content_block: { type: 'text', text: '' },
+    });
     stream('c', {
       type: 'content_block_delta',
       index: 0,
@@ -565,7 +569,11 @@ describe('ClaudeAdapter event translation', () => {
     });
     stream(
       'g',
-      { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'z'.repeat(400) } },
+      {
+        type: 'content_block_delta',
+        index: 0,
+        delta: { type: 'text_delta', text: 'z'.repeat(400) },
+      },
       'parent-tool'
     );
 
@@ -639,6 +647,66 @@ describe('ClaudeAdapter event translation', () => {
         { content: 'Open the PR', activeForm: 'Opening the PR', status: 'pending' },
       ],
     });
+  });
+
+  it("follows the agent's task list as the turn's plan", async () => {
+    const { sdk, adapter, recorder } = await startSession();
+    await adapter.sendTurn({ sessionId: SESSION, turnId: 'turn-1', text: 'hi' });
+    const query = sdk.latest();
+    const results = (blocks: { id: string; text: string }[]) =>
+      query.emit({
+        type: 'user',
+        parent_tool_use_id: null,
+        uuid: `user-${blocks[0]!.id}`,
+        session_id: 'native-1',
+        message: {
+          role: 'user',
+          content: blocks.map((b) => ({ type: 'tool_result', tool_use_id: b.id, content: b.text })),
+        },
+      });
+    query.emit(
+      assistantMessage('msg_1', [
+        {
+          type: 'tool_use',
+          id: 'create-1',
+          name: 'TaskCreate',
+          input: {
+            subject: 'Run the tests',
+            description: 'All of them',
+            activeForm: 'Running the tests',
+          },
+        },
+        {
+          type: 'tool_use',
+          id: 'create-2',
+          name: 'TaskCreate',
+          input: { subject: 'Open the PR', description: 'Against main' },
+        },
+      ])
+    );
+    results([
+      { id: 'create-1', text: 'Task #1 created successfully: Run the tests' },
+      { id: 'create-2', text: 'Task #2 created successfully: Open the PR' },
+    ]);
+    query.emit(
+      assistantMessage('msg_2', [
+        {
+          type: 'tool_use',
+          id: 'update-1',
+          name: 'TaskUpdate',
+          input: { taskId: '1', status: 'in_progress' },
+        },
+      ])
+    );
+    const plan = await recorder.waitFor(
+      'turn.plan',
+      (event) => event.entries.some((entry) => entry.status === 'in-progress'),
+      1_000
+    );
+    expect(plan.entries).toEqual([
+      { content: 'Run the tests', activeForm: 'Running the tests', status: 'in-progress' },
+      { content: 'Open the PR', status: 'pending' },
+    ]);
   });
 
   it('falls back to the whole assistant message when no partials arrived', async () => {

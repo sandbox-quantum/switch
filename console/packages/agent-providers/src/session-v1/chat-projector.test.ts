@@ -437,7 +437,7 @@ describe('status line fields', () => {
   });
 
   it('redacts a description before it enters the shared journal', () => {
-    const projector = new ChatProjector(session('claude'), redactionsOf("secret-token-123"));
+    const projector = new ChatProjector(session('claude'), redactionsOf('secret-token-123'));
     projector.bindTurn('turn', context);
     const [published] = projector.ingest(
       {
@@ -582,12 +582,25 @@ describe('status line fields', () => {
       },
     ]);
     expect(projector.ingest({ ...base, type: 'session.background', tasks: [] }, 40)).toEqual([
-      { type: 'turn.upsert', turnId: 'next', status: 'running', commandId: 'command', background: [] },
+      {
+        type: 'turn.upsert',
+        turnId: 'next',
+        status: 'running',
+        commandId: 'command',
+        background: [],
+      },
     ]);
-    expect(projector.ingest({ ...base, turnId: 'next', type: 'turn.progress', outputTokens: 5 }, 50))
-      .toEqual([
-        { type: 'turn.upsert', turnId: 'next', status: 'running', commandId: 'command', outputTokens: 5 },
-      ]);
+    expect(
+      projector.ingest({ ...base, turnId: 'next', type: 'turn.progress', outputTokens: 5 }, 50)
+    ).toEqual([
+      {
+        type: 'turn.upsert',
+        turnId: 'next',
+        status: 'running',
+        commandId: 'command',
+        outputTokens: 5,
+      },
+    ]);
   });
 
   it('says nothing about tokens for a provider that does not count them', () => {

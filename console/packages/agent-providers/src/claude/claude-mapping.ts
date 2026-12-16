@@ -132,6 +132,22 @@ export function todoPlan(
   });
 }
 
+/** A task the agent is adding to its task list, from a TaskCreate call. */
+export function taskCreated(input: Record<string, unknown>): PlanEntry | undefined {
+  const content = stringField(input, 'subject')?.trim();
+  if (!content) return undefined;
+  const activeForm = stringField(input, 'activeForm')?.trim();
+  return { content, status: 'pending', ...(activeForm ? { activeForm } : {}) };
+}
+
+/** A task on the list as a TaskUpdate call leaves it. */
+export function taskUpdated(task: PlanEntry, input: Record<string, unknown>): PlanEntry {
+  const content = stringField(input, 'subject')?.trim() || task.content;
+  const activeForm = stringField(input, 'activeForm')?.trim() || task.activeForm;
+  const status = TODO_STATUS[stringField(input, 'status') ?? ''] ?? task.status;
+  return { content, status, ...(activeForm ? { activeForm } : {}) };
+}
+
 export function toolTitle(toolName: string, input: Record<string, unknown>): string {
   if (COMMAND_TOOLS.has(toolName)) {
     const command = stringField(input, 'command') ?? stringField(input, 'description');

@@ -1269,9 +1269,11 @@ it('leaves the status line fields and the plan out for good once Switch refuses 
     expect(activity().filter((row) => 'output_tokens' in row)).toHaveLength(1);
     expect(activity().filter((row) => 'description' in row)).toHaveLength(1);
     expect(activity().filter((row) => 'plan' in row)).toHaveLength(1);
-    expect(activity().filter((row) => row.title === 'npm test').at(-1)).not.toHaveProperty(
-      'description'
-    );
+    expect(
+      activity()
+        .filter((row) => row.title === 'npm test')
+        .at(-1)
+    ).not.toHaveProperty('description');
   } finally {
     await host.stop();
   }
