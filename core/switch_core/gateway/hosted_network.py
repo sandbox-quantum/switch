@@ -49,12 +49,15 @@ Core can't name is recorded and refused with a 404, which pages too.
 
 from __future__ import annotations
 
+import asyncio
 import ipaddress
 import json
 import logging
+import math
 import re
 import secrets
-from collections.abc import AsyncIterator
+import time
+from collections.abc import AsyncIterator, Callable
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Literal
 
@@ -76,7 +79,7 @@ from switch_core.security_events import SecuritySignal, log_security_event
 from switch_core.tenant_context import no_tenant
 from switch_core.visibility.box_identity import box_keyed_id_at
 from switch_core.visibility.dependencies import process_keyed_id_key
-from switch_core.visibility.keyed_id import KeyedIdKind
+from switch_core.visibility.keyed_id import KeyedIdKey, KeyedIdKind
 
 logger = logging.getLogger(__name__)
 
@@ -174,15 +177,12 @@ async def network_session(
             yield session
 
 
-async def resolve_boxes(
-    session: AsyncSession, boxes: set[str]
+async def _all_box_names(
+    session: AsyncSession, key: KeyedIdKey
 ) -> dict[str, tuple[str, str]]:
-    """Squid id to (machine id, owner id), for the boxes Core can name: a box-keyed box by its current generation's
-    keyed id (`box_identity`, so a box made again after a migration retry is still found), a person-keyed one by its
+    """Every live box's squid ids, to (machine id, owner id): a box-keyed box by its current generation's keyed id
+    (`box_identity`, so a box made again after a migration retry is still found), a person-keyed one by its
     owner's."""
-    key = process_keyed_id_key()
-    if key is None or not boxes:
-        return {}
     rows = (
         await session.execute(
             select(
@@ -190,22 +190,86 @@ async def resolve_boxes(
             ).where(CloudMachine.backend == "box", CloudMachine.state != "deleted")
         )
     ).all()
-    found: dict[str, tuple[str, str]] = {}
+    names: dict[str, tuple[str, str]] = {}
     for machine_id, owner_id, generation in rows:
-        by_box = "box-" + box_keyed_id_at(key, machine_id, generation)
-        by_owner = key.keyed_id(KeyedIdKind.USER, owner_id)
-        for squid_id in (by_box, by_owner):
-            if squid_id in boxes:
-                found[squid_id] = (machine_id, owner_id)
-    return found
+        names["box-" + box_keyed_id_at(key, machine_id, generation)] = (
+            machine_id,
+            owner_id,
+        )
+        names[key.keyed_id(KeyedIdKind.USER, owner_id)] = (machine_id, owner_id)
+    return names
+
+
+#: How long the squid ids built for one report are used for the next: a window's report comes in many posts (up to
+#: 2,000 boxes each), and each would otherwise read every box and work out two keyed ids for each.
+BOX_NAMES_TTL_S = 60.0
+#: A box a post names that isn't in them (made since) builds them again, at most this often.
+BOX_NAMES_MISS_S = 10.0
+
+
+class BoxNames:
+    """The squid ids of every live box, built once and used for the posts of a window (`BOX_NAMES_TTL_S`). Kept on the
+    app, so each app (and test) has its own."""
+
+    def __init__(self, clock: Callable[[], float] = time.monotonic) -> None:
+        self._clock = clock
+        self._lock = asyncio.Lock()
+        self._key: KeyedIdKey | None = None
+        self._names: dict[str, tuple[str, str]] = {}
+        self._built_at = -math.inf
+        self.builds = 0
+
+    def _usable(self, key: KeyedIdKey, boxes: set[str], now: float) -> bool:
+        age = now - self._built_at
+        if key is not self._key or age >= BOX_NAMES_TTL_S:
+            return False
+        return age < BOX_NAMES_MISS_S or boxes <= self._names.keys()
+
+    async def resolve(
+        self, session: AsyncSession, key: KeyedIdKey, boxes: set[str]
+    ) -> dict[str, tuple[str, str]]:
+        if not self._usable(key, boxes, self._clock()):
+            async with self._lock:
+                now = self._clock()
+                if not self._usable(
+                    key, boxes, now
+                ):  # another post may have built them meanwhile
+                    self._names = await _all_box_names(session, key)
+                    self._key, self._built_at = key, now
+                    self.builds += 1
+        return {box: self._names[box] for box in boxes if box in self._names}
+
+
+async def resolve_boxes(
+    session: AsyncSession, boxes: set[str], names: BoxNames | None = None
+) -> dict[str, tuple[str, str]]:
+    """Squid id to (machine id, owner id), for the boxes Core can name (`_all_box_names`), from `names` when given
+    (the app's, built once a window), else read now."""
+    key = process_keyed_id_key()
+    if key is None or not boxes:
+        return {}
+    if names is None:
+        found = await _all_box_names(session, key)
+        return {box: found[box] for box in boxes if box in found}
+    return await names.resolve(session, key, boxes)
+
+
+def box_names_of(request: Request) -> BoxNames:
+    names = getattr(request.app.state, "hosted_network_box_names", None)
+    if names is None:
+        names = request.app.state.hosted_network_box_names = BoxNames()
+    return names
 
 
 @router.post("/report", status_code=204)
 async def report(
     body: NetworkReport,
+    request: Request,
     session: Annotated[AsyncSession, Depends(network_session)],
 ) -> Response:
-    owners = await resolve_boxes(session, {box.box for box in body.boxes})
+    owners = await resolve_boxes(
+        session, {box.box for box in body.boxes}, box_names_of(request)
+    )
     for box in body.boxes:
         machine_id, owner_id = owners.get(box.box, (None, None))
         named = box.hosts
