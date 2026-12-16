@@ -388,7 +388,9 @@ or the deployment administrator's count as the team's), and the operator
 warns once per target about any that belong to a customer. Core wakes a
 canary left asleep on the new image so it can prove it, and a canary proves
 it only when Core says it's healthy: with a Core from before this, the gate
-stays shut until Core is upgraded (or `rollout.canary_needs_core: false`).
+stays shut until Core is upgraded (or `rollout.canary_needs_core: false`,
+which the operator warns about on every pass: turn it back on once Core is
+upgraded).
 Only boxes that ran well before their move count towards the stop. One pass
 moves at most `rollout.max_moves_per_pass` boxes (150). The operator's
 progress is saved in the `box-rollout` ConfigMap: `state` (the moves, in the

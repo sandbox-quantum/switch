@@ -932,3 +932,17 @@ def test_a_canary_that_is_a_customer_s_box_is_warned_about_once_per_target(caplo
     assert [r["canaries"] for r in asked] == [[BOX_A]]  # asked once for this target
     lines = [r.message for r in caplog.records if "belong to a customer" in r.message]
     assert len(lines) == 1 and BOX_A in lines[0]
+
+
+def test_with_canary_needs_core_off_every_pass_warns(caplog) -> None:  # type: ignore[no-untyped-def]
+    kube = FakeKube()
+    kube.boxes = {"m-a": BOX_A}
+    clock = Clock()
+    op = operator(
+        kube, RolloutKube([BOX_A]), clock, rollout={"canary": [BOX_A], "canary_needs_core": False}
+    )
+    caplog.set_level("WARNING")
+    for _ in range(3):
+        op.run_once()
+        clock.now += ROLLOUT_RECHECK_S
+    assert caplog.text.count("rollout.canary_needs_core is off") == 3

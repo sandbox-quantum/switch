@@ -2434,6 +2434,11 @@ class BoxOperator:
             if self._rollout_held:
                 self._rollout_summary = None
                 return  # unreadable progress: nothing moves until someone clears it
+            if not rollout.canary_needs_core:
+                logger.warning(
+                    "Box image update: rollout.canary_needs_core is off, so a canary proves the image on readiness"
+                    " alone; turn it back on once Core is upgraded."
+                )
             boxes, _ = self._kube.box_map()
             live = sorted(set(live_boxes(boxes, self._removals()).values()))
             settings = RolloutSettings(
