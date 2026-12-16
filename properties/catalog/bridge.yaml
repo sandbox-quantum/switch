@@ -71,3 +71,34 @@ properties:
       may write Slack markup, and no `&` goes out unescaped. An entity a body
       spells out (`&amp;`) is left out: it shows decoded on Slack, a known
       issue.
+  - id: bridge.invite-only-admits-the-invited
+    title: A group joined by invitation admits only the people Switch invited
+    statement: >
+      On a platform whose groups nobody can be put in, such as WhatsApp, a
+      request to join a room's group is approved exactly when the person was
+      added to the room, their invitation has not lapsed, they were not taken
+      out after joining, and their chat account is linked to a member of the
+      workspace. The room holds the people invited or joined and not since
+      gone, and never more than the group can hold.
+    kind: safety
+    formality: semi-formal
+    levels: [code, system]
+    owner: platform
+    status: proposed
+    gaps:
+      system: >
+        the fast lane has no platform joined by invitation; a WhatsApp fake
+        there would need the Graph API's group webhooks
+    notes: >
+      `bridges/collaboration/invitations.py` (`ChannelInvitations`),
+      `db/stores/channel_invitation_store.py`, and in
+      `bridges/collaboration/collaboration_core.py` `_handle_join_request`,
+      `_handle_user_left_channel` and `_line_up_invitations`; people are
+      invited through `room_service.py` (`_add_users_to_channel`). Checked at
+      the code level by `invitation_machine.py`: one bridge on two processes
+      sharing Postgres, its group joined by invitation, with requests to join,
+      joins and leaves reaching either process as webhooks do. People are
+      added to the room and taken out of it from either process, invitations
+      lapse as time is moved, and the holder lines the room up with the
+      group. One linked person is linked after both processes started, so
+      neither loaded them.

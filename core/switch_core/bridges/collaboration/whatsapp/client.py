@@ -247,3 +247,170 @@ class WhatsAppGraphClient:
                 await response.aread()
                 raise graph_error(response)
             return await read_capped(response.aiter_bytes(), max_bytes)
+
+    # ── Groups ───────────────────────────────────────────────────────────────
+
+    async def create_group(self, *, subject: str, description: str) -> str:
+        """Ask for a new group that lets people in only once approved, and
+        return the request's id. The group is made afterwards: its id and
+        invite link arrive in a `group_lifecycle_update` webhook carrying the
+        same request id."""
+        response = await self._http.post(
+            f"{GRAPH_API_URL}/{self._phone_number_id}/groups",
+            params=self._proof,
+            json={
+                "messaging_product": "whatsapp",
+                "subject": subject,
+                "description": description,
+                "join_approval_mode": "approval_required",
+            },
+            headers=self._auth,
+        )
+        body = self._json(response)
+        request_id = body.get("request_id")
+        if not isinstance(request_id, str) or not request_id:
+            raise WhatsAppGraphError(
+                status=response.status_code,
+                code=None,
+                error_type=None,
+                message="Graph API took the group without returning a request id",
+                details=None,
+            )
+        return request_id
+
+    async def group_info(self, group_id: str, *, fields: str) -> dict[str, Any]:
+        """A group's `fields`, such as its participants."""
+        response = await self._http.get(
+            f"{GRAPH_API_URL}/{group_id}",
+            params={"fields": fields, **self._proof},
+            headers=self._auth,
+        )
+        return self._json(response)
+
+    async def groups(self) -> list[dict[str, Any]]:
+        """Every active group of the phone number, a page of 1024 at a time
+        (the most Graph gives), following its cursors."""
+        found: list[dict[str, Any]] = []
+        after: str | None = None
+        while True:
+            params: dict[str, Any] = {"limit": 1024, **self._proof}
+            if after is not None:
+                params["after"] = after
+            response = await self._http.get(
+                f"{GRAPH_API_URL}/{self._phone_number_id}/groups",
+                params=params,
+                headers=self._auth,
+            )
+            body = self._json(response)
+            data = body.get("data")
+            # The list is under `data`, or under `data.groups` as the
+            # reference's schema draws it.
+            if isinstance(data, dict):
+                data = data.get("groups")
+            found.extend(item for item in data or [] if isinstance(item, dict))
+            after = ((body.get("paging") or {}).get("cursors") or {}).get("after")
+            if not after or not (body.get("paging") or {}).get("next"):
+                return found
+
+    async def delete_group(self, group_id: str) -> None:
+        """Delete a group, taking everyone out of it, the business included."""
+        response = await self._http.delete(
+            f"{GRAPH_API_URL}/{group_id}", params=self._proof, headers=self._auth
+        )
+        self._json(response)
+
+    async def invite_link(self, group_id: str) -> str:
+        """The group's current invite link."""
+        response = await self._http.get(
+            f"{GRAPH_API_URL}/{group_id}/invite_link",
+            params=self._proof,
+            headers=self._auth,
+        )
+        link = self._json(response).get("invite_link")
+        if not isinstance(link, str) or not link:
+            raise WhatsAppGraphError(
+                status=response.status_code,
+                code=None,
+                error_type=None,
+                message="Graph API answered without the group's invite link",
+                details=None,
+            )
+        return link
+
+    async def join_requests(self, group_id: str) -> list[dict[str, Any]]:
+        """The requests waiting to join a group, following Graph's cursors."""
+        found: list[dict[str, Any]] = []
+        after: str | None = None
+        while True:
+            params: dict[str, Any] = dict(self._proof)
+            if after is not None:
+                params["after"] = after
+            response = await self._http.get(
+                f"{GRAPH_API_URL}/{group_id}/join_requests",
+                params=params,
+                headers=self._auth,
+            )
+            body = self._json(response)
+            found.extend(
+                item for item in body.get("data") or [] if isinstance(item, dict)
+            )
+            paging = body.get("paging") or {}
+            after = (paging.get("cursors") or {}).get("after")
+            if not after or not paging.get("next"):
+                return found
+
+    async def answer_join_requests(
+        self, group_id: str, join_request_ids: list[str], *, approve: bool
+    ) -> dict[str, Any]:
+        """Approve or reject requests to join a group. Graph answers with the
+        requests it settled and, under `failed_join_requests`, the ones it
+        could not, each with its errors."""
+        response = await self._http.request(
+            "POST" if approve else "DELETE",
+            f"{GRAPH_API_URL}/{group_id}/join_requests",
+            params=self._proof,
+            json={"messaging_product": "whatsapp", "join_requests": join_request_ids},
+            headers=self._auth,
+        )
+        return self._json(response)
+
+    async def remove_participants(self, group_id: str, user_ids: list[str]) -> None:
+        """Ask for people to be taken out of a group, by their user ids. Taken
+        out afterwards: a `group_participants_update` webhook says who was and
+        who was not."""
+        response = await self._http.request(
+            "DELETE",
+            f"{GRAPH_API_URL}/{group_id}/participants",
+            params=self._proof,
+            json={
+                "messaging_product": "whatsapp",
+                "participants": [{"user_id": user_id} for user_id in user_ids],
+            },
+            headers=self._auth,
+        )
+        self._json(response)
+
+    async def official_business_account(self) -> dict[str, Any]:
+        """The phone number's Official Business Account standing: its
+        `oba_status`, which WhatsApp's Groups API needs APPROVED."""
+        response = await self._http.get(
+            f"{GRAPH_API_URL}/{self._phone_number_id}",
+            params={"fields": "official_business_account", **self._proof},
+            headers=self._auth,
+        )
+        standing = self._json(response).get("official_business_account")
+        return standing if isinstance(standing, dict) else {}
+
+    async def app_subscriptions(self, *, app_id: str) -> list[dict[str, Any]]:
+        """The app's webhook subscriptions, each an object type with the
+        fields it delivers. Asked with the app's own access token, which
+        alone may read them."""
+        response = await self._http.get(
+            f"{GRAPH_API_URL}/{app_id}/subscriptions",
+            headers={"Authorization": f"Bearer {app_id}|{self._app_secret}"},
+        )
+        return [
+            item
+            for item in self._json(response).get("data") or []
+            if isinstance(item, dict)
+        ]

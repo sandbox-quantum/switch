@@ -187,6 +187,10 @@ class AdminMessageType(StrEnum):
     # in the room's channel, such as adding the app to a Teams private channel
     # Switch has just made.
     CHANNEL_SETUP = "channel_setup"
+    # Something the platform said about the room's channel itself, told in
+    # the room: a WhatsApp group's invite link ready, the group suspended,
+    # someone asking to join who was not invited.
+    CHANNEL_NOTICE = "channel_notice"
 
 
 def relay_failure_about(content: Mapping[str, object]) -> str | None:

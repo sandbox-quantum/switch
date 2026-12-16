@@ -14,12 +14,14 @@ import hashlib
 import hmac
 from typing import Any
 
+import httpx
 import pytest
 from pydantic import ValidationError
 
 from switch_core.bridges.collaboration.install import WebhookAuthenticityError
 from switch_core.bridges.collaboration.models import BridgeOperationError
 from switch_core.bridges.collaboration.whatsapp.adapter import (
+    GROUP_FIELDS,
     WhatsAppAdapter,
     WhatsAppConnectionConfig,
 )
@@ -28,10 +30,12 @@ from switch_core.outbound import OutboundPolicy
 
 from .agent_senders import every_sender_an_agent
 from .test_whatsapp_adapter import (
+    API,
     CONFIG,
     PERSON_ID,
     PHONE_NUMBER_ID,
     FakeGraph,
+    envelope,
     graph,
     listening,
     new_adapter,
@@ -96,7 +100,9 @@ def test_the_form_still_asks_for_everything_and_nothing_hidden() -> None:
     schema = WhatsAppConnectionConfig.model_json_schema()
 
     assert sorted(schema["required"]) == sorted(CONFIG)
-    assert sorted(schema["properties"]) == sorted(CONFIG)
+    assert sorted(schema["properties"]) == sorted(
+        [*CONFIG, "group_invite_template", "group_invite_template_language"]
+    )
 
 
 def test_an_official_connection_claims_its_number_and_edits_nothing() -> None:
@@ -178,3 +184,78 @@ async def test_its_events_never_arrive_at_a_connection_address() -> None:
             await adapter.verify_webhook(post(text("wamid.1", "hi"), APP.app_secret))
     finally:
         await adapter.stop()
+
+
+async def test_it_checks_the_official_apps_group_webhook_fields(
+    graph: FakeGraph, caplog: pytest.LogCaptureFixture
+) -> None:
+    graph.on(
+        "GET",
+        f"{API}/{APP.app_id}/subscriptions",
+        lambda r: httpx.Response(
+            200,
+            json={
+                "data": [
+                    {
+                        "object": "whatsapp_business_account",
+                        "fields": [{"name": f} for f in ["messages", *GROUP_FIELDS]],
+                    }
+                ]
+            },
+        ),
+    )
+    adapter = official_adapter()
+    try:
+        APP.attach_if_whatsapp(adapter)
+        await adapter._check_group_subscriptions()
+    finally:
+        await adapter.stop()
+
+    (asked,) = [r for r in graph.requests if r.url.path.endswith("/subscriptions")]
+    assert asked.headers["authorization"] == f"Bearer {APP.app_id}|{APP.app_secret}"
+    assert not [r for r in caplog.records if r.levelname == "ERROR"]
+
+
+async def test_another_number_in_its_account_is_ignored_without_blaming_the_app(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    payload = envelope({"messages": []})
+    payload["entry"][0]["changes"][0]["value"]["metadata"]["phone_number_id"] = "999"
+    adapter = official_adapter()
+    try:
+        APP.attach_if_whatsapp(adapter)
+        await adapter.dispatch_event(envelope_type="message", payload=payload)
+    finally:
+        await adapter.stop()
+
+    (warning,) = [r for r in caplog.records if r.levelname == "WARNING"]
+    assert OFFICIAL["waba_id"] in warning.getMessage()
+    assert "own app" not in warning.getMessage()
+
+
+async def test_fields_no_connection_reads_are_not_warned_about(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    payload = {
+        "object": "whatsapp_business_account",
+        "entry": [
+            {
+                "id": OFFICIAL["waba_id"],
+                "changes": [
+                    {"field": "account_update", "value": {"event": "VERIFIED_ACCOUNT"}}
+                ],
+            }
+        ],
+    }
+    event = WhatsAppAdapter.parse_webhook(post(payload, APP.app_secret))
+    adapter = official_adapter()
+    try:
+        APP.attach_if_whatsapp(adapter)
+        await adapter.dispatch_event(
+            envelope_type=event.envelope_type, payload=event.payload
+        )
+    finally:
+        await adapter.stop()
+
+    assert event.envelope_type == "unhandled"
+    assert not [r for r in caplog.records if r.levelno >= 30]
