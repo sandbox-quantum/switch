@@ -211,8 +211,8 @@ A **skill** is a reusable `SKILL.md` playbook you write once under **Resources �
 Switch Console or the web dashboard) and attach to any of your managed agents from the
 skill's page (**Attach to agent…** or **＋ Attach**), from the agent's **Skills** tab, or by
 asking the agent to find and attach one (for shared skills with files besides `SKILL.md`,
-the agent shows the skill link and file list and asks its owner to confirm before
-attaching). Skills never touch your working directory or your own skill folders
+the agent asks and Switch posts an approval notice with the skill link and file list for
+its owner to approve in chat). Skills never touch your working directory or your own skill folders
 (`~/.claude`, `~/.codex`, `~/.agents` and the like). Changes reach the agent from its next
 message; a conversation already under way carries on.
 
@@ -239,7 +239,8 @@ A skill is private until its owner **shares** it with the workspace, on the skil
 Everyone in the workspace can then see it and attach it to their own managed agents. Only
 the owner can change it, and every change they save reaches all the agents that have it,
 other people's included, with nothing to approve: a skill's text and any scripts in it run
-on those agents. To change someone else's skill, **Duplicate to my Library**: the copy is
+on those agents, and the owner can add scripts in later updates even if the skill had none
+when you attached it. To change someone else's skill, **Duplicate to my Library**: the copy is
 yours and private, and gets none of their updates.
 
 When the owner makes the skill private again, deletes it, or leaves the workspace, other

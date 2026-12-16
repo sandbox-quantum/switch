@@ -41,36 +41,6 @@ _TURN_UNDER_WAY = ("queued", "running")
 TURN_STALE = timedelta(minutes=30)
 
 
-async def current_turn_keys(session: AsyncSession, agent: Agent) -> list[str]:
-    """Stable identifiers (`session_id:turn_id`) for the turns currently under
-    way in this call's scope, or an empty list when no tracked turn is active."""
-    caller = caller_session()
-    if caller is None:
-        return []
-    rows = AgentSessionActivityItem
-    tenant_id = require_tenant_id()
-    if caller.placed_by_controller:
-        if caller.room_id is None:
-            return []
-        scope = rows.room_id == caller.room_id
-    else:
-        scope = rows.session_id == caller.id
-    stale_cutoff = func.now() - TURN_STALE
-    turns = (
-        await session.execute(
-            select(rows.session_id, rows.turn_id).where(
-                rows.tenant_id == tenant_id,
-                rows.agent_id == agent.id,
-                rows.kind == "turn",
-                rows.status.in_(_TURN_UNDER_WAY),
-                rows.updated_at > stale_cutoff,
-                scope,
-            )
-        )
-    ).all()
-    return sorted({f"{session_id}:{turn_id}" for session_id, turn_id in turns})
-
-
 async def turn_asker(session: AsyncSession, agent: Agent, owner_id: str) -> str:
     """Who asked for this call, from the agent's turns under way that it can
     come from: the calling session's, or, for an agent its controller runs

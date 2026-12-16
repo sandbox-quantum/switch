@@ -10,6 +10,9 @@ controller nudge behaviour.
 
 from __future__ import annotations
 
+import hashlib
+from collections.abc import Mapping
+
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -61,17 +64,33 @@ class SharedSkillNeedsConfirmationError(ValueError):
         *,
         skill: Skill,
         files: list[str],
+        files_digest: str,
         has_scripts: bool,
-        same_turn: bool = False,
     ) -> None:
         self.skill = skill
         self.files = files
+        self.files_digest = files_digest
         self.has_scripts = has_scripts
-        self.same_turn = same_turn
         super().__init__(
             f"Skill {skill.slug!r} is shared by another member and includes "
             "files besides SKILL.md; owner confirmation is required."
         )
+
+
+class SharedSkillFilesChangedError(ValueError):
+    """Raised at confirmation time when a shared skill's extra files changed
+    since the approval notice was posted."""
+
+
+def skill_extra_files_digest(files: Mapping[str, str]) -> str:
+    """Deterministic SHA-256 digest of a skill's extra files (paths and contents)."""
+    digest = hashlib.sha256()
+    for path in sorted(files):
+        digest.update(path.encode("utf-8"))
+        digest.update(b"\x00")
+        digest.update(files[path].encode("utf-8"))
+        digest.update(b"\x00")
+    return digest.hexdigest()
 
 
 async def notify_agent_skills_changed(
@@ -202,8 +221,7 @@ async def attach_skill_for_user(
     store: SkillStore = _SKILL_STORE,
     definition_store: AgentDefinitionStore = _DEFINITION_STORE,
     require_confirm_for_shared_extra_files: bool = False,
-    confirmed: bool = False,
-    same_turn_denied: bool = False,
+    expected_files_digest: str | None = None,
 ) -> tuple[Skill, bool]:
     """Attach `skill_id` to `agent_id` for `user_id` under the full lock order.
 
@@ -237,19 +255,30 @@ async def attach_skill_for_user(
         locked_skill, user_id, sharing_on=sharing_on
     ):
         raise SkillNotReadable("Skill not found")
-    if require_confirm_for_shared_extra_files and locked_skill.owner_id != user_id:
+    if expected_files_digest is not None:
         existing = await store.list_agent_skills(session, agent_id, sharing_on=True)
         if any(s.id == locked_skill.id for s in existing):
             return locked_skill, False
-        bundle = await store.get_bundle(session, locked_skill.id)
-        extra_files = sorted(bundle.files.keys()) if bundle is not None else []
-        if extra_files and not confirmed:
+        bundle = await store.load_bundle(session, locked_skill)
+        if skill_extra_files_digest(bundle.files) != expected_files_digest:
+            raise SharedSkillFilesChangedError(
+                "The files in this shared skill changed after the request was "
+                "made, so nothing was attached. Review the updated skill and "
+                "ask the agent again if you still want it."
+            )
+    elif require_confirm_for_shared_extra_files and locked_skill.owner_id != user_id:
+        existing = await store.list_agent_skills(session, agent_id, sharing_on=True)
+        if any(s.id == locked_skill.id for s in existing):
+            return locked_skill, False
+        bundle = await store.load_bundle(session, locked_skill)
+        extra_files = sorted(bundle.files.keys())
+        if extra_files:
             has_scripts = any(is_executable_skill_file(p) for p in extra_files)
             raise SharedSkillNeedsConfirmationError(
                 skill=locked_skill,
                 files=extra_files,
+                files_digest=skill_extra_files_digest(bundle.files),
                 has_scripts=has_scripts,
-                same_turn=same_turn_denied,
             )
     added = await attach_skill_to_agent_checked(
         session,

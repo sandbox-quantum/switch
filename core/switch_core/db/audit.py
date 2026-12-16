@@ -114,7 +114,6 @@ class AuditAction(StrEnum):
     WORKSPACE_SERVICE_ENABLED = "workspace_service.enabled"
     WORKSPACE_SERVICE_DISABLED = "workspace_service.disabled"
     SKILL_SAVED_BY_AGENT = "skill.saved_by_agent"
-    SKILL_ATTACH_CONFIRMATION_REQUESTED = "skill.attach_confirmation_requested"
     SKILL_ATTACHED_BY_AGENT = "skill.attached_by_agent"
     SKILL_DETACHED_BY_AGENT = "skill.detached_by_agent"
     # Switch posted "I was restarted…" in a room as a managed agent: for its

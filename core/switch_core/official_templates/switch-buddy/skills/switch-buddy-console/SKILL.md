@@ -97,8 +97,8 @@ use the web address when there is one, and say plainly where a link opens.
   there. Attach it right from the skill's page (**Attach to agent…** or **＋ Attach**),
   from the agent's page (`switchdash://open/agent/<agent-id>`) in its **Skills** section,
   or ask the agent to find and attach one (for shared skills with extra files or scripts,
-  the agent shows the skill link and file list and waits for your confirmation before
-  attaching). Skills are delivered
+  the agent asks and Switch posts an approval notice with the skill link and file list
+  for the owner to approve in chat). Skills are delivered
   natively per Switch session (never written to your working directory or global
   `~/.claude` / `~/.codex`). Changes reach the agent from its next message; a conversation
   already under way carries on. A shared skill stays its owner's: only they can change it,
