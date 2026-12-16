@@ -216,7 +216,11 @@ after it). Readers read every shard up to the first that doesn't exist.
 
 **Rollout order.** These steps can go out in any order, and nothing changes until
 a base passes 896 KiB. First give every reader (operator, reaper, remover,
-egress generator, workers) `get` on all fifteen names of each list it reads. In
+egress generator, workers) `get` on all fifteen names of each list it reads,
+and on `<list>-16`, one past the last: readers check it isn't there, since only
+a newer release with more shards makes it, and a list read without it isn't
+whole. A 403 on it reads as not there, so leaving it out only loses that
+check. In
 the same change, let the provisioner `update` them, and let the provisioner's
 catch-all admission policy create them. Until then, on today's rules:
 

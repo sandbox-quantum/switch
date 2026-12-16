@@ -8,7 +8,8 @@ add-only too, and is sealed once its entries (keys and values, in bytes) reach i
 seal only tells a writer where to put the next entry: readers never rely on it.
 
 - Readers read the base, then every later shard up to the first that doesn't exist (404), whatever size each is,
-  and then check the one after it: a shard that exists past a missing one fails the read (`ListGap`). Any other error
+  and then check the one after it: a shard that exists past a missing one fails the read (`ListGap`), and so does
+  `<list>-16`, past the last this release reads, made only by a newer release with more shards. Any other error
   on any shard is raised: a list read in part is never used.
 - On a cluster whose rules don't name the shards yet, `<list>-1` is refused (403): the list is its base alone, as it
   always was (`ShardedList.shards_allowed` false), and a writer keeps adding to the base past its seal, up to
@@ -252,6 +253,8 @@ def read_list(
                 shard_refused(name, error.code)
             raise
         shards.append(_shard(name, index, _checked(name, secret), decode))
+    else:
+        _none_past_the_last(base, fetch)
     return merged(base, shards, allowed)
 
 
@@ -279,6 +282,7 @@ def _no_shard_after(base: str, missing: int, fetch: Callable[[str], Any]) -> Non
     """`<base>-<missing>` doesn't exist: the shard after it mustn't either. Shards are only ever made in order, so one
     past a gap means the list can't be trusted whole (an alert, and `ListGap`)."""
     if missing + 1 >= MAX_SHARDS:
+        _none_past_the_last(base, fetch)
         return
     after = shard_name(base, missing + 1)
     try:
@@ -295,6 +299,25 @@ def _no_shard_after(base: str, missing: int, fetch: Callable[[str], Any]) -> Non
         shard_name(base, missing),
     )
     raise ListGap(after)
+
+
+def _none_past_the_last(base: str, fetch: Callable[[str], Any]) -> None:
+    """`<base>-<MAX_SHARDS>`, one past the last shard this release knows, mustn't exist: only a newer release with
+    more shards makes it, and a list read without it isn't whole (an alert, and `ListGap`). Missing (404), or not
+    readable by this account (403, a cluster whose rules name no further shard), is none."""
+    past = f"{base}-{MAX_SHARDS}"
+    try:
+        fetch(past)
+    except HTTPError as error:
+        if error.code in (403, 404):
+            return
+        raise
+    logger.error(
+        "List shards ALERT: %s exists, past the last shard this release reads; the list isn't read until a release"
+        " that reads it runs.",
+        past,
+    )
+    raise ListGap(past)
 
 
 _NOT_ALLOWED_LOGGED: set[str] = set()

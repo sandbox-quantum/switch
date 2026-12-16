@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import base64
 import logging
+from email.message import Message
 from pathlib import Path
 from typing import Any
 from urllib.error import HTTPError
@@ -727,18 +728,63 @@ def test_a_shard_under_its_seal_in_the_middle_is_read_past() -> None:
     assert [s.name for s in read.shards] == ["pool-map", "pool-map-1", "pool-map-2"]
 
 
-def test_all_sixteen_shards_are_read_and_nothing_past_the_last_is_asked_for(
+def test_all_sixteen_shards_are_read_and_the_one_past_the_last_is_only_asked_after(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """With every shard there, the name past the last is asked for once, to check it isn't there: today's rules
+    don't name it, so the cluster refuses it (403), which is none."""
     monkeypatch.setattr(list_shards, "BASE_SEAL_BYTES", 66)
     monkeypatch.setattr(list_shards, "SHARD_SEAL_BYTES", 66)
     cluster = FakeCluster.deployed(enforce_policies=True)
     _lay_in(cluster, "pool-map", [{_id(n): _box(n)} for n in range(16)])
     read = reaper_kube(cluster).read_list("pool-map")
     assert len(read.shards) == 16 and read.entries[_id(15)] == _box(15)
-    assert "pool-map-16" not in _gets(cluster, REAPER)
+    assert _gets(cluster, REAPER).count("pool-map-16") == 1
     with pytest.raises(ValueError):
         list_shards.shard_name("pool-map", 16)
+
+
+def _fetching(present: dict[str, dict], refused: frozenset[str] = frozenset()):  # type: ignore[no-untyped-def]
+    def fetch(name: str) -> dict:
+        if name in refused:
+            raise HTTPError(name, 403, "forbidden", Message(), None)
+        if name not in present:
+            raise HTTPError(name, 404, "not found", Message(), None)
+        return present[name]
+
+    return fetch
+
+
+def _list_secret(name: str, entries: dict[str, str]) -> dict:
+    return {
+        "type": "Opaque",
+        "metadata": {"name": name, "resourceVersion": "1"},
+        "data": {k: base64.b64encode(v.encode()).decode() for k, v in entries.items()},
+    }
+
+
+@pytest.mark.parametrize("last", [15, 14])
+def test_a_shard_past_the_last_this_release_reads_fails_the_read(
+    last: int, caplog: pytest.LogCaptureFixture
+) -> None:
+    """`pool-map-16` is made only by a newer release with more shards. Read without it, the list isn't whole, so
+    the read fails with an alert, whether every shard is there (`last` 15) or the newest is missing first (14)."""
+    names = ["pool-map", *(f"pool-map-{n}" for n in range(1, last + 1)), "pool-map-16"]
+    present = {name: _list_secret(name, {_id(i): _box(i)}) for i, name in enumerate(names)}
+    with caplog.at_level(logging.ERROR), pytest.raises(list_shards.ListGap):
+        list_shards.read_list("pool-map", _fetching(present), list_shards.decode_lenient)
+    assert "pool-map-16 exists, past the last shard" in caplog.text
+
+
+@pytest.mark.parametrize("code", [403, 404])
+def test_the_name_past_the_last_refused_or_missing_is_none(code: int) -> None:
+    names = ["pool-map", *(f"pool-map-{n}" for n in range(1, 16))]
+    present = {name: _list_secret(name, {_id(i): _box(i)}) for i, name in enumerate(names)}
+    refused = frozenset({"pool-map-16"}) if code == 403 else frozenset()
+    read = list_shards.read_list(
+        "pool-map", _fetching(present, refused), list_shards.decode_lenient
+    )
+    assert len(read.shards) == 16
 
 
 def test_two_operators_making_the_same_shard_one_wins_and_the_other_adds_to_it(

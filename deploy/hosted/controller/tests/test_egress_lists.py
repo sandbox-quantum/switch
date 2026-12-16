@@ -936,9 +936,14 @@ def test_the_fresh_token_client_rereads_a_rotated_token(tmp_path, monkeypatch):
     token.write_text("first")
     monkeypatch.setattr(workers_main.ssl, "create_default_context", lambda cafile=None: object())
     sent = []
-    monkeypatch.setattr(
-        box_scaler.KubeApi, "_call", lambda self, *a, **k: sent.append(self._token) or {}
-    )
+
+    def call(self, method, path, *a, **k):  # type: ignore[no-untyped-def]
+        sent.append(self._token)
+        if path.rsplit("/", 1)[-1].startswith("box-map-"):
+            raise HTTPError(path, 404, "not found", {}, None)  # no shard made yet
+        return {}
+
+    monkeypatch.setattr(box_scaler.KubeApi, "_call", call)
     api = workers_main.InClusterKubeApi("https://10.100.0.1:443", token, "ca")
     EgressKubeApi(api._call).box_map()
     first = len(sent)
