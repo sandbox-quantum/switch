@@ -1885,3 +1885,37 @@ async def test_stopping_a_turn_closes_its_open_approval(app) -> None:  # type: i
             select(ApprovalRequest.state).where(ApprovalRequest.turn_id == turn_id)
         )
     assert state == "closed"
+
+
+async def test_a_reply_that_starts_while_the_box_goes_to_sleep_is_explained(
+    app,
+) -> None:  # type: ignore[no-untyped-def]
+    """The known gap: a message reaches the box between Core asking it to
+    sleep and it stopping, and a reply starts. Once the box is seen stopped
+    that reply is marked interrupted and its room told, at once."""
+    async with app.factory() as session:
+        room = Room(
+            transport_room_id=f"!r-{uuid.uuid4().hex[:8]}:test",
+            name="r",
+            description="",
+        )
+        session.add(room)
+        await session.commit()
+        room_id = room.id
+    await _press(app)
+    await _sweep(app)
+    assert (await _request(app)).state == "restarting"
+    await asyncio.sleep(0.01)
+    await _turn(app, room_id=room_id)  # started after Core asked it to sleep
+    await _to_action(app)
+    async with app.factory() as session:
+        statuses = list(
+            await session.scalars(
+                select(AgentSessionActivityItem.status).where(
+                    AgentSessionActivityItem.agent_id == app.agent_id
+                )
+            )
+        )
+    assert statuses == ["interrupted"]
+    (post,) = app.posts.calls
+    assert post["body"] == UPDATE_NOTICE_TEXT

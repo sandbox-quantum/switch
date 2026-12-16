@@ -1345,12 +1345,29 @@ async def advance(
                 if machine is None
                 else await _turns_now(session, machine, request, now)
             )
+            asleep_before = request.state == "restarting" and request.action_id is None
             interrupt = await _step(session, store, request, machine, turns, now)
             stopped = (
                 await _mark_interrupted(session, machine, request, now)
                 if interrupt and machine is not None
                 else []
             )
+            if (
+                asleep_before
+                and request.action_id is not None
+                and machine is not None
+                and request.stopping_at is not None
+                and not request.was_asleep
+            ):
+                # Seen stopped: a reply that started after Core asked it to
+                # sleep (a message that reached it meanwhile) is lost with
+                # it. It is marked and its room told at once, as a stopped
+                # reply is, so the loss is explained.
+                late = await _mark_interrupted(
+                    session, machine, request, now, started_after=request.stopping_at
+                )
+                stopped += late
+                interrupt = interrupt or bool(late)
             state = request.state
             if state in ("done", "failed"):
                 await _audit_outcome(session, key, machine, request)
@@ -1447,6 +1464,8 @@ async def _mark_interrupted(
     machine: CloudMachine,
     request: BoxUpdateRequest,
     now: datetime,
+    *,
+    started_after: datetime | None = None,
 ) -> list[_Stopped]:
     """Mark interrupted, on `session` (bound to the box's workspace, the only
     one a box serves, in the step's own transaction), the box's live turns
@@ -1471,7 +1490,10 @@ async def _mark_interrupted(
         live_turn(now),
         AgentSessionActivityItem.agent_id.in_(agents),
     ]
-    if request.forced_at is not None:
+    if started_after is not None:
+        # Turns that began after Core asked the box to sleep: already lost.
+        conditions.append(AgentSessionActivityItem.occurred_at > started_after)
+    elif request.forced_at is not None:
         conditions.append(AgentSessionActivityItem.occurred_at <= request.forced_at)
     result = await session.execute(
         update(AgentSessionActivityItem)
