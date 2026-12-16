@@ -9,7 +9,7 @@ import math
 import mimetypes
 import re
 from collections import OrderedDict
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Collection, Mapping
 from contextvars import ContextVar
 from datetime import UTC, datetime
 from typing import Any, ClassVar, NamedTuple, TypeVar
@@ -17,6 +17,7 @@ from urllib.parse import urlsplit
 
 import httpx
 from pydantic import Field, ValidationInfo, field_validator
+from pydantic.json_schema import SkipJsonSchema
 
 from switch_core.bridges.collaboration.adapter import (
     UNSENT_HTTPX_ERRORS,
@@ -50,7 +51,7 @@ from switch_core.bridges.collaboration.models import (
     BridgeCredentialError,
     BridgeErrorKind,
     BridgeOperationError,
-    ChannelCreationUnsupported,
+    ChannelMembers,
     ChannelType,
     CreatedChannel,
     DirectMessageUnavailable,
@@ -60,11 +61,14 @@ from switch_core.bridges.collaboration.models import (
     InboundAppJoin,
     InboundCommand,
     InboundInteraction,
+    InboundJoinRequest,
     InboundMessage,
     InboundUserJoin,
+    InboundUserLeave,
     KnownUserLabel,
     PendingFile,
     PrivateNoticeDelivery,
+    RetireOutcome,
 )
 from switch_core.bridges.collaboration.session.renderers import (
     Control,
@@ -97,6 +101,8 @@ from switch_core.bridges.collaboration.whatsapp.errors import (
     WhatsAppRefused,
     WhatsAppStillBusy,
     delivery_failure_reason,
+    first_error_reason,
+    group_failure_reason,
     send_failure,
 )
 from switch_core.bridges.collaboration.whatsapp.formatting import (
@@ -198,6 +204,74 @@ _COMMAND = re.compile(r"^!([A-Za-z][\w-]*)(?:\s+(.*))?$", re.DOTALL)
 # Stands in for a star in an agent's name, which would end its bold early.
 _ASTERISK_OPERATOR = "\u2217"
 
+#: The id a room's WhatsApp group goes by while WhatsApp is making it: this,
+#: then the id of the request. The group's own id arrives in a webhook once it
+#: is made, and the room moves onto it (`_group_made`).
+PENDING_GROUP_PREFIX = "wa-pending:"
+#: How many people a WhatsApp group holds, the business not counted.
+GROUP_SIZE = 8
+#: The webhook fields groups need the Meta app subscribed to.
+GROUP_FIELDS = frozenset(
+    {
+        "group_lifecycle_update",
+        "group_participants_update",
+        "group_settings_update",
+        "group_status_update",
+    }
+)
+#: The Official Business Account status WhatsApp's Groups API needs.
+GROUPS_ELIGIBLE = "APPROVED"
+#: How often the process holding the bridge asks again whether the number may
+#: make groups, and lines up the groups' rooms, which also lapses invitations
+#: left unused.
+_GROUPS_RECHECK_SECONDS = 3600.0
+#: How long a group WhatsApp has made waits for its room to be found on the
+#: request's id: the room is bound to it as soon as the call that asked for
+#: the group returns, which can be after WhatsApp's webhook arrives.
+_GROUP_ROOM_WAIT = 120.0
+_GROUP_ROOM_STEP = 2.0
+#: What a group's removal of someone Switch asked for is put down to in the
+#: room's history, on a process that did not ask: only Switch can remove
+#: anyone from a group the business made.
+_GROUP_REMOVER = "Switch"
+
+_GROUPS_UNCHECKED = (
+    "Switch hasn't yet asked WhatsApp whether this number may make groups; it "
+    "asks when the connection starts. Try again in a minute."
+)
+
+
+def is_group(channel_id: str) -> bool:
+    """Whether a WhatsApp channel id names a group: neither a person's
+    business-scoped id (`US.1234…`), nor a phone number from an earlier
+    release, nor a group still being made."""
+    return (
+        "." not in channel_id
+        and not channel_id.isdigit()
+        and not channel_id.startswith(PENDING_GROUP_PREFIX)
+    )
+
+
+def is_pending_group(channel_id: str) -> bool:
+    return channel_id.startswith(PENDING_GROUP_PREFIX)
+
+
+def groups_blocker(oba_status: object) -> str | None:
+    """Why a number cannot make WhatsApp groups, from its Official Business
+    Account status; None when it can."""
+    if oba_status == GROUPS_ELIGIBLE:
+        return None
+    if oba_status is None:
+        return _GROUPS_UNCHECKED
+    return (
+        "WhatsApp only lets a number with its blue tick (an Official Business "
+        "Account) make groups, and WhatsApp says this number's request is "
+        f"{str(oba_status).replace('_', ' ').lower()}. Request the blue tick "
+        "in WhatsApp Manager; Switch notices within the hour once it is "
+        "approved."
+    )
+
+
 # Where Graph's media URLs point. The access token goes with a download, so it
 # is sent nowhere else.
 _MEDIA_HOST_DOMAIN = "fbsbx.com"
@@ -285,6 +359,26 @@ class WhatsAppConnectionConfig(BridgeConnectionConfig):
         ),
     )
 
+    group_invite_template: str | None = Field(
+        default=None,
+        title="Group invite template",
+        description=(
+            "Optional. The name you gave WhatsApp's group invite template when "
+            "you added it from the Template Library (Group invite link → Group "
+            "invite upon request), unchanged. Switch sends it to someone added "
+            "to a group room who hasn't written to the number in the last 24 "
+            "hours; without it, the room is given the invite link to pass on."
+        ),
+    )
+    group_invite_template_language: str = Field(
+        default="en",
+        title="Group invite template language",
+        description="The language code of that template, such as en or en_US.",
+    )
+    # Learned from Graph by the process holding the bridge
+    # (`_check_groups_eligibility`), never typed.
+    groups_eligibility: SkipJsonSchema[str | None] = None
+
     @field_validator(
         "access_token", "app_id", "phone_number_id", "app_secret", "verify_token"
     )
@@ -319,12 +413,21 @@ class WhatsAppConnectionConfig(BridgeConnectionConfig):
 class WhatsAppAdapter(PlatformAdapter):
     """WhatsApp collaboration bridge adapter, on the WhatsApp Business Cloud API.
 
-    One business phone number, on the operator's own Meta app. Every chat is
-    one person writing to that number, and WhatsApp gives a business no way to
-    start a chat, so every chat is the lobby, as a direct chat with the bot is
-    on Telegram: a person whose WhatsApp account is linked to Switch gets a
-    room with their switch-buddy on their first message, and anyone else is
-    told how to link and gets no room. Group messages are not bridged.
+    One business phone number, on the operator's own Meta app. A chat with
+    the number is one person writing to it, and WhatsApp gives a business no
+    way to start one, so every such chat is the lobby, as a direct chat with
+    the bot is on Telegram: a person whose WhatsApp account is linked to
+    Switch gets a room with their switch-buddy on their first message, and
+    anyone else is told how to link and gets no room.
+
+    A room made from Switch is a WhatsApp group (the Groups API), on a number
+    with WhatsApp's blue tick. Nobody can be put in a group: each person added
+    to the room is sent its invite link, asks to join, and the bridge lets in
+    only people it invited whose accounts are linked to the workspace
+    (`adds_people_by_invitation`). WhatsApp makes a group after the call that
+    asks for it returns, so a new room starts on a placeholder id and moves
+    onto the group when WhatsApp's webhook says it exists. A group holds 8
+    people besides the business, and takes no buttons, edits or deletes.
 
     Single identity: every agent posts as the business number, which WhatsApp
     shows under the business profile's name, so the agent's name is written at
@@ -351,9 +454,15 @@ class WhatsAppAdapter(PlatformAdapter):
     display_name: ClassVar[str] = "WhatsApp"
     docs_slug: ClassVar[str | None] = None
     receives_webhooks: ClassVar[bool] = True
-    # The person starts the chat; a business cannot.
-    supports_channel_creation: ClassVar[bool] = False
-    supports_private_channels: ClassVar[bool] = False
+    # A new room's channel is a WhatsApp group, which is invite-only whether
+    # the room is public or private in Switch.
+    supports_channel_creation: ClassVar[bool] = True
+    supports_private_channels: ClassVar[bool] = True
+    adds_people_by_invitation: ClassVar[bool] = True
+    channel_member_limit: ClassVar[int | None] = GROUP_SIZE
+    # A group reaches Switch only as the room it was made for; a chat with
+    # the number makes its room in the lobby.
+    makes_rooms_for_unknown_channels: ClassVar[bool] = False
     # Opens nothing: every event arrives by webhook, at whichever process
     # Meta reaches.
     keeps_quiet_unless_listening: ClassVar[bool] = True
@@ -417,8 +526,29 @@ class WhatsAppAdapter(PlatformAdapter):
         # What to type or do instead of tapping, by the id of each message
         # this bridge drew buttons on, for a tap WhatsApp delivers empty.
         self._tap_hints: OrderedDict[str, str] = OrderedDict()
+        # The number's Official Business Account status as last stored, which
+        # decides whether it may make groups (`channel_creation_blocker`).
+        self._groups_eligibility = config.groups_eligibility
+        # On the process holding the bridge: the eligibility check, and the
+        # hourly line-up of the groups' rooms.
+        self._groups_task: asyncio.Task[None] | None = None
 
     # ── Declarations ─────────────────────────────────────────────────────────
+
+    @classmethod
+    def channel_creation_blocker(
+        cls, connection_config: Mapping[str, object]
+    ) -> str | None:
+        """A new room's channel is a WhatsApp group, which only a number with
+        the blue tick may make. Read from what the process holding the bridge
+        last learned from Graph (`groups_eligibility`), so every process
+        answers alike."""
+        return groups_blocker(connection_config.get("groups_eligibility"))
+
+    def channel_moved_notice(self) -> str | None:
+        """Nothing: a room moves only from its placeholder onto the group
+        WhatsApp just made for it, which nobody has joined yet."""
+        return None
 
     @classmethod
     def claimed_workspace(cls, connection_config: dict[str, object]) -> str | None:
@@ -620,8 +750,22 @@ class WhatsAppAdapter(PlatformAdapter):
         self._on_agent_joined = on_agent_joined
         self._on_user_joined = on_user_joined
         self._on_app_joined = on_app_joined
+        # Only where this process holds the bridge, and can tell whether it
+        # still does (`set_hold_check`): the checks store what every process
+        # reads, and line up every group's room.
+        if self._listening and self._holds is not None:
+            self._groups_task = asyncio.create_task(
+                self._keep_groups_checked(), name="whatsapp-groups"
+            )
 
     async def stop(self) -> None:
+        if self._groups_task is not None:
+            self._groups_task.cancel()
+            try:
+                await self._groups_task
+            except asyncio.CancelledError:
+                pass
+            self._groups_task = None
         await self._http.aclose()
 
     # ── Webhooks ─────────────────────────────────────────────────────────────
@@ -671,13 +815,22 @@ class WhatsAppAdapter(PlatformAdapter):
         messages = [m for v in values for m in v.get("messages") or []]
         statuses = [s for v in values for s in v.get("statuses") or []]
         errors = [e for v in values for e in v.get("errors") or []]
-        # Only a body carrying messages is kept as a receipt. A status is
-        # sent for every message going out, delivered and read, and a repeat
-        # of one changes nothing; a failed one is told once by the bridge,
-        # which keeps its own receipt per room message.
-        event_id = _batch_id(messages) if messages else None
+        groups = [g for v in values for g in v.get("groups") or []]
+        # Only a body carrying messages or group events is kept as a receipt.
+        # A status is sent for every message going out, delivered and read,
+        # and a repeat of one changes nothing; a failed one is told once by
+        # the bridge, which keeps its own receipt per room message.
+        event_id = (
+            _batch_id(messages)
+            if messages
+            else _groups_event_id(groups)
+            if groups
+            else None
+        )
         if messages:
             envelope_type = "message"
+        elif groups:
+            envelope_type = "group"
         elif statuses:
             envelope_type = "status"
         elif errors:
@@ -710,10 +863,12 @@ class WhatsAppAdapter(PlatformAdapter):
         """
         if envelope_type == "unhandled":
             logger.warning(
-                "Ignoring a WhatsApp webhook with no messages, statuses or "
-                "errors (fields: %s). Switch reads only the 'messages' webhook "
-                "field; unsubscribe the Meta app from any other.",
+                "Ignoring a WhatsApp webhook with no messages, statuses, group "
+                "events or errors (fields: %s). Switch reads the 'messages' "
+                "webhook field and the group fields (%s); unsubscribe the Meta "
+                "app from any other.",
                 ", ".join(_change_fields(payload)),
+                ", ".join(sorted(GROUP_FIELDS)),
             )
             return
         for value in _change_values(payload):
@@ -751,6 +906,18 @@ class WhatsAppAdapter(PlatformAdapter):
                         "Failed to tell the room WhatsApp gave up on message %s",
                         status.get("id"),
                     )
+            for group in value.get("groups") or []:
+                if not isinstance(group, dict):
+                    continue
+                try:
+                    await self._dispatch_group(group, value)
+                except Exception:
+                    logger.exception(
+                        "Failed to handle WhatsApp group event %s for group %s; "
+                        "it is not retried",
+                        group.get("type"),
+                        group.get("group_id"),
+                    )
 
     async def _report_status(self, status: dict[str, Any]) -> None:
         """Tell the room when WhatsApp gives up on a message it accepted.
@@ -778,9 +945,12 @@ class WhatsAppAdapter(PlatformAdapter):
         # The chat when the status names it; else the bridge goes by its
         # record of the post, since the phone number a status may name
         # instead is known only to the process that heard the person.
-        named = status.get("recipient_user_id") or self._user_id_of(
-            status.get("recipient_id")
-        )
+        if status.get("recipient_type") == "group":
+            named = status.get("recipient_id")
+        else:
+            named = status.get("recipient_user_id") or self._user_id_of(
+                status.get("recipient_id")
+            )
         channel_id = named if isinstance(named, str) else None
         if message_ref in self._unrelayed_refs:
             logger.error(
@@ -807,13 +977,7 @@ class WhatsAppAdapter(PlatformAdapter):
         if kind == "system":
             _log_system_message(message)
             return
-        if message.get("group_id"):
-            logger.warning(
-                "Ignoring WhatsApp message %s from a group: this bridge relays "
-                "one-to-one chats with the business number only.",
-                wamid,
-            )
-            return
+        group_id = message.get("group_id")
         if business_number and _digits(str(message.get("from", ""))) == (
             business_number
         ):
@@ -829,15 +993,18 @@ class WhatsAppAdapter(PlatformAdapter):
             )
             return
         sender = str(sender_id)
+        # A group's messages are its room's; a person's own chat is the lobby.
+        channel = str(group_id) if group_id else sender
+        channel_type: ChannelType = "channel_private" if group_id else "lobby"
         self._note_phone_number(sender, message, contacts)
         if kind == "reaction":
-            await self._report_reaction(sender, message)
+            await self._report_reaction(channel, sender, message)
             return
         if kind == "edit":
-            await self._report_edit(sender, message)
+            await self._report_edit(channel, message)
             return
         if kind == "revoke":
-            await self._report_revoke(sender, message)
+            await self._report_revoke(channel, message)
             return
 
         profile = _profile(contacts, sender)
@@ -851,15 +1018,18 @@ class WhatsAppAdapter(PlatformAdapter):
             else profile.name or "WhatsApp user",
             _PEOPLE_KEPT,
         )
-        if kind == "request_welcome":
+        if kind == "request_welcome" and not group_id:
             await self._welcome(sender, sender_name, profile_name)
             return
-        if kind == "interactive" and await self._dispatch_tap(
-            message, sender, sender_name, profile_name
+        if (
+            kind == "interactive"
+            and not group_id
+            and await self._dispatch_tap(message, sender, sender_name, profile_name)
         ):
             return
         if (
             kind in ("interactive", "unsupported")
+            and not group_id
             and tapped(message) is None
             and await self._answer_empty_tap(message, sender)
         ):
@@ -874,15 +1044,15 @@ class WhatsAppAdapter(PlatformAdapter):
                 name, args = parsed
                 await self._on_command(
                     InboundCommand(
-                        channel_id=sender,
-                        channel_type="lobby",
+                        channel_id=channel,
+                        channel_type=channel_type,
                         sender_id=sender,
                         sender_name=sender_name,
                         command=name,
                         args=args,
                         message_ref=str(wamid),
                         root_id=str(root_id) if root_id else None,
-                        channel_name=profile_name,
+                        channel_name=None if group_id else profile_name,
                     )
                 )
                 return
@@ -897,14 +1067,14 @@ class WhatsAppAdapter(PlatformAdapter):
         pending, failures = _pending_files(message, kind)
         await self._on_message(
             InboundMessage(
-                channel_id=sender,
-                channel_type="lobby",
+                channel_id=channel,
+                channel_type=channel_type,
                 sender_id=sender,
                 sender_name=sender_name,
                 content=text,
                 message_ref=str(wamid),
                 root_id=str(root_id) if root_id else None,
-                channel_name=profile_name,
+                channel_name=None if group_id else profile_name,
                 pending_files=pending,
                 attachment_failures=failures,
                 replies_to_app=bool(business_number)
@@ -1099,7 +1269,9 @@ class WhatsAppAdapter(PlatformAdapter):
         data = await self._client.download(url, max_bytes=cap)
         return Attachment(filename=file.filename, mimetype=file.mimetype, data=data)
 
-    async def _report_reaction(self, sender: str, message: dict[str, Any]) -> None:
+    async def _report_reaction(
+        self, channel: str, sender: str, message: dict[str, Any]
+    ) -> None:
         """Report a reaction for usage telemetry. WhatsApp names the emoji
         put on, but a reaction taken off arrives with none, so a removal is
         not reported: there is nothing to say which reaction it was."""
@@ -1113,7 +1285,7 @@ class WhatsAppAdapter(PlatformAdapter):
             )
             return
         await self.report_reaction(
-            sender,
+            channel,
             str(target),
             sender_id=sender,
             reaction=emoji,
@@ -1121,7 +1293,7 @@ class WhatsAppAdapter(PlatformAdapter):
             added=True,
         )
 
-    async def _report_edit(self, sender: str, message: dict[str, Any]) -> None:
+    async def _report_edit(self, channel: str, message: dict[str, Any]) -> None:
         """A person changed a message they sent. WhatsApp tells a business
         only on a number it shares with the WhatsApp Business app."""
         edit = message.get("edit") or {}
@@ -1135,9 +1307,9 @@ class WhatsAppAdapter(PlatformAdapter):
             )
             return
         content = self._text_of(edited, str(edited.get("type", "")))
-        await self.report_message_edited(sender, str(original), content)
+        await self.report_message_edited(channel, str(original), content)
 
-    async def _report_revoke(self, sender: str, message: dict[str, Any]) -> None:
+    async def _report_revoke(self, channel: str, message: dict[str, Any]) -> None:
         """A person deleted a message they sent, which WhatsApp tells a
         business only on a number it shares with the WhatsApp Business app."""
         original = (message.get("revoke") or {}).get("original_message_id")
@@ -1147,7 +1319,7 @@ class WhatsAppAdapter(PlatformAdapter):
                 message.get("id"),
             )
             return
-        await self.report_message_deleted(sender, str(original))
+        await self.report_message_deleted(channel, str(original))
 
     async def _mark_read(self, message_id: str, *, typing: bool) -> None:
         """Best effort: a read receipt that fails costs the person a blue tick,
@@ -1335,7 +1507,25 @@ class WhatsAppAdapter(PlatformAdapter):
         A chat is named by the person's user id. One named by a phone number
         was linked to its room by an earlier release, and is refused rather
         than written to: its person now reaches Switch on a chat of their
-        own, which their next message makes."""
+        own, which their next message makes.
+
+        A group gets the message as a group; one still being made gets
+        nothing, as there is nowhere yet to send it."""
+        if is_pending_group(channel_id):
+            raise WhatsAppRefused(
+                f"WhatsApp group {channel_id} is still being made",
+                SendFailure(
+                    "chat",
+                    "WhatsApp hasn't finished making this room's group yet. If "
+                    "this lasts more than a few minutes, the Meta app isn't "
+                    "subscribed to the group webhook fields, and the group "
+                    "will never be connected.",
+                ),
+                code=None,
+                status=None,
+            )
+        if is_group(channel_id):
+            return {"recipient_type": "group", "to": channel_id}
         if channel_id.isdigit():
             raise WhatsAppRefused(
                 f"WhatsApp chat {channel_id} is named by a phone number",
@@ -1616,13 +1806,32 @@ class WhatsAppAdapter(PlatformAdapter):
     ) -> str | None:
         """Post a notice unattributed, as Telegram's adapter does, so it reads
         as Switch speaking rather than as one of the agents. WhatsApp shows
-        the business profile's name over it."""
-        return await self._send_text(
-            channel_id,
-            self._admin_body(self.translate_outbound(content), drawn),
-            thread_root_id,
-            relayed=True,
-        )
+        the business profile's name over it.
+
+        A group nobody has joined yet, or one still being made, takes no
+        message; a notice there is for its room, which shows it, so it is not
+        sent rather than failed."""
+        if is_pending_group(channel_id):
+            logger.debug(
+                "Not sending a notice to WhatsApp group %s: it is still being made",
+                channel_id,
+            )
+            return None
+        try:
+            return await self._send_text(
+                channel_id,
+                self._admin_body(self.translate_outbound(content), drawn),
+                thread_root_id,
+                relayed=True,
+            )
+        except WhatsAppRefused as refused:
+            if refused.code != 131020:
+                raise
+            logger.debug(
+                "Not sending a notice to WhatsApp group %s: nobody has joined it",
+                channel_id,
+            )
+            return None
 
     def defuse_mass_mentions(self, text: str) -> str:
         """Defuse the words as prose only: WhatsApp has no channel-wide
@@ -1733,7 +1942,8 @@ class WhatsAppAdapter(PlatformAdapter):
             ) from exc
         self._remember_unrelayed(ref)
         if on:
-            await self._mark_read(message_ref, typing=True)
+            # A group's typing indicator is not part of the Groups API.
+            await self._mark_read(message_ref, typing=not is_group(channel_id))
 
     # ── Session activity ─────────────────────────────────────────────────────
 
@@ -1984,7 +2194,11 @@ class WhatsAppAdapter(PlatformAdapter):
         hint: str,
     ) -> str:
         """Send `body` with `choices` to tap (`choices_message`), and keep
-        `hint`, what to do instead, for a tap on them that arrives empty."""
+        `hint`, what to do instead, for a tap on them that arrives empty. A
+        group takes no buttons, which is a `ValueError` as for buttons that
+        don't fit, so the caller sends text instead."""
+        if is_group(channel_id):
+            raise ValueError("WhatsApp groups take no buttons")
         ref = await self._send(
             channel_id,
             choices_message(body, choices, opener=opener),
@@ -2027,7 +2241,13 @@ class WhatsAppAdapter(PlatformAdapter):
                 f"The card has {len(buttons)} buttons, and WhatsApp draws at most "
                 f"{MAX_ROWS} on a message"
             )
-        link = links[0] if not buttons and len(links) == 1 else None
+        if buttons and is_group(channel_id):
+            raise CardRejectedError("WhatsApp groups take no buttons")
+        link = (
+            links[0]
+            if not buttons and len(links) == 1 and not is_group(channel_id)
+            else None
+        )
         written = [f"[{b.label}]({b.url})" for b in links if b is not link]
         agent = await self.agent_rendering(sender_name)
         card = "\n".join([to_text(spec, with_buttons=False), *written])
@@ -2128,6 +2348,8 @@ class WhatsAppAdapter(PlatformAdapter):
         message the core posts once it is answered says what happened.
         Where they don't fit, or WhatsApp refuses them, it is `fallback`,
         which says what to type."""
+        if is_group(channel_id) or is_pending_group(channel_id):
+            return await self.admin_message(channel_id, fallback, thread_root_id)
         body = self.translate_outbound(content) + _expiry(expires_at)
         choices = [Choice(button_press_id(b), b.label) for b in card_buttons(spec)]
         try:
@@ -2219,10 +2441,30 @@ class WhatsAppAdapter(PlatformAdapter):
         thread_ref: str | None,
         text: str,
     ) -> None:
-        """Reply in the person's chat, quoting the card they answered. Every
-        chat here is one person and the business number, so the notice is
-        theirs alone already and needs no name on it."""
-        await self._reply_quietly(channel_id, self._rich_escape(text), thread_ref)
+        """Reply in the person's chat, quoting the card they answered: their
+        own chat with the number is theirs alone already, so the notice needs
+        no name on it. In a group it goes to their own chat instead, or,
+        where WhatsApp won't send it there, to the group under their name."""
+        if not is_group(channel_id):
+            await self._reply_quietly(channel_id, self._rich_escape(text), thread_ref)
+            return
+        try:
+            await self._send_text(
+                actor_ref, self._rich_escape(text), None, relayed=False
+            )
+            return
+        except MessagePartlySent:
+            return
+        except (WhatsAppRefused, WhatsAppStillBusy, httpx.HTTPError) as exc:
+            logger.info(
+                "Telling %s in WhatsApp group %s, as their own chat won't take it: %s",
+                actor_ref,
+                channel_id,
+                exc,
+            )
+        await self._reply_quietly(
+            channel_id, self._rich_escape(f"{actor_name}: {text}"), thread_ref
+        )
 
     def responder_label(self, channel_id: str, external_user_id: str) -> str | None:
         """ "you" for the person whose chat it is. Every chat here is one person
@@ -2256,12 +2498,43 @@ class WhatsAppAdapter(PlatformAdapter):
         channel_type: ChannelType = "channel_public",
         owner_external_id: str | None = None,
     ) -> CreatedChannel:
-        raise ChannelCreationUnsupported(
-            "WhatsApp cannot create a chat: a person starts one by writing to the "
-            "business number, and its room is made then."
+        """Ask WhatsApp for a group that lets people in only once approved,
+        and return a placeholder for it: WhatsApp makes the group afterwards
+        and names it in a webhook, and the room then moves onto it
+        (`_group_made`). Public or private, the group is invite-only; the
+        room's type says only who in Switch can see it.
+
+        WhatsApp's subject is 128 characters at most and its description
+        2048, so longer ones are cut."""
+        subject = " ".join(name.split())[:128] or "Switch room"
+        try:
+            request_id = await self._client.create_group(
+                subject=subject, description=topic[:2048]
+            )
+        except WhatsAppGraphError as error:
+            raise BridgeOperationError(
+                "WhatsApp wouldn't make the group: "
+                f"{group_failure_reason(error.code, error.details or error.message)}"
+            ) from error
+        except httpx.HTTPError as error:
+            raise BridgeOperationError(
+                f"WhatsApp couldn't be reached to make the group: {error}"
+            ) from error
+        return CreatedChannel(
+            id=f"{PENDING_GROUP_PREFIX}{request_id}",
+            name=subject,
+            setup_note=(
+                "WhatsApp makes the group in the background, usually within "
+                "seconds, and then sends everyone in the room its invite link. "
+                "If nobody gets one within a few minutes, the Meta app isn't "
+                "subscribed to WhatsApp's group webhook fields "
+                f"({', '.join(sorted(GROUP_FIELDS))})."
+            ),
         )
 
     async def get_channel_type(self, channel_id: str) -> ChannelType:
+        if is_group(channel_id) or is_pending_group(channel_id):
+            return "channel_private"
         return "lobby"
 
     async def home_deeplink(self) -> str | None:
@@ -2295,12 +2568,14 @@ class WhatsAppAdapter(PlatformAdapter):
         """Every id: a WhatsApp chat reaches Switch only by a person writing
         to the business number, and its room is theirs with their
         switch-buddy. Bound to some other room by hand, a stranger would be
-        handed that room's agents."""
+        handed that room's agents. A group is made for its room, and only
+        that room may have it."""
         return (
             "A WhatsApp chat gets its room when the person writes to the "
             "business number: a room with their switch-buddy, once their "
-            "WhatsApp account is linked to Switch. A chat cannot be linked to "
-            "a room by its id."
+            "WhatsApp account is linked to Switch. A WhatsApp group is made "
+            "for its room by Switch. A chat or a group cannot be linked to a "
+            "room by its id."
         )
 
     async def require_bindable_channel(self, channel_id: str) -> None:
@@ -2319,9 +2594,629 @@ class WhatsAppAdapter(PlatformAdapter):
         user_names: list[str],
         user_external_ids: list[str],
     ) -> list[str]:
-        """A WhatsApp chat is one person and the business, so nobody else can be
-        added to it."""
-        return list(user_external_ids)
+        """Send each person the group's invite link, in their own chat with
+        the number: nobody can be put in a WhatsApp group. Returns those it
+        could not be sent to.
+
+        With a group invite template set up, the template is sent, which
+        WhatsApp delivers whenever the person last wrote. Without one it is an
+        ordinary message, which WhatsApp delivers only within 24 hours of
+        their last message to the number and fails afterwards, after the
+        send has returned; so the room is given the link to pass on as well.
+
+        A person's own chat is one person and the business, so nobody can be
+        added to it. A group still being made sends nothing yet and fails
+        nobody: everyone invited is sent the link once it is made."""
+        if is_pending_group(channel_id) or not user_external_ids:
+            return []
+        if not is_group(channel_id):
+            return list(user_external_ids)
+        shown = ", ".join(
+            self._shown_name(name, person)
+            for name, person in zip(user_names, user_external_ids, strict=True)
+        )
+        try:
+            link = await self._client.invite_link(channel_id)
+        except (WhatsAppGraphError, httpx.HTTPError) as exc:
+            logger.error(
+                "Could not read WhatsApp group %s's invite link to invite %d "
+                "people: %s",
+                channel_id,
+                len(user_external_ids),
+                exc,
+            )
+            reason = (
+                group_failure_reason(exc.code, exc.details or exc.message)
+                if isinstance(exc, WhatsAppGraphError)
+                else "WhatsApp couldn't be reached"
+            )
+            await self.report_channel_notice(
+                channel_id,
+                f"Couldn't send {shown} the invite to this room's WhatsApp group: "
+                f"{reason}. Add them to the room again to retry.",
+            )
+            return list(user_external_ids)
+        subject = await self._group_subject(channel_id)
+        unsent = [
+            person
+            for person in user_external_ids
+            if not await self._send_invite(person, channel_id, subject, link)
+        ]
+        if self._config.group_invite_template is None:
+            await self.report_channel_notice(
+                channel_id,
+                f"Sent {shown} the invite to this room's WhatsApp group. "
+                "WhatsApp delivers it only if they've written to the number in "
+                f"the last 24 hours; if it didn't reach them, send them {link} "
+                "yourself. They ask to join with it, and Switch lets them in.",
+            )
+        elif unsent:
+            names = dict(zip(user_external_ids, user_names, strict=True))
+            missed = ", ".join(self._shown_name(names[p], p) for p in unsent)
+            await self.report_channel_notice(
+                channel_id,
+                f"Couldn't send {missed} the invite to this room's WhatsApp "
+                f"group. Send them {link} yourself: they ask to join with it, "
+                "and Switch lets them in.",
+            )
+        return unsent
+
+    async def _send_invite(
+        self, person: str, group_id: str, subject: str | None, link: str
+    ) -> bool:
+        """Send one person a group's invite: the template when one is set up,
+        else a message with the link. Whether WhatsApp took it."""
+        template = self._config.group_invite_template
+        try:
+            if template is not None:
+                ref = await self._send(
+                    person,
+                    {
+                        "type": "template",
+                        "template": {
+                            "name": template,
+                            "language": {
+                                "code": self._config.group_invite_template_language
+                            },
+                            "components": [
+                                {
+                                    "type": "body",
+                                    "parameters": [
+                                        {"type": "group_id", "group_id": group_id}
+                                    ],
+                                }
+                            ],
+                        },
+                    },
+                    None,
+                )
+                self._remember_unrelayed(ref)
+            else:
+                room = f"the Switch room “{subject}”" if subject else "a Switch room"
+                await self._send_text(
+                    person,
+                    f"📨 You've been added to {room}, which is a WhatsApp group. "
+                    f"Open {link} and ask to join; Switch lets you in.",
+                    None,
+                    relayed=False,
+                )
+        except MessagePartlySent:
+            return True
+        except (WhatsAppRefused, WhatsAppStillBusy, httpx.HTTPError) as exc:
+            logger.warning(
+                "Could not send %s the invite to WhatsApp group %s: %s",
+                person,
+                group_id,
+                exc,
+            )
+            return False
+        return True
+
+    async def _group_subject(self, group_id: str) -> str | None:
+        """A group's subject, for naming it in an invite; None, logged, when
+        Graph won't say."""
+        try:
+            info = await self._client.group_info(group_id, fields="subject")
+        except (WhatsAppGraphError, httpx.HTTPError) as exc:
+            logger.warning(
+                "Could not read WhatsApp group %s's subject: %s", group_id, exc
+            )
+            return None
+        subject = info.get("subject")
+        return subject if isinstance(subject, str) and subject else None
+
+    async def remove_users_from_channel(
+        self, channel_id: str, user_external_ids: list[str]
+    ) -> list[str]:
+        """Ask WhatsApp to take these people out of a group, and return the
+        ids it refused outright. Only those in the group are asked for:
+        someone only invited has nothing to be taken out of. WhatsApp takes
+        them out afterwards, and says in a webhook who it would not take
+        out (`_group_left`), which the room is told.
+
+        A person's own chat with the number has nobody else to remove."""
+        if is_pending_group(channel_id) or not user_external_ids:
+            return []
+        if not is_group(channel_id):
+            return list(user_external_ids)
+        try:
+            present = set(await self._participants(channel_id))
+        except (WhatsAppGraphError, httpx.HTTPError) as exc:
+            logger.warning(
+                "Could not read who is in WhatsApp group %s before removing "
+                "people; asking for each of them: %s",
+                channel_id,
+                exc,
+            )
+            present = set(user_external_ids)
+        leaving = [person for person in user_external_ids if person in present]
+        refused: list[str] = []
+        for start in range(0, len(leaving), GROUP_SIZE):
+            batch = leaving[start : start + GROUP_SIZE]
+            try:
+                await self._client.remove_participants(channel_id, batch)
+            except (WhatsAppGraphError, httpx.HTTPError) as exc:
+                logger.warning(
+                    "WhatsApp would not take %d people out of group %s: %s",
+                    len(batch),
+                    channel_id,
+                    exc,
+                )
+                refused.extend(batch)
+        return refused
+
+    async def _participants(self, group_id: str) -> dict[str, dict[str, Any]]:
+        """Each person in a group, by user id, as Graph lists them. Raises
+        what Graph raises."""
+        info = await self._client.group_info(
+            group_id, fields="participants,total_participant_count"
+        )
+        found: dict[str, dict[str, Any]] = {}
+        for participant in info.get("participants") or []:
+            if not isinstance(participant, dict):
+                continue
+            user_id = participant.get("user_id")
+            if isinstance(user_id, str) and user_id:
+                found[user_id] = participant
+        total = info.get("total_participant_count")
+        if isinstance(total, int) and total > len(found):
+            raise WhatsAppGraphError(
+                status=200,
+                code=None,
+                error_type=None,
+                message=(
+                    f"Graph counts {total} people in group {group_id} but names "
+                    f"{len(found)} by user id"
+                ),
+                details=None,
+            )
+        return found
+
+    async def list_channel_members(
+        self, channel_id: str, *, known_people: Collection[str] = ()
+    ) -> ChannelMembers | None:
+        """Who is in a group, by user id; None for a person's own chat with
+        the number, which has nobody to line up. Graph lists no profile name,
+        so a person Switch knows is listed with none, and anyone else by
+        their username or user id, which their first message replaces. A
+        group still being made, or one Graph won't list, is an empty listing
+        cut short, so nobody is taken for gone."""
+        if is_pending_group(channel_id):
+            return ChannelMembers(members={}, complete=False)
+        if not is_group(channel_id):
+            return None
+        try:
+            participants = await self._participants(channel_id)
+        except (WhatsAppGraphError, httpx.HTTPError) as exc:
+            logger.warning(
+                "Could not list who is in WhatsApp group %s: %s", channel_id, exc
+            )
+            return ChannelMembers(members={}, complete=False)
+        known = set(known_people)
+        members: dict[str, str] = {}
+        for user_id, participant in participants.items():
+            if user_id in known:
+                members[user_id] = ""
+                continue
+            username = str(participant.get("username") or "").strip().lstrip("@")
+            members[user_id] = _handle(
+                _Profile(name=None, username=username or None), user_id
+            )
+        return ChannelMembers(members=members, complete=True)
+
+    def can_list_channel_members(
+        self, channel_id: str, channel_type: str | None
+    ) -> bool:
+        return is_group(channel_id) or is_pending_group(channel_id)
+
+    async def pending_join_requests(self, channel_id: str) -> list[InboundJoinRequest]:
+        """The requests waiting to join a group. Raises what Graph raises."""
+        if not is_group(channel_id):
+            return []
+        requests: list[InboundJoinRequest] = []
+        for item in await self._client.join_requests(channel_id):
+            user_id = item.get("user_id")
+            request_id = item.get("join_request_id")
+            if not isinstance(user_id, str) or not isinstance(request_id, str):
+                continue
+            username = item.get("username")
+            requests.append(
+                InboundJoinRequest(
+                    channel_id=channel_id,
+                    external_user_id=user_id,
+                    external_username=username if isinstance(username, str) else None,
+                    request_ref=request_id,
+                )
+            )
+        return requests
+
+    async def answer_join_requests(
+        self, channel_id: str, *, approve: list[str], reject: list[str]
+    ) -> dict[str, str]:
+        """Approve and reject requests to join a group; returns, for each
+        request WhatsApp would not settle, why. A request no longer open
+        (withdrawn, or settled already) is not a failure to reject."""
+        failed: dict[str, str] = {}
+        for approving, refs in ((True, approve), (False, reject)):
+            if not refs:
+                continue
+            if not is_group(channel_id):
+                failed.update(dict.fromkeys(refs, "the group isn't made yet"))
+                continue
+            try:
+                answer = await self._client.answer_join_requests(
+                    channel_id, refs, approve=approving
+                )
+            except WhatsAppGraphError as error:
+                failed.update(
+                    dict.fromkeys(
+                        refs,
+                        group_failure_reason(
+                            error.code, error.details or error.message
+                        ),
+                    )
+                )
+                continue
+            except httpx.HTTPError as error:
+                failed.update(
+                    dict.fromkeys(refs, f"WhatsApp couldn't be reached ({error})")
+                )
+                continue
+            for item in answer.get("failed_join_requests") or []:
+                if not isinstance(item, dict):
+                    continue
+                errors = item.get("errors")
+                first = errors[0] if isinstance(errors, list) and errors else {}
+                if (
+                    not approving
+                    and isinstance(first, dict)
+                    and first.get("code") == 131213
+                ):
+                    continue
+                failed[str(item.get("join_request_id"))] = first_error_reason(errors)
+        return failed
+
+    async def retire_channel(self, external_channel_id: str) -> RetireOutcome:
+        """Delete a deleted room's group, which takes everyone out of it. A
+        group still being made is deleted when WhatsApp makes it, as no room
+        is waiting for it then (`_group_made`); a person's own chat stays."""
+        if not is_group(external_channel_id):
+            return RetireOutcome(outcome="kept")
+        try:
+            await self._client.delete_group(external_channel_id)
+        except WhatsAppGraphError as error:
+            if error.code == 131041:
+                return RetireOutcome(outcome="deleted")
+            return RetireOutcome.failed(
+                "WhatsApp wouldn't delete the group: "
+                f"{group_failure_reason(error.code, error.details or error.message)}"
+            )
+        except httpx.HTTPError as error:
+            return RetireOutcome.failed(
+                f"WhatsApp couldn't be reached to delete the group: {error}"
+            )
+        return RetireOutcome(outcome="deleted")
+
+    # ── Group events ─────────────────────────────────────────────────────────
+
+    async def _dispatch_group(
+        self, group: dict[str, Any], value: dict[str, Any]
+    ) -> None:
+        """Hand on what one group event says: a group made, someone joining,
+        asking to join or leaving, a suspension."""
+        kind = group.get("type")
+        if kind == "group_create":
+            await self._group_made(group)
+            return
+        group_id = group.get("group_id")
+        if not isinstance(group_id, str) or not group_id:
+            logger.warning("Ignoring a WhatsApp %s event that names no group", kind)
+            return
+        if kind == "group_participants_add":
+            for participant in group.get("added_participants") or []:
+                if isinstance(participant, dict):
+                    await self._group_joined(group_id, participant)
+        elif kind == "group_join_request_created":
+            await self._group_join_requested(group_id, group)
+        elif kind == "group_join_request_revoked":
+            logger.info(
+                "%s withdrew their request to join WhatsApp group %s",
+                group.get("user_id"),
+                group_id,
+            )
+        elif kind == "group_participants_remove":
+            await self._group_left(group_id, group, value)
+        elif kind == "group_suspend":
+            await self.report_channel_notice(
+                group_id,
+                "WhatsApp has suspended this room's group for breaking its "
+                "policies: nothing reaches the group until WhatsApp lifts the "
+                "suspension.",
+            )
+        elif kind == "group_suspend_cleared":
+            await self.report_channel_notice(
+                group_id,
+                "WhatsApp has lifted the suspension on this room's group, and "
+                "messages reach it again.",
+            )
+        elif kind == "group_delete":
+            if group.get("errors"):
+                logger.error(
+                    "WhatsApp would not delete group %s: %s",
+                    group_id,
+                    first_error_reason(group.get("errors")),
+                )
+            else:
+                logger.info("WhatsApp deleted group %s", group_id)
+        elif kind == "group_settings_update":
+            logger.info("WhatsApp changed group %s's settings: %s", group_id, group)
+        else:
+            logger.warning(
+                "Ignoring a WhatsApp group event of a type Switch doesn't know: %s",
+                kind,
+            )
+
+    async def _group_made(self, group: dict[str, Any]) -> None:
+        """WhatsApp made a group Switch asked for, or could not: move the
+        room on its placeholder onto it, or tell the room why not.
+
+        The room is bound to the placeholder once the call that asked for
+        the group returns, which can be after this webhook arrives, so the
+        move is tried again for `_GROUP_ROOM_WAIT`. A group no room is
+        waiting for by then (the room was deleted, or never made) is deleted,
+        as nobody could reach it."""
+        request_id = group.get("request_id")
+        group_id = group.get("group_id")
+        placeholder = f"{PENDING_GROUP_PREFIX}{request_id}"
+        if not isinstance(request_id, str) or not request_id:
+            logger.error("WhatsApp reported a group made for no request: %s", group)
+            return
+        errors = group.get("errors")
+        if errors or not isinstance(group_id, str) or not group_id:
+            reason = first_error_reason(errors) if errors else "it named no group"
+            logger.error(
+                "WhatsApp couldn't make the group for request %s: %s",
+                request_id,
+                reason,
+            )
+            await self.report_channel_notice(
+                placeholder,
+                f"WhatsApp couldn't make this room's group: {reason}. Nothing "
+                "in the room reaches WhatsApp; make a new room to try again.",
+            )
+            return
+        if self._on_channel_migrated is None:
+            logger.error(
+                "WhatsApp made group %s for request %s before the bridge "
+                "started; its room stays on the placeholder",
+                group_id,
+                request_id,
+            )
+            return
+        waited = 0.0
+        while not await self._on_channel_migrated(placeholder, group_id):
+            if waited >= _GROUP_ROOM_WAIT:
+                logger.error(
+                    "WhatsApp made group %s for request %s, but no room is "
+                    "waiting for it after %.0fs; deleting it, as nobody can "
+                    "reach it",
+                    group_id,
+                    request_id,
+                    waited,
+                )
+                await self._delete_unwanted_group(group_id)
+                return
+            await asyncio.sleep(_GROUP_ROOM_STEP)
+            waited += _GROUP_ROOM_STEP
+
+    async def _delete_unwanted_group(self, group_id: str) -> None:
+        try:
+            await self._client.delete_group(group_id)
+        except (WhatsAppGraphError, httpx.HTTPError) as exc:
+            logger.error(
+                "Could not delete WhatsApp group %s, which no room uses; it "
+                "stays until deleted through the Groups API: %s",
+                group_id,
+                exc,
+            )
+
+    async def _group_joined(self, group_id: str, participant: dict[str, Any]) -> None:
+        user_id = participant.get("user_id")
+        if not isinstance(user_id, str) or not user_id:
+            logger.warning(
+                "Someone joined WhatsApp group %s whom WhatsApp names by no user id",
+                group_id,
+            )
+            return
+        if self._on_user_joined is None:
+            logger.error(
+                "%s joined WhatsApp group %s before the bridge started; the "
+                "room's next line-up adds them",
+                user_id,
+                group_id,
+            )
+            return
+        username = str(participant.get("username") or "").strip().lstrip("@")
+        await self._on_user_joined(
+            InboundUserJoin(
+                channel_id=group_id,
+                channel_type="channel_private",
+                external_user_id=user_id,
+                external_username=_handle(
+                    _Profile(name=None, username=username or None), user_id
+                ),
+            )
+        )
+
+    async def _group_join_requested(self, group_id: str, group: dict[str, Any]) -> None:
+        user_id = group.get("user_id")
+        request_id = group.get("join_request_id")
+        if not isinstance(user_id, str) or not isinstance(request_id, str):
+            logger.warning(
+                "Ignoring a request to join WhatsApp group %s that names no "
+                "person or request: %s",
+                group_id,
+                group,
+            )
+            return
+        username = group.get("username")
+        await self.report_join_request(
+            InboundJoinRequest(
+                channel_id=group_id,
+                external_user_id=user_id,
+                external_username=username if isinstance(username, str) else None,
+                request_ref=request_id,
+            )
+        )
+
+    async def _group_left(
+        self, group_id: str, group: dict[str, Any], value: dict[str, Any]
+    ) -> None:
+        """People left a group, or were taken out of it: they leave its room
+        too. Taken out by the business means by Switch, which is the only
+        way a business removes anyone; WhatsApp then never lets them back in
+        by link. Anyone WhatsApp would not take out is told to the room,
+        except someone who was not in the group to begin with."""
+        initiated_by = group.get("initiated_by") or value.get("initiated_by")
+        by_business = initiated_by == "business" or (
+            initiated_by is None and bool(group.get("request_id"))
+        )
+        for participant in group.get("removed_participants") or []:
+            user_id = (
+                participant.get("user_id") if isinstance(participant, dict) else None
+            )
+            if not isinstance(user_id, str) or not user_id:
+                continue
+            await self._user_left(
+                InboundUserLeave(
+                    channel_id=group_id,
+                    external_user_id=user_id,
+                    removed_by_name=_GROUP_REMOVER if by_business else None,
+                )
+            )
+        stayed: list[str] = []
+        for participant in group.get("failed_participants") or []:
+            if not isinstance(participant, dict):
+                continue
+            errors = participant.get("errors") or group.get("errors")
+            first = errors[0] if isinstance(errors, list) and errors else {}
+            if isinstance(first, dict) and first.get("code") == 131212:
+                continue
+            stayed.append(first_error_reason(errors))
+        if stayed:
+            count = len(stayed)
+            who = "1 person" if count == 1 else f"{count} people"
+            await self.report_channel_notice(
+                group_id,
+                f"{who} taken out of this room {'is' if count == 1 else 'are'} "
+                f"still in its WhatsApp group: WhatsApp wouldn't remove them "
+                f"({stayed[0]}). While they're in the group they're back in the "
+                "room.",
+            )
+
+    # ── Groups upkeep ────────────────────────────────────────────────────────
+
+    async def _keep_groups_checked(self) -> None:
+        """On the process holding the bridge: ask WhatsApp now and every hour
+        whether the number may make groups, storing the answer every process
+        reads (`channel_creation_blocker`); and, while it may, line up each
+        group's room, which also takes out people whose invitations lapsed.
+        The first time it may, check the Meta app delivers the group webhook
+        fields. A failed round is logged and tried again in an hour."""
+        subscriptions_checked = False
+        while True:
+            if self.still_holds():
+                try:
+                    await self._check_groups_eligibility()
+                    if self._groups_eligibility == GROUPS_ELIGIBLE:
+                        if not subscriptions_checked:
+                            await self._check_group_subscriptions()
+                            subscriptions_checked = True
+                        self._resync_members(
+                            sorted(
+                                c for c in self._bridged_channel_ids() if is_group(c)
+                            )
+                        )
+                except (WhatsAppGraphError, httpx.HTTPError):
+                    logger.exception(
+                        "Could not check WhatsApp groups for phone number %s; "
+                        "trying again in an hour",
+                        self._config.phone_number_id,
+                    )
+            await asyncio.sleep(_GROUPS_RECHECK_SECONDS)
+
+    async def _check_groups_eligibility(self) -> None:
+        """Ask WhatsApp for the number's Official Business Account status and
+        store it when it changed."""
+        standing = await self._client.official_business_account()
+        status = str(standing.get("oba_status") or "NOT_STARTED")
+        if status == self._groups_eligibility:
+            return
+        if self._persist_learned_config is None:
+            logger.error(
+                "WhatsApp number %s's blue tick status is %s, but there is "
+                "nowhere to store it; rooms can't be made from Switch",
+                self._config.phone_number_id,
+                status,
+            )
+            return
+        await self._persist_learned_config("groups_eligibility", status)
+        self._groups_eligibility = status
+        if status == GROUPS_ELIGIBLE:
+            logger.info(
+                "WhatsApp number %s has its blue tick: rooms can be made as groups",
+                self._config.phone_number_id,
+            )
+        else:
+            logger.info(
+                "WhatsApp number %s has no blue tick (status %s): rooms can't "
+                "be made from Switch",
+                self._config.phone_number_id,
+                status,
+            )
+
+    async def _check_group_subscriptions(self) -> None:
+        """Say, loudly, when the Meta app is not subscribed to the group
+        webhook fields: a group Switch makes then never reaches its room,
+        and nobody can join one."""
+        subscriptions = await self._client.app_subscriptions(app_id=self._config.app_id)
+        fields = {
+            field.get("name")
+            for subscription in subscriptions
+            if subscription.get("object") == "whatsapp_business_account"
+            for field in subscription.get("fields") or []
+            if isinstance(field, dict)
+        }
+        missing = GROUP_FIELDS - fields
+        if missing:
+            logger.error(
+                "The Meta app %s isn't subscribed to WhatsApp's %s webhook "
+                "field(s), so a group Switch makes never reaches its room and "
+                "nobody can join it. Subscribe them in the app's WhatsApp use "
+                "case → Configuration → Webhook fields.",
+                self._config.app_id,
+                ", ".join(sorted(missing)),
+            )
 
     async def create_agent_identity(self, agent: AgentIdentity) -> None:
         """Nothing: agents have no identity of their own on WhatsApp."""
@@ -2445,6 +3340,14 @@ def _batch_id(messages: list[Any]) -> str:
     if len(parts) == 1:
         return parts[0]
     return "batch:" + hashlib.sha256("\n".join(parts).encode()).hexdigest()
+
+
+def _groups_event_id(groups: list[Any]) -> str:
+    """The receipt key for a body of group events: all of what it says, since
+    group events carry no id of their own, so a repeat delivery of the same
+    body is known and a different event about the same group is not."""
+    encoded = json.dumps(groups, sort_keys=True, separators=(",", ":"))
+    return "groups:" + hashlib.sha256(encoded.encode()).hexdigest()
 
 
 def _required_str(item: Any, key: str, what: str) -> str:

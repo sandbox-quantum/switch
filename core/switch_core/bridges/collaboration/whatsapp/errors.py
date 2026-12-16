@@ -43,7 +43,7 @@ class SendFailure(NamedTuple):
 
 #: Throttles Meta asks to wait out and try again: its throughput limit, and
 #: too many messages to the same person in a short time.
-_WAIT_CODES = frozenset({130429, 131056})
+_WAIT_CODES = frozenset({130429, 131056, 131208})
 #: Rate limits on the app or the business account as a whole, which last far
 #: longer than a delivery should hold the room for.
 _DEFER_CODES = frozenset({4, 17, 341, 80007})
@@ -93,6 +93,56 @@ _NOT_REGISTERED = (
     "register it in WhatsApp Manager."
 )
 
+GROUP_SUSPENDED = (
+    "WhatsApp has suspended the group for breaking its policies, so nothing "
+    "can be sent to it until WhatsApp lifts the suspension."
+)
+GROUP_NOT_ELIGIBLE = (
+    "WhatsApp doesn't let this number use groups. Groups need the number to "
+    "have WhatsApp's blue tick (an Official Business Account), and aren't "
+    "available on a number shared with the WhatsApp Business app."
+)
+
+#: Why WhatsApp would not do something to a group or one of its people,
+#: completing "WhatsApp wouldn't …: …".
+_GROUP_REASONS: Mapping[int, str] = {
+    131203: "they haven't accepted WhatsApp's latest terms of service",
+    131204: "the group is full: WhatsApp groups hold 8 people besides the business",
+    131207: GROUP_SUSPENDED.rstrip("."),
+    131208: "too many group changes in a short time; try again in a few minutes",
+    131211: "this number has made as many groups as WhatsApp allows",
+    131212: "they aren't in the group",
+    131213: "their request to join is no longer open",
+    131214: (
+        "WhatsApp has paused making groups on this number for a while, because "
+        "of the marketing messages it sent in the past week"
+    ),
+    131215: GROUP_NOT_ELIGIBLE.rstrip("."),
+    131041: "the group no longer exists, or the business number isn't in it",
+}
+
+
+def group_failure_reason(code: Any, words: Any) -> str:
+    """Why WhatsApp refused a group operation, from its error code and its
+    own words, completing "WhatsApp wouldn't …: …"."""
+    if isinstance(code, int) and code in _GROUP_REASONS:
+        return _GROUP_REASONS[code]
+    said = _sentence(str(words or "no reason given"))
+    return f"{said} (code {code})" if code is not None else said
+
+
+def first_error_reason(errors: Any) -> str:
+    """`group_failure_reason` for the first of the errors a group webhook or
+    answer carries."""
+    first = errors[0] if isinstance(errors, list) and errors else {}
+    if not isinstance(first, dict):
+        first = {}
+    details = (first.get("error_data") or {}).get("details")
+    return group_failure_reason(
+        first.get("code"), details or first.get("message") or first.get("title")
+    )
+
+
 _CHAT_REASONS: Mapping[int, str] = {
     131047: WINDOW_CLOSED,
     131026: (
@@ -124,6 +174,15 @@ _CHAT_REASONS: Mapping[int, str] = {
     131037: (
         "the business number's display name hasn't been approved by WhatsApp yet."
     ),
+    131020: (
+        "nobody has joined the WhatsApp group yet, and WhatsApp delivers "
+        "nothing to a group with only the business in it."
+    ),
+    131041: (
+        "the WhatsApp group no longer exists, or the business number is no "
+        "longer in it."
+    ),
+    131207: GROUP_SUSPENDED,
     131048: _SENDING_LIMITED,
     131049: _SENDING_LIMITED,
     131064: _SENDING_LIMITED,

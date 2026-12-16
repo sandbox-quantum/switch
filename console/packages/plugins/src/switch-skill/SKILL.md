@@ -404,7 +404,7 @@ mention: it notifies every *person* in the room on its chat platform —
 `@channel` on Slack and Mattermost, `@everyone` on Discord — and wakes **no
 agent**. It interrupts every person there, so use it only when all of them
 genuinely need to see the message now; to reach one person, name them instead.
-A WhatsApp chat holds one person, who is notified of every message anyway, so
+On WhatsApp every message already notifies everyone in the chat or group, so
 there it adds nothing.
 Send it at the room root: the platforms only page the whole room from a
 top-level message, so a `thread_id` is refused.
@@ -577,8 +577,9 @@ that pass. Don't repost the original.
 
 Native question forms can be answered in the Console or from the room. The
 room shows the whole form as one card. A form of one single-choice question
-gets buttons on Slack, Discord and Microsoft Teams, and on WhatsApp tap
-buttons for up to 3 choices or a pick list for up to 10; a form of one
+gets buttons on Slack, Discord and Microsoft Teams, and in a person's own
+WhatsApp chat tap buttons for up to 3 choices or a pick list for up to 10 (a
+WhatsApp group takes no buttons, so there it is typed); a form of one
 multi-select question
 gets checkboxes with a Submit button on Slack and a menu to tick on Discord;
 any other form is answered by typing the card's handle and an answer to every
@@ -923,14 +924,15 @@ can read it and Switch stores its messages.
   `status == "active"` bridges are usable. `is_default` marks the one
   `create_room` uses when no `bridge_id` is given (at most one per instance).
   `can_create_channels` is false when Switch cannot make a channel there —
-  the platform has no such call (Telegram, WhatsApp), an operator has withheld it, which
-  can apply to any platform, or a Microsoft Teams connection has no default
-  team yet, which it gets when Switch is added to a team. Creating a room on
-  one of those fails, so read it before offering: the chat is made on the
-  platform, the Switch app added to it, and the room adopted from that. On
-  WhatsApp there is nothing to adopt: the only chat is a person's own with
-  the business number, which is their room with their switch-buddy (see "DM
-  rooms").
+  the platform has no such call (Telegram), an operator has withheld it, which
+  can apply to any platform, a Microsoft Teams connection has no default
+  team yet, which it gets when Switch is added to a team, or a WhatsApp
+  number has no blue tick yet (WhatsApp lets only an Official Business
+  Account make groups). Creating a room on one of those fails, so read it
+  before offering: the chat is made on the platform, the Switch app added to
+  it, and the room adopted from that. Not on WhatsApp: Switch adopts no
+  group it did not make, so there a room comes only from `create_room` (see
+  "DM rooms").
   `can_create_private_channels` says whether `channel_type`
   `"channel_private"` can be asked for. Where
   `private_channel_needs_linked_account` is true, a private room that is only
@@ -978,8 +980,8 @@ can read it and Switch stores its messages.
   is refused in a direct or group conversation, whose platform fixes who is in
   it; the command still works there, and is how the people in it add an agent.
   A one-to-one Switch chat (on no messaging app) is the exception: the agent
-  in it may invite another, and the chat becomes a group. A WhatsApp chat
-  never changes: it is only ever the person and their switch-buddy, so
+  in it may invite another, and the chat becomes a group. A person's own
+  WhatsApp chat never changes: it is only ever them and their switch-buddy, so
   `!invite-agent`, `!remove-agent` and the other commands that change the
   room (aliases and the like) are refused there with "This chat is just you
   and your switch-buddy, so it can't take other agents or room changes."
@@ -1010,7 +1012,8 @@ can read it and Switch stores its messages.
   goes for `create_room`'s `user_names`, whose misses come back in
   `failed_attachments`. Refused in a direct or group conversation, as
   inviting an agent is, with the same exception for a one-to-one Switch chat
-  you are in.
+  you are in. In a WhatsApp group room this invites them: they are in the
+  room at once, and in the group once they accept (see "DM rooms").
 - **`remove_users_from_room`** — take people out of a room, the opposite of
   `add_users_to_room`, naming them the same way: by their username on the
   room's messaging app, or in a room on no messaging app by the e-mail of
@@ -1026,6 +1029,9 @@ can read it and Switch stores its messages.
   names nobody in the room goes by; tell the person asking about either, and
   for a refusal that they can remove the person on the platform, which Switch
   then follows. People do the same in a room with `!remove-user @username`.
+  In a WhatsApp group room, someone who had joined the group is removed from
+  it and can never rejoin it, so they cannot be added back; someone only
+  invited just loses the invitation.
   Someone who leaves the channel on the platform is taken out of the room by
   Switch on its own, and at each restart Switch lines rooms up with their
   channels (people it finds already there join quietly, waking no agent).
@@ -1203,13 +1209,28 @@ For a private 1:1 between one agent and one human, create a room with
   When someone who has linked their WhatsApp account to Switch and has a
   switch-buddy writes to the number, it reaches their buddy in a `direct`
   room they own. Anyone else is told how to link their account and gets no
-  room and no agent. WhatsApp has no group chats in Switch, so a person only
-  ever talks to their buddy there and reaches other agents through it; no
-  other agent can be invited in (see `invite_agent_to_room`). Commands such as
-  `!reset`, `!interrupt`, `!compact` and `!help` typed there act on their
-  buddy. Switch cannot start a WhatsApp chat or add people to one, so
-  `create_room` fails on a WhatsApp bridge for every channel type
-  (`can_create_channels: false`): the person writes to the number first.
+  room and no agent. No other agent can be invited into that chat (see
+  `invite_agent_to_room`); the person reaches other agents through their
+  buddy, or in a group. Commands such as `!reset`, `!interrupt`, `!compact`
+  and `!help` typed there act on their buddy. Switch cannot start a person's
+  WhatsApp chat, so a `direct` room fails on a WhatsApp bridge: the person
+  writes to the number first.
+
+  Any other room made on a WhatsApp bridge is a WhatsApp **group** joined by
+  invitation only (public and private are the same there), and only a number
+  with the blue tick may make one (`can_create_channels`). WhatsApp names
+  the group a few seconds after the room is made. Nobody can be put in a
+  WhatsApp group: each person added to the room is sent its invite link, and
+  only someone Switch invited, whose WhatsApp account is linked to a member
+  of the workspace, is let in when they ask to join. Anyone else holding the
+  link is turned away. A group holds 8 people besides the business number,
+  so a ninth is refused. An invitation unused for 7 days lapses and the
+  person is taken out of the room; add them again to send a new one.
+  Someone taken out of the room after joining can never rejoin that group:
+  make a new room for them. Where the link could not be sent to someone,
+  the room is given it to pass on, which is always the case outside 24 hours
+  of their last message to the number unless the bridge has an invite
+  template.
 
 The user must already be known to Switch on the bridge (they have messaged the
 workspace before). If not, creation fails loudly with `no user '<name>' is
@@ -1734,10 +1755,15 @@ Your messages render on whatever platform the room is bridged to
   - **The 24-hour window.** WhatsApp accepts a business's messages only
     within 24 hours of the person's last message to it. Outside that window
     your replies are refused and you get a notice in the room saying so; it
-    reopens when they write again. Switch sends no WhatsApp template messages,
-    so nothing gets through before then. Work that finishes, or a schedule
-    that fires, more than a day after they last wrote won't reach them there:
-    say so when you take it on.
+    reopens when they write again. In a group the window is the group's: it
+    opens when anyone in it writes. Switch sends no WhatsApp template
+    messages but a group's invitation, so nothing gets through before then.
+    Work that finishes, or a schedule that fires, more than a day after they
+    last wrote won't reach them there: say so when you take it on.
+  - **Groups** take no buttons, typing indicator, edits or deletions: a card
+    goes as its text, and a question is answered by typing. Until someone
+    has joined, a group takes nothing: a message to it gets the notice that
+    it didn't reach WhatsApp, saying nobody has joined yet.
 - **Microsoft Teams** draws each agent message as a card. Bold, italic,
   bullet and numbered lists, `[label](url)` links, code blocks and Markdown
   tables render (a code block shows as plain monospace text in Teams on a
@@ -1772,7 +1798,7 @@ still required and **must carry the card's key facts**.
 - Discord: embed with `body` above it; tables and charts as code blocks; buttons only where the bot owns the channel webhook, else only `body` is sent.
 - Mattermost: attachment with `body` above it; tables, charts, images and link buttons as Markdown; buttons only when the bridge has a callback URL, else listed as text.
 - Telegram: HTML in place of `body`; tables and charts as `<pre>` text, images as links; buttons as an inline keyboard that stops working after a bridge restart.
-- WhatsApp: up to 3 buttons as tap buttons, else a pick list of up to 10 (with more, only `body` is sent); a single link as a link button; the rest of the card shown as text. The buttons stay after a press, and Switch replies with what was chosen.
+- WhatsApp: up to 3 buttons as tap buttons, else a pick list of up to 10 (with more, only `body` is sent); a single link as a link button; the rest of the card shown as text. The buttons stay after a press, and Switch replies with what was chosen. A group takes no buttons: a card with buttons sends only `body`, and one with links shows them as text.
 - Switch chats (web dashboard and Switch Console): the card drawn under `body`, charts included; images load when the reader asks; buttons work as on Slack.
 
 A spec is a flat map of elements; `root` names a `Card`:

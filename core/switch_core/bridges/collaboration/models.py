@@ -393,6 +393,21 @@ class InboundUserLeave(BaseModel):
     removed_by_name: str | None = None
 
 
+class InboundJoinRequest(BaseModel):
+    """Someone asked to join a channel that lets people in only once they are
+    approved, as a WhatsApp group made with join approval does.
+
+    `request_ref` is the platform's id for the request, which the adapter is
+    handed back to approve or reject it (`PlatformAdapter.answer_join_requests`).
+    `external_username` is what the platform calls the person, where it says.
+    """
+
+    channel_id: str
+    external_user_id: str
+    external_username: str | None
+    request_ref: str
+
+
 class ChannelMembers(BaseModel):
     """Who a platform says is in a channel, for lining a room up with it.
 

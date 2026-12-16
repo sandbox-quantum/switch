@@ -258,6 +258,16 @@ class CollaborationBridgeStore:
         bridge.connection_config = config
         await session.flush()
 
+    async def set_learned_config(
+        self, session: AsyncSession, bridge_id: str, key: str, value: object
+    ) -> None:
+        """Persist one value a bridge learned from its platform into
+        ``connection_config``. Reassigns the dict so SQLAlchemy tracks the
+        change."""
+        bridge = await self._locked_for_config_update(session, bridge_id)
+        bridge.connection_config = {**(bridge.connection_config or {}), key: value}
+        await session.flush()
+
     async def replace_team(
         self,
         session: AsyncSession,

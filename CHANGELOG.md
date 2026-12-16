@@ -357,6 +357,18 @@ version of their own to them without also giving them a release of their own.
   them; writing to the number again brings them to their switch-buddy. A
   reply WhatsApp refuses, at once or after accepting it, is told in the room,
   and a throttle or outage delays a reply rather than dropping it.
+- **WhatsApp groups.** On a number with the blue tick (an Official Business
+  Account), a room made on the WhatsApp bridge is a WhatsApp group joined by
+  invitation only. Each person added to the room is sent the group's invite
+  link (as a template message when the bridge names an approved invite
+  template, so it reaches people outside the 24-hour window), and only people
+  Switch invited whose WhatsApp account is linked to a member of the
+  workspace are let in; anyone else holding the link is turned away, and the
+  room is told when a member asks uninvited. Invitations lapse after 7 days
+  and the person leaves the room. A group holds 8 people, someone taken out
+  after joining can't be added back, deleting the room deletes the group,
+  and cards in a group go as text. The bridge needs the four group webhook
+  fields subscribed, and logs an error naming any that are missing.
 
 #### Fixed
 - **One stuck box removal no longer holds up every other.** The box operator
