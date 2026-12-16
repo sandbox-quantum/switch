@@ -127,11 +127,11 @@ properties:
       does not gate, because it reads only a skill the agent wears or its
       template carries, which the agent is delivered anyway, so reading one
       is not acting for the owner; its columns assert that a skill of the
-      owner's the agent does not wear is not read in any row. One row is an
-      expected failure: an agent of the owner's in another workspace that
-      anyone can address stops the tools here, where the database connection
-      is not bound by row-level security, because the lookup of the owner's
-      agents does not filter on the workspace itself. An agent's message is
+      owner's the agent does not wear is not read in any row. One row has an
+      agent of the owner's in another workspace that anyone can address, on a
+      connection row-level security does not bind: it does not stop the tools
+      here, because the lookup of the owner's agents filters on the
+      workspace itself. An agent's message is
       refused twice over: `turn_asker` refuses a sender that is an agent, and
       it refuses a sender whose users are not the owner alone, and the
       addressing code gives an agent no users. So the table cannot tell

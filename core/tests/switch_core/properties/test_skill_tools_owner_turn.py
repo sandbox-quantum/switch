@@ -451,23 +451,10 @@ _SITUATIONS = (
     ),
     # An agent in another workspace cannot reach this one, so who can address
     # it has no bearing here.
-    pytest.param(
-        _Situation(
-            "no session named, the owner's agent in another workspace answers anyone",
-            answers="its owner and their agents",
-            open_elsewhere=True,
-        ),
-        marks=pytest.mark.xfail(
-            strict=True,
-            raises=AssertionError,
-            reason=(
-                "`AgentStore.get_by_owner` does not filter on the workspace, so "
-                "where the database does not filter either (a connection that "
-                "row-level security does not bind, as here) the owner's agents "
-                "in every workspace are counted, and one of them that answers "
-                "anyone stops the skill tools in this workspace"
-            ),
-        ),
+    _Situation(
+        "no session named, the owner's agent in another workspace answers anyone",
+        answers="its owner and their agents",
+        open_elsewhere=True,
     ),
     _Situation(
         "a controller's session that names no room, anyone can address it",
