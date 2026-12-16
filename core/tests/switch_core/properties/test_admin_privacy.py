@@ -15,7 +15,6 @@ from hypothesis import given
 from hypothesis import strategies as st
 
 from switch_core.authz import (
-    ADMIN_REMOVABLE_KEY_TYPES,
     VISIBILITIES,
     Action,
     Principal,
@@ -290,7 +289,7 @@ def test_tenant_admin_workspace_and_api_key_rules(
     principal = Principal(user_id, is_admin=is_admin, is_operator=is_operator)
     is_owner = owner_id is not None and owner_id == user_id
     expected_del_key = (
-        is_owner or (is_admin and key_type in ADMIN_REMOVABLE_KEY_TYPES)
+        is_owner or (is_admin and key_type in ("registration", "bootstrap", "retired"))
     ) and not an_agent_holds_it
     assert (
         can_delete_api_key(

@@ -8,6 +8,7 @@ Pure functions, so each property runs many more examples than a machine.
 from __future__ import annotations
 
 import re
+from collections import Counter
 
 import hypothesis.strategies as st
 import pytest
@@ -302,11 +303,15 @@ def test_a_body_sent_to_slack_reads_back_as_written(body: str) -> None:
 def test_a_known_person_named_in_a_body_is_mentioned_on_slack(body: str) -> None:
     adapter = _slack()
     sent = adapter.translate_outbound(body)
-    named = set(re.findall(r"@([a-z.-]+?)(?:\.\.\.|[.,!?:_-])?(?=\s|$)", body))
+    counts = Counter(
+        re.findall(r"(?:^|(?<=\s))@([a-z.-]+?)(?:\.\.\.|[.,!?:_-])?(?=\s|$)", body)
+    )
     note(f"sent to Slack: {sent!r}")
 
-    for name in named & set(_PEOPLE):
-        assert f"<@{_PEOPLE[name]}>" in sent, f"@{name} is not a Slack mention"
+    for name, user_id in _PEOPLE.items():
+        assert sent.count(f"<@{user_id}>") == counts[name], (
+            f"@{name} mention count mismatch"
+        )
 
 
 @pytest.mark.property("bridge.slack-markup-roundtrip")
