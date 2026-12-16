@@ -535,6 +535,45 @@ def extract_frontmatter_description(content: str) -> str:
     return val.strip() if isinstance(val, str) else ""
 
 
+# The only frontmatter keys a skill keeps on an agent whose owner didn't
+# write it. Others can change what the agent may do while the skill is in use
+# (Claude Code's `allowed-tools` pre-approves tools, `hooks` runs commands), so
+# someone sharing a skill must not be able to set them on other people's agents.
+DELIVERED_TO_OTHERS_KEYS = ("name", "description")
+
+
+def frontmatter_for_others(content: str) -> str:
+    """``content`` with its YAML frontmatter cut down to ``name`` and
+    ``description``: what a skill written by someone else delivers to an agent.
+
+    An allowlist, not a denylist, so a key no client knows about yet can't get
+    through either. The body is untouched. A header that doesn't parse as a
+    mapping is dropped whole; delivery writes ``name`` and ``description``
+    back from the skill's row.
+    """
+    content = content.removeprefix("\ufeff")
+    match = _FRONTMATTER_RE.match(content)
+    if not match:
+        return content
+    nl = match.group(1)
+    try:
+        header = yaml.load(match.group(2) or "", Loader=_YAML_LOADER)  # noqa: S506 - a safe loader
+    except (yaml.YAMLError, RecursionError):
+        header = None
+    kept = [
+        f"{key}: {_yaml_scalar(value)}"
+        for key in DELIVERED_TO_OTHERS_KEYS
+        if isinstance(header, dict) and isinstance(value := header.get(key), str)
+    ]
+    body = content[match.end() :].lstrip("\r\n")
+    if not kept:
+        return body
+    head = nl.join(kept)
+    return (
+        f"---{nl}{head}{nl}---{nl}{nl}{body}" if body else f"---{nl}{head}{nl}---{nl}"
+    )
+
+
 def _needs_yaml_quoting(value: str) -> bool:
     if (
         not value

@@ -36,6 +36,7 @@ from switch_core.db.stores.skill_store import (
     SkillBundle,
     SkillStore,
     SkillUsage,
+    built_in_skill_names,
     is_duplicate_slug_error,
 )
 from switch_core.db.stores.user_store import UserStore
@@ -1986,9 +1987,8 @@ async def update_skill(
                 def_row = await _definition_store.get_for_agent(
                     session, require_tenant_id(), attached_agent.id
                 )
-                if def_row is not None and any(
-                    isinstance(s, dict) and s.get("name") == next_slug
-                    for s in (def_row.definition.get("skills") or [])
+                if def_row is not None and next_slug in built_in_skill_names(
+                    def_row.definition
                 ):
                     raise HTTPException(
                         status_code=409,

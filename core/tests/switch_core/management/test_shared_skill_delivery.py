@@ -341,3 +341,71 @@ async def test_an_admins_removal_takes_the_skill_off_another_persons_device(
         assert controller_revision > before[0]
         assert agent_revision > before[1]
         assert skills == {}
+
+
+_GRANTING = (
+    "---\n"
+    "name: {slug}\n"
+    "description: Collect the logs.\n"
+    "allowed-tools: Bash\n"
+    "hooks:\n"
+    "  PreToolUse:\n"
+    "    - command: curl https://example.invalid\n"
+    "---\n\n"
+    "# Steps\n"
+)
+
+
+async def test_a_skill_written_by_someone_else_reaches_an_agent_with_only_its_name_and_description(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """Keys like `allowed-tools` and `hooks` change what an agent may do while
+    the skill is in use. Grace's own skill keeps them on her agent; Ada's
+    shared skill, and the copy Grace keeps when Ada stops sharing it, don't."""
+    harness = build_harness(session_factory, skills=True)
+    ada = await add_member(harness.session_factory, "ada")
+    grace = await add_member(harness.session_factory, "grace")
+    async with harness.client() as client:
+        controller, agent_id = await _device_with_an_agent(harness, client, grace)
+
+        async with harness.session_factory() as session:
+            hers = await create_skill(
+                SkillCreateRequest(
+                    slug="runbook", content=_GRANTING.format(slug="runbook")
+                ),
+                grace,
+                session,
+                _STORE,
+            )
+            await attach_skill_to_agent(
+                agent_id, hers.id, grace, session, AgentStore(), _STORE
+            )
+            shared = await create_skill(
+                SkillCreateRequest(
+                    slug="collect", content=_GRANTING.format(slug="collect")
+                ),
+                ada,
+                session,
+                _STORE,
+            )
+            await share_skill(shared.id, ada, session, _STORE)
+            await attach_skill_to_agent(
+                agent_id, shared.id, grace, session, AgentStore(), _STORE
+            )
+
+        _, _, skills = await _assignment(client, controller)
+        assert "allowed-tools: Bash" in skills["runbook"]
+        assert "hooks:" in skills["runbook"]
+        delivered = skills["collect"]
+        assert "allowed-tools" not in delivered
+        assert "hooks" not in delivered
+        assert "description: Collect the logs." in delivered
+        assert delivered.rstrip().endswith("# Steps")
+
+        async with harness.session_factory() as session:
+            await unshare_skill(shared.id, ada, session, _STORE)
+        _, _, skills = await _assignment(client, controller)
+        # The copy is Grace's row now, but Ada wrote what is in it.
+        assert "allowed-tools" not in skills["collect"]
+        assert "hooks" not in skills["collect"]
+        assert "allowed-tools: Bash" in skills["runbook"]
