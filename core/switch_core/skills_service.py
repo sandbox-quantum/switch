@@ -17,6 +17,7 @@ from switch_core import skill_delivery
 from switch_core.db.models import Agent, Skill, require_tenant_id
 from switch_core.db.stores.agent_definition_store import AgentDefinitionStore
 from switch_core.db.stores.skill_store import KeptCopyNotAttachable, SkillStore
+from switch_core.skill_access import can_read_skill
 from switch_core.skill_delivery import (
     SkillsChangeNotifier as SkillsChangeNotifier,
 )
@@ -36,6 +37,22 @@ class SkillAttachConflictError(ValueError):
 
 class SkillAttachLimitError(ValueError):
     """Raised when attaching a Library skill would exceed MAX_SKILLS."""
+
+
+class AttachAgentNotFound(LookupError):
+    """Raised when the target agent does not exist in the current tenant."""
+
+
+class AttachNotAgentOwner(PermissionError):
+    """Raised when the acting user does not own the target agent."""
+
+
+class SkillNotReadable(LookupError):
+    """Raised when the skill does not exist or the acting user may not read it."""
+
+
+class SharedSkillWithScriptsError(ValueError):
+    """Raised when an agent tries to attach a shared skill that includes scripts."""
 
 
 async def notify_agent_skills_changed(
@@ -155,3 +172,63 @@ async def attach_skill_to_agent_checked(
     if not would_add:
         return False
     return await store.attach_to_agent(session, agent_id, locked_skill.id)
+
+
+async def attach_skill_for_user(
+    session: AsyncSession,
+    *,
+    user_id: str,
+    agent_id: str,
+    skill_id: str,
+    store: SkillStore = _SKILL_STORE,
+    definition_store: AgentDefinitionStore = _DEFINITION_STORE,
+    reject_shared_with_scripts: bool = False,
+) -> tuple[Skill, bool]:
+    """Attach `skill_id` to `agent_id` for `user_id` under the full lock order.
+
+    Locks the workspace sharing switch (`FOR SHARE`), then the Agent row
+    (`FOR UPDATE`, checking ownership), then the Skill row (`FOR UPDATE`,
+    checking `can_read_skill`), then runs `attach_skill_to_agent_checked`.
+    Returns `(locked_skill, added)`.
+    """
+    tenant_id = require_tenant_id()
+    # The workspace's sharing switch first (FOR SHARE): one being flipped
+    # at the same moment either waits for this attach or is seen by it.
+    sharing_on = await store.sharing_on(session, lock=True)
+    # Lock the Agent row first to serialize concurrent attaches against
+    # max_skills_per_agent, then lock the Skill row to serialize against delete.
+    locked_agent = (
+        await session.execute(
+            select(Agent)
+            .where(Agent.id == agent_id, Agent.tenant_id == tenant_id)
+            .with_for_update()
+        )
+    ).scalar_one_or_none()
+    if locked_agent is None:
+        raise AttachAgentNotFound("Agent not found")
+    if locked_agent.owner_id != user_id:
+        raise AttachNotAgentOwner("Only the agent's owner can manage its skills")
+    # Whether the caller may use the skill is read once its row is locked:
+    # an owner who stops sharing it takes the same lock, so this attach
+    # either lands first and is given a kept copy, or finds it private.
+    locked_skill = await store.get(session, skill_id, for_update=True)
+    if locked_skill is None or not can_read_skill(
+        locked_skill, user_id, sharing_on=sharing_on
+    ):
+        raise SkillNotReadable("Skill not found")
+    if reject_shared_with_scripts and locked_skill.owner_id != user_id:
+        with_scripts = await store.skills_with_scripts(session, [locked_skill.id])
+        if locked_skill.id in with_scripts:
+            raise SharedSkillWithScriptsError(
+                f"Skill {locked_skill.slug!r} is shared by another member and "
+                "includes scripts, so an agent can't attach it. Your owner can "
+                "attach it from the skill page in Console."
+            )
+    added = await attach_skill_to_agent_checked(
+        session,
+        agent_id,
+        locked_skill,
+        store=store,
+        definition_store=definition_store,
+    )
+    return locked_skill, added
