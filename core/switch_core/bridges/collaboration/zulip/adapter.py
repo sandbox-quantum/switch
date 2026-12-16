@@ -211,8 +211,9 @@ _REMEMBERED = 2000
 _POLLS_KEPT = 200
 # How many settled polls are known as polls once their records are let go.
 _SETTLED_POLLS_KEPT = 1000
-# How many of a poll's votes are remembered as handled, so a vote Zulip
-# hands over again is not answered twice.
+# How many of a poll's votes are remembered one by one as handled, so a vote
+# Zulip hands over again is not answered twice. Older ones are remembered as
+# the newest id let go (`seen_through`), as Zulip numbers votes in order.
 _VOTES_REMEMBERED = 200
 # How many times a message that fails to relay is tried before it is marked
 # read and given up on, so one that always fails can't be walked forever.
@@ -368,6 +369,17 @@ def _switch_unavailable(exc: BaseException) -> bool:
         if isinstance(link, sa_exc.DBAPIError) and link.connection_invalidated:
             return True
     return False
+
+
+def _vote_handled(poll: dict[str, Any], submessage_id: int) -> bool:
+    return submessage_id <= poll.get("seen_through", 0) or submessage_id in poll["seen"]
+
+
+def _remember_vote(poll: dict[str, Any], submessage_id: int) -> None:
+    seen = [*poll["seen"], submessage_id]
+    let_go, poll["seen"] = seen[:-_VOTES_REMEMBERED], seen[-_VOTES_REMEMBERED:]
+    if let_go:
+        poll["seen_through"] = max(poll.get("seen_through", 0), *let_go)
 
 
 def _passing(exc: BaseException) -> bool:
@@ -2260,7 +2272,7 @@ class ZulipAdapter(PlatformAdapter):
         so it can't fail again on every queue Switch registers."""
         submessage_id = int(submessage.get("submessage_id", submessage.get("id", 0)))
         poll = self._poll_records.get(str(message_id))
-        if poll is None or submessage_id in poll["seen"]:
+        if poll is None or _vote_handled(poll, submessage_id):
             return
         sender_id = int(submessage["sender_id"])
         if sender_id == self._bot_user_id:
@@ -2280,17 +2292,17 @@ class ZulipAdapter(PlatformAdapter):
                 submessage_id,
                 message_id,
             )
-            poll["seen"] = [*poll["seen"], submessage_id][-_VOTES_REMEMBERED:]
+            _remember_vote(poll, submessage_id)
             await self._save_state()
             return
         if voter.is_bot or self._on_interaction is None:
             return
-        handled = poll["seen"]
-        poll["seen"] = [*handled, submessage_id][-_VOTES_REMEMBERED:]
+        handled = (poll["seen"], poll.get("seen_through", 0))
+        _remember_vote(poll, submessage_id)
         try:
             await self._save_state()
         except BaseException:
-            poll["seen"] = handled
+            poll["seen"], poll["seen_through"] = handled
             raise
         try:
             card_ref = poll.get("card_ref")
@@ -2329,7 +2341,7 @@ class ZulipAdapter(PlatformAdapter):
                     message_id,
                 )
                 return
-            poll["seen"] = handled
+            poll["seen"], poll["seen_through"] = handled
             try:
                 await self._save_state()
             except (_HoldLost, _StateNotSaved) as unsaved:
@@ -2389,7 +2401,7 @@ class ZulipAdapter(PlatformAdapter):
                 continue
             for sub in message.get("submessages", []):
                 sub_id = int(sub.get("id", sub.get("submessage_id", 0)))
-                if sub_id not in poll["seen"]:
+                if not _vote_handled(poll, sub_id):
                     seen.append((sub_id, int(poll_id), sub))
         for sub_id, voted_on, sub in sorted(seen, key=lambda found: found[0]):
             self._check_hold()

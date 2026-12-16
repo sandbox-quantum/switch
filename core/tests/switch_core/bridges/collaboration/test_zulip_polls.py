@@ -20,6 +20,7 @@ from switch_core.bridges.collaboration.session.renderers import (
     PICKS_ACTION,
     RequestReference,
 )
+from switch_core.bridges.collaboration.zulip import adapter as zulip_adapter
 from switch_core.bridges.collaboration.zulip import polls
 from switch_core.bridges.collaboration.zulip.adapter import ZulipAdapter
 from switch_core.sessions.contract import ApprovalOption, SnapshotRequest
@@ -630,6 +631,21 @@ async def test_a_vote_while_no_queue_was_open_is_replayed_once(
     await until(lambda: adapter._queue_id in zulip.queues)
     await adapter.stop()
     assert [i.picked for i in heard.interactions] == [["1"]]
+
+
+async def test_votes_past_the_number_remembered_are_not_replayed_on_a_new_queue(
+    zulip: FakeZulip, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(zulip_adapter, "_VOTES_REMEMBERED", 2)
+    adapter, heard = await _listening(zulip, listened_before())
+    _, _, ref = await _card(zulip, adapter, open_request())
+    votes = [zulip.vote(PERSON, int(ref), n % 2) for n in range(5)]
+    await until(lambda: len(heard.interactions) == 5)
+    zulip.expire_queues()
+    await until(lambda: len(zulip.registrations) == 2)
+    await until(lambda: adapter._queue_id in zulip.queues)
+    await adapter.stop()
+    assert [i.interaction_id for i in heard.interactions] == [str(v) for v in votes]
 
 
 async def test_a_vote_that_fails_to_answer_is_not_tried_on_every_new_queue(
