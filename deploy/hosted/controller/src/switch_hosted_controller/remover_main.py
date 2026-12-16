@@ -33,7 +33,7 @@ from . import list_shards
 from .box_names import BOX_NAMESPACE_RE, REMOVALS_SECRET
 from .box_operator_main import SA_DIR, opener, read_token
 from .list_shards import ShardedList
-from .remover import PASS_INTERVAL_S, remove_once
+from .remover import PASS_INTERVAL_S, UnreportedRemovals, remove_once
 from .workers_main import WorkersConfigError, check_core_url, in_cluster_server
 
 logger = logging.getLogger(__name__)
@@ -177,9 +177,10 @@ def main(
         for sig in (signal.SIGTERM, signal.SIGINT):
             signal.signal(sig, lambda *_: stop.set())
     logger.info("Remover on: every %gs", PASS_INTERVAL_S)
+    unreported = UnreportedRemovals()
     while not stop.is_set():
         try:
-            counts = remove_once(core, kube)
+            counts = remove_once(core, kube, unreported)
             if any(counts.values()):
                 logger.info("Remover pass: %s", " ".join(f"{k}={v}" for k, v in counts.items()))
         except Exception as exc:
