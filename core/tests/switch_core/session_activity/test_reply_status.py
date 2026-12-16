@@ -252,10 +252,10 @@ async def test_the_status_moves_down_only_once_the_agent_works_on(
 async def test_a_turn_that_ends_well_leaves_no_status_and_no_mark(
     service, publisher, platform, bridged, session_factory, monkeypatch
 ):
-    monkeypatch.setattr(publisher_module, "MOVE_AFTER", timedelta(hours=1))
     await _turn(service, bridged.room_id, "running", 1)
     await _agent_posts(session_factory, bridged, publisher, "C:2.1")
     await platform.wait_until(lambda: platform.status_on("C:2.1") is not None)
+    monkeypatch.setattr(publisher_module, "MOVE_AFTER", timedelta(hours=1))
     await _agent_posts(session_factory, bridged, publisher, "C:2.2")
     await _turn(service, bridged.room_id, "completed", 2)
 
