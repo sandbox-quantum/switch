@@ -1021,3 +1021,36 @@ def test_the_reaper_reaps_nothing_from_a_pool_map_it_cant_read_whole(
         counts = reap_once(_Retiring([(_id(1), _box(1))]), kube)
     assert counts["deleted"] == 0 and counts["refused"] == 1
     assert not cluster.terminating(_box(1)) and "pool-map past its seal" in caplog.text
+
+
+@pytest.mark.parametrize(
+    "base_labels",
+    [
+        {
+            **LIST_LABELS,
+            "argocd.argoproj.io/instance": "switch-hosted",
+            "app.kubernetes.io/instance": "switch-hosted",
+        },
+        {},  # a base made by hand without the label
+    ],
+    ids=["argo-tracked-base", "unlabelled-base"],
+)
+def test_c2_a_new_shard_gets_only_the_fixed_labels_never_the_bases(
+    small_seals: None, base_labels: dict[str, str]
+) -> None:
+    """A base another tool tracks (Argo CD's labels and annotation): a shard copied from it would look like that
+    tool's own and could be pruned, leaving a list short. A new shard gets exactly `SHARD_LABELS`."""
+    cluster = FakeCluster.deployed(enforce_policies=True)
+    base = _secret("pool-map", _packed("pool-map", [(_id(n), _box(n)) for n in range(1, 20)])[0])
+    base["metadata"]["labels"] = dict(base_labels)
+    base["metadata"]["annotations"] = {
+        "argocd.argoproj.io/tracking-id": "switch-hosted:/Secret:x/pool-map"
+    }
+    cluster.admin_put(_path("pool-map"), base)
+    kube = operator_kube(cluster)
+    entries, read = kube.read_list("pool-map")
+    kube.write_list("pool-map", {**entries, _id(100): _box(100)}, read)
+    made = cluster.objects[_path("pool-map-1")]["metadata"]
+    assert made["labels"] == list_shards.SHARD_LABELS == LIST_LABELS
+    assert "annotations" not in made
+    assert cluster.policy_refusals == []

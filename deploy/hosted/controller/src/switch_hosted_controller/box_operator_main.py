@@ -228,8 +228,8 @@ class OperatorKubeApi:
         """`data` is the list as read with one entry added or changed. It goes into the shard `plan_write` picks:
         replaced whole at the version read (a 409 means someone wrote between: read again), or made new when the
         newest is sealed (a 409 means someone made it first: read again). An existing shard keeps its labels and
-        annotations, which the cluster's policy holds it to; a shard made new is `Opaque` with the base's labels
-        only, never an annotation. If the cluster refuses making `<list>-1` (its rules don't name shards yet), the
+        annotations, which the cluster's policy holds it to; a shard made new is `Opaque` with `SHARD_LABELS`
+        only (nothing copied from the base), never an annotation. If the cluster refuses making `<list>-1` (its rules don't name shards yet), the
         entry goes into the base past its seal instead, as before shards."""
         if name not in _LISTS or read.base != name:
             raise ValueError("not one of the operator's lists")
@@ -256,8 +256,8 @@ class OperatorKubeApi:
                 **{key: dict(value) for key, value in planned.replaces.meta.items()},
             }
         else:
-            labels = read.shards[0].meta.get("labels")
-            metadata = {"labels": dict(labels)} if labels else {}
+            # A fixed set, never the base's: no other tool's labels or annotations on a shard it didn't make.
+            metadata = {"labels": dict(list_shards.SHARD_LABELS)}
         body: dict[str, Any] = {
             "apiVersion": "v1",
             "kind": "Secret",
