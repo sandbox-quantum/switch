@@ -1216,6 +1216,16 @@ async def _step(
                 request.updated_at = now
             return False
         if request.action_result == "failed":
+            if request.phase == "forward" and (
+                not request.was_asleep or request.wake_held_at is not None
+            ):
+                # The operator says it didn't move it: woken, and seen
+                # running where it was before anyone is told so.
+                _wake(store, session, machine, now)
+                request.state = "starting"
+                request.woken_at = now
+                request.updated_at = now
+                return False
             if not request.was_asleep or request.wake_held_at is not None:
                 _wake(store, session, machine, now)
             _finish(session, request, "failed", now, _failed_move(request))

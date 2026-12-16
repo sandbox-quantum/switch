@@ -958,9 +958,18 @@ async def test_a_move_the_operator_refuses_leaves_the_box_where_it_was(app) -> N
     await _to_action(app)
     await _moved(app, "failed", "update_box_awake")
     await _sweep(app)
+    # Woken and seen where it runs before anyone is told "still on 0.2.9".
+    assert (await _request(app)).state == "starting"
+    assert (await _machine(app)).desired_state == "running"
+    await _box(
+        app,
+        image=OLD,
+        state="ready",
+        reported_at=datetime.now(UTC) + timedelta(seconds=1),
+    )
+    await _sweep(app)
     request = await _request(app)
     assert (request.state, request.error) == ("failed", "update_failed")
-    assert (await _machine(app)).desired_state == "running"
     version = await _version(app)
     assert version["update"]["state"] == "failed"
     assert version["can_update"] is True  # Try again
