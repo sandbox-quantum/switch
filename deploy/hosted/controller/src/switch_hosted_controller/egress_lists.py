@@ -1105,6 +1105,10 @@ class LoginCache:
     def forget(self, namespace: str) -> None:
         self._logins.pop(namespace, None)
 
+    def knows(self, box: BoxEgress) -> bool:
+        """Whether a pass of this process has read and checked the box's login (trusted or due again)."""
+        return box.namespace in self._logins
+
     def matches(self, user: str, password: str, line_hash: str) -> bool:
         digest = hashlib.sha256(password.encode()).hexdigest()
         if self._proven.get(user) == (digest, line_hash):
@@ -1167,6 +1171,9 @@ class EgressResult:
         0  # login Secrets read this pass (with a `LoginCache`, only new, changed and due ones)
     )
     seconds: float = 0.0  # how long the pass took
+    deferred: int = (
+        0  # boxes kept as squid has them for a first write, and checked after it (`reconcile_once`)
+    )
 
 
 def _ensure_login(
@@ -1218,6 +1225,42 @@ def reconcile_once(
     """One pass: every box's login made or kept, and what squid reads written. No layout changes a login: the same
     users, passwords and hash lines, read by the same helper.
 
+    With `cache`, boxes it doesn't know yet but squid already has every hash line for (after a restart, nearly every
+    box: proving each login again is minutes at 10,000 boxes) go last. The pass writes once with them kept exactly as
+    squid has them, so new and changed boxes get their logins, and removed boxes lose theirs, straight away; then it
+    reads and checks those boxes and writes again with whatever that changes."""
+    first = _reconcile_pass(
+        kube, boxes, proxy, make_password, make_salt, rules, layout, cache, defer=cache is not None
+    )
+    if not first.deferred:
+        return first
+    second = _reconcile_pass(
+        kube, boxes, proxy, make_password, make_salt, rules, layout, cache, defer=False
+    )
+    second.logins_made += first.logins_made
+    second.logins_read += first.logins_read
+    second.files_changed += first.files_changed
+    second.passwd_changed = second.passwd_changed or first.passwd_changed
+    second.shards_changed += first.shards_changed
+    second.seconds += first.seconds
+    second.deferred = first.deferred
+    return second
+
+
+def _reconcile_pass(
+    kube: EgressKube,
+    boxes: list[BoxEgress],
+    proxy: str,
+    make_password: Callable[[], str],
+    make_salt: Callable[[], str],
+    rules: HostRules,
+    layout: str,
+    cache: LoginCache | None,
+    defer: bool,
+) -> EgressResult:
+    """One write of what squid reads (`reconcile_once`). With `defer`, a box `cache` doesn't know whose every hash
+    line squid has is kept as squid has it, unread and unchecked (`EgressResult.deferred`).
+
     `layout` (`SWITCH_EGRESS_LAYOUT`):
     - `per-box`, the default: each box's rules in `squid-boxes` and every hash in `squid-passwd`, as always.
     - `shared`: the rules move to group rules in `squid-boxes` (`shared_group_files`), one set per profile, and a
@@ -1252,6 +1295,14 @@ def reconcile_once(
     in_groups = grouped_boxes(boxes) if layout != LAYOUT_PER_BOX else set()
     for box in boxes:
         grouped = box.box_id in in_groups
+        users = [box.user, *([box.ctl_user] if box.split else [])]
+        if defer and cache is not None and not cache.knows(box) and all(u in known for u in users):
+            result.deferred += 1
+            as_squid_has = {user: known[user] for user in users}
+            files.update(extras_files(box) if grouped else box_files(box))
+            passwd_lines += [f"{user}:{line_hash}" for user, line_hash in as_squid_has.items()]
+            logins.append((box, as_squid_has))
+            continue
         # One box's Secret failing never stops the others, and its error is named by type only, never its text,
         # which could quote what was being written.
         try:
