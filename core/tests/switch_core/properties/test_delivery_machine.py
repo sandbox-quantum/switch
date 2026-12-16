@@ -149,3 +149,36 @@ def test_a_row_is_not_for_an_agent_whose_policy_shuts_the_sender_out(
         assert machine.rows["r1"][0].stored == {"beta"}
     finally:
         machine.teardown()
+
+
+def test_joining_a_room_seeds_the_cursor_from_that_rooms_head(
+    postgres_schema: str,
+) -> None:
+    """Joining r2 after messages landed in r1 must seed alpha's cursor for r2 at
+    r2's head (1), not r1's head (3)."""
+    from switch_core.db.models import TENANT_ZERO_ID
+    from switch_core.db.session_scope import tenant_session
+    from switch_core.db.stores.delivery_cursor_store import DeliveryCursorStore
+    from switch_core.db.stores.room_store import RoomStore
+
+    COVERAGE.clear()
+    machine = machine_on(postgres_schema)()
+    try:
+        machine.begin_leave("alpha", "r2")
+        machine.settle()
+        machine.begin_post(1, "r1", frozenset())
+        machine.end_post(1, "commit")
+        machine.begin_post(2, "r1", frozenset())
+        machine.end_post(2, "commit")
+        client_id = machine.agents["alpha"][1].id
+        r2_id = machine.rooms["r2"].id
+
+        async def _rejoin_and_read_cursor() -> dict[str, int]:
+            async with tenant_session(machine.session_factory, TENANT_ZERO_ID) as s:
+                await RoomStore().add_client(s, client_id, r2_id)
+                await s.commit()
+                return await DeliveryCursorStore().positions(s, client_id, [r2_id])
+
+        assert machine.run(_rejoin_and_read_cursor()) == {r2_id: 1}
+    finally:
+        machine.teardown()

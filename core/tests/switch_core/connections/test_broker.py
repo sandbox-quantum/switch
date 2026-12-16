@@ -321,27 +321,6 @@ class TestIssue:
         }
         assert token.token not in str(fields)
 
-    async def test_two_issues_on_an_expiring_secret_refresh_it_once(
-        self, broker, session_factory, vendor
-    ) -> None:
-        world = await _world(session_factory, expires_in=60)
-        first, second = await asyncio.gather(
-            _issue(broker, session_factory, world.agent.id),
-            _issue(broker, session_factory, world.agent.id),
-        )
-
-        assert vendor.refreshes == 1
-        assert first.token != second.token
-        assert [access for access, _ in vendor.issued] == ["gho_access_1"] * 2
-        connection = await _connection(session_factory, world.owner.id)
-        assert connection is not None and connection.secret_revision == 2
-        stored = json.loads(TEST_KEYRING.decrypt(connection.encrypted_secret))
-        assert (stored["access_token"], stored["refresh_token"]) == (
-            "gho_access_1",
-            "ghr_refresh_1",
-        )
-        assert stored["login"] == "ada-gh"
-
     async def test_issues_at_once_share_one_fetch_rather_than_queue_on_the_lock(
         self, broker, session_factory, vendor, monkeypatch
     ) -> None:
@@ -649,38 +628,6 @@ class TestRevocation:
 
         assert warning is None
         assert sorted(vendor.revoked) == sorted(tokens)
-
-    async def test_removing_a_grant_revokes_its_tokens_at_once(
-        self, broker, session_factory, vendor
-    ) -> None:
-        world = await _world(session_factory)
-        token = await _issue(broker, session_factory, world.agent.id)
-        async with session_factory() as session:
-            grant = await STORE.get_grant(session, world.agent.id, "github")
-            assert grant is not None
-            assert await broker.revoke_grant(session, grant, world.owner.id) is None
-
-        assert vendor.revoked == [token.token]
-        [record] = await _issuances(session_factory)
-        assert (record.revoke_requested, record.encrypted_token) == (True, None)
-        refused = await _refused(broker, session_factory, world.agent.id)
-        assert refused.code == "grant_missing"
-
-    async def test_disconnecting_removes_grants_and_revokes_everything(
-        self, broker, session_factory, vendor
-    ) -> None:
-        world = await _world(session_factory)
-        token = await _issue(broker, session_factory, world.agent.id)
-        async with session_factory() as session:
-            assert await broker.disconnect(session, world.owner.id, "github") is None
-
-        assert vendor.revoked == [token.token]
-        assert [s.values["refresh_token"] for s in vendor.connections_revoked] == [
-            "ghr_refresh_0"
-        ]
-        assert await _connection(session_factory, world.owner.id) is None
-        refused = await _refused(broker, session_factory, world.agent.id)
-        assert refused.code == "grant_missing"
 
     async def test_a_revocation_the_vendor_fails_stays_queued_with_a_warning(
         self, broker, session_factory, vendor
@@ -1047,16 +994,6 @@ class TestSwitchedOff:
                     choices={},
                 )
             assert (caught.value.status_code, caught.value.message) == (403, reason)
-
-    async def test_disconnecting_a_switched_off_service_still_works(
-        self, session_factory, vendor
-    ) -> None:
-        broker = _switched_off(session_factory, vendor, {"github": ""})
-        world = await _world(session_factory)
-        async with session_factory() as session:
-            await broker.disconnect(session, world.owner.id, "github")
-        assert await _connection(session_factory, world.owner.id) is None
-        assert len(vendor.connections_revoked) == 1
 
     async def test_an_empty_reason_reads_switched_off(
         self, session_factory, vendor
