@@ -57,6 +57,21 @@ def test_an_unclaimed_pool_box_is_deleted_then_reported_gone_once_its_disks_are(
     assert reap_once(core, kube)["gone"] == 1 and core.gone_calls == [P1]
 
 
+def test_a_reaper_crash_after_the_delete_reports_gone_on_the_next_pass() -> None:
+    """A crash after delete reports nothing; the next pass reports it gone without deleting again."""
+
+    class Crash(BaseException):
+        pass
+
+    core = Core([{"pool_box_id": P1, "namespace": NS1}])
+    kube = Kube({P1: NS1}, namespaces={NS1})
+    with pytest.raises(Crash):
+        reap_once(core, kube, stop_after=lambda step: (_ for _ in ()).throw(Crash(step)))
+    assert kube.deleted == [NS1] and core.gone_calls == []
+    assert reap_once(core, kube)["gone"] == 1
+    assert kube.deleted == [NS1] and core.gone_calls == [P1]
+
+
 @pytest.mark.parametrize(
     ("namespace", "pool_map", "box_map", "owners", "why"),
     [

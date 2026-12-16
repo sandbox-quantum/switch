@@ -1,6 +1,6 @@
 # Test suite consolidation: from unit tests to properties
 
-Status: in progress. Phase 0 (measurement and tooling) is built. Phases 1 to 9 are done without the property checkers, which are still on an open branch.
+Status: Wave 1 (Phase 0 tooling and Phases 1 to 9, unit-to-unit cleanup and harness speedups) is merged in #2560. Wave 2 (replacing unit tests with property checkers, contracts and fast-lane scenarios) is starting on `main` (Track A) with the v1 property checkers, followed by Track B once `work/property-testing-v2` merges.
 
 Switch's core test suite has grown one unit test at a time. Property-based
 testing (`docs/design/property-testing-v1.md`, the `testing` skill) now checks
@@ -105,13 +105,17 @@ A test is deleted only when all of these hold. Each cleanup PR reports them.
    derandomized, and a mutant counts as killed only if it is killed on every
    run. A mutant caught only sometimes keeps its old test, or gets a fixed
    scenario beside the machine.
-3. **Only PR-gating checkers replace a test.** These run on every pull request:
-   machines at the `ci` profile, pure properties, the PR Quint checks, the HTTP
-   surface run and the fast lane. These do not: the system lanes and their
-   history checks, the migration end-to-end run, machines at the nightly
-   profile and the deep Quint bounds. They add depth, but deleting a test in
-   their favour would move a failure from the pull request to the next
-   morning.
+3. **Only PR-gating checkers replace a test.** On a product-code pull request,
+   these run: Hypothesis state machines at the `ci` profile, pure properties
+   and contract/golden-vector suites under `core/tests/switch_core/properties/`
+   (everything not marked `schemathesis`), and the fast lane (`e2e-fast`).
+   These do not gate product-code PRs: the HTTP surface fuzzer
+   (`test_http_surface.py`, marked `schemathesis` and run nightly), Quint
+   models (`properties-model`, which triggers only when `properties/specs/**`
+   changes), the system lanes and their history checks, the migration
+   end-to-end run, machines at the nightly profile and the deep Quint bounds.
+   They add depth, but deleting a test in their favour would move a failure
+   from the pull request to the next morning.
 4. **Unique coverage is replaced.** Per-test coverage contexts show which lines
    only one test reaches. Those lines need another checker before the test
    goes. Tests that reach nothing unique are the first candidates.
@@ -644,3 +648,79 @@ measured when a phase starts.
 | connections | 15,230 | 14,877 | 89 | about 86 (89 less the dropped tests) | not measured | parity: 0 failures over the 1,095 mutants the dropped tests killed |
 | phase 8 areas (db, management, telemetry and the rest) | 101,247 | about 100,240 | about 808 | measured on the same suites: 2,575 to 2,269 summed, with gateway | not measured | parity: 16 of the 1,555 mutants the dropped tests killed were missed; 11 caught by kept tests when planted, 2 by a fold, 3 put 2 tests back |
 | top-level files and config | 49,302 | 48,893 (and a 181-line migration template helper) | 444 (measured on the touched files) | about 286 (the migration template cache) | not measured | parity: 0 failures over the 495 mutants the dropped tests killed; migration scripts can't be mutated, so migration tests were only merged; 1 test that could not fail fixed |
+
+## Wave 2: replacing unit tests with properties and contracts
+
+Wave 1 (#2560) removed ~480 duplicate unit tests (~6,000 lines) and cut CI time
+through harness caches without leaning on the property checkers. Now that the
+v1 property checkers are on `main` (55 catalog properties, 18 Hypothesis state
+machines, plus pure properties) and `work/property-testing-v2` (CHOO-5025,
+Phases 1–3) adds steering/approvals, language-agnostic contracts and golden
+vectors (`properties/contracts/` + `test_contracts.py`), and domain property
+suites (82 catalog properties, 77 checked), Wave 2 replaces redundant unit
+tests with those checkers while keeping every gate intact.
+
+### Operational refinements for Wave 2
+
+- **`flaky-kill` becomes a fixed scenario.** Under Gate 2, a state machine at
+  the `ci` profile counts as killing a mutant only if every seed in `--seeds`
+  kills it. When a mutant is `flaky-kill`, add a concise fixed scenario in
+  `test_<name>_machine.py` (or tighten `SHOULD_REACH` / generator weights)
+  rather than keeping a large mock-driven unit test.
+- **Contract-first deletion.** Where `properties/contracts/*.json` and
+  `test_contracts.py` pin an OpenAPI route schema, MCP tool definition, DB
+  trigger/NOTIFY DDL, wire shape or golden vector, the check is fast and 100%
+  deterministic. Retire redundant hand-written shape and vector unit tests in
+  favour of contracts first.
+- **Fast-lane replacements use planted-bug parity.** `mutation_parity.py` runs
+  Python `pytest` only. When a PR-gating fast-lane scenario
+  (`console/tooling-e2e/src/fast/*.ts`) replaces a unit test, prove it by
+  planting the bug and confirming the scenario fails (`testing` skill, section
+  5), and record the plants table in the PR.
+- **Small, reviewable PRs.** Aim for one sub-area (roughly 1,000–5,000 lines
+  deleted) per PR rather than a single multi-hundred-file PR.
+
+### Phase W2.0: tooling upgrades and fresh baseline
+
+Before deleting tests in Wave 2, fix the tooling friction seen in Wave 1:
+
+1. **Fresh baseline (`just test-baseline` and `just test-inventory`)** on
+   `main` so `core.coverage` includes the v1 property checkers and has no stale
+   test IDs from Wave 1 (re-run once after `work/property-testing-v2` merges).
+2. **`--always-include` in `scripts/test_suite/mutation_parity.py`** so
+   in-process HTTP suites (`test_role_matrix.py`, `test_contracts.py`, or
+   selected property files) can be consulted even when per-test coverage misses
+   code reached through an in-process ASGI client (the false misses in Wave 1
+   phases 6 and 8).
+3. **`flaky-kill` triage section in `mutation_parity.py`'s `report.md`**,
+   grouping `flaky-kill` parity failures by module and line so they map
+   directly to fixed scenarios.
+4. **Docker container cleanup in `mutation_parity.py`** so long or interrupted
+   parity runs do not leave Postgres containers behind under
+   `TESTCONTAINERS_RYUK_DISABLED`.
+
+### Track A (immediate on `main`, v1 checkers) and Track B (after `work/property-testing-v2` merges)
+
+| Phase | Track | Area | Replacing checkers | Why this order |
+| --- | --- | --- | --- | --- |
+| W2.0 | A | Tooling & baseline | `mutation_parity.py` upgrades, fresh `test-baseline` + `test-inventory` | Needed for accurate parity with property checkers |
+| W2.1 | A | Hosted boxes (`core` + `controller`, ~43k lines) | 7 v1 hosted machines (`hosted_claim`, `hosted_cluster`, `hosted_deletion`, `hosted_fence`, `hosted_migration`, `hosted_rollout`, `hosted_update`) + `test_hosted_wake.py` | High leverage on `main` today (`test_box_operator.py` alone is 130 KB); system lane and migration E2E remain nightly-only (Gate 3) |
+| W2.2 | A | Delivery, bus, ownership, leases, presence, connections (~41k lines) | v1 `delivery_machine`, `test_addressing_oracle`, `ownership_machine`, `takeover_machine`, `lease_presence_machine`, `broker_machine`, `refresh_machine`, `revocation_machine`, `test_tool_levels`, `test_github_placement` | Retires mock-driven race tests and multi-process duplicates using v1 checkers already on `main` |
+| W2.3 | B | Contract & golden-vector sweep (cross-cutting) | v2 Phase 2 `properties/contracts/*` + `test_contracts.py` (`openapi-gateway`, `openapi-agent`, `mcp-tools`, `db-triggers`, `wire-legacy`, `crypto-vectors`, `addressing-vectors`, `bridge-format-vectors`, `session-v1`) | Fastest, 100% deterministic sweep once v2 merges |
+| W2.4 | B | `bridges/collaboration` (~98k lines, #1 by lines) | v1 `bridge_machine` + `test_bridge_formats`; v2 `test_bridge_domain` + `bridge-format-vectors`; new shared 5-platform adapter contract suite | Highest line reduction: build one parameterized adapter contract suite across Slack, Teams, Discord, Telegram and Mattermost, keeping only genuinely platform-specific unit tests |
+| W2.5 | B | `gateway` (~79k lines, #1 by CI time) | v2 `openapi-gateway.json`, `test_auth_crypto_domain`, `test_rooms_domain`; v1 `chats_machine`, `test_admin_privacy`, `test_origin_check`; `role_matrix` + fast-lane scenarios | Highest CI-time reduction; `test_http_surface.py` stays nightly-only and does not replace PR tests |
+| W2.6 | B | `bridges/agent`, `session_activity`, `retention/accounts`, `rooms/decision` | v1 `agent_surface_machine`, `controller_stream_machine`, `erasure_machine`, `test_org_offboarding`; v2 `test_steering_machine`, `test_session_contract`, `test_retention_domain`, `test_rooms_domain`, `test_decision_domain`, `openapi-agent.json`, `mcp-tools.json` | Covers the remaining areas once v2 Phases 1–3 land |
+
+### Measuring Wave 2 progress
+
+Baseline measured on `main` on 15 December 2026 (with v1 property checkers included): **1,334 files, 503,525 lines, 24,817 tests** (9,460 database tests, 474 files with mocks, 3,615 summed seconds under coverage; `properties` area is 31 files, 4,490 lines, 189 tests, 540 s, 4,273 unique product lines). Across both suites, **300 test files (48,817 lines, 2,146 tests)** now have zero unique product-line coverage.
+
+| Phase | Area | Lines before | Lines after | Tests before | Tests after | Seconds before | Seconds after | Notes |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| W2.0 | Tooling & baseline | 503,525 | 503,525 | 24,817 | 24,817 | 3,615 | 3,615 | Done: added `--always-include`, `flaky-kill` triage table, and leaked testcontainer cleanup in `mutation_parity.py`; refreshed baseline and inventory |
+| W2.1 (slice 1) | Hosted (`test_hosted_pool_api.py`, `test_hosted_machines.py`) | 45,047 | 44,605 | 2,723 | 2,693 | 230 | ~224 | −30 tests (−442 lines); parity: 340/354 mutants killed deterministically by remaining tests + hosted machines; 7 tests kept (6 for surviving mutants + cross-owner HTTP security pin) |
+| W2.1 (slice 2) | Hosted (`test_hosted_machine_store.py`, `test_pool_bind_crash.py`) | 44,605 | 43,820 | 2,693 | 2,638 | ~224 | ~218 | −55 tests (−785 net lines); retired `test_pool_bind_crash.py` (234/236 killed, 1 `stop_after` test moved to `test_reaper.py`) and removed 25 test functions from `test_hosted_machine_store.py` (147/153 killed, 4 tests kept for the 6 surviving mutants) |
+| W2.1 (slice 3) | Hosted (`test_hosted_controller.py`, `test_box_operator.py`) | 43,820 | 43,399 | 2,638 | 2,603 | ~218 | ~213 | −35 tests (−421 lines); `test_hosted_controller.py` (52/53 killed across `hosted_controller.py` + `cloud_controllers.py`, 1 test kept for `_box_not_made`) and `test_box_operator.py` (199/204 killed, 5 tests kept); also added stale-nodeid filtering and per-run labelled container cleanup to `mutation_parity.py` |
+| W2.2 (part 1) | Delivery-bus, connections (`test_message_store.py`, `test_delivery_cursor_store.py`, `test_broker.py`) | 44,695 | 43,935 | 2,222 | 2,192 | 307 | ~299 | −30 net tests (−760 net lines); trimmed `test_message_store.py` to `TestRoomsPast` (`types=` filter + 40k-room bind-parameter pin), retired `test_delivery_cursor_store.py` (1 `flaky-kill` at `delivery_cursor_store.py:119` turned into a fixed scenario in `test_delivery_machine.py`, verified 1/1 across all 3 seeds), and removed 4 tests from `test_broker.py` (222/237 killed; kept tests for surviving mutants plus mid-issue revocation, unknown-slug 404, read-level permissions, and deleted-agent orphan revocation) |
+| W2.2 (part 2) | Pure-Python property-backed suites (`test_addressing.py`, `gateway/test_origin_check.py`, `connections/adapters/test_github_placement.py`, `bridges/collaboration/test_discord_chunking.py`) | 2,261 | 1,134 | 290 | 145 | 4.0 | ~1.5 | −145 unit tests (−1,127 unit lines; +271 property lines); backed by `test_addressing_oracle.py` (70/73 killed, 2 tests kept for `:124` and `:215`), strengthened `properties/test_origin_check.py` (80/84 killed; added safe-method, cookieless/bearer, sign-in pass/refusal, Console rule-3, empty-allowed forged-`Host`, and malformed extra-origin properties; kept `test_start_up_fails_with_no_origins`, 2 config/loopback tests, and logging/wiring/security pins), strengthened `properties/test_github_placement.py` (45/51 killed; added exact `reason` and `fix_url` assertions; kept 2 tests for legacy choices `:88–97` and `:152`), and strengthened `properties/test_bridge_formats.py` (125/163 killed; added reopened `marker + info` property and indented/nested/trailing-whitespace fence generation; kept exact-boundary tests, `@pytest.mark.timeout(10)` loop pins, and `split_fenced_code` tests) |
+| W2.2 (part 3) | Authz & Slack format properties (`test_authz.py`, `bridges/collaboration/test_slack_adapter.py`) | 2,559 | 2,115 | 173 | 120 | 126 | ~125 | −53 unit tests (−444 unit lines; +191 property lines); retired `test_authz.py` completely (72/72 mutants killed deterministically on `authz.py` by strengthened `properties/test_admin_privacy.py`) and removed 5 duplicate Slack text-translation tests from `test_slack_adapter.py` after adding prefix-collision (`bob` vs `bob.smith`) and sentence-ending (`...`, `-`, `_`) coverage to `properties/test_bridge_formats.py` |
