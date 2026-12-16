@@ -22,6 +22,7 @@ from switch_core.bridges.agent.operations.registry import (
     disable_operation_group,
     enable_operation_group,
 )
+from switch_core.bridges.agent.operations.skills import SKILL_LIBRARY_OPERATIONS
 
 # The task protocol, taken off the server. None of its tools may come back
 # without a decision to revive it.
@@ -45,13 +46,22 @@ AGENT_MANAGEMENT_TOOLS = {
     "list_managed_agents",
 }
 
+SKILL_LIBRARY_TOOLS = {
+    "list_skills",
+    "save_skill",
+    "attach_skill",
+    "detach_skill",
+}
+
 
 @pytest.fixture
 async def tool_names() -> AsyncIterator[set[str]]:
     enable_operation_group(AGENT_MANAGEMENT_OPERATIONS)
+    enable_operation_group(SKILL_LIBRARY_OPERATIONS)
     try:
         yield {tool.name for tool in await mcp.list_tools()}
     finally:
+        disable_operation_group(SKILL_LIBRARY_OPERATIONS)
         disable_operation_group(AGENT_MANAGEMENT_OPERATIONS)
 
 
@@ -64,6 +74,18 @@ async def test_agent_management_tools_exist_only_with_their_group_enabled() -> N
     finally:
         disable_operation_group(AGENT_MANAGEMENT_OPERATIONS)
     assert AGENT_MANAGEMENT_TOOLS <= names
+
+
+async def test_skill_library_tools_exist_only_with_their_group_enabled() -> None:
+    names = {tool.name for tool in await mcp.list_tools()}
+    assert not SKILL_LIBRARY_TOOLS & names
+    assert "read_skill" in names
+    enable_operation_group(SKILL_LIBRARY_OPERATIONS)
+    try:
+        names = {tool.name for tool in await mcp.list_tools()}
+    finally:
+        disable_operation_group(SKILL_LIBRARY_OPERATIONS)
+    assert SKILL_LIBRARY_TOOLS <= names
 
 
 async def test_task_tools_are_not_operations() -> None:
