@@ -554,3 +554,16 @@ def test_canaries_never_proven_for_a_day_page_the_team(caplog):  # type: ignore[
     caplog.clear()
     rollout_pass(kube, [BOX_A], settings, state, CANARY_ALERT_S + 120)
     assert "ALERT" not in caplog.text
+
+
+def test_releases_are_capped_at_what_core_takes(monkeypatch):  # type: ignore[no-untyped-def]
+    """Core takes at most 32 release names with a claim; one more and it refuses the whole report (read as an older
+    Core). The image plus 20 allowed images is far under that, and the configuration refuses more names than the
+    cap all the same."""
+    from switch_hosted_controller import box_operator
+
+    assert box_operator.MAX_RELEASES == 32
+    monkeypatch.setattr(box_operator, "MAX_RELEASES", 1)
+    with pytest.raises(ConfigError):
+        cfg(allowed_images=[OLD], releases={TARGET: "0.3.0", OLD: "0.2.9"})
+    assert cfg(allowed_images=[OLD], releases={TARGET: "0.3.0"}).releases == {TARGET: "0.3.0"}

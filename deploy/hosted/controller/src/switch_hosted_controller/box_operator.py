@@ -116,6 +116,8 @@ DIGEST_RE = re.compile(r"sha256:[0-9a-f]{64}")
 SHORT_DIGEST_RE = re.compile(r"sha256:[0-9a-f]{12}")
 # A release name as the configuration gives it (`releases`): what a person sees as their cloud device's version.
 RELEASE_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,31}")
+# The most release names Core takes with a claim (`image_names`): one more and it refuses the whole report.
+MAX_RELEASES = 32
 POOL_MAP_SECRET = "pool-map"  # in switch-hosted: pool box id -> namespace, add-only (P5-style)
 BOX_OWNERS_SECRET = (
     "box-owners"  # in switch-hosted: namespace -> user keyed id, add-only (P5-style)
@@ -379,13 +381,14 @@ def config_from(raw: Any, ca_cert: str, managed_settings: str) -> OperatorConfig
     releases = raw.get("releases", {})
     if (
         not isinstance(releases, dict)
+        or len(releases) > MAX_RELEASES
         or not all(
             isinstance(name, str) and RELEASE_NAME_RE.fullmatch(name) for name in releases.values()
         )
         or not set(releases) <= {image, *allowed_raw}
     ):
         raise ConfigError(
-            "releases must map image or one of allowed_images to its release name (letters, digits and . _ + -,"
+            "releases must map image or one of allowed_images (at most 32) to its release name (letters, digits and . _ + -,"
             " at most 32)"
         )
     return OperatorConfig(
@@ -2195,9 +2198,12 @@ class BoxOperator:
         """Move one asleep box at its owner's press, through the same one write the update pass makes:
 
         - The namespace must be the machine's live box in the box map.
-        - `forward`: to the configured target, only while the rollout is open to it (`_update_open`). Counted as moved
-          in the rollout, so a box that doesn't come ready after its wake stops it.
-        - `back`: to the image Core names, only one still allowed and not the target. The rollout stops.
+        - `forward`: to the configured target, only while the rollout is open to it (`_update_open`); or, when the
+          target moved on since its owner pressed, to the version pressed for, if still allowed and the rollout neither
+          paused, stopped nor held (`_press_allowed`). Never in the rollout's own watch: a press failing doesn't stop
+          the fleet's rollout.
+        - `back`: to the image Core names, only one still allowed and not the target. It's raised to the team (a
+          paging ALERT); the rollout goes on.
         - Only while the box is asleep (read again just before the write, at the version read)."""
         namespace = action.namespace
         failed_at: str | None = None
