@@ -62,6 +62,10 @@ BACKOFF_FIRST_S = 30.0
 BACKOFF_MAX_S = 600.0
 #: A LIST failing this long (since the last good one) is an ALERT, once until it lists again.
 ALERT_AFTER_S = 600
+#: In the background, how long the first `read` after starting waits for the first LIST, so the first pass after a
+#: restart runs on it rather than being skipped (a LIST of 50,000 boxes takes several seconds). Past it, the pass
+#: waits for the next, as before: never a read per box.
+FIRST_WAIT_S = 30.0
 #: How much of the reply is read at a time.
 CHUNK = 64 * 1024
 
@@ -253,8 +257,9 @@ class BoxLister:
     """Every box's StatefulSet in one LIST (`read`), or None to read box by box. See the module's notes.
 
     With `background`, the LIST runs on a thread of its own and `read` never waits for it: it answers from the last
-    finished list (or raises ListUnavailable before the first), so a pass that starts or wakes a box never waits
-    behind several seconds of reading 50,000 boxes."""
+    finished list, so a pass that starts or wakes a box never waits behind several seconds of reading 50,000 boxes.
+    Only the very first `read` waits for the first LIST, up to `first_wait_s`, so the first pass after a restart isn't
+    skipped; past that it raises ListUnavailable and the pass waits for the next."""
 
     def __init__(
         self,
@@ -264,6 +269,7 @@ class BoxLister:
         stale_s: float = 0.0,
         timeout: float = PAGE_TIMEOUT_S,
         background: bool = False,
+        first_wait_s: float = FIRST_WAIT_S,
     ):
         self._open = open_list
         self._clock = clock
@@ -271,6 +277,8 @@ class BoxLister:
         self._stale_s = stale_s
         self._timeout = timeout
         self._background = background
+        self._first_wait_s = first_wait_s
+        self._served = False  # whether any `read` has been answered yet
         self._lock = threading.Lock()
         self._thread: threading.Thread | None = None
         self._refused_at: float | None = None
@@ -298,6 +306,10 @@ class BoxLister:
                 self._thread.start()
         if start and not self._background:
             self._refresh(now)
+        if self._background and not self._served and self._snapshot is None:
+            # The first pass since starting: worth a few seconds' wait for the first LIST, not a skipped pass.
+            self.wait(self._first_wait_s)
+        self._served = True
         return self._serve(now)
 
     def wait(self, timeout: float | None = None) -> None:

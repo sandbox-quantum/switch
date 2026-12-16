@@ -871,10 +871,9 @@ def test_a_wake_during_a_slow_list_isnt_delayed():
     )
     workers = Workers(core, kube, lambda: box_map, SCALER)
     assert (
-        workers.run_round()["scaler"] == "failed"
-    )  # the first list is on its way: the round's box steps wait
-    kube._lister.wait(10)
-    assert workers.run_round()["scaler"] == "ok"
+        workers.run_round()["scaler"] == "ok"
+    )  # the first round since starting waits for the first list
+    assert server.by_name() == []
     # A minute on, the next list is slow: the round goes on with the last one, without waiting.
     clock.now += LIST_EVERY_S
     server.go.clear()
@@ -892,21 +891,57 @@ def test_a_wake_during_a_slow_list_isnt_delayed():
     assert kube._lister.read() is not None and kube._lister.mode == "list"
 
 
-def test_an_update_pass_in_the_background_never_waits_for_its_list():
+class _LateFirstList(SlowServer):
+    """A list that answers after `delay` seconds, as a big first list does."""
+
+    def __init__(self, *args: Any, delay: float, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self.delay = delay
+
+    def open_list(self, path: str, timeout: float = 0.0) -> io.BytesIO:
+        time.sleep(self.delay)
+        return super().open_list(path, timeout)
+
+
+def test_the_first_update_pass_after_a_restart_waits_for_its_list_and_isnt_skipped():
+    """After a restart the operator's list runs in the background: its first update pass waits for it (up to
+    `FIRST_WAIT_S`) rather than being skipped, and still reads no box by name. Later passes never wait."""
+    boxes = {ns(i): sts(ns(i), 0, 0, OLD) for i in range(5)}
+    server = _LateFirstList(boxes, delay=0.3)
+    api = BoxImageKubeApi(server.call, server.open_list, every_s=60, stale_s=180, background=True)
+    rollout = Rollout()
+    rollout_pass(api, sorted(boxes), settings_for(1), rollout, 0.0)  # no ListUnavailable
+    assert any(
+        server.box(ns(i))["spec"]["template"]["spec"]["containers"][0]["image"] == NEW
+        for i in range(5)
+    )
+    assert [kind for kind, _ in server.by_name()].count(
+        "get"
+    ) <= 1  # the box it moved, read again before its write
+
+
+def test_a_first_list_slower_than_the_bound_skips_only_that_pass_and_later_passes_never_wait():
     boxes = {ns(i): sts(ns(i), 1, 1, NEW) for i in range(5)}
     server = SlowServer(boxes)
     server.go.clear()
     api = BoxImageKubeApi(server.call, server.open_list, every_s=60, stale_s=180, background=True)
+    api._lister._first_wait_s = 0.2
     started = time.monotonic()
     with pytest.raises(
         ListUnavailable
-    ):  # the first list is still on its way: the pass waits for the next
+    ):  # still on its way past the bound: the pass waits for the next
         rollout_pass(api, sorted(boxes), settings_for(1), Rollout(), 0.0)
     assert time.monotonic() - started < 2
     server.go.set()
     api._lister.wait(10)
     rollout_pass(api, sorted(boxes), settings_for(1), Rollout(), 60.0)
     assert server.by_name() == []
+    server.go.clear()  # the next list is slow: the pass goes on with the last one, without waiting
+    started = time.monotonic()
+    rollout_pass(api, sorted(boxes), settings_for(1), Rollout(), 200.0)
+    assert time.monotonic() - started < 2
+    server.go.set()
+    api._lister.wait(10)
 
 
 def test_a_list_failing_for_ten_minutes_alerts_once(caplog):
