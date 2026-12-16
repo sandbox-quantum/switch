@@ -99,15 +99,7 @@ export interface AcpSessionUpdate extends Omit<AcpToolCall, 'content' | 'toolCal
   configOptions?: AcpConfigOption[];
   /** The message a chunk belongs to, where the agent says. */
   messageId?: string;
-  /** A `plan` update's entries: the whole plan, replacing the last. */
-  entries?: AcpPlanEntry[];
   _meta?: Record<string, unknown>;
-}
-
-export interface AcpPlanEntry {
-  content: string;
-  priority?: string;
-  status: string;
 }
 
 export interface AcpPermissionRequest {

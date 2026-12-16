@@ -29,7 +29,6 @@ export const CODEX_SERVER_NOTIFICATIONS = {
   itemStarted: 'item/started',
   itemCompleted: 'item/completed',
   agentMessageDelta: 'item/agentMessage/delta',
-  turnPlanUpdated: 'turn/plan/updated',
   commandExecutionOutputDelta: 'item/commandExecution/outputDelta',
   reasoningTextDelta: 'item/reasoning/textDelta',
   reasoningSummaryTextDelta: 'item/reasoning/summaryTextDelta',
@@ -182,13 +181,6 @@ export interface CodexDeltaNotification {
   turnId: string;
   itemId: string;
   delta: string;
-}
-
-export interface CodexTurnPlanNotification {
-  threadId: string;
-  turnId: string;
-  explanation?: string | null;
-  plan: { step: string; status: string }[];
 }
 
 export interface CodexErrorNotification {

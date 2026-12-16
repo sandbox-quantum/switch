@@ -45,7 +45,6 @@ import type {
   ApprovalOption,
   BackgroundTask,
   ItemStatus,
-  PlanEntry,
   ProviderItem,
   ProviderRuntimeEvent,
   TokenUsage,
@@ -73,9 +72,6 @@ import {
   resultHitUsageLimit,
   resultMessageText,
   textFromToolResultContent,
-  taskCreated,
-  taskUpdated,
-  todoPlan,
   toolDescription,
   toolNameForItem,
   toolTitle,
@@ -261,13 +257,6 @@ interface SessionState {
    */
   subagentTasks: Map<string, { backgrounded: boolean }>;
   childActivity: Map<string, { turnId: string; item: ProviderItem; resultSeen: boolean }>;
-  /**
-   * The agent's task list (TaskCreate / TaskUpdate), by task id, in the order
-   * created: the newer form of its to-do list, which lives as long as the
-   * session. A creation waits on its result, which is where the id is.
-   */
-  taskList: Map<string, PlanEntry>;
-  creatingTasks: Map<string, PlanEntry>;
 }
 
 /** Task types that are agents doing work, rather than shells or tool calls. */
@@ -673,8 +662,6 @@ export class ClaudeAdapter implements ProviderAdapter {
       unreportedUsage: [],
       subagentTasks: new Map(),
       childActivity: new Map(),
-      taskList: new Map(),
-      creatingTasks: new Map(),
     };
     this.sessions.set(input.sessionId, session);
     this.emit(session, { type: 'session.state.changed', status: 'starting' });
@@ -740,10 +727,6 @@ export class ClaudeAdapter implements ProviderAdapter {
       };
       this.emit(session, { type: 'session.state.changed', status: 'running' });
       this.emit(session, { type: 'turn.started', turnId: input.turnId });
-      // A list the agent finished belongs to the turn that finished it.
-      if ([...session.taskList.values()].every((task) => task.status === 'completed'))
-        session.taskList.clear();
-      else this.emitTaskList(session, input.turnId);
     }
 
     session.input.push(message);
@@ -1330,9 +1313,6 @@ export class ClaudeAdapter implements ProviderAdapter {
       };
       const description = toolDescription(name, toolInput);
       if (description) item.description = description;
-      const plan = todoPlan(name, toolInput);
-      if (plan) this.emit(session, { type: 'turn.plan', turnId, entries: plan });
-      this.trackTaskList(session, turnId, id, name, toolInput);
       session.toolItems.set(id, item);
       this.emit(session, {
         type: 'item.started',
@@ -1340,36 +1320,6 @@ export class ClaudeAdapter implements ProviderAdapter {
         item,
         raw: { source: 'claude', payload: block },
       });
-    });
-  }
-
-  /** Follows the agent's task list through its TaskCreate and TaskUpdate calls. */
-  private trackTaskList(
-    session: SessionState,
-    turnId: string,
-    toolUseId: string,
-    name: string,
-    input: Record<string, unknown>
-  ): void {
-    if (name === 'TaskCreate') {
-      const created = taskCreated(input);
-      if (created) session.creatingTasks.set(toolUseId, created);
-      return;
-    }
-    if (name !== 'TaskUpdate' || typeof input.taskId !== 'string') return;
-    const task = session.taskList.get(input.taskId);
-    if (!task) return;
-    if (input.status === 'deleted') session.taskList.delete(input.taskId);
-    else session.taskList.set(input.taskId, taskUpdated(task, input));
-    this.emitTaskList(session, turnId);
-  }
-
-  private emitTaskList(session: SessionState, turnId: string): void {
-    if (session.taskList.size === 0) return;
-    this.emit(session, {
-      type: 'turn.plan',
-      turnId,
-      entries: [...session.taskList.values()].map((task) => ({ ...task })),
     });
   }
 
@@ -1381,17 +1331,6 @@ export class ClaudeAdapter implements ProviderAdapter {
       if (!isRecord(block) || block.type !== 'tool_result') continue;
       const toolUseId = block.tool_use_id;
       if (typeof toolUseId !== 'string') continue;
-      const creating = session.creatingTasks.get(toolUseId);
-      if (creating) {
-        session.creatingTasks.delete(toolUseId);
-        const created = /Task #(\S+) created successfully/.exec(
-          textFromToolResultContent(block.content) ?? ''
-        );
-        if (created && block.is_error !== true) {
-          session.taskList.set(created[1]!, creating);
-          this.emitTaskList(session, turnId);
-        }
-      }
       const started = session.toolItems.get(toolUseId);
       if (!started) continue;
       session.toolItems.delete(toolUseId);

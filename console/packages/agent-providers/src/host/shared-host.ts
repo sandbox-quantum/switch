@@ -582,19 +582,21 @@ export async function runSharedHost(
     // then on rather than refused, and warned about, every two seconds.
     let refusesDescription = false;
     let refusesTokenCount = false;
-    let refusesPlan = false;
+    let refusesBackground = false;
     const sendCompatible = async (item: Report): Promise<void> => {
       let report = item;
-      if (report.kind === 'activity' && (refusesDescription || refusesTokenCount || refusesPlan)) {
-        const { description, output_tokens, plan, background, ...row } = report.row;
+      if (
+        report.kind === 'activity' &&
+        (refusesDescription || refusesTokenCount || refusesBackground)
+      ) {
+        const { description, output_tokens, background, ...row } = report.row;
         report = {
           kind: 'activity',
           row: {
             ...row,
             ...(description !== undefined && !refusesDescription ? { description } : {}),
             ...(output_tokens !== undefined && !refusesTokenCount ? { output_tokens } : {}),
-            ...(plan !== undefined && !refusesPlan ? { plan } : {}),
-            ...(background !== undefined && !refusesPlan ? { background } : {}),
+            ...(background !== undefined && !refusesBackground ? { background } : {}),
           },
         };
       }
@@ -641,11 +643,11 @@ export async function runSharedHost(
               `Switch refused turn ${row.turn_id}'s token count, so platforms show no token counts: ${error.message}`
             );
             report = { kind: 'activity', row };
-          } else if (report.row.plan !== undefined || report.row.background !== undefined) {
-            const { plan: _plan, background: _background, ...row } = report.row;
-            refusesPlan = true;
+          } else if (report.row.background !== undefined) {
+            const { background: _background, ...row } = report.row;
+            refusesBackground = true;
             console.warn(
-              `Switch refused turn ${row.turn_id}'s plan and background work, so platforms show neither: ${error.message}`
+              `Switch refused turn ${row.turn_id}'s background work, so platforms show none: ${error.message}`
             );
             report = { kind: 'activity', row };
           } else if (report.row.subagent) {

@@ -500,55 +500,6 @@ describe('status line fields', () => {
     expect(projector.flush(9000, false)).toEqual([]);
   });
 
-  it('carries the plan, whole, on every publication of the turn', () => {
-    const projector = new ChatProjector(session('claude'), null);
-    projector.bindTurn('turn', context);
-    const plan = [
-      { content: 'Write the migration', status: 'completed' as const },
-      { content: 'Run the tests', activeForm: 'Running the tests', status: 'in-progress' as const },
-    ];
-    expect(projector.ingest({ ...base, type: 'turn.plan', entries: plan }, 0)).toEqual([
-      { type: 'turn.upsert', turnId: 'turn', status: 'running', commandId: 'command', plan },
-    ]);
-    expect(projector.ingest({ ...base, type: 'turn.plan', entries: plan }, 10)).toEqual([]);
-    expect(projector.ingest({ ...base, type: 'turn.progress', outputTokens: 30 }, 20)).toEqual([
-      {
-        type: 'turn.upsert',
-        turnId: 'turn',
-        status: 'running',
-        commandId: 'command',
-        outputTokens: 30,
-        plan,
-      },
-    ]);
-    expect(
-      projector.ingest({ ...base, type: 'turn.completed', outcome: 'completed', usage: [] }, 30)
-    ).toEqual([
-      {
-        type: 'turn.upsert',
-        turnId: 'turn',
-        status: 'completed',
-        commandId: 'command',
-        outputTokens: 30,
-        plan,
-      },
-    ]);
-  });
-
-  it('redacts the plan before it enters the shared journal', () => {
-    const projector = new ChatProjector(session('claude'), redactionsOf('secret-token-123'));
-    projector.bindTurn('turn', context);
-    const published = projector.ingest(
-      {
-        ...base,
-        type: 'turn.plan',
-        entries: [{ content: 'Rotate secret-token-123', status: 'pending' }],
-      },
-      0
-    );
-    expect(JSON.stringify(published)).not.toContain('secret-token-123');
-  });
-
   it('shows background work on the latest turn, past its end, until a new turn takes it', () => {
     const projector = new ChatProjector(session('claude'), null);
     projector.bindTurn('turn', context);

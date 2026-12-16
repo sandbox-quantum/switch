@@ -18,7 +18,6 @@ import {
 } from '../adapter';
 import type {
   ApprovalDecision,
-  PlanEntry,
   ProviderItem,
   ProviderRuntimeEvent,
   TokenUsage,
@@ -62,13 +61,6 @@ import {
   type AcpSessionUpdate,
   type AcpToolCall,
 } from './protocol';
-
-/** ACP's plan statuses, as Switch words them. */
-const ACP_PLAN_STATUS: Record<string, PlanEntry['status']> = {
-  pending: 'pending',
-  in_progress: 'in-progress',
-  completed: 'completed',
-};
 
 export const ACP_CLIENT_INFO = { name: 'switch-console', version: '0.1.0' } as const;
 
@@ -1211,18 +1203,6 @@ export class AcpAdapter implements ProviderAdapter {
       return;
     }
     if (!state.turn) return;
-    if (update.sessionUpdate === 'plan' && Array.isArray(update.entries)) {
-      this.emit(state, {
-        type: 'turn.plan',
-        turnId: state.turn,
-        entries: update.entries.flatMap((entry): PlanEntry[] => {
-          const status = ACP_PLAN_STATUS[entry.status];
-          const content = typeof entry.content === 'string' ? entry.content.trim() : '';
-          return status && content ? [{ content, status }] : [];
-        }),
-      });
-      return;
-    }
     if (
       update.sessionUpdate === 'agent_thought_chunk' &&
       update.content &&

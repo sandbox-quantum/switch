@@ -3,7 +3,6 @@ import type {
   HostBody,
   Item,
   Origin,
-  PlanEntry,
   Session,
 } from '@switch-console/shared/session-v1';
 import type { ProviderRuntimeEvent } from '../events';
@@ -40,7 +39,6 @@ type TurnStatus = Extract<HostBody, { type: 'turn.upsert' }>['status'];
 type TurnState = {
   status: TurnStatus;
   outputTokens?: number;
-  plan?: PlanEntry[];
   background?: BackgroundTask[];
   /** When the token count was last published, and whether it has moved since. */
   tokensAt: number;
@@ -55,10 +53,9 @@ type TurnState = {
  * not need it more often than this.
  */
 export const TOKEN_COUNT_INTERVAL_MS = 2000;
-/** How much of a plan, and of the background work, a turn carries. */
-export const MAX_PLAN_ENTRIES = 30;
+/** How much of the background work a turn carries. */
 export const MAX_BACKGROUND_TASKS = 20;
-const MAX_PLAN_TEXT = 200;
+const MAX_BACKGROUND_TEXT = 200;
 
 function newTurnState(): TurnState {
   return { status: 'running', tokensAt: -Infinity, tokensDirty: false, showedBackground: false };
@@ -137,23 +134,10 @@ export class ChatProjector {
         state.tokensDirty = true;
         return this.emitTokens(event.turnId, state, now);
       }
-      case 'turn.plan': {
-        const state = this.turnState(event.turnId);
-        const plan = event.entries.slice(0, MAX_PLAN_ENTRIES).map((entry) => ({
-          content: this.visible(entry.content, true).slice(0, MAX_PLAN_TEXT),
-          ...(entry.activeForm
-            ? { activeForm: this.visible(entry.activeForm, true).slice(0, MAX_PLAN_TEXT) }
-            : {}),
-          status: entry.status,
-        }));
-        if (JSON.stringify(plan) === JSON.stringify(state.plan)) return [];
-        state.plan = plan;
-        return [this.turnBody(event.turnId, state)];
-      }
       case 'session.background': {
         const tasks = event.tasks.slice(0, MAX_BACKGROUND_TASKS).map((task) => ({
           taskId: task.taskId,
-          description: this.visible(task.description, true).slice(0, MAX_PLAN_TEXT),
+          description: this.visible(task.description, true).slice(0, MAX_BACKGROUND_TEXT),
           kind: task.kind,
         }));
         if (JSON.stringify(tasks) === JSON.stringify(this.background)) return [];
@@ -301,7 +285,6 @@ export class ChatProjector {
       status: state.status,
       commandId: this.context(turnId).commandId,
       ...(state.outputTokens !== undefined ? { outputTokens: state.outputTokens } : {}),
-      ...(state.plan ? { plan: structuredClone(state.plan) } : {}),
       ...(showBackground ? { background: structuredClone(background) } : {}),
     };
   }

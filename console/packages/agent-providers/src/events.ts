@@ -7,9 +7,9 @@
  * SSE events) into these; `raw` keeps the native payload for debugging only.
  */
 
-import type { BackgroundTask, PlanEntry } from '@switch-console/shared/session-v1';
+import type { BackgroundTask } from '@switch-console/shared/session-v1';
 
-export type { BackgroundTask, PlanEntry };
+export type { BackgroundTask };
 
 export type ProviderKind = 'opencode' | 'claude' | 'codex' | 'antigravity' | (string & {});
 
@@ -136,8 +136,6 @@ export type ProviderRuntimeEvent = EventBase &
     | { type: 'turn.started'; turnId: string }
     /** Tokens the agent has written so far in a running turn, as it streams. */
     | { type: 'turn.progress'; turnId: string; outputTokens: number }
-    /** The agent's plan for the turn (its todo list), whole, each time it changes. */
-    | { type: 'turn.plan'; turnId: string; entries: PlanEntry[] }
     /**
      * Every piece of work the agent has running in the background, whole, each
      * time the set changes: subagents, shell commands. Empty once none is left.

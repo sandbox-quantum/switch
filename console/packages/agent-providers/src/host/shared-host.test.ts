@@ -1219,7 +1219,7 @@ it('reports what an ended turn spent on its row, and the row alone to a server t
   }
 }, 20000);
 
-it('leaves the status line fields and the plan out for good once Switch refuses them', async () => {
+it('leaves the status line fields and background work out for good once Switch refuses them', async () => {
   const host = await start({ rooms: true });
   host.switchCore.state.refusesStatusLine = true;
   const activity = () =>
@@ -1232,14 +1232,12 @@ it('leaves the status line fields and the plan out for good once Switch refuses 
     const turnId = host.turns[0]!.turnId;
     host.emit({ type: 'turn.progress', turnId, outputTokens: 50 });
     host.emit({
-      type: 'turn.plan',
-      turnId,
-      entries: [{ content: 'Run the tests', status: 'in-progress' }],
+      type: 'session.background',
+      tasks: [{ taskId: 'b1', description: 'Watch the build', kind: 'shell' }],
     });
     host.emit({
-      type: 'turn.plan',
-      turnId,
-      entries: [{ content: 'Run the tests', status: 'completed' }],
+      type: 'session.background',
+      tasks: [{ taskId: 'b2', description: 'Watch the deploy', kind: 'shell' }],
     });
     host.emit({
       type: 'item.started',
@@ -1268,7 +1266,7 @@ it('leaves the status line fields and the plan out for good once Switch refuses 
     );
     expect(activity().filter((row) => 'output_tokens' in row)).toHaveLength(1);
     expect(activity().filter((row) => 'description' in row)).toHaveLength(1);
-    expect(activity().filter((row) => 'plan' in row)).toHaveLength(1);
+    expect(activity().filter((row) => 'background' in row)).toHaveLength(1);
     expect(
       activity()
         .filter((row) => row.title === 'npm test')

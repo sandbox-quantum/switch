@@ -57,14 +57,6 @@ export type Item = {
    */
   description?: string;
 };
-/** One step of the agent's own plan for the turn (its todo list). */
-export type PlanEntry = {
-  /** The step as the agent wrote it: "Run the tests". */
-  content: string;
-  /** The same step while it is under way, where the agent words it so: "Running the tests". */
-  activeForm?: string;
-  status: 'pending' | 'in-progress' | 'completed';
-};
 /** Work the agent left running in the background: a subagent, a shell command. */
 export type BackgroundTask = {
   taskId: Id;
@@ -134,8 +126,6 @@ export type HostBody =
        * counts them as they stream. Absent where it does not.
        */
       outputTokens?: number;
-      /** The agent's plan for the turn as it last stood, where the agent keeps one. */
-      plan?: PlanEntry[];
       /**
        * The work the agent has running in the background, as it stands now: on
        * the running turn, or on the turn that started it once that turn ended.
