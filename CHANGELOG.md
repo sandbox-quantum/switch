@@ -388,6 +388,14 @@ version of their own to them without also giving them a release of their own.
   and a throttle or outage delays a reply rather than dropping it.
 
 #### Fixed
+- **One stuck box removal no longer holds up every other.** The box operator
+  lets go of a removal that hasn't moved on for 15 minutes and logs
+  `Box operator ALERT: removal of <namespace> stuck: <reason>`, naming the
+  namespace or the persistent volumes still left. Core then offers the
+  removals nobody has claimed first, so account deletions and resets waiting
+  on other boxes go through. The stuck-removal alert (A13) fires after an hour
+  instead of a day, or after 15 minutes when an account deletion or reset is
+  waiting on the removal. A volume the cluster kept is still deleted by hand.
 - **Two people or agents joining a room at the same moment no longer fail.**
   One of the two writes could fail instead of finding the member already
   there. At a messaging app's first start, that lost a message relayed while
@@ -2315,6 +2323,26 @@ version of their own to them without also giving them a release of their own.
   Renovate keeps the digests current.
 
 #### Added
+- **Switch Trust lists your agents.** When an organization connects a Switch
+  Trust policy, Switch sends Switch Trust the agents of each of its
+  workspaces, under the policy's API key, so they appear in its AI
+  inventory: each agent's coding agent, model, tools (with their parameter
+  schemas, so a tool matches the same tool in checked traffic), granted
+  services, permission settings, who may address it, and its owner. Changes
+  reach it within a minute or two, and a deleted agent or workspace leaves the
+  inventory. Disconnecting, or connecting a policy under another key,
+  removes the organization's agents from the Switch Trust they were sent to.
+  A managed agent's instructions are included only when an organization
+  admin turns on **Share agent instructions** under Organization settings ›
+  Guardrails (`PATCH /organizations/current/guardrails`, off by default);
+  the choice is kept when another policy is connected. Listing agents does
+  not count toward guardrails usage.
+- **Guardrail checks name the agent that sent the message.** A message an
+  agent sends is checked as that agent, the one the inventory lists, instead
+  of as one shared "Switch Rooms Agents" identity. A person's message is
+  still checked under the shared identity. Each agent whose messages are
+  checked now counts toward Switch Trust's agents under management on its
+  own, where all of an organization's checks counted as one agent before.
 - **The decision service can use open-weights models on Amazon Bedrock.**
   `DECISION_BACKEND=bedrock_openai` (or a request's `X-Decision-Backend:
   bedrock_openai` with `DECISION_BEDROCK_OPENAI_ENABLED=1`) asks Qwen3 235B

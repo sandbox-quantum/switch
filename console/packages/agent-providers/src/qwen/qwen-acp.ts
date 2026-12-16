@@ -2,9 +2,11 @@ import { posix, win32 } from 'node:path';
 import { acpInitialize, createAcpAdapter, type AcpAdapter } from '../acp/acp-adapter';
 import type { AcpAdapterOptions, AcpProviderHooks, AcpSessionContext } from '../acp/hooks';
 import type { AcpPermissionRequest, AcpSessionResult, AcpToolCall } from '../acp/protocol';
+import { cliVersionAtLeast } from '../cli-flag';
 import type { UserInputQuestion } from '../events';
 import { readiness, type ProviderReadiness, type SignInCheckInput } from '../readiness';
 import { JsonRpcError, noopLogger, StdioJsonRpcClient } from '../transport/stdio-json-rpc';
+import { qwenSkillsDefaults, qwenSkillsUsable } from './skills';
 
 // Running `qwen` in a terminal opens its "Connect a Provider" dialog when no
 // provider is set up; `/auth` inside it changes one that is. Qwen Code 0.26
@@ -158,7 +160,16 @@ export const qwenAcp: AcpProviderHooks = {
     approvals: true,
     userInput: true,
   },
-  launch: ({ binaryPath, env }) => ({ command: binaryPath, args: ['--acp'], env }),
+  launch: async ({ binaryPath, env, skillsDir }) => {
+    const defaults = skillsDir ? await qwenSkillsDefaults(env, skillsDir) : null;
+    return { command: binaryPath, args: ['--acp'], env: { ...env, ...defaults } };
+  },
+  nativeSkillsDir: true,
+  // `skills.directories` from 0.26.1 (documented there), and only where the
+  // machine's defaults can be read (`qwenSkillsUsable`).
+  nativeSkillsDirUsable: async (env, binaryPath) =>
+    (await cliVersionAtLeast(binaryPath, ['--version'], '0.26.1', env)) &&
+    (await qwenSkillsUsable(env)),
   loginCommand: QWEN_LOGIN,
   terminalLogin: true,
   // Qwen reads its provider settings from QWEN_HOME (default ~/.qwen), and

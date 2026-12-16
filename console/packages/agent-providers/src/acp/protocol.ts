@@ -89,6 +89,8 @@ export interface AcpToolCall {
   content?: AcpToolCallContent[];
   rawInput?: Record<string, unknown>;
   rawOutput?: Record<string, unknown>;
+  /** The files the call reads or changes, where the agent says. */
+  locations?: Array<{ path: string; line?: number }>;
   _meta?: Record<string, unknown>;
 }
 

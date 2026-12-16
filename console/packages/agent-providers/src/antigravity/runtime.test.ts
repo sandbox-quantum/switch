@@ -38,6 +38,12 @@ it('runs agy as `agy acp` in the user’s own profile, on every OS', async () =>
   }
 });
 
+it('adds the folder holding the session skills, at `.agents/skills` inside it, to agy’s workspace', async () => {
+  const skillsDir = join('/session', 'switch-skills', '.agents', 'skills');
+  const launch = await antigravityLaunch({ binaryPath: 'agy', cwd: '/work', env: {}, skillsDir });
+  expect(launch.args).toEqual(['acp', '--add-dir', join('/session', 'switch-skills')]);
+});
+
 it('sends a Vertex AI agy’s model catalog calls through a relay that lives as long as the process', async () => {
   const env = {
     HOME: '/home/u',

@@ -150,8 +150,10 @@ _RESERVED_OIDC_PARAMS = frozenset(
 # application's client and changes when an environment adds a custom auth
 # domain: a WorkOS user id is unique across WorkOS, so one fixed name keys
 # them for good.
-# Switch Trust's public web app (`SwitchConfig.trust_app_url`'s default).
+# Switch Trust's public web app and API (`SwitchConfig.trust_app_url` and
+# `SwitchConfig.trust_api_url`'s defaults).
 PUBLIC_TRUST_APP_URL = "https://app.switchagents.ai"
+PUBLIC_TRUST_API_URL = "https://api.switchagents.ai"
 
 WORKOS_IDENTITY_ISSUER = "https://api.workos.com/user_management"
 
@@ -987,6 +989,11 @@ class SwitchConfig(BaseSettings):
     # Trust, say).
     trust_app_url: str = PUBLIC_TRUST_APP_URL
 
+    # Switch Trust's API endpoint, where organizations' guardrails policies
+    # are checked and their agent inventories sent: the public one unless
+    # this deployment pairs with another (dev or staging Trust, say).
+    trust_api_url: str = PUBLIC_TRUST_API_URL
+
     @field_validator("trust_app_url", mode="before")
     @classmethod
     def _check_trust_app_url(cls, value: object) -> object:
@@ -999,6 +1006,21 @@ class SwitchConfig(BaseSettings):
         if parts.scheme != "https" or not parts.netloc:
             raise ValueError(
                 f"TRUST_APP_URL must be an https:// address, not {value!r}"
+            )
+        return value.strip().rstrip("/")
+
+    @field_validator("trust_api_url", mode="before")
+    @classmethod
+    def _check_trust_api_url(cls, value: object) -> object:
+        # `TRUST_API_URL=` is how an env file leaves it to the default.
+        if value is None or (isinstance(value, str) and not value.strip()):
+            return PUBLIC_TRUST_API_URL
+        if not isinstance(value, str):
+            return value
+        parts = urlsplit(value.strip())
+        if parts.scheme != "https" or not parts.netloc:
+            raise ValueError(
+                f"TRUST_API_URL must be an https:// address, not {value!r}"
             )
         return value.strip().rstrip("/")
 

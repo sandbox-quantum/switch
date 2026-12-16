@@ -430,3 +430,32 @@ def test_the_image_update_patch_is_sent_as_a_json_merge_patch(tmp_path, monkeypa
         ("PUT", "application/json"),
         ("GET", "application/json"),
     ]
+
+
+def test_the_volumes_left_for_a_namespace_are_named_with_their_phase_and_policy():
+    api, calls = kube_with(
+        [
+            {
+                "items": [
+                    {
+                        "metadata": {"name": "pvc-2"},
+                        "spec": {
+                            "claimRef": {"namespace": NS, "name": "data-agents"},
+                            "persistentVolumeReclaimPolicy": "Retain",
+                        },
+                        "status": {"phase": "Released"},
+                    },
+                    {
+                        "metadata": {"name": "pvc-other"},
+                        "spec": {"claimRef": {"namespace": NS + "x"}},
+                        "status": {"phase": "Bound"},
+                    },
+                    {"metadata": {"name": "pvc-1"}, "spec": {"claimRef": {"namespace": NS}}},
+                ]
+            }
+        ]
+    )
+    assert api.volumes_left(NS) == ["pvc-1 (unknown, unknown)", "pvc-2 (Released, Retain)"]
+    assert calls == [("GET", "/api/v1/persistentvolumes", None)]
+    with pytest.raises(ValueError):
+        api.volumes_left("kube-system")

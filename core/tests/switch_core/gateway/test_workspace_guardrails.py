@@ -11,6 +11,7 @@ import httpx
 from fastapi import FastAPI
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from switch_core.config import PUBLIC_TRUST_API_URL, PUBLIC_TRUST_APP_URL
 from switch_core.db.models import TENANT_ZERO_ID
 from switch_core.db.stores.organization_trust_settings_store import (
     OrganizationTrustSettingsStore,
@@ -34,7 +35,10 @@ def _app(session_factory: async_sessionmaker[AsyncSession]) -> FastAPI:
     app.dependency_overrides[gw_deps.get_session_factory] = lambda: session_factory
     app.dependency_overrides[gw_deps.get_user_store] = lambda: UserStore()
     app.dependency_overrides[gw_deps.get_config] = lambda: SimpleNamespace(
-        keyring=TEST_KEYRING, gateway_tenant_choice_enabled=False
+        keyring=TEST_KEYRING,
+        gateway_tenant_choice_enabled=False,
+        trust_api_url=PUBLIC_TRUST_API_URL,
+        trust_app_url=PUBLIC_TRUST_APP_URL,
     )
     return app
 

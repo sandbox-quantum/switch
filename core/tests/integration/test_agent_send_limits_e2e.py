@@ -24,7 +24,13 @@ class _RecordingTrustClient:
         self.contents: list[str] = []
 
     async def check(
-        self, *, tenant_id: str, role: str, content: str, room_id: str
+        self,
+        *,
+        tenant_id: str,
+        role: str,
+        content: str,
+        room_id: str,
+        agent: object = None,
     ) -> TrustCheckResult:
         self.contents.append(content)
         return TrustCheckResult(outcome="ok", policy_id=None, policy_name=None)

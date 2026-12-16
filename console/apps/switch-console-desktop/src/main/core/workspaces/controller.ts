@@ -165,7 +165,7 @@ import {
 } from '@main/core/switch-servers/service-browser-flow';
 import {
   recordPickedSkillFolderPath,
-  recordPickedSkillZipPath,
+  recordPickedSkillFilePath,
 } from '@main/core/switch-servers/skill-fs-picker';
 import {
   attachSkillToAgent,
@@ -1481,12 +1481,12 @@ export const workspacesController = createRPCController({
     return picked;
   },
 
-  pickSkillZip: async (): Promise<string | undefined> => {
-    const picked = await appService.openSelectZipFileDialog({
-      title: 'Choose a skill .zip archive',
-      message: 'Select a .zip archive containing SKILL.md',
+  pickSkillFile: async (): Promise<string | undefined> => {
+    const picked = await appService.openSelectSkillFileDialog({
+      title: 'Choose a skill file',
+      message: 'Select a .zip archive or a skill .md file',
     });
-    if (picked) recordPickedSkillZipPath(picked);
+    if (picked) recordPickedSkillFilePath(picked);
     return picked;
   },
 
