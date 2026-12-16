@@ -98,7 +98,8 @@ warning.
   line.
 - **Agents speak as bots of their own** where the connection has an agent
   bots owner, so each has its own name and picture, and `@` completes to it.
-  Without one, or wherever an agent's bot can't post (below), they speak
+  A quote of an agent's message, which Zulip starts with a silent mention,
+  names the agent without addressing it. Without one, or wherever an agent's bot can't post (below), they speak
   through the Switch bot with their name in bold at the start of each
   message; tag an agent there as `@agent-name` in plain text.
 - **People are told apart by their Zulip user id**, not their email, which
@@ -146,7 +147,9 @@ account of the person you name as the agent bots owner.
   organization admin. A bot's owner, and every admin, can read the bot's key
   and so whatever the bot reads; the agents' bots only join channels the
   Switch bot is in, so owned by one of them they let nobody read more than
-  before. Anyone else is refused when connecting or editing.
+  before. Anyone else is refused when connecting or editing, and an owner
+  who no longer qualifies (an admin no longer, say) is found the next time
+  Switch brings the bots in line.
 - **Get the owner's zuliprc** from **Personal settings → Account & privacy →
   API key** (`<org>/#settings/account-and-privacy`). It holds that person's
   own API key, which can do anything they can, so treat it like a password.
@@ -156,21 +159,28 @@ account of the person you name as the agent bots owner.
   email needs their API key again.
 - **The bots belong to the owner**, and show in the organization's user list
   as theirs, named after each agent (its display name, else its name). Their
-  emails are `switch-<id>-bot@…`, so a rename keeps the same bot. A Zulip
-  name another account already uses is refused: that agent keeps posting
-  through the Switch bot, and the connection's log names the clash.
+  emails are `switch-<id>-bot@…`, so a rename keeps the same bot. A name
+  Zulip keeps for another account (one an active account has exactly, or,
+  where the organization requires unique names, one any account has in any
+  case) is refused: that agent keeps posting through the Switch bot, and the
+  connection's log names the clash. Renaming an agent to such a name is
+  refused before it happens.
 - **Each bot's picture** is its agent's icon, set again when the icon changes.
-- **Renaming an agent** renames its bot. **Deleting one** deactivates its bot.
-  Bots the owner has that no agent uses any more, from another Switch server
-  sharing the owner, say, are left alone.
+- **Renaming an agent** renames its bot. **Deleting one** deactivates its bot,
+  at once or, if it couldn't then, the next time Switch brings the bots in
+  line. Other bots the owner has, from another Switch server sharing the
+  owner, say, are left alone, and so is a bot at an agent's address that
+  someone else owns: the connection says whose it is, and a Zulip admin can
+  give it to the owner.
 - **An agent's bot joins a channel** when the agent is added to the room, or
   when it first posts there; the Switch bot subscribes it. Where Zulip won't
   let the Switch bot add members to a private channel, the agent speaks
   through the Switch bot there.
 - **Where an agent's own bot isn't used:** direct messages, which are each
   person's chat with switch-buddy and stay with the Switch bot; a private
-  channel its bot couldn't join (tried again after 10 minutes); and any bot
-  that was deactivated in Zulip, until Switch next makes or finds the bots.
+  channel its bot couldn't join, or a channel whose posting rules leave its
+  bot out (each tried again after 10 minutes); and any bot that was
+  deactivated in Zulip, until Switch next makes or finds the bots.
   The agent's answer still arrives, through the Switch bot with its name in
   bold.
 - **A direct message to an agent's bot** is answered with where the agent
@@ -185,7 +195,9 @@ account of the person you name as the agent bots owner.
 - **Live progress** where the organization lets members edit their messages
   at any time: Switch edits its status message as the agent works.
 - **Reactions** everywhere else: 👀 on the message being answered while the
-  agent works, and the answer as a new message. An edit refused after Zulip's
+  agent works, and the answer as a new message. The Switch bot adds the 👀
+  whichever bot answers, as Zulip lets only the account that added a
+  reaction remove it. An edit refused after Zulip's
   edit window would never land, so Switch doesn't try. If an admin changes
   the setting, Switch switches over by itself.
 - **Questions and approvals** that offer one choice from a short list are
