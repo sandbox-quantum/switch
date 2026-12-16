@@ -638,6 +638,10 @@ ROLLOUT_PROGRESS_KEY = "progress"
 # most); a box cut off is only checked afresh after a restart.
 MAX_PROGRESS_BOXES = 1_000
 MAX_PROGRESS_PROVEN = 3_000
+# The failed boxes (and those of them not counted, and counted) are never cut short of this: a box left out would
+# count again after a restart, and could stop the rollout again after a resume. At about 35 bytes a box that is
+# under 200 KB, and a rollout has long stopped before that many boxes fail.
+MAX_PROGRESS_FAILED = 5_000
 # The cluster refused the progress key (an admission policy that takes `state` alone): `state` is saved without it, and
 # it isn't sent again for this long.
 PROGRESS_REFUSED_RETRY_S = 3600.0
@@ -728,10 +732,10 @@ def progress_to_json(state: Rollout, now: float, wall: float) -> str:
             "canary_passed": state.canary_passed,
             "checked": state.checked,
             "failures": state.failures,
-            "failed": sorted(state.failed)[:MAX_PROGRESS_BOXES],
-            "uncounted": sorted(state.uncounted)[:MAX_PROGRESS_BOXES],
-            "counted_owners": sorted(state.counted_owners)[:MAX_PROGRESS_BOXES],
-            "counted": sorted(state.counted)[:MAX_PROGRESS_BOXES],
+            "failed": sorted(state.failed)[:MAX_PROGRESS_FAILED],
+            "uncounted": sorted(state.uncounted)[:MAX_PROGRESS_FAILED],
+            "counted_owners": sorted(state.counted_owners)[:MAX_PROGRESS_FAILED],
+            "counted": sorted(state.counted)[:MAX_PROGRESS_FAILED],
             "proven": sorted(state.proven)[:MAX_PROGRESS_PROVEN],
             "seen_well": sorted(state.seen_well)[:MAX_PROGRESS_PROVEN],
             "movable_refused_age_s": age(state.movable_refused_since),
@@ -832,16 +836,17 @@ def progress_from_json(text: str, state: Rollout, now: float, wall: float) -> No
     if (
         not isinstance(failed, list)
         or not isinstance(uncounted, list)
-        or len(uncounted) > MAX_PROGRESS_BOXES
+        or len(uncounted) > MAX_PROGRESS_FAILED
         or not isinstance(counted, list)
-        or len(counted) > MAX_PROGRESS_BOXES
+        or len(counted) > MAX_PROGRESS_FAILED
         or not isinstance(counted_owners, list)
-        or len(counted_owners) > MAX_PROGRESS_BOXES
+        or len(counted_owners) > MAX_PROGRESS_FAILED
         or not all(isinstance(o, str) and len(o) <= 64 for o in counted_owners)
         or not isinstance(proven, list)
         or not isinstance(checks_raw, dict)
         or not isinstance(moved_raw, dict)
-        or max(len(failed), len(checks_raw), len(moved_raw)) > MAX_PROGRESS_BOXES
+        or max(len(checks_raw), len(moved_raw)) > MAX_PROGRESS_BOXES
+        or len(failed) > MAX_PROGRESS_FAILED
         or len(proven) > MAX_PROGRESS_PROVEN
         or not isinstance(seen_well, list)
         or len(seen_well) > MAX_PROGRESS_PROVEN
@@ -2696,6 +2701,12 @@ class BoxOperator:
         )
         if shape == getattr(self, "_rollout_shape", None):
             return
+        if len(state.failed) > MAX_PROGRESS_FAILED:
+            logger.warning(
+                "Box image update: %d boxes failed, more than the %d saved; after a restart the rest may count again.",
+                len(state.failed),
+                MAX_PROGRESS_FAILED,
+            )
         text = rollout_to_json(state, now, self._wall())
         progress = (
             progress_to_json(state, now, self._wall())

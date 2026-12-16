@@ -1008,3 +1008,15 @@ def test_restarts_don_t_reset_the_movable_refusal_clock_or_what_was_seen_running
         wall[0] += 3601
     assert BOX_B in op._rollout.seen_well
     assert sum("Core keeps refusing the movable boxes" in r.message for r in caplog.records) == 1
+
+
+def test_a_long_list_of_failed_boxes_survives_a_restart_whole() -> None:
+    """Failed boxes are never counted twice for a target, so the list mustn't be cut on save: a cut box would count
+    again after a restart and could stop the rollout again (the resume loop)."""
+    from switch_hosted_controller.box_operator import progress_from_json, progress_to_json
+
+    failed = {f"agents-box-k1-{i:016x}" for i in range(1, 2501)}
+    state = Rollout(image=TARGET, failed=set(failed), uncounted=set(list(failed)[:1200]))
+    back = Rollout(image=TARGET)
+    progress_from_json(progress_to_json(state, 0.0, 0.0), back, 0.0, 0.0)
+    assert back.failed == failed and back.uncounted == state.uncounted
