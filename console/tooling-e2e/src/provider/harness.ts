@@ -136,7 +136,7 @@ export async function createOnController(
   name: string,
   runId: string,
   controllerId: string,
-  instructions: string = AGENT_INSTRUCTIONS
+  instructions: string
 ): Promise<AgentRef> {
   const provider = PROVIDER_BY_AGENT_TYPE[env.provider.agentType];
   const definition: ManagedAgentDefinition = {
@@ -265,7 +265,14 @@ async function buildHarness(
   let agent: AgentRef;
   let agentApiKey: string | null;
   if (controllerId !== null) {
-    agent = await createOnController(switchClient, env, agentName, runId, controllerId);
+    agent = await createOnController(
+      switchClient,
+      env,
+      agentName,
+      runId,
+      controllerId,
+      AGENT_INSTRUCTIONS
+    );
     agentApiKey = null;
   } else {
     const registered = await registerForConsole(switchClient, env, agentName, runId);

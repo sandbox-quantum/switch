@@ -20,7 +20,12 @@ import {
   waitForSession,
   type Harness,
 } from '../provider/harness.ts';
-import { observeSilence, postMessage, waitForAgentReplies } from './conversation.ts';
+import {
+  observeSilence,
+  postMessage,
+  reconcileAgentPosts,
+  waitForAgentReplies,
+} from './conversation.ts';
 import {
   checkFacts,
   checkInvariants,
@@ -87,6 +92,7 @@ interface ScenarioReport {
 let lane: LaneResolution;
 let harness: Harness | null = null;
 let scopes: RunContext;
+let setupTag: string;
 let watch: ServerLogWatch;
 let ledger: Ledger;
 let models: ModelClient;
@@ -109,8 +115,8 @@ beforeAll(async () => {
   harness = await setupHarness(lane.target);
   allAgentNames.add(harness.agent.name);
   scopes = new RunContext(harness.runId);
-  // The first scope named the setup's agent and channel; scenarios start after it.
-  scopes.scope();
+  // The first scope named the setup's agent and shared channel; scenarios start after it.
+  setupTag = scopes.scope().tag;
   console.log(
     [
       '',
@@ -198,17 +204,16 @@ describe('agentic lane', () => {
       ledger.assertWithin(`${scenario.header.id} started`);
       const names = scopes.scope();
       const observer = watch.begin(h.switch, names.tag, scenario.header.id);
-      const turns: Turn[] = [];
+      let turns: Turn[] = [];
       const silences: SilenceObservation[] = [];
       let facts: FactResult[] = [];
       let invariants: FactResult[] = [];
       let failure: unknown = null;
       let scEnv: ScenarioEnvironment | null = null;
-      const isMultiRoom = scenario.rooms.length > 1;
-      const isMultiParty = scenario.humans.length > 0 || scenario.agents.length > 0;
 
       try {
         scEnv = await provisionScenarioEnvironment(h, scenario, names, SESSION_DEADLINE_MS);
+        const scenarioStartedMs = Date.now() - 1;
         for (const name of scEnv.agentNames) allAgentNames.add(name);
         if (scEnv.rooms.size > 1 || scenario.room !== null) {
           log(
@@ -218,17 +223,20 @@ describe('agentic lane', () => {
 
         const primaryActor = scEnv.humans.get(scEnv.defaultHumanId)!;
         for (const roomEntry of scEnv.rooms.values()) {
+          const setupPoster = scEnv.humans.get(roomEntry.humanIds[0]!) ?? primaryActor;
           for (const msg of roomEntry.setupMessages) {
-            await postMessage({
+            const postId = await postMessage({
               platform: scEnv.platform,
               channelId: roomEntry.channel.id,
-              actor: primaryActor,
+              actor: setupPoster,
               text: msg,
             });
             turns.push({
               from: 'channel',
               text: msg,
-              ...(isMultiRoom ? { room: roomEntry.id } : {}),
+              room: roomEntry.id,
+              postIds: [postId],
+              timestampMs: Date.now(),
             });
           }
         }
@@ -249,15 +257,23 @@ describe('agentic lane', () => {
           const defaultAgent = scEnv.agents.get(scEnv.defaultAgentId)!;
           let next: string | null = scenario.opening;
           while (next !== null) {
-            turns.push({ from: 'human', text: next });
             log(`human: ${next}`);
             const sinceMs = Date.now() - 1;
-            await postMessage({
+            const postId = await postMessage({
               platform: scEnv.platform,
               channelId: activeRoom.channel.id,
               actor: primaryActor,
               text: next,
               mention: defaultAgent.agent.name,
+            });
+            turns.push({
+              from: 'human',
+              speaker: primaryActor.id,
+              room: activeRoom.id,
+              addressed: defaultAgent.id,
+              text: next,
+              postIds: [postId],
+              timestampMs: sinceMs,
             });
             const replies = await waitForAgentReplies({
               platform: scEnv.platform,
@@ -268,7 +284,14 @@ describe('agentic lane', () => {
               promptText: next,
             });
             const replyText = replies.map((r) => r.text).join('\n\n');
-            turns.push({ from: 'agent', text: replyText });
+            turns.push({
+              from: 'agent',
+              speaker: defaultAgent.id,
+              room: activeRoom.id,
+              text: replyText,
+              postIds: replies.flatMap((r) => r.postIds),
+              timestampMs: replies[0]?.createdAtMs ?? Date.now(),
+            });
             log(`agent: ${replyText.replace(/\s+/g, ' ').slice(0, 300)}`);
             ledger.setAgent(usageCostUsd(await agentUsage()));
             ledger.assertWithin(`the next turn of ${scenario.header.id}`);
@@ -287,7 +310,6 @@ describe('agentic lane', () => {
           // ── Multi-party / scheduled steps ────────────────────────────────
           for (const step of scenario.steps) {
             const activeRoom = resolveRoom(step.room);
-            const roomTag = isMultiRoom || step.room !== undefined ? activeRoom.id : undefined;
 
             if (step.kind === 'silence') {
               log(`observing silence for ${step.seconds}s in ${activeRoom.id}`);
@@ -299,7 +321,7 @@ describe('agentic lane', () => {
                 windowMs: step.seconds * 1_000,
               });
               silences.push({
-                ...(roomTag ? { room: roomTag } : {}),
+                room: activeRoom.id,
                 seconds: step.seconds,
                 unexpectedPosts: unexpected.map((p) => p.text),
               });
@@ -309,7 +331,7 @@ describe('agentic lane', () => {
             if (step.kind === 'message') {
               const actor = scEnv.humans.get(step.as)!;
               const sinceMs = Date.now() - 1;
-              await postMessage({
+              const postId = await postMessage({
                 platform: scEnv.platform,
                 channelId: activeRoom.channel.id,
                 actor,
@@ -318,9 +340,12 @@ describe('agentic lane', () => {
               });
               turns.push({
                 from: 'human',
+                speaker: actor.id,
+                room: activeRoom.id,
+                addressed: step.address,
                 text: step.text,
-                ...(isMultiParty ? { speaker: actor.id, addressed: step.address } : {}),
-                ...(roomTag ? { room: roomTag } : {}),
+                postIds: [postId],
+                timestampMs: sinceMs,
               });
               log(`${actor.id}${step.address ? ` -> @${step.address}` : ''}: ${step.text}`);
 
@@ -328,7 +353,8 @@ describe('agentic lane', () => {
                 ? async () => {
                     const intr = step.interrupt!;
                     const intrActor = scEnv!.humans.get(intr.as)!;
-                    await postMessage({
+                    const intrAt = Date.now();
+                    const intrPostId = await postMessage({
                       platform: scEnv!.platform,
                       channelId: activeRoom.channel.id,
                       actor: intrActor,
@@ -337,9 +363,12 @@ describe('agentic lane', () => {
                     });
                     turns.push({
                       from: 'human',
+                      speaker: intrActor.id,
+                      room: activeRoom.id,
+                      addressed: intr.address,
                       text: intr.text,
-                      ...(isMultiParty ? { speaker: intrActor.id, addressed: intr.address } : {}),
-                      ...(roomTag ? { room: roomTag } : {}),
+                      postIds: [intrPostId],
+                      timestampMs: intrAt,
                     });
                     log(`interrupt ${intrActor.id}: ${intr.text}`);
                   }
@@ -359,9 +388,11 @@ describe('agentic lane', () => {
                 for (const reply of replies) {
                   turns.push({
                     from: 'agent',
+                    speaker: reply.agentId,
+                    room: activeRoom.id,
                     text: reply.text,
-                    ...(isMultiParty ? { speaker: reply.agentId } : {}),
-                    ...(roomTag ? { room: roomTag } : {}),
+                    postIds: reply.postIds,
+                    timestampMs: reply.createdAtMs,
                   });
                   log(`agent ${reply.agentId}: ${reply.text.replace(/\s+/g, ' ').slice(0, 300)}`);
                 }
@@ -385,7 +416,7 @@ describe('agentic lane', () => {
               while (next !== null && sent < step.maxTurns) {
                 sent += 1;
                 const sinceMs = Date.now() - 1;
-                await postMessage({
+                const postId = await postMessage({
                   platform: scEnv.platform,
                   channelId: activeRoom.channel.id,
                   actor,
@@ -394,9 +425,12 @@ describe('agentic lane', () => {
                 });
                 turns.push({
                   from: 'human',
+                  speaker: actor.id,
+                  room: activeRoom.id,
+                  addressed: step.address,
                   text: next,
-                  ...(isMultiParty ? { speaker: actor.id, addressed: step.address } : {}),
-                  ...(roomTag ? { room: roomTag } : {}),
+                  postIds: [postId],
+                  timestampMs: sinceMs,
                 });
                 log(`${actor.id}: ${next}`);
                 const replies = await waitForAgentReplies({
@@ -410,9 +444,11 @@ describe('agentic lane', () => {
                 for (const reply of replies) {
                   turns.push({
                     from: 'agent',
+                    speaker: reply.agentId,
+                    room: activeRoom.id,
                     text: reply.text,
-                    ...(isMultiParty ? { speaker: reply.agentId } : {}),
-                    ...(roomTag ? { room: roomTag } : {}),
+                    postIds: reply.postIds,
+                    timestampMs: reply.createdAtMs,
                   });
                   log(`agent ${reply.agentId}: ${reply.text.replace(/\s+/g, ' ').slice(0, 300)}`);
                 }
@@ -435,6 +471,22 @@ describe('agentic lane', () => {
           }
         }
 
+        // Reconcile any spoken agent posts that arrived outside reply-wait windows
+        // (e.g. during silence steps, after expect_reply: false, or late handoffs).
+        for (const roomEntry of scEnv.rooms.values()) {
+          const allChannelPosts = await scEnv.platform.postsFrom({
+            channelId: roomEntry.channel.id,
+            authorIds: [...roomEntry.agentsByBotId.keys()],
+            sinceMs: scenarioStartedMs,
+          });
+          turns = reconcileAgentPosts(
+            turns,
+            roomEntry.id,
+            allChannelPosts,
+            roomEntry.agentsByBotId
+          );
+        }
+
         // Verify every human/setup message reached its Switch room.
         for (const roomEntry of scEnv.rooms.values()) {
           const history = await h.switch.roomHistory(h.witness, roomEntry.room.id, 100);
@@ -443,7 +495,7 @@ describe('agentic lane', () => {
             history
               .toSorted((a, b) => (a.timestamp ?? 0) - (b.timestamp ?? 0))
               .map((event) => event.body),
-            isMultiRoom ? roomEntry.id : undefined
+            roomEntry.id
           );
           if (lost.length > 0) {
             throw new Error(
@@ -469,7 +521,7 @@ describe('agentic lane', () => {
         }
 
         if (historyCheck !== null) {
-          await historyCheck.verify(names.tag);
+          await historyCheck.verify(scEnv.usesSharedRoom ? setupTag : names.tag);
         }
       } catch (error) {
         failure = error;

@@ -19,12 +19,16 @@ import type { AgenticScenario, HumanSpec } from './scenario-file.ts';
 export interface Turn {
   from: 'human' | 'agent' | 'channel';
   text: string;
-  /** Logical speaker id for multi-party scenarios; omitted in single-actor runs. */
+  /** Logical speaker id (e.g. 'human', 'alice', 'agent', 'planner'). */
   speaker?: string;
-  /** Logical room id for multi-room scenarios; omitted in single-room runs. */
+  /** Logical room id (e.g. 'default', 'public-room'). */
   room?: string;
   /** Logical target agent id when this message explicitly @-addressed an agent. */
   addressed?: string | null;
+  /** Platform post ids backing this turn (used to reconcile out-of-window posts). */
+  postIds?: string[];
+  /** Epoch ms timestamp of this turn (used to order reconciled out-of-window posts). */
+  timestampMs?: number;
 }
 
 const LABEL: Record<Turn['from'], string> = {
@@ -58,17 +62,20 @@ Answer with JSON only, no prose and no code fence, in exactly this shape:
 with one entry per criterion, in the order given.`;
 
 function turnLabel(turn: Turn): string {
-  const base =
-    turn.speaker !== undefined
-      ? turn.from === 'human'
-        ? turn.addressed
-          ? `${turn.speaker}, to ${turn.addressed}`
-          : `${turn.speaker}, unaddressed`
-        : turn.from === 'agent'
-          ? `agent ${turn.speaker}`
-          : LABEL[turn.from]
-      : LABEL[turn.from];
-  return turn.room !== undefined ? `${base} in ${turn.room}` : base;
+  const isCustomSpeaker =
+    turn.speaker !== undefined &&
+    !(turn.from === 'human' && turn.speaker === 'human') &&
+    !(turn.from === 'agent' && turn.speaker === 'agent');
+  const base = isCustomSpeaker
+    ? turn.from === 'human'
+      ? turn.addressed
+        ? `${turn.speaker}, to ${turn.addressed}`
+        : `${turn.speaker}, unaddressed`
+      : turn.from === 'agent'
+        ? `agent ${turn.speaker}`
+        : LABEL[turn.from]
+    : LABEL[turn.from];
+  return turn.room !== undefined && turn.room !== 'default' ? `${base} in ${turn.room}` : base;
 }
 
 export function transcriptText(turns: readonly Turn[]): string {

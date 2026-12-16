@@ -78,11 +78,9 @@ export class MattermostPlatform implements ChatPlatform {
   private readonly primary: MattermostClient;
   private readonly clientsByUserId = new Map<string, MattermostClient>();
 
-  constructor(primary: MattermostClient, primaryUserId?: string) {
+  constructor(primary: MattermostClient, primaryUserId: string) {
     this.primary = primary;
-    if (primaryUserId !== undefined) {
-      this.clientsByUserId.set(primaryUserId, primary);
-    }
+    this.clientsByUserId.set(primaryUserId, primary);
   }
 
   /** Register an additional human account's Mattermost client for posting. */
@@ -96,7 +94,12 @@ export class MattermostPlatform implements ChatPlatform {
     text: string;
     threadId?: string | null;
   }): Promise<string> {
-    const client = this.clientsByUserId.get(params.actor.userId) ?? this.primary;
+    const client = this.clientsByUserId.get(params.actor.userId);
+    if (client === undefined) {
+      throw new Error(
+        `No MattermostClient registered for actor '${params.actor.id}' (userId ${params.actor.userId}).`
+      );
+    }
     const created = await client.post({
       channelId: params.channelId,
       message: params.text,

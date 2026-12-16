@@ -36,6 +36,8 @@ export interface AgentReply {
   agentId: string;
   text: string;
   createdAtMs: number;
+  /** Platform post ids merged into this reply (used to reconcile out-of-window posts). */
+  postIds: string[];
 }
 
 /** Post a message to a channel through `platform`, optionally `@mention`ing an agent. */
@@ -99,6 +101,9 @@ export async function waitForAgentReplies(params: {
   const latest = new Map<string, PlatformPost>();
   let lastChangeMs = Date.now();
   let interruptFired = false;
+  let interruptFiredAtMs = 0;
+  let postIdsBeforeInterrupt = new Set<string>();
+  let changedAfterInterrupt = false;
 
   for (;;) {
     for (const post of await platform.postsFrom({ channelId, authorIds: botIds, sinceMs })) {
@@ -113,6 +118,7 @@ export async function waitForAgentReplies(params: {
       ) {
         latest.set(post.id, post);
         lastChangeMs = Date.now();
+        if (interruptFired) changedAfterInterrupt = true;
       }
     }
 
@@ -122,8 +128,12 @@ export async function waitForAgentReplies(params: {
 
     if (!interruptFired && onRunning !== undefined && states.includes('running')) {
       interruptFired = true;
+      postIdsBeforeInterrupt = new Set(posts.map((post) => post.id));
       await onRunning();
-      lastChangeMs = Date.now();
+      interruptFiredAtMs = Date.now();
+      lastChangeMs = interruptFiredAtMs;
+      await sleep(pollMs);
+      continue;
     }
 
     const ended =
@@ -135,26 +145,53 @@ export async function waitForAgentReplies(params: {
       );
     }
 
-    const quietLongEnough = Date.now() - lastChangeMs >= settleQuietMs;
-
-    if (ended && said.length === 0 && !multiAgent) {
-      if (requireReply) {
-        throw new NoReplyError(
-          `The agent's turn ended without a word in the room in answer to «${promptText}».`
-        );
-      }
-      return [];
+    // If an interrupt was requested, never let the step pass without firing it.
+    if (onRunning !== undefined && !interruptFired && ended) {
+      throw new NoReplyError(
+        `Mid-turn interrupt never fired: the turn ended before status reached 'running' for «${promptText}».`
+      );
     }
 
-    const settled = multiAgent
-      ? said.length > 0 && (ended || states.length === 0) && quietLongEnough
-      : said.length > 0 && (ended || (states.length === 0 && quietLongEnough));
+    const quietLongEnough = Date.now() - lastChangeMs >= settleQuietMs;
 
-    if (settled) {
-      return groupRepliesByAgent(said, agentsByBotId);
+    if (onRunning !== undefined && interruptFired) {
+      // After an interrupt, the first turn may end as 'interrupted' with no text
+      // before the follow-up turn's card and reply appear. Wait for post-interrupt
+      // activity, all turns ended, and a quiet settle window.
+      const hasNewPost = posts.some((post) => !postIdsBeforeInterrupt.has(post.id));
+      const postInterruptDone =
+        (changedAfterInterrupt || hasNewPost) &&
+        (ended || states.length === 0) &&
+        quietLongEnough &&
+        (said.length > 0 || !requireReply);
+      if (postInterruptDone) {
+        return groupRepliesByAgent(said, agentsByBotId);
+      }
+    } else {
+      if (ended && said.length === 0 && !multiAgent) {
+        if (requireReply) {
+          throw new NoReplyError(
+            `The agent's turn ended without a word in the room in answer to «${promptText}».`
+          );
+        }
+        return [];
+      }
+
+      const settled = multiAgent
+        ? said.length > 0 && (ended || states.length === 0) && quietLongEnough
+        : said.length > 0 && (ended || (states.length === 0 && quietLongEnough));
+
+      if (settled) {
+        return groupRepliesByAgent(said, agentsByBotId);
+      }
     }
 
     if (Date.now() >= deadline) {
+      if (onRunning !== undefined && !interruptFired) {
+        throw new NoReplyError(
+          `Mid-turn interrupt never fired within ${Math.round(replyDeadlineMs / 1000)} s for «${promptText}».`
+        );
+      }
       if (!requireReply && said.length === 0) return [];
       throw new NoReplyError(
         said.length === 0
@@ -180,11 +217,65 @@ export function groupRepliesByAgent(
     const prev = replies[replies.length - 1];
     if (prev !== undefined && prev.agentId === agentId) {
       prev.text = `${prev.text}\n\n${post.text}`;
+      prev.postIds.push(post.id);
     } else {
-      replies.push({ agentId, text: post.text, createdAtMs: post.createdAtMs });
+      replies.push({
+        agentId,
+        text: post.text,
+        createdAtMs: post.createdAtMs,
+        postIds: [post.id],
+      });
     }
   }
   return replies;
+}
+
+/**
+ * Merge any spoken (non-status-card) agent posts from a room's full channel
+ * history that were not already captured in `turns` (for example, posts sent
+ * during a `silence` step, in reply to an `expect_reply: false` message, or
+ * after a reply-wait window settled), keeping chronological order.
+ */
+export function reconcileAgentPosts(
+  turns: readonly Turn[],
+  roomId: string,
+  channelPosts: readonly PlatformPost[],
+  agentsByBotId: ReadonlyMap<string, string>
+): Turn[] {
+  const seenIds = new Set<string>();
+  for (const turn of turns) {
+    if (turn.postIds) {
+      for (const id of turn.postIds) seenIds.add(id);
+    }
+  }
+  const missing = channelPosts
+    .filter((post) => !post.isStatusCard && !seenIds.has(post.id))
+    .sort((a, b) => a.createdAtMs - b.createdAtMs);
+  if (missing.length === 0) return [...turns];
+
+  const extraTurns: Turn[] = groupRepliesByAgent(missing, agentsByBotId).map((reply) => ({
+    from: 'agent',
+    speaker: reply.agentId,
+    room: roomId,
+    text: reply.text,
+    postIds: reply.postIds,
+    timestampMs: reply.createdAtMs,
+  }));
+
+  const combined = [...turns, ...extraTurns];
+  // Stable chronological sort when timestamps are present; preserve original
+  // relative order for turns without timestamps.
+  return combined
+    .map((turn, index) => ({ turn, index }))
+    .sort((a, b) => {
+      if (a.turn.timestampMs !== undefined && b.turn.timestampMs !== undefined) {
+        if (a.turn.timestampMs !== b.turn.timestampMs) {
+          return a.turn.timestampMs - b.turn.timestampMs;
+        }
+      }
+      return a.index - b.index;
+    })
+    .map((entry) => entry.turn);
 }
 
 /**

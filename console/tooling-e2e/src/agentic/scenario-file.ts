@@ -237,6 +237,9 @@ export function parseScenario(file: string, raw: string): AgenticScenario {
 
   const hasSteps = doc.steps !== undefined;
   const hasHumans = doc.humans !== undefined;
+  if (hasHumans && !hasSteps) {
+    problems.push(`'humans' requires 'steps': multi-party scenarios must declare their turn plan in 'steps'`);
+  }
 
   // ── humans ───────────────────────────────────────────────────────────────
   const humans: HumanSpec[] = [];
@@ -384,9 +387,10 @@ export function parseScenario(file: string, raw: string): AgenticScenario {
         if (item.humans !== undefined) {
           if (
             !Array.isArray(item.humans) ||
+            item.humans.length === 0 ||
             !item.humans.every((h) => typeof h === 'string' && humanIds.has(h))
           ) {
-            problems.push(`room '${rid}': 'humans' must reference declared human ids`);
+            problems.push(`room '${rid}': 'humans' must be a non-empty list of declared human ids`);
           } else {
             roomHumans = item.humans as string[];
           }
@@ -402,7 +406,7 @@ export function parseScenario(file: string, raw: string): AgenticScenario {
       }
     }
   }
-  const roomIds = new Set(rooms.map((r) => r.id));
+  const roomIds = new Set(rooms.length > 0 ? rooms.map((r) => r.id) : ['default']);
 
   // ── steps ────────────────────────────────────────────────────────────────
   const steps: ScenarioStep[] = [];
@@ -418,7 +422,7 @@ export function parseScenario(file: string, raw: string): AgenticScenario {
         }
         const kind = item.kind;
         const stepRoom = typeof item.room === 'string' ? item.room : undefined;
-        if (stepRoom !== undefined && roomIds.size > 0 && !roomIds.has(stepRoom)) {
+        if (stepRoom !== undefined && !roomIds.has(stepRoom)) {
           problems.push(`step ${idx + 1}: unknown room '${stepRoom}'`);
         }
         if (kind === 'silence') {
@@ -581,7 +585,7 @@ export function parseScenario(file: string, raw: string): AgenticScenario {
           problems.push(`fact '${item.id}': unknown agent '${agent}'`);
         }
         const factRoom = typeof item.room === 'string' ? item.room : undefined;
-        if (factRoom !== undefined && roomIds.size > 0 && !roomIds.has(factRoom)) {
+        if (factRoom !== undefined && !roomIds.has(factRoom)) {
           problems.push(`fact '${item.id}': unknown room '${factRoom}'`);
         }
         facts.push({
@@ -612,7 +616,7 @@ export function parseScenario(file: string, raw: string): AgenticScenario {
           problems.push(`invariant id '${item.id}' is used twice`);
         }
         const invRoom = typeof item.room === 'string' ? item.room : undefined;
-        if (invRoom !== undefined && roomIds.size > 0 && !roomIds.has(invRoom)) {
+        if (invRoom !== undefined && !roomIds.has(invRoom)) {
           problems.push(`invariant '${item.id}': unknown room '${invRoom}'`);
         }
         const kind = item.kind;

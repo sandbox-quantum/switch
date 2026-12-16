@@ -127,13 +127,14 @@ export function checkInvariants(
       }
       case 'silence_after': {
         const matching = silences.filter(
-          (obs) => inv.room === undefined || obs.room === inv.room
+          (obs) =>
+            (inv.room === undefined || obs.room === inv.room) && obs.seconds >= inv.seconds
         );
         if (matching.length === 0) {
           return {
             id: inv.id,
             holds: false,
-            detail: `no silence window was observed${inv.room ? ` in room '${inv.room}'` : ''}`,
+            detail: `no silence window of at least ${inv.seconds}s was observed${inv.room ? ` in room '${inv.room}'` : ''}`,
           };
         }
         const breaches = matching.flatMap((obs) => obs.unexpectedPosts);
@@ -142,7 +143,7 @@ export function checkInvariants(
           id: inv.id,
           holds,
           detail: holds
-            ? `silent across ${matching.length} observed window(s)`
+            ? `silent across ${matching.length} observed window(s) of >=${inv.seconds}s`
             : `agent spoke during silence window: ${breaches.map((p) => `«${p.slice(0, 80)}»`).join(', ')}`,
         };
       }

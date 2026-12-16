@@ -44,6 +44,8 @@ export interface ProvisionedRoom {
   channel: MattermostChannel;
   /** Bot user id -> logical agent id for agents assigned to this room. */
   agentsByBotId: Map<string, string>;
+  /** Logical human ids who are members of this room's channel. */
+  humanIds: string[];
   setupMessages: string[];
 }
 
@@ -55,6 +57,8 @@ export interface ScenarioEnvironment {
   defaultRoomId: string;
   defaultHumanId: string;
   defaultAgentId: string;
+  /** True when the scenario reused the lane's shared room (named under the setup scope tag). */
+  usesSharedRoom: boolean;
   /** Every Switch agent name participating in this scenario (for usage/spend tracking). */
   agentNames: Set<string>;
   remove: (log: (message: string) => void) => Promise<void>;
@@ -219,10 +223,7 @@ export async function provisionScenarioEnvironment(
         fn: () => switchClient.deleteAgentByName(created.name),
       });
       await switchClient.openAddressing(created.id);
-      const bot = await mattermost.findBotUser(created.name);
-      if (bot === null) {
-        throw new Error(`Mattermost bot user '${created.name}' was not found after agent creation.`);
-      }
+      const bot = await mattermost.waitForBotUser(created.name, 60_000);
       agents.set(spec.id, { id: spec.id, agent: created, bot });
     }
 
@@ -242,6 +243,7 @@ export async function provisionScenarioEnvironment(
         room: base.room,
         channel: base.channel,
         agentsByBotId: new Map([[defaultAgent.bot.id, defaultAgent.id]]),
+        humanIds: [primaryHumanSpec.id],
         setupMessages: scenario.setupMessages,
       });
     } else {
@@ -320,6 +322,7 @@ export async function provisionScenarioEnvironment(
           room: createdRoom,
           channel,
           agentsByBotId: new Map(roomAgents.map((a) => [a.bot.id, a.id])),
+          humanIds: roomHumanIds,
           setupMessages: spec.setupMessages,
         });
       }
@@ -334,6 +337,7 @@ export async function provisionScenarioEnvironment(
       defaultRoomId,
       defaultHumanId: primaryHumanSpec.id,
       defaultAgentId: agentSpecs[0]!.id,
+      usesSharedRoom: !needsDedicatedRooms,
       agentNames: new Set([...agents.values()].map((a) => a.agent.name)),
       remove,
     };
