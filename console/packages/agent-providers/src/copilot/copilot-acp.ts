@@ -2,6 +2,7 @@ import { createAcpAdapter, type AcpAdapter } from '../acp/acp-adapter';
 import type { AcpAdapterOptions, AcpProviderHooks } from '../acp/hooks';
 import type { AcpConfigOption } from '../acp/protocol';
 import type { RuntimeMode } from '../adapter';
+import { cliVersionAtLeast } from '../cli-flag';
 import { explainCopilotFailure } from './org-policy';
 import { checkCopilotSignIn, COPILOT_LOGIN, verifyCopilotSignIn } from './sign-in';
 
@@ -51,7 +52,27 @@ export const copilotAcp: AcpProviderHooks = {
     approvals: true,
     userInput: false,
   },
-  launch: ({ binaryPath, env }) => ({ command: binaryPath, args: ['--acp', '--stdio'], env }),
+  launch: ({ binaryPath, env, skillsDir }) => ({
+    command: binaryPath,
+    args: ['--acp', '--stdio'],
+    // Copilot loads skills from the folders COPILOT_SKILLS_DIRS adds, after
+    // the repository's and the person's own (first found wins).
+    env: skillsDir
+      ? {
+          ...env,
+          COPILOT_SKILLS_DIRS: [env.COPILOT_SKILLS_DIRS, skillsDir].filter(Boolean).join(','),
+        }
+      : env,
+  }),
+  nativeSkillsDir: true,
+  nativeSkillsLiveChecked: true,
+  // COPILOT_SKILLS_DIRS is split at commas, so a folder with one in its path
+  // would be misread, and a Copilot older than 1.0.107 (the first release
+  // whose changelog names the variable) may ignore it: the context lists the
+  // skills instead.
+  nativeSkillsDirUsable: async (env, binaryPath, skillsDir) =>
+    !skillsDir.includes(',') &&
+    (await cliVersionAtLeast(binaryPath, ['--version'], '1.0.107', env)),
   loginCommand: COPILOT_LOGIN,
   deviceLoginCommand: `${COPILOT_LOGIN} --device-code`,
   // The variables `copilot help environment` lists for signing in and for a

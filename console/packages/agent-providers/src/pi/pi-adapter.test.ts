@@ -159,6 +159,8 @@ describe('starting a session', () => {
   it('runs Pi in RPC mode with the Switch extension, its MCP servers and its context, from a directory of its own', async () => {
     const { pi, session, events } = await start({
       systemContext: 'Use the Switch tools.',
+      skillsDir: work,
+      nativeSkillsDir: true,
       model: { id: `${MODEL.provider}/${MODEL.model}` },
       mcpServers: {
         switch: {
@@ -179,6 +181,8 @@ describe('starting a session', () => {
       join(dir, 'switch.js'),
       '--append-system-prompt',
       join(dir, 'context.md'),
+      '--skill',
+      work,
     ]);
     expect(pi.env).toEqual({ HOME: home, SWITCH_PI_SESSION: join(dir, 'session.json') });
     expect(await readFile(extension, 'utf8')).toBe(PI_EXTENSION_SOURCE);
@@ -937,11 +941,12 @@ describe('tool calls', () => {
     /** What each call does in each mode: the request it opens, or `allow`. */
     async function outcomesIn(
       cwd: string,
-      calls: Array<[string, Record<string, unknown>]>
+      calls: Array<[string, Record<string, unknown>]>,
+      input: Partial<ProviderSessionStartInput> = {}
     ): Promise<string[][]> {
       const byMode: string[][] = [];
       for (const mode of MODES) {
-        const { events, pi } = await startTurn({ runtimeMode: mode, cwd });
+        const { events, pi } = await startTurn({ ...input, runtimeMode: mode, cwd });
         const outcomes: string[] = [];
         for (const [call, [toolName, input]] of calls.entries()) {
           const asked = eventsOf(events, 'request.opened').length;
@@ -1019,6 +1024,24 @@ describe('tool calls', () => {
           ['edit', { path: 'notes.txt', edits: [] }],
         ])
       ).toEqual([ASK_READ, ASK_EDIT, ASK_EDIT]);
+    });
+
+    it('reads the session’s skills folder without asking, and asks before changing it', async () => {
+      const skills = join(home, 'session', 'switch-skills');
+      await mkdir(join(skills, 'zebra-facts'), { recursive: true });
+      await writeFile(join(skills, 'zebra-facts', 'SKILL.md'), '# Zebras');
+      await writeFile(join(home, 'session', 'secret.txt'), 'x');
+      expect(
+        await outcomesIn(
+          work,
+          [
+            ['read', { path: join(skills, 'zebra-facts', 'SKILL.md') }],
+            ['read', { path: join(skills, 'zebra-facts', '..', '..', 'secret.txt') }],
+            ['write', { path: join(skills, 'zebra-facts', 'SKILL.md'), content: 'x' }],
+          ],
+          { skillsDir: skills }
+        )
+      ).toEqual([['allow', 'allow', 'allow', 'allow'], ASK_READ, ASK_EDIT]);
     });
 
     it("asks before the agent changes its watcher's configuration, even with home as its workspace", async () => {

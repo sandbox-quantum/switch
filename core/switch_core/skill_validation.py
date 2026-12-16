@@ -315,7 +315,8 @@ def validate_skill_files(
     )
     file_cap = max_file_bytes if max_file_bytes is not None else limits.max_file_bytes
     if len(value) > extra_cap:
-        raise ValueError(f"skill files must contain at most {extra_cap} extra files")
+        noun = "extra file" if extra_cap == 1 else "extra files"
+        raise ValueError(f"skill files must contain at most {extra_cap} {noun}")
     existing = allowed_existing_paths or set()
     unchanged = unchanged_existing_files or {}
     normalized_files: dict[str, str] = {}

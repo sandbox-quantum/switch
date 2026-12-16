@@ -123,6 +123,9 @@ class AuditAction(StrEnum):
     AGENT_DELETED = "agent.deleted"
     WORKSPACE_SERVICE_ENABLED = "workspace_service.enabled"
     WORKSPACE_SERVICE_DISABLED = "workspace_service.disabled"
+    SKILL_SAVED_BY_AGENT = "skill.saved_by_agent"
+    SKILL_ATTACHED_BY_AGENT = "skill.attached_by_agent"
+    SKILL_DETACHED_BY_AGENT = "skill.detached_by_agent"
     # Switch posted "I was restarted…" in a room as a managed agent: for its
     # controller or for a box that never came back.
     AGENT_RESTART_NOTICE_POSTED = "agent.restart_notice_posted"
@@ -223,6 +226,9 @@ class OrganizationAuditAction(StrEnum):
     SERVICE_CLEARED = "organization.service_cleared"
     GUARDRAILS_CONNECTED = "organization.guardrails_connected"
     GUARDRAILS_DISCONNECTED = "organization.guardrails_disconnected"
+    GUARDRAILS_INSTRUCTIONS_SHARING_CHANGED = (
+        "organization.guardrails_instructions_sharing_changed"
+    )
     # Changes made in a directory kept outside Switch, brought in at sign-in,
     # from its events or by the daily check (`details.source`).
     MEMBER_ADDED_FROM_DIRECTORY = "organization.member_added_from_directory"

@@ -215,7 +215,13 @@ class _RoomService:
 
 class _Blocking:
     async def check(
-        self, *, tenant_id: str, role: str, content: str, room_id: str
+        self,
+        *,
+        tenant_id: str,
+        role: str,
+        content: str,
+        room_id: str,
+        agent: object = None,
     ) -> Any:
         return TrustCheckResult(outcome="blocked", policy_id="p", policy_name="P")
 
@@ -228,7 +234,13 @@ class _Recording:
         self.checked: list[tuple[str, str]] = []
 
     async def check(
-        self, *, tenant_id: str, role: str, content: str, room_id: str
+        self,
+        *,
+        tenant_id: str,
+        role: str,
+        content: str,
+        room_id: str,
+        agent: object = None,
     ) -> Any:
         self.checked.append((role, content))
         return TrustCheckResult(outcome="ok", policy_id=None, policy_name=None)

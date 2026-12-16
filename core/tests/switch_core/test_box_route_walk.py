@@ -169,6 +169,7 @@ NOT_BOX_ROUTES = {
     ("gateway", "DELETE", "/custom-connectors/{slug}"),
     ("gateway", "POST", "/custom-connectors/{slug}/connect"),
     ("gateway", "GET", "/custom-connectors/{slug}/tools"),
+    ("gateway", "PATCH", "/organizations/current/guardrails"),
 }
 
 

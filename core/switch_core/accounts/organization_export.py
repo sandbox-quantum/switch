@@ -288,6 +288,15 @@ EXCLUDED_TABLES: dict[str, str] = {
         "The server's own Switch Trust settings and API key. The "
         "organization's are in organization_trust_settings."
     ),
+    "trust_inventory_targets": (
+        "Switch Trust endpoints and encrypted keys the agent inventory has "
+        "been sent to, shared across organizations so withdrawal outlives "
+        "disconnect or deletion: operational plumbing and credentials."
+    ),
+    "trust_inventory_sent": (
+        "Digests and retry state of agent inventory snapshots last sent to "
+        "Switch Trust: operational sync bookkeeping."
+    ),
     "service_oauth_clients": (
         "The server's OAuth client registrations with service vendors, and "
         "their secrets."

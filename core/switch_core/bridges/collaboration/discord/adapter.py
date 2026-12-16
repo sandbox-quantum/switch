@@ -5830,6 +5830,7 @@ class DiscordAdapter(PlatformAdapter):
                 root_id=root_id,
                 channel_name=channel_name,
                 reply_ref=reply_ref,
+                only_this_app=True,
             )
         )
 

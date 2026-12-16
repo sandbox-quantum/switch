@@ -38,6 +38,7 @@ from switch_core.bridges.collaboration.models import OutboundAttachment
 from switch_core.bridges.collaboration.slack.adapter import (
     SlackAdapter,
     SlackConnectionConfig,
+    _Requester,
 )
 from switch_core.sessions.contract import Item, TurnUpsert
 
@@ -444,7 +445,7 @@ async def test_activity_plan_posted_and_edited() -> None:
 
 async def test_activity_streamed_in_a_thread() -> None:
     adapter, client = _adapter(third_party_avatars=True, upload_error=None)
-    adapter._thread_requester[(CHANNEL, THREAD_TS)] = "U0ASKER"
+    adapter._thread_requester[(CHANNEL, THREAD_TS)] = _Requester("U0ASKER", "T123")
     thread = f"{CHANNEL}:{THREAD_TS}"
     running = TurnActivity(
         items=[_tool("i1", "Read README.md", "in-progress")],

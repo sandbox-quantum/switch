@@ -1,4 +1,6 @@
 import type * as fs from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { beforeEach, expect, it, vi } from 'vitest';
 import type { RuntimeMode } from '../adapter';
 import { FakeAppServer } from '../codex/fake-app-server';
@@ -35,6 +37,8 @@ vi.mock('node:child_process', () => ({
   },
 }));
 const { createQwenAdapter, qwenAcp } = await import('./qwen-acp');
+const { qwenSkillsUsable } = await import('./skills');
+const { removeSessionSkillsDir } = await import('../host/managed-skills');
 
 const MODEL = '$runtime|openai|qwen3-coder-plus(openai)';
 const SESSION = {
@@ -453,4 +457,46 @@ it('keeps a built-in tool typed by its ACP kind', async () => {
     item: { id: 'sh', type: 'command_execution' },
   });
   expect(qwenAcp.itemType?.({ toolCallId: 'x', _meta: { toolName: 'read_file' } })).toBe(undefined);
+});
+
+it('adds the session skills folder to a copy of the machine’s system defaults, in the session’s state', async () => {
+  const { mkdir, mkdtemp, readFile, rm, writeFile } =
+    await vi.importActual<typeof fs>('node:fs/promises');
+  const root = await mkdtemp(join(tmpdir(), 'qwen-skills-'));
+  try {
+    const skillsDir = join(root, 'provider-home', 'switch-skills');
+    await mkdir(skillsDir, { recursive: true });
+    const machine = join(root, 'system-defaults.json');
+    const launch = (env: Record<string, string>) =>
+      qwenAcp.launch({ binaryPath: 'qwen', cwd: '/work', env, skillsDir });
+    const env = { QWEN_CODE_SYSTEM_DEFAULTS_PATH: machine };
+
+    // None on the machine: a copy with only the skills folder.
+    const missing = await launch(env);
+    // Outside the skills folder the agent may read without asking.
+    const copy = join(root, 'provider-home', 'switch-files', 'qwen-system-defaults.json');
+    expect(missing.env.QWEN_CODE_SYSTEM_DEFAULTS_PATH).toBe(copy);
+    expect(await qwenSkillsUsable(env)).toBe(true);
+
+    await writeFile(
+      machine,
+      '{ // the machine\'s\n "model": { "name": "m" }, "skills": { "directories": ["/team"] } }'
+    );
+    const copied = await launch(env);
+    expect(JSON.parse(await readFile(copied.env.QWEN_CODE_SYSTEM_DEFAULTS_PATH!, 'utf8'))).toEqual({
+      model: { name: 'm' },
+      skills: { directories: ['/team', skillsDir] },
+    });
+
+    // Defaults Switch cannot read are never replaced: no native skills then.
+    await writeFile(machine, '{ "model": ');
+    expect(await qwenSkillsUsable(env)).toBe(false);
+    expect((await launch(env)).env.QWEN_CODE_SYSTEM_DEFAULTS_PATH).toBe(machine);
+
+    // Session cleanup removes the copy with the skills.
+    await removeSessionSkillsDir(root);
+    await expect(readFile(copy, 'utf8')).rejects.toThrow();
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
 });

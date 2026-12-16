@@ -163,4 +163,33 @@ describe("OrganizationAuditSection", () => {
     const inWorkspace = within(screen.getByTestId("row-e2"));
     expect(inWorkspace.getByText("Core · Workspace admin → Member")).toBeTruthy();
   });
+
+  it("shows On or Off when agent instruction sharing changes", async () => {
+    answerFetch({
+      [EVENTS]: [
+        200,
+        [
+          event("on", {
+            action: "organization.guardrails_instructions_sharing_changed",
+            target_type: "organization",
+            target_name: "Acme",
+            details: { share_agent_instructions: true },
+          }),
+          event("off", {
+            action: "organization.guardrails_instructions_sharing_changed",
+            target_type: "organization",
+            target_name: "Acme",
+            details: { share_agent_instructions: false },
+          }),
+        ],
+      ],
+    });
+    render(<OrganizationAuditSection organizationName="Acme" membersFromDirectory={false} />);
+
+    const onRow = within(await screen.findByTestId("row-on"));
+    expect(onRow.getByText("Agent instruction sharing changed")).toBeTruthy();
+    expect(onRow.getByText("On")).toBeTruthy();
+    const offRow = within(screen.getByTestId("row-off"));
+    expect(offRow.getByText("Off")).toBeTruthy();
+  });
 });

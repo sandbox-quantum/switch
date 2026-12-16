@@ -1,5 +1,6 @@
-import { copyFile, link, lstat, mkdir, readFile, readdir, symlink } from 'node:fs/promises';
+import { link, lstat, mkdir, readFile, readdir, symlink } from 'node:fs/promises';
 import { join } from 'node:path';
+import { writeFileReplacing } from './replace-file';
 
 export async function optionalText(path: string): Promise<string | null> {
   try {
@@ -48,7 +49,8 @@ async function linkFileWithoutSymlink(source: string, destination: string): Prom
     await link(source, destination);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'EXDEV') throw error;
-    await copyFile(source, destination);
+    // Replaced, never written through: the folder may be one an agent could change.
+    await writeFileReplacing(destination, await readFile(source));
     console.warn(
       `Copied ${source} to ${destination}: Windows refused a symlink, and a hard link cannot cross volumes. Edits to ${source} reach the agent only after ${destination} is deleted.`
     );
@@ -58,8 +60,14 @@ async function linkFileWithoutSymlink(source: string, destination: string): Prom
 /**
  * Link the host's skills one by one, leaving out `switch`: the session is given
  * Console's copy of that skill, and a stale one beside it would contradict it.
+ * Leaves out `except` too: the Switch skills the session writes there, which
+ * come before the person's own of the same name (`applySkillPrecedence`).
  */
-export async function linkSkills(source: string, destination: string): Promise<void> {
+export async function linkSkills(
+  source: string,
+  destination: string,
+  except: ReadonlySet<string> = new Set()
+): Promise<void> {
   let entries: string[];
   try {
     entries = await readdir(source);
@@ -69,7 +77,7 @@ export async function linkSkills(source: string, destination: string): Promise<v
   }
   await mkdir(destination, { recursive: true });
   for (const entry of entries) {
-    if (entry === 'switch') continue;
+    if (entry === 'switch' || except.has(entry)) continue;
     await linkHomeAsset(join(source, entry), join(destination, entry));
   }
 }
