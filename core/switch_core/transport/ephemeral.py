@@ -111,14 +111,16 @@ class EphemeralBus:
         room_id = payload.get("room_id")
         if not isinstance(room_id, str) or not self._handlers.get(room_id):
             return
+        raw_content = payload.get("content")
+        content: dict[str, object] = (
+            raw_content if isinstance(raw_content, dict) else {}
+        )
         event = InboundCustomEvent(
             room_id=room_id,
             event_id=str(payload.get("event_id", "")),
             sender=str(payload.get("sender", "")),
             event_type=str(payload.get("event_type", "")),
-            content=payload.get("content")
-            if isinstance(payload.get("content"), dict)
-            else {},
+            content=content,
             timestamp=int(payload.get("timestamp", 0)),
         )
         queue = self._room_queues.setdefault(room_id, asyncio.Queue())

@@ -650,6 +650,11 @@
           },
           {
             "in": "query",
+            "name": "destructive_tiers",
+            "required": false
+          },
+          {
+            "in": "query",
             "name": "tool_levels",
             "required": false
           }

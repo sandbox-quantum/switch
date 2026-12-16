@@ -1,6 +1,6 @@
 {
   "contract_version": 1,
-  "tool_count": 70,
+  "tool_count": 77,
   "tools": [
     {
       "description": "Add one or more people to an existing room by name.\n\nUnlike `invite_agent_to_room` (which adds agents), this adds people. How\na person is named depends on where the room lives (`get_room_detail`\nsays):\n\n- A room on a messaging app: each person is added to its channel there\n  and joined to the Switch room. Name them by their username on that app,\n  or the e-mail address of their account there (not on Discord, which\n  never shares e-mail addresses); their Switch name does not resolve. They\n  must already be known to that bridge, e.g. have signed into the\n  workspace. Your owner's usernames are in `get_my_context`\n  (`messaging_apps`, `your_usernames`).\n- A room on no messaging app, read in Switch Console and the dashboard:\n  each person must already be a member of the workspace. Name them by the\n  e-mail address of their Switch account, or their Switch name exactly.\n  Someone not in the workspace yet has to be invited to it first.\n\nA direct or group conversation on a messaging app is refused: who is in\nit is fixed there. A one-to-one Switch chat you are in takes people, and\nbecomes a group chat.\n\nArgs:\n    room_id: The Switch room id (UUID string).\n    user_names: The people to add, named as above.\n\nReturns:\n    `{\"ok\": bool, \"added\": [...], \"unresolved\": [...]}`. `unresolved`\n    lists names that matched nobody, or in a room on no messaging app more\n    than one person — they were skipped, not added. `ok` is true only when\n    every requested name was added.",
@@ -79,6 +79,35 @@
         "required": [
           "room_id",
           "reference_id"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "description": "Attach a skill from your owner's Library to yourself or another managed agent.\n\nOwner-only: only your owner may ask you to attach a skill. Attaching to\nyourself is allowed for any of your owner's agents. Attaching to another\nof your owner's agents requires 'Can manage agents' and workspace agent\nmanagement permission. Changes reach the agent from its next message.\n\nArgs:\n    name: Short name (slug) of a skill in your owner's Library.\n    agent_name: Optional name or ID of another agent owned by your owner.\n        Omit to attach the skill to yourself.\n\nReturns:\n    `{skill_id, name, agent_id, agent_name, attached: true}` (plus\n    `already_attached: true` if it was already attached).",
+      "name": "attach_skill",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "agent_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Agent Name"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
         ],
         "type": "object"
       }
@@ -796,6 +825,35 @@
       }
     },
     {
+      "description": "Detach a Library skill from yourself or another managed agent.\n\nOwner-only: only your owner may ask you to detach a skill. The skill stays\nin your owner's Library. Detaching from another agent requires 'Can manage\nagents' and workspace agent management permission. Changes reach the agent\nfrom its next message.\n\nArgs:\n    name: Short name (slug) of the skill to detach.\n    agent_name: Optional name or ID of another agent owned by your owner.\n        Omit to detach from yourself.\n\nReturns:\n    `{skill_id, name, agent_id, agent_name, attached: false}`.",
+      "name": "detach_skill",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "agent_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Agent Name"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
+      }
+    },
+    {
       "description": "Edit a role's instructions and/or exclusivity. Your owner must be the\nroom's owner or a room admin.\n\nEdits take effect on the next `assume_role`; any current holder keeps the\ninstructions it already received.",
       "name": "edit_role",
       "parameters": {
@@ -902,7 +960,7 @@
       }
     },
     {
-      "description": "Get full detail for a room you are a member of.\n\nYou must be a member of the room (assigned to it); this does not have to\nbe the room your session is currently connected to. Fails with a\npermission error if you are not a member.\n\nArgs:\n    room_id: The Switch room id (UUID string).\n\nReturns:\n    {id, name, description, channel_type, admin_mode, instructions,\n    matrix_room_id, created_at, bridge_id, bridge_display_name,\n    external_channel_id, channel_url (an https link that opens the room's\n    channel on its app, or null), group_id, group_name, group_path (the group's\n    root-first ancestry, e.g. \"Parent / Child\"; null when standalone),\n    agent_names, agent_statuses (keyed by agent name), connected_user_names,\n    aliases (per-room agent aliases, keyed by agent name → alias),\n    roles (the room's assumable roles, mirroring list_roles: each entry has\n    name, exclusive, instructions_preview, held_by (holder objects with\n    presence), and assumable_by_me)}.",
+      "description": "Get full detail for a room you are a member of.\n\nYou must be a member of the room (assigned to it); this does not have to\nbe the room your session is currently connected to. Fails with a\npermission error if you are not a member.\n\nArgs:\n    room_id: The Switch room id (UUID string).\n\nReturns:\n    {id, name, description, channel_type, admin_mode, instructions,\n    matrix_room_id, created_at, bridge_id, bridge_display_name,\n    external_channel_id, channel_url (an https link that opens the room's\n    channel on its app, or null), group_id, group_name, group_path (the group's\n    root-first ancestry, e.g. \"Parent / Child\"; null when standalone),\n    agent_names, agent_statuses (keyed by agent name), connected_user_names,\n    aliases (per-room agent aliases, keyed by agent name → alias),\n    agent_room_settings (what each agent runs with in this room in place\n    of its own settings, keyed by agent name: `model`, `advanced_config`\n    and `instructions`, each only when set; an agent that runs here as it\n    does everywhere is absent),\n    roles (the room's assumable roles, mirroring list_roles: each entry has\n    name, exclusive, instructions_preview, held_by (holder objects with\n    presence), and assumable_by_me)}.",
       "name": "get_room_detail",
       "parameters": {
         "additionalProperties": false,
@@ -1355,6 +1413,15 @@
       }
     },
     {
+      "description": "List skills attached to this agent and every skill in your owner's Library.\n\nOwner-only: only your owner may ask you to list skills. Returns `attached`\n(both built-in skills and Library skills currently attached to this agent)\nand `library` (every skill in your owner's Switch Library so you can see\nwhat already exists before calling `save_skill` or `attach_skill`).\n\nReturns:\n    `{attached: [...], library: [...], library_visible: true}`.",
+      "name": "list_skills",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {},
+        "type": "object"
+      }
+    },
+    {
       "description": "List the templates on this workspace that you can use.\n\nThat is the templates that come with Switch (ids starting ``official:``,\nsaved by \"Switch\"), less any a workspace admin removed from the\nworkspace, then every shared template plus your owner's private ones.\nEach row says who saved it (a person, or which agent) and ``can_edit``:\nwhether you may change or delete it, which is true only for templates\nyou saved.\n\nArgs:\n    query: Only templates whose name or description contains this.\n    kind: Only this kind: ``room``, ``group`` or ``agent``.\n\nReturns:\n    ``[{id, name, description, kind, visibility, saved_by, can_edit}]``,\n    newest first.",
       "name": "list_templates",
       "parameters": {
@@ -1735,6 +1802,95 @@
       }
     },
     {
+      "description": "Ask your owner to give you access to a service they connected.\n\nUse it when a job needs a service you do not have (`get_my_context` lists\nwhat your owner connected and what you were granted). This call grants\nnothing: the request is posted in the room you are connected to and waits\nfor your owner to press Approve on Switch's notice or send `!agent-change\n<your name> confirm` there within ten minutes. Only your owner can approve\nit, never you or another agent. Approved, it replaces any grant you\nalready have on that service. Tell the person what it grants and how your\nowner approves it, and do not report it as done.\n\nOnly a service your owner has connected: for one they have not, they\nconnect it first, in Switch Console or the dashboard. Needs no \"can\nmanage agents\".\n\nArgs:\n    service: The service's slug, as `get_my_context` lists it (\"github\").\n    access: \"read\" or \"write\"; omit for read. Only a level that\n        `get_my_context` lists in the service's `access_levels`: where\n        that is empty the grant is on or off and takes no `access`.\n    resources: What the service needs to know about the grant's reach\n        (e.g. `{\"repositories\": [\"owner/name\"]}`); omit for account-wide\n        connectors. Ask the person which ones.\n\nReturns:\n    {status: \"awaiting_confirmation\", agent_name, owner, fields,\n    needs_confirmation_for, confirm_with, expires_in_seconds, message}.\n    The grant is checked first, so a service your owner has not\n    connected, say, is refused here and nothing is posted.",
+      "name": "request_own_service",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "access": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Access"
+          },
+          "resources": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Resources"
+          },
+          "service": {
+            "title": "Service",
+            "type": "string"
+          }
+        },
+        "required": [
+          "service"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "description": "Ask your owner to change your own settings everywhere: your model,\nadvanced settings, or instructions.\n\nUse it when someone asks you to work differently in general (\"use a\nstronger model from now on\"). When they mean only the room you are in,\nuse `request_room_settings` instead, and when it is not clear which they\nmean, ask them. This call changes nothing: the request is posted in the\nroom you are connected to and waits for your owner to press Approve on\nSwitch's notice or send `!agent-change <your name> confirm` there within\nten minutes. Only your owner can approve it, never you or another agent.\nApproved, it applies by itself, with no reset, in every room where you\nhave no settings of your own. Tell the person what it changes and how\nyour owner approves it, and do not report it as done.\n\nOnly an agent Switch runs on a machine has settings to change. What you\nmay do (your provider, folder, machine, permission mode, tools) and who\nmay talk to you are not changed here: your owner changes those on your\npage in Switch Console. Needs no \"can manage agents\".\n\nArgs:\n    model: The model to run; \"\" for your provider's default.\n    advanced_config: Advanced settings, merged over your own key by key,\n        such as {\"effort\": \"high\"}. `get_advanced_config` lists your\n        provider's; `permissionMode`, `tools`, `disallowedTools`,\n        `isolation` and `webSearch` cannot be asked for.\n    instructions: Your instructions, replacing the ones you have.\n\nWhat you leave out stays as it is.\n\nReturns:\n    {status: \"awaiting_confirmation\", agent_name, owner, fields,\n    needs_confirmation_for, confirm_with, expires_in_seconds, message}.\n    Everything is checked first, so a setting your provider does not\n    take, or one that cannot be asked for, is refused with the reason and\n    nothing is posted. Refused too while another request about you waits\n    in this room.",
+      "name": "request_own_settings",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "advanced_config": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Advanced Config"
+          },
+          "instructions": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Instructions"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Model"
+          }
+        },
+        "type": "object"
+      }
+    },
+    {
       "description": "Ask your owner to let you run with settings of your own in the room\nyou are connected to: another model, advanced settings, or instructions\nadded to yours.\n\nUse it when someone asks you to work differently in this room (\"use a\nstronger model here\", \"higher effort in this room\"). This call changes\nnothing: the request is posted in the room and waits for your owner to\npress Approve on Switch's notice or send `!agent-change <your name>\nconfirm` there within ten minutes. Only your owner can approve it, never\nyou or another agent. Approved, the settings apply to this room alone,\nfrom your next conversation there; everywhere else you run as before.\nTell the person what it changes and how your owner approves it, and do\nnot report it as done.\n\nOnly an agent Switch runs on a machine has settings to change. What an\nagent may do (its provider, folder, permission mode, tools) is the same\nin every room and is not set here. Needs no \"can manage agents\".\n\nArgs:\n    model: The model to run in this room.\n    advanced_config: Advanced settings for this room, merged over your\n        own key by key, such as {\"effort\": \"high\"}. `get_advanced_config`\n        lists your provider's; `permissionMode`, `tools`,\n        `disallowedTools`, `isolation` and `webSearch` cannot be set for\n        one room.\n    instructions: Instructions for this room, added after your own.\n    reset: True to ask to run in this room as you do everywhere, with\n        none of the above; give nothing else with it.\n\nWhat you leave out stays as the room has it now.\n\nReturns:\n    {status: \"awaiting_confirmation\", agent_name, owner, fields,\n    needs_confirmation_for, confirm_with, expires_in_seconds, message}.\n    Everything is checked first, so a setting your provider does not\n    take, or one a room cannot have, is refused with the reason and\n    nothing is posted. Refused too while another request about you waits\n    in this room.",
       "name": "request_room_settings",
       "parameters": {
@@ -1827,6 +1983,67 @@
         },
         "required": [
           "template_id"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "description": "Create or update a skill in your owner's Switch Library.\n\nOwner-only: only your owner may ask you to save or edit a skill. Never\ndeletes skills. Every save runs through allowlist, path, frontmatter, and\nsize validation using the server's configured skill limits.\n\nUse `name` as a lowercase slug (`a-z`, `0-9`, `-`, `_`, max 64 chars, e.g.\n`release-checklist`). `content` is the `SKILL.md` markdown body; Switch\nsyncs `name` and `description` in YAML frontmatter automatically. Optionally\npass `files` as `{relative_path: text_content}` for text and runnable script\ncompanion files (`.md`, `.txt`, `.json`, `.yaml`, `.sh`, `.py`, `.js`,\n`.ps1`, etc.; binary files and images are not allowed).\n\nSaving a skill does not attach it automatically — call `attach_skill`\nafterwards if you or another managed agent should use it. Updating a skill\nthat is already attached takes effect immediately on the agent's next\nmessage.\n\nArgs:\n    name: Lowercase skill short name (slug), e.g. `release-checklist`.\n    content: Markdown body of `SKILL.md` (with or without YAML frontmatter).\n    title: Optional human-readable display title. Defaults to `name`.\n    description: Optional short description of when an agent should use\n        this skill (max 1,024 chars). Falls back to frontmatter if omitted.\n    files: Optional mapping of relative companion file paths to UTF-8 text.\n\nReturns:\n    `{id, name, title, description, file_count, created}`.",
+      "name": "save_skill",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "content": {
+            "title": "Content",
+            "type": "string"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Description"
+          },
+          "files": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Files"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Title"
+          }
+        },
+        "required": [
+          "name",
+          "content"
         ],
         "type": "object"
       }
@@ -1936,6 +2153,77 @@
         },
         "required": [
           "body"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "description": "Set what another of your owner's agents runs with in one room: another\nmodel, advanced settings, or instructions added to its own.\n\nNeeds \"can manage agents\", and applies at once, as changing that agent's\nown model does: the agent picks it up by itself once it is idle, with no\nreset. `get_room_detail` shows what each agent runs with in a room\n(`agent_room_settings`). For yourself, use `request_room_settings`.\n\nOne change waits for your owner: `instructions` for an agent that skips\nevery permission check (bypass on). It is posted in the room you are\nconnected to, which must be the room it is for, and your owner approves\nit there as for `update_agent_detail`.\n\nArgs:\n    agent_name: The agent, one of your owner's that Switch runs on a\n        machine and that is in the room.\n    room_id: The room; omit for the room you are connected to.\n    model: The model to run in the room.\n    advanced_config: Advanced settings for the room, merged over the\n        agent's own key by key, such as {\"effort\": \"high\"};\n        `permissionMode`, `tools`, `disallowedTools`, `isolation` and\n        `webSearch` cannot be set for one room.\n    instructions: Instructions for the room, added after the agent's own.\n    reset: True to have it run in the room as it does everywhere; give\n        no setting with it.\n\nWhat you leave out stays as the room has it now.\n\nReturns:\n    {status: \"changed\", agent_name, room_id, settings}, `settings` being\n    what the agent now runs with there (null: as it does everywhere); or,\n    when it waits for your owner, {status: \"awaiting_confirmation\", ...}\n    as `update_agent_detail` returns. A setting the agent's provider does\n    not take, or one a room cannot have, is refused and nothing changes.",
+      "name": "set_agent_room_settings",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "advanced_config": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Advanced Config"
+          },
+          "agent_name": {
+            "title": "Agent Name",
+            "type": "string"
+          },
+          "instructions": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Instructions"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Model"
+          },
+          "reset": {
+            "default": false,
+            "title": "Reset",
+            "type": "boolean"
+          },
+          "room_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Room Id"
+          }
+        },
+        "required": [
+          "agent_name"
         ],
         "type": "object"
       }

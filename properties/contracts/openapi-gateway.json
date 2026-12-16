@@ -3084,6 +3084,14 @@
           "200"
         ]
       },
+      "PATCH": {
+        "has_request_body": true,
+        "parameters": [],
+        "responses": [
+          "200",
+          "422"
+        ]
+      },
       "PUT": {
         "has_request_body": true,
         "parameters": [],
@@ -5029,6 +5037,22 @@
         ]
       }
     },
+    "/service-connections/{service}/client-metadata.json": {
+      "GET": {
+        "has_request_body": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "service",
+            "required": true
+          }
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
     "/service-connections/{service}/flows": {
       "POST": {
         "has_request_body": true,
@@ -6402,5 +6426,5 @@
       }
     }
   },
-  "route_count": 437
+  "route_count": 439
 }
